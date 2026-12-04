@@ -128,7 +128,7 @@ The quickest way to experience ALP is the full chat UI running in your browser:
 
 ```bash
 git clone https://github.com/devsolux/alp.git
-cd ALP
+cd alp
 ./scripts/quickstart.sh
 ```
 

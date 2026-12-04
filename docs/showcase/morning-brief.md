@@ -1,39 +1,78 @@
 ---
 title: Morning Brief
-description: Slack, email, GitHub, and calendar — summarized into a 5-bullet brief on your phone by 7am
+description: Your mail, calendar, tasks, health data and news, summarized by a local model every morning
 ---
 
-# ☕ Morning Brief — ALP reads everything overnight so I don't have to
+# ☕ Morning Brief
 
-<figure markdown>
-  ![Morning brief in Discord](../assets/showcase/morning-brief.png){ .showcase-screenshot loading=lazy }
-  <figcaption>The 7am brief that arrives in my private Discord — 5 bullets, two minutes to read, written by an agent that ran on my desk while I slept.</figcaption>
-</figure>
+ALP's **morning digest** collects what happened overnight from the services you connect and
+has a local model write it up as one short briefing. You can read it as text, or have it read
+aloud.
 
-Every morning at 7am, before my first coffee, a message appears in my private Discord with five bullets:
+## What you get
 
-- what shipped at work overnight (GitHub releases + merged PRs)
-- the two emails I actually need to act on (with one-line summaries)
-- anything mentioned in my team's `#general` Slack channel
-- today's calendar with the next 24 hours of meetings
-- one thing I asked ALP to track for me ("did Tuesday's deploy roll out cleanly?")
+The digest covers the sections you list, in the order you list them:
 
-It's the first thing I read on my phone, while I'm still in bed. The brief used to take me 25 minutes — opening four apps, scrolling, deciding what mattered. Now it's two minutes of reading and I'm done.
+- **Messages**: Gmail, Google Tasks, Slack, Notion, iMessage and GitHub notifications.
+- **Calendar**: today's events from Google Calendar.
+- **Health**: sleep, readiness and workouts from Oura, Apple Health or Strava.
+- **World**: the weather, Hacker News and the RSS or Atom feeds you choose.
 
-## Why it's nice
+Run it on demand with `alp digest --fresh`, set a daily schedule, or say "good morning" in a
+chat with ALP.
 
-- **Costs me nothing per month.** It runs on a Mac mini in my closet. Same prompt-volume on the OpenAI API would be `~$18/month` based on the leaderboard's estimates.
-- **Nothing leaves my house.** My inbox, my Slack DMs, my calendar — ALP reads them locally and writes the digest locally. The only network call is the Discord webhook to my own private server.
-- **It learns my taste.** Over a few weeks ALP figured out that PR titles starting with `chore:` aren't worth surfacing and that I don't want to see calendar holds I created myself. The summarizer has a `MEMORY.md` it updates when I react with 👎 to a bullet.
+## What stays on your machine
 
-## What you'd need
+- The briefing is written by the model you configure. With a local engine such as Ollama, the
+  collected data is summarized on your machine.
+- Each connector talks only to its own service (Gmail to Google, Oura to Oura), using
+  credentials you set up.
+- **Choose a local voice.** Every digest is also turned into audio, and the default voice
+  backend, Cartesia, is a cloud service that receives the briefing text. So do OpenAI and
+  ElevenLabs. `tts_backend = "kokoro"` speaks it on your machine instead. `--text-only` only
+  skips playback; it does not skip the voice.
 
-A laptop or mini-PC that stays on overnight, an inference engine (Ollama is the easy default), accounts on whichever surfaces you want summarized (Slack, Gmail, GitHub, Google Calendar), and a Discord (or Slack, or Telegram, or email) destination to post the brief to.
+## What you need
 
-## How I set this up
+- A machine that is on when the digest runs, with ALP installed.
+- A local model, for example `ollama pull qwen3.5:9b`.
+- Credentials for the services you want summarized.
+- For a local voice: the `voice` extra (`uv sync --extra voice`) and `espeak-ng`
+  (`brew install espeak-ng` on macOS).
 
-→ **[Tutorial: Scheduled Personal Ops](../tutorials/scheduled-ops.md)** walks through the cron-scheduled agent pattern this uses. The morning-brief flavour is `orchestrator` agent + the channel adapters + the scheduler primitive — three primitives, one TOML recipe.
+## How to set it up
 
-→ **[User Guide: Morning Digest](../user-guide/morning-digest.md)** is the focused recipe walkthrough if you only want this one workflow.
+Enable the digest in `~/.alp/config.toml`:
 
-→ **[User Guide: Channels](../user-guide/cli.md)** for connecting Discord/Slack/Telegram as the destination.
+```toml
+[digest]
+enabled = true
+tts_backend = "kokoro"       # local voice
+voice_id = "bm_george"
+sections = ["messages", "calendar", "world"]
+
+[digest.messages]
+sources = ["gmail", "google_tasks"]
+
+[digest.calendar]
+sources = ["gcalendar"]
+
+[digest.world]
+sources = ["weather", "news_rss"]
+```
+
+Then generate one and set a schedule:
+
+```bash
+alp digest --fresh                   # generate a briefing now and play it
+alp digest --schedule "0 7 * * *"    # every day at 7:00
+```
+
+→ **[User Guide: Morning Digest](../user-guide/morning-digest.md)**: every section, source,
+voice and setting.
+
+→ **[Channels & Connectors](../user-guide/channels-and-connectors.md)**: connecting Gmail,
+Google Calendar, Slack and the other sources.
+
+→ **[Tutorial: Scheduled Personal Ops](../tutorials/scheduled-ops.md)**: the scheduled-agent
+pattern behind it, if you want to build your own.

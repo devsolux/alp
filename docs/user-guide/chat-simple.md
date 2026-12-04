@@ -15,7 +15,7 @@ ollama pull qwen3.5:4b
 
 ```bash
 git clone https://github.com/devsolux/alp.git
-cd ALP
+cd alp
 uv sync
 alp init --preset chat-simple --force
 ```

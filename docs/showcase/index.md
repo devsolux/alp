@@ -1,14 +1,18 @@
 ---
 title: Showcase
-description: What people actually do with ALP — outcomes first, scripts later
+description: Things you can set up with ALP, and the guides that walk you through them
 ---
 
 # Showcase
 
-These are stories from people who use ALP day to day. Each entry shows the **result** — a screenshot, a paragraph of context, and a short link to the docs that explain how to build it. If you're trying to figure out whether ALP is worth a weekend of your time, start here.
+Things you can set up with ALP today. Each page says what the setup does, what it needs, what
+stays on your machine, and which guide walks you through it. If you are deciding whether ALP is
+worth an afternoon, start here.
 
 !!! tip "New here?"
-    The Showcase answers *"what's possible?"*. When you find something you want for yourself, follow the **How I set this up** link at the bottom of each page — it lands on a [Tutorial](../tutorials/index.md) that walks through the build.
+    The Showcase answers *"what can I do with it?"*. When you find something you want, follow
+    the **How to set it up** links at the bottom of the page: they lead to a
+    [Tutorial](../tutorials/index.md) or a User Guide page with the full steps.
 
 <div class="grid cards" markdown>
 
@@ -16,7 +20,8 @@ These are stories from people who use ALP day to day. Each entry shows the **res
 
     ---
 
-    Slack, email, GitHub, and calendar — read overnight, summarized into 5 bullets in your phone by 7am. Cuts the daily "what did I miss" tax to zero.
+    A daily briefing from your mail, calendar, tasks, health data and news, written by a local
+    model on a schedule you set.
 
     [:octicons-arrow-right-24: See it](morning-brief.md)
 
@@ -24,7 +29,8 @@ These are stories from people who use ALP day to day. Each entry shows the **res
 
     ---
 
-    Tell ALP you're allergic to shellfish once. Three months later it brings it up when you're restaurant-planning. Plain markdown files, no vector-DB tricks.
+    Three Markdown files tell every conversation how to behave and what to know about you. You
+    can read, edit and delete every line.
 
     [:octicons-arrow-right-24: See it](persistent-memory.md)
 
@@ -40,7 +46,7 @@ These are stories from people who use ALP day to day. Each entry shows the **res
 
     ---
 
-    ALP answers questions in your private Discord while you sleep. Reads your notes, checks your calendar, schedules things, replies in your voice.
+    Message your ALP agent from Discord on any device, with a separate session for each chat.
 
     [:octicons-arrow-right-24: See it](discord-companion.md)
 
@@ -48,7 +54,8 @@ These are stories from people who use ALP day to day. Each entry shows the **res
 
     ---
 
-    Review a pull request on a transatlantic flight. ALP reads the diff, the surrounding files, and the project conventions — without an internet connection.
+    Review a diff, explain code or fix a failing test with a local model, with no internet
+    connection once the model is downloaded.
 
     [:octicons-arrow-right-24: See it](coding-assistant.md)
 
@@ -58,15 +65,19 @@ These are stories from people who use ALP day to day. Each entry shows the **res
 
 ## Share your setup
 
-The Showcase grows from real users. If you've built something interesting on top of ALP — or just have a configuration you're proud of — the format is simple and the bar is low:
+If you have built something on ALP, add it here. An entry needs:
 
-1. **One-sentence hook**: what does this *do for you*?
-2. **A screenshot or 15-second screen recording**: the visible result.
-3. **2–3 short paragraphs**: when you use it, why it's nice (cost, privacy, speed, calm).
-4. **"How I set this up →"**: a link to the relevant [Tutorial](../tutorials/index.md), [User Guide](../user-guide/cli.md), or [Recipe](https://github.com/devsolux/alp/tree/main/src/alp/recipes/data).
+1. **A one-sentence hook**: what does it *do for you*?
+2. **A screenshot**: the visible result.
+3. **Two or three short paragraphs**: when you use it and why (cost, privacy, speed, calm).
+4. **How to set it up**: a link to the relevant [Tutorial](../tutorials/index.md),
+   [User Guide](../user-guide/cli.md) page or
+   [recipe](https://github.com/devsolux/alp/tree/main/src/alp/recipes/data).
 
-See [Contributing a Showcase Entry](CONTRIBUTING.md) for the template and the editorial conventions (screenshot sizing, what to redact, tone).
+See [Contributing a Showcase Entry](CONTRIBUTING.md) for the template and the editorial
+conventions (screenshot size, what to redact, tone).
 
-## Want to talk to other people doing this?
+## Questions and ideas
 
-[GitHub Discussions](https://github.com/devsolux/alp/discussions) is where people post and discuss personal setups. Drop a screenshot, ask "how would I do X?", or browse what others have shared.
+Open an [issue](https://github.com/devsolux/alp/issues) to ask how to build something, or to
+propose an entry before you write it.

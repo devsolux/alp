@@ -13,7 +13,7 @@ The ALP Python SDK provides a high-level interface for interacting with local in
 
 ```bash
 git clone https://github.com/devsolux/alp.git
-cd ALP
+cd alp
 uv sync
 ```
 

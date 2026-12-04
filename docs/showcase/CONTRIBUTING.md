@@ -35,7 +35,7 @@ calendar, your inbox, your code. Specific verbs and proper nouns.>
 - **<one-line benefit>.** <one or two sentences of evidence>
 - **<one-line benefit>.** <one or two sentences of evidence>
 
-## How I set this up
+## How to set it up
 
 → **[Tutorial: <name>](../tutorials/<file>.md)** is the closest match.
 
@@ -73,9 +73,14 @@ A single, large, *interesting* screenshot beats five small ones. Crop it to show
 
 Numbers, durations, dollar amounts, and named tools build trust. Adjectives don't.
 
+### Measured, not estimated
+
+Every number on the page comes from your own setup: a time you measured, a cost you paid, a
+model you ran. If you did not measure it, leave it out.
+
 ### Three paragraphs is plenty
 
-A reader who wants more clicks the "How I set this up →" link at the bottom. Showcase pages are a funnel into the docs, not a replacement for them. If you find yourself explaining configuration in the showcase entry, that material belongs in the linked tutorial.
+A reader who wants more clicks the "How to set it up" links at the bottom. Showcase pages are a funnel into the docs, not a replacement for them. If you find yourself explaining configuration in the showcase entry, that material belongs in the linked tutorial.
 
 ### "Why it's nice" is for the experience, not the architecture
 
@@ -84,7 +89,7 @@ The bullets under **Why it's nice** should answer "what's different *for you*?" 
 ❌ "Uses local SQLite for state with WAL mode for concurrent reads."<br>
 ✅ "I can read my own memory file in a text editor. I can delete a line and the memory is gone."
 
-### Every entry must end with at least one "How I set this up →" link
+### Every entry ends with at least one "How to set it up" link
 
 If there isn't a relevant tutorial yet, link to the closest [User Guide](../user-guide/cli.md) and open an issue noting that the tutorial is missing. We will write it.
 
@@ -101,4 +106,4 @@ Merged showcase entries appear on the documentation site with the next docs depl
 
 ## Questions, drafts, half-finished ideas
 
-Start a thread in [GitHub Discussions](https://github.com/devsolux/alp/discussions) *before* opening a PR. Early editorial feedback saves you a round of revisions.
+Open an [issue](https://github.com/devsolux/alp/issues) with your idea or draft *before* opening a PR. Early editorial feedback saves you a round of revisions.

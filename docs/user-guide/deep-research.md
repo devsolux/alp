@@ -8,7 +8,7 @@ A multi-hop research agent that searches across your indexed documents, cross-re
 
 ```bash
 git clone https://github.com/devsolux/alp.git
-cd ALP
+cd alp
 uv sync --extra dev
 alp init --preset deep-research --force
 ```

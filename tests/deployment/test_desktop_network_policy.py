@@ -11,6 +11,7 @@ TAURI_CONFIG = ROOT / "frontend" / "src-tauri" / "tauri.conf.json"
 CAPABILITIES = ROOT / "frontend" / "src-tauri" / "capabilities"
 MACOS_INFO_PLIST = ROOT / "frontend" / "src-tauri" / "Info.plist"
 DESKTOP_WORKFLOW = ROOT / ".github" / "workflows" / "desktop.yml"
+FRONTEND_PACKAGE = ROOT / "frontend" / "package.json"
 
 
 def _csp_sources(directive: str) -> set[str]:
@@ -100,3 +101,11 @@ def test_webview_cannot_drive_the_updater() -> None:
             p if isinstance(p, str) else p["identifier"] for p in permissions
         ]
         assert not [p for p in identifiers if p.startswith("updater:")], capability.name
+
+
+def test_web_ui_has_no_updater_bindings() -> None:
+    """The web UI reaches the updater only through the check_for_update and
+    install_update commands, so it does not ship the plugin's JavaScript bindings."""
+    package = json.loads(FRONTEND_PACKAGE.read_text(encoding="utf-8"))
+    for section in ("dependencies", "devDependencies", "optionalDependencies"):
+        assert "@tauri-apps/plugin-updater" not in package.get(section, {}), section

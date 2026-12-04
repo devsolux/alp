@@ -282,7 +282,7 @@ COMPARISON_HTML = """\
       with zero API costs.</div>
     <div class="code-block">
       <code>git clone https://github.com/devsolux/alp.git
-&& cd ALP && uv sync</code>
+&& cd alp && uv sync</code>
       <button class="copy-btn" id="copy-btn">Copy</button>
     </div>
   </div>
@@ -425,7 +425,7 @@ tpcSlider.addEventListener('input', updateCalc);
 // -- Copy button --
 document.getElementById('copy-btn').addEventListener('click', () => {
   const cmd = 'git clone https://github.com/devsolux/'
-    + 'ALP.git && cd ALP && uv sync';
+    + 'alp.git && cd alp && uv sync';
   navigator.clipboard.writeText(cmd).then(() => {
     const btn = document.getElementById('copy-btn');
     btn.textContent = 'Copied!';

@@ -7,7 +7,7 @@ set -euo pipefail
 #
 # Usage:
 #   git clone https://github.com/devsolux/alp.git
-#   cd ALP
+#   cd alp
 #   ./scripts/quickstart.sh
 # ──────────────────────────────────────────────────────────────────────
 

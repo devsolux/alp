@@ -1,34 +1,63 @@
 ---
 title: Discord Companion
-description: ALP answers questions in your private Discord while you sleep — reads your notes, checks your calendar, schedules things
+description: Message your ALP agent from Discord on your phone, laptop or anywhere Discord runs
 ---
 
-# 💬 Discord Companion — a personal assistant that lives in my Discord
+# 💬 Discord Companion
 
-<figure markdown>
-  ![ALP answering a Discord DM about the user's calendar and notes](../assets/showcase/discord-companion.png){ .showcase-screenshot loading=lazy }
-  <figcaption>I DM'd ALP from my phone at midnight. It checked my Google Calendar, cross-referenced a note from last week, and answered — running on the Mac mini in my closet.</figcaption>
-</figure>
+Connect ALP to a Discord bot and you can message your agent from any device that runs Discord.
+`alp serve` passes each incoming message to the agent you choose and posts the reply. Each
+chat gets its own session, so separate conversations do not mix.
 
-I have a private Discord server with two channels and one user (me). ALP lives there. I can DM it from my phone, my laptop, or my watch — anywhere Discord runs. Sample things I've asked it this week:
+## What you can ask
 
-- "What's the address of the place I had that meeting last Tuesday?" → ALP searches my calendar + meeting notes, replies in 4 seconds.
-- "Reply to Mom's text from earlier saying I'll call tomorrow at 7." → drafts a reply, asks me to confirm, sends.
-- "Add 'Sam's birthday is March 12' to my long-term memory." → updates `MEMORY.md`, confirms.
-- "Summarize the last hour of conversation in `#deploys-prod`." → reads the Slack channel via MCP, summarizes.
+Whatever the agent and its tools can do. With the orchestrator agent and the right tools:
 
-I used to use my phone's voice assistant for this. The two differences that matter: **ALP answers in three sentences, not one,** and **it actually has my context** — my notes, my calendar, my projects, my history.
+- "What's on my calendar tomorrow?", with the Google Calendar connector.
+- "Remember that Sam's birthday is March 12.", with the `memory_manage` tool, which writes it to
+  [`MEMORY.md`](persistent-memory.md).
+- "Summarize the last hour in `#deploys`.", with the Slack connector or the Slack MCP server.
 
-## Why it's nice
+## What stays on your machine
 
-- **Latency feels like talking to a person.** Local inference on a modest GPU is 5–10× faster than round-tripping to a cloud API. Question to answer in 3 seconds.
-- **The Discord interface is multi-device for free.** Same conversation thread on my phone, laptop, watch — no special app to install.
-- **It's already private.** A Discord server I run, talking to a model on a machine I own. The data trail is two endpoints I control.
+- The model runs where you configure it; with Ollama, on your machine.
+- **Discord carries the messages.** What you send the bot and what it replies passes through
+  Discord's servers, like any other Discord message.
+- Anyone who can message the bot can talk to the agent and use its tools. Keep the bot in a
+  private server, and give the agent only the tools it needs.
 
-## How I set this up
+`alp scan --data-boundaries` reports what an enabled channel can expose.
 
-→ **[Tutorial: Messaging Hub](../tutorials/messaging-hub.md)** is the closest match — same channel-adapter + orchestrator-agent pattern, with Discord substituted for Slack.
+## What you need
 
-→ **[Channel docs](../user-guide/cli.md)** walks through Discord/Slack/Telegram/WhatsApp setup. Discord is two environment variables and a bot token.
+- A Discord application with a bot, created in the
+  [Discord Developer Portal](https://discord.com/developers/applications), with the
+  **Message Content** intent turned on.
+- The bot's token in the `DISCORD_BOT_TOKEN` environment variable.
+- ALP with the Discord extra: `uv sync --extra channel-discord`.
 
-→ **[MCP integration guide](../user-guide/cli.md)** if you want ALP to reach into Notion, Linear, Gmail, etc.
+## How to set it up
+
+Enable the channel in `~/.alp/config.toml`:
+
+```toml
+[channel]
+enabled = true
+default_channel = "discord"
+default_agent = "orchestrator"
+```
+
+Then start the server, and message the bot:
+
+```bash
+alp serve
+```
+
+→ **[User Guide: Channels](../user-guide/channels.md)**: every supported channel and its
+credentials.
+
+→ **[External MCP Servers](../user-guide/mcp-external-servers.md)**: give the agent tools from
+other services.
+
+→ **[Tutorial: Messaging Hub](../tutorials/messaging-hub.md)**: triage and replies across
+several channels.

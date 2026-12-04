@@ -90,10 +90,12 @@ export function SystemPanel() {
           System
         </span>
         <button
+          type="button"
           onClick={toggleSystemPanel}
           className="p-1 rounded-md transition-colors cursor-pointer"
           style={{ color: 'var(--color-text-tertiary)' }}
           title="Close panel"
+          aria-label="Close system panel"
         >
           <X size={14} />
         </button>

@@ -8,7 +8,7 @@ A persistent operative agent that runs on a cron schedule, maintains state acros
 
 ```bash
 git clone https://github.com/devsolux/alp.git
-cd ALP
+cd alp
 uv sync --extra dev
 alp init --preset scheduled-monitor --force
 ```

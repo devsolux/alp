@@ -1,34 +1,45 @@
 ---
 title: Memory That Doesn't Reset
-description: Tell ALP something once. It remembers — three months later, across every conversation
+description: Tell ALP something once, and every later conversation knows it
 ---
 
-# 🧠 Memory That Doesn't Reset — ALP actually knows me
+# 🧠 Memory That Doesn't Reset
 
-<figure markdown>
-  ![ALP remembering a user preference three months later](../assets/showcase/persistent-memory.png){ .showcase-screenshot loading=lazy }
-  <figcaption>Three months after I mentioned the allergy in passing, ALP brings it up — unprompted — while helping me pick a birthday-dinner restaurant.</figcaption>
-</figure>
+ALP keeps what it should know about you in three plain Markdown files. Each conversation starts
+by reading them, so a preference you stated once still applies next month, in an unrelated
+conversation.
 
-I mentioned to ALP once, in a throwaway sentence in April, that I'm allergic to shellfish. In July, when I asked it to help me pick a restaurant for my partner's birthday, it volunteered "you'll want to filter for menus that have non-shellfish options" — without being reminded, in a totally different conversation, on a different topic.
+| File | What it holds | Example line |
+|---|---|---|
+| `~/.alp/SOUL.md` | How the agent should behave: tone, length, what to push back on | `Be concise. Challenge weak assumptions.` |
+| `~/.alp/MEMORY.md` | Facts about you, your projects and your preferences | `I deploy to Postgres, never MySQL.` |
+| `~/.alp/USER.md` | Who you are: your role, team and context | `Backend engineer on the payments team.` |
 
-That's not magic. The trick is that ALP writes to three plain markdown files in my home directory whenever it learns something worth remembering:
+## How it works
 
-- `SOUL.md` — how I want it to behave (tone, length, what to push back on)
-- `MEMORY.md` — facts about me, my projects, my preferences
-- `USER.md` — who I am: my role, my team, my context
+- **They are loaded at the start of each conversation.** ALP adds each file to the system
+  prompt. A missing or empty file is skipped, and each file is capped in length so it cannot
+  crowd out the rest of the prompt.
+- **The agent can add to them.** With the `memory_manage` and `user_profile_manage` tools
+  enabled, the agent records a new fact in `MEMORY.md` or `USER.md` during a conversation.
+- **You stay in charge.** Open the files in any editor. Delete a line and the next conversation
+  no longer knows it. Nothing is hidden in a vector database or an embedding cache.
+- **Personas keep contexts apart.** `~/.alp/personas/work/` holds its own three files; choose
+  it with `alp ask --persona work`, or use `--persona none` to load no persona at all.
 
-Every new conversation starts by reading those three files. I can open them in any text editor. I can delete a line and the memory is gone. The whole thing is `~6 KB` of markdown. No vector DB, no embedding cache, no opaque "personalization layer."
+These files are separate from ALP's searchable [memory backend](../user-guide/memory.md), which
+indexes documents for the agent to look up on demand.
 
-## Why it's nice
+## How to set it up
 
-- **It's auditable.** I can read what ALP "knows" about me in 30 seconds. Most personal-AI products literally can't tell you.
-- **It's portable.** I keep my three files in iCloud Drive. When I set up ALP on a new machine, my memory comes with me — without re-onboarding.
-- **It compounds.** After two weeks ALP stopped re-asking what my code style is. After six weeks it stopped re-asking who's on my team. The conversations get shorter because the context is already there.
-- **It can't drift.** Vector retrieval can confidently surface the wrong "memory" and you'd never know. Plain markdown that I can read can't lie about what it contains.
+Create the files you want and write a few lines in each:
 
-## How I set this up
+```bash
+$EDITOR ~/.alp/SOUL.md ~/.alp/MEMORY.md ~/.alp/USER.md
+```
 
-→ **[User Guide: Agents](../user-guide/agents.md)** explains the persistent-agent pattern, including how `SOUL.md` / `MEMORY.md` / `USER.md` are loaded at conversation start.
+→ **[User Guide: Agents](../user-guide/agents.md)**: the *Persistent Persona* section covers
+where the files live, how they are loaded and how named personas work.
 
-→ **[Tutorial: Deep Research Assistant](../tutorials/deep-research.md)** uses the same persistent-memory primitive — a good place to see it in action with code.
+→ **[Tutorial: Deep Research Assistant](../tutorials/deep-research.md)**: an agent that uses
+them alongside the searchable memory backend.

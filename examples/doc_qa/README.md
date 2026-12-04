@@ -5,7 +5,7 @@ with context-augmented retrieval and citations.
 
 ## Requirements
 
-- ALP installed (`git clone https://github.com/devsolux/alp.git && cd ALP && uv sync` or `uv sync --extra dev`)
+- ALP installed (`git clone https://github.com/devsolux/alp.git && cd alp && uv sync` or `uv sync --extra dev`)
 - An inference engine running (Ollama, cloud API, vLLM, etc.)
 - A memory backend available (SQLite is the built-in default)
 

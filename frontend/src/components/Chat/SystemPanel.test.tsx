@@ -31,6 +31,12 @@ describe('SystemPanel', () => {
     expect(html).toContain('3.4K');
   });
 
+  it('labels the icon-only close button for assistive technology', () => {
+    const html = renderToStaticMarkup(<SystemPanel />);
+
+    expect(html).toContain('aria-label="Close system panel"');
+  });
+
   it('offers no savings sharing or external leaderboard', () => {
     const html = renderToStaticMarkup(<SystemPanel />);
 

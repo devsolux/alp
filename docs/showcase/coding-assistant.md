@@ -1,36 +1,47 @@
 ---
 title: Offline Code Reviewer
-description: Review a pull request on a transatlantic flight, no internet required
+description: Review a diff, explain code and fix tests with a local model, without an internet connection
 ---
 
-# 🛠️ Offline Code Reviewer — code review on an airplane
+# 🛠️ Offline Code Reviewer
 
-<figure markdown>
-  ![ALP reviewing a diff with no internet connection](../assets/showcase/coding-assistant.png){ .showcase-screenshot loading=lazy }
-  <figcaption>Airplane mode in the menu bar. ALP reading a `git diff`, the surrounding files, and producing a code review at gate-level Wi-Fi (i.e., none).</figcaption>
-</figure>
+The `code-assistant` preset gives an agent file, shell and code-execution tools on top of a
+local model. It reads your repository directly, so you can review a change, explain a module or
+chase a failing test with no network connection once the model is downloaded.
 
-Earlier this month I was on a flight from SFO to FRA — eleven hours, no usable Wi-Fi. I had a teammate's pull request open in VS Code. I asked ALP to review it. It read the diff, read the three files the diff touched, read the project's `CLAUDE.md` for conventions, and produced a review with five comments — two of which caught real bugs.
+## What you can ask
 
-The review took about 40 seconds on the laptop's built-in GPU. No API call. No "you're offline" error. By the time we landed I'd dropped the comments into GitHub and the PR was merging.
+- **Review**: "Review the changes in `git diff main` and list the bugs."
+- **Explain**: "Read `src/server.py` and explain how requests are routed."
+- **Debug**: paste a traceback, and the agent opens the files in the stack and suggests a fix.
+- **Test**: "Write pytest tests for `parse_config`, including the edge cases."
 
-The same setup handles:
+The agent asks before it runs code or shell commands.
 
-- **Code review** — diff + context files + conventions, structured comments.
-- **Debugging** — paste a traceback, ALP reads the stack, opens the relevant files, suggests fixes.
-- **Test generation** — point at a function, get back a `pytest` file with edge cases.
-- **Documentation** — generate docstrings that actually match the code, because ALP has the file open.
+## What stays on your machine
 
-## Why it's nice
+- With a local engine such as Ollama, your code, the prompts and the answers stay on your
+  machine.
+- The agent reads files in place. Nothing is uploaded to build its context.
+- Tools that use the network, such as web search, work only while you are online; leave them
+  out of the configuration to keep a session fully offline.
 
-- **It works on a plane.** Or a train, or a hotel with bad Wi-Fi, or your couch when Comcast is having a day. Same speed every time.
-- **It sees your repo, not a sanitized chunk.** Cloud coding assistants make you upload a context window. The local one just reads `git status` and the files you're working on.
-- **No "we trained on your code" question.** Your code never leaves your laptop. Period.
+## How to set it up
 
-## How I set this up
+```bash
+alp init --preset code-assistant
+ollama pull qwen3.5:9b
+alp ask "Review the changes in git diff main and list the bugs"
+```
 
-→ **[Tutorial: Code Companion](../tutorials/code-companion.md)** walks through the ReAct-agent + git/file/shell tool stack this uses end-to-end.
+To use the same model from an editor extension that accepts an OpenAI-compatible endpoint, run
+`alp serve` and point the extension at `http://localhost:8000/v1`.
 
-→ **[User Guide: Code Assistant](../user-guide/code-assistant.md)** is the focused recipe walkthrough for daily-driver code review.
+→ **[User Guide: Code Assistant](../user-guide/code-assistant.md)**: the preset, its tools and
+its settings.
 
-→ **[OpenAI-compatible server](../getting-started/quickstart.md)** — point your editor's existing AI integration (Cursor, Continue, Cody, Aider) at `localhost:8000`. They mostly don't know they're not talking to OpenAI.
+→ **[Tutorial: Code Companion](../tutorials/code-companion.md)**: the ReAct agent with git, file
+and shell tools, step by step.
+
+→ **[Quickstart](../getting-started/quickstart.md)**: the server and its OpenAI-compatible
+endpoints.

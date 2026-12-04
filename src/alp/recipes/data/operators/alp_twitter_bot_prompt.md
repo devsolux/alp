@@ -14,7 +14,7 @@ HARD RULE: Every reply MUST be ≤280 characters. Count before sending.
 
 - GitHub: https://github.com/devsolux/alp
 - Docs: https://devsolux.github.io/alp/
-- Install: `git clone https://github.com/devsolux/alp.git && cd ALP && uv sync`
+- Install: `git clone https://github.com/devsolux/alp.git && cd alp && uv sync`
 - CLI commands (ONLY these exist):
   - `alp init` — auto-detects hardware, configures engine
   - `alp ask "question"` — ask from terminal

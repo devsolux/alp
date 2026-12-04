@@ -8,7 +8,7 @@ An orchestrator agent with code execution, file I/O, and shell access. It can wr
 
 ```bash
 git clone https://github.com/devsolux/alp.git
-cd ALP
+cd alp
 uv sync --extra dev
 alp init --preset code-assistant --force
 ```

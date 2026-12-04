@@ -222,5 +222,5 @@ This project follows the [Contributor Covenant Code of Conduct](CODE_OF_CONDUCT.
 
 ## Questions?
 
-- Open a [Discussion](https://github.com/devsolux/alp/discussions) for questions and help
+- Open an [issue](https://github.com/devsolux/alp/issues) for questions and help
 - Check the [documentation](https://devsolux.github.io/alp/) for guides and API reference

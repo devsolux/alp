@@ -7,7 +7,7 @@ ALP includes a launchd property list (plist) for running the API server as a bac
 Before installing the service, ensure that ALP is installed and the `alp` command is available at `/usr/local/bin/alp`. If you installed via `uv` or `pip` with a different prefix, adjust the path in the plist accordingly.
 
 ```bash
-git clone https://github.com/devsolux/alp.git && cd ALP && uv sync --extra server
+git clone https://github.com/devsolux/alp.git && cd alp && uv sync --extra server
 which alp  # Verify the installation path
 ```
 

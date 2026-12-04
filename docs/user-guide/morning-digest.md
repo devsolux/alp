@@ -8,7 +8,7 @@ A personalized daily briefing that collects data from your connected services, s
 
 ```bash
 git clone https://github.com/devsolux/alp.git
-cd ALP
+cd alp
 uv sync --extra dev
 ```
 

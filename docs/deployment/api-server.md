@@ -8,7 +8,7 @@ The server requires the `[server]` extra (FastAPI + uvicorn):
 
 ```bash
 git clone https://github.com/devsolux/alp.git
-cd ALP
+cd alp
 uv sync --extra server
 ```
 

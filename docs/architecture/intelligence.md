@@ -1,6 +1,6 @@
 # Intelligence Primitive
 
-The Intelligence primitive represents **the model** — its identity, weights, quantization format, fallback chain, and the catalog of well-known models with detailed metadata. It no longer contains routing logic; query analysis and model selection have moved to the [Learning primitive](learning.md).
+The Intelligence primitive represents **the model** — its identity, weights, quantization format, fallback chain, and the catalog of well-known models with detailed metadata. Routing is not part of it: query analysis and model selection belong to the [Learning primitive](learning.md).
 
 ---
 
