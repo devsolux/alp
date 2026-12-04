@@ -2,8 +2,18 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from xml.sax.saxutils import escape
 
 LAUNCHD_LABEL = "com.devsolux.alp.gateway"
+
+
+def launchd_log_path() -> Path:
+    """The file the launchd job writes the gateway's output to.
+
+    launchd does not expand ``~``, so the plist gets this absolute path.
+    """
+    return Path.home() / "Library" / "Logs" / f"{LAUNCHD_LABEL}.log"
+
 
 SYSTEMD_TEMPLATE = """\
 [Unit]
@@ -38,6 +48,10 @@ LAUNCHD_TEMPLATE = """\
     <true/>
     <key>KeepAlive</key>
     <true/>
+    <key>StandardOutPath</key>
+    <string>{log}</string>
+    <key>StandardErrorPath</key>
+    <string>{log}</string>
 </dict>
 </plist>
 """
@@ -52,8 +66,15 @@ def generate_systemd_service(output: Path | None = None) -> str:
 
 
 def generate_launchd_plist(output: Path | None = None) -> str:
-    content = LAUNCHD_TEMPLATE.format(label=LAUNCHD_LABEL, python=sys.executable)
+    log = launchd_log_path()
+    content = LAUNCHD_TEMPLATE.format(
+        label=LAUNCHD_LABEL,
+        python=escape(sys.executable),
+        log=escape(str(log)),
+    )
     if output:
         output.parent.mkdir(parents=True, exist_ok=True)
         output.write_text(content)
+        # launchd creates the log file but not its folder.
+        log.parent.mkdir(parents=True, exist_ok=True)
     return content

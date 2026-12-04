@@ -7,7 +7,7 @@ from pathlib import Path
 
 import click
 
-from alp.daemon.service import LAUNCHD_LABEL
+from alp.daemon.service import LAUNCHD_LABEL, launchd_log_path
 
 
 @click.group()
@@ -97,7 +97,7 @@ def logs() -> None:
     import platform as plat
 
     if plat.system() == "Darwin":
-        click.echo(f"Check ~/Library/Logs/{LAUNCHD_LABEL}.log")
+        click.echo(f"Check {launchd_log_path()}")
     else:
         subprocess.run(
             ["journalctl", "--user", "-u", "alp-gateway", "-f"],

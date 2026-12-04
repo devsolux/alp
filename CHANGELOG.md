@@ -137,6 +137,9 @@ These changes break existing setups. Each entry gives the upgrade step.
 
 ### Fixed
 
+- Gateway on macOS: the launchd job writes its output and errors to
+  `~/Library/Logs/com.devsolux.alp.gateway.log`, the file `alp gateway logs` names. Before, the
+  job had no log file. Run `alp gateway start --install` again to pick up the change.
 - Server:
   - `.docx` uploads work without `python-docx`, a batch with an unreadable file stores
     nothing, and parsing runs off the event loop.
