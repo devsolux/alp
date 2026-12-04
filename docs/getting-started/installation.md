@@ -117,7 +117,7 @@ The app connects to `http://localhost:8000` automatically.
 
 ```bash
 git clone https://github.com/devsolux/alp.git
-cd alp/desktop
+cd alp/frontend
 npm install
 npm run tauri build
 ```

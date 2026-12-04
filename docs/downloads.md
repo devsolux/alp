@@ -95,7 +95,7 @@ The backend (Ollama, Python API server, inference) runs separately on your machi
 
 ```bash
 git clone https://github.com/devsolux/alp.git
-cd alp/desktop
+cd alp/frontend
 npm install
 npm run tauri build
 ```
