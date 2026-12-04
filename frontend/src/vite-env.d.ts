@@ -9,3 +9,6 @@ interface ImportMetaEnv {
 interface ImportMeta {
   readonly env: ImportMetaEnv;
 }
+
+/** The release version from package.json, set by `define` in vite.config.ts. */
+declare const __APP_VERSION__: string;

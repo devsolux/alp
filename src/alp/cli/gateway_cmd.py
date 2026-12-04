@@ -7,6 +7,8 @@ from pathlib import Path
 
 import click
 
+from alp.daemon.service import LAUNCHD_LABEL
+
 
 @click.group()
 def gateway() -> None:
@@ -30,7 +32,7 @@ def start(install: bool) -> None:
         )
 
         if plat.system() == "Darwin":
-            plist_path = Path.home() / "Library/LaunchAgents/com.alp.gateway.plist"
+            plist_path = Path.home() / f"Library/LaunchAgents/{LAUNCHD_LABEL}.plist"
             generate_launchd_plist(plist_path)
             click.echo(f"Wrote {plist_path}")
             subprocess.run(
@@ -61,7 +63,7 @@ def stop() -> None:
 
     if plat.system() == "Darwin":
         subprocess.run(
-            ["launchctl", "remove", "com.alp.gateway"],
+            ["launchctl", "remove", LAUNCHD_LABEL],
             check=False,
         )
     else:
@@ -79,7 +81,7 @@ def status() -> None:
 
     if plat.system() == "Darwin":
         subprocess.run(
-            ["launchctl", "list", "com.alp.gateway"],
+            ["launchctl", "list", LAUNCHD_LABEL],
             check=False,
         )
     else:
@@ -95,7 +97,7 @@ def logs() -> None:
     import platform as plat
 
     if plat.system() == "Darwin":
-        click.echo("Check ~/Library/Logs/com.alp.gateway.log")
+        click.echo(f"Check ~/Library/Logs/{LAUNCHD_LABEL}.log")
     else:
         subprocess.run(
             ["journalctl", "--user", "-u", "alp-gateway", "-f"],

@@ -275,7 +275,7 @@ dev-tag: ## Create the next vX.Y.Z.devN tag at HEAD (PUSH=1 pushes it and starts
 clone-stats: ## Fetch GitHub clone traffic into .github/clone-stats/ (needs gh auth)
 	$(PY_TOOL) scripts/ci/clone-stats.py
 
-LAUNCHD_LABEL := com.alp.ci-audit
+LAUNCHD_LABEL := com.devsolux.alp.ci-audit
 LAUNCHD_PLIST := $(HOME)/Library/LaunchAgents/$(LAUNCHD_LABEL).plist
 launchd-install: ## Schedule a weekly local audit + security run (macOS launchd)
 	@mkdir -p $(HOME)/Library/LaunchAgents $(HOME)/Library/Logs/alp-ci

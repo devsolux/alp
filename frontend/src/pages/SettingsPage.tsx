@@ -38,6 +38,7 @@ import {
   type MemoryStats,
 } from '../lib/api';
 import { isAutoUpdateDisabled, setAutoUpdateDisabled, useDesktopUpdate } from '../lib/desktop-update';
+import { AboutCard } from '@/components/AboutCard';
 
 const CLOUD_KEY_STATUS_CHANGED = 'alp-cloud-key-status-changed';
 
@@ -988,32 +989,7 @@ export function SettingsPage() {
             </SettingRow>
           </Section>
 
-          {/* About */}
-          <Section title="About">
-            <div className="text-sm" style={{ color: 'var(--color-text-secondary)' }}>
-              <p>
-                <span className="font-semibold" style={{ color: 'var(--color-text)' }}>ALP</span> — Programming abstractions for on-device AI.
-              </p>
-              <div className="flex gap-3 mt-3 text-xs">
-                <a
-                  href="https://github.com/devsolux/alp"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  style={{ color: 'var(--color-accent)' }}
-                >
-                  Source code
-                </a>
-                <a
-                  href="https://devsolux.github.io/alp/"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  style={{ color: 'var(--color-accent)' }}
-                >
-                  Documentation
-                </a>
-              </div>
-            </div>
-          </Section>
+          <AboutCard />
         </div>
       </div>
     </div>

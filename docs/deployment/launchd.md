@@ -18,8 +18,8 @@ Also ensure that an inference engine (such as Ollama) is running and accessible 
 Copy the plist file to `~/Library/LaunchAgents` and load it:
 
 ```bash
-cp deploy/launchd/com.alp.plist ~/Library/LaunchAgents/
-launchctl load ~/Library/LaunchAgents/com.alp.plist
+cp deploy/launchd/com.devsolux.alp.plist ~/Library/LaunchAgents/
+launchctl load ~/Library/LaunchAgents/com.devsolux.alp.plist
 ```
 
 The service starts immediately (due to `RunAtLoad`) and will automatically restart at each login.
@@ -38,7 +38,7 @@ Verify it is running:
 launchctl list | grep alp
 ```
 
-You should see a line with the PID and the label `com.alp`. A `0` in the status column indicates the service is running normally.
+You should see a line with the PID and the label `com.devsolux.alp`. A `0` in the status column indicates the service is running normally.
 
 Confirm the server is responding:
 
@@ -48,7 +48,7 @@ curl http://localhost:8000/health
 
 ## Plist Reference
 
-The provided plist file at `deploy/launchd/com.alp.plist`:
+The provided plist file at `deploy/launchd/com.devsolux.alp.plist`:
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
@@ -57,7 +57,7 @@ The provided plist file at `deploy/launchd/com.alp.plist`:
 <plist version="1.0">
 <dict>
     <key>Label</key>
-    <string>com.alp</string>
+    <string>com.devsolux.alp</string>
     <key>ProgramArguments</key>
     <array>
         <string>/usr/local/bin/alp</string>
@@ -90,7 +90,7 @@ The provided plist file at `deploy/launchd/com.alp.plist`:
 
 | Key                  | Value                          | Description                                                                                          |
 |----------------------|--------------------------------|------------------------------------------------------------------------------------------------------|
-| `Label`              | `com.alp`               | Unique identifier for the service. Used with `launchctl` commands to manage the service.             |
+| `Label`              | `com.devsolux.alp`             | Unique identifier for the service. Used with `launchctl` commands to manage the service.             |
 | `ProgramArguments`   | `["/usr/local/bin/alp", "serve", "--host", "127.0.0.1", "--port", "8000"]` | The command and arguments to execute. Binds loopback by default; see the note above to expose on the LAN with an API key. |
 | `RunAtLoad`          | `true`                         | Start the service immediately when the plist is loaded (and on each login).                          |
 | `KeepAlive`          | `true`                         | Automatically restart the service if it exits for any reason. launchd monitors the process and relaunches it. |
@@ -130,10 +130,10 @@ tail -f /tmp/alp.stdout.log /tmp/alp.stderr.log
 
 ```bash
 # Load the service (starts it due to RunAtLoad)
-launchctl load ~/Library/LaunchAgents/com.alp.plist
+launchctl load ~/Library/LaunchAgents/com.devsolux.alp.plist
 
 # Unload the service (stops it and prevents it from starting at login)
-launchctl unload ~/Library/LaunchAgents/com.alp.plist
+launchctl unload ~/Library/LaunchAgents/com.devsolux.alp.plist
 ```
 
 ### Starting and Stopping
@@ -142,10 +142,10 @@ If the service is loaded but you want to manually stop or start it without unloa
 
 ```bash
 # Stop the service
-launchctl stop com.alp
+launchctl stop com.devsolux.alp
 
 # Start the service
-launchctl start com.alp
+launchctl start com.devsolux.alp
 ```
 
 !!! warning
@@ -164,7 +164,7 @@ The output columns are:
 |--------|----------------------------------------------------------------|
 | PID    | Process ID (or `-` if not running)                             |
 | Status | Last exit status (`0` = normal)                                |
-| Label  | The service label (`com.alp`)                           |
+| Label  | The service label (`com.devsolux.alp`)                         |
 
 ## Configuration Changes
 
@@ -239,8 +239,8 @@ If `alp` is installed in a virtual environment or a non-standard location, updat
 After editing the plist file, unload and reload the service:
 
 ```bash
-launchctl unload ~/Library/LaunchAgents/com.alp.plist
-launchctl load ~/Library/LaunchAgents/com.alp.plist
+launchctl unload ~/Library/LaunchAgents/com.devsolux.alp.plist
+launchctl load ~/Library/LaunchAgents/com.devsolux.alp.plist
 ```
 
 ## System-Wide Installation
@@ -252,9 +252,9 @@ The instructions above install the service as a **user agent** (runs only when y
 3. Optionally add a `UserName` key to run as a specific user.
 
 ```bash
-sudo cp deploy/launchd/com.alp.plist /Library/LaunchDaemons/
-sudo chown root:wheel /Library/LaunchDaemons/com.alp.plist
-sudo launchctl load /Library/LaunchDaemons/com.alp.plist
+sudo cp deploy/launchd/com.devsolux.alp.plist /Library/LaunchDaemons/
+sudo chown root:wheel /Library/LaunchDaemons/com.devsolux.alp.plist
+sudo launchctl load /Library/LaunchDaemons/com.devsolux.alp.plist
 ```
 
 !!! note

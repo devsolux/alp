@@ -130,7 +130,7 @@ inherit it:
 |------------------------|-----------------|
 | CLI (`alp ask`, `alp chat`) | Your terminal (Terminal, iTerm, Warp) |
 | Desktop app | `ALP.app`, which spawns `alp serve` beneath it |
-| launchd (`deploy/launchd/com.alp.plist`) | The `alp` binary, as its own entry |
+| launchd (`deploy/launchd/com.devsolux.alp.plist`) | The `alp` binary, as its own entry |
 
 System Settings, then Privacy & Security, then Full Disk Access, then **+**.
 

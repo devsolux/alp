@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Weekly local audit, run by launchd (deploy/launchd/com.alp.ci-audit.plist).
+# Weekly local audit, run by launchd (deploy/launchd/com.devsolux.alp.ci-audit.plist).
 # Replaces the GitHub Actions cron jobs and Dependabot's weekly checks.
 # Override the targets with ALP_SCHEDULED_TARGETS="audit security".
 set -uo pipefail

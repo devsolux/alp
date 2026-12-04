@@ -3,6 +3,8 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+LAUNCHD_LABEL = "com.devsolux.alp.gateway"
+
 SYSTEMD_TEMPLATE = """\
 [Unit]
 Description=ALP Gateway Daemon
@@ -25,7 +27,7 @@ LAUNCHD_TEMPLATE = """\
 <plist version="1.0">
 <dict>
     <key>Label</key>
-    <string>com.alp.gateway</string>
+    <string>{label}</string>
     <key>ProgramArguments</key>
     <array>
         <string>{python}</string>
@@ -50,7 +52,7 @@ def generate_systemd_service(output: Path | None = None) -> str:
 
 
 def generate_launchd_plist(output: Path | None = None) -> str:
-    content = LAUNCHD_TEMPLATE.format(python=sys.executable)
+    content = LAUNCHD_TEMPLATE.format(label=LAUNCHD_LABEL, python=sys.executable)
     if output:
         output.parent.mkdir(parents=True, exist_ok=True)
         output.write_text(content)

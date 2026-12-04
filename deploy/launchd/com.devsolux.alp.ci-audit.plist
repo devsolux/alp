@@ -6,7 +6,7 @@
          loads it into ~/Library/LaunchAgents. Replaces GitHub Actions cron
          jobs and Dependabot: runs `make audit security clone-stats` weekly. -->
     <key>Label</key>
-    <string>com.alp.ci-audit</string>
+    <string>com.devsolux.alp.ci-audit</string>
     <key>ProgramArguments</key>
     <array>
         <string>/bin/bash</string>

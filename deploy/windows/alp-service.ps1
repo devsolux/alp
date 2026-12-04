@@ -4,7 +4,7 @@
 
 .DESCRIPTION
     The Windows equivalent of deploy/systemd/alp.service and
-    deploy/launchd/com.alp.plist.
+    deploy/launchd/com.devsolux.alp.plist.
 
     Registers a per-user scheduled task named "ALP" that starts
     `alp serve` at logon and restarts on failure. Loopback default

@@ -314,7 +314,7 @@ State derivation rules (no separate state file — derived from config + sidecar
 ### 6.4 Daemon integration: deliberately minimal in v1
 
 - Docker handles container restart via `--restart=unless-stopped`. ALP does not babysit.
-- Existing `com.alp.gateway` daemon is unchanged.
+- Existing `com.devsolux.alp.gateway` daemon is unchanged.
 - v1.x hook: `MiningTelemetryCollector` (already shipped in v1, unwired) can be added to the gateway as a 30-second-tick async task.
 - launchd/systemd installation surface (`alp daemon install`) untouched.
 

@@ -8,6 +8,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **Settings → About** is a centered card with the app icon, the version, a short description
+  and links to the repository and the changelog. In the desktop app the links open in the
+  system browser.
+
 ### Changed
 
 These changes break existing setups. Each entry gives the upgrade step.
@@ -49,6 +55,27 @@ These changes break existing setups. Each entry gives the upgrade step.
 - **`desktop.yml` takes no `tag` input.** The input was never read: a dispatch builds the ref it
   runs on.
   - Upgrade: `gh workflow run desktop.yml --ref <tag>` instead of `-f tag=<tag>`.
+- **Desktop bundle identifier is `com.devsolux.alp`.** It was `com.alp.desktop`. The app keeps
+  its webview data, caches and window state in folders named after the identifier, so a build
+  with the new identifier starts with fresh settings. Cloud keys stay in the keychain under
+  `ALP Cloud Keys`.
+  - Upgrade: on macOS, quit the app and delete the old folders:
+    `~/Library/Application Support/com.alp.desktop`, `~/Library/Caches/com.alp.desktop`,
+    `~/Library/WebKit/com.alp.desktop` and `~/Library/Preferences/com.alp.desktop.plist`. On
+    Linux they are `~/.local/share/com.alp.desktop`, `~/.config/com.alp.desktop` and
+    `~/.cache/com.alp.desktop`; on Windows, `%APPDATA%\com.alp.desktop` and
+    `%LOCALAPPDATA%\com.alp.desktop`.
+- **launchd labels use `com.devsolux.alp`.** The server agent is `com.devsolux.alp` (was
+  `com.alp`), the gateway `com.devsolux.alp.gateway` (was `com.alp.gateway`) and the weekly
+  audit `com.devsolux.alp.ci-audit` (was `com.alp.ci-audit`). The plists in `deploy/launchd/`
+  carry the new names.
+  - Upgrade: unload and delete each old agent you installed, then install the new one:
+    - Server: `launchctl unload ~/Library/LaunchAgents/com.alp.plist`, delete that file, and
+      follow [launchd](docs/deployment/launchd.md) with `com.devsolux.alp.plist`.
+    - Gateway: `launchctl remove com.alp.gateway`, delete
+      `~/Library/LaunchAgents/com.alp.gateway.plist`, then `alp gateway start --install`.
+    - Weekly audit: `launchctl bootout gui/$(id -u)/com.alp.ci-audit`, delete
+      `~/Library/LaunchAgents/com.alp.ci-audit.plist`, then `make launchd-install`.
 
 ### Security
 
