@@ -14,7 +14,7 @@ search:
 
 ## What You Can Build
 
-ALP is a modular AI assistant framework. Here's what developers build with it:
+ALP is a local-first framework for building and running AI agents on your own hardware. Here's what developers build with it:
 
 === "Chat with Any Model"
 

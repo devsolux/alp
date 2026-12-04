@@ -1,6 +1,6 @@
 site_name: ALP
 site_url: https://devsolux.github.io/alp/
-site_description: ALP - AI Agents
+site_description: Local-first framework for building and running AI agents on your own hardware.
 site_author: DevSolux
 repo_url: https://github.com/devsolux/alp
 repo_name: devsolux/alp

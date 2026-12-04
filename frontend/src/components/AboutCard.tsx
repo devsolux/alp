@@ -43,8 +43,8 @@ export function AboutCard({ version = __APP_VERSION__ }: { version?: string }) {
       </h3>
       <p className="mt-1 text-xs tabular-nums text-(--color-text-secondary)">Version {version}</p>
       <p className="mt-4 max-w-sm text-sm leading-relaxed text-pretty text-(--color-text-secondary)">
-        Local-first AI agents. ALP runs on your own hardware and calls a cloud model only when you
-        configure one.
+        Local-first AI agents. ALP runs agents on your own hardware and calls a cloud model only when
+        you configure one.
       </p>
       <ul className="mt-6 flex flex-wrap justify-center gap-2">
         {LINKS.map(({ label, href, icon: Icon }) => (

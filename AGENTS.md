@@ -64,7 +64,7 @@ command while iterating and the full target before you hand work back.
 | Manifest versions agree | `make versions` (part of `make lint`) |
 | Everything before a push | `make ci` (lint, tests, Rust, frontend, bats, docs) |
 | Security and supply chain | `make security` (gitleaks, trivy, bandit, semgrep), `make audit` |
-| Everything a commit needs | `make check` (`make ci`, then `make security`) |
+| Release gate | `make check` (`make ci`, then `make security`) |
 
 `make ci` takes several minutes, so run it in the background. `LANGUAGE=en` is
 required because some tests assert on git's English messages. The Makefile
@@ -78,8 +78,9 @@ exports it, but bare `pytest` runs do not.
 - Checks run locally:
   - `make ci` runs as the pre-push hook. `make lint` and gitleaks run as the pre-commit hook.
     Install the hooks with `make hooks`.
-  - `make security` and `make audit` are on demand. `make launchd-install` schedules them
-    weekly.
+  - `make security` and `make audit` are on demand, not a per-commit step. Run them when a
+    dependency, lockfile, Dockerfile or workflow changes, before a release, or when the user
+    asks. `make launchd-install` schedules them weekly.
 - Release workflows keep read-only default permissions, job-level write scopes, actions pinned
   to a full SHA, and concurrency groups.
 
@@ -89,8 +90,16 @@ exports it, but bare `pytest` runs do not.
   targets refuse any other branch, never force-push, never rewrite history and never skip a
   hook.
 - Commit and push with `make github-push GITHUB_COMMIT_MSG='<type>: <what changed>'`: a
-  Conventional Commits subject of at most 72 characters. It runs `make check` before it
-  commits. `make github-pull` integrates `origin/main` by fast-forward or merge.
+  Conventional Commits subject of at most 72 characters. By default it runs `make check`
+  (`make ci`, then `make security`) before it commits. `make github-pull` integrates
+  `origin/main` by fast-forward or merge.
+- Agents push with `make github-push CHECKS='make ci' CHECKS_PASSED='make ci'
+  GITHUB_COMMIT_MSG='...'`. That runs `make ci` once and skips `make security`, and the
+  pre-push hook does not repeat a `make ci` that just passed on the same tree.
+  - Drop the two overrides, so `make security` runs too, only when the change touches
+    dependencies, lockfiles, Dockerfiles, workflows or a release, or when the user asks.
+  - Don't run `make ci`, `make test` or another full gate right before a push: the push runs
+    `make ci` anyway.
 - New repository: `make github-bootstrap` (public; `GITHUB_VISIBILITY=private` for private).
   It refuses when `devsolux/alp` already exists on GitHub; `make github-public` publishes an
   existing repository only when it holds nothing but this checkout's history.
@@ -224,6 +233,8 @@ In short:
    - `make rust` for Rust
    - `make frontend` for the web UI
    - `make desktop-check` for the desktop app
+
+   When the request also asks you to push, skip these gates: the push's `make ci` runs them.
 2. New behaviour has tests, and a fixed bug has a regression test.
 3. User-visible changes are in `CHANGELOG.md` and in the affected page under `docs/`.
 4. Your report says which checks you ran and which you could not run. Never claim a check

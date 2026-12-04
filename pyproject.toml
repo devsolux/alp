@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "ALP"
 dynamic = ["version"]
-description = "ALP — modular AI assistant backend with composable intelligence primitives"
+description = "Local-first framework for building and running AI agents on your own hardware"
 readme = "README.md"
 # Supported range; matches the classifiers (3.13–3.14). The installers derive
 # the interpreter they provision from the upper bound, so keep one.

@@ -1,4 +1,4 @@
-"""ALP — modular AI assistant backend with composable intelligence primitives."""
+"""ALP — a local-first framework for building and running AI agents."""
 
 from __future__ import annotations
 

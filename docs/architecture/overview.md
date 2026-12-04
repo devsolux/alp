@@ -1,13 +1,13 @@
 ---
 title: Architecture Overview
-description: The five-primitive architecture behind ALP — Intelligence, Engine, Agents, Tools, and Learning
+description: The five primitives behind ALP — Intelligence, Engine, Agentic Logic, Memory, and Learning
 search:
   boost: 2
 ---
 
 # Architecture Overview
 
-ALP is a research framework for studying on-device AI systems. Its architecture is organized around **five core abstractions** -- Intelligence, Engine, Agentic Logic, Memory, and Learning -- that work together through trace-driven feedback.
+ALP is a local-first framework for building and running AI agents on your own hardware. Its architecture is organized around **five core abstractions** -- Intelligence, Engine, Agentic Logic, Memory, and Learning -- that work together through trace-driven feedback.
 
 ---
 

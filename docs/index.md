@@ -1,17 +1,16 @@
 ---
 title: ALP
-description: ALP - AI Agents
+description: Local-first framework for building and running AI agents on your own hardware.
 search:
   boost: 2
 hide:
   - navigation
 ---
 
-# ALP - AI Agents
+# ALP
 
 <p class="hero-tagline">
-ALP is a research framework for composable, on-device AI systems.
-Build AI agents that run on your hardware. Cloud APIs are optional.
+Local-first AI agents. ALP runs agents on your own hardware and calls a cloud model only when you configure one.
 </p>
 
 <div class="grid cards" markdown>

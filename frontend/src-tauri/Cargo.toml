@@ -1,10 +1,10 @@
 [package]
 name = "alp-desktop"
 version = "1.0.0"
-description = "ALP Desktop — Native AI assistant with energy monitoring, trace debugging, and learning visualization"
+description = "Desktop app for ALP, the local-first AI agent framework"
 edition = "2024"
 rust-version = "1.100"
-license = "MIT"
+license = "Apache-2.0"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

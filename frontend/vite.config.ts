@@ -34,7 +34,7 @@ export default defineConfig({
       manifest: {
         name: 'ALP',
         short_name: 'ALP',
-        description: 'On-device AI assistant',
+        description: 'Local-first AI agents on your own hardware',
         theme_color: '#161618',
         background_color: '#161618',
         display: 'standalone',

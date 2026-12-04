@@ -5,19 +5,16 @@ from __future__ import annotations
 # "ALP" rendered in the figlet "standard" font. Stored as plain text
 # (no inline Rich markup) so the backslashes in the glyphs don't collide with
 # Rich's [tag] markup or Python raw-string escaping — colour is applied at
-# print time via a style argument. The "standard" font renders a clearly
-# readable capital J (the bottom-left \___/ hook), unlike the cramped prior
-# art where the J read as an I.
+# print time via a style argument.
 _WORDMARK = (
-    "  ___                       _                  _     ",
-    " / _ \\ _ __   ___ _ __     | | __ _ _ ____   _(_)___ ",
-    "| | | | '_ \\ / _ \\ '_ \\ _  | |/ _` | '__\\ \\ / / / __|",
-    "| |_| | |_) |  __/ | | | |_| | (_| | |   \\ V /| \\__ \\",
-    " \\___/| .__/ \\___|_| |_|\\___/ \\__,_|_|    \\_/ |_|___/",
-    "      |_|                                            ",
+    "    _    _     ____  ",
+    "   / \\  | |   |  _ \\ ",
+    "  / _ \\ | |   | |_) |",
+    " / ___ \\| |___|  __/ ",
+    "/_/   \\_\\_____|_|    ",
 )
 
-_TAGLINE = "ALP - AI Agents"
+_TAGLINE = "Local-first AI agents"
 
 
 def print_banner(quiet: bool = False) -> None:
@@ -30,10 +27,10 @@ def print_banner(quiet: bool = False) -> None:
         console = Console()
         for line in _WORDMARK:
             console.print(line, style="bold bright_blue", highlight=False, markup=False)
-        console.print(f"      {_TAGLINE}", style="cyan", highlight=False, markup=False)
+        console.print(_TAGLINE, style="cyan", highlight=False, markup=False)
         console.print()
     except ImportError:
         for line in _WORDMARK:
             print(line)
-        print(f"      {_TAGLINE}")
+        print(_TAGLINE)
         print()

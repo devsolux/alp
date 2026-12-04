@@ -137,6 +137,10 @@ These changes break existing setups. Each entry gives the upgrade step.
 
 ### Fixed
 
+- The desktop crate (`frontend/src-tauri/Cargo.toml`) declares the project's license,
+  Apache-2.0. It said MIT.
+- The CLI startup banner shows the ALP wordmark and the tagline "Local-first AI agents". Its
+  ASCII art spelled "OpenJarvis".
 - Gateway on macOS: the launchd job writes its output and errors to
   `~/Library/Logs/com.devsolux.alp.gateway.log`, the file `alp gateway logs` names. Before, the
   job had no log file. Run `alp gateway start --install` again to pick up the change.

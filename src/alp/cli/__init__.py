@@ -35,7 +35,7 @@ def _should_skip_update_check(ctx: click.Context, argv: list[str]) -> bool:
 
 
 @click.group(
-    help="ALP — modular AI assistant backend",
+    help="ALP — local-first AI agents on your own hardware.",
     invoke_without_command=True,
 )
 @click.version_option(version=alp.__version__, prog_name="alp")
