@@ -2,6 +2,13 @@
 
 {% block extrahead %}
   {{ super() }}
+  {% if config.site_url %}
+  <meta property="og:image" content="{{ config.site_url }}assets/banner.png" />
+  <meta property="og:image:width" content="1280" />
+  <meta property="og:image:height" content="640" />
+  <meta property="og:image:alt" content="ALP: local-first AI agents" />
+  <meta name="twitter:card" content="summary_large_image" />
+  {% endif %}
   {% if config.extra.algolia and config.extra.algolia.app_id and config.extra.algolia.api_key and config.extra.algolia.index_name %}
   <script>
     window.__DOCSEARCH_CONFIG__ = {

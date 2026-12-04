@@ -1,6 +1,7 @@
 import type { MouseEvent } from 'react';
 import { ArrowUpRight, FolderGit2, ScrollText, type LucideIcon } from 'lucide-react';
 import { toast } from 'sonner';
+import { AppIcon } from '@/components/AppIcon';
 import { isTauri, openExternalUrl } from '@/lib/api';
 
 export const REPOSITORY_URL = 'https://github.com/devsolux/alp';
@@ -30,14 +31,7 @@ export function AboutCard({ version = __APP_VERSION__ }: { version?: string }) {
       aria-labelledby="about-alp-title"
       className="flex flex-col items-center rounded-xl border border-(--color-border) bg-(--color-surface) px-6 py-10 text-center"
     >
-      <img
-        src={`${import.meta.env.BASE_URL}pwa-192x192.png`}
-        alt=""
-        width={80}
-        height={80}
-        draggable={false}
-        className="size-20 rounded-[22%] shadow-[0_8px_28px_var(--color-accent-glow)]"
-      />
+      <AppIcon size={80} className="shadow-[0_8px_28px_var(--color-accent-glow)]" />
       <h3 id="about-alp-title" className="mt-5 text-2xl font-semibold tracking-tight text-(--color-text)">
         ALP
       </h3>

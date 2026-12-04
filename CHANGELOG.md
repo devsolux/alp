@@ -13,6 +13,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Settings → About** is a centered card with the app icon, the version, a short description
   and links to the repository and the changelog. In the desktop app the links open in the
   system browser.
+- **App icon.** A new icon, a cyan "A" with an agent node on a dark tile, replaces the old
+  artwork everywhere:
+  - the desktop bundles for macOS, Windows and Linux
+  - the PWA icons, now with a maskable icon for Android home screens
+  - the favicon and the Apple touch icon
+  - the docs site's logo and favicon
+  - Settings → About and the first-run setup screen
+
+  On macOS the menu bar shows a template glyph that follows light and dark mode. The README
+  and the docs' link previews show a matching banner.
 
 ### Changed
 

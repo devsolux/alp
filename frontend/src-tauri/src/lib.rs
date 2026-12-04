@@ -3478,8 +3478,19 @@ pub fn run() {
                 .item(&quit)
                 .build()?;
 
-            let _tray = TrayIconBuilder::with_id("main")
-                .icon(app.default_window_icon().unwrap().clone())
+            // The macOS menu bar takes a black template glyph and tints it for
+            // light, dark and highlighted states. Windows and Linux show the
+            // full-colour app icon.
+            #[cfg(target_os = "macos")]
+            let tray = TrayIconBuilder::with_id("main")
+                .icon_templated(tauri::include_image!("icons/tray-template.png"));
+            #[cfg(not(target_os = "macos"))]
+            let tray = match app.default_window_icon() {
+                Some(icon) => TrayIconBuilder::with_id("main").icon(icon.clone()),
+                None => TrayIconBuilder::with_id("main"),
+            };
+
+            let _tray = tray
                 .tooltip("ALP")
                 .menu(&menu)
                 .on_menu_event(move |app, event| match event.id().as_ref() {

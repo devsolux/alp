@@ -1,5 +1,7 @@
 # ALP
 
+![ALP: local-first AI agents](docs/assets/banner.png)
+
 **Local-first AI agents.** ALP runs agents on your own hardware by default and calls a cloud
 model only when you configure one. It bundles the pieces an on-device agent needs: inference
 engines, agents, tools, memory, skills, messaging channels, evaluations that measure energy,
