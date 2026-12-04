@@ -1,0 +1,324 @@
+[build-system]
+requires = ["hatchling>=1.33.0", "hatch-vcs>=0.5.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "ALP"
+dynamic = ["version"]
+description = "ALP — modular AI assistant backend with composable intelligence primitives"
+readme = "README.md"
+# Supported range; matches the classifiers (3.13–3.14). The installers derive
+# the interpreter they provision from the upper bound, so keep one.
+requires-python = ">=3.13,<3.15"
+license = "Apache-2.0"
+authors = [
+    {name = "DevSolux"},
+]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = [
+    # Security floors for dependencies already used by the core integrations.
+    "aiohttp>=3.14.5",
+    "click>=8.5.1",
+    "croniter>=7.0.0",
+    "datasets>=5.2.0",
+    "ddgs>=9.16.1",
+    "httpx>=0.28.1",
+    "filelock>=4.3.2",
+    "fsspec>=2026.9.0",
+    "lxml>=6.2.1",
+    "multidict>=7.2.1",
+    "openai>=3.63.0",
+    "nvidia-ml-py>=13.615.71",
+    # Process identity and descendant cleanup for the source-checkout GUI.
+    "psutil>=7.2.2",
+    "python-telegram-bot>=22.8",
+    "rich>=15.0.0",
+    "pygments>=2.21.0",
+    "requests>=2.34.2",
+    "urllib3>=2.8.0",
+    "tomlkit>=0.15.3",
+    # IANA time-zone fallback for Windows and minimal container images.
+    "tzdata>=2026.6",
+    "websockets>=17.4",
+]
+
+[project.optional-dependencies]
+dev = [
+    "maturin>=1.16.0",
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "pytest-cov>=7.1.0",
+    "pytest-xdist>=3.8.0",
+    "respx>=0.23.1",
+    "ruff>=0.17.6",
+    "pre-commit>=4.7.0",
+]
+inference-mlx = ["mlx-lm>=0.32.2; sys_platform == 'darwin'"]
+# 0.32+ carries the fixes for the 0.31 security advisories.
+inference-vllm = ["vllm>=0.33.0"]
+inference-cloud = [
+    "openai>=3.63.0",
+    "anthropic>=2.17.0",
+]
+inference-google = [
+    "google-genai>=3.7.0",
+]
+# Exact security pin covering the LiteLLM command-injection advisories.
+# Avoid 1.82.7/1.82.8, which were affected by the March supply-chain incident.
+inference-litellm = ["litellm==1.109.1"]
+inference-gemma = ["pygemma>=0.1.3.post3"]
+tools-search = [
+    "tavily-python>=0.8.5",
+    "ddgs>=9.16.1",
+]
+memory-faiss = [
+    "faiss-cpu>=1.16.0",
+    "sentence-transformers>=6.3.0",
+    "numpy>=2.4.6",
+]
+memory-colbert = [
+    "colbert-ai>=0.2.22",
+    "torch>=2.14.0",
+]
+memory-pdf = ["pdfplumber>=0.11.11"]
+memory-bm25 = ["rank-bm25>=0.2.2"]
+server = [
+    "fastapi>=0.136.3",
+    "uvicorn>=0.55.0",
+    "pydantic>=2.14.4",
+    "python-multipart>=0.0.34",
+]
+desktop = [
+    "fastapi>=0.136.3",
+    "uvicorn>=0.55.0",
+    "pydantic>=2.14.4",
+    "python-multipart>=0.0.34",
+    "faster-whisper>=1.2.1",
+    # faster-whisper 1.2.1 passes metadata_errors to av.open(), which PyAV 19 removed (#1077).
+    "av>=18.1.1,<19",
+    # 1.24+ dropped macOS x86_64 wheels (arm64-only from 1.24.0 on), leaving
+    # Intel Macs with no installable wheel; 1.23.2 is the last universal one.
+    "onnxruntime<1.24; sys_platform == 'darwin' and platform_machine == 'x86_64'",
+    "numpy>=2.4.6",
+    "sounddevice>=0.5.6",
+    "soundfile>=0.14.0",
+]
+# Local neural TTS. Kokoro pulls spacy/misaki for G2P; espeak-ng must also be
+# present on PATH (brew install espeak-ng) for out-of-dictionary words.
+voice = [
+    "kokoro>=0.9.4",
+    "soundfile>=0.14.0",
+    "sounddevice>=0.5.6",  # play_wav / record_until_silence in speech/voice_io.py
+    "numpy>=2.4.6",
+]
+openhands = ["openhands-sdk>=1.63.0"]
+# Apple Foundation Models (on-device AFM 3). Needs an Apple Silicon Mac on
+# macOS 26+ with Apple Intelligence enabled. The SDK compiles Swift bindings
+# at install time, so a full Xcode is required -- Command Line Tools alone
+# fail:
+#   DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
+#       uv pip install -e '.[afm]'
+# 0.2.1 is the floor: it added SystemLanguageModel.context_size and
+# token_count, which the engine uses for token accounting.
+afm = ["apple-fm-sdk>=0.2.2; sys_platform == 'darwin'"]
+gpu-metrics = ["pynvml>=13.0.1"]
+energy-amd = ["amdsmi>=27.2.0"]
+# `zeus-ml[apple]` was the previous spelling and never worked: zeus-ml has no
+# `apple` extra, and its `zeus.device.soc` package (which wraps this library)
+# landed on master after the last zeus release, so no published zeus-ml
+# contains it. Depend on the underlying IOReport extension directly.
+energy-apple = ["zeus-apple-silicon>=1.1.0; sys_platform == 'darwin'"]
+energy-all = [
+    "pynvml>=13.0.1",
+    "amdsmi>=27.2.0",
+    "zeus-apple-silicon>=1.1.0; sys_platform == 'darwin'",
+]
+orchestrator-training = ["torch>=2.14.0", "transformers>=5.20.2"]
+learning-dspy = ["dspy>=3.5.0"]
+learning-gepa = ["gepa>=0.1.4"]
+channel-telegram = ["python-telegram-bot>=22.8"]
+channel-discord = ["discord.py>=2.7.1"]
+channel-slack = ["slack-sdk>=3.48.0"]
+channel-line = ["line-bot-sdk>=3.27.0"]
+channel-viber = ["viberbot>=1.0.12"]
+channel-messenger = ["pymessenger>=0.0.7"]
+channel-reddit = ["praw>=8.0.3"]
+channel-mastodon = ["Mastodon.py>=2.4.0"]
+channel-xmpp = ["slixmpp>=1.18.0"]
+channel-rocketchat = ["rocketchat-API>=3.8.1"]
+channel-zulip = ["zulip>=0.9.1"]
+channel-twitter = ["httpx>=0.28.1"]
+channel-twitch = ["twitchio>=3.3.2"]
+channel-nostr = ["pynostr>=0.7.0"]
+channel-twilio = ["twilio>=9.14.0"]
+channel-gmail = [
+    "google-api-python-client>=2.203.0",
+    "google-auth-oauthlib>=1.5.0",
+    "google-auth-httplib2>=0.4.4",
+]
+browser = ["playwright>=1.65.3"]
+media = ["openai>=3.63.0"]
+mining-pearl-vllm = ["docker>=7.2.0", "httpx>=0.28.1"]
+pdf = ["pdfplumber>=0.11.11"]
+security-signing = ["cryptography>=51.0.0"]
+sandbox-wasm = ["wasmtime>=51.0.0"]
+sandbox-docker = ["docker>=7.2.0"]
+dashboard = ["textual>=8.2.8"]
+speech = [
+    "faster-whisper>=1.2.1",
+    # faster-whisper 1.2.1 passes metadata_errors to av.open(), which PyAV 19 removed (#1077).
+    "av>=18.1.1,<19",
+    # Same Intel Mac floor as the desktop extra above.
+    "onnxruntime<1.24; sys_platform == 'darwin' and platform_machine == 'x86_64'",
+    "numpy>=2.4.6",
+    "sounddevice>=0.5.6",
+    "soundfile>=0.14.0",
+]
+speech-deepgram = ["deepgram-sdk>=7.21.0"]
+eval-wandb = ["wandb>=0.31.3"]
+eval-sheets = ["gspread>=6.2.1", "google-auth>=2.63.2"]
+mining-pearl-cpu = [
+    # Pearl Python packages (py-pearl-mining, miner-base, pearl-gateway) are
+    # not on PyPI yet. They are installed at first `mine init` via the
+    # build-from-pin path in src/alp/mining/_install.py:build_from_pin().
+    # When Pearl publishes wheels, replace the line below with version pins.
+    #
+    # The extra remains as a feature-flag namespace so users can run
+    # `uv sync --extra mining-pearl-cpu` to opt-in (it succeeds with no
+    # additional resolution today; the actual install happens on demand).
+]
+framework-comparison = ["polars>=2.2.0"]
+docs = [
+    "mkdocs>=1.6.1",
+    "mkdocs-material>=9.8.2",
+    "mkdocstrings[python]>=1.0.8",
+    "mkdocs-gen-files>=0.6.1",
+    "mkdocs-literate-nav>=0.6.3",
+]
+
+[project.urls]
+Homepage = "https://github.com/devsolux/alp"
+Documentation = "https://devsolux.github.io/alp/"
+Repository = "https://github.com/devsolux/alp"
+Issues = "https://github.com/devsolux/alp/issues"
+
+[project.scripts]
+alp = "alp.cli:main"
+alp-eval = "alp.evals.cli:main"
+
+# Version is derived from git tags by hatch-vcs (see #526). For source/editable
+# checkouts this yields the true `git describe` version (e.g. 1.0.3.dev109+g<sha>)
+# rather than a stale static string. CI release builds override this with
+# SETUPTOOLS_SCM_PRETEND_VERSION so the published version equals the pushed tag.
+#
+# setuptools_scm cannot bump custom `.devN` tags (only `.dev0`), so the autotag
+# `vX.Y.Z.devN` tags are deliberately EXCLUDED from version derivation here; the
+# base is taken from the latest plain release tag (vX.Y.Z) and the dev distance
+# is computed from commit count since that release.
+[tool.hatch.version]
+source = "vcs"
+
+[tool.hatch.version.raw-options]
+tag_regex = '^v(?P<version>[0-9]+\.[0-9]+\.[0-9]+)$'
+git_describe_command = [
+    "git", "describe", "--dirty", "--tags", "--long",
+    "--match", "v[0-9]*", "--exclude", "*dev*", "--exclude", "*rc*", "--exclude", "desktop-*",
+]
+# Builds without a git checkout (e.g. the `COPY src/ src/` Docker stages, which
+# never include .git) can't run `git describe`, so they report the current
+# release line. Bump this together with each vX.Y.Z tag. Such builds can inject
+# the exact version via SETUPTOOLS_SCM_PRETEND_VERSION.
+fallback_version = "1.0.0"
+
+[tool.uv.sources]
+alp-rust = { path = "rust/crates/alp-python" }
+
+[tool.hatch.build.targets.sdist]
+# Tauri release bundles carry these executables; Python source distributions
+# must not duplicate platform binaries on every PyPI release.
+exclude = [
+    "/desktop/src-tauri/binaries",
+    "/frontend/src-tauri/binaries",
+]
+# The publishing workflow builds this UI before packaging. Keep its generated
+# files even though the directory is intentionally ignored by Git.
+artifacts = ["/src/alp/server/static/**"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/alp"]
+artifacts = ["/src/alp/server/static/**"]
+exclude = [
+    "/src/alp/agents/claude_code_runner",
+]
+
+[tool.hatch.build.targets.wheel.force-include]
+"src/alp/agents/claude_code_runner/index.mjs" = "_node_modules/claude_code_runner/index.mjs"
+"src/alp/agents/claude_code_runner/package.json" = "_node_modules/claude_code_runner/package.json"
+"src/alp/channels/whatsapp_baileys_bridge" = "_node_modules/whatsapp_baileys_bridge"
+"scripts/install" = "_install_scripts"
+"deploy/windows" = "_deploy/windows"
+# Starter presets for `alp init --preset` live outside the package in the
+# source tree; bundle a copy so installed wheels can find them.
+"configs/alp/examples" = "alp/presets"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "amd: requires AMD GPU",
+    "apple: requires Apple Silicon",
+    "cloud: requires cloud API keys",
+    "docker: requires a working Docker daemon (no GPU required)",
+    "live: requires running inference engine",
+    "macos15: requires macOS 15+ (Sequoia) for Apple FM",
+    "live_channel: requires real channel credentials (env vars)",
+    "nvidia: requires NVIDIA GPU",
+    "slow: long-running test",
+    "hub: downloads real datasets from the HuggingFace Hub at runtime; excluded from the default CI lane (run with -m hub)",
+    "live_external: requires HERMES_AGENT_PATH and OPENCLAW_PATH; spawns real foreign-framework subprocesses",
+    "modal: requires Modal token + network; runs real swebench harness on Modal",
+]
+
+[tool.ruff]
+target-version = "py313"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+# UP (pyupgrade) keeps syntax on the requires-python baseline: builtin generics,
+# `X | None`, `datetime.UTC`, collections.abc imports, PEP 695 generics.
+select = ["E", "F", "I", "W", "UP"]
+# UP042 would turn `class X(str, Enum)` into StrEnum, which changes str()/format()
+# output of members that are serialized as values.
+ignore = ["UP042"]
+
+[tool.ruff.lint.per-file-ignores]
+"src/alp/evals/datasets/*.py" = ["E501"]
+"src/alp/evals/scorers/*.py" = ["E501"]
+# hybrid/ is research code with long prompt strings and paradigm-specific
+# config dicts — same relaxation as evals research code above. The ``**`` glob
+# also covers subpackages (e.g. hybrid/skillorchestra/), which the prior
+# ``hybrid/*.py`` glob missed.
+"src/alp/agents/hybrid/**/*.py" = ["E501"]
+# research_loop.py carries long prompt strings too (documented in CLAUDE.md);
+# the ignore was missing here.
+"src/alp/agents/research_loop.py" = ["E501"]
+
+[dependency-groups]
+dev = [
+    "maturin>=1.16.0",
+]
+# alp_rust is the native PyO3 extension, built from the local Rust
+# workspace. It lives in a uv dependency group (PEP 735) — not the published
+# `desktop` extra — so `uv sync --group desktop-native` builds it from source
+# for the desktop app, while `pip install alp[desktop]` from PyPI does
+# NOT try to resolve alp-rust from PyPI, where it isn't published
+# (dependency groups are excluded from wheel metadata). See #584 / #615.
+desktop-native = [
+    "alp-rust",
+]

@@ -1,0 +1,24 @@
+[package]
+name = "alp-agents"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+alp-core = { path = "../alp-core" }
+alp-engine = { path = "../alp-engine" }
+alp-tools = { path = "../alp-tools" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+regex = { workspace = true }
+sha2 = { workspace = true }
+parking_lot = { workspace = true }
+rig-core = { workspace = true }
+rig-agent = { workspace = true }
+async-trait = { workspace = true }
+tokio = { workspace = true }
+
+[lints]
+workspace = true

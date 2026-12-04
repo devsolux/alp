@@ -1,0 +1,23 @@
+{
+  "name": "alp-whatsapp-baileys-bridge",
+  "version": "0.1.0",
+  "description": "Node.js bridge between ALP and WhatsApp via Baileys",
+  "type": "module",
+  "main": "src/bridge.ts",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "start": "node src/bridge.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@whiskeysockets/baileys": "^7.0.1",
+    "qrcode-terminal": "^0.12.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.4",
+    "@types/qrcode-terminal": "^0.12.2",
+    "typescript": "^7.0.2"
+  }
+}

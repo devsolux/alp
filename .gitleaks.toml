@@ -1,0 +1,39 @@
+# gitleaks configuration for `make secrets` and the pre-commit hook.
+# Uses the built-in rule set; only dependency and build output trees are
+# skipped (they matter when scanning a working tree outside git).
+title = "alp"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Dependencies, virtualenvs, build outputs and local reports"
+paths = [
+  '''(^|/)\.venv[^/]*/''',
+  '''(^|/)node_modules/''',
+  '''(^|/)target/''',
+  '''(^|/)site/''',
+  '''(^|/)frontend/dist/''',
+  '''(^|/)src/alp/server/static/''',
+  '''(^|/)\.ci-reports/''',
+  '''(^|/)(\.pytest_cache|\.ruff_cache|__pycache__)/''',
+]
+
+# Secret-detection tests, eval datasets and docs whose fixtures look like
+# credentials on purpose. Reviewed 2026-12-03: every match was synthetic
+# (sequential `abc123def456…` keys, `sk_test_`, a `{"sub": "1234"}` JWT).
+# Exact files only; add a file here only after checking each match.
+[[allowlists]]
+description = "Reviewed synthetic credential fixtures"
+paths = [
+  '''^docs/user-guide/security\.md$''',
+  '''^src/alp/evals/datasets/research_mining\.py$''',
+  '''^src/alp/evals/datasets/security_scanner\.py$''',
+  '''^tests/security/test_boundary_guard\.py$''',
+  '''^tests/security/test_guardrails\.py$''',
+  '''^tests/security/test_log_sanitization\.py$''',
+  '''^tests/security/test_scanner\.py$''',
+  '''^tests/security/test_taint\.py$''',
+  '''^tests/server/test_webhook_routes\.py$''',
+  '''^tests/tools/test_fx_macro\.py$''',
+]

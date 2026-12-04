@@ -1,0 +1,78 @@
+[package]
+name = "alp-desktop"
+version = "1.0.0"
+description = "ALP Desktop — Native AI assistant with energy monitoring, trace debugging, and learning visualization"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+toml_edit = "0.25"
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-notification = "2"
+tauri-plugin-shell = "2"
+tauri-plugin-global-shortcut = "2"
+tauri-plugin-autostart = "2"
+tauri-plugin-updater = "2"
+tauri-plugin-single-instance = "2"
+tauri-plugin-process = "2"
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.13", features = ["json", "multipart"] }
+tokio = { version = "1", features = ["full"] }
+# Cloud API keys live in the OS credential store. keyring 4's default `v1`
+# feature picks the native store per platform (macOS Keychain, Windows
+# Credential Manager, Secret Service over zbus on Linux); there is no
+# in-memory fallback, so a missing store surfaces as `Error::NoDefaultStore`.
+keyring = "4"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Native overlay panel (NSPanel + WKWebView). Only the bindings it uses are
+# enabled; wry already builds these crates for the main window.
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = [
+  "std",
+  "NSGeometry",
+  "NSKeyValueCoding",
+  "NSObject",
+  "NSString",
+  "NSURL",
+  "NSValue",
+] }
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+  "std",
+  "NSApplication",
+  "NSColor",
+  "NSGraphics",
+  "NSPanel",
+  "NSResponder",
+  "NSRunningApplication",
+  "NSView",
+  "NSWindow",
+  "NSWorkspace",
+] }
+objc2-web-kit = { version = "0.3", default-features = false, features = [
+  "std",
+  "block2",
+  "objc2-app-kit",
+  "objc2-core-foundation",
+  "WKNavigation",
+  "WKNavigationDelegate",
+  "WKScriptMessage",
+  "WKScriptMessageHandler",
+  "WKUserContentController",
+  "WKWebView",
+  "WKWebViewConfiguration",
+] }
+dispatch2 = "0.3"
+
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
+[lints.cargo]
+unused_dependencies = "warn"

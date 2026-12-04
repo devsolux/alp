@@ -1,0 +1,59 @@
+[workspace]
+# Resolver 3 picks dependency versions compatible with `rust-version`, so a
+# fresh lockfile never needs a newer toolchain than rust-toolchain.toml.
+resolver = "3"
+members = [
+    "crates/alp-core",
+    "crates/alp-engine",
+    "crates/alp-agents",
+    "crates/alp-tools",
+    "crates/alp-learning",
+    "crates/alp-telemetry",
+    "crates/alp-traces",
+    "crates/alp-security",
+    "crates/alp-mcp",
+    "crates/alp-python",
+    "crates/alp-sessions",
+    "crates/alp-workflow",
+    "crates/alp-skills",
+    "crates/alp-recipes",
+    "crates/alp-templates",
+    "crates/alp-a2a",
+    "crates/alp-scheduler",
+]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2024"
+# Keep this aligned with rust-toolchain.toml (1.100.1).
+rust-version = "1.100"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "1"
+thiserror = "2"
+tracing = "0.1"
+tokio = { version = "1", features = ["full"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "blocking", "rustls"] }
+rusqlite = { version = "0.43", features = ["bundled", "column_decltype"] }
+regex = "1"
+sha2 = "0.11"
+uuid = { version = "1", features = ["v4"] }
+rand = "0.10"
+parking_lot = "0.13"
+async-trait = "0.1"
+pyo3 = { version = "0.30", features = ["extension-module"] }
+meval = "0.2"
+time = { version = "0.3", default-features = false, features = ["std", "large-dates"] }
+futures = "0.3"
+tokio-stream = "0.1"
+ed25519-dalek = { version = "3", features = ["rand_core"] }
+url = "2"
+rig-core = "0.47"
+rig-agent = "0.47"
+schemars = "1"
+tempfile = "3"
+
+[workspace.lints.cargo]
+unused_dependencies = "warn"

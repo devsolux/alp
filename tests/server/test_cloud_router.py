@@ -1,0 +1,141 @@
+"""Regression tests for cloud provider detection and model ID normalization."""
+
+from __future__ import annotations
+
+import os
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from alp.core.types import Message
+from alp.server import cloud_router
+
+
+@pytest.mark.parametrize(
+    "model",
+    ["gpt-oss", "gpt-oss:20b", "gpt-oss:120b", "gpt-oss-20b", "gpt-oss-120b"],
+)
+def test_gpt_oss_is_local(model):
+    assert cloud_router.get_provider(model) is None
+    assert not cloud_router.is_cloud_model(model)
+
+
+@pytest.mark.parametrize(
+    "model,provider",
+    [
+        ("gpt-4o", "openai"),
+        ("claude-sonnet-4-20250514", "anthropic"),
+        ("gemini-2.5-pro", "google"),
+        ("openai/gpt-oss-20b", "openrouter"),
+        ("openrouter/openai/gpt-oss-120b", "openrouter"),
+        ("atlascloud/openai/gpt-oss-120b", "atlascloud"),
+    ],
+)
+def test_cloud_models_keep_their_provider(model, provider):
+    assert cloud_router.get_provider(model) == provider
+    assert cloud_router.is_cloud_model(model)
+
+
+def test_get_provider_detects_bare_openrouter_id():
+    assert cloud_router.get_provider("anthropic/claude-haiku-4.5") == "openrouter"
+
+
+def test_get_provider_detects_litellm_prefixed_openrouter_id():
+    model = "openrouter/anthropic/claude-haiku-4.5"
+    assert cloud_router.get_provider(model) == "openrouter"
+
+
+@pytest.mark.parametrize(
+    "requested_model,expected_forwarded_model",
+    [
+        ("anthropic/claude-haiku-4.5", "anthropic/claude-haiku-4.5"),
+        ("openrouter/anthropic/claude-haiku-4.5", "anthropic/claude-haiku-4.5"),
+        ("openrouter/auto", "openrouter/auto"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_stream_cloud_normalizes_openrouter_model_before_forwarding(
+    monkeypatch, requested_model, expected_forwarded_model
+):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    captured: dict[str, str] = {}
+
+    async def fake_stream_openai(model, messages, temperature, max_tokens, **kwargs):
+        captured["model"] = model
+        yield "ok"
+
+    monkeypatch.setattr(cloud_router, "_stream_openai", fake_stream_openai)
+
+    tokens = [
+        token
+        async for token in cloud_router.stream_cloud(
+            requested_model, [Message(role="user", content="hi")]
+        )
+    ]
+
+    assert tokens == ["ok"]
+    assert captured["model"] == expected_forwarded_model
+
+
+def test_load_keys_reads_only_the_process_environment(tmp_path, monkeypatch):
+    """A ``cloud-keys.env`` file in the config dir is never read."""
+    monkeypatch.setenv("ALP_HOME", str(tmp_path))
+    (tmp_path / "cloud-keys.env").write_text(
+        'OPENAI_API_KEY="from-file"\n', encoding="utf-8"
+    )
+    for key in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "from-env")
+
+    keys = cloud_router._load_keys()
+
+    assert keys == {"ANTHROPIC_API_KEY": "from-env"}
+
+
+@pytest.mark.asyncio
+async def test_reload_applies_submitted_keys(monkeypatch):
+    from alp.server import routes
+
+    monkeypatch.setenv("OPENAI_API_KEY", "old")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "remove-me")
+    cloud = MagicMock()
+    cloud.health.return_value = False
+    monkeypatch.setattr("alp.engine.cloud.CloudEngine", lambda: cloud)
+    body = {
+        "keys": {
+            "OPENAI_API_KEY": "new",
+            "ANTHROPIC_API_KEY": "",
+            "NOT_A_KEY": "ignored",
+        }
+    }
+    request = SimpleNamespace(json=AsyncMock(return_value=body))
+
+    result = await routes.reload_cloud_engine(request)
+
+    assert result["status"] == "no_cloud"
+    assert os.environ["OPENAI_API_KEY"] == "new"
+    assert "ANTHROPIC_API_KEY" not in os.environ
+    assert "NOT_A_KEY" not in os.environ
+
+
+@pytest.mark.asyncio
+async def test_reload_without_keys_leaves_the_environment_unchanged(
+    tmp_path, monkeypatch
+):
+    from alp.server import routes
+
+    monkeypatch.setenv("ALP_HOME", str(tmp_path))
+    (tmp_path / "cloud-keys.env").write_text(
+        'OPENAI_API_KEY="from-file"\n', encoding="utf-8"
+    )
+    monkeypatch.setenv("OPENAI_API_KEY", "from-env")
+    cloud = MagicMock()
+    cloud.health.return_value = False
+    monkeypatch.setattr("alp.engine.cloud.CloudEngine", lambda: cloud)
+    request = SimpleNamespace(json=AsyncMock(return_value={}))
+
+    result = await routes.reload_cloud_engine(request)
+
+    assert result["status"] == "no_cloud"
+    assert os.environ["OPENAI_API_KEY"] == "from-env"

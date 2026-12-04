@@ -1,0 +1,53 @@
+# Local git gates. They replace the GitHub Actions push/PR checks.
+#   pre-commit: ruff lint + format, gitleaks on staged changes, workflow policy
+#   pre-push:   full local CI (`make ci`) and a trivy vulnerability scan. `make ci`
+#               is skipped when the pushed tree is the one that last passed it
+#               (scripts/ci/tree-mark.sh), as after `make github-push`.
+# Install both hook types with `make hooks`.
+# Bypass one hook deliberately: SKIP=make-ci git push
+default_install_hook_types: [pre-commit, pre-push]
+default_stages: [pre-commit]
+
+repos:
+  - repo: local
+    hooks:
+      # Ruff comes from the project's dev extra, so hooks and `make lint`
+      # always use the same ruff version.
+      - id: ruff
+        name: ruff (lint, autofix)
+        entry: uv run --extra dev ruff check --fix --force-exclude
+        language: system
+        types_or: [python, pyi]
+        require_serial: true
+      - id: ruff-format
+        name: ruff format
+        entry: uv run --extra dev ruff format --force-exclude
+        language: system
+        types_or: [python, pyi]
+        require_serial: true
+      - id: gitleaks
+        name: gitleaks (staged secrets)
+        entry: scripts/ci/gitleaks.sh --staged
+        language: system
+        pass_filenames: false
+      - id: workflow-policy
+        name: release-only workflows (trigger policy, actionlint, zizmor)
+        entry: make --no-print-directory workflows
+        language: system
+        files: ^\.github/(workflows/|dependabot\.ya?ml$)
+        pass_filenames: false
+
+      - id: make-ci
+        name: make ci (lint, tests, Rust, frontend, bats, docs)
+        entry: scripts/ci/tree-mark.sh pre-push
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
+      - id: trivy
+        name: trivy fs (HIGH/CRITICAL vulnerabilities and secrets)
+        entry: make --no-print-directory trivy
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]

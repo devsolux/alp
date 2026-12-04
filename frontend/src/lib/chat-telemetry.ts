@@ -1,0 +1,46 @@
+export function engineFromCompletionChunk(data: unknown): string | undefined {
+  if (!data || typeof data !== 'object') return undefined;
+  const telemetry = (data as { telemetry?: unknown }).telemetry;
+  if (!telemetry || typeof telemetry !== 'object') return undefined;
+  const engine = (telemetry as { engine?: unknown }).engine;
+  if (typeof engine !== 'string' || !engine.trim()) return undefined;
+  return engine.trim();
+}
+
+/**
+ * Audio this completion produced, if any.
+ *
+ * Read it from the completion itself. Asking /api/digest instead answers a
+ * different question -- whether a digest exists at all -- so once the morning
+ * digest had ever written a .wav, every ordinary reply rendered a player for
+ * that recording.
+ */
+export function audioFromCompletionChunk(
+  data: unknown,
+): { url: string } | undefined {
+  if (!data || typeof data !== 'object') return undefined;
+  const audio = (data as { audio?: unknown }).audio;
+  if (!audio || typeof audio !== 'object') return undefined;
+  const url = (audio as { url?: unknown }).url;
+  if (typeof url !== 'string' || !url.trim()) return undefined;
+  return { url: url.trim() };
+}
+
+export function resolveChatEngine({
+  routedEngine,
+  serverEngine,
+  selectedOwner,
+}: {
+  routedEngine?: string;
+  serverEngine?: string;
+  selectedOwner?: string;
+}): string | undefined {
+  // The finish chunk describes the backend that handled this exact request.
+  // /v1/info describes only the server's configured wrapper (often "multi").
+  if (routedEngine?.trim()) return routedEngine.trim();
+  if (serverEngine?.trim()) return serverEngine.trim();
+  if (selectedOwner === 'litellm') return 'litellm';
+  // Neither the request nor the server named an engine: leave it unset
+  // rather than guessing one from the model name.
+  return undefined;
+}

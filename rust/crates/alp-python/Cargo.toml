@@ -1,0 +1,35 @@
+[package]
+name = "alp-python"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "alp_rust"
+crate-type = ["cdylib"]
+
+[dependencies]
+alp-core = { path = "../alp-core" }
+alp-engine = { path = "../alp-engine" }
+alp-security = { path = "../alp-security" }
+alp-tools = { path = "../alp-tools" }
+alp-agents = { path = "../alp-agents" }
+alp-traces = { path = "../alp-traces" }
+alp-telemetry = { path = "../alp-telemetry" }
+alp-learning = { path = "../alp-learning" }
+alp-mcp = { path = "../alp-mcp" }
+alp-sessions = { path = "../alp-sessions" }
+alp-workflow = { path = "../alp-workflow" }
+alp-skills = { path = "../alp-skills" }
+alp-recipes = { path = "../alp-recipes" }
+alp-templates = { path = "../alp-templates" }
+alp-a2a = { path = "../alp-a2a" }
+alp-scheduler = { path = "../alp-scheduler" }
+pyo3 = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+parking_lot = { workspace = true }
+
+[lints]
+workspace = true
