@@ -147,10 +147,19 @@ pub fn parse_cron_next(expr: &str, after: f64) -> Option<f64> {
         ],
     };
 
-    let start_ts = (after as i64 / 60 + 1) * 60;
+    if !after.is_finite() {
+        return None;
+    }
+    // The first whole minute after `after`. Flooring (rather than truncating
+    // toward zero) keeps negative timestamps correct; `as` saturates and the
+    // checked arithmetic turns timestamps near i64::MAX into "no next run"
+    // instead of an overflow panic.
+    let start_ts = ((after / 60.0).floor() as i64)
+        .checked_add(1)?
+        .checked_mul(60)?;
 
     for i in 0..525_960i64 {
-        let ts = start_ts + i * 60;
+        let ts = start_ts.checked_add(i * 60)?;
         let dt = UtcDateTime::from_unix_timestamp(ts).ok()?;
 
         let matches = cron_field_matches(cron.fields[0], u32::from(dt.minute()))
@@ -431,6 +440,12 @@ mod tests {
     #[test]
     fn test_cron_invalid_expression() {
         assert!(parse_cron_next("bad", 0.0).is_none());
+        // Out-of-range `after` values used to overflow `(after / 60 + 1) * 60`.
+        for after in [f64::MAX, -f64::MAX, f64::INFINITY, f64::NAN, 9.2e18] {
+            assert!(parse_cron_next("* * * * *", after).is_none(), "{after}");
+        }
+        // The next minute after -30 s is the epoch itself.
+        assert_eq!(parse_cron_next("* * * * *", -30.0), Some(0.0));
         assert!(parse_cron_next("* * *", 0.0).is_none());
         assert!(parse_cron_next("a b c d e", 0.0).is_none());
     }

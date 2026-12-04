@@ -41,7 +41,9 @@ pub fn compute_phase_metrics(
     // Trapezoidal integration for total energy (GPU + CPU combined)
     let mut energy_j = 0.0;
     for pair in in_range.windows(2) {
-        let dt_s = (pair[1].timestamp_ns - pair[0].timestamp_ns) as f64 / 1e9;
+        // Callers pass samples as given; an out-of-order pair contributes
+        // nothing instead of underflowing the subtraction.
+        let dt_s = pair[1].timestamp_ns.saturating_sub(pair[0].timestamp_ns) as f64 / 1e9;
         let total_power_0 = pair[0].gpu_power_w + pair[0].cpu_power_w;
         let total_power_1 = pair[1].gpu_power_w + pair[1].cpu_power_w;
         energy_j += (total_power_0 + total_power_1) / 2.0 * dt_s;
@@ -99,6 +101,18 @@ mod tests {
             cpu_power_w: cpu_w,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn phase_metrics_out_of_order_samples_do_not_underflow() {
+        let samples = vec![
+            make_sample(1_000_000_000, 200.0, 100.0),
+            make_sample(500_000_000, 200.0, 100.0),
+            make_sample(2_000_000_000, 200.0, 100.0),
+        ];
+        let m = compute_phase_metrics(&samples, 0, 2_000_000_000, 10);
+        // Only the in-order 0.5 s -> 2 s pair counts: 300 W * 1.5 s.
+        assert!((m.energy_j - 450.0).abs() < 1e-9, "{}", m.energy_j);
     }
 
     #[test]

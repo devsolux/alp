@@ -512,6 +512,15 @@ def create_app(
         allow_headers=["*"],
     )
 
+    # Keyless mode serves loopback only, but the user's browser can still
+    # reach it: cross-site "simple" requests and WebSockets skip CORS, and DNS
+    # rebinding makes a hostile page same-origin. Registered after CORS so it
+    # runs first and nothing reaches a route for a non-local Host or Origin.
+    if not api_key:
+        from alp.server.local_guard import LocalRequestGuard
+
+        app.add_middleware(LocalRequestGuard, trusted_origins=_origins)
+
     # Mount webhook routes (always — SendBlue may be configured dynamically)
     if webhook_config:
         try:

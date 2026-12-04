@@ -83,8 +83,6 @@ function useResearchCorpusSync(enabled: boolean): {
 export function InputArea() {
   const [input, setInput] = useState('');
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const abortRef = useRef<AbortController | null>(null);
-  const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const activeId = useAppStore((s) => s.activeId);
   const selectedModel = useAppStore((s) => s.selectedModel);
@@ -98,6 +96,9 @@ export function InputArea() {
   const updateLastAssistant = useAppStore((s) => s.updateLastAssistant);
   const setStreamState = useAppStore((s) => s.setStreamState);
   const resetStream = useAppStore((s) => s.resetStream);
+  const attachStreamController = useAppStore((s) => s.attachStreamController);
+  const stopStream = useAppStore((s) => s.stopStream);
+  const releaseStreamController = useAppStore((s) => s.releaseStreamController);
   const modelLoading = useAppStore((s) => s.modelLoading);
   const deepResearch = useAppStore((s) => s.deepResearch);
   const setDeepResearch = useAppStore((s) => s.setDeepResearch);
@@ -117,16 +118,10 @@ export function InputArea() {
   const prevModelRef = useRef(selectedModel);
   useEffect(() => {
     if (prevModelRef.current !== selectedModel && streamState.isStreaming) {
-      abortRef.current?.abort();
-      if (timerRef.current) {
-        clearInterval(timerRef.current);
-        timerRef.current = null;
-      }
-      resetStream();
-      abortRef.current = null;
+      stopStream();
     }
     prevModelRef.current = selectedModel;
-  }, [selectedModel, streamState.isStreaming, resetStream]);
+  }, [selectedModel, streamState.isStreaming, stopStream]);
 
   const micDisabled = !speechEnabled || !speechAvailable || streamState.isStreaming;
   const micReason: 'not-enabled' | 'no-backend' | 'streaming' | undefined =
@@ -163,14 +158,11 @@ export function InputArea() {
     el.style.height = Math.min(el.scrollHeight, 200) + 'px';
   }, [input]);
 
+  // The stream may have been started by an InputArea that has since unmounted
+  // (the user navigated away and back), so stop it through the store.
   const stopStreaming = useCallback(() => {
-    abortRef.current?.abort();
-    if (timerRef.current) {
-      clearInterval(timerRef.current);
-      timerRef.current = null;
-    }
-    resetStream();
-  }, [resetStream]);
+    stopStream();
+  }, [stopStream]);
 
   const sendMessage = useCallback(async () => {
     const content = input.trim();
@@ -216,10 +208,9 @@ export function InputArea() {
     const timer = setInterval(() => {
       setStreamState({ elapsedMs: Date.now() - startTime });
     }, 100);
-    timerRef.current = timer;
 
     const controller = new AbortController();
-    abortRef.current = controller;
+    attachStreamController(controller);
 
     let accumulatedContent = '';
     let usage: TokenUsage | undefined;
@@ -509,16 +500,13 @@ export function InputArea() {
         researchTraces.length > 0 ? researchTraces : undefined,
         researchSourcesByRef.size > 0 ? flushSources() : undefined,
       );
-      if (timerRef.current) {
-        clearInterval(timerRef.current);
-        timerRef.current = null;
-      }
-      resetStream();
+      clearInterval(timer);
+      // Stop already cleared the state; a newer stream's state is not ours.
+      if (releaseStreamController(controller)) resetStream();
       useAppStore.getState().addLogEntry({
         timestamp: Date.now(), level: 'info', category: 'chat',
         message: `Response: ${accumulatedContent.length} chars`,
       });
-      abortRef.current = null;
 
       // Research path updates session counters optimistically from the
       // `done` event's usage payload — re-fetching here would overwrite
@@ -540,6 +528,8 @@ export function InputArea() {
     updateLastAssistant,
     setStreamState,
     resetStream,
+    attachStreamController,
+    releaseStreamController,
     deepResearch,
     temperature,
     maxTokens,

@@ -277,6 +277,16 @@ class MemoryIndexTool(BaseTool):
                 content=f"Path does not exist: {path}",
                 success=False,
             )
+        from alp.security.file_policy import is_sensitive_file
+
+        # The directory walk skips secrets; naming one directly must not
+        # copy it into memory, where memory_search would hand it back.
+        if os.path.isfile(path) and is_sensitive_file(path):
+            return ToolResult(
+                tool_name="memory_index",
+                content=f"Access denied: {path} is a sensitive file.",
+                success=False,
+            )
         try:
             from pathlib import Path
 

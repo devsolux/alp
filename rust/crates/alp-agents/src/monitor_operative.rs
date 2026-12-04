@@ -8,7 +8,7 @@
 
 use crate::loop_guard::LoopGuard;
 use crate::traits::ALPAgent;
-use crate::utils::{context_history, run_error, strip_think_tags};
+use crate::utils::{context_history, execute_tool, prefix_within, run_error, strip_think_tags};
 use alp_core::{ALPError, AgentContext, AgentResult, ToolResult};
 use alp_tools::executor::ToolExecutor;
 use regex::Regex;
@@ -214,7 +214,8 @@ impl MonitorOperativeAgent {
             ObservationCompression::None => content.to_string(),
             ObservationCompression::Truncate => {
                 if content.len() > self.config.truncation_limit {
-                    let mut truncated = content[..self.config.truncation_limit].to_string();
+                    let mut truncated =
+                        prefix_within(content, self.config.truncation_limit).to_string();
                     truncated.push_str("\n... [truncated]");
                     truncated
                 } else {
@@ -226,8 +227,12 @@ impl MonitorOperativeAgent {
                 // have the rig agent (chat interface) and not a raw model
                 // handle, we fall back to truncation in the Rust implementation.
                 // A production build could issue a side-channel generate call.
-                if content.len() > self.config.compression_threshold {
-                    let mut truncated = content[..self.config.truncation_limit].to_string();
+                // The threshold and the limit are configured separately, so
+                // the content can exceed the threshold and still be shorter
+                // than the limit; slicing at the limit then panicked.
+                let kept = prefix_within(content, self.config.truncation_limit);
+                if content.len() > self.config.compression_threshold && kept.len() < content.len() {
+                    let mut truncated = kept.to_string();
                     truncated.push_str("\n... [summarized/truncated]");
                     truncated
                 } else {
@@ -347,13 +352,7 @@ impl ALPAgent for MonitorOperativeAgent {
                     serde_json::from_str(&action_input).unwrap_or(serde_json::json!({}));
 
                 let tool_result =
-                    match self
-                        .executor
-                        .execute(&action, &params, Some("monitor_operative"), None)
-                    {
-                        Ok(r) => r,
-                        Err(e) => ToolResult::failure(&action, e.to_string()),
-                    };
+                    execute_tool(&self.executor, &action, &params, "monitor_operative").await;
 
                 // Compress observation according to strategy
                 let compressed = self.compress_observation(&tool_result.content);
@@ -473,6 +472,42 @@ mod tests {
         // We can test compress_observation without constructing the full agent
         // by checking the strategy logic directly.
         assert_eq!(config.observation_compression, ObservationCompression::None);
+    }
+
+    #[test]
+    fn test_compress_observation_respects_limits_and_characters() {
+        let agent_with = |observation_compression, compression_threshold, truncation_limit| {
+            let config = MonitorConfig {
+                observation_compression,
+                compression_threshold,
+                truncation_limit,
+                ..Default::default()
+            };
+            MonitorOperativeAgent::new(
+                ScriptedEngine::replying([]).model(),
+                calculator_executor(),
+                1,
+                0.7,
+                config,
+            )
+        };
+
+        // Over the threshold but under the limit: the slice at the limit
+        // used to run past the end of the string.
+        let summarize = agent_with(ObservationCompression::Summarize, 5, 100);
+        assert_eq!(summarize.compress_observation("0123456789"), "0123456789");
+
+        // Byte 4 falls inside the two-byte "é".
+        let truncate = agent_with(ObservationCompression::Truncate, 0, 4);
+        assert_eq!(
+            truncate.compress_observation("abcé-tail"),
+            "abc\n... [truncated]"
+        );
+        let summarize = agent_with(ObservationCompression::Summarize, 2, 4);
+        assert_eq!(
+            summarize.compress_observation("abcé-tail"),
+            "abc\n... [summarized/truncated]"
+        );
     }
 
     #[test]

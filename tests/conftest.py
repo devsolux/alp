@@ -105,6 +105,27 @@ def _no_update_check(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _testclient_host_is_local(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Let Starlette's ``TestClient`` through the keyless server's Host check.
+
+    ``TestClient`` sends ``Host: testserver``. ``LocalRequestGuard`` rejects any
+    host that is not local, so treat that one name as local; every other
+    name keeps its real verdict. ``tests/server/test_local_guard.py`` never
+    uses ``testserver`` as a rejected host.
+    """
+    try:
+        from alp.server import local_guard
+    except ImportError:  # the server extra is not installed
+        return
+    real = local_guard.is_local_hostname
+
+    def _is_local(name: str) -> bool:
+        return name.strip().lower() == "testserver" or real(name)
+
+    monkeypatch.setattr(local_guard, "is_local_hostname", _is_local)
+
+
+@pytest.fixture(autouse=True)
 def _isolated_alp_home(monkeypatch: pytest.MonkeyPatch) -> None:
     """Re-assert ALP_HOME and clear load_config()'s cache per test.
 

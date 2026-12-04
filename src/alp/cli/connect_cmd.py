@@ -135,11 +135,10 @@ def _connect_source(registry: object, source: str, path: str = "") -> None:
 
     elif auth_type == "token":
         # Token-based connectors (e.g. Oura) — prompt for personal access token
-        import json
         from pathlib import Path
 
-        from alp.connectors.oauth import save_tokens
         from alp.core.config import DEFAULT_CONFIG_DIR
+        from alp.security.file_utils import secure_write_json
 
         try:
             instance = connector_cls()
@@ -148,11 +147,8 @@ def _connect_source(registry: object, source: str, path: str = "") -> None:
                 return
 
             token = click.prompt(f"Enter your {source} personal access token")
-            token_dir = Path(DEFAULT_CONFIG_DIR) / "connectors"
-            token_dir.mkdir(parents=True, exist_ok=True)
-            token_file = token_dir / f"{source}.json"
-            token_file.write_text(json.dumps({"token": token}))
-            save_tokens(source, {"token": token})
+            token_file = Path(DEFAULT_CONFIG_DIR) / "connectors" / f"{source}.json"
+            secure_write_json(token_file, {"token": token})
             console.print(f"[green]{source} connected successfully.[/green]")
         except Exception as exc:  # noqa: BLE001
             console.print(f"[red]Token setup failed for {source}: {exc}[/red]")

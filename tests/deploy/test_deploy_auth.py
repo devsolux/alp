@@ -57,6 +57,11 @@ def test_launchd_plist_binds_loopback():
         ("0.0.0.0", "alp_sk_x", False),
         ("0.0.0.0", "", True),
         ("192.168.1.10", "", True),
+        # An empty host binds every interface, like 0.0.0.0.
+        ("", "", True),
+        ("", "alp_sk_x", False),
+        ("::1", "", False),
+        ("::", "", True),
     ],
 )
 def test_check_bind_safety(host, api_key, should_exit):

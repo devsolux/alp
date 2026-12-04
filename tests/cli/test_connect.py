@@ -108,3 +108,46 @@ def test_connect_disconnect() -> None:
 
     assert result.exit_code == 0
     mock_instance.disconnect.assert_called_once()
+
+
+def test_connect_token_is_owner_only_and_not_copied_to_cwd(tmp_path) -> None:
+    """A personal access token is written 0600 under the config dir only.
+
+    The token branch used to write ``connectors/<source>.json`` with the
+    process umask (usually world-readable) and pass the bare source name to
+    ``save_tokens()``, which wrote a second copy into the working directory.
+    """
+    import os
+    import stat
+
+    config_dir = tmp_path / "home"
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+
+    mock_cls = mock.MagicMock()
+    mock_cls.auth_type = "token"
+    mock_cls.return_value.is_connected.return_value = False
+
+    runner = CliRunner()
+    old_cwd = os.getcwd()
+    os.chdir(work_dir)
+    try:
+        with (
+            mock.patch("alp.core.config.DEFAULT_CONFIG_DIR", config_dir),
+            mock.patch(
+                "alp.core.registry.ConnectorRegistry.contains", return_value=True
+            ),
+            mock.patch(
+                "alp.core.registry.ConnectorRegistry.get", return_value=mock_cls
+            ),
+        ):
+            result = runner.invoke(cli, ["connect", "oura"], input="pat-secret\n")
+    finally:
+        os.chdir(old_cwd)
+
+    assert result.exit_code == 0, result.output
+    assert "connected successfully" in result.output
+    token_file = config_dir / "connectors" / "oura.json"
+    assert token_file.read_text(encoding="utf-8").count("pat-secret") == 1
+    assert stat.S_IMODE(token_file.stat().st_mode) == 0o600
+    assert list(work_dir.iterdir()) == []

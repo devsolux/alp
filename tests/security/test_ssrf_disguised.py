@@ -37,3 +37,18 @@ class TestSSRFDisguisedForms:
     def test_fail_open_override(self, monkeypatch):
         monkeypatch.setenv("ALP_SSRF_FAIL_OPEN", "1")
         assert _check_ssrf_python("http://another-nonexistent-zzz.invalid/") is None
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "http://metadata.google.internal./computeMetadata/v1/",
+            "http://METADATA.google.internal../",
+        ],
+    )
+    def test_metadata_host_with_trailing_dot_blocked_by_name(self, url, monkeypatch):
+        # Fail-open DNS would let an unresolvable name through, so this pins
+        # that the trailing-dot form matches the metadata blocklist itself.
+        monkeypatch.setenv("ALP_SSRF_FAIL_OPEN", "1")
+        result = _check_ssrf_python(url)
+        assert result is not None
+        assert "cloud metadata endpoint" in result

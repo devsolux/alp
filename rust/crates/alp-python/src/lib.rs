@@ -44,8 +44,9 @@ fn detect_hardware() -> PyResult<String> {
 }
 
 #[pyfunction]
-fn check_ssrf(url: &str) -> Option<String> {
-    alp_security::check_ssrf(url)
+fn check_ssrf(py: Python<'_>, url: &str) -> Option<String> {
+    // The check resolves the host name, which can block for seconds.
+    py.detach(|| alp_security::check_ssrf(url))
 }
 
 #[pyfunction]

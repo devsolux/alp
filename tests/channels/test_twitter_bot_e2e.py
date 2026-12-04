@@ -5,7 +5,8 @@ Tests cover:
 - Prompt building for each mention type
 - Mention polling → handler dispatch
 - Full reactive flow: mention → classify → prompt → agent → tool call → reply
-- Environment variable expansion in http_request headers (GitHub issue creation)
+- GitHub issues filed by the bot, never by the model
+- http_request sends header values verbatim (no $ENV_VAR expansion)
 """
 
 from __future__ import annotations
@@ -46,6 +47,8 @@ _build_question_deferral_prompt = twitter_bot._build_question_deferral_prompt
 _build_bug_prompt = twitter_bot._build_bug_prompt
 _build_feature_prompt = twitter_bot._build_feature_prompt
 _build_praise_prompt = twitter_bot._build_praise_prompt
+_file_github_issue = twitter_bot._file_github_issue
+_issue_payload = twitter_bot._issue_payload
 DEMO_TWEETS = twitter_bot.DEMO_TWEETS
 
 
@@ -295,19 +298,22 @@ class TestPromptBuilders:
         lc = prompt.lower()
         assert "only from facts in the context" in lc or "only from the context" in lc
 
-    def test_bug_prompt_contains_github_url(self):
+    def test_bug_prompt_only_asks_for_a_reply(self):
         prompt = _build_bug_prompt("bob", "456", "crash on startup")
-        assert "api.github.com/repos/devsolux/alp/issues" in prompt
-        assert "http_request" in prompt
+        # The bot files the issue; the model never sees the API or a token.
+        assert "http_request" not in prompt
+        assert "api.github.com" not in prompt
+        assert "GITHUB_TOKEN" not in prompt
         assert "channel_send" in prompt
         assert "bob" in prompt
         assert "bug" in prompt
         assert "456" in prompt
 
-    def test_feature_prompt_contains_github_url(self):
+    def test_feature_prompt_only_asks_for_a_reply(self):
         prompt = _build_feature_prompt("carol", "789", "add dark mode")
-        assert "api.github.com/repos/devsolux/alp/issues" in prompt
-        assert "enhancement" in prompt
+        assert "http_request" not in prompt
+        assert "api.github.com" not in prompt
+        assert "channel_send" in prompt
         assert "carol" in prompt
         assert "789" in prompt
 
@@ -329,13 +335,65 @@ class TestPromptBuilders:
             assert "<=280 characters" in prompt
             assert "lowercase prose" in prompt
 
-    def test_bug_prompt_includes_from_twitter_label(self):
-        prompt = _build_bug_prompt("user", "1", "crash")
-        assert "from-twitter" in prompt
+    @pytest.mark.parametrize(
+        ("mention_type", "label", "prefix"),
+        [("BUG_REPORT", "bug", "bug: "), ("FEATURE_REQUEST", "enhancement", "feature")],
+    )
+    def test_issue_payload_is_labelled(self, mention_type, label, prefix):
+        payload = _issue_payload(mention_type, "user", "crash on   startup")
+        assert payload["labels"] == [label, "from-twitter"]
+        assert payload["title"].startswith(prefix)
+        assert "crash on startup" in payload["title"]
+        assert "@user" in payload["body"]
 
-    def test_feature_prompt_includes_from_twitter_label(self):
-        prompt = _build_feature_prompt("user", "1", "feature")
-        assert "from-twitter" in prompt
+    def test_issue_title_is_bounded(self):
+        payload = _issue_payload("BUG_REPORT", "user", "x" * 500)
+        assert len(payload["title"]) <= len("bug: ") + 72
+
+
+class TestGitHubIssueFiling:
+    """The bot opens issues itself; the token never reaches a prompt."""
+
+    def test_files_issue_with_token_from_environment(self):
+        response = MagicMock()
+        with (
+            patch.dict(os.environ, {"GITHUB_TOKEN": "ghp_test123"}),
+            patch("httpx.post", return_value=response) as post,
+        ):
+            assert _file_github_issue("BUG_REPORT", "bob", "crash") is True
+
+        url = post.call_args.args[0]
+        kwargs = post.call_args.kwargs
+        assert url == "https://api.github.com/repos/devsolux/alp/issues"
+        assert kwargs["headers"]["Authorization"] == "Bearer ghp_test123"
+        assert kwargs["json"]["labels"] == ["bug", "from-twitter"]
+        response.raise_for_status.assert_called_once()
+
+    def test_missing_token_files_nothing(self):
+        env = {k: v for k, v in os.environ.items() if k != "GITHUB_TOKEN"}
+        with (
+            patch.dict(os.environ, env, clear=True),
+            patch("httpx.post") as post,
+        ):
+            assert _file_github_issue("FEATURE_REQUEST", "carol", "dark") is False
+        post.assert_not_called()
+
+    def test_dry_run_files_nothing(self):
+        with (
+            patch.dict(os.environ, {"GITHUB_TOKEN": "ghp_test123"}),
+            patch("httpx.post") as post,
+        ):
+            assert _file_github_issue("BUG_REPORT", "bob", "crash", dry_run=True)
+        post.assert_not_called()
+
+    def test_http_error_is_reported_not_raised(self):
+        import httpx
+
+        with (
+            patch.dict(os.environ, {"GITHUB_TOKEN": "ghp_test123"}),
+            patch("httpx.post", side_effect=httpx.ConnectError("down")),
+        ):
+            assert _file_github_issue("BUG_REPORT", "bob", "crash") is False
 
 
 # =========================================================================
@@ -462,10 +520,14 @@ class TestMentionPolling:
 
 
 class TestEnvVarExpansion:
-    """Verify the http_request tool expands $ENV_VARS in headers."""
+    """http_request sends header values verbatim and never expands $ENV_VARS.
 
-    def test_github_token_expanded(self):
-        """$GITHUB_TOKEN in Authorization header should be expanded."""
+    The headers are written by the model, and this bot puts tweet text in the
+    same prompt, so expansion would let a tweet exfiltrate any process secret.
+    """
+
+    def test_github_token_not_expanded(self):
+        """$GITHUB_TOKEN stays literal even when the variable is set."""
         tool = HttpRequestTool()
 
         mock_rust = MagicMock()
@@ -502,7 +564,7 @@ class TestEnvVarExpansion:
 
         assert result.success is True
         actual_headers = mock_req.call_args[1]["headers"]
-        assert actual_headers["Authorization"] == "Bearer ghp_test123"
+        assert actual_headers["Authorization"] == "Bearer $GITHUB_TOKEN"
         assert actual_headers["Accept"] == "application/vnd.github+json"
 
     def test_unexpanded_var_without_env(self):
@@ -628,7 +690,7 @@ class TestFullE2EFlow:
         assert call_kwargs[1]["agent"] == "orchestrator"
 
     def test_bug_report_flow(self):
-        """Bug mention → http_request (GitHub issue) + channel_send."""
+        """Bug mention → the bot files the issue; the model only replies."""
         j = self._make_mock_alp(["opened an issue for this"])
         tweet = DEMO_TWEETS[1]
         mention_type = "BUG_REPORT"
@@ -638,18 +700,17 @@ class TestFullE2EFlow:
         j.ask(
             prompt,
             agent="orchestrator",
-            tools=["http_request", "channel_send"],
+            tools=["channel_send"],
             temperature=0.4,
         )
 
         call_kwargs = j.ask.call_args
-        assert "http_request" in call_kwargs[1]["tools"]
-        assert "channel_send" in call_kwargs[1]["tools"]
-        assert "api.github.com" in call_kwargs[0][0]
+        assert call_kwargs[1]["tools"] == ["channel_send"]
+        assert "api.github.com" not in call_kwargs[0][0]
         assert "bug" in call_kwargs[0][0]
 
     def test_feature_request_flow(self):
-        """Feature mention → http_request (GitHub issue) + channel_send."""
+        """Feature mention → the bot files the issue; the model only replies."""
         j = self._make_mock_alp(
             ["love this idea — opened an issue to track it"],
         )
@@ -665,13 +726,13 @@ class TestFullE2EFlow:
         j.ask(
             prompt,
             agent="orchestrator",
-            tools=["http_request", "channel_send"],
+            tools=["channel_send"],
             temperature=0.4,
         )
 
         call_kwargs = j.ask.call_args
-        assert "http_request" in call_kwargs[1]["tools"]
-        assert "enhancement" in call_kwargs[0][0]
+        assert call_kwargs[1]["tools"] == ["channel_send"]
+        assert "feature" in call_kwargs[0][0]
 
     def test_praise_flow(self):
         """Praise mention → channel_send only."""
@@ -825,7 +886,8 @@ class TestGitHubIssueCreation:
         actual_call = mock_req.call_args
         assert actual_call[0][0] == "POST"
         assert "api.github.com" in actual_call[0][1]
-        assert actual_call[1]["headers"]["Authorization"] == "Bearer ghp_testtoken123"
+        # The model's header is sent verbatim; the secret is never expanded.
+        assert actual_call[1]["headers"]["Authorization"] == "Bearer $GITHUB_TOKEN"
 
         body = actual_call[1]["content"]
         parsed_body = json.loads(body)

@@ -1143,3 +1143,129 @@ class TestRegistryIntegration:
         assert "BrowserTypeTool" in __all__
         assert "BrowserScreenshotTool" in __all__
         assert "BrowserExtractTool" in __all__
+
+
+# ---------------------------------------------------------------------------
+# SSRF through redirects and subresources
+# ---------------------------------------------------------------------------
+
+
+def _ssrf_for(private_url: str):
+    """A check_ssrf that blocks exactly *private_url*."""
+
+    def check(url: str):
+        return (
+            "URL resolves to private IP: 169.254.169.254"
+            if url == private_url
+            else None
+        )
+
+    return check
+
+
+class TestBrowserRedirectSSRF:
+    METADATA = "http://169.254.169.254/latest/meta-data/"
+
+    def test_navigate_refuses_page_reached_by_redirect(self):
+        from alp.tools.browser import BrowserNavigateTool
+
+        page = _make_mock_page()
+        page.url = self.METADATA  # public URL 302'd here
+        page.inner_text.return_value = "ami-id instance-id iam/"
+        session = _make_mock_session(page)
+
+        with (
+            patch("alp.security.ssrf.check_ssrf", side_effect=_ssrf_for(self.METADATA)),
+            patch("alp.tools.browser._session", session),
+        ):
+            result = BrowserNavigateTool().execute(url="https://public.example.com/r")
+
+        assert result.success is False
+        assert "SSRF blocked after redirect" in result.content
+        assert "ami-id" not in result.content
+        page.goto.assert_called_with("about:blank")
+
+    def test_extract_refuses_private_page(self):
+        from alp.tools.browser import BrowserExtractTool
+
+        page = _make_mock_page()
+        page.url = self.METADATA
+        page.inner_text.return_value = "secret-token"
+        session = _make_mock_session(page)
+
+        with (
+            patch("alp.security.ssrf.check_ssrf", side_effect=_ssrf_for(self.METADATA)),
+            patch("alp.tools.browser._session", session),
+        ):
+            result = BrowserExtractTool().execute(extract_type="text")
+
+        assert result.success is False
+        assert "secret-token" not in result.content
+        page.inner_text.assert_not_called()
+
+    def test_screenshot_refuses_private_page(self):
+        from alp.tools.browser import BrowserScreenshotTool
+
+        page = _make_mock_page()
+        page.url = self.METADATA
+        session = _make_mock_session(page)
+
+        with (
+            patch("alp.security.ssrf.check_ssrf", side_effect=_ssrf_for(self.METADATA)),
+            patch("alp.tools.browser._session", session),
+        ):
+            result = BrowserScreenshotTool(allowed_dirs=[]).execute()
+
+        assert result.success is False
+        page.screenshot.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("url", "aborted"),
+        [
+            ("http://169.254.169.254/latest/meta-data/", True),
+            ("https://cdn.example.com/app.js", False),
+            ("data:text/plain,hi", False),
+        ],
+    )
+    def test_route_guard_aborts_private_requests(self, url, aborted):
+        from alp.tools.browser import _block_private_requests
+
+        route = MagicMock()
+        route.request.url = url
+        with patch(
+            "alp.security.ssrf.check_ssrf", side_effect=_ssrf_for(self.METADATA)
+        ):
+            _block_private_requests(route)
+
+        if aborted:
+            route.abort.assert_called_once_with("blockedbyclient")
+            route.continue_.assert_not_called()
+        else:
+            route.continue_.assert_called_once_with()
+            route.abort.assert_not_called()
+
+    def test_session_installs_route_guard_and_blocks_service_workers(self):
+        import sys
+        import types
+
+        from alp.tools.browser import _block_private_requests, _BrowserSession
+
+        playwright = MagicMock()
+        browser = playwright.chromium.launch.return_value
+        page = browser.new_page.return_value
+        fake_api = types.ModuleType("playwright.sync_api")
+        fake_api.sync_playwright = MagicMock(
+            return_value=MagicMock(start=MagicMock(return_value=playwright))
+        )
+        with patch.dict(
+            sys.modules,
+            {
+                "playwright": types.ModuleType("playwright"),
+                "playwright.sync_api": fake_api,
+            },
+        ):
+            session = _BrowserSession()
+            assert session.page is page
+
+        browser.new_page.assert_called_once_with(service_workers="block")
+        page.route.assert_called_once_with("**/*", _block_private_requests)

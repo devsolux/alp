@@ -171,7 +171,11 @@ pub fn check_ssrf(url_str: &str) -> Option<String> {
         _ => unreachable!(),
     };
 
-    if BLOCKED_HOSTS.contains(canonical_host.as_str()) {
+    // "metadata.google.internal." (fully qualified, trailing dot) names the
+    // same host as "metadata.google.internal", and hosts of non-special
+    // schemes keep their case, so compare without either difference.
+    let blocklist_key = canonical_host.trim_end_matches('.').to_ascii_lowercase();
+    if BLOCKED_HOSTS.contains(blocklist_key.as_str()) {
         return Some(format!(
             "Blocked host: {canonical_host} (cloud metadata endpoint)"
         ));
@@ -268,6 +272,24 @@ mod tests {
         let result = check_ssrf("http://169.254.169.254/latest/meta-data/");
         assert!(result.is_some());
         assert!(result.unwrap().contains("Blocked host"));
+    }
+
+    #[test]
+    fn test_blocked_metadata_host_trailing_dot_and_case() {
+        for url in [
+            "http://metadata.google.internal./computeMetadata/v1/",
+            "http://metadata.google.internal../",
+            "http://METADATA.Google.Internal./",
+            "gopher://METADATA.GOOGLE.INTERNAL/",
+        ] {
+            let result = check_ssrf(url);
+            assert!(
+                result
+                    .as_deref()
+                    .is_some_and(|r| r.contains("Blocked host")),
+                "{url}: {result:?}"
+            );
+        }
     }
 
     #[test]

@@ -15,6 +15,35 @@ from alp.a2a.protocol import (
 from alp.core.events import EventBus, EventType
 
 
+def _invalid_params(message: str, req_id: str) -> dict[str, Any]:
+    return A2AResponse(
+        error={"code": -32602, "message": f"Invalid params: {message}"},
+        request_id=req_id,
+    ).to_dict()
+
+
+def _task_input(params: dict[str, Any]) -> str | None:
+    """Return the task text from *params*, or ``None`` when malformed.
+
+    Accepts the A2A ``message.parts[0].text`` form, falling back to a plain
+    ``input`` string. Remote callers are untrusted, so every level is
+    type-checked instead of assumed.
+    """
+    if "message" in params:
+        message = params["message"]
+        parts = message.get("parts") if isinstance(message, dict) else None
+        if not isinstance(parts, list) or not parts:
+            return None
+        first = parts[0]
+        text = first.get("text", "") if isinstance(first, dict) else None
+        if not isinstance(text, str):
+            return None
+        if text:
+            return text
+    text = params.get("input", "")
+    return text if isinstance(text, str) else None
+
+
 class A2AServer:
     """A2A server that processes incoming tasks via agent execution.
 
@@ -54,7 +83,16 @@ class A2AServer:
         """
         if not self._auth_token:
             return True
-        return bool(token) and secrets.compare_digest(token, self._auth_token)
+        if not token:
+            return False
+        # Compare bytes: ``compare_digest`` raises TypeError for ``str`` with
+        # non-ASCII characters, which would turn a bad token into a crash.
+        try:
+            presented = token.encode("utf-8")
+            expected = self._auth_token.encode("utf-8")
+        except UnicodeEncodeError:
+            return False
+        return secrets.compare_digest(presented, expected)
 
     def handle_request(
         self,
@@ -77,6 +115,10 @@ class A2AServer:
 
         method = request_data.get("method", "")
         params = request_data.get("params", {})
+        if method in ("tasks/send", "tasks/get", "tasks/cancel") and not isinstance(
+            params, dict
+        ):
+            return _invalid_params("params must be an object", req_id)
 
         if method == "tasks/send":
             return self._handle_task_send(params, req_id)
@@ -92,9 +134,11 @@ class A2AServer:
 
     def _handle_task_send(self, params: dict[str, Any], req_id: str) -> dict[str, Any]:
         """Handle tasks/send — create and execute a task."""
-        input_text = params.get("message", {}).get("parts", [{}])[0].get("text", "")
-        if not input_text:
-            input_text = params.get("input", "")
+        input_text = _task_input(params)
+        if input_text is None:
+            return _invalid_params(
+                "expected message.parts[0].text or input as a string", req_id
+            )
 
         task = A2ATask(input_text=input_text)
         self._tasks[task.task_id] = task
@@ -130,6 +174,8 @@ class A2AServer:
     def _handle_task_get(self, params: dict[str, Any], req_id: str) -> dict[str, Any]:
         """Handle tasks/get — retrieve task status."""
         task_id = params.get("id", "")
+        if not isinstance(task_id, str):
+            return _invalid_params("id must be a string", req_id)
         task = self._tasks.get(task_id)
         if not task:
             return A2AResponse(
@@ -145,6 +191,8 @@ class A2AServer:
     ) -> dict[str, Any]:
         """Handle tasks/cancel — cancel a running task."""
         task_id = params.get("id", "")
+        if not isinstance(task_id, str):
+            return _invalid_params("id must be a string", req_id)
         task = self._tasks.get(task_id)
         if not task:
             return A2AResponse(

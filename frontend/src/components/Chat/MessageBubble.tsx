@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, type MouseEvent } from 'react';
 import ReactMarkdown from 'react-markdown';
 import rehypeHighlight from 'rehype-highlight';
 import rehypeKatex from 'rehype-katex';
@@ -6,6 +6,7 @@ import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import 'katex/dist/katex.min.css';
 import { Copy, Check } from 'lucide-react';
+import { toast } from 'sonner';
 import { AudioPlayer } from './AudioPlayer';
 import { ToolCallCard } from './ToolCallCard';
 import { ResearchTimeline } from './ResearchTimeline';
@@ -14,6 +15,7 @@ import { XRayFooter } from './XRayFooter';
 import { SpeakMessageButton } from './SpeakMessageButton';
 import type { ChatMessage } from '../../types';
 import { stripThinkTags } from '../../lib/message-text';
+import { isTauri, openExternalUrl } from '@/lib/api';
 
 interface Props {
   message: ChatMessage;
@@ -44,6 +46,33 @@ const autoDirComponents = Object.fromEntries(
     ({ node: _node, ...props }: any) => <Tag dir="auto" {...props} />,
   ]),
 );
+
+/**
+ * Links in model output (and citation pills) open outside the app. In the
+ * desktop app a plain click would replace the whole window with the remote
+ * page -- no address bar, no way back -- so a prompt-injected answer could put
+ * a look-alike page in ALP's trusted window. Hand the link to the system
+ * browser instead. In-page fragments (footnotes) keep their default behaviour.
+ */
+export function MarkdownLink({ node: _node, href, children, ...props }: any) {
+  if (typeof href !== 'string' || href === '' || href.startsWith('#')) {
+    return <a {...props} href={href}>{children}</a>;
+  }
+
+  const handleClick = (event: MouseEvent<HTMLAnchorElement>) => {
+    if (!isTauri()) return; // target=_blank + rel=noopener handle the browser
+    event.preventDefault();
+    openExternalUrl(href).catch((err: unknown) => {
+      toast.error(err instanceof Error && err.message ? err.message : 'Could not open the link.');
+    });
+  };
+
+  return (
+    <a {...props} href={href} target="_blank" rel="noopener noreferrer" onClick={handleClick}>
+      {children}
+    </a>
+  );
+}
 
 function CodeBlockPre({ children, ...props }: any) {
   const [copied, setCopied] = useState(false);
@@ -181,6 +210,7 @@ export function MessageBubble({ message, isLive = false }: Props) {
             rehypePlugins={rehypePlugins}
             components={{
               ...autoDirComponents,
+              a: MarkdownLink,
               pre: CodeBlockPre,
             }}
           >

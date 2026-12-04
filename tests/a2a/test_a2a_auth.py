@@ -49,3 +49,10 @@ def test_auth_scheme_advertised_on_card():
 def test_no_token_unauthenticated_card_stays_empty():
     server = A2AServer(AgentCard(name="x"))
     assert server.agent_card.authentication == {}
+
+
+def test_non_ascii_token_rejected_not_raised():
+    """``compare_digest`` raises on non-ASCII ``str``; auth must just say no."""
+    server = A2AServer(AgentCard(name="x"), handler=lambda t: t, auth_token="sek")
+    resp = server.handle_request(_request(), token="sék")
+    assert resp["error"]["code"] == -32001

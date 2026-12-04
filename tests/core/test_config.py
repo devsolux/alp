@@ -195,6 +195,26 @@ class TestSecurityConfig:
         assert cfg.security.mode == "block"
         assert cfg.security.scan_input is False
 
+    def test_security_profile_keeps_explicit_server_host(self, tmp_path: Path) -> None:
+        # The "server" profile binds 0.0.0.0, but a host the user wrote in
+        # [server] must win, like every explicit [security] field does.
+        toml_file = tmp_path / "config.toml"
+        toml_file.write_text(
+            '[security]\nprofile = "server"\n\n[server]\nhost = "127.0.0.1"\n'
+        )
+        cfg = load_config(toml_file)
+        assert cfg.server.host == "127.0.0.1"
+        assert cfg.security.mode == "block"
+
+    def test_security_profile_sets_host_when_not_explicit(self, tmp_path: Path) -> None:
+        toml_file = tmp_path / "config.toml"
+        toml_file.write_text(
+            '[security]\nprofile = "server"\n\n[server]\nport = 9000\n'
+        )
+        cfg = load_config(toml_file)
+        assert cfg.server.host == "0.0.0.0"
+        assert cfg.server.port == 9000
+
     def test_security_config_in_default_toml(self) -> None:
         output = generate_default_toml(HardwareInfo())
         assert "[security]" in output

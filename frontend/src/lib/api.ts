@@ -1,6 +1,7 @@
 import type { ModelInfo, SavingsData, ServerInfo } from '../types';
 import { serializeToolCallArguments } from './tool-call';
 import { timeZoneHeaders } from './timezone';
+import { readSseStream } from '@/lib/sse-parser';
 
 declare global {
   interface Window {
@@ -9,6 +10,49 @@ declare global {
 }
 
 export const isTauri = () => typeof window !== 'undefined' && !!window.__TAURI_INTERNALS__;
+
+// ---------------------------------------------------------------------------
+// External links
+// ---------------------------------------------------------------------------
+
+/**
+ * The absolute web URL a link may open outside the app, or null. The desktop
+ * shell opens https URLs only (`plugins.shell.open` in tauri.conf.json), so
+ * plain http is accepted in the browser alone. Links with credentials in the
+ * authority (`https://bank.example@evil.example`) are refused: they exist to
+ * disguise the real host.
+ */
+export function externalWebUrl(href: string, desktop: boolean = isTauri()): string | null {
+  let url: URL;
+  try {
+    url = new URL(href);
+  } catch {
+    return null;
+  }
+  const allowed = desktop ? ['https:'] : ['http:', 'https:'];
+  if (!allowed.includes(url.protocol) || url.username || url.password) return null;
+  return url.href;
+}
+
+/**
+ * Opens a web link outside the app window: the system browser in the desktop
+ * app, a new tab without an opener in the browser.
+ */
+export async function openExternalUrl(href: string): Promise<void> {
+  const desktop = isTauri();
+  const url = externalWebUrl(href, desktop);
+  if (!url) {
+    throw new Error(
+      desktop ? 'Only https links can be opened from the desktop app.' : 'Only web links can be opened.',
+    );
+  }
+  if (desktop) {
+    const { open } = await import('@tauri-apps/plugin-shell');
+    await open(url);
+    return;
+  }
+  window.open(url, '_blank', 'noopener,noreferrer');
+}
 
 export type CloudKeyStatus = Record<string, boolean>;
 
@@ -860,81 +904,56 @@ export async function sendAgentMessage(
   // If streaming, consume the SSE response so the agent runs
   const contentType = res.headers.get('content-type') || '';
   if (contentType.includes('text/event-stream') && res.body) {
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
     let fullContent = '';
-    let buffer = '';
     let lastUsage: Record<string, number> | undefined;
     let lastTelemetry: Record<string, unknown> | undefined;
-    let currentEvent: string | undefined;
     try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split('\n');
-        buffer = lines.pop() || '';
-        for (const line of lines) {
-          if (line.startsWith('event: ')) {
-            currentEvent = line.slice(7).trim();
-            continue;
-          }
-          if (!line.startsWith('data: ')) {
-            if (line.trim() === '') currentEvent = undefined;
-            continue;
-          }
-          const data = line.slice(6);
-          if (data === '[DONE]') {
-            currentEvent = undefined;
-            continue;
-          }
-          const evName = currentEvent;
-          currentEvent = undefined;
+      for await (const { event: evName, data } of readSseStream(res.body)) {
+        if (data === '[DONE]') continue;
 
-          if (evName === 'tool_call_start') {
-            try {
-              const parsed = JSON.parse(data);
-              callbacks?.onToolCallStart?.({
-                tool: parsed.tool,
-                arguments: serializeToolCallArguments(parsed.arguments),
-              });
-            } catch {
-              /* skip */
-            }
-            continue;
-          }
-          if (evName === 'tool_call_end') {
-            try {
-              const parsed = JSON.parse(data);
-              callbacks?.onToolCallEnd?.({
-                tool: parsed.tool,
-                success: !!parsed.success,
-                latency: typeof parsed.latency === 'number' ? parsed.latency : 0,
-                result: parsed.result,
-              });
-            } catch {
-              /* skip */
-            }
-            continue;
-          }
-
+        if (evName === 'tool_call_start') {
           try {
-            const chunk = JSON.parse(data);
-            // Deep-research branch still uses tool_progress in a data chunk
-            const toolProgress = chunk.choices?.[0]?.tool_progress;
-            if (toolProgress) {
-              callbacks?.onProgress?.(toolProgress);
-            }
-            const delta = chunk.choices?.[0]?.delta?.content || '';
-            if (delta) {
-              fullContent += delta;
-              callbacks?.onContentDelta?.(delta, fullContent);
-            }
-            if (chunk.usage) lastUsage = chunk.usage;
-            if (chunk.telemetry) lastTelemetry = chunk.telemetry;
+            const parsed = JSON.parse(data);
+            callbacks?.onToolCallStart?.({
+              tool: parsed.tool,
+              arguments: serializeToolCallArguments(parsed.arguments),
+            });
           } catch {
-            /* skip malformed chunks */
+            /* skip */
           }
+          continue;
+        }
+        if (evName === 'tool_call_end') {
+          try {
+            const parsed = JSON.parse(data);
+            callbacks?.onToolCallEnd?.({
+              tool: parsed.tool,
+              success: !!parsed.success,
+              latency: typeof parsed.latency === 'number' ? parsed.latency : 0,
+              result: parsed.result,
+            });
+          } catch {
+            /* skip */
+          }
+          continue;
+        }
+
+        try {
+          const chunk = JSON.parse(data);
+          // Deep-research branch still uses tool_progress in a data chunk
+          const toolProgress = chunk.choices?.[0]?.tool_progress;
+          if (toolProgress) {
+            callbacks?.onProgress?.(toolProgress);
+          }
+          const delta = chunk.choices?.[0]?.delta?.content || '';
+          if (delta) {
+            fullContent += delta;
+            callbacks?.onContentDelta?.(delta, fullContent);
+          }
+          if (chunk.usage) lastUsage = chunk.usage;
+          if (chunk.telemetry) lastTelemetry = chunk.telemetry;
+        } catch {
+          /* skip malformed chunks */
         }
       }
     } catch { /* stream ended */ }

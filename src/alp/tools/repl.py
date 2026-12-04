@@ -14,11 +14,13 @@ import time
 import uuid
 from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import dataclass, field
+from types import ModuleType
 from typing import Any
 
 from alp.core.registry import ToolRegistry
 from alp.core.types import ToolResult
 from alp.tools._stubs import BaseTool, ToolSpec
+from alp.tools.code_interpreter import UnsafeCodeError, _validate_ast
 
 # ---------------------------------------------------------------------------
 # Security
@@ -38,7 +40,8 @@ _BLOCKED_PATTERNS = [
     "urllib",
 ]
 
-# Layer 2: Restricted builtins — remove dangerous ones
+# Layer 2: Restricted builtins — remove dangerous ones. The code runs in the
+# ALP process, so reflection builtins are removed as well as blocked by name.
 _REMOVED_BUILTINS = {
     "open",
     "exec",
@@ -49,9 +52,21 @@ _REMOVED_BUILTINS = {
     "exit",
     "quit",
     "input",
+    "getattr",
+    "setattr",
+    "delattr",
+    "globals",
+    "locals",
+    "vars",
+    "memoryview",
+    "help",
 }
 
-# Layer 3: Safe import allowlist
+# Layer 3: Safe import allowlist. Modules that read attributes or evaluate
+# code from strings at run time are left out: ``operator.attrgetter``,
+# ``string.Formatter.get_field``, ``functools.update_wrapper``,
+# ``typing.get_type_hints``, ``enum.global_enum`` and ``dataclasses`` would
+# each walk past the AST checks into the host process.
 _SAFE_IMPORT_MODULES = frozenset(
     {
         "math",
@@ -61,10 +76,7 @@ _SAFE_IMPORT_MODULES = frozenset(
         "random",
         "statistics",
         "itertools",
-        "functools",
-        "operator",
         "collections",
-        "string",
         "re",
         "textwrap",
         "datetime",
@@ -73,9 +85,6 @@ _SAFE_IMPORT_MODULES = frozenset(
         "json",
         "csv",
         "copy",
-        "dataclasses",
-        "enum",
-        "typing",
         "heapq",
         "bisect",
         "array",
@@ -222,6 +231,35 @@ class ReplTool(BaseTool):
 
         # Resolve session
         session = self._resolve_session(session_id, reset)
+
+        # Layer 4: structural validation shared with code_interpreter. The
+        # substring check above is trivially bypassed on its own, and this
+        # code runs inside the ALP process.
+        bound_modules = {
+            name: value
+            for name, value in session.namespace.items()
+            if isinstance(value, ModuleType)
+        }
+        try:
+            _validate_ast(
+                code,
+                allowed_imports=_SAFE_IMPORT_MODULES,
+                bound_modules=bound_modules,
+            )
+        except UnsafeCodeError as exc:
+            return ToolResult(
+                tool_name="repl",
+                content=f"Blocked by code validation: {exc}",
+                success=False,
+                metadata={"session_id": session.session_id},
+            )
+        except SyntaxError as exc:
+            return ToolResult(
+                tool_name="repl",
+                content=f"SyntaxError: {exc}",
+                success=False,
+                metadata={"session_id": session.session_id},
+            )
 
         # Execute with timeout
         output, success = self._exec_with_timeout(code, session)

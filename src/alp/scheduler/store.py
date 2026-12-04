@@ -7,6 +7,8 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
+from alp.core.sqlite_migrations import Migration, execute_all, migrate
+
 _CREATE_TASKS_TABLE = """\
 CREATE TABLE IF NOT EXISTS scheduled_tasks (
     id              TEXT PRIMARY KEY,
@@ -35,6 +37,16 @@ CREATE TABLE IF NOT EXISTS task_run_logs (
 );
 """
 
+# Schema history, oldest first. Append new steps; never edit released ones
+# (see alp.core.sqlite_migrations).
+MIGRATIONS = (
+    Migration(
+        1,
+        "scheduled_tasks and task_run_logs tables",
+        execute_all(_CREATE_TASKS_TABLE, _CREATE_LOGS_TABLE),
+    ),
+)
+
 _INSERT_TASK = """\
 INSERT OR REPLACE INTO scheduled_tasks
     (id, prompt, schedule_type, schedule_value, context_mode,
@@ -56,9 +68,7 @@ class SchedulerStore:
         self._db_path = str(db_path)
         self._conn = sqlite3.connect(self._db_path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
-        self._conn.execute(_CREATE_TASKS_TABLE)
-        self._conn.execute(_CREATE_LOGS_TABLE)
-        self._conn.commit()
+        migrate(self._conn, MIGRATIONS, store="scheduler")
 
     # -- Task CRUD -----------------------------------------------------------
 
@@ -164,4 +174,4 @@ class SchedulerStore:
         return d
 
 
-__all__ = ["SchedulerStore"]
+__all__ = ["MIGRATIONS", "SchedulerStore"]

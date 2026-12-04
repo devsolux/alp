@@ -261,3 +261,138 @@ class TestWebhooksFailClosed:
             },
         )
         assert resp.status_code == 403
+
+
+class TestWebhookInputHardening:
+    """Hostile or malformed webhook input yields 4xx, never an unhandled 500."""
+
+    def _client(self, mock_bridge, **kwargs):
+        app = FastAPI()
+        app.include_router(create_webhook_router(bridge=mock_bridge, **kwargs))
+        return TestClient(app, raise_server_exceptions=False)
+
+    @staticmethod
+    def _sendblue(secret: str = "sb_secret"):
+        from alp.channels.sendblue import SendBlueChannel
+
+        return SendBlueChannel(
+            api_key_id="k", api_secret_key="s", webhook_secret=secret
+        )
+
+    def test_sendblue_authenticates_before_parsing_body(self, mock_bridge):
+        c = self._client(mock_bridge, sendblue_channel=self._sendblue())
+        resp = c.post(
+            "/webhooks/sendblue",
+            content=b"not json",
+            headers={"Content-Type": "application/json"},
+        )
+        assert resp.status_code == 403
+
+    def test_sendblue_non_ascii_secret_header_rejected(self, mock_bridge):
+        c = self._client(mock_bridge, sendblue_channel=self._sendblue())
+        resp = c.post(
+            "/webhooks/sendblue",
+            json={"from_number": "+1555", "content": "hi"},
+            headers={"x-sendblue-secret": "sb_secrét".encode("latin-1")},
+        )
+        assert resp.status_code == 403
+        mock_bridge.handle_incoming.assert_not_called()
+
+    @pytest.mark.parametrize("body", [b"[]", b'"text"', b"not json"])
+    def test_sendblue_authenticated_non_object_body_is_400(self, mock_bridge, body):
+        c = self._client(mock_bridge, sendblue_channel=self._sendblue())
+        resp = c.post(
+            "/webhooks/sendblue",
+            content=body,
+            headers={
+                "Content-Type": "application/json",
+                "x-sendblue-secret": "sb_secret",
+            },
+        )
+        assert resp.status_code == 400
+        mock_bridge.handle_incoming.assert_not_called()
+
+    def test_bluebubbles_non_ascii_password_rejected(self, mock_bridge):
+        c = self._client(mock_bridge, bluebubbles_password="bb_secret")
+        resp = c.post(
+            "/webhooks/bluebubbles",
+            json={"type": "new-message", "data": {}},
+            headers={"Authorization": "bb_secrét".encode("latin-1")},
+        )
+        assert resp.status_code == 403
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            [],
+            {"type": "new-message", "data": "oops"},
+            {"type": "new-message", "data": {"handle": "user@icloud.com"}},
+        ],
+    )
+    def test_bluebubbles_malformed_payload_is_400(self, mock_bridge, payload):
+        c = self._client(mock_bridge, bluebubbles_password="bb_secret")
+        resp = c.post(
+            "/webhooks/bluebubbles",
+            json=payload,
+            headers={"Authorization": "bb_secret"},
+        )
+        assert resp.status_code == 400
+        mock_bridge.handle_incoming.assert_not_called()
+
+    def test_whatsapp_non_ascii_signature_rejected(self, mock_bridge):
+        c = self._client(mock_bridge, whatsapp_app_secret="wa_secret")
+        resp = c.post(
+            "/webhooks/whatsapp",
+            content=b"{}",
+            headers={
+                "Content-Type": "application/json",
+                "X-Hub-Signature-256": "sha256=é".encode("latin-1"),
+            },
+        )
+        assert resp.status_code == 403
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            [],
+            {"entry": "oops"},
+            {"entry": [{"changes": [{"value": {"messages": [{"type": "text"}]}}]}]},
+            {"entry": [{"changes": [{"value": {"messages": ["oops"]}}]}]},
+        ],
+    )
+    def test_whatsapp_malformed_signed_payload_is_400(self, mock_bridge, payload):
+        c = self._client(mock_bridge, whatsapp_app_secret="wa_secret")
+        body = json.dumps(payload).encode()
+        sig = hmac.new(b"wa_secret", body, hashlib.sha256).hexdigest()
+        resp = c.post(
+            "/webhooks/whatsapp",
+            content=body,
+            headers={
+                "Content-Type": "application/json",
+                "X-Hub-Signature-256": f"sha256={sig}",
+            },
+        )
+        assert resp.status_code == 400
+        mock_bridge.handle_incoming.assert_not_called()
+
+    def test_whatsapp_verify_non_ascii_token_rejected(self, mock_bridge):
+        c = self._client(mock_bridge, whatsapp_verify_token="wa_verify")
+        resp = c.get(
+            "/webhooks/whatsapp",
+            params={
+                "hub.mode": "subscribe",
+                "hub.verify_token": "wé",
+                "hub.challenge": "x",
+            },
+        )
+        assert resp.status_code == 403
+
+    def test_sendblue_null_fields_are_ignored_not_rejected(self, mock_bridge):
+        c = self._client(mock_bridge, sendblue_channel=self._sendblue())
+        resp = c.post(
+            "/webhooks/sendblue",
+            json={"from_number": None, "content": None, "is_outbound": None},
+            headers={"x-sendblue-secret": "sb_secret"},
+        )
+        assert resp.status_code == 200
+        mock_bridge.handle_incoming.assert_not_called()

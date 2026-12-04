@@ -24,6 +24,20 @@ class TestCodeInterpreterValidation:
             "().__class__.__base__.__subclasses__()",
             "open('/etc/passwd')",
             "__import__('os')",
+            # Public module re-exports reach open() and os.
+            "import json\njson.codecs.open('/etc/passwd')",
+            "import json\njson.decoder.re.enum.sys.modules['posix']",
+            "import json as j\nj.codecs",
+            "from json import codecs",
+            "from json import decoder",
+            "from json import _default_decoder",
+            "import json\nm = json\nm.codecs",
+            "import json\nprint([json][0].codecs)",
+            # Frame introspection reaches the real builtins.
+            "(i for i in [0]).gi_frame.f_builtins['__import__']('os')",
+            "def g():\n    yield 1\nx = g()\nx.gi_frame",
+            "match (i for i in [0]):\n    case object(gi_frame=f):\n        pass",
+            "match 1:\n    case object(__class__=c):\n        pass",
         ],
     )
     def test_dangerous_code_blocked(self, code):
@@ -40,6 +54,9 @@ class TestCodeInterpreterValidation:
             "import math\nprint(math.sqrt(2))",
             "import json\nprint(json.dumps({'a': 1}))",
             "xs = [i * 2 for i in range(5)]\nprint(xs)",
+            "from json import dumps\nprint(dumps([1]))",
+            "import time\nprint(time.time() > 0)",
+            "match {'a': 1}:\n    case {'a': v}:\n        print(v)",
         ],
     )
     def test_safe_code_allowed(self, code):
@@ -72,3 +89,18 @@ class TestCodeInterpreterValidation:
             fake_resource.RLIMIT_AS,
             fake_resource.RLIMIT_FSIZE,
         ]
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "import json\nprint(json.codecs.sys.modules['posix'].getcwd())",
+        "b = (i for i in [0]).gi_frame.f_builtins\nprint(b['__import__']('os'))",
+    ],
+)
+def test_escape_never_runs_in_the_child(code):
+    from alp.tools.code_interpreter import CodeInterpreterTool
+
+    result = CodeInterpreterTool().execute(code=code)
+    assert result.success is False
+    assert "Blocked by code validation" in result.content

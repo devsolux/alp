@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import threading
 import uuid
 from dataclasses import dataclass, field
@@ -72,6 +73,24 @@ class ScheduledTask:
 def _now_iso() -> str:
     """Return current UTC time as ISO 8601 string."""
     return datetime.now(UTC).isoformat()
+
+
+def _once_run_time(value: str) -> str:
+    """Return a ``once`` schedule's ISO 8601 datetime as a UTC timestamp.
+
+    ``get_due_tasks`` compares ``next_run`` with the current UTC time as
+    text, so every stored ``next_run`` must be UTC in ``isoformat()`` form.
+    A value without an offset is UTC.
+    """
+    try:
+        when = datetime.fromisoformat(value.strip())
+    except ValueError as exc:
+        raise ValueError(
+            f"A 'once' schedule needs an ISO 8601 datetime, got {value!r}"
+        ) from exc
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=UTC)
+    return when.astimezone(UTC).isoformat()
 
 
 class TaskScheduler:
@@ -235,10 +254,8 @@ class TaskScheduler:
                 if meta.get("operator_id"):
                     ask_kwargs["system_prompt"] = meta.get("system_prompt", "")
                     ask_kwargs["operator_id"] = meta["operator_id"]
-                result_text = self._system.ask(
-                    task.prompt,
-                    **ask_kwargs,
-                )
+                result = self._system.ask(task.prompt, **ask_kwargs)
+                result_text = str(result.get("content", ""))
             else:
                 result_text = f"[dry-run] Would execute: {task.prompt}"
             success = True
@@ -293,10 +310,17 @@ class TaskScheduler:
             if task.last_run is not None:
                 return None
             # Otherwise the schedule_value is the target ISO datetime
-            return task.schedule_value
+            return _once_run_time(task.schedule_value)
 
         if task.schedule_type == "interval":
             seconds = float(task.schedule_value)
+            # A zero or negative interval would leave the task due on every
+            # poll; nan and inf cannot be scheduled at all.
+            if not (math.isfinite(seconds) and seconds > 0):
+                raise ValueError(
+                    "An 'interval' schedule needs a positive number of seconds, "
+                    f"got {task.schedule_value!r}"
+                )
             next_time = now + timedelta(seconds=seconds)
             return next_time.isoformat()
 

@@ -6,12 +6,7 @@
   "permissions": [
     "core:default",
     "notification:default",
-    "global-shortcut:allow-register",
-    "global-shortcut:allow-unregister",
-    "autostart:allow-enable",
-    "autostart:allow-disable",
-    "autostart:allow-is-enabled",
-    "process:default",
+    "process:allow-restart",
     "shell:allow-open",
     "dialog:allow-open"
   ]

@@ -49,14 +49,61 @@ _SAFE_EVAL_FUNCS: dict[str, Callable[..., Any]] = {
     "set": set,
 }
 
+# Size bounds. The allowlist keeps the escape vectors out, but arithmetic is
+# still reachable: ``9**9**9`` runs for hours and ``"a" * 10**10`` asks for
+# ~10 GB. Workflow conditions evaluate these on the server, so cap the work
+# each operator can be asked to do before it starts.
+_MAX_INT_BITS = 4096
+_MAX_SEQUENCE_LEN = 1_000_000
+_SEQUENCE_TYPES = (str, bytes, list, tuple)
+
+
+def _is_int(value: Any) -> bool:
+    return isinstance(value, int)
+
+
+def _bounded_pow(base: Any, exponent: Any) -> Any:
+    if _is_int(base) and _is_int(exponent) and exponent > 0 and abs(base) > 1:
+        if base.bit_length() * exponent > _MAX_INT_BITS:
+            raise ValueError(f"exponent too large (result over {_MAX_INT_BITS} bits)")
+    return operator.pow(base, exponent)
+
+
+def _bounded_mul(left: Any, right: Any) -> Any:
+    for seq, count in ((left, right), (right, left)):
+        if isinstance(seq, _SEQUENCE_TYPES) and _is_int(count):
+            if len(seq) * count > _MAX_SEQUENCE_LEN:
+                raise ValueError(
+                    f"repeated sequence too long (over {_MAX_SEQUENCE_LEN} items)"
+                )
+    return operator.mul(left, right)
+
+
+def _bounded_add(left: Any, right: Any) -> Any:
+    if isinstance(left, _SEQUENCE_TYPES) and isinstance(right, _SEQUENCE_TYPES):
+        if len(left) + len(right) > _MAX_SEQUENCE_LEN:
+            raise ValueError(
+                f"concatenated sequence too long (over {_MAX_SEQUENCE_LEN} items)"
+            )
+    return operator.add(left, right)
+
+
+def _bounded_mod(left: Any, right: Any) -> Any:
+    # printf-style formatting takes widths from the expression
+    # (``"%999999999d" % 1``), so it is not offered at all.
+    if isinstance(left, (str, bytes)):
+        raise ValueError("%-formatting is not allowed")
+    return operator.mod(left, right)
+
+
 _BIN_OPS: dict[type, Callable[[Any, Any], Any]] = {
-    ast.Add: operator.add,
+    ast.Add: _bounded_add,
     ast.Sub: operator.sub,
-    ast.Mult: operator.mul,
+    ast.Mult: _bounded_mul,
     ast.Div: operator.truediv,
     ast.FloorDiv: operator.floordiv,
-    ast.Mod: operator.mod,
-    ast.Pow: operator.pow,
+    ast.Mod: _bounded_mod,
+    ast.Pow: _bounded_pow,
 }
 
 _UNARY_OPS: dict[type, Callable[[Any], Any]] = {

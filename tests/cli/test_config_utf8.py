@@ -54,10 +54,7 @@ def config_path(tmp_path: Path) -> Path:
 
 
 def test_auth_create_key_preserves_utf8_config(config_path: Path) -> None:
-    with (
-        patch("alp.cli.auth_cmd.DEFAULT_CONFIG_PATH", config_path),
-        patch("alp.cli.auth_cmd.DEFAULT_CONFIG_DIR", config_path.parent),
-    ):
+    with patch("alp.cli.auth_cmd.DEFAULT_CONFIG_PATH", config_path):
         result = CliRunner().invoke(cli, ["auth", "create-key"])
 
     assert result.exit_code == 0, result.output

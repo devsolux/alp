@@ -17,6 +17,48 @@ from pathlib import Path
 from typing import Any
 
 from alp.core.config import DEFAULT_CONFIG_DIR
+from alp.core.sqlite_migrations import Migration, execute_all, migrate
+
+_CREATE_SESSIONS = """\
+CREATE TABLE IF NOT EXISTS sessions (
+    session_id    TEXT PRIMARY KEY,
+    user_id       TEXT,
+    display_name  TEXT DEFAULT '',
+    channel_ids   TEXT DEFAULT '{}',
+    created_at    REAL,
+    last_activity REAL,
+    metadata      TEXT DEFAULT '{}'
+)
+"""
+
+_CREATE_MESSAGES = """\
+CREATE TABLE IF NOT EXISTS session_messages (
+    id         INTEGER PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    role       TEXT NOT NULL,
+    content    TEXT NOT NULL,
+    channel    TEXT DEFAULT '',
+    timestamp  REAL,
+    metadata   TEXT DEFAULT '{}',
+    FOREIGN KEY (session_id) REFERENCES sessions(session_id)
+)
+"""
+
+# Schema history, oldest first. Append new steps; never edit released ones
+# (see alp.core.sqlite_migrations).
+MIGRATIONS = (
+    Migration(
+        1,
+        "sessions and session_messages tables",
+        execute_all(
+            _CREATE_SESSIONS,
+            _CREATE_MESSAGES,
+            "CREATE INDEX IF NOT EXISTS idx_messages_session"
+            " ON session_messages(session_id)",
+            "CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id)",
+        ),
+    ),
+)
 
 
 @dataclass(slots=True)
@@ -92,35 +134,7 @@ class SessionStore:
         self._conn = sqlite3.connect(str(self._db_path), check_same_thread=False)
         self._max_age_hours = max_age_hours
         self._consolidation_threshold = consolidation_threshold
-        self._create_tables()
-
-    def _create_tables(self) -> None:
-        self._conn.executescript("""
-            CREATE TABLE IF NOT EXISTS sessions (
-                session_id    TEXT PRIMARY KEY,
-                user_id       TEXT,
-                display_name  TEXT DEFAULT '',
-                channel_ids   TEXT DEFAULT '{}',
-                created_at    REAL,
-                last_activity REAL,
-                metadata      TEXT DEFAULT '{}'
-            );
-            CREATE TABLE IF NOT EXISTS session_messages (
-                id         INTEGER PRIMARY KEY,
-                session_id TEXT NOT NULL,
-                role       TEXT NOT NULL,
-                content    TEXT NOT NULL,
-                channel    TEXT DEFAULT '',
-                timestamp  REAL,
-                metadata   TEXT DEFAULT '{}',
-                FOREIGN KEY (session_id) REFERENCES sessions(session_id)
-            );
-            CREATE INDEX IF NOT EXISTS idx_messages_session
-                ON session_messages(session_id);
-            CREATE INDEX IF NOT EXISTS idx_sessions_user
-                ON sessions(user_id);
-        """)
-        self._conn.commit()
+        migrate(self._conn, MIGRATIONS, store="sessions")
 
     @_db_locked
     def get_or_create(
@@ -391,4 +405,10 @@ class SessionStore:
         self._conn.close()
 
 
-__all__ = ["Session", "SessionIdentity", "SessionMessage", "SessionStore"]
+__all__ = [
+    "MIGRATIONS",
+    "Session",
+    "SessionIdentity",
+    "SessionMessage",
+    "SessionStore",
+]

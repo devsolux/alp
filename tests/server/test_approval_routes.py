@@ -355,3 +355,54 @@ class TestApprovalStoreIntegration:
         resp = client.get("/v1/approvals/pending")
         tiers = {a["tier"] for a in resp.json()["actions"]}
         assert tiers == {"trivial", "low", "medium", "high"}
+
+
+@pytest.mark.skipif(not HAS_FASTAPI, reason="fastapi not installed")
+class TestDecisionsOnlyApplyToPendingActions:
+    """A decision must never resurrect an expired, decided or executed action.
+
+    ``ExecutePendingActionsTool`` runs every action in ``approved`` state, so
+    flipping an executed action back to approved runs its side effect again,
+    and approving an expired one defeats the approval TTL.
+    """
+
+    def test_approving_executed_action_is_rejected(self, client, approval_store):
+        from alp.tools.approval_store import STATUS_EXECUTED
+
+        action_id = _queue(approval_store)
+        approval_store.update_status(action_id, STATUS_EXECUTED)
+
+        resp = client.post(f"/v1/approvals/{action_id}/approve")
+
+        assert resp.status_code == 409
+        assert approval_store.get_action(action_id).status == STATUS_EXECUTED
+        assert approval_store.list_approved() == []
+
+    def test_approving_expired_action_is_rejected(self, client, approval_store):
+        from alp.tools.approval_store import STATUS_EXPIRED
+
+        action_id = _queue(approval_store)
+        _expire(approval_store, action_id)
+
+        resp = client.post(f"/v1/approvals/{action_id}/approve")
+
+        assert resp.status_code == 409
+        assert approval_store.get_action(action_id).status == STATUS_EXPIRED
+
+    def test_approving_denied_action_is_rejected(self, client, approval_store):
+        action_id = _queue(approval_store)
+        assert client.post(f"/v1/approvals/{action_id}/deny").status_code == 200
+
+        resp = client.post(f"/v1/approvals/{action_id}/approve")
+
+        assert resp.status_code == 409
+        assert approval_store.get_action(action_id).status == STATUS_DENIED
+
+    def test_denying_approved_action_is_rejected(self, client, approval_store):
+        action_id = _queue(approval_store)
+        assert client.post(f"/v1/approvals/{action_id}/approve").status_code == 200
+
+        resp = client.post(f"/v1/approvals/{action_id}/deny")
+
+        assert resp.status_code == 409
+        assert approval_store.get_action(action_id).status == STATUS_APPROVED

@@ -72,28 +72,30 @@ impl PyEngine {
         self.inner.variant_key()
     }
 
-    fn health(&self) -> bool {
-        self.inner.health()
+    fn health(&self, py: Python<'_>) -> bool {
+        py.detach(|| self.inner.health())
     }
 
-    fn list_models(&self) -> PyResult<Vec<String>> {
-        self.inner
-            .list_models()
+    fn list_models(&self, py: Python<'_>) -> PyResult<Vec<String>> {
+        py.detach(|| self.inner.list_models())
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))
     }
 
     #[pyo3(signature = (messages, model, temperature=0.7, max_tokens=1024))]
     fn generate(
         &self,
+        py: Python<'_>,
         messages: Vec<PyMessage>,
         model: &str,
         temperature: f64,
         max_tokens: i64,
     ) -> PyResult<String> {
         let core_msgs: Vec<alp_core::Message> = messages.iter().map(|m| m.to_core()).collect();
-        let result = self
-            .inner
-            .generate(&core_msgs, model, temperature, max_tokens, None)
+        let result = py
+            .detach(|| {
+                self.inner
+                    .generate(&core_msgs, model, temperature, max_tokens, None)
+            })
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
         Ok(serde_json::to_string(&result).unwrap_or_default())
     }

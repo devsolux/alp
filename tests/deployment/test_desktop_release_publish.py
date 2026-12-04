@@ -17,11 +17,12 @@ def test_stable_publication_waits_for_every_build_and_manifest():
     jobs = yaml.safe_load((ROOT / ".github/workflows/desktop.yml").read_text())["jobs"]
     build = jobs["build-and-release"]
     platforms = {item["platform"] for item in build["strategy"]["matrix"]["include"]}
-    assert platforms == {"ubuntu-22.04", "macos-15", "windows-latest", "windows-11-arm"}
+    assert platforms == {"ubuntu-24.04", "macos-26", "windows-latest", "windows-11-arm"}
     action = next(step for step in build["steps"] if step.get("id") == "tauri-build")
     stable_only = "startsWith(github.ref, 'refs/tags/desktop-v')"
     assert action["with"]["releaseDraft"] == "${{ " + stable_only + " }}"
-    assert jobs["verify-release"]["needs"] == ["build-and-release"]
+    # Nothing is published before the cosign bundles are in the draft.
+    assert jobs["verify-release"]["needs"] == ["build-and-release", "cosign-fallback"]
     publish = jobs["publish-stable-release"]
     assert publish["needs"] == ["verify-release"]
     assert publish["if"] == stable_only
@@ -29,7 +30,14 @@ def test_stable_publication_waits_for_every_build_and_manifest():
     assert jobs["refresh-stable-channel"]["needs"] == ["publish-stable-release"]
 
 
-def test_download_aliases_copy_the_verified_versioned_files(tmp_path):
+@pytest.mark.parametrize(
+    "bundles",
+    [
+        [],  # every platform signed natively: no cosign bundles
+        ["ALP_1.0.0_amd64.deb.sigstore.json", "ALP_1.0.0_universal.dmg.sigstore.json"],
+    ],
+)
+def test_download_aliases_copy_the_verified_versioned_files(tmp_path, bundles):
     jobs = yaml.safe_load((ROOT / ".github/workflows/desktop.yml").read_text())["jobs"]
     script = next(
         step["run"]
@@ -42,7 +50,9 @@ def test_download_aliases_copy_the_verified_versioned_files(tmp_path):
         "import json, os, sys\n"
         "from pathlib import Path\n"
         "args = sys.argv[1:]\n"
-        "if args[:2] == ['release', 'download']:\n"
+        "if args[:2] == ['release', 'view'] and '--json' in args:\n"
+        "    print(os.environ['BUNDLES'])\n"
+        "elif args[:2] == ['release', 'download']:\n"
         "    source = args[args.index('--pattern') + 1]\n"
         "    folder = Path(args[args.index('--dir') + 1])\n"
         "    (folder / source).write_text(source)\n"
@@ -64,6 +74,7 @@ def test_download_aliases_copy_the_verified_versioned_files(tmp_path):
             "GITHUB_REPOSITORY": "devsolux/alp",
             "RUNNER_TEMP": str(tmp_path / "runner temp"),
             "UPLOAD_LOG": str(log),
+            "BUNDLES": "\n".join(bundles),
         },
         capture_output=True,
         text=True,
@@ -71,7 +82,7 @@ def test_download_aliases_copy_the_verified_versioned_files(tmp_path):
     )
     assert result.returncode == 0, result.stderr
     uploads = dict(json.loads(line) for line in log.read_text().splitlines())
-    assert uploads == {
+    expected = {
         "ALP_universal.dmg": "ALP_1.0.0_universal.dmg",
         "ALP_x64-setup.exe": "ALP_1.0.0_x64-setup.exe",
         "ALP_arm64-setup.exe": "ALP_1.0.0_arm64-setup.exe",
@@ -79,6 +90,13 @@ def test_download_aliases_copy_the_verified_versioned_files(tmp_path):
         "ALP_x86_64.rpm": "ALP-1.0.0-1.x86_64.rpm",
         "ALP_amd64.AppImage": "ALP_1.0.0_amd64.AppImage",
     }
+    # An alias carries the cosign bundle of the file it copies, when there is one.
+    if bundles:
+        expected["ALP_amd64.deb.sigstore.json"] = "ALP_1.0.0_amd64.deb.sigstore.json"
+        expected["ALP_universal.dmg.sigstore.json"] = (
+            "ALP_1.0.0_universal.dmg.sigstore.json"
+        )
+    assert uploads == expected
 
 
 STABLE_ONLY = "startsWith(github.ref, 'refs/tags/desktop-v')"

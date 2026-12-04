@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +12,10 @@ from alp.core.paths import get_config_dir
 from alp.core.registry import ToolRegistry
 from alp.core.types import ToolResult
 from alp.tools._stubs import BaseTool, ToolSpec
+
+# A skill name becomes a file name directly inside the skills directory. The
+# model chooses it, so it must not carry separators, "..", or an absolute path.
+_SKILL_NAME_RE = re.compile(r"[^\W_][\w-]{0,63}")
 
 
 @ToolRegistry.register("skill_manage")
@@ -59,6 +64,16 @@ class SkillManageTool(BaseTool):
     def execute(self, **params: Any) -> ToolResult:
         action = params.get("action", "list")
         name = params.get("name", "")
+        if action in {"create", "load", "delete"} and name:
+            if not isinstance(name, str) or not _SKILL_NAME_RE.fullmatch(name):
+                return ToolResult(
+                    tool_name=self.spec.name,
+                    success=False,
+                    content=(
+                        "Invalid skill name: use 1-64 letters, digits, '_' or '-',"
+                        " starting with a letter or digit."
+                    ),
+                )
         if action == "create":
             return self._create(
                 name, params.get("description", ""), params.get("steps", [])

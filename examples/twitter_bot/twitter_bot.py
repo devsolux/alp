@@ -12,6 +12,7 @@ Usage:
 
 from __future__ import annotations
 
+import os
 import signal
 import sys
 import threading
@@ -171,42 +172,88 @@ def _build_question_deferral_prompt(author: str, tweet_id: str, text: str) -> st
     )
 
 
+_ISSUES_URL = "https://api.github.com/repos/devsolux/alp/issues"
+_ISSUE_KINDS = {
+    "BUG_REPORT": ("bug", "reported", "bug"),
+    "FEATURE_REQUEST": ("feature request", "requested", "enhancement"),
+}
+
+
+def _issue_payload(mention_type: str, author: str, text: str) -> dict:
+    """The GitHub issue for a bug report or feature request mention."""
+    prefix, verb, label = _ISSUE_KINDS[mention_type]
+    summary = " ".join(text.split())
+    if len(summary) > 72:
+        summary = summary[:69].rstrip() + "..."
+    return {
+        "title": f"{prefix}: {summary}",
+        "body": f"{verb} via twitter by @{author}: {text}",
+        "labels": [label, "from-twitter"],
+    }
+
+
+def _file_github_issue(
+    mention_type: str, author: str, text: str, *, dry_run: bool = False
+) -> bool:
+    """Open a GitHub issue for the mention with ``GITHUB_TOKEN``.
+
+    The bot files the issue itself instead of handing the model an HTTP tool
+    and the token: the mention text is untrusted, and a model holding the
+    token could be talked into sending it to another host.
+    """
+    payload = _issue_payload(mention_type, author, text)
+    if dry_run:
+        click.echo("")
+        click.echo("  ┌── DRY-RUN: would open GitHub issue ──")
+        click.echo(f"  │  {payload['title']}")
+        click.echo("  └──────────────────────────────")
+        return True
+    token = os.environ.get("GITHUB_TOKEN", "")
+    if not token:
+        click.echo("     [GITHUB_TOKEN not set — issue not filed]", err=True)
+        return False
+    import httpx
+
+    try:
+        resp = httpx.post(
+            _ISSUES_URL,
+            json=payload,
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Accept": "application/vnd.github+json",
+            },
+            timeout=15.0,
+        )
+        resp.raise_for_status()
+    except httpx.HTTPError as exc:
+        click.echo(f"     [GitHub issue not filed: {exc}]", err=True)
+        return False
+    return True
+
+
 def _build_bug_prompt(author: str, tweet_id: str, text: str) -> str:
     return (
-        "You are @ALPAI. Someone reported a bug.\n\n"
+        "You are @ALPAI. Someone reported a bug; the bot is filing a "
+        "github issue for it.\n\n"
         f"Tweet from @{author} (tweet ID: {tweet_id}):\n"
         f'"{text}"\n\n'
-        "1. call http_request to create a github issue:\n"
-        "   url: https://api.github.com/repos/devsolux/alp/issues\n"
-        "   method: POST\n"
-        '   headers: {"Authorization": "Bearer $GITHUB_TOKEN", '
-        '"Accept": "application/vnd.github+json"}\n'
-        f'   body: {{"title": "<short title>", "body": "reported via twitter '
-        f'by @{author}: {text}", '
-        '"labels": ["bug", "from-twitter"]}}\n'
-        f'2. call channel_send with conversation_id="{tweet_id}" and a short '
-        "reply like: \"opened an issue for this — we'll look into it. "
-        'thanks for the report"\n\n'
+        f'call channel_send with conversation_id="{tweet_id}" and a short '
+        'reply like: "thanks for the report — we\'ll look into it"\n\n'
         "do NOT include a github issue URL in your reply — you don't know "
-        "the issue number yet.\n\n" + _VOICE
+        "the issue number.\n\n" + _VOICE
     )
 
 
 def _build_feature_prompt(author: str, tweet_id: str, text: str) -> str:
     return (
-        "You are @ALPAI. Someone requested a feature.\n\n"
+        "You are @ALPAI. Someone requested a feature; the bot is filing a "
+        "github issue to track it.\n\n"
         f"Tweet from @{author} (tweet ID: {tweet_id}):\n"
         f'"{text}"\n\n'
-        "1. call http_request to create a github issue:\n"
-        "   url: https://api.github.com/repos/devsolux/alp/issues\n"
-        "   method: POST\n"
-        f'   body: {{"title": "feature request: <title>", "body": "requested '
-        f'via twitter by @{author}: {text}", '
-        '"labels": ["enhancement", "from-twitter"]}}\n'
-        f'2. call channel_send with conversation_id="{tweet_id}" and a short '
-        'reply like: "love this idea — opened an issue to track it"\n\n'
+        f'call channel_send with conversation_id="{tweet_id}" and a short '
+        'reply like: "love this idea — we\'ll track it"\n\n'
         "do NOT include a github issue URL in your reply — you don't know "
-        "the issue number yet.\n\n" + _VOICE
+        "the issue number.\n\n" + _VOICE
     )
 
 
@@ -571,15 +618,21 @@ def _run_demo(model: str, engine_key: str) -> None:
                 )
                 click.echo(f"           [{ground_state}]")
             elif mention_type == "BUG_REPORT":
+                _file_github_issue(
+                    mention_type, tweet["author"], tweet["text"], dry_run=True
+                )
                 prompt = _build_bug_prompt(tweet["author"], tweet["id"], tweet["text"])
-                tools = ["http_request", "channel_send"]
+                tools = ["channel_send"]
             elif mention_type == "FEATURE_REQUEST":
+                _file_github_issue(
+                    mention_type, tweet["author"], tweet["text"], dry_run=True
+                )
                 prompt = _build_feature_prompt(
                     tweet["author"],
                     tweet["id"],
                     tweet["text"],
                 )
-                tools = ["http_request", "channel_send"]
+                tools = ["channel_send"]
             else:
                 prompt = _build_praise_prompt(
                     tweet["author"],
@@ -771,9 +824,8 @@ def _run_live(
 
     When ``dry_run`` is True, every side-effect is intercepted:
       * ``channel_send`` prints the draft reply instead of posting.
-      * ``http_request`` prints the intended call (e.g. GitHub issue
-        creation) and returns a fake success result so the agent loop
-        completes as it would in live mode.
+      * GitHub issues for bug reports and feature requests are printed
+        instead of filed.
       * ``since_id`` is seeded to the newest existing mention so we only
         react to mentions that arrive AFTER boot.
     """
@@ -781,7 +833,6 @@ def _run_live(
         from alp import ALP
         from alp.channels._stubs import ChannelStatus
         from alp.channels.twitter_channel import TwitterChannel
-        from alp.core.types import ToolResult
     except ImportError:
         click.echo(
             "Error: alp is not installed. Install it with:  uv sync --extra dev",
@@ -856,41 +907,6 @@ def _run_live(
         j.close()
         sys.exit(1)
 
-    # ------------------------------------------------------------------
-    # In dry-run, also intercept http_request so bug/feature mentions
-    # don't actually create GitHub issues.
-    # ------------------------------------------------------------------
-    http_restore = None
-    if dry_run:
-        from alp.tools.http_request import HttpRequestTool
-
-        _orig_execute = HttpRequestTool.execute
-
-        def _dry_http_execute(self, **params):  # noqa: ANN001
-            url = params.get("url", "")
-            method = params.get("method", "GET")
-            body = params.get("body", "")
-            click.echo("")
-            click.echo("  ┌── DRY-RUN: would HTTP call ──")
-            click.echo(f"  │  {method} {url}")
-            if body:
-                body_str = body if isinstance(body, str) else str(body)
-                suffix = "..." if len(body_str) > 300 else ""
-                click.echo(f"  │  body: {body_str[:300]}{suffix}")
-            click.echo("  └──────────────────────────────")
-            # Return a fake success response so the agent loop finishes.
-            return ToolResult(
-                tool_name="http_request",
-                success=True,
-                content=(
-                    '{"number": 999, "html_url": '
-                    '"https://github.com/devsolux/alp/issues/999"}'
-                ),
-            )
-
-        HttpRequestTool.execute = _dry_http_execute
-        http_restore = (HttpRequestTool, _orig_execute)
-
     mode_hint = (
         "[DRY-RUN] Nothing will actually be posted or filed."
         if dry_run
@@ -939,12 +955,15 @@ def _run_live(
             tools = ["channel_send"]
             state = "grounded" if top_score >= SCORE_THRESHOLD else "deferred"
             click.echo(f"     retrieval top-1 score: {top_score:.3f} -> {state}")
-        elif mention_type == "BUG_REPORT":
-            prompt = _build_bug_prompt(msg.sender, msg.message_id, msg.content)
-            tools = ["http_request", "channel_send"]
-        elif mention_type == "FEATURE_REQUEST":
-            prompt = _build_feature_prompt(msg.sender, msg.message_id, msg.content)
-            tools = ["http_request", "channel_send"]
+        elif mention_type in _ISSUE_KINDS:
+            _file_github_issue(mention_type, msg.sender, msg.content, dry_run=dry_run)
+            build = (
+                _build_bug_prompt
+                if mention_type == "BUG_REPORT"
+                else _build_feature_prompt
+            )
+            prompt = build(msg.sender, msg.message_id, msg.content)
+            tools = ["channel_send"]
         else:
             prompt = _build_praise_prompt(msg.sender, msg.message_id, msg.content)
             tools = ["channel_send"]
@@ -974,8 +993,6 @@ def _run_live(
 
     stop.wait()
 
-    if http_restore is not None:
-        http_restore[0].execute = http_restore[1]
     channel.disconnect()
     j.close()
     click.echo("Stopped.")

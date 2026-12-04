@@ -86,3 +86,27 @@ def test_skill_load(skills_dir: Path):
     result = tool.execute(action="load", name="my_skill")
     assert "web_search" in result.content
     assert "My skill desc" in result.content
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["../config", "../../outside", "/tmp/abs", "nested/name", "..", ".hidden", "a\\b"],
+)
+@pytest.mark.parametrize("action", ["create", "load", "delete"])
+def test_skill_name_cannot_escape_skills_dir(tmp_path: Path, action: str, name: str):
+    from alp.tools.skill_manage import SkillManageTool
+
+    skills_dir = tmp_path / "home" / "skills"
+    skills_dir.mkdir(parents=True)
+    victim = tmp_path / "home" / "config.toml"
+    victim.write_text('[secrets]\ntoken = "keep"\n', encoding="utf-8")
+    outside = tmp_path / "outside.toml"
+    outside.write_text("keep = true\n", encoding="utf-8")
+
+    tool = SkillManageTool(skills_dir=skills_dir)
+    result = tool.execute(action=action, name=name, description="x")
+
+    assert result.success is False
+    assert "Invalid skill name" in result.content
+    assert victim.read_text(encoding="utf-8") == '[secrets]\ntoken = "keep"\n'
+    assert outside.read_text(encoding="utf-8") == "keep = true\n"

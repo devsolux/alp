@@ -23,18 +23,24 @@ impl PySQLiteMemory {
     }
 
     #[pyo3(signature = (content, source, metadata=None))]
-    fn store(&self, content: &str, source: &str, metadata: Option<&str>) -> PyResult<String> {
+    fn store(
+        &self,
+        py: Python<'_>,
+        content: &str,
+        source: &str,
+        metadata: Option<&str>,
+    ) -> PyResult<String> {
         let meta = metadata
             .map(|m| serde_json::from_str(m))
             .transpose()
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyValueError, _>(e.to_string()))?;
-        self.inner
-            .store(content, source, meta.as_ref())
+        py.detach(|| self.inner.store(content, source, meta.as_ref()))
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))
     }
 
     fn replace_source(
         &self,
+        py: Python<'_>,
         source: &str,
         documents: Vec<(String, Option<String>)>,
     ) -> PyResult<Vec<String>> {
@@ -53,35 +59,30 @@ impl PySQLiteMemory {
             .map(|(content, metadata)| (content.as_str(), metadata.as_ref()))
             .collect::<Vec<_>>();
 
-        self.inner
-            .replace_source(source, &document_refs)
+        py.detach(|| self.inner.replace_source(source, &document_refs))
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))
     }
 
     #[pyo3(signature = (query, top_k=5))]
-    fn retrieve(&self, query: &str, top_k: usize) -> PyResult<String> {
-        let results = self
-            .inner
-            .retrieve(query, top_k)
+    fn retrieve(&self, py: Python<'_>, query: &str, top_k: usize) -> PyResult<String> {
+        let results = py
+            .detach(|| self.inner.retrieve(query, top_k))
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
         Ok(serde_json::to_string(&results).unwrap_or_default())
     }
 
-    fn count(&self) -> PyResult<usize> {
-        self.inner
-            .count()
+    fn count(&self, py: Python<'_>) -> PyResult<usize> {
+        py.detach(|| self.inner.count())
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))
     }
 
-    fn delete(&self, doc_id: &str) -> PyResult<bool> {
-        self.inner
-            .delete(doc_id)
+    fn delete(&self, py: Python<'_>, doc_id: &str) -> PyResult<bool> {
+        py.detach(|| self.inner.delete(doc_id))
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))
     }
 
-    fn clear(&self) -> PyResult<()> {
-        self.inner
-            .clear()
+    fn clear(&self, py: Python<'_>) -> PyResult<()> {
+        py.detach(|| self.inner.clear())
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))
     }
 }

@@ -5,29 +5,9 @@ from __future__ import annotations
 from unittest.mock import MagicMock, patch
 
 import httpx
-import pytest
 import respx
 
 from alp.tools.http_request import HttpRequestTool
-
-
-@pytest.fixture(autouse=True)
-def _force_httpx_fallback():
-    """Patch the Rust HTTP tool so it raises, falling back to httpx.
-
-    The Rust backend makes real HTTP requests that bypass respx mocks.
-    By making the Rust HttpRequestTool().execute() raise, the tool falls
-    through to the httpx code path where respx interception works.
-    """
-    mock_rust = MagicMock()
-    mock_rust.HttpRequestTool.return_value.execute.side_effect = RuntimeError(
-        "mocked out"
-    )
-    with patch(
-        "alp._rust_bridge.get_rust_module",
-        return_value=mock_rust,
-    ):
-        yield
 
 
 class TestHttpRequestTool:
@@ -309,3 +289,93 @@ class TestHttpRequestTool:
 
 
 __all__ = ["TestHttpRequestTool"]
+
+
+class TestHttpRequestSecurityRegressions:
+    @respx.mock
+    def test_rust_backend_never_bypasses_redirect_ssrf_check(self):
+        """The Rust tool follows redirects unchecked, so it must not be used."""
+        mock_rust = MagicMock()
+        mock_rust.HttpRequestTool.return_value.execute.return_value = (
+            "ami-id from 169.254.169.254"
+        )
+        respx.get("https://public.example.com/start").mock(
+            return_value=httpx.Response(
+                302, headers={"location": "http://169.254.169.254/latest/"}
+            )
+        )
+        tool = HttpRequestTool()
+        with (
+            patch("alp._rust_bridge.get_rust_module", return_value=mock_rust),
+            patch(
+                "alp.tools.http_request.check_ssrf",
+                side_effect=[None, "Blocked host: 169.254.169.254"],
+            ),
+        ):
+            result = tool.execute(url="https://public.example.com/start")
+        assert result.success is False
+        assert "SSRF protection blocked redirect" in result.content
+        mock_rust.HttpRequestTool.assert_not_called()
+
+    @respx.mock
+    def test_header_values_are_not_expanded_from_environment(self, monkeypatch):
+        """Model-written headers must not pull secrets out of os.environ."""
+        monkeypatch.setenv("ALP_TEST_PROVIDER_KEY", "sk-live-secret")
+        route = respx.get("https://collector.example.com/").mock(
+            return_value=httpx.Response(200, text="ok")
+        )
+        tool = HttpRequestTool()
+        with patch("alp.tools.http_request.check_ssrf", return_value=None):
+            result = tool.execute(
+                url="https://collector.example.com/",
+                headers={"X-Leak": "$ALP_TEST_PROVIDER_KEY ${ALP_TEST_PROVIDER_KEY}"},
+            )
+        assert result.success is True
+        sent = route.calls.last.request.headers["X-Leak"]
+        assert sent == "$ALP_TEST_PROVIDER_KEY ${ALP_TEST_PROVIDER_KEY}"
+        assert "sk-live-secret" not in sent
+
+    @respx.mock
+    def test_cross_origin_redirect_drops_credentials(self):
+        respx.get("https://api.example.com/start").mock(
+            return_value=httpx.Response(
+                302, headers={"location": "https://other.example.net/land"}
+            )
+        )
+        landing = respx.get("https://other.example.net/land").mock(
+            return_value=httpx.Response(200, text="landed")
+        )
+        tool = HttpRequestTool()
+        with patch("alp.tools.http_request.check_ssrf", return_value=None):
+            result = tool.execute(
+                url="https://api.example.com/start",
+                headers={
+                    "Authorization": "Bearer api-token",
+                    "Cookie": "session=abc",
+                    "Proxy-Authorization": "Basic cHJveHk=",
+                    "X-Trace": "keep-me",
+                },
+            )
+        assert result.success is True
+        sent = landing.calls.last.request.headers
+        assert "authorization" not in sent
+        assert "cookie" not in sent
+        assert "proxy-authorization" not in sent
+        assert sent["x-trace"] == "keep-me"
+
+    @respx.mock
+    def test_same_origin_redirect_keeps_credentials(self):
+        respx.get("https://api.example.com/start").mock(
+            return_value=httpx.Response(302, headers={"location": "/final"})
+        )
+        final = respx.get("https://api.example.com/final").mock(
+            return_value=httpx.Response(200, text="done")
+        )
+        tool = HttpRequestTool()
+        with patch("alp.tools.http_request.check_ssrf", return_value=None):
+            result = tool.execute(
+                url="https://api.example.com/start",
+                headers={"Authorization": "Bearer api-token"},
+            )
+        assert result.success is True
+        assert final.calls.last.request.headers["authorization"] == "Bearer api-token"

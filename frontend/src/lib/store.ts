@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { toast } from 'sonner';
 import type {
   Conversation,
   ChatMessage,
@@ -46,20 +47,113 @@ function generateId(): string {
   return Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 }
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+const TOOL_CALL_STATUSES = new Set(['running', 'success', 'error']);
+
+function isRenderableToolCall(value: unknown): boolean {
+  return isRecord(value)
+    && typeof value.id === 'string'
+    && typeof value.tool === 'string'
+    && TOOL_CALL_STATUSES.has(value.status as string)
+    && (value.result === undefined || typeof value.result === 'string');
+}
+
+/**
+ * A stored message the chat can render, or null. The desktop overlay writes
+ * messages without an id; they get `fallbackId`, which is derived from their
+ * position so it stays the same on every read.
+ */
+function sanitizeMessage(value: unknown, fallbackId: string): ChatMessage | null {
+  if (!isRecord(value)) return null;
+  const { role, content } = value;
+  if ((role !== 'user' && role !== 'assistant') || typeof content !== 'string') return null;
+  const message = {
+    ...value,
+    id: typeof value.id === 'string' && value.id ? value.id : fallbackId,
+    timestamp: typeof value.timestamp === 'number' ? value.timestamp : 0,
+  } as ChatMessage;
+  for (const key of ['toolCalls', 'researchTraces', 'researchSources'] as const) {
+    if (key in message && !Array.isArray(message[key])) delete message[key];
+  }
+  if (message.toolCalls) message.toolCalls = message.toolCalls.filter(isRenderableToolCall);
+  return message;
+}
+
+export function sanitizeMessages(value: unknown, conversationId: string): ChatMessage[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .map((message, index) => sanitizeMessage(message, `${conversationId}-m${index}`))
+    .filter((message): message is ChatMessage => message !== null);
+}
+
+/**
+ * The conversation history in `value`, or null when it is not one. Saved
+ * history and imported files both pass through here: one malformed entry must
+ * not stop the app from starting, so unusable conversations and messages are
+ * dropped instead of rendered.
+ */
+export function parseConversationStore(value: unknown): ConversationStore | null {
+  if (!isRecord(value) || value.version !== 1 || !isRecord(value.conversations)) return null;
+  const conversations: Record<string, Conversation> = {};
+  for (const [id, raw] of Object.entries(value.conversations)) {
+    if (id === '__proto__' || !isRecord(raw) || !Array.isArray(raw.messages)) continue;
+    conversations[id] = {
+      id,
+      title: typeof raw.title === 'string' ? raw.title : 'Untitled chat',
+      createdAt: typeof raw.createdAt === 'number' ? raw.createdAt : 0,
+      updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : 0,
+      model: typeof raw.model === 'string' ? raw.model : 'default',
+      messages: sanitizeMessages(raw.messages, id),
+    };
+  }
+  const activeId = typeof value.activeId === 'string' && Object.prototype.hasOwnProperty.call(conversations, value.activeId)
+    ? value.activeId
+    : null;
+  return { version: 1, conversations, activeId };
+}
+
+// History that could not be written because storage is full (WebKit, and so
+// the desktop app, allows about 5 MB). Every action re-reads the history, so
+// without this copy a failed write would make the next read return the old
+// history: the reply would overwrite the previous answer, and the throw would
+// leave the chat stuck in "Generating". The next successful write clears it.
+let unsavedConversations: string | null = null;
+
+function warnHistoryNotSaved(): void {
+  toast.error('Chat history is full, so new messages are not being saved.', {
+    id: 'alp-history-storage-full',
+    description: 'Export your conversations in Settings, then clear old ones.',
+    duration: 10000,
+  });
+}
+
 function loadConversations(): ConversationStore {
   try {
-    const raw = localStorage.getItem(CONVERSATIONS_KEY);
-    if (!raw) return { version: 1, conversations: {}, activeId: null };
-    const parsed = JSON.parse(raw);
-    if (parsed.version === 1) return parsed;
-    return { version: 1, conversations: {}, activeId: null };
+    const raw = unsavedConversations ?? localStorage.getItem(CONVERSATIONS_KEY);
+    const parsed = raw ? parseConversationStore(JSON.parse(raw)) : null;
+    if (parsed) return parsed;
   } catch {
-    return { version: 1, conversations: {}, activeId: null };
+    // Unreadable storage: start empty rather than fail to boot.
   }
+  return { version: 1, conversations: {}, activeId: null };
+}
+
+/** The full history as JSON for Settings' export, including unsaved messages. */
+export function conversationHistoryJson(): string {
+  return unsavedConversations ?? JSON.stringify(loadConversations());
 }
 
 function saveConversations(store: ConversationStore): void {
-  localStorage.setItem(CONVERSATIONS_KEY, JSON.stringify(store));
+  const json = JSON.stringify(store);
+  try {
+    localStorage.setItem(CONVERSATIONS_KEY, json);
+    unsavedConversations = null;
+  } catch {
+    if (unsavedConversations === null) warnHistoryNotSaved();
+    unsavedConversations = json;
+  }
 }
 
 export type ThemeMode = 'light' | 'dark' | 'system';
@@ -112,6 +206,12 @@ function saveSettings(settings: Settings): void {
 }
 
 // ── Store ─────────────────────────────────────────────────────────────
+
+// The controller of the in-flight chat stream. It lives here rather than in
+// the InputArea that started the stream: the stream outlives that component
+// when the user navigates away, and Stop must reach it from whichever
+// InputArea is mounted when they come back.
+let activeStreamController: AbortController | null = null;
 
 const INITIAL_STREAM: StreamState = {
   conversationId: null,
@@ -168,6 +268,16 @@ interface AppState {
   ) => void;
   setStreamState: (state: Partial<StreamState>) => void;
   resetStream: () => void;
+  /** Make `controller` the one Stop aborts. */
+  attachStreamController: (controller: AbortController) => void;
+  /** Abort the in-flight stream, whoever started it, and clear its state. */
+  stopStream: () => void;
+  /**
+   * Called when a stream ends. True when `controller` was still the active
+   * stream, so its owner may clear the stream state; false when Stop already
+   * did, or a newer stream took over.
+   */
+  releaseStreamController: (controller: AbortController) => boolean;
 
   // Deep Research toggle
   deepResearch: boolean;
@@ -256,12 +366,18 @@ export const useAppStore = create<AppState>((set, get) => {
     // ── Conversations ───────────────────────────────────────────────
 
     loadConversations: () => {
+      // Re-read after Settings imports or clears history; the open chat must
+      // follow, not keep showing messages that are gone. What Settings wrote
+      // replaces any history this session could not save.
+      unsavedConversations = null;
       const store = loadConversations();
+      const active = store.activeId ? store.conversations[store.activeId] : undefined;
       set({
         conversations: Object.values(store.conversations).sort(
           (a, b) => b.updatedAt - a.updatedAt,
         ),
         activeId: store.activeId,
+        messages: active ? active.messages : [],
       });
     },
 
@@ -271,18 +387,20 @@ export const useAppStore = create<AppState>((set, get) => {
         const raw = await invoke<string>('get_overlay_conversation');
         if (!raw || raw === '[]') return;
         const overlay = JSON.parse(raw);
-        if (!overlay.id || !overlay.messages?.length) return;
+        if (typeof overlay?.id !== 'string' || !overlay.id) return;
+        const messages = sanitizeMessages(overlay.messages, overlay.id);
+        if (messages.length === 0) return;
         const store = loadConversations();
         const existing = store.conversations[overlay.id];
         // Only update if the overlay has newer/more messages
-        if (existing && existing.messages.length >= overlay.messages.length) return;
+        if (existing && existing.messages.length >= messages.length) return;
         store.conversations[overlay.id] = {
           id: overlay.id,
-          title: overlay.title || 'Overlay chat',
-          createdAt: overlay.createdAt || Date.now(),
-          updatedAt: overlay.updatedAt || Date.now(),
-          model: overlay.model || 'default',
-          messages: overlay.messages,
+          title: typeof overlay.title === 'string' && overlay.title ? overlay.title : 'Overlay chat',
+          createdAt: typeof overlay.createdAt === 'number' ? overlay.createdAt : Date.now(),
+          updatedAt: typeof overlay.updatedAt === 'number' ? overlay.updatedAt : Date.now(),
+          model: typeof overlay.model === 'string' && overlay.model ? overlay.model : 'default',
+          messages,
         };
         saveConversations(store);
         set({
@@ -421,6 +539,23 @@ export const useAppStore = create<AppState>((set, get) => {
 
     resetStream: () => {
       set({ streamState: INITIAL_STREAM });
+    },
+
+    attachStreamController: (controller: AbortController) => {
+      activeStreamController = controller;
+    },
+
+    stopStream: () => {
+      const controller = activeStreamController;
+      activeStreamController = null;
+      controller?.abort();
+      set({ streamState: INITIAL_STREAM });
+    },
+
+    releaseStreamController: (controller: AbortController) => {
+      if (activeStreamController !== controller) return false;
+      activeStreamController = null;
+      return true;
     },
 
     // ── Deep Research ─────────────────────────────────────────────

@@ -29,6 +29,7 @@ concurrency:
 jobs:
   publish:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     environment: pypi
     permissions:
       contents: read
@@ -52,9 +53,11 @@ jobs:
           ref: ${{ steps.ref.outputs.ref }}
           persist-credentials: false
 
-      - name: Install uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - name: Install uv and Python
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
+          # The project default (UV_PYTHON), not whatever the runner ships.
+          python-version: "3.13"
           # No shared caches in release jobs (cache-poisoning hardening).
           enable-cache: false
 
@@ -110,7 +113,9 @@ jobs:
           echo "Building version ${VERSION}"
 
       - name: Build package
-        run: uv build
+        # --no-sources builds the way any other installer would: without the
+        # local path sources in [tool.uv.sources].
+        run: uv build --no-sources
 
       - name: Validate release artifacts
         run: |
@@ -151,7 +156,7 @@ jobs:
           if [[ -z "${UV_PUBLISH_TOKEN:-}" ]]; then
             echo "::warning::TEST_PYPI_API_TOKEN is not set — skipping the TestPyPI upload."
             echo "Build, archive size checks, and strict twine validation passed."
-            echo "To exercise a real upload, add a TEST_PYPI_API_TOKEN secret (or a TestPyPI trusted publisher)."
+            echo "To exercise a real upload, add a TEST_PYPI_API_TOKEN secret."
             exit 0
           fi
           uv publish --publish-url https://test.pypi.org/legacy/

@@ -107,8 +107,13 @@ The next stable release moves the channel forward again.
 
 ## Signing
 
+The installers are signed separately, natively or with a cosign bundle; see
+[Desktop signing](development/workflow.md#desktop-signing). This section covers the update
+signature, which nothing else can replace.
+
 Update bundles are signed by `tauri-action` with a minisign key pair. The private key is
-available to stable (`desktop-v*`) builds only:
+available to stable (`desktop-v*`) builds only, and the workflow refuses to build a stable
+release without it:
 
 | Secret | Purpose |
 |---|---|

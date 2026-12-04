@@ -1,0 +1,238 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const toastError = vi.hoisted(() => vi.fn());
+vi.mock('sonner', () => ({ toast: { error: toastError } }));
+
+const CONVERSATIONS_KEY = 'alp-conversations';
+
+class MemoryStorage {
+  private store = new Map<string, string>();
+  full = false;
+
+  getItem(key: string): string | null {
+    return this.store.get(key) ?? null;
+  }
+
+  setItem(key: string, value: string): void {
+    if (this.full) throw new DOMException('quota exceeded', 'QuotaExceededError');
+    this.store.set(key, String(value));
+  }
+
+  removeItem(key: string): void {
+    this.store.delete(key);
+  }
+}
+
+beforeEach(() => {
+  vi.resetModules();
+  toastError.mockReset();
+  (globalThis as unknown as { localStorage: MemoryStorage }).localStorage =
+    new MemoryStorage();
+});
+
+afterEach(() => {
+  (globalThis as unknown as { localStorage?: MemoryStorage }).localStorage =
+    undefined;
+});
+
+async function freshStoreModule() {
+  return await import('./store');
+}
+
+describe('stored conversation history', () => {
+  it('starts with an empty history when the stored blob has no conversations', async () => {
+    // An imported `{"version":1}` used to crash the store module at import, so
+    // the app never rendered again until site data was cleared by hand.
+    localStorage.setItem(CONVERSATIONS_KEY, JSON.stringify({ version: 1 }));
+
+    const { useAppStore } = await freshStoreModule();
+
+    expect(useAppStore.getState().conversations).toEqual([]);
+    expect(useAppStore.getState().messages).toEqual([]);
+  });
+
+  it('drops conversations and messages the chat cannot render', async () => {
+    localStorage.setItem(CONVERSATIONS_KEY, JSON.stringify({
+      version: 1,
+      activeId: 'good',
+      conversations: {
+        good: {
+          id: 'good',
+          title: 'Kept',
+          createdAt: 1,
+          updatedAt: 2,
+          model: 'm',
+          messages: [
+            { id: 'u', role: 'user', content: 'hi', timestamp: 1 },
+            { id: 'bad-content', role: 'assistant', content: { html: '<b>' }, timestamp: 2 },
+            {
+              id: 'a',
+              role: 'assistant',
+              content: 'answer',
+              timestamp: 3,
+              toolCalls: [
+                { id: 't1', tool: 'search', arguments: '{}', status: 'success', result: 'ok' },
+                { id: 't2', tool: 'search', arguments: '{}', status: 'exploded' },
+                { id: 't3', tool: 'search', arguments: '{}', status: 'success', result: { raw: 1 } },
+              ],
+              researchSources: 'not a list',
+            },
+          ],
+        },
+        broken: { id: 'broken', title: 'No messages' },
+      },
+    }));
+
+    const { useAppStore } = await freshStoreModule();
+    const state = useAppStore.getState();
+
+    expect(state.conversations.map((c) => c.id)).toEqual(['good']);
+    expect(state.messages.map((m) => m.id)).toEqual(['u', 'a']);
+    expect(state.messages[1].toolCalls?.map((t) => t.id)).toEqual(['t1']);
+    expect(state.messages[1]).not.toHaveProperty('researchSources');
+  });
+
+  it('keeps desktop overlay messages, which carry no id, under ids that stay stable', async () => {
+    localStorage.setItem(CONVERSATIONS_KEY, JSON.stringify({
+      version: 1,
+      activeId: 'ov',
+      conversations: {
+        ov: {
+          id: 'ov', title: 'Overlay chat', createdAt: 1, updatedAt: 1, model: 'm',
+          messages: [
+            { role: 'user', content: 'q', timestamp: 1 },
+            { role: 'assistant', content: 'a', timestamp: 2 },
+          ],
+        },
+      },
+    }));
+
+    const first = (await freshStoreModule()).useAppStore.getState().messages.map((m) => m.id);
+    vi.resetModules();
+    const second = (await freshStoreModule()).useAppStore.getState().messages.map((m) => m.id);
+
+    expect(first).toEqual(['ov-m0', 'ov-m1']);
+    expect(second).toEqual(first);
+  });
+
+  it('imports the overlay conversation from the desktop shell', async () => {
+    vi.doMock('@tauri-apps/api/core', () => ({
+      invoke: vi.fn().mockResolvedValue(JSON.stringify({
+        id: 'overlay-1',
+        title: 'Quick question',
+        messages: [
+          { role: 'user', content: 'q', timestamp: 1 },
+          { role: 'assistant', content: 'a', timestamp: 2 },
+          { role: 'assistant', content: 42, timestamp: 3 },
+        ],
+      })),
+    }));
+    try {
+      const { useAppStore } = await freshStoreModule();
+      await useAppStore.getState().importOverlayConversation();
+
+      const saved = JSON.parse(localStorage.getItem(CONVERSATIONS_KEY) ?? '{}');
+      expect(saved.conversations['overlay-1'].messages.map((m: { id: string }) => m.id))
+        .toEqual(['overlay-1-m0', 'overlay-1-m1']);
+    } finally {
+      vi.doUnmock('@tauri-apps/api/core');
+    }
+  });
+
+  it('ignores an active id that is not one of the conversations', async () => {
+    localStorage.setItem(CONVERSATIONS_KEY, JSON.stringify({
+      version: 1,
+      activeId: 'toString',
+      conversations: {},
+    }));
+
+    const { useAppStore } = await freshStoreModule();
+
+    expect(useAppStore.getState().activeId).toBeNull();
+    expect(useAppStore.getState().messages).toEqual([]);
+  });
+
+  it('rejects files that are not a conversation export', async () => {
+    const { parseConversationStore } = await freshStoreModule();
+
+    expect(parseConversationStore(null)).toBeNull();
+    expect(parseConversationStore({ version: 2, conversations: {} })).toBeNull();
+    expect(parseConversationStore({ version: 1, conversations: [] })).toBeNull();
+    expect(parseConversationStore({ version: 1, conversations: {} })).toEqual({
+      version: 1,
+      conversations: {},
+      activeId: null,
+    });
+  });
+
+  it('stops showing the open chat once Settings clears the history', async () => {
+    const { useAppStore } = await freshStoreModule();
+    const id = useAppStore.getState().createConversation('m');
+    useAppStore.getState().addMessage(id, { id: 'u', role: 'user', content: 'secret', timestamp: 1 });
+    expect(useAppStore.getState().messages).toHaveLength(1);
+
+    localStorage.removeItem(CONVERSATIONS_KEY);
+    useAppStore.getState().loadConversations();
+
+    expect(useAppStore.getState().activeId).toBeNull();
+    expect(useAppStore.getState().messages).toEqual([]);
+  });
+
+  it('shows the imported active conversation after an import', async () => {
+    const { useAppStore } = await freshStoreModule();
+    const id = useAppStore.getState().createConversation('m');
+    useAppStore.getState().addMessage(id, { id: 'old', role: 'user', content: 'old', timestamp: 1 });
+
+    localStorage.setItem(CONVERSATIONS_KEY, JSON.stringify({
+      version: 1,
+      activeId: 'imported',
+      conversations: {
+        imported: {
+          id: 'imported', title: 'Imported', createdAt: 1, updatedAt: 1, model: 'm',
+          messages: [{ id: 'new', role: 'user', content: 'new', timestamp: 1 }],
+        },
+      },
+    }));
+    useAppStore.getState().loadConversations();
+
+    expect(useAppStore.getState().activeId).toBe('imported');
+    expect(useAppStore.getState().messages.map((m) => m.id)).toEqual(['new']);
+  });
+});
+
+describe('when storage is full', () => {
+  it('keeps the session consistent, warns once, and saves again once space frees up', async () => {
+    const storage = localStorage as unknown as MemoryStorage;
+    const { useAppStore, conversationHistoryJson } = await freshStoreModule();
+    const app = () => useAppStore.getState();
+    const id = app().createConversation('m');
+    app().addMessage(id, { id: 'u1', role: 'user', content: 'first', timestamp: 1 });
+    app().addMessage(id, { id: 'a1', role: 'assistant', content: 'first answer', timestamp: 2 });
+
+    storage.full = true;
+    // Used to throw, which lost the typed message or left the chat stuck in
+    // "Generating"; the next read then returned the old history, so the new
+    // reply overwrote the previous answer.
+    expect(() => {
+      app().addMessage(id, { id: 'u2', role: 'user', content: 'second', timestamp: 3 });
+      app().addMessage(id, { id: 'a2', role: 'assistant', content: '', timestamp: 4 });
+      app().updateLastAssistant(id, 'second answer');
+    }).not.toThrow();
+
+    expect(app().messages.map((m) => [m.id, m.content])).toEqual([
+      ['u1', 'first'],
+      ['a1', 'first answer'],
+      ['u2', 'second'],
+      ['a2', 'second answer'],
+    ]);
+    expect(toastError).toHaveBeenCalledOnce();
+    expect(conversationHistoryJson()).toContain('second answer');
+
+    storage.full = false;
+    app().updateLastAssistant(id, 'second answer, finished');
+
+    const saved = JSON.parse(localStorage.getItem(CONVERSATIONS_KEY) ?? '{}');
+    expect(saved.conversations[id].messages.map((m: { id: string }) => m.id))
+      .toEqual(['u1', 'a1', 'u2', 'a2']);
+  });
+});

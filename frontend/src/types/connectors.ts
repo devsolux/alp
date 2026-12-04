@@ -74,8 +74,9 @@ export interface ConnectRequest {
 /** Response from POST /v1/connectors/{id}/connect.
  *  For OAuth connectors, pasting a Client ID / Secret pair only registers the
  *  app credentials; the backend returns `status: "oauth_required"` plus an
- *  `oauth_start` path the UI must open to run the browser consent flow that
- *  actually mints an access token (see issue #512). */
+ *  `oauth_start` path. The UI POSTs to it for the provider's consent URL
+ *  (which carries a single-use `state`) and opens that URL to run the browser
+ *  consent flow that actually mints an access token (see issue #512). */
 export interface ConnectResponse {
   connector_id: string;
   connected: boolean;

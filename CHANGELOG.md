@@ -8,6 +8,144 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+These changes break existing setups. Each entry gives the upgrade step.
+
+- **Keyless server: local hosts and origins only.** Without an API key, the server answers only
+  requests addressed to `localhost`, a `*.localhost` name or a loopback IP (`400 Invalid Host
+  header`). Requests and WebSocket handshakes whose `Origin` is neither local nor listed in
+  `[server].cors_origins` or `ALP_CORS_ORIGINS` are refused (`403`, or close code 1008). This
+  blocks cross-site requests, DNS rebinding and cross-site WebSocket hijacking.
+  - Routes under `/webhooks/` skip the Host check.
+  - Upgrade: to reach the server under another name, set `ALP_API_KEY`.
+- **OAuth connector sign-in: start with a POST.** `GET /v1/connectors/{id}/oauth/start` is now
+  `POST` and returns `{"auth_url": ...}` instead of a redirect. The URL carries a single-use
+  `state` that expires after 10 minutes, and the callback rejects any other value.
+  - The callback is the only `/v1` route open without the API key, so OAuth now works on
+    servers that have one.
+  - The desktop app opens the consent page in the system browser.
+  - Upgrade: custom clients POST to the start route, then open `auth_url`.
+- **`http_request` sends header values as written.** It no longer replaces `$VAR` from the
+  process environment, which let model-written headers send any secret to any host.
+  - Upgrade: pass credentials from your own code rather than through a prompt. The Twitter bot
+    example now files GitHub issues itself.
+- **`repl` is stricter.** It uses the same code checks as `code_interpreter`.
+  - It no longer imports `operator`, `string`, `typing`, `functools`, `enum`, `dataclasses` or
+    dotted modules.
+  - `getattr`, `setattr`, `vars` and `globals` are no longer builtins.
+  - Upgrade: use `code_interpreter` for code that needs those modules.
+- **Scheduler input is validated.** A `once` value with a UTC offset is converted to UTC. One
+  without an offset is read as UTC. An invalid value, or an `interval` that is not a positive
+  finite number, is rejected.
+  - Upgrade: recreate tasks that `alp scheduler list` shows with such values.
+- **Desktop webview permissions.** The webview can no longer register global shortcuts or
+  change launch at login (`global-shortcut:*`, `autostart:*`). `process:default` is narrowed to
+  `process:allow-restart`.
+- **Linux desktop packages need glibc 2.39.** The `.deb`, `.rpm` and AppImage are built on
+  Ubuntu 24.04, because GitHub is retiring its Ubuntu 22.04 runners. They run on Ubuntu 24.04,
+  Debian 13, Fedora 40, RHEL 10 and later.
+  - Upgrade: on an older distribution, use the browser app or build the desktop app from source.
+- **`desktop.yml` takes no `tag` input.** The input was never read: a dispatch builds the ref it
+  runs on.
+  - Upgrade: `gh workflow run desktop.yml --ref <tag>` instead of `-f tag=<tag>`.
+
+### Security
+
+- Server:
+  - `alp serve --host ""` binds every interface, but it was treated as loopback. It now needs
+    an API key like `0.0.0.0` does.
+  - The OAuth callback escapes the provider's `error` value and exception text (reflected XSS).
+  - The Gemini API key is sent in a header. Before, an HTTP error message could show it, and
+    from there it reached chat output and logs.
+  - `POST /api/digest/schedule` accepts only a valid cron expression. Before, a crafted value
+    could add tables to `config.toml`.
+  - Approve and deny return `409` unless the action is still pending. Before, approving again
+    re-ran an executed action, and an expired or denied action could be approved.
+  - Webhooks check the channel secret before parsing the body, compare secrets as bytes and
+    answer `400` to malformed payloads. Before, all four channels could be made to return
+    `500` without authentication.
+- Tools:
+  - `http_request` checks every redirect hop for SSRF, including on the Rust side, and drops
+    `Authorization` and `Cookie` headers when a redirect changes origin.
+  - The browser tools refuse a redirect that lands on a private host.
+  - `code_interpreter` and `repl` block escapes through module members and frame or generator
+    attributes. Two of them ran shell commands.
+  - `skill_manage` rejects names with path separators (`../config` reached `config.toml`).
+  - `git_log` accepts only a positive integer `count`. A string count could write an
+    arbitrary file through git's `--output`.
+  - `memory_index` refuses sensitive files named directly or through a symlink.
+  - Read-only `db_query` rejects a query that has more than one statement.
+  - Template and workflow expressions cap `**` and repetition and refuse `%` formatting,
+    which could hang the process or exhaust memory.
+  - The SSRF blocklist matches metadata host names that end in a dot.
+- Command line:
+  - `alp connect` writes tokens owner-only (0600) and no longer leaves a copy in the working
+    directory.
+  - `alp vault` stops with an error if the vault cannot be decrypted. Before, it acted as if the
+    vault were empty and the next `set` erased every secret.
+  - `alp auth create-key` and `revoke-key` change only `[server.auth] api_key` and write the
+    config owner-only. Before, they rewrote every `api_key` in the file, and they reported a key
+    as stored when it was not.
+- Config: an explicit `[server]` field, such as `host`, overrides the security profile.
+- Desktop app:
+  - Stopping, resetting or quitting the app stops the whole backend process group.
+  - `set_inference_source`, `save_cloud_key` and the Ollama model commands validate their
+    arguments.
+  - The cloud-key reload does not follow redirects.
+- Web UI: links in answers open in a new tab, or in the system browser in the desktop app,
+  instead of replacing the app window. The desktop app opens only `https` links.
+- Desktop releases:
+  - Every download is signed. Each platform signs natively when its secrets are set (Apple
+    Developer ID with notarization, and now Windows Authenticode from `WINDOWS_CERTIFICATE`).
+    Every other download, and the Linux packages always, gets a keyless Sigstore cosign bundle
+    (`<file>.sigstore.json`). A release without the Apple secrets no longer fails; it is
+    ad-hoc signed and gets a bundle. See Downloads → Verify a download.
+  - The workflow verifies each native signature after the build (`codesign`, `stapler`,
+    `spctl`, `Get-AuthenticodeSignature`) and each bundle before upload.
+  - A stable release without `TAURI_SIGNING_PRIVATE_KEY` stops before the build instead of
+    failing inside it.
+  - The release jobs have time limits, and the Rust toolchain comes from `rust-toolchain.toml`
+    through the runner's rustup instead of a third-party action.
+
+### Fixed
+
+- Server:
+  - `.docx` uploads work without `python-docx`, a batch with an unreadable file stores
+    nothing, and parsing runs off the event loop.
+  - Invalid tool-credential bodies and unknown keys return `400` instead of `500`.
+- Scheduler:
+  - A task with a system attached no longer runs again on every poll.
+  - The scheduler and session stores version their schema with `MIGRATIONS`.
+- The memory fact store skips lines that are not facts instead of failing to open.
+- Rust core:
+  - UTF-8 truncation, inverted telemetry windows and huge cron or session arguments no longer
+    panic.
+  - Blocking tools no longer panic inside the async runtime.
+  - `GitLogTool` honours `count`.
+  - `SQLiteMemory.retrieve` finds queries that contain `AND`, `OR`, `NOT` or `NEAR`, and raises
+    on query errors instead of returning `[]`.
+  - The `alp_rust` tool classes raise `RuntimeError` (`ValueError` for `CalculatorTool`) when a
+    tool fails, instead of returning the error text.
+  - Blocking calls release the GIL.
+- Web UI:
+  - Tool-call cards no longer stay "running" when an SSE event is split across reads.
+  - Stop works after you navigate away and back.
+  - A malformed conversation import is rejected instead of stopping the app from starting.
+  - The chat updates after you clear or import history.
+  - The app warns when browser storage is full instead of losing messages.
+  - The microphone turns off when you leave a chat while recording.
+- Release workflows:
+  - A base64 Apple certificate wrapped over several lines no longer corrupts the build
+    environment; the signing variables are written with a delimiter.
+  - The `desktop-edge` release notes name the commit of the current build, not the first one.
+  - The desktop build runs on `macos-26` and `ubuntu-24.04`, and Linux installs
+    `libayatana-appindicator3-dev` for the tray, which 24.04 ships instead of
+    `libappindicator3-dev`.
+  - The docs site builds from `uv.lock` (`--locked`) with uv's own Python, and the PyPI build
+    uses Python 3.13 and `uv build --no-sources`.
+  - `setup-uv` is at v10.4.2; the other actions were already at their latest releases.
+
 ## [1.0.0] - 2026-12-04
 
 First release of ALP, a local-first AI agent framework: the Python package `alp`, a Rust core

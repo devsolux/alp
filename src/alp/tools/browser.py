@@ -5,11 +5,46 @@ from __future__ import annotations
 import base64
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from alp.core.registry import ToolRegistry
 from alp.core.types import ToolResult
 from alp.tools._paths import resolve_allowed_dirs
 from alp.tools._stubs import BaseTool, ToolSpec
+
+_NETWORK_SCHEMES = frozenset({"http", "https", "ws", "wss"})
+
+
+def _ssrf_error(url: object) -> str | None:
+    """Return why the browser must not load *url*; local schemes pass."""
+    if not isinstance(url, str) or urlsplit(url).scheme.lower() not in (
+        _NETWORK_SCHEMES
+    ):
+        return None
+    from alp.security.ssrf import check_ssrf
+
+    return check_ssrf(url)
+
+
+def _block_private_requests(route: Any) -> None:
+    """Abort page and subresource requests that resolve to private hosts."""
+    if _ssrf_error(route.request.url):
+        route.abort("blockedbyclient")
+    else:
+        route.continue_()
+
+
+def _leave_if_private(page: Any) -> str | None:
+    """Leave a page that a redirect landed on a private host.
+
+    Playwright routes only the first URL of a redirect chain, so a public
+    page can 30x the browser to a metadata or loopback address. Nothing from
+    such a page may be handed back to the model.
+    """
+    error = _ssrf_error(page.url)
+    if error:
+        page.goto("about:blank")
+    return error
 
 
 class _BrowserSession:
@@ -31,7 +66,9 @@ class _BrowserSession:
             )
         self._playwright = sync_playwright().start()
         self._browser = self._playwright.chromium.launch(headless=True)
-        self._page = self._browser.new_page()
+        # Service workers would answer requests without passing the route.
+        self._page = self._browser.new_page(service_workers="block")
+        self._page.route("**/*", _block_private_requests)
 
     @property
     def page(self):
@@ -119,6 +156,13 @@ class BrowserNavigateTool(BaseTool):
         try:
             page = _session.page
             response = page.goto(url, wait_until=wait_for)
+            landed_error = _leave_if_private(page)
+            if landed_error:
+                return ToolResult(
+                    tool_name="browser_navigate",
+                    content=f"SSRF blocked after redirect: {landed_error}",
+                    success=False,
+                )
             title = page.title()
             text_content = page.inner_text("body")
             if len(text_content) > 5000:
@@ -560,6 +604,13 @@ class BrowserScreenshotTool(BaseTool):
                     )
 
             page = _session.page
+            landed_error = _leave_if_private(page)
+            if landed_error:
+                return ToolResult(
+                    tool_name="browser_screenshot",
+                    content=f"SSRF blocked: {landed_error}",
+                    success=False,
+                )
             screenshot_bytes = page.screenshot(full_page=full_page)
             if save_path is not None:
                 save_path.parent.mkdir(parents=True, exist_ok=True)
@@ -653,6 +704,13 @@ class BrowserExtractTool(BaseTool):
 
         try:
             page = _session.page
+            landed_error = _leave_if_private(page)
+            if landed_error:
+                return ToolResult(
+                    tool_name="browser_extract",
+                    content=f"SSRF blocked: {landed_error}",
+                    success=False,
+                )
 
             if extract_type == "text":
                 content = page.inner_text(selector)

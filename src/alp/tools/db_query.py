@@ -34,6 +34,12 @@ def _is_read_only_query(query: str) -> bool:
     stripped = query.strip().rstrip(";").strip()
     if not stripped:
         return False
+    # PostgreSQL runs every statement of a multi-statement string, so
+    # "SELECT 1; COMMIT; SET SESSION CHARACTERISTICS AS TRANSACTION READ
+    # WRITE; COMMIT; DROP TABLE t" would pass the prefix check below and then
+    # leave the read-only session. A read-only query is one statement.
+    if ";" in stripped:
+        return False
 
     upper = stripped.upper()
 

@@ -2,17 +2,70 @@
 
 from __future__ import annotations
 
-import os
 import re
-import stat
+import tomllib
 
 import click
 
-from alp.core.config import (
-    DEFAULT_CONFIG_DIR,
-    DEFAULT_CONFIG_PATH,
-)
+from alp.core.config import DEFAULT_CONFIG_PATH
+from alp.security.file_utils import secure_write_text
 from alp.server.auth_middleware import generate_api_key
+
+_SECTION_HEADER = re.compile(r"^\s*\[server\.auth\]\s*(?:#.*)?$")
+_ANY_TABLE_HEADER = re.compile(r"^\s*\[")
+_API_KEY_LINE = re.compile(r"^\s*api_key\s*=")
+
+
+def _with_server_auth_key(content: str, key: str) -> str:
+    """Return *content* with ``[server.auth] api_key`` set to *key*.
+
+    Only the ``api_key`` line inside the ``[server.auth]`` table changes;
+    ``api_key`` entries in other tables are left alone. The table is
+    appended when the file has none.
+    """
+    lines = content.splitlines(keepends=True)
+    new_line = f'api_key = "{key}"\n'
+    start = next(
+        (i for i, line in enumerate(lines) if _SECTION_HEADER.match(line)), None
+    )
+    if start is None:
+        separator = "" if not content or content.endswith("\n") else "\n"
+        return f"{content}{separator}\n[server.auth]\n{new_line}"
+    end = next(
+        (i for i in range(start + 1, len(lines)) if _ANY_TABLE_HEADER.match(lines[i])),
+        len(lines),
+    )
+    for i in range(start + 1, end):
+        if _API_KEY_LINE.match(lines[i]):
+            lines[i] = new_line
+            break
+    else:
+        lines.insert(start + 1, new_line)
+    return "".join(lines)
+
+
+def _write_server_auth_key(key: str) -> None:
+    """Store *key* as ``[server.auth] api_key`` in the config, owner-only.
+
+    The edited file is parsed before it is written, so a config the edit
+    cannot handle (for example one that sets ``server.auth`` inline) is left
+    untouched and reported instead of being saved without the key.
+    """
+    config_path = DEFAULT_CONFIG_PATH
+    content = config_path.read_text(encoding="utf-8") if config_path.exists() else ""
+    updated = _with_server_auth_key(content, key)
+    try:
+        stored = tomllib.loads(updated).get("server", {}).get("auth", {})
+    except tomllib.TOMLDecodeError as exc:
+        raise click.ClickException(
+            f"Could not update {config_path}: {exc}. "
+            "Set [server.auth] api_key there by hand."
+        ) from exc
+    if not isinstance(stored, dict) or stored.get("api_key") != key:
+        raise click.ClickException(
+            f"Could not update {config_path}. Set [server.auth] api_key there by hand."
+        )
+    secure_write_text(config_path, updated)
 
 
 @click.group("auth")
@@ -24,32 +77,9 @@ def auth() -> None:
 def create_key() -> None:
     """Generate a new API key and store it in config."""
     key = generate_api_key()
-    config_path = DEFAULT_CONFIG_PATH
-
-    # Ensure config directory exists
-    DEFAULT_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-
-    # Read existing config or start fresh
-    if config_path.exists():
-        content = config_path.read_text(encoding="utf-8")
-    else:
-        content = ""
-
-    # Update or add [server.auth] section
-    if "[server.auth]" in content:
-        content = re.sub(
-            r'(api_key\s*=\s*)"[^"]*"',
-            f'\\1"{key}"',
-            content,
-        )
-    else:
-        content += f'\n[server.auth]\napi_key = "{key}"\n'
-
-    config_path.write_text(content, encoding="utf-8")
-    os.chmod(config_path, stat.S_IRUSR | stat.S_IWUSR)  # 0600
-
+    _write_server_auth_key(key)
     click.echo(f"API key generated: {key}")
-    click.echo(f"Stored in: {config_path}")
+    click.echo(f"Stored in: {DEFAULT_CONFIG_PATH}")
     click.echo("File permissions set to 0600 (user-only read/write).")
 
 
@@ -60,12 +90,13 @@ def revoke_key() -> None:
     if not config_path.exists():
         click.echo("No config file found.")
         return
-
-    content = config_path.read_text(encoding="utf-8")
-    if "api_key" not in content:
+    try:
+        data = tomllib.loads(config_path.read_text(encoding="utf-8"))
+    except tomllib.TOMLDecodeError as exc:
+        raise click.ClickException(f"Could not read {config_path}: {exc}") from exc
+    auth_table = data.get("server", {}).get("auth", {})
+    if not isinstance(auth_table, dict) or not auth_table.get("api_key"):
         click.echo("No API key found in config.")
         return
-
-    content = re.sub(r'api_key\s*=\s*"[^"]*"', 'api_key = ""', content)
-    config_path.write_text(content, encoding="utf-8")
+    _write_server_auth_key("")
     click.echo("API key revoked.")

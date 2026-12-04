@@ -273,11 +273,36 @@ frontend handles this encoding automatically. Base64url is only a transport
 encoding, not encryption; use `wss://` for remote connections and treat the
 `Sec-WebSocket-Protocol` request header as credential-bearing.
 
-!!! warning "WebSocket authentication migration"
-    The former `?token=<key>` query parameter is not accepted because request
-    URLs commonly appear in access logs and browser history. Existing custom
-    WebSocket clients must migrate to `Authorization` or the browser
-    subprotocol format above.
+The server does not accept the key as a URL query parameter, because request
+URLs commonly appear in access logs and browser history.
+
+### Keyless local mode
+
+Without an API key the server binds to loopback only; `alp serve` refuses
+any other host, including an empty one, which binds every interface. In
+this mode the server also refuses browser requests that could come from
+another website:
+
+- a `Host` header that is not `localhost`, a `*.localhost` name or a loopback
+  IP answers `400 Invalid Host header`. This blocks DNS rebinding. Routes
+  under `/webhooks/` are exempt, because tunnels forward the public host name
+  and each channel verifies its own signature.
+- an `Origin` header that is neither local (`localhost`, `*.localhost`,
+  loopback IPs, `tauri://localhost`) nor one of `[server].cors_origins` /
+  `ALP_CORS_ORIGINS` answers `403 Origin not allowed`, and a WebSocket
+  handshake from such an origin is closed with code 1008.
+
+Clients that send no `Origin` header, such as `curl` and the SDKs, are not
+affected. To reach the server under any other name, configure an API key.
+
+### OAuth connector sign-in
+
+`POST /v1/connectors/{id}/oauth/start` returns `{"auth_url": ...}`, the
+provider's consent URL. The URL carries a single-use `state` that expires
+after 10 minutes. The provider then redirects the browser to
+`GET /v1/connectors/{id}/oauth/callback`. Because a browser redirect cannot
+send the API key, this is the only `/v1` route open without one; it accepts
+only a `state` that the server issued for that connector and has not used.
 
 ## Streaming via SSE
 

@@ -58,6 +58,37 @@ describe('conversation stream ownership', () => {
     expect(store.getState().messages[0].content).toBe('streamed response');
   });
 
+  it('stops a stream started by an input that has since unmounted', async () => {
+    // The InputArea that sends a message keeps no private handle on the
+    // stream: after navigating away and back, the new InputArea's Stop button
+    // must still abort the original request.
+    const store = await freshStore();
+    const controller = new AbortController();
+    store.getState().attachStreamController(controller);
+    store.getState().setStreamState({ conversationId: 'c1', isStreaming: true });
+
+    store.getState().stopStream();
+
+    expect(controller.signal.aborted).toBe(true);
+    expect(store.getState().streamState.isStreaming).toBe(false);
+    // The aborted sender must not reset state again when it unwinds.
+    expect(store.getState().releaseStreamController(controller)).toBe(false);
+  });
+
+  it('does not let a finished stream clear the state of a newer one', async () => {
+    const store = await freshStore();
+    const older = new AbortController();
+    const newer = new AbortController();
+    store.getState().attachStreamController(older);
+    store.getState().attachStreamController(newer);
+
+    expect(store.getState().releaseStreamController(older)).toBe(false);
+    expect(store.getState().releaseStreamController(newer)).toBe(true);
+
+    store.getState().stopStream();
+    expect(newer.signal.aborted).toBe(false);
+  });
+
   it('keeps the stream-owning conversation until generation stops', async () => {
     const store = await freshStore();
     const sourceId = store.getState().createConversation('test-model');

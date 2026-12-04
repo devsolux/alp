@@ -64,13 +64,16 @@ def scheduler_create(
     store = _get_store()
     try:
         sched = _get_scheduler(store)
-        task = sched.create_task(
-            prompt=prompt,
-            schedule_type=schedule_type,
-            schedule_value=schedule_value,
-            agent=agent,
-            tools=tools,
-        )
+        try:
+            task = sched.create_task(
+                prompt=prompt,
+                schedule_type=schedule_type,
+                schedule_value=schedule_value,
+                agent=agent,
+                tools=tools,
+            )
+        except ValueError as exc:
+            raise click.BadParameter(str(exc), param_hint="--value") from exc
         console.print(f"[green]Created task {task.id}[/green]")
         console.print(f"  Type: {task.schedule_type}")
         console.print(f"  Value: {task.schedule_value}")

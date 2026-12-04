@@ -133,6 +133,15 @@ def client(hermetic_connectors: Path) -> Iterator[TestClient]:
         yield c
 
 
+def _start_flow(client: TestClient, connector_id: str = "gdrive") -> str:
+    """Run ``POST /oauth/start`` and return the ``state`` in its consent URL."""
+    from urllib.parse import parse_qs, urlsplit
+
+    resp = client.post(f"/v1/connectors/{connector_id}/oauth/start")
+    assert resp.status_code == 200, resp.text
+    return parse_qs(urlsplit(resp.json()["auth_url"]).query)["state"][0]
+
+
 # ---------------------------------------------------------------------------
 # Defect A/B — POST /connect must not silently spawn a background OAuth thread
 # ---------------------------------------------------------------------------
@@ -257,28 +266,31 @@ def test_google_client_pair_detection_unaffected_by_generalization(
 
 
 # ---------------------------------------------------------------------------
-# Defect C-1 — GET /oauth/start must redirect (was HTTP 422)
+# Defect C-1 — POST /oauth/start returns the consent URL (was HTTP 422)
 # ---------------------------------------------------------------------------
 
 
-def test_oauth_start_redirects_to_consent(
+def test_oauth_start_returns_consent_url_with_state(
     client: TestClient,
 ) -> None:
+    from urllib.parse import parse_qs, urlsplit
+
     # First save client creds via the connect call.
     client.post("/v1/connectors/gdrive/connect", json={"code": _CLIENT_PAIR})
 
-    resp = client.get("/v1/connectors/gdrive/oauth/start", follow_redirects=False)
-    # FastAPI's RedirectResponse defaults to 307; any 3xx is a pass (was 422).
-    assert resp.status_code in (302, 307), resp.text
-    location = resp.headers["location"]
-    assert location.startswith("https://accounts.google.com/o/oauth2/v2/auth")
-    assert _CLIENT_ID in location
+    resp = client.post("/v1/connectors/gdrive/oauth/start")
+    assert resp.status_code == 200, resp.text
+    auth_url = resp.json()["auth_url"]
+    assert auth_url.startswith("https://accounts.google.com/o/oauth2/v2/auth")
+    query = parse_qs(urlsplit(auth_url).query)
+    assert query["client_id"] == [_CLIENT_ID]
     # redirect_uri must point back at OUR in-process callback.
-    assert "oauth%2Fcallback" in location or "oauth/callback" in location
+    assert query["redirect_uri"][0].endswith("/v1/connectors/gdrive/oauth/callback")
+    assert len(query["state"][0]) >= 32
 
 
 def test_oauth_start_without_creds_returns_400(client: TestClient) -> None:
-    resp = client.get("/v1/connectors/gdrive/oauth/start", follow_redirects=False)
+    resp = client.post("/v1/connectors/gdrive/oauth/start")
     assert resp.status_code == 400
     assert "client credentials" in resp.json()["detail"].lower()
 
@@ -301,12 +313,20 @@ def test_oauth_callback_exchanges_and_connects(
         "token_type": "Bearer",
         "expires_in": 3600,
     }
+    state = _start_flow(client)
     with patch.object(oauth_mod, "_exchange_token", return_value=fake_tokens) as ex:
-        resp = client.get("/v1/connectors/gdrive/oauth/callback?code=authcode123")
+        resp = client.get(
+            "/v1/connectors/gdrive/oauth/callback",
+            params={"code": "authcode123", "state": state},
+        )
 
     assert resp.status_code == 200, resp.text
     assert "Connected!" in resp.text
     ex.assert_called_once()
+    # The exchange uses the redirect_uri the consent request was built with.
+    assert ex.call_args.args[-1] == (
+        "http://testserver/v1/connectors/gdrive/oauth/callback"
+    )
 
     # Access token written to ALL Google credential files.
     for filename in _ALL_GOOGLE_FILES:
@@ -325,7 +345,12 @@ def test_oauth_callback_exchanges_and_connects(
 
 
 def test_oauth_callback_error_param_renders_failure(client: TestClient) -> None:
-    resp = client.get("/v1/connectors/gdrive/oauth/callback?error=access_denied")
+    client.post("/v1/connectors/gdrive/connect", json={"code": _CLIENT_PAIR})
+    state = _start_flow(client)
+    resp = client.get(
+        "/v1/connectors/gdrive/oauth/callback",
+        params={"error": "access_denied", "state": state},
+    )
     assert resp.status_code == 400
     assert "access_denied" in resp.text
 
@@ -340,8 +365,12 @@ def test_oauth_callback_exchange_failure_renders_error(
     def _boom(*_a: Any, **_k: Any) -> dict[str, Any]:
         raise RuntimeError("token endpoint 400")
 
+    state = _start_flow(client)
     with patch.object(oauth_mod, "_exchange_token", side_effect=_boom):
-        resp = client.get("/v1/connectors/gdrive/oauth/callback?code=bad")
+        resp = client.get(
+            "/v1/connectors/gdrive/oauth/callback",
+            params={"code": "bad", "state": state},
+        )
 
     assert resp.status_code == 500
     assert "Token Exchange Failed" in resp.text
@@ -355,12 +384,16 @@ def test_oauth_callback_rejects_missing_access_token_without_false_success(
     import alp.connectors.oauth as oauth_mod
 
     client.post("/v1/connectors/spotify/connect", json={"code": "id:secret"})
+    state = _start_flow(client, "spotify")
     with patch.object(
         oauth_mod,
         "_exchange_token",
         return_value={"refresh_token": "refresh-only"},
     ):
-        resp = client.get("/v1/connectors/spotify/oauth/callback?code=bad-payload")
+        resp = client.get(
+            "/v1/connectors/spotify/oauth/callback",
+            params={"code": "bad-payload", "state": state},
+        )
 
     assert resp.status_code == 500
     assert "Token Exchange Failed" in resp.text
@@ -371,3 +404,87 @@ def test_oauth_callback_rejects_missing_access_token_without_false_success(
     from alp.connectors.spotify import SpotifyConnector
 
     assert SpotifyConnector().is_connected() is False
+
+
+# ---------------------------------------------------------------------------
+# OAuth state: the callback only completes a flow this server started
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("state", [None, "", "forged-state"])
+def test_oauth_callback_without_a_live_state_exchanges_nothing(
+    client: TestClient, state: str | None
+) -> None:
+    """Login CSRF: a page must not make the server redeem an attacker's code."""
+    import alp.connectors.oauth as oauth_mod
+
+    client.post("/v1/connectors/gdrive/connect", json={"code": _CLIENT_PAIR})
+    params = {"code": "attacker-code"}
+    if state is not None:
+        params["state"] = state
+    with patch.object(oauth_mod, "_exchange_token") as ex:
+        resp = client.get("/v1/connectors/gdrive/oauth/callback", params=params)
+
+    assert resp.status_code == 400
+    assert "invalid or has expired" in resp.text
+    ex.assert_not_called()
+
+
+def test_oauth_state_is_single_use(client: TestClient) -> None:
+    import alp.connectors.oauth as oauth_mod
+
+    client.post("/v1/connectors/gdrive/connect", json={"code": _CLIENT_PAIR})
+    state = _start_flow(client)
+    tokens = {"access_token": "ya29.REAL", "expires_in": 3600}
+    with patch.object(oauth_mod, "_exchange_token", return_value=tokens) as ex:
+        first = client.get(
+            "/v1/connectors/gdrive/oauth/callback",
+            params={"code": "c1", "state": state},
+        )
+        replay = client.get(
+            "/v1/connectors/gdrive/oauth/callback",
+            params={"code": "c2", "state": state},
+        )
+
+    assert first.status_code == 200, first.text
+    assert replay.status_code == 400
+    ex.assert_called_once()
+
+
+def test_oauth_state_is_bound_to_its_connector(client: TestClient) -> None:
+    import alp.connectors.oauth as oauth_mod
+
+    client.post("/v1/connectors/gdrive/connect", json={"code": _CLIENT_PAIR})
+    state = _start_flow(client, "gdrive")
+    with patch.object(oauth_mod, "_exchange_token") as ex:
+        resp = client.get(
+            "/v1/connectors/gmail/oauth/callback",
+            params={"code": "c", "state": state},
+        )
+
+    assert resp.status_code == 400
+    ex.assert_not_called()
+
+
+def test_oauth_state_expires(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import alp.connectors.oauth as oauth_mod
+    import alp.server.connectors_router as router_mod
+
+    client.post("/v1/connectors/gdrive/connect", json={"code": _CLIENT_PAIR})
+    state = _start_flow(client)
+    real_monotonic = router_mod.time.monotonic
+    monkeypatch.setattr(
+        router_mod.time,
+        "monotonic",
+        lambda: real_monotonic() + router_mod._OAUTH_STATE_TTL_SECONDS + 1,
+    )
+    with patch.object(oauth_mod, "_exchange_token") as ex:
+        resp = client.get(
+            "/v1/connectors/gdrive/oauth/callback",
+            params={"code": "c", "state": state},
+        )
+
+    assert resp.status_code == 400
+    ex.assert_not_called()

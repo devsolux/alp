@@ -182,24 +182,11 @@ Users requiring strict local-only operation can swap a larger local
 model in as the teacher; this trades search quality for zero cloud
 exposure.
 
-## Bug fix bundled with this release
+## Traces from agent evaluations
 
-`src/alp/evals/backends/alp_agent.py` previously hardcoded
-`builder.telemetry(telemetry).traces(True).build()`, ignoring the
-`telemetry` parameter. This silently caused every agent-backend
-evaluation to write to `~/.alp/traces.db` regardless of caller
-intent. A corrupt traces.db then turned every agent eval into "database
-disk image is malformed" errors that the eval scorer dropped, producing
-fake high accuracies from a handful of successful samples.
-
-The one-line fix:
-
-```python
-self._system = builder.telemetry(telemetry).traces(telemetry).build()
-```
-
-Callers that previously expected traces to always be written should pass
-`telemetry=True` explicitly.
+The agent evaluation backend (`src/alp/evals/backends/alp_agent.py`) writes
+traces to `~/.alp/traces.db` only when it is created with `telemetry=True`.
+Pass it explicitly when an evaluation should feed the proposer.
 
 ## See also
 

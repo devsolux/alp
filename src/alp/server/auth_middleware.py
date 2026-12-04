@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import logging
 import os
+import re
 import secrets
 
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -13,6 +14,10 @@ from starlette.responses import JSONResponse
 
 logger = logging.getLogger(__name__)
 
+# The OAuth provider redirects the user's browser here, and a browser
+# navigation cannot carry the API key. The route checks the single-use
+# ``state`` issued by the authenticated ``POST .../oauth/start`` instead.
+_OAUTH_CALLBACK_PATH = re.compile(r"/v1/connectors/[^/]+/oauth/callback")
 _WS_AUTH_PROTOCOL = "alp.auth.v1"
 _WS_KEY_PROTOCOL_PREFIX = "alp.key.b64url."
 
@@ -87,7 +92,12 @@ class AuthMiddleware(BaseHTTPMiddleware):
         payload shape — useful reconnaissance for probing the authenticated
         endpoints. This only applies when an API key is configured at all, so
         keyless local use is unchanged.
+
+        The OAuth callback is the one ``/v1`` route left open: it is
+        authenticated by its ``state`` parameter.
         """
+        if _OAUTH_CALLBACK_PATH.fullmatch(path):
+            return False
         return (
             path.startswith("/v1/")
             or path.startswith("/api/")
@@ -104,21 +114,29 @@ def generate_api_key() -> str:
     return f"alp_sk_{secrets.token_urlsafe(32)}"
 
 
+def is_loopback_bind_host(host: str) -> bool:
+    """Return ``True`` if binding *host* listens on loopback only.
+
+    An empty host is not loopback: the socket layer binds it to every
+    interface, exactly like ``0.0.0.0``.
+    """
+    import ipaddress
+
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return host == "localhost"
+
+
 def check_bind_safety(host: str, *, api_key: str) -> None:
     """Refuse to bind non-loopback without an API key.
 
     Raises ``SystemExit`` if *host* is not a loopback address and
     *api_key* is empty.
     """
-    import ipaddress
     import sys
 
-    try:
-        is_loop = ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        is_loop = host in ("localhost", "")
-
-    if not is_loop and not api_key:
+    if not is_loopback_bind_host(host) and not api_key:
         logger.error(
             "Binding to %s requires ALP_API_KEY to be set. Run: alp auth generate-key",
             host,

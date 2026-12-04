@@ -1,7 +1,7 @@
 # Interactive CLI model and runtime picker (TUI)
 
 Optional terminal UX for `alp chat` and bare `alp` on an interactive TTY.
-Upstream previously relied on `default_model` in config or `-m` / `--model` only.
+Without it, the model comes from `default_model` in config or from `-m` / `--model`.
 
 ## Who may find this useful
 

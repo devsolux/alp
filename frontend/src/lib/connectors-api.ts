@@ -1,4 +1,4 @@
-import { apiFetch, getBase } from './api';
+import { apiFetch, isTauri, openExternalUrl } from './api';
 import type { ConnectorInfo, SyncStatus, ConnectRequest, ConnectResponse } from '../types/connectors';
 
 // ---------------------------------------------------------------------------
@@ -39,12 +39,54 @@ export async function connectSource(id: string, req: ConnectRequest): Promise<Co
   return res.json();
 }
 
-/** Open the server-side OAuth consent flow in a popup and resolve once the
- *  connector reports connected (or reject on timeout). Reused for any OAuth
- *  connector whose /connect returned `oauth_required` (issue #512). */
-export function startServerOAuth(id: string, oauthStartPath?: string): Promise<void> {
+const OAUTH_POPUP_FEATURES = 'width=600,height=700';
+
+/** Ask the server for the provider's consent URL. A JSON POST rather than a
+ *  navigation, so it carries the API key; the URL holds a single-use `state`
+ *  that the server's callback checks. */
+async function fetchOAuthConsentUrl(id: string, path: string): Promise<string> {
+  const res = await apiFetch(path, { method: 'POST' });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: res.statusText }));
+    throw new Error(err.detail || `Failed to start sign-in for ${id}: ${res.status}`);
+  }
+  const { auth_url: authUrl } = (await res.json()) as { auth_url?: unknown };
+  if (typeof authUrl !== 'string' || !authUrl) {
+    throw new Error(`Failed to start sign-in for ${id}: no consent URL`);
+  }
+  return authUrl;
+}
+
+/** Run the server-side OAuth consent flow and resolve once the connector
+ *  reports connected (or reject on timeout). Reused for any OAuth connector
+ *  whose /connect returned `oauth_required` (issue #512).
+ *
+ *  The desktop app sends the user to the system browser. The browser opens
+ *  an empty popup before the first await, so pop-up blockers still see the
+ *  user's click, and points it at the consent URL once the server returns it. */
+export async function startServerOAuth(id: string, oauthStartPath?: string): Promise<void> {
   const path = oauthStartPath || `/v1/connectors/${encodeURIComponent(id)}/oauth/start`;
-  window.open(`${getBase()}${path}`, '_blank', 'width=600,height=700');
+  const desktop = isTauri();
+  const popup = desktop ? null : window.open('about:blank', '_blank', OAUTH_POPUP_FEATURES);
+  // The provider's pages must not reach back into ALP through `opener`.
+  if (popup) popup.opener = null;
+
+  let authUrl: string;
+  try {
+    authUrl = await fetchOAuthConsentUrl(id, path);
+  } catch (e) {
+    popup?.close();
+    throw e;
+  }
+
+  if (desktop) {
+    await openExternalUrl(authUrl);
+  } else if (popup) {
+    popup.location.href = authUrl;
+  } else if (!window.open(authUrl, '_blank', `noopener,${OAUTH_POPUP_FEATURES}`)) {
+    throw new Error('Allow pop-ups for ALP, then try connecting again.');
+  }
+
   return new Promise((resolve, reject) => {
     const interval = setInterval(async () => {
       try {

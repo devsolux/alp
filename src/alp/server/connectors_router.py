@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import logging
+import secrets
 import threading
+import time
 from functools import wraps
 from typing import TYPE_CHECKING, Any
 
@@ -28,6 +30,61 @@ logger = logging.getLogger(__name__)
 # Module-level cache of connector instances (keyed by connector_id).
 _instances: dict[str, Any] = {}
 _SYNC_STOP_TIMEOUT_SECONDS = 5.0
+
+# OAuth ``state`` values issued by ``POST /{id}/oauth/start``: state ->
+# (connector_id, redirect_uri, monotonic expiry). The provider's browser
+# redirect to the callback carries no API key, so a single-use state is what
+# proves an authenticated client of this server started the flow. Without it,
+# any page could make the server exchange an attacker's authorization code
+# and connect the attacker's account.
+_OAUTH_STATE_TTL_SECONDS = 600.0
+_oauth_states: dict[str, tuple[str, str, float]] = {}
+_oauth_states_lock = threading.Lock()
+
+
+def _issue_oauth_state(connector_id: str, redirect_uri: str) -> str:
+    state = secrets.token_urlsafe(32)
+    now = time.monotonic()
+    with _oauth_states_lock:
+        for key in [k for k, v in _oauth_states.items() if v[2] <= now]:
+            del _oauth_states[key]
+        _oauth_states[state] = (
+            connector_id,
+            redirect_uri,
+            now + _OAUTH_STATE_TTL_SECONDS,
+        )
+    return state
+
+
+def _consume_oauth_state(state: str, connector_id: str) -> str | None:
+    """Return the flow's redirect URI if *state* is live for *connector_id*.
+
+    A state is removed on first use, whatever the outcome.
+    """
+    if not state:
+        return None
+    with _oauth_states_lock:
+        entry = _oauth_states.pop(state, None)
+    if entry is None:
+        return None
+    issued_for, redirect_uri, expires_at = entry
+    if issued_for != connector_id or time.monotonic() >= expires_at:
+        return None
+    return redirect_uri
+
+
+def _oauth_result_page(title: str, message: str, *, ok: bool) -> str:
+    from html import escape
+
+    color = "#22c55e" if ok else "#ef4444"
+    style = "font-family:system-ui;text-align:center;padding:60px"
+    return (
+        f"<html><body style='{style}'>"
+        f"<h2 style='color:{color}'>{escape(title)}</h2>"
+        f"<p>{escape(message)}</p>"
+        "<script>setTimeout(()=>window.close(),3000)</script>"
+        "</body></html>"
+    )
 
 
 def _knowledge_sources(connector_id: str, connector: Any = None) -> tuple[str, ...]:
@@ -740,11 +797,13 @@ def create_connectors_router():
             "status": "disconnected",
         }
 
-    @router.get("/{connector_id}/oauth/start")
-    async def oauth_start(connector_id: str, request: Request):
-        """Redirect to the OAuth provider's consent page.
+    @router.post("/{connector_id}/oauth/start")
+    async def oauth_start(connector_id: str, request: Request) -> dict[str, str]:
+        """Return the provider's consent URL for this connector.
 
-        The callback will come back to /v1/connectors/{id}/oauth/callback.
+        A JSON call (not a browser navigation) so it carries the client's API
+        key. The URL holds a single-use ``state``; the provider sends the
+        browser back to /v1/connectors/{id}/oauth/callback with it.
         """
         from urllib.parse import urlencode
 
@@ -780,23 +839,27 @@ def create_connectors_router():
             "response_type": "code",
             "scope": " ".join(provider.scopes),
             **provider.extra_auth_params,
+            "state": _issue_oauth_state(connector_id, callback_url),
         }
-        auth_url = f"{provider.auth_endpoint}?{urlencode(params)}"
-
-        from fastapi.responses import RedirectResponse
-
-        return RedirectResponse(url=auth_url)
+        return {"auth_url": f"{provider.auth_endpoint}?{urlencode(params)}"}
 
     @router.get("/{connector_id}/oauth/callback")
     @_serialized_async
     async def oauth_callback(
         connector_id: str,
-        request: Request,
         code: str = "",
         error: str = "",
+        state: str = "",
     ):
-        """Handle OAuth callback from the provider."""
+        """Handle OAuth callback from the provider.
+
+        Exempt from API-key auth (the provider's redirect cannot carry it);
+        the single-use ``state`` from ``oauth_start`` authenticates it instead.
+        """
+        from html import escape
+
         from fastapi.responses import HTMLResponse
+        from starlette.concurrency import run_in_threadpool
 
         from alp.connectors.oauth import (
             _CONNECTORS_DIR,
@@ -809,15 +872,29 @@ def create_connectors_router():
 
         _ensure_connectors_registered()
 
+        redirect_uri = _consume_oauth_state(state, connector_id)
+        if redirect_uri is None:
+            return HTMLResponse(
+                content=_oauth_result_page(
+                    "Authorization Expired",
+                    "This sign-in link is invalid or has expired. "
+                    "Start the connection again from ALP.",
+                    ok=False,
+                ),
+                status_code=400,
+            )
+
         _reject_pending_disconnect(connector_id)
 
+        # ``error`` and exception text are attacker-influenced (anyone can open
+        # this URL) and the page allows inline script: always HTML-escape them.
         if error:
             _style = "font-family:system-ui;text-align:center;padding:60px"
             return HTMLResponse(
                 content=(
                     f"<html><body style='{_style}'>"
                     f"<h2 style='color:#ef4444'>Authorization Failed</h2>"
-                    f"<p>{error}</p>"
+                    f"<p>{escape(error)}</p>"
                     "<script>setTimeout(()=>window.close(),3000)</script>"
                     "</body></html>"
                 ),
@@ -836,12 +913,11 @@ def create_connectors_router():
             raise HTTPException(400, "No client credentials configured")
 
         client_id, client_secret = creds
-        base_url = str(request.base_url).rstrip("/")
-        redirect_uri = f"{base_url}/v1/connectors/{connector_id}/oauth/callback"
 
         try:
-            tokens = _exchange_token(
-                provider, code, client_id, client_secret, redirect_uri
+            # Synchronous HTTP with a 30 s timeout: keep it off the event loop.
+            tokens = await run_in_threadpool(
+                _exchange_token, provider, code, client_id, client_secret, redirect_uri
             )
             access_token = require_access_token(tokens)
         except Exception as exc:
@@ -850,7 +926,7 @@ def create_connectors_router():
                 content=(
                     f"<html><body style='{_style}'>"
                     f"<h2 style='color:#ef4444'>Token Exchange Failed</h2>"
-                    f"<p>{exc}</p>"
+                    f"<p>{escape(str(exc))}</p>"
                     "</body></html>"
                 ),
                 status_code=500,

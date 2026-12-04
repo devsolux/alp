@@ -143,3 +143,49 @@ class TestApiDocsAreGated:
         app = _make_app("alp_sk_test123")
         with TestClient(app) as c:
             assert c.get("/health").status_code == 200
+
+
+class TestOAuthCallbackExemption:
+    """The provider's browser redirect cannot carry the API key.
+
+    Only the exact callback route is open; it checks its single-use ``state``
+    instead. Starting the flow still needs the key.
+    """
+
+    @staticmethod
+    def _app() -> FastAPI:
+        app = _make_app("alp_sk_test123")
+
+        @app.get("/v1/connectors/{connector_id}/oauth/callback")
+        async def callback(connector_id: str):
+            return {"connector": connector_id}
+
+        @app.post("/v1/connectors/{connector_id}/oauth/start")
+        async def start(connector_id: str):
+            return {"auth_url": "https://provider.example/auth"}
+
+        @app.get("/v1/connectors/{connector_id}/oauth/callback/{rest:path}")
+        async def nested(connector_id: str, rest: str):
+            return {"rest": rest}
+
+        return app
+
+    def test_callback_needs_no_key(self):
+        with TestClient(self._app()) as c:
+            resp = c.get("/v1/connectors/gdrive/oauth/callback?code=x&state=y")
+        assert resp.status_code == 200
+
+    def test_start_still_needs_the_key(self):
+        with TestClient(self._app()) as c:
+            assert c.post("/v1/connectors/gdrive/oauth/start").status_code == 401
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "/v1/connectors/gdrive/oauth/callback/extra",
+            "/v1/connectors/a/b/oauth/callback",
+        ],
+    )
+    def test_only_the_exact_callback_path_is_open(self, path):
+        with TestClient(self._app()) as c:
+            assert c.get(path).status_code == 401

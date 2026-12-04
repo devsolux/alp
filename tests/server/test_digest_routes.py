@@ -146,3 +146,59 @@ def test_generate_runs_entire_alp_lifecycle_on_one_worker(tmp_path, monkeypatch)
     assert [name for name, _thread in calls] == ["init", "enter", "ask", "exit"]
     assert len({thread for _name, thread in calls}) == 1
     assert calls[0][1] != loop_thread
+
+
+@pytest.fixture()
+def schedule_client(tmp_path, monkeypatch):
+    """Digest router whose config writes and scheduler calls stay in tmp_path."""
+    from fastapi.testclient import TestClient
+
+    config_path = tmp_path / "config.toml"
+    config_path.write_text('[server]\nhost = "127.0.0.1"\n', encoding="utf-8")
+    monkeypatch.setattr("alp.cli.digest_cmd.DEFAULT_CONFIG_PATH", config_path)
+    scheduled: list[str] = []
+    monkeypatch.setattr(
+        "alp.server.digest_routes._create_scheduler_task",
+        lambda cron, _tz: scheduled.append(cron),
+    )
+    monkeypatch.setattr("alp.server.digest_routes._cancel_scheduler_tasks", lambda: 0)
+    client = TestClient(_make_app(str(tmp_path / "digest.db")))
+    return client, config_path, scheduled
+
+
+def test_update_schedule_persists_valid_cron(schedule_client):
+    import tomllib
+
+    client, config_path, scheduled = schedule_client
+
+    resp = client.post(
+        "/api/digest/schedule", json={"enabled": True, "cron": "30 6 * * 1-5"}
+    )
+
+    assert resp.status_code == 200
+    saved = tomllib.loads(config_path.read_text(encoding="utf-8"))
+    assert saved["digest"] == {"enabled": True, "schedule": "30 6 * * 1-5"}
+    assert saved["server"]["host"] == "127.0.0.1"
+    assert scheduled == ["30 6 * * 1-5"]
+
+
+@pytest.mark.parametrize(
+    "cron",
+    [
+        # Closes the TOML string and appends a table of the caller's choosing.
+        '0 7 * * *"\n[server]\nhost = "0.0.0.0',
+        'every "morning"',
+        "0 7 * * *\\",
+        "not a cron",
+        "",
+    ],
+)
+def test_update_schedule_rejects_invalid_cron_without_writing(schedule_client, cron):
+    client, config_path, scheduled = schedule_client
+    before = config_path.read_text(encoding="utf-8")
+
+    resp = client.post("/api/digest/schedule", json={"enabled": True, "cron": cron})
+
+    assert resp.status_code == 422
+    assert config_path.read_text(encoding="utf-8") == before
+    assert scheduled == []

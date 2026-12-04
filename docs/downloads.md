@@ -28,17 +28,41 @@ processing happens on your local machine — the app connects to the backend you
 | macOS (Universal) | [:material-download: **ALP.dmg**](https://github.com/devsolux/alp/releases/latest/download/alp_universal.dmg) | Apple Silicon + Intel |
 | Windows (x64) | [:material-download: **ALP-setup.exe**](https://github.com/devsolux/alp/releases/latest/download/alp_x64-setup.exe) | Windows 10+ |
 | Windows (ARM64) | [:material-download: **ALP-arm64-setup.exe**](https://github.com/devsolux/alp/releases/latest/download/alp_arm64-setup.exe) | Windows 11 on ARM |
-| Linux (DEB) | [:material-download: **ALP.deb**](https://github.com/devsolux/alp/releases/latest/download/alp_amd64.deb) | Ubuntu, Debian |
-| Linux (RPM) | [:material-download: **ALP.rpm**](https://github.com/devsolux/alp/releases/latest/download/alp_x86_64.rpm) | Fedora, RHEL |
-| Linux (AppImage) | [:material-download: **ALP.AppImage**](https://github.com/devsolux/alp/releases/latest/download/alp_amd64.AppImage) | Any distro |
+| Linux (DEB) | [:material-download: **ALP.deb**](https://github.com/devsolux/alp/releases/latest/download/alp_amd64.deb) | Ubuntu 24.04+, Debian 13+ |
+| Linux (RPM) | [:material-download: **ALP.rpm**](https://github.com/devsolux/alp/releases/latest/download/alp_x86_64.rpm) | Fedora 40+, RHEL 10+ |
+| Linux (AppImage) | [:material-download: **ALP.AppImage**](https://github.com/devsolux/alp/releases/latest/download/alp_amd64.AppImage) | Any distro with glibc 2.39+ |
 
 !!! tip "All releases"
     Browse all versions on the [GitHub Releases](https://github.com/devsolux/alp/releases) page.
 
+The Linux packages are built on Ubuntu 24.04, so they need glibc 2.39 or newer.
+
+### Verify a download
+
+Every download is signed. Where the release has the signing secrets, macOS builds are signed
+with a Developer ID and notarized by Apple, and Windows installers carry an Authenticode
+signature; the operating system checks those itself. Every other download (the Linux packages
+always, and macOS or Windows builds made without those secrets) comes with a
+[Sigstore](https://www.sigstore.dev) bundle next to it in the release: `<file>.sigstore.json`.
+
+Check a file against its bundle with [cosign](https://docs.sigstore.dev/cosign/system_config/installation/):
+
+```bash
+cosign verify-blob ALP_amd64.deb \
+  --bundle ALP_amd64.deb.sigstore.json \
+  --certificate-identity-regexp '^https://github\.com/devsolux/alp/\.github/workflows/desktop\.yml@refs/tags/desktop-v' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+`Verified OK` means the file is the one the `desktop.yml` release workflow built for a stable
+`desktop-v*` tag of `devsolux/alp`. Edge builds are signed from their `v*` tags; match
+`@refs/tags/v` instead to check one.
+
 ### macOS: "app is damaged" fix
 
 macOS Gatekeeper quarantines apps downloaded from the internet that aren't notarized
-by Apple. If you see **"ALP is damaged and can't be opened"**, run this in
+by Apple. A release built without the Apple signing secrets is not notarized. If you see
+**"ALP is damaged and can't be opened"**, verify the download (above), then run this in
 Terminal to clear the quarantine flag:
 
 ```bash

@@ -172,10 +172,15 @@ impl MemoryBackend for SQLiteMemory {
         // unescaped `'` as a string delimiter, so passing a raw token like
         // `user's` through silently fails to parse and yields zero rows with
         // no visible error. Splitting fully avoids needing to escape anything.
+        //
+        // Each word is also quoted as an FTS5 string: upper-case `AND`, `OR`,
+        // `NOT` and `NEAR` are operators when bare, so a query such as
+        // "Tom AND Jerry" would otherwise be a syntax error. The words are
+        // alphanumeric, so they never contain a `"` that needs escaping.
         let words: Vec<String> = query
             .split(|c: char| !c.is_alphanumeric())
-            .map(|w| w.to_string())
             .filter(|w| !w.is_empty())
+            .map(|w| format!("\"{w}\""))
             .collect();
         if words.is_empty() {
             return Ok(Vec::new());
@@ -208,8 +213,8 @@ impl MemoryBackend for SQLiteMemory {
                 })
             })
             .map_err(|e| ALPError::Io(std::io::Error::other(e.to_string())))?
-            .filter_map(|r| r.ok())
-            .collect();
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| ALPError::Io(std::io::Error::other(e.to_string())))?;
 
         Ok(results)
     }
@@ -299,6 +304,26 @@ mod tests {
             "query with punctuation should still return results"
         );
         assert!(results[0].score > 0.0);
+    }
+
+    #[test]
+    fn test_sqlite_query_words_that_are_fts5_operators() {
+        let mem = SQLiteMemory::in_memory().unwrap();
+        mem.store("Tom and Jerry are not friends", "cartoons", None)
+            .unwrap();
+
+        // Upper-case AND / OR / NOT / NEAR are FTS5 operators; passing them
+        // through as bare words made the MATCH expression a syntax error.
+        for query in [
+            "Tom AND Jerry",
+            "why NOT friends",
+            "NOT",
+            "enemies OR friends",
+            "Jerry NEAR Tom",
+        ] {
+            let results = mem.retrieve(query, 5).unwrap();
+            assert_eq!(results.len(), 1, "{query}");
+        }
     }
 
     #[test]

@@ -29,6 +29,45 @@ static SPEC: LazyLock<ToolSpec> = LazyLock::new(|| ToolSpec {
     metadata: HashMap::new(),
 });
 
+/// Bytes of response body kept in the tool output.
+const MAX_BODY_BYTES: usize = 10_000;
+
+/// Redirect hops followed before the request fails (reqwest's default).
+const MAX_REDIRECTS: usize = 10;
+
+/// Follow redirects only to targets that pass the same SSRF check as the
+/// first URL, so a public page cannot bounce the request to a private or
+/// cloud-metadata address.
+fn ssrf_checked_redirects() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= MAX_REDIRECTS {
+            return attempt.error(format!("too many redirects (max {MAX_REDIRECTS})"));
+        }
+        match check_ssrf(attempt.url().as_str()) {
+            Some(reason) => attempt.error(format!("redirect blocked: {reason}")),
+            None => attempt.follow(),
+        }
+    })
+}
+
+fn build_client() -> Result<reqwest::blocking::Client, ALPError> {
+    reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .redirect(ssrf_checked_redirects())
+        .build()
+        .map_err(|e| ALPError::Io(std::io::Error::other(e.to_string())))
+}
+
+/// Keep at most `MAX_BODY_BYTES` of `body`, cut on a UTF-8 character boundary.
+fn truncate_body(body: &str) -> String {
+    if body.len() > MAX_BODY_BYTES {
+        let end = body.floor_char_boundary(MAX_BODY_BYTES);
+        format!("{}...(truncated)", &body[..end])
+    } else {
+        body.to_string()
+    }
+}
+
 pub struct HttpRequestTool;
 
 impl BaseTool for HttpRequestTool {
@@ -46,10 +85,7 @@ impl BaseTool for HttpRequestTool {
             return Ok(ToolResult::failure("http_request", ssrf_error));
         }
 
-        let client = reqwest::blocking::Client::builder()
-            .timeout(std::time::Duration::from_secs(30))
-            .build()
-            .map_err(|e| ALPError::Io(std::io::Error::other(e.to_string())))?;
+        let client = build_client()?;
 
         let mut request = match method.as_str() {
             "POST" => client.post(url),
@@ -76,12 +112,7 @@ impl BaseTool for HttpRequestTool {
             Ok(resp) => {
                 let status = resp.status().as_u16();
                 let body = resp.text().unwrap_or_default();
-                let truncated = if body.len() > 10000 {
-                    format!("{}...(truncated)", &body[..10000])
-                } else {
-                    body
-                };
-                let content = format!("Status: {status}\n{truncated}");
+                let content = format!("Status: {status}\n{}", truncate_body(&body));
                 if status < 400 {
                     Ok(ToolResult::success("http_request", content))
                 } else {
@@ -93,5 +124,70 @@ impl BaseTool for HttpRequestTool {
                 format!("Request failed: {e}"),
             )),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    fn error_chain(error: &dyn std::error::Error) -> String {
+        let mut text = error.to_string();
+        let mut source = error.source();
+        while let Some(cause) = source {
+            text.push_str(": ");
+            text.push_str(&cause.to_string());
+            source = cause.source();
+        }
+        text
+    }
+
+    #[test]
+    fn test_truncate_body_keeps_multibyte_character_whole() {
+        // Byte MAX_BODY_BYTES falls inside the two-byte "é"; slicing there
+        // used to panic.
+        let body = format!("{}é{}", "a".repeat(MAX_BODY_BYTES - 1), "b".repeat(10));
+        let truncated = truncate_body(&body);
+        assert_eq!(
+            truncated,
+            format!("{}...(truncated)", "a".repeat(MAX_BODY_BYTES - 1))
+        );
+        assert_eq!(truncate_body("short"), "short");
+    }
+
+    #[test]
+    fn test_redirect_to_private_address_is_blocked() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0u8; 1024];
+            let _ = stream.read(&mut request).unwrap();
+            let response = format!(
+                "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{port}/secret\r\n\
+                 Content-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+            listener
+        });
+
+        // The first hop is sent directly so the test can use a loopback
+        // server; `execute` would refuse it before any request is made.
+        let error = build_client()
+            .unwrap()
+            .get(format!("http://127.0.0.1:{port}/"))
+            .send()
+            .unwrap_err();
+
+        let chain = error_chain(&error);
+        assert!(chain.contains("redirect blocked"), "{chain}");
+        let listener = server.join().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        assert!(
+            listener.accept().is_err(),
+            "the private redirect target must not be contacted"
+        );
     }
 }

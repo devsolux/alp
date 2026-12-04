@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
-import io
 import logging
+import tempfile
 import uuid
+from pathlib import Path
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel
+from starlette.concurrency import run_in_threadpool
 
 from alp.connectors.store import KnowledgeStore
 from alp.core.config import DEFAULT_CONFIG_DIR
+from alp.tools.storage.ingest import read_document
 
 logger = logging.getLogger(__name__)
 
@@ -54,56 +57,49 @@ def _chunk_text(text: str, max_chars: int = 1000) -> list[str]:
     return final
 
 
-def _extract_text_from_pdf(data: bytes) -> str:
-    """Extract text from a PDF using pdfplumber or PyPDF2."""
-    # Try pdfplumber first
-    try:
-        import pdfplumber  # type: ignore[import-untyped]
+def _extract_text(ext: str, data: bytes) -> str:
+    """Parse an uploaded document with the readers ``alp memory index`` uses.
 
-        with pdfplumber.open(io.BytesIO(data)) as pdf:
-            pages = [p.extract_text() or "" for p in pdf.pages]
-        return "\n\n".join(pages)
-    except ImportError:
-        pass
-
-    # Fall back to PyPDF2
-    try:
-        from PyPDF2 import PdfReader  # type: ignore[import-untyped]
-
-        reader = PdfReader(io.BytesIO(data))
-        pages = [p.extract_text() or "" for p in reader.pages]
-        return "\n\n".join(pages)
-    except ImportError:
-        raise HTTPException(
-            status_code=500,
-            detail=(
-                "PDF parsing requires pdfplumber or PyPDF2. "
-                "Install one with: pip install pdfplumber"
-            ),
-        )
-
-
-def _extract_text_from_docx(data: bytes) -> str:
-    """Extract text from a .docx file using python-docx."""
-    try:
-        from docx import Document  # type: ignore[import-untyped]
-
-        doc = Document(io.BytesIO(data))
-        return "\n\n".join(p.text for p in doc.paragraphs if p.text.strip())
-    except ImportError:
-        raise HTTPException(
-            status_code=500,
-            detail=(
-                "DOCX parsing requires python-docx. "
-                "Install with: pip install python-docx"
-            ),
-        )
+    *ext* comes from ``_ALLOWED_EXTENSIONS``, never from the client's file
+    name, so the temporary path is fixed. Blocking: call from a worker thread.
+    """
+    with tempfile.TemporaryDirectory(prefix="alp-upload-") as tmp:
+        path = Path(tmp) / f"upload{ext}"
+        path.write_bytes(data)
+        text, _meta = read_document(path)
+    return text
 
 
 def _get_store() -> KnowledgeStore:
     """Return a KnowledgeStore pointing at the default knowledge DB."""
     db_path = DEFAULT_CONFIG_DIR / "knowledge.db"
     return KnowledgeStore(db_path=db_path)
+
+
+def _store_documents(documents: list[tuple[str, str, str]]) -> int:
+    """Chunk and store ``(text, doc_type, title)`` documents; return chunk count.
+
+    Blocking SQLite work: call from a worker thread.
+    """
+    total = 0
+    with _get_store() as store:
+        for text, doc_type, title in documents:
+            doc_id = str(uuid.uuid4())
+            chunks = _chunk_text(text)
+            for idx, chunk in enumerate(chunks):
+                store.store(
+                    chunk,
+                    source="upload",
+                    doc_type=doc_type,
+                    doc_id=doc_id,
+                    title=title,
+                    chunk_index=idx,
+                )
+            logger.info(
+                "Ingested %d chunks from %s (doc_id=%s)", len(chunks), title, doc_id
+            )
+            total += len(chunks)
+    return total
 
 
 # ---------------------------------------------------------------------------
@@ -133,22 +129,10 @@ async def ingest_paste(body: PasteRequest) -> IngestResponse:
     if not text:
         raise HTTPException(status_code=400, detail="Content is empty")
 
-    store = _get_store()
-    doc_id = str(uuid.uuid4())
-    chunks = _chunk_text(text)
-
-    for idx, chunk in enumerate(chunks):
-        store.store(
-            chunk,
-            source="upload",
-            doc_type="paste",
-            doc_id=doc_id,
-            title=body.title or "Pasted text",
-            chunk_index=idx,
-        )
-
-    logger.info("Ingested %d chunks from pasted text (doc_id=%s)", len(chunks), doc_id)
-    return IngestResponse(chunks_added=len(chunks))
+    chunks_added = await run_in_threadpool(
+        _store_documents, [(text, "paste", body.title or "Pasted text")]
+    )
+    return IngestResponse(chunks_added=chunks_added)
 
 
 @router.post("/ingest/files", response_model=IngestResponse)
@@ -156,62 +140,42 @@ async def ingest_files(
     files: list[UploadFile] = File(...),
     title: str | None = Form(None),
 ) -> IngestResponse:
-    """Ingest uploaded files into the knowledge store."""
-    store = _get_store()
-    total_chunks = 0
+    """Ingest uploaded files into the knowledge store.
 
+    The batch is all or nothing: every file is checked and parsed before any
+    is stored, so a 400 never leaves part of the batch behind.
+    """
+    allowed = ", ".join(sorted(_ALLOWED_EXTENSIONS))
+    typed: list[tuple[UploadFile, str, str]] = []
     for upload in files:
         filename = upload.filename or "untitled"
         ext = ""
         if "." in filename:
             ext = "." + filename.rsplit(".", 1)[-1].lower()
-
         if ext not in _ALLOWED_EXTENSIONS:
-            allowed = ", ".join(sorted(_ALLOWED_EXTENSIONS))
             raise HTTPException(
                 status_code=400,
                 detail=(f"Unsupported file type: {ext}. Allowed: {allowed}"),
             )
+        typed.append((upload, filename, ext))
 
+    documents: list[tuple[str, str, str]] = []
+    for upload, filename, ext in typed:
         data = await upload.read()
-
-        # Parse content based on extension
-        if ext in (".txt", ".md", ".csv"):
-            try:
-                text = data.decode("utf-8")
-            except UnicodeDecodeError:
-                text = data.decode("latin-1")
-        elif ext == ".pdf":
-            text = _extract_text_from_pdf(data)
-        elif ext == ".docx":
-            text = _extract_text_from_docx(data)
-        else:
-            continue
-
-        text = text.strip()
-        if not text:
-            continue
-
-        doc_id = str(uuid.uuid4())
-        doc_title = title or filename
-        chunks = _chunk_text(text)
-
-        for idx, chunk in enumerate(chunks):
-            store.store(
-                chunk,
-                source="upload",
-                doc_type=ext.lstrip("."),
-                doc_id=doc_id,
-                title=doc_title,
-                chunk_index=idx,
+        try:
+            text = await run_in_threadpool(_extract_text, ext, data)
+        except ImportError as exc:
+            # An optional parser (pdfplumber) is not installed on the server.
+            raise HTTPException(status_code=500, detail=str(exc))
+        except Exception as exc:
+            logger.info("Could not parse uploaded file %s: %s", filename, exc)
+            raise HTTPException(
+                status_code=400,
+                detail=f"Could not read {filename} as {ext.lstrip('.')}",
             )
+        text = text.strip()
+        if text:
+            documents.append((text, ext.lstrip("."), title or filename))
 
-        total_chunks += len(chunks)
-        logger.info(
-            "Ingested %d chunks from file %s (doc_id=%s)",
-            len(chunks),
-            filename,
-            doc_id,
-        )
-
-    return IngestResponse(chunks_added=total_chunks)
+    chunks_added = await run_in_threadpool(_store_documents, documents)
+    return IngestResponse(chunks_added=chunks_added)

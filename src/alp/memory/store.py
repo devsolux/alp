@@ -265,14 +265,20 @@ class LocalFactStore(FactStore):
                 obj = json.loads(line)
             except (json.JSONDecodeError, ValueError):
                 continue  # skip malformed lines rather than crashing
+            if not isinstance(obj, dict):
+                continue  # valid JSON, but not a fact object
             fact_text = str(obj.get("text", "")).strip()
             if not fact_text:
                 continue
+            try:
+                created_at = float(obj.get("created_at", 0.0) or 0.0)
+            except (TypeError, ValueError):
+                created_at = 0.0  # keep a hand-edited fact with a bad timestamp
             facts.append(
                 Fact(
                     text=fact_text,
                     source=str(obj.get("source", "")),
-                    created_at=float(obj.get("created_at", 0.0) or 0.0),
+                    created_at=created_at,
                     trust=str(obj.get("trust", "")),
                 )
             )

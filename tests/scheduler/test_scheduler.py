@@ -161,6 +161,15 @@ class TestComputeNextRun:
         diff = (parsed - datetime.now(UTC)).total_seconds()
         assert 295 <= diff <= 310
 
+    @pytest.mark.parametrize("value", ["0", "-60", "nan", "inf"])
+    def test_interval_must_be_positive_and_finite(self, scheduler, value):
+        # A negative or zero interval put next_run at or before "now" after
+        # every run, so the task re-ran on every poll forever; "inf" raised
+        # OverflowError from timedelta instead of a clear error.
+        with pytest.raises(ValueError, match="positive number of seconds"):
+            scheduler.create_task("p", "interval", value)
+        assert scheduler.list_tasks() == []
+
     def test_once_not_yet_run(self, scheduler):
         target = "2099-06-15T12:00:00+00:00"
         task = ScheduledTask(
@@ -172,6 +181,40 @@ class TestComputeNextRun:
         )
         next_run = scheduler._compute_next_run(task)
         assert next_run == target
+
+    def test_once_with_utc_offset_is_stored_in_utc(self, scheduler):
+        # 09:00 at UTC+03:00 is 06:00 UTC. get_due_tasks() compares next_run
+        # with the current UTC time as text, so a non-UTC offset stored
+        # verbatim fired three hours late.
+        task = ScheduledTask(
+            id="t",
+            prompt="p",
+            schedule_type="once",
+            schedule_value="2099-06-15T09:00:00+03:00",
+        )
+        assert scheduler._compute_next_run(task) == "2099-06-15T06:00:00+00:00"
+
+    def test_once_naive_and_z_suffix_mean_utc(self, scheduler):
+        for value in ("2099-06-15 12:00", "2099-06-15T12:00:00Z"):
+            task = ScheduledTask(
+                id="t", prompt="p", schedule_type="once", schedule_value=value
+            )
+            assert scheduler._compute_next_run(task) == "2099-06-15T12:00:00+00:00"
+
+    def test_once_rejects_non_iso_value(self, scheduler):
+        # Stored verbatim, "tomorrow" sorts after every ISO timestamp, so
+        # the task stayed active and never ran.
+        with pytest.raises(ValueError, match="ISO 8601"):
+            scheduler.create_task("p", "once", "tomorrow")
+        assert scheduler.list_tasks() == []
+
+    def test_once_offset_task_is_due_at_the_right_instant(self, store):
+        sched = TaskScheduler(store, poll_interval=1)
+        task = sched.create_task("p", "once", "2099-06-15T09:00:00-05:00")
+        # 13:59 UTC is before 09:00 at UTC-05:00 (14:00 UTC).
+        assert store.get_due_tasks("2099-06-15T13:59:00+00:00") == []
+        due = store.get_due_tasks("2099-06-15T14:00:00+00:00")
+        assert [d["id"] for d in due] == [task.id]
 
     def test_once_already_run(self, scheduler):
         task = ScheduledTask(
@@ -244,8 +287,11 @@ class TestComputeNextRun:
 
 class TestExecuteTask:
     def test_execute_with_system(self, store):
+        # ALPSystem.ask() returns a result dict, not a string. Logging the
+        # dict raised sqlite3.ProgrammingError before next_run was updated,
+        # so the poll loop re-ran the task on every cycle.
         mock_system = MagicMock()
-        mock_system.ask.return_value = "result text"
+        mock_system.ask.return_value = {"content": "result text", "usage": {}}
         sched = TaskScheduler(store, system=mock_system, poll_interval=1)
 
         task = sched.create_task("what is 2+2?", "once", "2026-01-01T00:00:00+00:00")
@@ -260,6 +306,9 @@ class TestExecuteTask:
         assert len(logs) == 1
         assert logs[0]["success"] == 1
         assert logs[0]["result"] == "result text"
+        updated = store.get_task(task.id)
+        assert updated["status"] == "completed"
+        assert updated["next_run"] is None
 
     def test_execute_without_system(self, store):
         sched = TaskScheduler(store, poll_interval=1)
@@ -307,7 +356,7 @@ class TestExecuteTask:
 
     def test_execute_with_tools(self, store):
         mock_system = MagicMock()
-        mock_system.ask.return_value = "4"
+        mock_system.ask.return_value = {"content": "4"}
         sched = TaskScheduler(store, system=mock_system, poll_interval=1)
 
         task = sched.create_task(

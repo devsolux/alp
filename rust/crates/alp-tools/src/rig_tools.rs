@@ -3,9 +3,26 @@
 //! Each builtin tool gets a rig adapter whose parameter schema is derived from
 //! its `Args` type (`schemars::JsonSchema`) by `rig_core::tool::args_schema`.
 
+use crate::traits::BaseTool;
 use rig_core::tool::{Tool as RigTool, ToolContext, args_schema};
 use schemars::JsonSchema;
 use serde::Deserialize;
+
+/// Run a builtin tool on tokio's blocking pool. The file, shell, git and HTTP
+/// tools block the calling thread, and the HTTP tool's blocking reqwest
+/// client panics outright when it runs on an async runtime thread.
+async fn execute_blocking<T>(
+    tool: T,
+    params: serde_json::Value,
+) -> Result<alp_core::ToolResult, String>
+where
+    T: BaseTool + 'static,
+{
+    tokio::task::spawn_blocking(move || tool.execute(&params))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
 
 // ---------------------------------------------------------------------------
 // Calculator
@@ -44,7 +61,6 @@ impl RigTool for RigCalculatorTool {
         args: Self::Args,
     ) -> Result<Self::Output, Self::Error> {
         use crate::builtin::calculator::CalculatorTool;
-        use crate::traits::BaseTool;
         let params = serde_json::json!({"expression": args.expression});
         let result = CalculatorTool
             .execute(&params)
@@ -90,7 +106,6 @@ impl RigTool for RigThinkTool {
         args: Self::Args,
     ) -> Result<Self::Output, Self::Error> {
         use crate::builtin::think::ThinkTool;
-        use crate::traits::BaseTool;
         let params = serde_json::json!({"thought": args.thought});
         let result = ThinkTool
             .execute(&params)
@@ -136,11 +151,10 @@ impl RigTool for RigFileReadTool {
         args: Self::Args,
     ) -> Result<Self::Output, Self::Error> {
         use crate::builtin::file_tools::FileReadTool;
-        use crate::traits::BaseTool;
         let params = serde_json::json!({"path": args.path});
-        let result = FileReadTool
-            .execute(&params)
-            .map_err(|e| FileReadError(e.to_string()))?;
+        let result = execute_blocking(FileReadTool, params)
+            .await
+            .map_err(FileReadError)?;
         Ok(result.content)
     }
 }
@@ -184,11 +198,10 @@ impl RigTool for RigFileWriteTool {
         args: Self::Args,
     ) -> Result<Self::Output, Self::Error> {
         use crate::builtin::file_tools::FileWriteTool;
-        use crate::traits::BaseTool;
         let params = serde_json::json!({"path": args.path, "content": args.content});
-        let result = FileWriteTool
-            .execute(&params)
-            .map_err(|e| FileWriteError(e.to_string()))?;
+        let result = execute_blocking(FileWriteTool, params)
+            .await
+            .map_err(FileWriteError)?;
         Ok(result.content)
     }
 }
@@ -232,14 +245,13 @@ impl RigTool for RigShellExecTool {
         args: Self::Args,
     ) -> Result<Self::Output, Self::Error> {
         use crate::builtin::shell::ShellExecTool;
-        use crate::traits::BaseTool;
         let mut params = serde_json::json!({"command": args.command});
         if let Some(cwd) = args.cwd {
             params["cwd"] = serde_json::Value::String(cwd);
         }
-        let result = ShellExecTool
-            .execute(&params)
-            .map_err(|e| ShellExecError(e.to_string()))?;
+        let result = execute_blocking(ShellExecTool, params)
+            .await
+            .map_err(ShellExecError)?;
         Ok(result.content)
     }
 }
@@ -287,7 +299,6 @@ impl RigTool for RigHttpRequestTool {
         args: Self::Args,
     ) -> Result<Self::Output, Self::Error> {
         use crate::builtin::http_tools::HttpRequestTool;
-        use crate::traits::BaseTool;
         let mut params = serde_json::json!({"url": args.url});
         if let Some(method) = args.method {
             params["method"] = serde_json::Value::String(method);
@@ -298,9 +309,9 @@ impl RigTool for RigHttpRequestTool {
         if let Some(headers) = args.headers {
             params["headers"] = headers;
         }
-        let result = HttpRequestTool
-            .execute(&params)
-            .map_err(|e| HttpRequestError(e.to_string()))?;
+        let result = execute_blocking(HttpRequestTool, params)
+            .await
+            .map_err(HttpRequestError)?;
         Ok(result.content)
     }
 }
@@ -342,14 +353,13 @@ impl RigTool for RigGitStatusTool {
         args: Self::Args,
     ) -> Result<Self::Output, Self::Error> {
         use crate::builtin::git_tools::GitStatusTool;
-        use crate::traits::BaseTool;
         let mut params = serde_json::json!({});
         if let Some(cwd) = args.cwd {
             params["cwd"] = serde_json::Value::String(cwd);
         }
-        let result = GitStatusTool
-            .execute(&params)
-            .map_err(|e| GitStatusError(e.to_string()))?;
+        let result = execute_blocking(GitStatusTool, params)
+            .await
+            .map_err(GitStatusError)?;
         Ok(result.content)
     }
 }
@@ -387,14 +397,13 @@ impl RigTool for RigGitDiffTool {
         args: Self::Args,
     ) -> Result<Self::Output, Self::Error> {
         use crate::builtin::git_tools::GitDiffTool;
-        use crate::traits::BaseTool;
         let mut params = serde_json::json!({});
         if let Some(cwd) = args.cwd {
             params["cwd"] = serde_json::Value::String(cwd);
         }
-        let result = GitDiffTool
-            .execute(&params)
-            .map_err(|e| GitDiffError(e.to_string()))?;
+        let result = execute_blocking(GitDiffTool, params)
+            .await
+            .map_err(GitDiffError)?;
         Ok(result.content)
     }
 }
@@ -434,7 +443,6 @@ impl RigTool for RigGitLogTool {
         args: Self::Args,
     ) -> Result<Self::Output, Self::Error> {
         use crate::builtin::git_tools::GitLogTool;
-        use crate::traits::BaseTool;
         let mut params = serde_json::json!({});
         if let Some(cwd) = args.cwd {
             params["cwd"] = serde_json::Value::String(cwd);
@@ -442,9 +450,9 @@ impl RigTool for RigGitLogTool {
         if let Some(count) = args.count {
             params["count"] = serde_json::Value::Number(count.into());
         }
-        let result = GitLogTool
-            .execute(&params)
-            .map_err(|e| GitLogError(e.to_string()))?;
+        let result = execute_blocking(GitLogTool, params)
+            .await
+            .map_err(GitLogError)?;
         Ok(result.content)
     }
 }
@@ -537,6 +545,27 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(output, "hello");
+    }
+
+    #[tokio::test]
+    async fn test_http_call_inside_runtime_does_not_panic() {
+        // The blocking reqwest client used to run on the runtime thread and
+        // panic ("Cannot drop a runtime in a context where blocking is not
+        // allowed") as soon as it sent a request. A public IP passes the SSRF
+        // check; reqwest then refuses the scheme without touching the network.
+        let output = RigHttpRequestTool
+            .call(
+                &mut ToolContext::default(),
+                HttpRequestArgs {
+                    url: "ftp://8.8.8.8/".into(),
+                    method: None,
+                    body: None,
+                    headers: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(output.starts_with("Request failed"), "{output}");
     }
 
     #[test]

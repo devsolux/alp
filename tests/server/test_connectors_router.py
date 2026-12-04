@@ -8,6 +8,7 @@ import stat
 import threading
 import time
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -777,3 +778,54 @@ def test_gmail_quota_exhaustion_is_reported_as_rate_limited(app, monkeypatch):
         assert state["error"] == "Rate limited — wait a minute and try again."
     finally:
         _instances.pop("gmail", None)
+
+
+def test_oauth_callback_escapes_reflected_error(app) -> None:
+    """The provider ``error`` parameter is attacker-chosen; never render it raw.
+
+    Any page can open the loopback callback URL, and the CSP allows inline
+    script, so an unescaped value runs in the ALP origin.
+    """
+    import alp.connectors.oauth as oauth_mod
+    from alp.server.connectors_router import _issue_oauth_state
+
+    payload = "<img src=x onerror=alert(document.domain)>"
+    with patch.object(
+        oauth_mod, "get_client_credentials", lambda _provider: ("cid", "secret")
+    ):
+        state = _issue_oauth_state("gdrive", "http://testserver/cb")
+    resp = app.get(
+        "/v1/connectors/gdrive/oauth/callback",
+        params={"error": payload, "state": state},
+    )
+
+    assert resp.status_code == 400
+    assert payload not in resp.text
+    assert "&lt;img src=x onerror=alert(document.domain)&gt;" in resp.text
+
+
+def test_oauth_callback_escapes_token_exchange_error(app, monkeypatch) -> None:
+    """Exchange failures echo exception text, which must be escaped too."""
+    import alp.connectors.oauth as oauth_mod
+
+    payload = "<script>alert(1)</script>"
+
+    def fail_exchange(*_args, **_kwargs):
+        raise RuntimeError(payload)
+
+    monkeypatch.setattr(
+        oauth_mod, "get_client_credentials", lambda _provider: ("cid", "secret")
+    )
+    monkeypatch.setattr(oauth_mod, "_exchange_token", fail_exchange)
+    from alp.server.connectors_router import _issue_oauth_state
+
+    state = _issue_oauth_state("gdrive", "http://testserver/cb")
+    resp = app.get(
+        "/v1/connectors/gdrive/oauth/callback",
+        params={"code": "c", "state": state},
+    )
+
+    assert resp.status_code == 500
+    assert "Token Exchange Failed" in resp.text
+    assert payload not in resp.text
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in resp.text

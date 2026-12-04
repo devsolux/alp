@@ -170,3 +170,54 @@ def test_weather_tool_credentials_browser_lifecycle(tmp_path, monkeypatch):
     assert client.get("/v1/tools/get_weather/credentials/status").json() == {
         "OPENWEATHERMAP_API_KEY": False
     }
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        # One valid key next to an unknown one used to persist the valid key
+        # and then fail with a 500 halfway through.
+        {"TAVILY_API_KEY": "tvly-partial", "NOT_A_TOOL_KEY": "x"},
+        {"TAVILY_API_KEY": 123},
+        {"TAVILY_API_KEY": "   "},
+        ["TAVILY_API_KEY", "tvly-partial"],
+    ],
+)
+def test_tool_credentials_rejects_invalid_body_without_saving(
+    tmp_path, monkeypatch, body
+):
+    import os
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from alp.core.credentials import load_credentials
+    from alp.server.agent_manager_routes import create_agent_manager_router
+
+    monkeypatch.setenv("ALP_HOME", str(tmp_path / "alp-home"))
+    monkeypatch.delenv("TAVILY_API_KEY", raising=False)
+    app = FastAPI()
+    app.include_router(create_agent_manager_router(MagicMock())[3])
+    client = TestClient(app, raise_server_exceptions=False)
+
+    resp = client.post("/v1/tools/web_search/credentials", json=body)
+
+    assert resp.status_code == 400
+    assert "TAVILY_API_KEY" not in os.environ
+    assert load_credentials() == {}
+
+
+def test_tool_credentials_delete_unknown_key_is_400(tmp_path, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from alp.server.agent_manager_routes import create_agent_manager_router
+
+    monkeypatch.setenv("ALP_HOME", str(tmp_path / "alp-home"))
+    app = FastAPI()
+    app.include_router(create_agent_manager_router(MagicMock())[3])
+    client = TestClient(app, raise_server_exceptions=False)
+
+    resp = client.delete("/v1/tools/web_search/credentials/NOT_A_TOOL_KEY")
+
+    assert resp.status_code == 400

@@ -10,6 +10,7 @@ from rich.console import Console
 from rich.table import Table
 
 from alp.core.config import DEFAULT_CONFIG_DIR
+from alp.security.file_utils import secure_write_text
 
 _VAULT_FILE = DEFAULT_CONFIG_DIR / "vault.enc"
 _VAULT_KEY_FILE = DEFAULT_CONFIG_DIR / ".vault_key"
@@ -26,28 +27,45 @@ def _get_or_create_key() -> bytes:
 
     if _VAULT_KEY_FILE.exists():
         return _VAULT_KEY_FILE.read_bytes().strip()
+    if _VAULT_FILE.exists():
+        # A new key cannot decrypt the existing vault; minting one here would
+        # let the next write replace every stored secret.
+        raise click.ClickException(
+            f"The vault key {_VAULT_KEY_FILE} is missing, so {_VAULT_FILE} "
+            "cannot be decrypted. Restore the key file; the vault was not changed."
+        )
 
     key = Fernet.generate_key()
-    DEFAULT_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    _VAULT_KEY_FILE.write_bytes(key)
-    _VAULT_KEY_FILE.chmod(0o600)
+    secure_write_text(_VAULT_KEY_FILE, key.decode("ascii"))
     return key
 
 
 def _load_vault() -> dict:
-    """Load and decrypt vault contents."""
+    """Load and decrypt vault contents.
+
+    Raises :class:`click.ClickException` when the vault exists but cannot be
+    decrypted, so no command writes over secrets it could not read.
+    """
     if not _VAULT_FILE.exists():
         return {}
-    try:
-        from cryptography.fernet import Fernet
+    key = _get_or_create_key()
 
-        key = _get_or_create_key()
-        f = Fernet(key)
-        encrypted = _VAULT_FILE.read_bytes()
-        decrypted = f.decrypt(encrypted)
-        return json.loads(decrypted.decode())
-    except Exception:
-        return {}
+    from cryptography.fernet import Fernet, InvalidToken
+
+    try:
+        decrypted = Fernet(key).decrypt(_VAULT_FILE.read_bytes())
+        data = json.loads(decrypted.decode())
+    except (InvalidToken, ValueError) as exc:
+        raise click.ClickException(
+            f"Cannot decrypt {_VAULT_FILE} with the key in {_VAULT_KEY_FILE}; "
+            "the vault was not changed."
+        ) from exc
+    if not isinstance(data, dict):
+        raise click.ClickException(
+            f"{_VAULT_FILE} does not hold a credential mapping; "
+            "the vault was not changed."
+        )
+    return data
 
 
 def _save_vault(data: dict) -> None:
@@ -55,12 +73,8 @@ def _save_vault(data: dict) -> None:
     from cryptography.fernet import Fernet
 
     key = _get_or_create_key()
-    f = Fernet(key)
-    plaintext = json.dumps(data).encode()
-    encrypted = f.encrypt(plaintext)
-    DEFAULT_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    _VAULT_FILE.write_bytes(encrypted)
-    _VAULT_FILE.chmod(0o600)
+    encrypted = Fernet(key).encrypt(json.dumps(data).encode())
+    secure_write_text(_VAULT_FILE, encrypted.decode("ascii"))
 
 
 @click.group()

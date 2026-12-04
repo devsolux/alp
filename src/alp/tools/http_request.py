@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import logging
-import os
 import time
 import urllib.parse
 from typing import Any
@@ -15,8 +13,6 @@ from alp.core.types import ToolResult
 from alp.security.ssrf import check_ssrf
 from alp.tools._stubs import BaseTool, ToolSpec
 
-logger = logging.getLogger(__name__)
-
 # Maximum response body size: 1 MB
 _MAX_RESPONSE_BYTES = 1_048_576
 
@@ -24,6 +20,14 @@ _ALLOWED_METHODS = frozenset({"GET", "POST", "PUT", "DELETE", "PATCH", "HEAD"})
 
 # Cap redirect chains so a malicious server cannot loop us indefinitely.
 _MAX_REDIRECTS = 5
+
+# Credentials meant for one origin. A redirect to another origin drops them,
+# as httpx and browsers do, so a server cannot bounce them to a third party.
+_ORIGIN_BOUND_HEADERS = frozenset({"authorization", "proxy-authorization", "cookie"})
+
+
+def _origin(url: httpx.URL) -> tuple[str, str, int | None]:
+    return (url.scheme, url.host, url.port)
 
 
 class _SSRFRedirectError(Exception):
@@ -109,39 +113,16 @@ class HttpRequestTool(BaseTool):
                 success=False,
             )
 
-        headers = {
-            k: os.path.expandvars(v) if isinstance(v, str) else v
-            for k, v in (params.get("headers") or {}).items()
-        }
+        # Header values are sent verbatim. They come from the model, so they
+        # must never be expanded against the host environment, which holds
+        # the provider API keys.
+        headers = dict(params.get("headers") or {})
         body = params.get("body")
         timeout = params.get("timeout", 30)
 
-        _rust = None
-        try:
-            from alp._rust_bridge import get_rust_module
-
-            _rust = get_rust_module()
-        except ImportError:
-            pass
-        if _rust is not None and not headers:
-            try:
-                content = _rust.HttpRequestTool().execute(url, method, body)
-                return ToolResult(
-                    tool_name="http_request",
-                    content=(
-                        content[:_MAX_RESPONSE_BYTES]
-                        if len(content) > _MAX_RESPONSE_BYTES
-                        else content
-                    ),
-                    success=True,
-                    metadata={
-                        "status_code": 200,
-                        "truncated": len(content) > _MAX_RESPONSE_BYTES,
-                    },
-                )
-            except Exception as exc:
-                logger.debug("Rust HTTP request fallback to httpx: %s", exc)
-
+        # No Rust fast path: the Rust tool lets reqwest follow redirects
+        # without re-running the SSRF check on each hop, and it reports every
+        # answer as HTTP 200.
         try:
             t0 = time.time()
             # Follow redirects manually so each hop is re-checked for SSRF — an
@@ -243,6 +224,12 @@ class HttpRequestTool(BaseTool):
             ssrf_error = check_ssrf(current_url)
             if ssrf_error:
                 raise _SSRFRedirectError(ssrf_error)
+            if _origin(httpx.URL(current_url)) != _origin(response.url):
+                headers = {
+                    k: v
+                    for k, v in headers.items()
+                    if k.lower() not in _ORIGIN_BOUND_HEADERS
+                }
             # Per RFC 7231, 301/302/303 turn the method into GET and drop
             # the body (except for HEAD).
             if response.status_code in (301, 302, 303) and current_method != "HEAD":

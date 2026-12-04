@@ -5,8 +5,8 @@
 
 use crate::loop_guard::LoopGuard;
 use crate::traits::ALPAgent;
-use crate::utils::{context_history, run_error, strip_think_tags};
-use alp_core::{ALPError, AgentContext, AgentResult, ToolResult};
+use crate::utils::{context_history, execute_tool, run_error, strip_think_tags};
+use alp_core::{ALPError, AgentContext, AgentResult};
 use alp_tools::executor::ToolExecutor;
 use regex::Regex;
 use rig_agent::{Agent, AgentBuilder};
@@ -135,13 +135,7 @@ impl ALPAgent for NativeReActAgent {
                     serde_json::from_str(&action_input).unwrap_or(serde_json::json!({}));
 
                 let tool_result =
-                    match self
-                        .executor
-                        .execute(&action, &params, Some("native_react"), None)
-                    {
-                        Ok(r) => r,
-                        Err(e) => ToolResult::failure(&action, e.to_string()),
-                    };
+                    execute_tool(&self.executor, &action, &params, "native_react").await;
 
                 current_input = format!("Observation: {}", tool_result.content);
 
@@ -204,6 +198,34 @@ mod tests {
                 pair("assistant", first),
                 pair("user", "Observation: 4"),
             ]
+        );
+    }
+
+    #[tokio::test]
+    async fn test_blocking_tool_runs_off_the_runtime_thread() {
+        // The HTTP tool's blocking reqwest client panicked when the agent
+        // called it directly from its async `run` ("Cannot drop a runtime in
+        // a context where blocking is not allowed"). ftp:// to a public IP
+        // passes the SSRF check and fails inside reqwest without a network.
+        let mut executor = ToolExecutor::new(None, None);
+        executor.register(alp_tools::builtin::BuiltinTool::HttpRequest(
+            alp_tools::builtin::HttpRequestTool,
+        ));
+        let engine = ScriptedEngine::replying([
+            "Action: http_request\nAction Input: {\"url\": \"ftp://8.8.8.8/\"}",
+            "Final Answer: fetched",
+        ]);
+        let agent = NativeReActAgent::new(engine.model(), Arc::new(executor), 5, 0.7);
+
+        let result = agent.run("Fetch it", None).await.unwrap();
+
+        assert_eq!(result.content, "fetched");
+        assert_eq!(result.tool_results.len(), 1);
+        assert!(!result.tool_results[0].success);
+        assert!(
+            result.tool_results[0].content.starts_with("Request failed"),
+            "{}",
+            result.tool_results[0].content
         );
     }
 

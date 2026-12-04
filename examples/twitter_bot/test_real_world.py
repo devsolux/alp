@@ -183,14 +183,14 @@ def main():
                     tweet["id"],
                     tweet["text"],
                 )
-                tools = ["http_request", "channel_send"]
+                tools = ["channel_send"]
             elif mention_type == "FEATURE_REQUEST":
                 prompt = _build_feature_prompt(
                     tweet["author"],
                     tweet["id"],
                     tweet["text"],
                 )
-                tools = ["http_request", "channel_send"]
+                tools = ["channel_send"]
             else:
                 prompt = _build_praise_prompt(
                     tweet["author"],

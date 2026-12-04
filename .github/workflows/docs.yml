@@ -18,6 +18,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: read
     steps:
@@ -25,21 +26,19 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      # uv provides the interpreter (UV_PYTHON), so no separate setup-python.
+      - name: Install uv and Python
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           python-version: "3.13"
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
-        with:
+          # No shared caches in release jobs (cache-poisoning hardening).
           enable-cache: false
 
       - name: Install dependencies
-        run: uv sync --extra docs
+        run: uv sync --locked --extra docs
 
       - name: Build documentation
-        run: uv run mkdocs build
+        run: uv run --locked mkdocs build
 
       - name: Upload artifact
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
@@ -49,9 +48,10 @@ jobs:
   deploy:
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
-      pages: write
-      id-token: write
+      pages: write # deploy the site
+      id-token: write # prove the deployment's origin to GitHub Pages (OIDC)
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

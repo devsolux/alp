@@ -111,17 +111,16 @@ impl TelemetrySessionCore {
             return Vec::new();
         }
 
-        // Binary search for first element >= start_ns
-        let lo = match ordered.binary_search_by(|s| s.timestamp_ns.cmp(&start_ns)) {
-            Ok(i) => i,
-            Err(i) => i,
-        };
-
-        // Binary search for last element <= end_ns
-        let hi = match ordered.binary_search_by(|s| s.timestamp_ns.cmp(&end_ns)) {
-            Ok(i) => i + 1,
-            Err(i) => i,
-        };
+        // `partition_point` finds the first sample >= start_ns and the first
+        // sample > end_ns even when several samples share a timestamp;
+        // `binary_search` may land on any of the equal samples and drop the
+        // others from the window.
+        let lo = ordered.partition_point(|s| s.timestamp_ns < start_ns);
+        let hi = ordered.partition_point(|s| s.timestamp_ns <= end_ns);
+        if lo >= hi {
+            // Empty or inverted range (start_ns > end_ns).
+            return Vec::new();
+        }
 
         ordered[lo..hi].iter().map(|s| (*s).clone()).collect()
     }
@@ -137,7 +136,9 @@ impl TelemetrySessionCore {
         let mut gpu_j = 0.0;
         let mut cpu_j = 0.0;
         for pair in samples.windows(2) {
-            let dt_s = (pair[1].timestamp_ns - pair[0].timestamp_ns) as f64 / 1e9;
+            // Samples added out of order contribute nothing instead of
+            // underflowing the subtraction.
+            let dt_s = pair[1].timestamp_ns.saturating_sub(pair[0].timestamp_ns) as f64 / 1e9;
             // Trapezoidal rule: area = (a + b) / 2 * dt
             gpu_j += (pair[0].gpu_power_w + pair[1].gpu_power_w) / 2.0 * dt_s;
             cpu_j += (pair[0].cpu_power_w + pair[1].cpu_power_w) / 2.0 * dt_s;
@@ -287,6 +288,43 @@ mod tests {
         assert_eq!(win.len(), 4); // timestamps 3, 4, 5, 6 (inclusive)
         assert_eq!(win[0].timestamp_ns, 3_000_000);
         assert_eq!(win[3].timestamp_ns, 6_000_000);
+    }
+
+    #[test]
+    fn session_window_inverted_range_is_empty() {
+        // start > end used to slice `ordered[lo..hi]` with lo > hi and panic.
+        let session = TelemetrySessionCore::new(100, 10);
+        for ts in [10, 20, 30] {
+            session.add_sample(make_sample(ts, 100.0, 50.0));
+        }
+        assert!(session.window(25, 15).is_empty());
+        assert_eq!(session.compute_energy_delta(25, 15), (0.0, 0.0));
+        assert_eq!(session.compute_avg_power(25, 15), (0.0, 0.0));
+    }
+
+    #[test]
+    fn session_window_keeps_every_sample_at_the_edges() {
+        let session = TelemetrySessionCore::new(100, 10);
+        for ts in [10, 20, 20, 20, 20, 30, 30, 30, 40] {
+            session.add_sample(make_sample(ts, 100.0, 50.0));
+        }
+        let timestamps =
+            |win: Vec<TelemetrySample>| win.iter().map(|s| s.timestamp_ns).collect::<Vec<_>>();
+        assert_eq!(
+            timestamps(session.window(20, 30)),
+            [20, 20, 20, 20, 30, 30, 30]
+        );
+        assert_eq!(timestamps(session.window(20, 20)), [20, 20, 20, 20]);
+    }
+
+    #[test]
+    fn session_energy_delta_out_of_order_samples_do_not_underflow() {
+        let session = TelemetrySessionCore::new(100, 10);
+        for ts in [1_000_000_000, 3_000_000_000, 2_000_000_000] {
+            session.add_sample(make_sample(ts, 100.0, 50.0));
+        }
+        let (gpu_j, cpu_j) = session.compute_energy_delta(0, u64::MAX);
+        assert!(gpu_j.is_finite() && cpu_j.is_finite());
     }
 
     #[test]

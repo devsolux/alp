@@ -285,23 +285,27 @@ impl SessionStore {
 
     /// List sessions, optionally filtering to only those with recent activity.
     pub fn list_sessions(&self, active_only: bool, limit: usize) -> Vec<Session> {
-        let query = if active_only {
-            let cutoff = now_secs() - self.max_age_hours * 3600.0;
-            format!(
-                "SELECT session_id FROM sessions
-                 WHERE last_activity >= {cutoff}
-                 ORDER BY last_activity DESC LIMIT {limit}"
-            )
+        // Bind the cutoff and the limit: formatted into the SQL text, an
+        // infinite `max_age_hours` became `-inf` (not valid SQL) and a limit
+        // above i64::MAX overflowed SQLite's integer, and either made the
+        // `expect` below panic.
+        let cutoff = if active_only {
+            now_secs() - self.max_age_hours * 3600.0
         } else {
-            format!(
-                "SELECT session_id FROM sessions
-                 ORDER BY last_activity DESC LIMIT {limit}"
-            )
+            f64::NEG_INFINITY
         };
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
 
-        let mut stmt = self.conn.prepare(&query).expect("prepare list query");
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT session_id FROM sessions
+                 WHERE last_activity >= ?1
+                 ORDER BY last_activity DESC LIMIT ?2",
+            )
+            .expect("prepare list query");
         let ids: Vec<String> = stmt
-            .query_map([], |row| row.get::<_, String>(0))
+            .query_map(params![cutoff, limit], |row| row.get::<_, String>(0))
             .expect("query list")
             .filter_map(|r| r.ok())
             .collect();
@@ -620,6 +624,21 @@ mod tests {
 
         let limited = store.list_sessions(false, 1);
         assert_eq!(limited.len(), 1);
+    }
+
+    #[test]
+    fn test_list_sessions_with_unbounded_age_and_limit() {
+        // Both values reach the SQL from Python; formatted into the query
+        // text they produced invalid SQL and a panic.
+        let store = SessionStore::new(":memory:", f64::INFINITY, 10);
+        store.get_or_create("u8", "slack", "S008", "Heidi");
+
+        assert_eq!(store.list_sessions(true, usize::MAX).len(), 1);
+        assert_eq!(store.list_sessions(false, usize::MAX).len(), 1);
+
+        let store = SessionStore::new(":memory:", f64::NAN, 10);
+        store.get_or_create("u9", "slack", "S009", "Ivan");
+        assert!(store.list_sessions(true, 10).is_empty());
     }
 
     #[test]

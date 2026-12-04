@@ -2,17 +2,20 @@ name: Desktop Build & Release
 
 # Release-only workflow: version tags and manual dispatch. PR validation runs
 # locally (`make desktop-check`); never add branch, PR or schedule triggers.
+#
+# Signing: each platform signs natively when its secrets are set (Apple
+# Developer ID + notarization, Windows Authenticode). A platform without them,
+# and Linux always, is signed with a keyless Sigstore cosign bundle instead
+# (`<asset>.sigstore.json`), so every download can be verified.
+#
+# A manual dispatch builds the ref it runs on (`gh workflow run desktop.yml
+# --ref <tag>`); a branch builds as an edge build.
 on:
   push:
     tags:
       - 'v*'
       - 'desktop-v*'
   workflow_dispatch:
-    inputs:
-      tag:
-        description: 'Tag to build (e.g. v1.0.2.dev500). If set, autotag dispatches use this. github.ref still controls the checkout.'
-        required: false
-        type: string
 
 concurrency:
   # All rolling builds publish to the same desktop-edge release. Serialize
@@ -25,9 +28,13 @@ permissions:
 
 jobs:
   validate:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
     permissions:
       contents: read
+    outputs:
+      macos_signing: ${{ steps.signing.outputs.macos }}
+      windows_signing: ${{ steps.signing.outputs.windows }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -54,13 +61,57 @@ jobs:
             exit 1
           fi
 
+      # Decide once how each platform is signed. Only whether a secret is set
+      # reaches this step, never its value. The build legs import the
+      # credentials themselves; the cosign job signs what is left.
+      - name: Choose the signing method
+        id: signing
+        env:
+          STABLE: ${{ startsWith(github.ref, 'refs/tags/desktop-v') }}
+          HAS_UPDATER_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+          HAS_APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE != '' }}
+          HAS_WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE != '' }}
+        run: |
+          set -euo pipefail
+          # The updater key has no fallback: installed apps verify every
+          # update against the minisign public key built into them.
+          if [[ "$STABLE" == true && "$HAS_UPDATER_KEY" != true ]]; then
+            echo "::error::TAURI_SIGNING_PRIVATE_KEY is required for desktop-v* releases; installed apps verify updates with it"
+            exit 1
+          fi
+          if [[ "$HAS_APPLE_CERTIFICATE" == true ]]; then
+            macos=notarized
+          else
+            macos=cosign
+            echo "::warning::APPLE_CERTIFICATE is not set: the macOS app is ad-hoc signed, not notarized, and gets a cosign bundle instead"
+          fi
+          if [[ "$HAS_WINDOWS_CERTIFICATE" == true ]]; then
+            windows=authenticode
+          else
+            windows=cosign
+            echo "::warning::WINDOWS_CERTIFICATE is not set: the Windows installers are not Authenticode-signed and get a cosign bundle instead"
+          fi
+          {
+            echo "macos=$macos"
+            echo "windows=$windows"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "### Signing"
+            echo
+            echo "| Platform | Method |"
+            echo "|---|---|"
+            echo "| macOS | $macos |"
+            echo "| Windows | $windows |"
+            echo "| Linux | cosign |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Install system dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y \
             libwebkit2gtk-4.1-dev \
             libgtk-3-dev \
-            libappindicator3-dev \
+            libayatana-appindicator3-dev \
             librsvg2-dev \
             patchelf \
             libxdo-dev \
@@ -84,10 +135,12 @@ jobs:
         working-directory: frontend
         run: npx tsc --noEmit
 
-      - name: Install Rust 1.100.1 (matches rust-toolchain.toml)
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-        with:
-          toolchain: 1.100.1
+      # The runner's rustup installs the toolchain (and components) that the
+      # root rust-toolchain.toml pins, so the workflow holds no second copy.
+      - name: Install the pinned Rust toolchain
+        run: |
+          rustup toolchain install --profile minimal
+          rustc --version
 
       - name: Create frontend dist stub
         run: mkdir -p frontend/dist && echo '<html><body></body></html>' > frontend/dist/index.html
@@ -105,8 +158,9 @@ jobs:
   clean-release:
     needs: [validate]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
-      contents: write
+      contents: write # create the stable draft, empty the edge release
     outputs:
       stable_release_id: ${{ steps.stable-draft.outputs.id }}
     steps:
@@ -158,11 +212,16 @@ jobs:
             echo "Deleting asset $id"
             gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$id"
           done
+          # tauri-action writes the body only when it creates the release, so
+          # an existing edge release would keep naming its first commit.
+          gh release edit desktop-edge --repo "$GITHUB_REPOSITORY" \
+            --notes "Desktop application built from $GITHUB_SHA"
 
   build-and-release:
     needs: [validate, clean-release]
+    timeout-minutes: 180
     permissions:
-      contents: write
+      contents: write # tauri-action uploads the bundles to the release
     outputs:
       tag: ${{ steps.release-info.outputs.tag }}
       tauri_version: ${{ steps.release-info.outputs.tauri_version }}
@@ -171,9 +230,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - platform: ubuntu-22.04
+          # The oldest supported Ubuntu runner sets the glibc floor of the
+          # .deb, .rpm and AppImage (2.39), so it is not `ubuntu-latest`.
+          - platform: ubuntu-24.04
             args: ''
-          - platform: macos-15
+          - platform: macos-26
             args: '--target universal-apple-darwin'
           - platform: windows-latest
             args: ''
@@ -210,7 +271,7 @@ jobs:
       # `xcrun` is preinstalled on macOS runners, hence placement before the
       # toolchain steps rather than next to "Configure Apple signing".
       - name: Preflight Apple notarization credentials
-        if: matrix.platform == 'macos-15'
+        if: runner.os == 'macOS'
         env:
           CERT: ${{ secrets.APPLE_CERTIFICATE }}
           A_ID: ${{ secrets.APPLE_ID }}
@@ -221,10 +282,10 @@ jobs:
           set -uo pipefail
 
           # Mirror the skip logic in "Configure Apple signing": without a
-          # certificate the build is unsigned and never notarizes, so there is
-          # nothing to preflight. Tag builds still hard-fail there.
+          # certificate the app is ad-hoc signed and never notarizes, so there
+          # is nothing to preflight. The cosign job signs it instead.
           if [ -z "$CERT" ]; then
-            echo "No Apple certificate configured; skipping notarization preflight."
+            echo "No Apple certificate configured; skipping notarization preflight (cosign fallback)."
             exit 0
           fi
 
@@ -299,23 +360,29 @@ jobs:
           exit 1
 
       - name: Install system dependencies (Linux)
-        if: matrix.platform == 'ubuntu-22.04'
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y \
             libwebkit2gtk-4.1-dev \
             libgtk-3-dev \
-            libappindicator3-dev \
+            libayatana-appindicator3-dev \
             librsvg2-dev \
             patchelf \
             libxdo-dev \
             libdbus-1-dev
 
-      - name: Install Rust 1.100.1 (matches rust-toolchain.toml)
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-        with:
-          toolchain: 1.100.1
-          targets: ${{ matrix.platform == 'macos-15' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+      # rust-toolchain.toml pins the toolchain; macOS adds both architectures
+      # for the universal build.
+      - name: Install the pinned Rust toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install --profile minimal
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          fi
+          rustc --version
 
       # No shared Rust/npm caches in this signing job (cache-poisoning hardening).
 
@@ -337,10 +404,9 @@ jobs:
         shell: bash
         env:
           OLLAMA_TARGET: ${{ matrix.target }}
-          PLATFORM: ${{ matrix.platform }}
         run: |
           cd frontend/src-tauri/scripts && chmod +x download-ollama.sh
-          if [[ "$PLATFORM" == "macos-15" ]]; then
+          if [[ "$RUNNER_OS" == "macOS" ]]; then
             # Tauri builds each architecture first, then bundles the universal
             # app. Ollama's darwin archive already contains both slices, so
             # download it once and supply all three names Tauri looks for.
@@ -441,12 +507,65 @@ jobs:
             echo "tauri_version=${TAURI_VERSION}"
           } >> "$GITHUB_OUTPUT"
 
+      # Authenticode signing, when WINDOWS_CERTIFICATE (a base64 .pfx) is set.
+      # The certificate goes into the user store; Tauri signs the executables
+      # and installers by its thumbprint (bundle.windows.certificateThumbprint,
+      # with the SHA-256 digest and timestamp URL from tauri.conf.json).
+      # Without it the installers stay unsigned and the cosign job signs them.
+      - name: Import Windows signing certificate
+        id: windows-signing
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ([string]::IsNullOrWhiteSpace($env:WINDOWS_CERTIFICATE)) {
+            Write-Output 'No Windows certificate configured; the cosign job signs the installers instead.'
+            exit 0
+          }
+          $pfx = Join-Path $env:RUNNER_TEMP 'windows-signing.pfx'
+          try {
+            $bytes = [Convert]::FromBase64String(($env:WINDOWS_CERTIFICATE -replace '\s', ''))
+            [IO.File]::WriteAllBytes($pfx, $bytes)
+            $import = @{ FilePath = $pfx; CertStoreLocation = 'Cert:\CurrentUser\My' }
+            if (-not [string]::IsNullOrEmpty($env:WINDOWS_CERTIFICATE_PASSWORD)) {
+              $import.Password = ConvertTo-SecureString -String $env:WINDOWS_CERTIFICATE_PASSWORD -AsPlainText -Force
+            }
+            $imported = Import-PfxCertificate @import
+          } catch {
+            Write-Output "::error::WINDOWS_CERTIFICATE could not be imported: $($_.Exception.Message). It must be a base64 .pfx, and WINDOWS_CERTIFICATE_PASSWORD its password."
+            exit 1
+          } finally {
+            Remove-Item -LiteralPath $pfx -Force -ErrorAction SilentlyContinue
+          }
+          # A .pfx may carry its CA chain: pick the leaf with a private key
+          # whose extended key usage allows code signing.
+          $codeSigning = '1.3.6.1.5.5.7.3.3'
+          $cert = $imported | Where-Object {
+            $eku = $_.Extensions |
+              Where-Object { $_ -is [Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension] }
+            $_.HasPrivateKey -and (-not $eku -or $eku.EnhancedKeyUsages.Value -contains $codeSigning)
+          } | Select-Object -First 1
+          if (-not $cert) {
+            Write-Output '::error::WINDOWS_CERTIFICATE holds no code-signing certificate with a private key.'
+            exit 1
+          }
+          if ($cert.NotAfter -lt (Get-Date)) {
+            Write-Output "::error::The Windows signing certificate expired on $($cert.NotAfter.ToString('u'))."
+            exit 1
+          }
+          Write-Output "Authenticode signing with $($cert.Subject), valid until $($cert.NotAfter.ToString('u'))"
+          "thumbprint=$($cert.Thumbprint)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
       - name: Write Tauri release config
         shell: bash
         env:
           TAURI_VERSION: ${{ steps.release-info.outputs.tauri_version }}
           OLLAMA_TARGET: ${{ matrix.target }}
           STABLE: ${{ startsWith(github.ref, 'refs/tags/desktop-v') }}
+          WINDOWS_CERTIFICATE_THUMBPRINT: ${{ steps.windows-signing.outputs.thumbprint }}
         run: |
           # The CLI and tauri-action both read --config. An environment-only
           # TAURI_CONFIG override leaves the action's version at tauri.conf.json.
@@ -468,9 +587,20 @@ jobs:
           if (process.env.OLLAMA_TARGET === 'aarch64-pc-windows-msvc') {
             config.bundle.resources = { 'binaries/ollama-runtime-aarch64-pc-windows-msvc/': './' };
           }
+          // --config is merged into tauri.conf.json, which keeps the digest
+          // algorithm and timestamp URL next to this thumbprint.
+          const thumbprint = process.env.WINDOWS_CERTIFICATE_THUMBPRINT;
+          if (thumbprint) {
+            assert.match(thumbprint, /^[0-9A-F]{40}$/i, 'Windows certificate thumbprint');
+            config.bundle.windows = { certificateThumbprint: thumbprint };
+          }
           writeFileSync('frontend/src-tauri/tauri.release.conf.json', JSON.stringify(config));
           NODE
 
+      # Tauri signs with a Developer ID and notarizes when these variables
+      # exist, so they are exported only when a certificate is set: an empty
+      # APPLE_CERTIFICATE would fail the import. Without one the app keeps the
+      # ad-hoc identity ("-") from tauri.conf.json and the cosign job signs it.
       - name: Configure Apple signing
         if: runner.os == 'macOS'
         env:
@@ -482,23 +612,29 @@ jobs:
           A_TEAM: ${{ secrets.APPLE_TEAM_ID }}
         shell: bash
         run: |
-          if [ -n "$CERT" ]; then
-            {
-              echo "APPLE_CERTIFICATE=$CERT"
-              echo "APPLE_CERTIFICATE_PASSWORD=$CERT_PASS"
-              echo "APPLE_SIGNING_IDENTITY=$SIGN_ID"
-              echo "APPLE_ID=$A_ID"
-              echo "APPLE_PASSWORD=$A_PASS"
-              echo "APPLE_TEAM_ID=$A_TEAM"
-            } >> "$GITHUB_ENV"
-            echo "Apple signing configured"
-          else
-            if [[ "$GITHUB_REF" == refs/tags/* ]]; then
-              echo "::error::Apple signing secrets are required for release builds"
+          set -euo pipefail
+          if [[ -z "$CERT" ]]; then
+            echo "No Apple certificate configured; the app is ad-hoc signed and the cosign job signs it instead."
+            exit 0
+          fi
+          # Heredoc syntax with a random delimiter: a base64 certificate
+          # wrapped over several lines would otherwise corrupt GITHUB_ENV.
+          put_env() {
+            local delimiter
+            delimiter="ALP_EOF_$(uuidgen)"
+            if [[ "$2" == *"$delimiter"* ]]; then
+              echo "::error::$1 contains the GITHUB_ENV delimiter"
               exit 1
             fi
-            echo "No Apple certificate configured, skipping code signing"
-          fi
+            printf '%s<<%s\n%s\n%s\n' "$1" "$delimiter" "$2" "$delimiter" >> "$GITHUB_ENV"
+          }
+          put_env APPLE_CERTIFICATE "$CERT"
+          put_env APPLE_CERTIFICATE_PASSWORD "$CERT_PASS"
+          put_env APPLE_SIGNING_IDENTITY "$SIGN_ID"
+          put_env APPLE_ID "$A_ID"
+          put_env APPLE_PASSWORD "$A_PASS"
+          put_env APPLE_TEAM_ID "$A_TEAM"
+          echo "Apple signing and notarization configured"
 
       - name: Build and release
         id: tauri-build
@@ -563,6 +699,45 @@ jobs:
             `No signed ${process.env.RUNNER_OS} updater in latest.json`);
           NODE
 
+      # A platform that is signed natively gets no cosign bundle, so its
+      # signature must hold before anything is published.
+      - name: Verify the macOS signature and notarization
+        if: runner.os == 'macOS' && needs.validate.outputs.macos_signing == 'notarized'
+        shell: bash
+        env:
+          ARTIFACT_PATHS: ${{ steps.tauri-build.outputs.artifactPaths }}
+        run: |
+          set -euo pipefail
+          app=$(jq -er 'map(select(endswith(".app"))) | first' <<< "$ARTIFACT_PATHS")
+          codesign --verify --deep --strict --verbose=2 "$app"
+          xcrun stapler validate "$app"
+          spctl --assess --type execute --verbose=4 "$app"
+
+      - name: Verify the Authenticode signatures
+        if: runner.os == 'Windows' && needs.validate.outputs.windows_signing == 'authenticode'
+        shell: pwsh
+        env:
+          ARTIFACT_PATHS: ${{ steps.tauri-build.outputs.artifactPaths }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installers = @($env:ARTIFACT_PATHS | ConvertFrom-Json | Where-Object { $_ -match '\.(exe|msi)$' })
+          if ($installers.Count -eq 0) {
+            Write-Output '::error::tauri-action reported no Windows installer'
+            exit 1
+          }
+          foreach ($file in $installers) {
+            $signature = Get-AuthenticodeSignature -LiteralPath $file
+            if ($signature.Status -ne 'Valid') {
+              Write-Output "::error::${file}: Authenticode signature is $($signature.Status): $($signature.StatusMessage)"
+              exit 1
+            }
+            if (-not $signature.TimeStamperCertificate) {
+              Write-Output "::error::${file}: the signature has no timestamp, so it expires with the certificate"
+              exit 1
+            }
+            Write-Output "${file}: signed by $($signature.SignerCertificate.Subject)"
+          }
+
       - name: Verify native ARM64 release executables
         if: matrix.platform == 'windows-11-arm'
         shell: bash
@@ -572,13 +747,90 @@ jobs:
             frontend/src-tauri/binaries/ollama-aarch64-pc-windows-msvc.exe \
             frontend/src-tauri/binaries/ollama-runtime-aarch64-pc-windows-msvc/lib/ollama/llama-server.exe
 
+  # Keyless Sigstore signatures for every download without a native signature:
+  # Linux always, macOS without APPLE_CERTIFICATE, Windows without
+  # WINDOWS_CERTIFICATE. Each `<asset>.sigstore.json` bundle binds the file to
+  # this workflow and ref; docs/downloads.md shows how to verify one. One Linux
+  # job signs for every platform (cosign has no Windows ARM64 build).
+  cosign-fallback:
+    needs: [validate, build-and-release]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write # read a draft release and upload the bundles
+      id-token: write # Sigstore keyless signing with the workflow's OIDC identity
+    steps:
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.6
+
+      - name: Sign the downloads that have no native signature
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.build-and-release.outputs.tag }}
+          MACOS_SIGNING: ${{ needs.validate.outputs.macos_signing }}
+          WINDOWS_SIGNING: ${{ needs.validate.outputs.windows_signing }}
+        run: |
+          set -euo pipefail
+          # Each platform's installers must be in the release; the updater
+          # bundles (.app.tar.gz, .msi) are signed when they are there.
+          required=('*.deb' '*.rpm' '*.AppImage')
+          download=()
+          if [[ "$MACOS_SIGNING" == cosign ]]; then
+            required+=('*.dmg')
+            download+=(--pattern '*.app.tar.gz')
+          fi
+          if [[ "$WINDOWS_SIGNING" == cosign ]]; then
+            required+=('*-setup.exe')
+            download+=(--pattern '*.msi')
+          fi
+          for pattern in "${required[@]}"; do
+            download+=(--pattern "$pattern")
+          done
+
+          work="$RUNNER_TEMP/cosign"
+          mkdir -p "$work"
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --dir "$work" --clobber "${download[@]}"
+
+          for pattern in "${required[@]}"; do
+            if ! compgen -G "$work/$pattern" > /dev/null; then
+              echo "::error::$RELEASE_TAG has no $pattern asset to sign"
+              exit 1
+            fi
+          done
+
+          identity="$GITHUB_SERVER_URL/$GITHUB_WORKFLOW_REF"
+          issuer=https://token.actions.githubusercontent.com
+          bundles=()
+          for file in "$work"/*; do
+            [[ "$file" == *.sigstore.json ]] && continue
+            cosign sign-blob --yes --bundle "$file.sigstore.json" "$file"
+            cosign verify-blob --bundle "$file.sigstore.json" \
+              --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" "$file"
+            bundles+=("$file.sigstore.json")
+          done
+          gh release upload "$RELEASE_TAG" "${bundles[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+
+          {
+            echo "### cosign bundles in \`$RELEASE_TAG\`"
+            echo
+            echo "Identity: \`$identity\`"
+            echo
+            for bundle in "${bundles[@]}"; do
+              echo "- \`$(basename "$bundle")\`"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
   # Stable releases only: edge builds carry no update manifest.
   verify-release:
-    needs: [build-and-release]
+    needs: [build-and-release, cosign-fallback]
     if: startsWith(github.ref, 'refs/tags/desktop-v')
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
-      contents: write
+      contents: write # read the draft release and its assets
     steps:
       - name: Verify release updater manifest
         env:
@@ -634,8 +886,9 @@ jobs:
     needs: [verify-release]
     if: startsWith(github.ref, 'refs/tags/desktop-v')
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
-      contents: write
+      contents: write # upload the download aliases and publish the draft
     steps:
       - name: Add stable download aliases
         env:
@@ -646,12 +899,21 @@ jobs:
           VERSION="${STABLE_TAG#desktop-v}"
           DOWNLOAD_DIR="$RUNNER_TEMP/stable-downloads"
           mkdir -p "$DOWNLOAD_DIR"
+          # A cosign bundle covers the file's digest, not its name, so an
+          # alias carries the bundle of the file it copies.
+          bundles=$(gh release view "$STABLE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --json assets --jq '.assets[].name | select(endswith(".sigstore.json"))')
           while read -r source alias; do
-            gh release download "$STABLE_TAG" --repo "$GITHUB_REPOSITORY" \
-              --pattern "$source" --dir "$DOWNLOAD_DIR" --clobber
-            mv "$DOWNLOAD_DIR/$source" "$DOWNLOAD_DIR/$alias"
-            gh release upload "$STABLE_TAG" "$DOWNLOAD_DIR/$alias" \
-              --repo "$GITHUB_REPOSITORY" --clobber
+            for suffix in '' .sigstore.json; do
+              if [[ -n "$suffix" ]] && ! grep -qxF "$source$suffix" <<< "$bundles"; then
+                continue
+              fi
+              gh release download "$STABLE_TAG" --repo "$GITHUB_REPOSITORY" \
+                --pattern "$source$suffix" --dir "$DOWNLOAD_DIR" --clobber
+              mv "$DOWNLOAD_DIR/$source$suffix" "$DOWNLOAD_DIR/$alias$suffix"
+              gh release upload "$STABLE_TAG" "$DOWNLOAD_DIR/$alias$suffix" \
+                --repo "$GITHUB_REPOSITORY" --clobber
+            done
           done <<EOF
           ALP_${VERSION}_universal.dmg ALP_universal.dmg
           ALP_${VERSION}_x64-setup.exe ALP_x64-setup.exe
@@ -676,12 +938,13 @@ jobs:
     needs: [publish-stable-release]
     if: startsWith(github.ref, 'refs/tags/desktop-v')
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     # One channel: two stable releases never repoint it at the same time.
     concurrency:
       group: desktop-latest-channel
       cancel-in-progress: false
     permissions:
-      contents: write
+      contents: write # create and update the desktop-latest release
     steps:
       - name: Point desktop-latest at this stable release
         env:

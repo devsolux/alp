@@ -11,6 +11,8 @@ from __future__ import annotations
 import subprocess
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from alp.tools.git_tool import (
     GitCommitTool,
     GitDiffTool,
@@ -72,9 +74,8 @@ def _make_mock_rust(tmp_path=None):
     log_inst = MagicMock()
 
     def _log_execute(cwd=None, count=None):
-        # Rust reads params["n"], but PyO3 passes "count".  The Rust side
-        # never sees "count" so the limit always defaults to 10.
-        n = 10
+        # Mirrors the Rust tool: ``count`` limits the log, 10 by default.
+        n = 10 if count is None else count
         return _run_git_like_rust(["log", "--oneline", f"-{n}"], cwd=cwd)
 
     log_inst.execute.side_effect = _log_execute
@@ -472,8 +473,7 @@ class TestGitLogTool:
         assert "Author:" not in result.content
 
     def test_log_count(self, tmp_path):
-        """Rust reads param ``n`` but PyO3 passes ``count``, so the limit
-        is always the default (10).  With 6 total commits all 6 are returned."""
+        """``count`` limits the log: 3 of the 6 commits come back."""
         _init_repo(tmp_path)
         # Add more commits
         for i in range(5):
@@ -495,10 +495,27 @@ class TestGitLogTool:
         with patch("alp.tools.git_tool.get_rust_module", return_value=mock_mod):
             result = tool.execute(repo_path=str(tmp_path), count=3, oneline=True)
         assert result.success is True
-        # Rust ignores the count param (reads "n", gets "count") and
-        # defaults to 10, so all 6 commits are returned.
         lines = [line for line in result.content.strip().splitlines() if line.strip()]
-        assert len(lines) == 6
+        assert len(lines) == 3
+
+    @pytest.mark.parametrize(
+        "count", ["-output=victim.txt", "5 --output=victim.txt", "3", 0, -2, True]
+    )
+    def test_count_cannot_inject_git_options(self, tmp_path, count):
+        """A non-integer count must never reach git as ``-<count>``."""
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        _init_repo(repo)
+        victim = repo / "victim.txt"
+        victim.write_text("precious", encoding="utf-8")
+        tool = GitLogTool()
+        mock_mod = MagicMock()
+        mock_mod.GitLogTool.return_value.execute.side_effect = TypeError("u32")
+        with patch("alp.tools.git_tool.get_rust_module", return_value=mock_mod):
+            result = tool.execute(repo_path=str(repo), count=count)
+        assert result.success is False
+        assert "positive integer" in result.content
+        assert victim.read_text(encoding="utf-8") == "precious"
 
     def test_default_count_is_10(self):
         tool = GitLogTool()

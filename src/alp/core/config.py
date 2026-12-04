@@ -1298,7 +1298,9 @@ def apply_security_profile(
     """Expand a named security profile into config fields.
 
     Fields in *overrides* (explicitly set by the user in TOML) are
-    not overwritten by the profile.
+    not overwritten by the profile. Security fields are named as in
+    ``[security]`` (``"mode"``, ``"capabilities.enabled"``); server fields
+    carry a ``server.`` prefix (``"server.host"``).
     """
     profile = security_cfg.profile
     if not profile:
@@ -1331,7 +1333,7 @@ def apply_security_profile(
 
     if server_cfg is not None:
         for key, value in pdef.get("server", {}).items():
-            if key not in _overrides and hasattr(server_cfg, key):
+            if f"server.{key}" not in _overrides and hasattr(server_cfg, key):
                 setattr(server_cfg, key, value)
 
 
@@ -1917,6 +1919,9 @@ def load_config(path: Path | None = None) -> ALPConfig:
             _user_security_keys.update(
                 f"capabilities.{key}" for key in _security_data["capabilities"]
             )
+        _server_data = data.get("server", {})
+        if isinstance(_server_data, dict):
+            _user_security_keys.update(f"server.{key}" for key in _server_data)
         apply_security_profile(cfg.security, cfg.server, overrides=_user_security_keys)
 
         # Mining: dedicated parser for tagged-union submit_target

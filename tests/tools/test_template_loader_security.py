@@ -124,3 +124,50 @@ def test_attribute_access_unavailable_even_for_param_objects() -> None:
     """Even if a param holds a module, attribute access stays unreachable."""
     with pytest.raises((ValueError, SyntaxError)):
         safe_eval_expr("payload.__class__", {"payload": os})
+
+
+@pytest.mark.parametrize(
+    "expr",
+    [
+        "9**9**9",
+        "9**9**7",
+        "(10**1000)**5",
+        "2**5000",
+        "'a' * 10**10",
+        "10**10 * 'a'",
+        "[0] * 10**9",
+        "(1,) * 10**9",
+        "'%999999999d' % 1",
+        "b'%s' % b'x'",
+    ],
+)
+def test_resource_exhausting_expressions_fail_fast(expr: str) -> None:
+    import time
+
+    started = time.perf_counter()
+    with pytest.raises(ValueError):
+        safe_eval_expr(expr, {})
+    assert time.perf_counter() - started < 0.5
+
+
+def test_concatenation_is_bounded() -> None:
+    big = "a" * 600_000
+    with pytest.raises(ValueError):
+        safe_eval_expr("s + s", {"s": big})
+
+
+@pytest.mark.parametrize(
+    ("expr", "expected"),
+    [
+        ("2**10", 1024),
+        ("2**2048", 2**2048),
+        ("2**-1", 0.5),
+        ("(-1)**10**9", 1),
+        ("'ab' * 3", "ababab"),
+        ("3 * [0]", [0, 0, 0]),
+        ("'x' + 'y'", "xy"),
+        ("10 % 3", 1),
+    ],
+)
+def test_bounded_arithmetic_still_works(expr, expected) -> None:
+    assert safe_eval_expr(expr, {}) == expected

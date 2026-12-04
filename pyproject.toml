@@ -270,6 +270,9 @@ exclude = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Every async fixture gets a fresh loop per test, which pytest-asyncio warns
+# about leaving implicit.
+asyncio_default_fixture_loop_scope = "function"
 markers = [
     "amd: requires AMD GPU",
     "apple: requires Apple Silicon",

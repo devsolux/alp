@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import re
 
+from croniter import croniter
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
 from alp.agents.digest_store import DigestStore
 from alp.cli.digest_cmd import (
@@ -16,12 +18,26 @@ from alp.cli.digest_cmd import (
 )
 from alp.core.config import load_config
 
+# Cron fields, ``@`` aliases and single spaces only. The value is written into
+# config.toml as a quoted string, so quotes, backslashes and line breaks would
+# let a request end the string and add tables of its own.
+_CRON_CHARS = re.compile(r"[A-Za-z0-9*/,?#@ -]+")
+
 
 class ScheduleUpdate(BaseModel):
     """Request body for updating the digest schedule."""
 
     enabled: bool
     cron: str | None = None
+
+    @field_validator("cron")
+    @classmethod
+    def _valid_cron(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not _CRON_CHARS.fullmatch(value) or not croniter.is_valid(value):
+            raise ValueError("cron must be a valid cron expression")
+        return value
 
 
 def _generate_digest_sync() -> str:

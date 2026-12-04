@@ -139,3 +139,41 @@ async def test_reload_without_keys_leaves_the_environment_unchanged(
 
     assert result["status"] == "no_cloud"
     assert os.environ["OPENAI_API_KEY"] == "from-env"
+
+
+@pytest.mark.asyncio
+async def test_google_stream_keeps_api_key_out_of_url_and_errors(monkeypatch):
+    """A Gemini failure must not echo the API key into the chat error text.
+
+    httpx puts the request URL in ``HTTPStatusError`` messages, and the
+    streaming route forwards ``str(exc)`` to the client, so a key in the
+    query string leaked on every 4xx (unknown model, quota, bad request).
+    """
+    import httpx
+
+    secret = "AIza-test-secret-key"
+    monkeypatch.setenv("GEMINI_API_KEY", secret)
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(404, text="model not found")
+
+    real_client = httpx.AsyncClient
+
+    def client_with_mock_transport(*args, **kwargs):
+        kwargs["transport"] = httpx.MockTransport(handler)
+        return real_client(*args, **kwargs)
+
+    monkeypatch.setattr(cloud_router.httpx, "AsyncClient", client_with_mock_transport)
+
+    with pytest.raises(httpx.HTTPStatusError) as excinfo:
+        async for _ in cloud_router.stream_cloud(
+            "gemini-does-not-exist", [Message(role="user", content="hi")]
+        ):
+            pass
+
+    assert secret not in str(excinfo.value)
+    assert len(seen) == 1
+    assert secret not in str(seen[0].url)
+    assert seen[0].headers["x-goog-api-key"] == secret

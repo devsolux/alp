@@ -199,6 +199,24 @@ class TestMemoryIndexTool:
         finally:
             os.unlink(path)
 
+    @pytest.mark.parametrize("name", [".env", "id_rsa", "server.pem"])
+    def test_index_refuses_sensitive_file_named_directly(self, backend, tmp_path, name):
+        secret = tmp_path / name
+        secret.write_text("AWS_SECRET_ACCESS_KEY=hunter2\n", encoding="utf-8")
+        result = MemoryIndexTool(backend).execute(path=str(secret))
+        assert result.success is False
+        assert "sensitive" in result.content
+        assert backend._data == {}
+
+    def test_index_refuses_symlink_to_sensitive_file(self, backend, tmp_path):
+        secret = tmp_path / "id_ed25519"
+        secret.write_text("-----BEGIN OPENSSH PRIVATE KEY-----\n", encoding="utf-8")
+        link = tmp_path / "notes.txt"
+        link.symlink_to(secret)
+        result = MemoryIndexTool(backend).execute(path=str(link))
+        assert result.success is False
+        assert backend._data == {}
+
     @pytest.mark.parametrize(
         "params",
         [

@@ -28,6 +28,90 @@ def _log_task_exception(task: asyncio.Task) -> None:
         )
 
 
+class _MalformedPayload(ValueError):
+    """An authenticated webhook body does not have the expected shape."""
+
+
+def _secrets_match(presented: str, expected: str) -> bool:
+    """Constant-time comparison of UTF-8 bytes.
+
+    ``hmac.compare_digest`` raises ``TypeError`` for ``str`` arguments with
+    non-ASCII characters, which turned a crafted header into a 500.
+    """
+    try:
+        return hmac.compare_digest(presented.encode("utf-8"), expected.encode("utf-8"))
+    except UnicodeEncodeError:
+        return False
+
+
+def _json_object(body: bytes) -> dict[str, Any]:
+    """Parse *body* as a JSON object or raise :class:`_MalformedPayload`."""
+    try:
+        payload = json.loads(body)
+    except ValueError as exc:
+        raise _MalformedPayload("body is not valid JSON") from exc
+    if not isinstance(payload, dict):
+        raise _MalformedPayload("body must be a JSON object")
+    return payload
+
+
+# Absent and ``null`` fields read as empty; any other wrong type is malformed.
+
+
+def _object_field(container: dict[str, Any], key: str) -> dict[str, Any]:
+    value = container.get(key)
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise _MalformedPayload(f"'{key}' must be an object")
+    return value
+
+
+def _list_field(container: dict[str, Any], key: str) -> list[Any]:
+    value = container.get(key)
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise _MalformedPayload(f"'{key}' must be an array")
+    return value
+
+
+def _str_field(container: dict[str, Any], key: str) -> str:
+    value = container.get(key)
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise _MalformedPayload(f"'{key}' must be a string")
+    return value
+
+
+def _whatsapp_text_messages(payload: dict[str, Any]) -> list[tuple[str, str]]:
+    """Return ``(sender, text)`` for every text message in a Cloud API payload.
+
+    The whole payload is validated before anything is dispatched, so a
+    malformed entry cannot leave a batch half-processed.
+    """
+    messages: list[tuple[str, str]] = []
+    for entry in _list_field(payload, "entry"):
+        if not isinstance(entry, dict):
+            raise _MalformedPayload("'entry' items must be objects")
+        for change in _list_field(entry, "changes"):
+            if not isinstance(change, dict):
+                raise _MalformedPayload("'changes' items must be objects")
+            value = _object_field(change, "value")
+            for message in _list_field(value, "messages"):
+                if not isinstance(message, dict):
+                    raise _MalformedPayload("'messages' items must be objects")
+                if message.get("type") != "text":
+                    continue
+                sender = _str_field(message, "from")
+                text = _str_field(_object_field(message, "text"), "body")
+                if not sender or not text:
+                    raise _MalformedPayload("text messages need 'from' and a body")
+                messages.append((sender, text))
+    return messages
+
+
 def _validate_twilio_signature(
     auth_token: str,
     url: str,
@@ -268,18 +352,20 @@ def create_webhook_router(
         if not bluebubbles_password:
             logger.error("BlueBubbles webhook rejected: password not configured.")
             return Response("Webhook authentication not configured", 403)
-        if not hmac.compare_digest(auth, bluebubbles_password):
+        if not _secrets_match(auth, bluebubbles_password):
             return Response("Invalid password", status_code=403)
 
-        payload = await request.json()
-        msg_type = payload.get("type", "")
-        if msg_type != "new-message":
+        try:
+            payload = _json_object(await request.body())
+            if payload.get("type", "") != "new-message":
+                return Response("OK", status_code=200)
+            data = _object_field(payload, "data")
+            sender = _str_field(_object_field(data, "handle"), "address")
+            text = _str_field(data, "text")
+        except _MalformedPayload as exc:
+            return Response(f"Malformed payload: {exc}", status_code=400)
+        if not sender or not text:
             return Response("OK", status_code=200)
-
-        data = payload.get("data", {})
-        handle = data.get("handle", {})
-        sender = handle.get("address", "")
-        text = data.get("text", "")
 
         task = asyncio.create_task(
             asyncio.to_thread(
@@ -307,7 +393,7 @@ def create_webhook_router(
         # otherwise an empty token would match an empty query value.
         if not whatsapp_verify_token:
             return Response("Forbidden", status_code=403)
-        if mode == "subscribe" and hmac.compare_digest(token, whatsapp_verify_token):
+        if mode == "subscribe" and _secrets_match(token, whatsapp_verify_token):
             return PlainTextResponse(challenge)
         return Response("Forbidden", status_code=403)
 
@@ -330,28 +416,23 @@ def create_webhook_router(
                 hashlib.sha256,
             ).hexdigest()
         )
-        if not hmac.compare_digest(signature, expected):
+        if not _secrets_match(signature, expected):
             return Response("Invalid signature", status_code=403)
 
-        payload = json.loads(body_bytes)
-        for entry in payload.get("entry", []):
-            for change in entry.get("changes", []):
-                value = change.get("value", {})
-                for message in value.get("messages", []):
-                    if message.get("type") != "text":
-                        continue
-                    sender = message.get("from", "")
-                    text = message.get("text", {}).get("body", "")
-
-                    task = asyncio.create_task(
-                        asyncio.to_thread(
-                            bridge.handle_incoming,
-                            sender,
-                            text,
-                            "whatsapp",
-                        )
-                    )
-                    task.add_done_callback(_log_task_exception)
+        try:
+            messages = _whatsapp_text_messages(_json_object(body_bytes))
+        except _MalformedPayload as exc:
+            return Response(f"Malformed payload: {exc}", status_code=400)
+        for sender, text in messages:
+            task = asyncio.create_task(
+                asyncio.to_thread(
+                    bridge.handle_incoming,
+                    sender,
+                    text,
+                    "whatsapp",
+                )
+            )
+            task.add_done_callback(_log_task_exception)
 
         return Response("OK", status_code=200)
 
@@ -361,26 +442,27 @@ def create_webhook_router(
 
     @router.post("/sendblue")
     async def sendblue_incoming(request: Request) -> Response:
-        payload = await request.json()
-
         # Get the SendBlue channel — may be passed at init or set later
         sb = sendblue_channel or getattr(request.app.state, "sendblue_channel", None)
 
         # Fail closed: require a configured channel + webhook secret to verify
-        # the sender before processing any inbound message.
+        # the sender before reading or processing the body.
         if sb is None or not getattr(sb, "webhook_secret", ""):
             logger.error("SendBlue webhook rejected: webhook_secret not configured.")
             return Response("Webhook secret not configured", status_code=403)
         header_secret = request.headers.get("x-sendblue-secret", "")
-        if not hmac.compare_digest(header_secret, sb.webhook_secret):
+        if not _secrets_match(header_secret, sb.webhook_secret):
             return Response("Invalid secret", status_code=403)
 
-        # Ignore outbound status callbacks
-        if payload.get("is_outbound", False):
-            return Response("OK", status_code=200)
-
-        from_number = payload.get("from_number", "")
-        content = payload.get("content", "")
+        try:
+            payload = _json_object(await request.body())
+            # Ignore outbound status callbacks
+            if payload.get("is_outbound", False):
+                return Response("OK", status_code=200)
+            from_number = _str_field(payload, "from_number")
+            content = _str_field(payload, "content")
+        except _MalformedPayload as exc:
+            return Response(f"Malformed payload: {exc}", status_code=400)
 
         if not from_number or not content:
             return Response("OK", status_code=200)

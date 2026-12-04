@@ -46,7 +46,7 @@ def _create_static_dir(tmp_path: pathlib.Path) -> pathlib.Path:
 
 
 @pytest.fixture()
-def client_with_static(tmp_path, monkeypatch):
+def client_with_static(tmp_path):
     """Create a test client with a real temporary static directory."""
     static_dir = _create_static_dir(tmp_path)
     engine = _make_engine()
@@ -61,9 +61,11 @@ def client_with_static(tmp_path, monkeypatch):
             return static_dir
         return result
 
-    monkeypatch.setattr(pathlib.Path, "__truediv__", patched_truediv)
-    app = create_app(engine, "test-model")
-    monkeypatch.undo()  # Restore immediately after app creation
+    # A private context restores Path immediately after app creation without
+    # undoing the shared ``monkeypatch`` fixtures from conftest.
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(pathlib.Path, "__truediv__", patched_truediv)
+        app = create_app(engine, "test-model")
     return TestClient(app)
 
 

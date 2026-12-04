@@ -11,8 +11,10 @@ The task scheduler lets you run agent queries automatically on a schedule -- onc
 
 | `schedule_type` | `schedule_value` format            | Example                     | Meaning                             |
 |-----------------|------------------------------------|-----------------------------|-------------------------------------|
-| `once`          | ISO 8601 UTC datetime              | `"2026-03-01T09:00:00Z"`    | Run once at that timestamp          |
-| `interval`      | Seconds as a string                | `"3600"`                    | Run every hour, starting immediately |
+| `once`          | ISO 8601 datetime; without an offset it is UTC, with one it is converted to UTC | `"2026-03-01T09:00:00Z"`    | Run once at that timestamp          |
+| `interval`      | Seconds as a string, a positive finite number | `"3600"`                    | Run every hour, starting immediately |
+
+An invalid `once` value or an `interval` that is zero, negative, `nan` or `inf` is rejected when the task is created.
 | `cron`          | Standard 5-field cron expression   | `"0 9 * * 1-5"`             | 09:00 UTC, Monday–Friday            |
 
 !!! tip "Cron support"

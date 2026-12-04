@@ -27,7 +27,7 @@ crossing, and never ship an update path you have not tested.
 | CSP | `app.security.csp` in `tauri.conf.json` |
 | Updater | `plugins.updater`: minisign public key and the GitHub `desktop-latest/latest.json` endpoint. `src/updater.rs` sets a stable-only comparator and exposes `check_for_update` / `install_update`; the webview has no `updater:` permission. Only `desktop-v*` builds are signed for update (`docs/desktop-auto-update.md`) |
 | Bundle | All targets, `Entitlements.plist`, macOS minimum 10.15. Windows uses a SHA-256 digest with a timestamp URL |
-| Release | `.github/workflows/` desktop build on `desktop-v*` tags. `make act` dry-runs it |
+| Release | `.github/workflows/desktop.yml` on `v*` (edge) and `desktop-v*` (stable) tags. `make act` dry-runs it. Each platform signs natively when its secrets are set (Apple Developer ID + notarization, Windows Authenticode by `.pfx` thumbprint); the `cosign-fallback` job gives every other download, and Linux always, a keyless `.sigstore.json` bundle (`docs/development/workflow.md#desktop-signing`) |
 
 ### Hotspots to check whenever you are nearby
 

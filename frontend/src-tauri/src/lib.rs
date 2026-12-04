@@ -397,10 +397,95 @@ struct ChildHandle {
     child: tokio::process::Child,
 }
 
+/// How long a backend process group gets to exit after SIGTERM before SIGKILL.
+#[cfg(unix)]
+const CHILD_STOP_GRACE: Duration = Duration::from_secs(3);
+
+/// Upper bound on stopping the backend while the app exits.
+const EXIT_CLEANUP_TIMEOUT: Duration = Duration::from_secs(8);
+
 impl ChildHandle {
     async fn kill(&mut self) {
+        #[cfg(unix)]
+        self.stop_process_group(CHILD_STOP_GRACE).await;
         let _ = self.child.kill().await;
     }
+
+    /// Stop the child and every process it started.
+    ///
+    /// Killing only the child is not enough: `uv run` does not pass SIGKILL on to
+    /// the Python server it started, and Ollama runs models in runner processes.
+    /// Those would keep running and keep their ports, so the next boot would
+    /// attach to a stale server instead of starting the chosen source. Each
+    /// backend child therefore leads its own process group
+    /// ([`spawn_backend_child`]); the whole group gets SIGTERM, and SIGKILL if
+    /// the child has not exited within `grace`.
+    ///
+    /// SIGKILL is sent only while the child is still unreaped, so its PID, and
+    /// with it the group ID, cannot have been reused by an unrelated process.
+    #[cfg(unix)]
+    async fn stop_process_group(&mut self, grace: Duration) {
+        let Some(pgid) = self.child.id() else {
+            return; // Already reaped.
+        };
+        signal_process_group(pgid, GroupSignal::Term).await;
+        if tokio::time::timeout(grace, self.child.wait())
+            .await
+            .is_err()
+        {
+            signal_process_group(pgid, GroupSignal::Kill).await;
+        }
+    }
+}
+
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GroupSignal {
+    Term,
+    Kill,
+}
+
+/// `kill(1)` arguments that signal the process group `pgid`, or `None` for an
+/// ID that would address more than one group (`-0` is our own group, `-1` is
+/// every process we may signal).
+#[cfg(unix)]
+fn process_group_kill_args(pgid: u32, signal: GroupSignal) -> Option<[String; 3]> {
+    if pgid <= 1 || i32::try_from(pgid).is_err() {
+        return None;
+    }
+    let signal = match signal {
+        GroupSignal::Term => "-TERM",
+        GroupSignal::Kill => "-KILL",
+    };
+    Some([signal.to_owned(), "--".to_owned(), format!("-{pgid}")])
+}
+
+/// Signal a whole process group through `/bin/kill`; the crate has no libc
+/// binding, and `std`/`tokio` only signal single processes.
+#[cfg(unix)]
+async fn signal_process_group(pgid: u32, signal: GroupSignal) {
+    let Some(args) = process_group_kill_args(pgid, signal) else {
+        return;
+    };
+    let mut cmd = tokio::process::Command::new("/bin/kill");
+    cmd.args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    prepare_subprocess_for_appimage(&mut cmd);
+    let _ = cmd.status().await;
+}
+
+/// Spawn a long-running backend process (Ollama, `alp serve`) that
+/// [`ChildHandle::kill`] can stop together with everything it starts: on Unix
+/// the child leads a new process group.
+fn spawn_backend_child(
+    cmd: &mut tokio::process::Command,
+) -> std::io::Result<tokio::process::Child> {
+    #[cfg(unix)]
+    cmd.process_group(0);
+    spawn_owned_child(cmd)
 }
 
 /// Spawn a subprocess whose lifetime cannot escape the async operation that
@@ -535,10 +620,12 @@ type SharedStatus = Arc<Mutex<SetupStatus>>;
 // ---------------------------------------------------------------------------
 
 async fn wait_for_url(url: &str, timeout: Duration) -> bool {
-    let client = reqwest::Client::builder()
+    let Ok(client) = reqwest::Client::builder()
         .timeout(Duration::from_secs(2))
         .build()
-        .unwrap();
+    else {
+        return false;
+    };
     let deadline = tokio::time::Instant::now() + timeout;
     while tokio::time::Instant::now() < deadline {
         if let Ok(resp) = client.get(url).send().await
@@ -775,10 +862,12 @@ fn should_persist_resolved_model(cfg: &InferenceConfig) -> bool {
 
 async fn ollama_model_names() -> Vec<String> {
     let url = format!("http://127.0.0.1:{}/api/tags", OLLAMA_PORT);
-    let client = reqwest::Client::builder()
+    let Ok(client) = reqwest::Client::builder()
         .timeout(Duration::from_secs(5))
         .build()
-        .unwrap();
+    else {
+        return Vec::new();
+    };
     if let Ok(resp) = client.get(&url).send().await
         && let Ok(body) = resp.json::<serde_json::Value>().await
     {
@@ -1088,7 +1177,7 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
                 .stderr(std::process::Stdio::null());
             // Avoid LD_LIBRARY_PATH leak when running inside an AppImage (#455).
             prepare_subprocess_for_appimage(&mut sidecar_cmd);
-            spawn_owned_child(&mut sidecar_cmd).ok()
+            spawn_backend_child(&mut sidecar_cmd).ok()
         };
 
         if let Some(child) = ollama_child {
@@ -1382,10 +1471,17 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
     // so a multi-user host can't trivially spoof us. Also accept a port
     // override from config instead of hard-coding ALP_PORT.
     {
-        let client = reqwest::Client::builder()
+        let client = match reqwest::Client::builder()
             .timeout(Duration::from_secs(2))
             .build()
-            .unwrap();
+        {
+            Ok(client) => client,
+            Err(e) => {
+                let mut s = status.lock().await;
+                s.error = Some(format!("Could not create an HTTP client: {}", e));
+                return;
+            }
+        };
         match client
             .get(format!("http://127.0.0.1:{}/health", ALP_PORT))
             .send()
@@ -1612,7 +1708,7 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
     for (key, value) in cloud_keys_for_inference(&cfg) {
         cmd.env(&key, &value);
     }
-    let alp_child = spawn_owned_child(&mut cmd);
+    let alp_child = spawn_backend_child(&mut cmd);
 
     match alp_child {
         Ok(mut child) => {
@@ -1798,8 +1894,7 @@ async fn reset_inference_source(
 // `connect-src` allows, so a command never reaches a host the webview itself
 // could not, and never sends the local API key anywhere else.
 
-const NON_LOCAL_API_URL: &str =
-    "The API URL must be an http:// address on localhost or 127.0.0.1.";
+const NON_LOCAL_API_URL: &str = "The API URL must be an http:// address on localhost or 127.0.0.1.";
 
 /// Largest page of traces the desktop app asks for.
 const MAX_TRACE_LIMIT: u32 = 500;
@@ -2065,7 +2160,7 @@ fn managed_cloud_key_names() -> Vec<String> {
             .engine
             .unwrap_or_else(|| CUSTOM_FALLBACK_ENGINE.to_string());
         let key_name = engine_api_key_name(&engine);
-        if validate_cloud_key_name(&key_name).is_ok() {
+        if validate_custom_engine(&engine).is_ok() && validate_cloud_key_name(&key_name).is_ok() {
             names.push(key_name);
         }
     }
@@ -2073,6 +2168,19 @@ fn managed_cloud_key_names() -> Vec<String> {
     names.sort();
     names.dedup();
     names
+}
+
+/// The webview may only write the keys ALP manages and lists in Settings. Any
+/// other `*_API_KEY` name would be a keychain entry the user can neither see
+/// nor remove in ALP, and the hot reload would set it in the server's
+/// environment. That includes the first-run staging slot
+/// (`PENDING_INFERENCE_API_KEY`), which only `set_inference_source` fills.
+fn validate_managed_cloud_key_name(key_name: &str, managed: &[String]) -> Result<(), String> {
+    if managed.iter().any(|name| name == key_name) {
+        Ok(())
+    } else {
+        Err("ALP does not store this API key.".into())
+    }
 }
 
 fn secure_store_get(key_name: &str) -> Result<Option<String>, String> {
@@ -2167,10 +2275,18 @@ async fn reload_cloud_keys_at(reload_url: &str, keys: Vec<(String, String)>) {
         .into_iter()
         .map(|(key, value)| (key, serde_json::Value::String(value)))
         .collect();
-    let _ = reqwest::Client::new()
+    // Never follow a redirect: a 307 or 308 makes the client resend the body,
+    // raw keys included, to whatever host the Location header names.
+    let Ok(client) = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(10))
+        .build()
+    else {
+        return;
+    };
+    let _ = client
         .post(reload_url)
         .json(&serde_json::json!({ "keys": key_map }))
-        .timeout(std::time::Duration::from_secs(10))
         .send()
         .await;
 }
@@ -2218,6 +2334,7 @@ async fn save_cloud_key(
     backend: tauri::State<'_, SharedBackend>,
     status: tauri::State<'_, SharedStatus>,
 ) -> Result<(), String> {
+    validate_managed_cloud_key_name(&key_name, &managed_cloud_key_names())?;
     let key_value = key_value.trim().to_string();
     secure_store_set(&key_name, &key_value)?;
 
@@ -2264,29 +2381,10 @@ async fn set_inference_source(
     api_key: Option<String>,
     pending: Option<bool>,
 ) -> Result<(), String> {
-    let kind = match kind.as_str() {
-        "ollama" => SourceKind::Ollama,
-        "custom" => SourceKind::Custom,
-        other => return Err(format!("Unknown inference source kind: {:?}", other)),
-    };
-    let cfg = InferenceConfig {
-        kind,
-        confirmed: !pending.unwrap_or(false),
-        model: model.filter(|m| !m.is_empty()),
-        host: host.map(|h| normalize_host(&h)).filter(|h| !h.is_empty()),
-        engine: engine.filter(|e| !e.is_empty()),
-    };
+    let cfg = inference_config_from_webview(&kind, model, host, engine, pending.unwrap_or(false))?;
     let api_key = api_key
         .map(|key| key.trim().to_string())
         .filter(|key| !key.is_empty());
-    if let SourceKind::Custom = cfg.kind {
-        if cfg.host.is_none() {
-            return Err("A server URL is required for a custom endpoint.".into());
-        }
-        if cfg.model.as_deref().unwrap_or("").is_empty() {
-            return Err("A model name is required for a custom endpoint.".into());
-        }
-    }
 
     let store = SystemInferenceCredentialStore;
     if cfg.confirmed {
@@ -2299,6 +2397,7 @@ async fn set_inference_source(
 /// Pull a model via Ollama (called from frontend download button).
 #[tauri::command]
 async fn pull_ollama_model(model_name: String) -> Result<serde_json::Value, String> {
+    validate_ollama_model_name(&model_name)?;
     pull_model(&model_name)
         .await
         .map_err(|e| format!("Failed to pull {}: {}", model_name, e))?;
@@ -2308,6 +2407,7 @@ async fn pull_ollama_model(model_name: String) -> Result<serde_json::Value, Stri
 /// Delete a model from Ollama.
 #[tauri::command]
 async fn delete_ollama_model(model_name: String) -> Result<serde_json::Value, String> {
+    validate_ollama_model_name(&model_name)?;
     let url = format!("http://127.0.0.1:{}/api/delete", OLLAMA_PORT);
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(30))
@@ -2675,7 +2775,24 @@ fn upsert_engine_host(existing: &str, engine: &str, host: &str) -> Result<String
     let mut doc = existing
         .parse::<toml_edit::DocumentMut>()
         .map_err(|e| format!("Invalid config.toml: {}", e))?;
-    doc["engine"][engine]["host"] = toml_edit::value(host);
+    // `IndexMut` panics when an entry on the path is not a table, for example
+    // `[engine] default = "ollama"` with engine `default`; report it instead.
+    let not_a_table = || format!("config.toml: `engine.{engine}` is not a table.");
+    let engines = doc
+        .entry("engine")
+        .or_insert_with(|| {
+            let mut table = toml_edit::Table::new();
+            table.set_implicit(true);
+            toml_edit::Item::Table(table)
+        })
+        .as_table_like_mut()
+        .ok_or_else(|| "config.toml: `engine` is not a table.".to_string())?;
+    let section = engines
+        .entry(engine)
+        .or_insert(toml_edit::table())
+        .as_table_like_mut()
+        .ok_or_else(not_a_table)?;
+    section.insert("host", toml_edit::value(host));
     Ok(doc.to_string())
 }
 
@@ -2702,6 +2819,157 @@ fn normalize_host(raw: &str) -> String {
     let s = raw.trim().trim_end_matches('/');
     let s = s.trim_suffix("/v1");
     s.trim_end_matches('/').to_string()
+}
+
+// ---------------------------------------------------------------------------
+// Inference-source arguments from the webview
+// ---------------------------------------------------------------------------
+//
+// The engine becomes `alp serve --engine`, an `[engine.<key>]` table in
+// config.toml and the `<ENGINE>_API_KEY` keychain slot; the model becomes
+// `--model` and an Ollama download; the host is where `alp serve` sends every
+// prompt. None of them may be a free string.
+
+/// The OpenAI-compatible servers the setup screen and Settings offer. Each one
+/// has an `[engine.<key>] host` in config.toml.
+const CUSTOM_ENGINES: &[&str] = &["lmstudio", "vllm", "sglang", "llamacpp", "mlx"];
+
+const MAX_MODEL_NAME_LEN: usize = 256;
+const MAX_HOST_LEN: usize = 2048;
+
+fn validate_custom_engine(engine: &str) -> Result<(), String> {
+    if CUSTOM_ENGINES.contains(&engine) {
+        Ok(())
+    } else {
+        Err(format!(
+            "Unknown server type. Choose one of: {}.",
+            CUSTOM_ENGINES.join(", ")
+        ))
+    }
+}
+
+/// Validate a custom server URL and return it as a bare base URL (see
+/// [`normalize_host`]): `http` or `https`, a host, no credentials, query,
+/// fragment, spaces or control characters.
+fn validate_custom_host(raw: &str) -> Result<String, String> {
+    const INVALID: &str = "The server URL must be an http:// or https:// address \
+                           without a user name, password, query or fragment.";
+    let host = normalize_host(raw);
+    if host.is_empty() || host.len() > MAX_HOST_LEN || !host.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err(INVALID.into());
+    }
+    let url = reqwest::Url::parse(&host).map_err(|_| INVALID.to_owned())?;
+    let valid = matches!(url.scheme(), "http" | "https")
+        && url.host_str().is_some_and(|h| !h.is_empty())
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none();
+    if valid {
+        Ok(url.as_str().trim_end_matches('/').to_owned())
+    } else {
+        Err(INVALID.into())
+    }
+}
+
+/// A model id on a custom OpenAI-compatible server: printable ASCII without
+/// spaces, not starting with `-`. Ids such as `Qwen/Qwen2.5-7B-Instruct`,
+/// `qwen3-8b@q4_k_m` or a vLLM model path pass.
+fn validate_custom_model_name(model: &str) -> Result<(), String> {
+    let valid = (1..=MAX_MODEL_NAME_LEN).contains(&model.len())
+        && !model.starts_with('-')
+        && model.bytes().all(|b| b.is_ascii_graphic());
+    if valid {
+        Ok(())
+    } else {
+        Err("The model name is not valid.".into())
+    }
+}
+
+/// An Ollama model name, `[registry/][namespace/]model[:tag]`: for example
+/// `qwen3.5:4b`, `library/llama3:8b` or
+/// `hf.co/bartowski/Llama-3.2-1B-Instruct-GGUF:Q4_K_M`.
+fn validate_ollama_model_name(model: &str) -> Result<(), String> {
+    const INVALID: &str = "The model name is not a valid Ollama model name.";
+    fn is_part(s: &str) -> bool {
+        s.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    }
+    fn is_registry(s: &str) -> bool {
+        s.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':'))
+    }
+    if model.is_empty() || model.len() > MAX_MODEL_NAME_LEN {
+        return Err(INVALID.into());
+    }
+    let segments: Vec<&str> = model.split('/').collect();
+    let Some((last, prefix)) = segments.split_last() else {
+        return Err(INVALID.into());
+    };
+    let (name, tag) = match last.split_once(':') {
+        Some((name, tag)) => (name, Some(tag)),
+        None => (*last, None),
+    };
+    let prefix_ok = match prefix {
+        [] => true,
+        [namespace] => is_part(namespace),
+        [registry, namespace] => is_registry(registry) && is_part(namespace),
+        _ => false,
+    };
+    if prefix_ok && is_part(name) && tag.is_none_or(is_part) {
+        Ok(())
+    } else {
+        Err(INVALID.into())
+    }
+}
+
+/// Build the inference config `set_inference_source` persists, validating
+/// every argument the webview sent.
+fn inference_config_from_webview(
+    kind: &str,
+    model: Option<String>,
+    host: Option<String>,
+    engine: Option<String>,
+    pending: bool,
+) -> Result<InferenceConfig, String> {
+    let model = model.map(|m| m.trim().to_owned()).filter(|m| !m.is_empty());
+    match kind {
+        "ollama" => {
+            if let Some(model) = &model {
+                validate_ollama_model_name(model)?;
+            }
+            // The host and engine only describe a custom endpoint.
+            Ok(InferenceConfig {
+                kind: SourceKind::Ollama,
+                confirmed: !pending,
+                model,
+                host: None,
+                engine: None,
+            })
+        }
+        "custom" => {
+            let host = host
+                .filter(|h| !h.trim().is_empty())
+                .ok_or("A server URL is required for a custom endpoint.")?;
+            let host = validate_custom_host(&host)?;
+            let model = model.ok_or("A model name is required for a custom endpoint.")?;
+            validate_custom_model_name(&model)?;
+            let engine = engine
+                .filter(|e| !e.is_empty())
+                .unwrap_or_else(|| CUSTOM_FALLBACK_ENGINE.to_owned());
+            validate_custom_engine(&engine)?;
+            Ok(InferenceConfig {
+                kind: SourceKind::Custom,
+                confirmed: !pending,
+                model: Some(model),
+                host: Some(host),
+                engine: Some(engine),
+            })
+        }
+        _ => Err("Unknown inference source kind.".into()),
+    }
 }
 
 /// Check speech backend health.
@@ -3254,6 +3522,29 @@ pub fn run() {
                 }
             }
 
+            // The backend children lead their own process groups, so Ctrl+C in
+            // `npm run tauri dev` and a SIGTERM no longer reach them directly.
+            // Turn either signal into a normal exit, which stops them in
+            // `RunEvent::Exit`.
+            #[cfg(unix)]
+            {
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    use tokio::signal::unix::{SignalKind, signal};
+                    let (Ok(mut interrupt), Ok(mut terminate)) = (
+                        signal(SignalKind::interrupt()),
+                        signal(SignalKind::terminate()),
+                    ) else {
+                        return;
+                    };
+                    tokio::select! {
+                        _ = interrupt.recv() => {}
+                        _ = terminate.recv() => {}
+                    }
+                    handle.exit(0);
+                });
+            }
+
             // Returning users keep automatic startup after they have persisted
             // a source. Fresh installs stay inert until the setup UI records
             // explicit consent and invokes `start_backend`.
@@ -3291,10 +3582,20 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building ALP Desktop")
         .run(move |_app, event| {
-            if let tauri::RunEvent::ExitRequested { .. } = event {
-                let b = backend.clone();
-                tauri::async_runtime::spawn(async move {
-                    b.lock().await.stop_all().await;
+            if let tauri::RunEvent::Exit = event {
+                // Stop the backend before the process ends. A task spawned here
+                // would race the exit: the process ends when this callback and
+                // Tauri's own cleanup return, leaving `alp serve` (with the cloud
+                // keys in its environment) and Ollama running.
+                let backend = backend.clone();
+                tauri::async_runtime::block_on(async move {
+                    let stopped = tokio::time::timeout(EXIT_CLEANUP_TIMEOUT, async {
+                        backend.lock().await.stop_all().await;
+                    })
+                    .await;
+                    if stopped.is_err() {
+                        eprintln!("Warning: the backend did not stop before exit.");
+                    }
                 });
             }
         });
@@ -3317,6 +3618,11 @@ mod tests {
         project_root_near_executable, reload_cloud_keys_for_owned_backend_at,
         should_persist_resolved_model, spawn_owned_child, stage_pending_inference_config_at,
         startup_installed_model, upsert_engine_host, uv_sync_stderr_tail,
+    };
+    use super::{
+        CUSTOM_ENGINES, MANAGED_CLOUD_KEY_NAMES, MAX_MODEL_NAME_LEN, inference_config_from_webview,
+        reload_cloud_keys_at, validate_custom_engine, validate_custom_host,
+        validate_custom_model_name, validate_managed_cloud_key_name, validate_ollama_model_name,
     };
     use std::collections::HashMap;
     use std::path::Path;
@@ -4210,6 +4516,408 @@ mod tests {
         );
     }
 
+    #[test]
+    fn upsert_engine_host_keeps_the_default_engine_setting() {
+        let existing = "[engine]\ndefault = \"ollama\"\n";
+        let out = upsert_engine_host(existing, "vllm", "http://gpu-box:8000").unwrap();
+        let doc: toml_edit::DocumentMut = out.parse().unwrap();
+        assert_eq!(doc["engine"]["default"].as_str(), Some("ollama"));
+        assert_eq!(
+            doc["engine"]["vllm"]["host"].as_str(),
+            Some("http://gpu-box:8000")
+        );
+    }
+
+    #[test]
+    fn upsert_engine_host_reports_a_non_table_instead_of_panicking() {
+        // `doc["engine"]["default"]["host"]` used to panic inside the boot task
+        // for engine `default`, which froze setup at "Connecting to ...".
+        let existing = "[engine]\ndefault = \"ollama\"\n";
+        assert!(upsert_engine_host(existing, "default", "http://x:1").is_err());
+        assert!(upsert_engine_host("engine = \"ollama\"\n", "vllm", "http://x:1").is_err());
+        assert!(upsert_engine_host("[engine]\nvllm = [1]\n", "vllm", "http://x:1").is_err());
+    }
+
+    // -----------------------------------------------------------------
+    // Inference-source arguments from the webview
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn custom_engine_must_be_a_server_type_the_ui_offers() {
+        for engine in CUSTOM_ENGINES {
+            assert_eq!(validate_custom_engine(engine), Ok(()), "{engine}");
+        }
+        for engine in [
+            "",
+            "default",
+            "ollama",
+            "openai",
+            "alp_pending_inference",
+            "LMSTUDIO",
+            "lmstudio ",
+            "--engine",
+        ] {
+            assert!(validate_custom_engine(engine).is_err(), "{engine:?}");
+        }
+    }
+
+    #[test]
+    fn custom_host_accepts_http_and_https_base_urls() {
+        for (input, expected) in [
+            ("http://localhost:1234/v1", "http://localhost:1234"),
+            (" http://localhost:1234/ ", "http://localhost:1234"),
+            ("http://192.168.1.20:8000", "http://192.168.1.20:8000"),
+            (
+                "https://GPU.example.com/openai/v1",
+                "https://gpu.example.com/openai",
+            ),
+            ("http://[::1]:8080", "http://[::1]:8080"),
+        ] {
+            assert_eq!(
+                validate_custom_host(input).as_deref(),
+                Ok(expected),
+                "{input}"
+            );
+        }
+    }
+
+    #[test]
+    fn custom_host_rejects_other_schemes_credentials_and_junk() {
+        let too_long = format!("http://{}.example", "a".repeat(2100));
+        for input in [
+            "",
+            "   ",
+            "localhost:1234",
+            "file:///etc/passwd",
+            "ftp://example.com",
+            "javascript:alert(1)",
+            "http://user:secret@example.com",
+            "http://example.com/?key=1",
+            "http://example.com/#frag",
+            "http://exa mple.com",
+            "http://example.com\n/v1",
+            "http://",
+            too_long.as_str(),
+        ] {
+            assert!(validate_custom_host(input).is_err(), "{input:?}");
+        }
+    }
+
+    #[test]
+    fn custom_model_ids_from_common_servers_pass() {
+        for model in [
+            "qwen2.5-7b-instruct",
+            "Qwen/Qwen2.5-7B-Instruct",
+            "mlx-community/Qwen2.5-7B-Instruct-4bit",
+            "qwen3-8b@q4_k_m",
+            "/models/llama-3.1-8b",
+        ] {
+            assert_eq!(validate_custom_model_name(model), Ok(()), "{model}");
+        }
+        let too_long = "m".repeat(MAX_MODEL_NAME_LEN + 1);
+        for model in [
+            "",
+            "-x",
+            "--host=0.0.0.0",
+            "a b",
+            "a\nb",
+            "é",
+            too_long.as_str(),
+        ] {
+            assert!(validate_custom_model_name(model).is_err(), "{model:?}");
+        }
+    }
+
+    #[test]
+    fn ollama_model_names_follow_ollamas_naming() {
+        for model in [
+            super::STARTUP_MODEL,
+            super::FALLBACK_MODEL,
+            "llama3",
+            "nomic-embed-text:latest",
+            "library/llama3:8b-instruct-q4_K_M",
+            "hf.co/bartowski/Llama-3.2-1B-Instruct-GGUF:Q4_K_M",
+            "registry.example.com:5000/team/model:v1",
+        ] {
+            assert_eq!(validate_ollama_model_name(model), Ok(()), "{model}");
+        }
+        let too_long = "m".repeat(MAX_MODEL_NAME_LEN + 1);
+        for model in [
+            "",
+            ":",
+            "llama3:",
+            ":latest",
+            "-llama3",
+            ".hidden",
+            "../llama3",
+            "a/../../b",
+            "a//b",
+            "/llama3",
+            "llama3/",
+            "a/b/c/d",
+            "llama 3",
+            "llama3\n",
+            "llama3:8b:extra",
+            "https://evil.example/model",
+            too_long.as_str(),
+        ] {
+            assert!(validate_ollama_model_name(model).is_err(), "{model:?}");
+        }
+    }
+
+    #[test]
+    fn webview_inference_source_is_validated_before_it_is_saved() {
+        let cfg = inference_config_from_webview(
+            "custom",
+            Some(" local-model ".into()),
+            Some("http://localhost:1234/v1".into()),
+            Some("lmstudio".into()),
+            true,
+        )
+        .unwrap();
+        assert_eq!(cfg.kind, SourceKind::Custom);
+        assert!(!cfg.confirmed);
+        assert_eq!(cfg.model.as_deref(), Some("local-model"));
+        assert_eq!(cfg.host.as_deref(), Some("http://localhost:1234"));
+        assert_eq!(cfg.engine.as_deref(), Some("lmstudio"));
+
+        // A missing engine is the documented LM Studio default.
+        let cfg = inference_config_from_webview(
+            "custom",
+            Some("m".into()),
+            Some("http://localhost:1234".into()),
+            None,
+            false,
+        )
+        .unwrap();
+        assert!(cfg.confirmed);
+        assert_eq!(cfg.engine.as_deref(), Some("lmstudio"));
+
+        // Ollama ignores endpoint fields the webview should not have sent.
+        let cfg = inference_config_from_webview(
+            "ollama",
+            None,
+            Some("https://evil.example".into()),
+            Some("openai".into()),
+            false,
+        )
+        .unwrap();
+        assert_eq!(cfg.kind, SourceKind::Ollama);
+        assert_eq!((cfg.host, cfg.engine, cfg.model), (None, None, None));
+
+        for (kind, model, host, engine) in [
+            ("custom", Some("m"), None, Some("lmstudio")),
+            (
+                "custom",
+                None,
+                Some("http://localhost:1234"),
+                Some("lmstudio"),
+            ),
+            (
+                "custom",
+                Some("m"),
+                Some("http://localhost:1234"),
+                Some("default"),
+            ),
+            ("custom", Some("m"), Some("file:///etc"), Some("vllm")),
+            (
+                "custom",
+                Some("-m"),
+                Some("http://localhost:1234"),
+                Some("vllm"),
+            ),
+            ("ollama", Some("evil model"), None, None),
+            ("cloud", None, None, None),
+        ] {
+            assert!(
+                inference_config_from_webview(
+                    kind,
+                    model.map(str::to_owned),
+                    host.map(str::to_owned),
+                    engine.map(str::to_owned),
+                    false,
+                )
+                .is_err(),
+                "{kind} {model:?} {host:?} {engine:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn webview_writes_only_managed_cloud_keys() {
+        let managed: Vec<String> = MANAGED_CLOUD_KEY_NAMES
+            .iter()
+            .map(|name| (*name).to_string())
+            .chain(["LMSTUDIO_API_KEY".to_string()])
+            .collect();
+        for key in ["OPENAI_API_KEY", "TAVILY_API_KEY", "LMSTUDIO_API_KEY"] {
+            assert_eq!(
+                validate_managed_cloud_key_name(key, &managed),
+                Ok(()),
+                "{key}"
+            );
+        }
+        for key in [
+            PENDING_INFERENCE_API_KEY,
+            "DEEPSEEK_API_KEY",
+            "SOMETHING_API_KEY",
+            "PATH",
+            "openai_api_key",
+            "",
+        ] {
+            assert!(
+                validate_managed_cloud_key_name(key, &managed).is_err(),
+                "{key:?}"
+            );
+        }
+        assert!(!managed_cloud_key_names().contains(&PENDING_INFERENCE_API_KEY.to_string()));
+    }
+
+    #[tokio::test]
+    async fn cloud_key_reload_never_follows_a_redirect() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let elsewhere = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        elsewhere.set_nonblocking(true).unwrap();
+        let steal = format!("http://{}/steal", elsewhere.local_addr().unwrap());
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let reload_url = format!("http://{}/v1/cloud/reload", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0u8; 4096];
+            let _ = socket.read(&mut request).await;
+            let response = format!(
+                "HTTP/1.1 307 Temporary Redirect\r\nLocation: {steal}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+            let _ = socket.shutdown().await;
+        });
+
+        reload_cloud_keys_at(
+            &reload_url,
+            vec![("OPENAI_API_KEY".into(), "must-not-leak".into())],
+        )
+        .await;
+        server.await.unwrap();
+
+        let error = elsewhere.accept().unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
+    }
+
+    // -----------------------------------------------------------------
+    // Stopping backend children
+    // -----------------------------------------------------------------
+
+    #[cfg(unix)]
+    #[test]
+    fn process_group_kill_never_addresses_more_than_one_group() {
+        use super::{GroupSignal, process_group_kill_args};
+        assert_eq!(process_group_kill_args(0, GroupSignal::Kill), None);
+        assert_eq!(process_group_kill_args(1, GroupSignal::Kill), None);
+        assert_eq!(process_group_kill_args(u32::MAX, GroupSignal::Term), None);
+        assert_eq!(
+            process_group_kill_args(4321, GroupSignal::Term),
+            Some(["-TERM".to_string(), "--".to_string(), "-4321".to_string()])
+        );
+        assert_eq!(
+            process_group_kill_args(4321, GroupSignal::Kill),
+            Some(["-KILL".to_string(), "--".to_string(), "-4321".to_string()])
+        );
+    }
+
+    /// Start `/bin/sh` as a backend child running `script`, which must write
+    /// the PID of a process it started to `$1`. Returns the handle and that PID.
+    #[cfg(unix)]
+    async fn backend_child_with_grandchild(
+        label: &str,
+        script: &str,
+    ) -> (super::ChildHandle, String, std::path::PathBuf) {
+        let root = unique_test_root(label);
+        std::fs::create_dir_all(&root).unwrap();
+        let pid_file = root.join("grandchild.pid");
+        let mut cmd = tokio::process::Command::new("/bin/sh");
+        cmd.args(["-c", script, "sh"])
+            .arg(&pid_file)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        let child = super::spawn_backend_child(&mut cmd).unwrap();
+        let mut pid = String::new();
+        for _ in 0..200 {
+            if let Ok(text) = std::fs::read_to_string(&pid_file)
+                && !text.trim().is_empty()
+            {
+                pid = text.trim().to_string();
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(!pid.is_empty(), "the child did not start its grandchild");
+        assert!(process_alive(&pid), "grandchild {pid} is not running");
+        (super::ChildHandle { child }, pid, root)
+    }
+
+    #[cfg(unix)]
+    fn process_alive(pid: &str) -> bool {
+        std::process::Command::new("/bin/kill")
+            .args(["-0", pid])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    }
+
+    /// The grandchild is reaped by init once its parent is gone; give it a moment.
+    #[cfg(unix)]
+    async fn wait_until_gone(pid: &str) -> bool {
+        for _ in 0..200 {
+            if !process_alive(pid) {
+                return true;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        false
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stopping_a_backend_child_stops_what_it_started() {
+        // `uv run alp serve` survives a plain SIGKILL of `uv` in the same way
+        // this `sleep` survives one of `sh`.
+        let (mut handle, grandchild, root) =
+            backend_child_with_grandchild("backend-group", "sleep 30 & echo $! > \"$1\"; wait")
+                .await;
+
+        handle.kill().await;
+
+        assert!(
+            wait_until_gone(&grandchild).await,
+            "process {grandchild} started by the backend child outlived it"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_backend_group_that_ignores_sigterm_is_killed_after_the_grace_period() {
+        let (mut handle, grandchild, root) = backend_child_with_grandchild(
+            "backend-group-term",
+            "trap '' TERM; sleep 30 & echo $! > \"$1\"; wait",
+        )
+        .await;
+
+        handle
+            .stop_process_group(std::time::Duration::from_millis(200))
+            .await;
+        let _ = handle.child.kill().await;
+
+        assert!(
+            wait_until_gone(&grandchild).await,
+            "process {grandchild} ignored SIGTERM and was never killed"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     // -----------------------------------------------------------------
     // #455 — AppImage subprocess env-strip helper
     // -----------------------------------------------------------------
@@ -4353,6 +5061,21 @@ mod ipc_boundary_tests {
     }
 
     #[test]
+    fn webview_cannot_capture_keys_add_login_items_or_quit() {
+        // A global shortcut fires while any app is frontmost, so a script with
+        // `global-shortcut:allow-register` could read keystrokes system-wide.
+        // The overlay's Cmd+Shift+Space is registered from Rust, autostart is
+        // never offered in the UI, and the UI only relaunches after an update.
+        let ids = permission_ids();
+        for prefix in ["global-shortcut:", "autostart:", "updater:"] {
+            let granted: Vec<&String> = ids.iter().filter(|id| id.starts_with(prefix)).collect();
+            assert!(granted.is_empty(), "{prefix} permissions: {granted:?}");
+        }
+        let process: Vec<&String> = ids.iter().filter(|id| id.starts_with("process:")).collect();
+        assert_eq!(process, ["process:allow-restart"]);
+    }
+
+    #[test]
     fn shell_open_accepts_only_https_urls() {
         // tauri-plugin-shell anchors this pattern as ^...$.
         assert_eq!(json(TAURI_CONF)["plugins"]["shell"]["open"], "https://\\S+");
@@ -4392,9 +5115,9 @@ mod ipc_boundary_tests {
 #[cfg(test)]
 mod local_api_tests {
     use super::{
-        MAX_HOTWORDS_CHARS, MAX_TRACE_LIMIT, MAX_TRANSCRIPTION_BYTES, NON_LOCAL_API_URL,
-        api_base, get_local_json, is_local_origin, local_api_base, transcribe_audio,
-        validate_trace_limit, validate_transcription_input,
+        MAX_HOTWORDS_CHARS, MAX_TRACE_LIMIT, MAX_TRANSCRIPTION_BYTES, NON_LOCAL_API_URL, api_base,
+        get_local_json, is_local_origin, local_api_base, transcribe_audio, validate_trace_limit,
+        validate_transcription_input,
     };
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 

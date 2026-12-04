@@ -7,7 +7,7 @@
 
 use crate::loop_guard::LoopGuard;
 use crate::traits::ALPAgent;
-use crate::utils::{context_history, run_error, strip_think_tags};
+use crate::utils::{context_history, execute_tool, prefix_within, run_error, strip_think_tags};
 use alp_core::{ALPError, AgentContext, AgentResult, ToolResult};
 use alp_tools::executor::ToolExecutor;
 use regex::Regex;
@@ -135,7 +135,7 @@ impl NativeOpenHandsAgent {
     /// Truncate observation text if it exceeds 4000 characters.
     fn truncate_observation(content: &str, limit: usize) -> String {
         if content.len() > limit {
-            let mut truncated = content[..limit].to_string();
+            let mut truncated = prefix_within(content, limit).to_string();
             truncated.push_str("\n\n[Output truncated]");
             truncated
         } else {
@@ -191,13 +191,7 @@ impl ALPAgent for NativeOpenHandsAgent {
                 }
 
                 let tool_result =
-                    match self
-                        .executor
-                        .execute(tool_name, &args, Some("native_openhands"), None)
-                    {
-                        Ok(r) => r,
-                        Err(e) => ToolResult::failure(tool_name, e.to_string()),
-                    };
+                    execute_tool(&self.executor, tool_name, &args, "native_openhands").await;
 
                 let obs = Self::truncate_observation(&tool_result.content, 4000);
                 current_input = format!("Output:\n{obs}");
@@ -221,13 +215,7 @@ impl ALPAgent for NativeOpenHandsAgent {
                     serde_json::from_str(&action_input).unwrap_or(serde_json::json!({}));
 
                 let tool_result =
-                    match self
-                        .executor
-                        .execute(&action, &params, Some("native_openhands"), None)
-                    {
-                        Ok(r) => r,
-                        Err(e) => ToolResult::failure(&action, e.to_string()),
-                    };
+                    execute_tool(&self.executor, &action, &params, "native_openhands").await;
 
                 let obs = Self::truncate_observation(&tool_result.content, 4000);
                 current_input = format!("Result: {obs}");
@@ -352,5 +340,16 @@ mod tests {
         let truncated = NativeOpenHandsAgent::truncate_observation(&long, 100);
         assert!(truncated.len() < 200);
         assert!(truncated.contains("[Output truncated]"));
+    }
+
+    #[test]
+    fn test_truncate_observation_multibyte_boundary() {
+        // Byte 100 falls inside the three-byte "€"; slicing there panicked.
+        let content = format!("{}€{}", "x".repeat(99), "y".repeat(50));
+        let truncated = NativeOpenHandsAgent::truncate_observation(&content, 100);
+        assert_eq!(
+            truncated,
+            format!("{}\n\n[Output truncated]", "x".repeat(99))
+        );
     }
 }

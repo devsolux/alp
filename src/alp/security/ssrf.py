@@ -111,7 +111,9 @@ def _check_ssrf_python(url: str) -> str | None:
     from urllib.parse import urlparse
 
     parsed = urlparse(url)
-    hostname = parsed.hostname
+    # A fully qualified name may end in a dot ("metadata.google.internal.");
+    # it resolves like the name without one, so compare it without.
+    hostname = (parsed.hostname or "").rstrip(".")
     if not hostname:
         return "No hostname in URL"
 

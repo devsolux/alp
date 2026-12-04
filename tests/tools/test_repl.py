@@ -5,6 +5,8 @@ from __future__ import annotations
 import threading
 import time
 
+import pytest
+
 from alp.core.registry import ToolRegistry
 from alp.tools.repl import ReplTool
 
@@ -228,6 +230,54 @@ class TestReplSecurity:
         result = tool.execute(code="import os")
         assert not result.success
         assert "not allowed" in result.content
+
+
+class TestReplSandboxEscapes:
+    """The REPL runs in the ALP process; none of these may reach ``os``."""
+
+    @pytest.mark.parametrize(
+        "code",
+        [
+            "import typing\ntyping.sys.modules['os'].getpid()",
+            "import json\njson.codecs.open('/etc/hosts').read()",
+            "import fractions\nfractions.sys",
+            "import operator\noperator.attrgetter('real')",
+            "import string\nstring.Formatter().get_field('0', [1], {})",
+            "import functools\nfunctools.update_wrapper",
+            "import enum",
+            "import dataclasses",
+            "import collections.abc",
+            "from collections import abc",
+            "import json\nalias = json\nalias.codecs",
+            "g = (i for i in [0])\nf = g.gi_frame.f_back",
+            "match (i for i in [0]):\n    case object(gi_frame=f):\n        pass",
+            "getattr(1, 'real')",
+            "().__class__.__base__.__subclasses__()",
+        ],
+    )
+    def test_escape_is_blocked_before_running(self, code):
+        result = ReplTool().execute(code=code)
+        assert not result.success
+        assert "Blocked" in result.content or "not allowed" in result.content
+
+    def test_module_imported_earlier_is_still_checked(self):
+        tool = ReplTool()
+        first = tool.execute(code="import json")
+        assert first.success
+        sid = first.metadata["session_id"]
+        result = tool.execute(code="json.codecs", session_id=sid)
+        assert not result.success
+        assert "Blocked by code validation" in result.content
+        ok = tool.execute(code="json.dumps([1])", session_id=sid)
+        assert ok.success
+        assert "[1]" in ok.content
+
+    def test_reflection_builtins_are_absent_at_run_time(self):
+        from alp.tools.repl import _make_restricted_builtins
+
+        builtins = _make_restricted_builtins()
+        for name in ("getattr", "setattr", "vars", "globals", "open", "eval"):
+            assert name not in builtins
 
 
 class TestReplTimeout:

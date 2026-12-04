@@ -186,17 +186,17 @@ All built-in tools are registered via `@ToolRegistry.register()` and are availab
 | **Math** | `calculator` | Safe math expression evaluator (ast-based) |
 | **Code** | `code_interpreter` | Execute Python code in a sandboxed subprocess |
 | **Code** | `code_interpreter_docker` | Execute Python code in a disposable Docker container |
-| **Code** | `repl` | Persistent Python REPL with state across calls |
+| **Code** | `repl` | Persistent Python REPL with state across calls. Runs in the ALP process under the same code checks as `code_interpreter`, with a small set of standard modules and no `getattr`/`setattr`/`vars`/`globals` |
 | **Search** | `web_search` | Web search returning result summaries |
 | **Weather** | `get_weather` | Dynamic current conditions and forecast via OpenWeatherMap |
 | **Finance** | `fx_macro_data` | Official macro releases, release calendars and FX rates via FXMacroData |
 | **File I/O** | `file_read` | Read file contents with safety validations |
-| **HTTP** | `http_request` | Make HTTP requests with SSRF protection |
+| **HTTP** | `http_request` | Make HTTP requests with SSRF protection on every redirect hop. Header values are sent as written (no `$VAR` expansion); `Authorization` and `Cookie` headers are dropped when a redirect changes origin |
 | **Memory** | `retrieval` | Search the memory backend for relevant context |
 | **Memory** | `memory_store` | Store content in the memory backend |
 | **Memory** | `memory_retrieve` | Retrieve relevant content from the memory backend |
 | **Memory** | `memory_search` | Full-text search across stored memory |
-| **Memory** | `memory_index` | Index a file or directory into the memory backend |
+| **Memory** | `memory_index` | Index a file or directory into the memory backend. Refuses sensitive files such as SSH keys and `.env`, also through a symlink |
 | **Inference** | `llm` | Delegate a sub-query to an inference engine |
 | **Channel** | `channel_send` | Send a message via a channel (Telegram, Discord, etc.) |
 | **Channel** | `channel_list` | List available messaging channels |

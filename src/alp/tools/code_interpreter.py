@@ -19,9 +19,13 @@ Security model (defense in depth):
 from __future__ import annotations
 
 import ast
+import importlib
 import os
+import re
 import subprocess
 import sys
+from collections.abc import Collection, Mapping
+from types import ModuleType
 from typing import Any
 
 from alp.core.registry import ToolRegistry
@@ -56,38 +60,96 @@ _BLOCKED_NAMES = frozenset(
 )
 
 
+# Frame, generator, coroutine, traceback and code introspection. These public
+# attributes reach other frames and their real builtins, e.g.
+# ``(i for i in []).gi_frame.f_builtins["__import__"]``.
+_INTROSPECTION_ATTR = re.compile(r"(?:gi|cr|ag|f|tb|co)_")
+
+
 class UnsafeCodeError(ValueError):
     """Raised when submitted code fails AST validation."""
 
 
-def _validate_ast(code: str) -> None:
+def _check_attribute_name(attr: str) -> None:
+    # Private attributes include both dunder escape chains and module
+    # implementation details that may expose imported capabilities.
+    if attr.startswith("_"):
+        raise UnsafeCodeError(f"private attribute access '{attr}' blocked")
+    if _INTROSPECTION_ATTR.match(attr):
+        raise UnsafeCodeError(f"introspection attribute '{attr}' blocked")
+
+
+def _check_module_member(module: ModuleType, name: str) -> None:
+    # Allowed modules re-export other modules publicly (``json.codecs``,
+    # ``typing.sys``), and those reach ``open`` and ``os``.
+    if isinstance(getattr(module, name, None), ModuleType):
+        raise UnsafeCodeError(
+            f"module attribute '{module.__name__}.{name}' is not allowed"
+        )
+
+
+def _validate_ast(
+    code: str,
+    *,
+    allowed_imports: Collection[str] = _ALLOWED_IMPORTS,
+    bound_modules: Mapping[str, ModuleType] | None = None,
+) -> None:
     """Reject code that could escape the interpreter or perform IO.
 
     Raises :class:`UnsafeCodeError` (or ``SyntaxError``) on anything unsafe.
     Blocking is by *structure*, not by string matching, so obfuscation such as
     ``getattr(x, 'sys'+'tem')`` or spacing tricks cannot slip through.
+
+    ``bound_modules`` names modules that are already bound in the namespace
+    the code runs in (the persistent REPL), so the module rules cover them.
     """
     tree = ast.parse(code, mode="exec")
+    modules: dict[str, ModuleType] = dict(bound_modules or {})
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
-                if alias.name not in _ALLOWED_IMPORTS:
+                if alias.name not in allowed_imports:
                     raise UnsafeCodeError(f"import of '{alias.name}' is not allowed")
+                modules[alias.asname or alias.name] = importlib.import_module(
+                    alias.name
+                )
         elif isinstance(node, ast.ImportFrom):
-            if node.module not in _ALLOWED_IMPORTS or any(
+            if node.module not in allowed_imports or any(
                 alias.name == "*" for alias in node.names
             ):
                 raise UnsafeCodeError(f"import from '{node.module}' is not allowed")
-        elif isinstance(node, ast.Attribute):
-            # Private attributes include both dunder escape chains and module
-            # implementation details that may expose imported capabilities.
-            if node.attr.startswith("_"):
-                raise UnsafeCodeError(f"private attribute access '{node.attr}' blocked")
+            module = importlib.import_module(node.module)
+            for alias in node.names:
+                if alias.name.startswith("_") or not hasattr(module, alias.name):
+                    raise UnsafeCodeError(
+                        f"import of '{node.module}.{alias.name}' is not allowed"
+                    )
+                _check_module_member(module, alias.name)
+
+    # A module may only appear as the base of an attribute access, so every
+    # member it hands out is checked above and it cannot be aliased away.
+    attribute_bases = {
+        id(node.value) for node in ast.walk(tree) if isinstance(node, ast.Attribute)
+    }
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute):
+            _check_attribute_name(node.attr)
+            base = node.value
+            if isinstance(base, ast.Name) and base.id in modules:
+                _check_module_member(modules[base.id], node.attr)
+        elif isinstance(node, ast.MatchClass):
+            # ``case object(gi_frame=f)`` reads attributes by name.
+            for attr in node.kwd_attrs:
+                _check_attribute_name(attr)
         elif isinstance(node, ast.Name):
             if node.id in _BLOCKED_NAMES:
                 raise UnsafeCodeError(f"use of '{node.id}' is not allowed")
             if node.id.startswith("__") and node.id.endswith("__"):
                 raise UnsafeCodeError(f"dunder name '{node.id}' is not allowed")
+            if node.id in modules and id(node) not in attribute_bases:
+                raise UnsafeCodeError(
+                    f"module '{node.id}' may only be used as 'module.name'"
+                )
 
 
 def _child_limits() -> None:  # pragma: no cover - POSIX-only, runs in child

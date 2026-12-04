@@ -1,6 +1,7 @@
 import type { ResearchEvent, SSEEvent } from '../types';
 import { getBase, authHeaders } from './api';
 import { timeZoneHeaders } from './timezone';
+import { readSseStream } from '@/lib/sse-parser';
 
 export interface ChatRequest {
   model: string;
@@ -26,36 +27,13 @@ export async function* streamChat(
     throw new Error(`Chat request failed: ${response.status}`);
   }
 
-  const reader = response.body!.getReader();
-  const decoder = new TextDecoder();
-  let buffer = '';
+  if (!response.body) {
+    throw new Error('Chat response has no body');
+  }
 
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split('\n');
-      buffer = lines.pop() || '';
-
-      let currentEvent: string | undefined;
-
-      for (const line of lines) {
-        if (line.startsWith('event: ')) {
-          currentEvent = line.slice(7).trim();
-        } else if (line.startsWith('data: ')) {
-          const data = line.slice(6);
-          if (data === '[DONE]') return;
-          yield { event: currentEvent, data };
-          currentEvent = undefined;
-        } else if (line.trim() === '') {
-          currentEvent = undefined;
-        }
-      }
-    }
-  } finally {
-    reader.releaseLock();
+  for await (const message of readSseStream(response.body)) {
+    if (message.data === '[DONE]') return;
+    yield message;
   }
 }
 
@@ -78,33 +56,19 @@ export async function* streamResearch(
     throw new Error(`Research request failed: ${response.status}`);
   }
 
-  const reader = response.body!.getReader();
-  const decoder = new TextDecoder();
-  let buffer = '';
+  if (!response.body) {
+    throw new Error('Research response has no body');
+  }
 
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split('\n');
-      buffer = lines.pop() || '';
-
-      for (const line of lines) {
-        if (!line.startsWith('data: ')) continue;
-        const data = line.slice(6);
-        if (data === '[DONE]') return;
-        try {
-          const parsed = JSON.parse(data) as ResearchEvent;
-          yield parsed;
-          if (parsed.type === 'done') return;
-        } catch {
-          // skip malformed chunks
-        }
-      }
+  for await (const { data } of readSseStream(response.body)) {
+    if (data === '[DONE]') return;
+    let parsed: ResearchEvent;
+    try {
+      parsed = JSON.parse(data) as ResearchEvent;
+    } catch {
+      continue; // skip malformed chunks
     }
-  } finally {
-    reader.releaseLock();
+    yield parsed;
+    if (parsed.type === 'done') return;
   }
 }

@@ -208,12 +208,37 @@ update. See [Desktop auto-update](../desktop-auto-update.md).
 4. `make github-release` tags the pushed `main` as `v1.0.0` and pushes the tag.
 5. `make github-release-desktop` tags it as `desktop-v1.0.0`. The workflow checks that the tag
    matches `tauri.conf.json`, builds and verifies every platform, publishes the release and
-   points the `desktop-latest` update channel at it. Signing needs the Apple secrets and the
-   updater key (`TAURI_SIGNING_PRIVATE_KEY`) in the repository settings.
+   points the `desktop-latest` update channel at it. A stable release needs the updater key
+   (`TAURI_SIGNING_PRIVATE_KEY`); see [Desktop signing](#desktop-signing).
 
 Both release targets refuse unless the worktree is clean and `main` equals `origin/main`, and
 neither moves or replaces an existing tag. The next release raises the version in every manifest
 first; `make versions` confirms they agree.
+
+### Desktop signing
+
+`desktop.yml` signs each platform with its own tooling when that platform's secrets are set as
+repository secrets. A platform without them is not left unsigned: the `cosign-fallback` job
+signs its downloads keylessly with [Sigstore cosign](https://docs.sigstore.dev), using the
+workflow's GitHub OIDC identity, and uploads a `<file>.sigstore.json` bundle next to each one.
+Linux has no native signing here, so its packages always get a bundle. The run's summary lists
+the method each platform used.
+
+| Secret | Used for |
+|---|---|
+| `APPLE_CERTIFICATE` | Base64 `.p12` of the Developer ID Application certificate. Without it the app is ad-hoc signed, not notarized, and cosign signs the `.dmg` |
+| `APPLE_CERTIFICATE_PASSWORD` | The `.p12` password |
+| `APPLE_SIGNING_IDENTITY` | The identity in the certificate, `Developer ID Application: Name (TEAMID)` |
+| `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID` | Notarization: the Apple ID, an app-specific password for it, and the team. Required once `APPLE_CERTIFICATE` is set |
+| `WINDOWS_CERTIFICATE` | Base64 `.pfx` of an Authenticode code-signing certificate. Without it cosign signs the `.exe` and `.msi` installers |
+| `WINDOWS_CERTIFICATE_PASSWORD` | The `.pfx` password |
+| `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | The updater's minisign key. Required for `desktop-v*` releases; cosign cannot replace it, because installed apps verify updates against the public key built into them |
+
+Before the build, the workflow checks the Apple credentials with a read-only `notarytool`
+call, and it refuses an expired Windows certificate or one without code-signing usage. After
+the build it verifies what it signed: `codesign`, `stapler` and `spctl` on macOS,
+`Get-AuthenticodeSignature` (with a timestamp) on Windows, and `cosign verify-blob` on every
+bundle. [Downloads](../downloads.md#verify-a-download) shows how users check a bundle.
 
 ---
 

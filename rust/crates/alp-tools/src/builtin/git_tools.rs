@@ -49,7 +49,25 @@ macro_rules! git_tool {
 
 git_tool!(GIT_STATUS_SPEC, "git_status", "Show git status", "status");
 git_tool!(GIT_DIFF_SPEC, "git_diff", "Show git diff", "diff");
-git_tool!(GIT_LOG_SPEC, "git_log", "Show git log", "log");
+
+static GIT_LOG_SPEC: LazyLock<ToolSpec> = LazyLock::new(|| ToolSpec {
+    name: "git_log".into(),
+    description: "Show git log".into(),
+    parameters: serde_json::json!({
+        "type": "object",
+        "properties": {
+            "cwd": { "type": "string", "description": "Repository directory (optional)" },
+            "count": { "type": "integer", "description": "Number of commits to show (default 10)" }
+        }
+    }),
+    category: "git".into(),
+    cost_estimate: 0.0,
+    latency_estimate: 0.0,
+    requires_confirmation: false,
+    timeout_seconds: 10.0,
+    required_capabilities: vec!["file:read".into()],
+    metadata: HashMap::new(),
+});
 
 pub struct GitStatusTool;
 impl BaseTool for GitStatusTool {
@@ -95,10 +113,70 @@ impl BaseTool for GitLogTool {
     }
     fn execute(&self, params: &Value) -> Result<ToolResult, ALPError> {
         let cwd = params["cwd"].as_str();
-        let n = params["n"].as_i64().unwrap_or(10);
-        match run_git(&["log", "--oneline", &format!("-{n}")], cwd) {
+        // `count` is the key the PyO3 binding, the rig adapter and the
+        // Python tool use; a non-integer or negative value keeps the default.
+        let count = params["count"].as_u64().unwrap_or(10);
+        match run_git(&["log", "--oneline", &format!("-{count}")], cwd) {
             Ok(output) => Ok(ToolResult::success("git_log", output)),
             Err(e) => Ok(ToolResult::failure("git_log", e)),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn git(dir: &std::path::Path, args: &[&str]) {
+        let status = Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?} failed");
+    }
+
+    #[test]
+    fn test_git_log_honours_count() {
+        let dir = tempfile::tempdir().unwrap();
+        git(dir.path(), &["init", "-q"]);
+        for message in ["one", "two", "three"] {
+            git(
+                dir.path(),
+                &[
+                    "-c",
+                    "user.name=ALP",
+                    "-c",
+                    "user.email=alp@example.invalid",
+                    "-c",
+                    "commit.gpgsign=false",
+                    "commit",
+                    "-q",
+                    "--allow-empty",
+                    "-m",
+                    message,
+                ],
+            );
+        }
+        let cwd = dir.path().to_str().unwrap();
+
+        let result = GitLogTool
+            .execute(&serde_json::json!({"cwd": cwd, "count": 2}))
+            .unwrap();
+        assert!(result.success, "{}", result.content);
+        assert_eq!(result.content.lines().count(), 2, "{}", result.content);
+
+        let default = GitLogTool
+            .execute(&serde_json::json!({"cwd": cwd}))
+            .unwrap();
+        assert_eq!(default.content.lines().count(), 3, "{}", default.content);
+    }
+
+    #[test]
+    fn test_git_log_spec_advertises_count() {
+        assert_eq!(
+            GitLogTool.spec().parameters["properties"]["count"]["type"],
+            "integer"
+        );
     }
 }

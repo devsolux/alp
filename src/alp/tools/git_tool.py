@@ -377,6 +377,16 @@ class GitLogTool(BaseTool):
         count = params.get("count", 10)
         oneline = params.get("oneline", True)
 
+        # ``count`` becomes the ``-<n>`` argument. Anything but a positive
+        # integer would let the caller inject a git option such as
+        # ``--output=<file>``, which overwrites an arbitrary file.
+        if isinstance(count, bool) or not isinstance(count, int) or count < 1:
+            return ToolResult(
+                tool_name="git_log",
+                content="count must be a positive integer.",
+                success=False,
+            )
+
         try:
             _rust = get_rust_module()
             output = _rust.GitLogTool().execute(repo_path, count)

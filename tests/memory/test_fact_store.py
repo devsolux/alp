@@ -311,6 +311,29 @@ def test_load_skips_malformed_lines(tmp_path):
     assert [f.text for f in store.list()] == ["good fact", "another good"]
 
 
+def test_load_skips_valid_json_that_is_not_a_fact(tmp_path):
+    # The file is meant to be hand-editable. A line that parses as JSON but
+    # is not an object, or carries a non-numeric created_at, used to raise
+    # from _load(), so opening the store and every later list()/add() failed.
+    # A bad timestamp keeps the fact: the next flush would otherwise drop it.
+    path = tmp_path / "facts.jsonl"
+    path.write_text(
+        '{"text": "good fact"}\n'
+        '"a bare string"\n'
+        "[1, 2]\n"
+        "42\n"
+        "null\n"
+        '{"text": "bad timestamp", "created_at": "yesterday"}\n'
+        '{"text": "another good", "created_at": 5}\n',
+        encoding="utf-8",
+    )
+    store = LocalFactStore(path)
+    facts = store.list()
+    assert [f.text for f in facts] == ["good fact", "bad timestamp", "another good"]
+    assert facts[1].created_at == 0.0
+    assert store.add("new fact", trust=TRUST_AUTO) is True
+
+
 def test_jsonl_round_trip_is_valid_json(tmp_path):
     path = tmp_path / "facts.jsonl"
     store = LocalFactStore(path)

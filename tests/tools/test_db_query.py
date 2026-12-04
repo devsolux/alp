@@ -281,3 +281,33 @@ class TestDatabaseQueryTool:
         assert "|" in result.content
         assert "short" in result.content
         assert "longer_column" in result.content
+
+
+class TestReadOnlyMultiStatement:
+    ESCAPE = (
+        "SELECT 1; COMMIT; SET SESSION CHARACTERISTICS AS TRANSACTION READ WRITE;"
+        " COMMIT; DROP TABLE accounts"
+    )
+
+    def test_postgres_multi_statement_never_reaches_the_server(self, monkeypatch):
+        import sys
+        import types
+        from unittest.mock import MagicMock
+
+        fake = types.ModuleType("psycopg2")
+        conn = MagicMock()
+        fake.connect = MagicMock(return_value=conn)
+        monkeypatch.setitem(sys.modules, "psycopg2", fake)
+
+        result = DatabaseQueryTool().execute(
+            query=self.ESCAPE, db_url="postgresql://u@db.example/app"
+        )
+
+        assert result.success is False
+        assert "blocked" in result.content.lower()
+        conn.cursor.return_value.execute.assert_not_called()
+
+    def test_single_statement_with_trailing_semicolon_still_allowed(self):
+        result = DatabaseQueryTool().execute(query="SELECT 1 AS one;")
+        assert result.success is True
+        assert "one" in result.content

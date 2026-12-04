@@ -100,9 +100,9 @@ impl PySimpleAgent {
         self.inner.accepts_tools()
     }
 
-    fn run(&self, input: &str) -> PyResult<PyAgentResult> {
-        let result = RUNTIME
-            .block_on(self.inner.run(input, None))
+    fn run(&self, py: Python<'_>, input: &str) -> PyResult<PyAgentResult> {
+        let result = py
+            .detach(|| RUNTIME.block_on(self.inner.run(input, None)))
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
         Ok(PyAgentResult {
             content: result.content,
@@ -151,9 +151,9 @@ impl PyOrchestratorAgent {
         self.inner.accepts_tools()
     }
 
-    fn run(&self, input: &str) -> PyResult<PyAgentResult> {
-        let result = RUNTIME
-            .block_on(self.inner.run(input, None))
+    fn run(&self, py: Python<'_>, input: &str) -> PyResult<PyAgentResult> {
+        let result = py
+            .detach(|| RUNTIME.block_on(self.inner.run(input, None)))
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
         Ok(PyAgentResult {
             content: result.content,
@@ -195,9 +195,9 @@ impl PyNativeReActAgent {
         self.inner.accepts_tools()
     }
 
-    fn run(&self, input: &str) -> PyResult<PyAgentResult> {
-        let result = RUNTIME
-            .block_on(self.inner.run(input, None))
+    fn run(&self, py: Python<'_>, input: &str) -> PyResult<PyAgentResult> {
+        let result = py
+            .detach(|| RUNTIME.block_on(self.inner.run(input, None)))
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
         Ok(PyAgentResult {
             content: result.content,
@@ -240,9 +240,9 @@ impl PyNativeOpenHandsAgent {
         self.inner.accepts_tools()
     }
 
-    fn run(&self, input: &str) -> PyResult<PyAgentResult> {
-        let result = RUNTIME
-            .block_on(self.inner.run(input, None))
+    fn run(&self, py: Python<'_>, input: &str) -> PyResult<PyAgentResult> {
+        let result = py
+            .detach(|| RUNTIME.block_on(self.inner.run(input, None)))
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
         Ok(PyAgentResult {
             content: result.content,
@@ -350,9 +350,9 @@ impl PyMonitorOperativeAgent {
         self.inner.accepts_tools()
     }
 
-    fn run(&self, input: &str) -> PyResult<PyAgentResult> {
-        let result = RUNTIME
-            .block_on(self.inner.run(input, None))
+    fn run(&self, py: Python<'_>, input: &str) -> PyResult<PyAgentResult> {
+        let result = py
+            .detach(|| RUNTIME.block_on(self.inner.run(input, None)))
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
         Ok(PyAgentResult {
             content: result.content,

@@ -8,6 +8,7 @@ from typing import Any
 from alp.tools.approval_store import (
     STATUS_APPROVED,
     STATUS_DENIED,
+    STATUS_PENDING,
     ApprovalStore,
     PendingAction,
 )
@@ -54,24 +55,36 @@ async def list_pending_approvals() -> dict[str, Any]:
     return {"actions": [_serialize(a) for a in actions], "count": len(actions)}
 
 
-@router.post("/v1/approvals/{action_id}/approve")
-async def approve_action(action_id: str) -> dict[str, Any]:
+def _decide(action_id: str, status: str) -> None:
+    """Record a decision, but only for an action that is still pending.
+
+    Expired, denied and executed actions are final. Flipping one to
+    ``approved`` would let ``ExecutePendingActionsTool`` run a stale action after
+    its TTL, run a denied one, or repeat an executed side effect.
+    """
     store = _get_store()
+    store.expire_stale()
     action = store.get_action(action_id)
     if action is None:
         raise HTTPException(status_code=404, detail="Action not found")
-    store.update_status(action_id, STATUS_APPROVED)
+    if action.status != STATUS_PENDING:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Action is already {action.status}",
+        )
+    store.update_status(action_id, status)
+
+
+@router.post("/v1/approvals/{action_id}/approve")
+async def approve_action(action_id: str) -> dict[str, Any]:
+    _decide(action_id, STATUS_APPROVED)
     logger.info("Action %s approved via UI", action_id)
     return {"status": "approved", "id": action_id}
 
 
 @router.post("/v1/approvals/{action_id}/deny")
 async def deny_action(action_id: str) -> dict[str, Any]:
-    store = _get_store()
-    action = store.get_action(action_id)
-    if action is None:
-        raise HTTPException(status_code=404, detail="Action not found")
-    store.update_status(action_id, STATUS_DENIED)
+    _decide(action_id, STATUS_DENIED)
     logger.info("Action %s denied via UI", action_id)
     return {"status": "denied", "id": action_id}
 

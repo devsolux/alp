@@ -2386,20 +2386,42 @@ def create_agent_manager_router(
 
     @tools_router.post("/{tool_name}/credentials")
     async def save_tool_credentials(tool_name: str, request: Request):
-        from alp.core.credentials import save_credential
+        from alp.core.credentials import TOOL_CREDENTIALS, save_credential
 
-        body = await request.json()
-        saved = []
+        try:
+            body = await request.json()
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Body must be JSON")
+        # Validate every entry before writing any, so one bad key cannot leave
+        # the earlier keys persisted behind a 500.
+        if not isinstance(body, dict):
+            raise HTTPException(
+                status_code=400, detail="Body must be an object of KEY: value"
+            )
+        allowed = TOOL_CREDENTIALS.get(tool_name, [])
+        for key, value in body.items():
+            if key not in allowed:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Unknown credential key '{key}' for tool '{tool_name}'",
+                )
+            if not isinstance(value, str) or not value.strip():
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Credential '{key}' must be a non-empty string",
+                )
         for key, value in body.items():
             save_credential(tool_name, key, value)
-            saved.append(key)
-        return {"saved": saved}
+        return {"saved": list(body)}
 
     @tools_router.delete("/{tool_name}/credentials/{key}")
     def remove_tool_credential(tool_name: str, key: str):
         from alp.core.credentials import delete_credential
 
-        delete_credential(tool_name, key)
+        try:
+            delete_credential(tool_name, key)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
         return {"deleted": key}
 
     @tools_router.get("/{tool_name}/credentials/status")

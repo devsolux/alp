@@ -152,12 +152,15 @@ describe('connectors-api sends the Bearer auth header', () => {
     expect(authHeaderSent()).toBe('Bearer sk-local-123');
   });
 
-  it('OAuth polling waits for a real connected state before resolving', async () => {
+  it('OAuth start is an authenticated POST and the popup gets the consent URL', async () => {
     vi.useFakeTimers();
-    const open = vi.fn();
+    const popup = { opener: {} as unknown, location: { href: 'about:blank' }, close: vi.fn() };
+    const open = vi.fn(() => popup);
     vi.stubGlobal('window', { open });
     try {
+      const consent = 'https://accounts.example/auth?state=abc';
       fetchMock
+        .mockResolvedValueOnce(okJson({ auth_url: consent }))
         .mockResolvedValueOnce(okJson({ connected: false }))
         .mockResolvedValueOnce(okJson({ connected: true }));
       const { startServerOAuth } = await freshConnectorsApi();
@@ -166,16 +169,46 @@ describe('connectors-api sends the Bearer auth header', () => {
       const flow = startServerOAuth('spotify').then(() => {
         resolved = true;
       });
+      // The popup opens before the first await, inside the user's click.
+      expect(open).toHaveBeenCalledWith('about:blank', '_blank', 'width=600,height=700');
+      await vi.advanceTimersByTimeAsync(0);
+      const [url, init] = fetchMock.mock.calls[0];
+      expect(String(url)).toContain('/v1/connectors/spotify/oauth/start');
+      expect(init?.method).toBe('POST');
+      expect(authHeaderSent()).toBe('Bearer sk-local-123');
+      expect(popup.location.href).toBe(consent);
+      expect(popup.opener).toBeNull();
+
       await vi.advanceTimersByTimeAsync(2000);
       expect(resolved).toBe(false);
       await vi.advanceTimersByTimeAsync(2000);
       await flow;
 
       expect(resolved).toBe(true);
-      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(fetchMock).toHaveBeenCalledTimes(3);
       expect(open).toHaveBeenCalledOnce();
     } finally {
       vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('OAuth start failure closes the empty popup and reports the server detail', async () => {
+    const popup = { opener: {} as unknown, location: { href: 'about:blank' }, close: vi.fn() };
+    vi.stubGlobal('window', { open: vi.fn(() => popup) });
+    try {
+      fetchMock.mockResolvedValueOnce(
+        new Response(JSON.stringify({ detail: 'No client credentials configured' }), {
+          status: 400,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      );
+      const { startServerOAuth } = await freshConnectorsApi();
+
+      await expect(startServerOAuth('gdrive')).rejects.toThrow('No client credentials configured');
+      expect(popup.close).toHaveBeenCalledOnce();
+      expect(popup.location.href).toBe('about:blank');
+    } finally {
       vi.unstubAllGlobals();
     }
   });

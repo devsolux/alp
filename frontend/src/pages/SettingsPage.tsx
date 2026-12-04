@@ -18,7 +18,8 @@ import {
   Brain,
   RefreshCw,
 } from 'lucide-react';
-import { useAppStore, type ThemeMode } from '../lib/store';
+import { toast } from 'sonner';
+import { conversationHistoryJson, parseConversationStore, useAppStore, type ThemeMode } from '../lib/store';
 import { deviceTimeZone, listTimeZones, resolveTimeZone, utcOffsetLabel } from '../lib/timezone';
 import {
   checkHealth,
@@ -409,8 +410,7 @@ export function SettingsPage() {
   };
 
   const handleExport = () => {
-    const data = localStorage.getItem('alp-conversations') || '{}';
-    const blob = new Blob([data], { type: 'application/json' });
+    const blob = new Blob([conversationHistoryJson()], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -428,14 +428,26 @@ export function SettingsPage() {
       if (!file) return;
       const reader = new FileReader();
       reader.onload = (ev) => {
+        // Validate before replacing the history: a malformed file must not
+        // become the stored history the app reads at every start.
+        let data: ReturnType<typeof parseConversationStore> = null;
         try {
-          const data = JSON.parse(ev.target?.result as string);
-          if (data.version === 1) {
-            localStorage.setItem('alp-conversations', JSON.stringify(data));
-            useAppStore.getState().loadConversations();
-            showSaved();
-          }
-        } catch {}
+          data = parseConversationStore(JSON.parse(String(ev.target?.result ?? '')));
+        } catch {
+          data = null;
+        }
+        if (!data) {
+          toast.error('This file is not an ALP conversation export.');
+          return;
+        }
+        try {
+          localStorage.setItem('alp-conversations', JSON.stringify(data));
+        } catch {
+          toast.error('Could not save the imported conversations: browser storage is full.');
+          return;
+        }
+        useAppStore.getState().loadConversations();
+        showSaved();
       };
       reader.readAsText(file);
     };

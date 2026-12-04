@@ -17,6 +17,7 @@ concurrency:
 jobs:
   tag:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write # create the tag ref
       actions: write # dispatch the downstream release workflows
@@ -89,10 +90,11 @@ jobs:
           TAG: ${{ steps.version.outputs.tag }}
         run: |
           set -euo pipefail
-          for workflow in pypi-publish.yml desktop.yml; do
-            echo "Dispatching ${workflow} @ ${TAG}"
-            gh workflow run "$workflow" --repo "$GITHUB_REPOSITORY" \
-              --ref "$TAG" -f tag="$TAG"
-          done
+          echo "Dispatching pypi-publish.yml @ ${TAG}"
+          gh workflow run pypi-publish.yml --repo "$GITHUB_REPOSITORY" \
+            --ref "$TAG" -f tag="$TAG"
+          # desktop.yml builds the ref it is dispatched on and takes no inputs.
+          echo "Dispatching desktop.yml @ ${TAG}"
+          gh workflow run desktop.yml --repo "$GITHUB_REPOSITORY" --ref "$TAG"
           echo "Dispatching docs.yml @ ${GITHUB_REF_NAME}"
           gh workflow run docs.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME"

@@ -3,6 +3,22 @@ import { transcribeAudio, fetchSpeechHealth } from '../lib/api';
 
 export type SpeechState = 'idle' | 'recording' | 'transcribing';
 
+/**
+ * Ends a capture without transcribing it: stops the recorder and every
+ * microphone track, so the OS microphone indicator goes off.
+ */
+export function releaseCapture(
+  recorder: MediaRecorder | null,
+  stream: MediaStream | null,
+): void {
+  if (recorder) {
+    recorder.ondataavailable = null;
+    recorder.onstop = null;
+    if (recorder.state !== 'inactive') recorder.stop();
+  }
+  stream?.getTracks().forEach((track) => track.stop());
+}
+
 export function useSpeech() {
   const [state, setState] = useState<SpeechState>('idle');
   const [error, setError] = useState<string | null>(null);
@@ -10,6 +26,18 @@ export function useSpeech() {
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const streamRef = useRef<MediaStream | null>(null);
+  const mountedRef = useRef(true);
+
+  // Leaving the chat while recording must not leave the microphone open.
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      releaseCapture(mediaRecorderRef.current, streamRef.current);
+      mediaRecorderRef.current = null;
+      streamRef.current = null;
+    };
+  }, []);
 
   // Check if speech backend is available on mount
   useEffect(() => {
@@ -26,8 +54,14 @@ export function useSpeech() {
       return;
     }
 
+    let stream: MediaStream | null = null;
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (!mountedRef.current) {
+        // Unmounted while the permission prompt was open.
+        releaseCapture(null, stream);
+        return;
+      }
       streamRef.current = stream;
 
       const recorder = new MediaRecorder(stream);
@@ -41,6 +75,9 @@ export function useSpeech() {
       mediaRecorderRef.current = recorder;
       setState('recording');
     } catch (err) {
+      // Access may have been granted before the recorder failed to start.
+      releaseCapture(null, stream);
+      streamRef.current = null;
       setError('Microphone access denied');
       setState('idle');
     }

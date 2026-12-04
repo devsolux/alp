@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from alp.a2a.protocol import (
     A2ARequest,
     A2AResponse,
@@ -221,3 +223,43 @@ class TestA2AServer:
             }
         )
         assert response["result"]["state"] == "failed"
+
+
+class TestA2AServerInvalidParams:
+    """Malformed remote params are a JSON-RPC -32602, not a raised exception."""
+
+    @pytest.mark.parametrize(
+        "params",
+        [
+            {"message": {"role": "user", "parts": []}},
+            {"message": "Hi"},
+            {"message": {"parts": ["Hi"]}},
+            {"message": {"parts": [{"text": 42}]}},
+            {"input": ["Hi"]},
+            ["Hi"],
+        ],
+    )
+    def test_task_send_rejects_malformed_params(self, params):
+        called: list[str] = []
+        server = A2AServer(AgentCard(name="Test"), handler=called.append)
+        response = server.handle_request(
+            {"jsonrpc": "2.0", "method": "tasks/send", "params": params, "id": "1"}
+        )
+        assert response["error"]["code"] == -32602
+        assert called == []
+
+    @pytest.mark.parametrize("method", ["tasks/get", "tasks/cancel"])
+    def test_task_lookup_rejects_non_object_params(self, method):
+        server = A2AServer(AgentCard(name="Test"), handler=lambda x: x)
+        response = server.handle_request(
+            {"jsonrpc": "2.0", "method": method, "params": ["id"], "id": "1"}
+        )
+        assert response["error"]["code"] == -32602
+
+    @pytest.mark.parametrize("method", ["tasks/get", "tasks/cancel"])
+    def test_task_lookup_rejects_unhashable_id(self, method):
+        server = A2AServer(AgentCard(name="Test"), handler=lambda x: x)
+        response = server.handle_request(
+            {"jsonrpc": "2.0", "method": method, "params": {"id": ["x"]}, "id": "1"}
+        )
+        assert response["error"]["code"] == -32602

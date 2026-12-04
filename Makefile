@@ -47,7 +47,7 @@ PY_TOOL     := uv run --no-project --python 3.13 python
 BANDIT_VERSION     := 1.9.4
 CARGO_DENY_VERSION := 0.21.0
 NPM_VERSION        := 11.21.3
-TRIVY_SKIP_DIRS    := .venv,.venv-py314,.pytest_cache,frontend/node_modules,rust/target,frontend/src-tauri/target,examples/cross_device_travel/target,site,.ci-reports
+TRIVY_SKIP_DIRS    := .venv,.venv-py314,.pytest_cache,frontend/node_modules,rust/target,frontend/src-tauri/target,examples/cross_device_travel/target,site,.ci-reports,.claude/worktrees
 
 IMAGE    ?= alp-validation:local
 PLATFORM ?=
@@ -265,7 +265,7 @@ ACT_FLAGS ?= --dryrun
 ACT_IMAGE ?= catthehacker/ubuntu:act-latest
 act: ## Simulate a release workflow with act (dry run unless ACT_FLAGS=)
 	act $(EVENT) -W $(WORKFLOW) --container-architecture linux/amd64 \
-	  -P ubuntu-latest=$(ACT_IMAGE) -P ubuntu-22.04=$(ACT_IMAGE) $(ACT_FLAGS)
+	  -P ubuntu-latest=$(ACT_IMAGE) -P ubuntu-24.04=$(ACT_IMAGE) $(ACT_FLAGS)
 
 dev-tag: ## Create the next vX.Y.Z.devN tag at HEAD (PUSH=1 pushes it and starts releases)
 	PUSH=$(PUSH) scripts/ci/dev-tag.sh
