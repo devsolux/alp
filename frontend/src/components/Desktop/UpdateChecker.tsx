@@ -1,3 +1,4 @@
+import { LocalizedText, useLocale, useTranslation } from '@/lib/i18n';
 import { useEffect } from 'react';
 import { isTauri } from '../../lib/api';
 import {
@@ -20,6 +21,8 @@ function updaterOffForDevelopment(): boolean {
  * downloaded until the user chooses to.
  */
 export function UpdateChecker() {
+  const t = useTranslation();
+  const locale = useLocale();
   const phase = useDesktopUpdate((s) => s.phase);
   const update = useDesktopUpdate((s) => s.update);
   const progress = useDesktopUpdate((s) => s.progress);
@@ -60,22 +63,27 @@ export function UpdateChecker() {
     >
       {phase === 'available' && update && (
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-          <span>ALP <strong className="font-semibold">{update.version}</strong> is available.</span>
+          <span>
+            <LocalizedText
+              message="ALP {version} is available."
+              slots={{ version: <bdi className="font-semibold">{update.version}</bdi> }}
+            />
+          </span>
           <div className="flex items-center gap-2">
-            <Button size="sm" onClick={() => void install()}>Download and Install</Button>
-            <Button variant="outline" size="sm" onClick={dismiss}>Later</Button>
-            <Button variant="ghost" size="sm" onClick={turnOffChecks}>Turn Off Automatic Checks</Button>
+            <Button size="sm" onClick={() => void install()}>{t('Download and Install')}</Button>
+            <Button variant="outline" size="sm" onClick={dismiss}>{t('Later')}</Button>
+            <Button variant="ghost" size="sm" onClick={turnOffChecks}>{t('Turn Off Automatic Checks')}</Button>
           </div>
         </div>
       )}
 
       {phase === 'downloading' && (
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-          <span>Downloading the update…</span>
+          <span>{t('Downloading the update…')}</span>
           <div className="flex flex-1 items-center justify-end gap-3">
             <div
               role="progressbar"
-              aria-label="Update download"
+              aria-label={t('Update download')}
               aria-valuemin={0}
               aria-valuemax={100}
               aria-valuenow={progress ?? undefined}
@@ -87,8 +95,8 @@ export function UpdateChecker() {
               />
             </div>
             {/* The percentage is for sighted users; the progress bar reports it to screen readers. */}
-            <span aria-hidden="true" className="w-10 text-right text-xs text-fg-2 tabular-nums">
-              {progress === null ? '' : `${progress}%`}
+            <span aria-hidden="true" className="w-10 text-end text-xs text-fg-2 tabular-nums">
+              {progress === null ? '' : (progress / 100).toLocaleString(locale, { style: 'percent' })}
             </span>
           </div>
         </div>
@@ -96,10 +104,10 @@ export function UpdateChecker() {
 
       {phase === 'ready' && (
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-          <span className="text-positive">The update is installed. Relaunch ALP to finish.</span>
+          <span className="text-positive">{t('The update is installed. Relaunch ALP to finish.')}</span>
           <div className="flex items-center gap-2">
-            <Button size="sm" onClick={() => void relaunch()}>Relaunch Now</Button>
-            <Button variant="outline" size="sm" onClick={dismiss}>Later</Button>
+            <Button size="sm" onClick={() => void relaunch()}>{t('Relaunch Now')}</Button>
+            <Button variant="outline" size="sm" onClick={dismiss}>{t('Later')}</Button>
           </div>
         </div>
       )}
@@ -107,10 +115,13 @@ export function UpdateChecker() {
       {phase === 'error' && (
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
           <span className="text-danger select-text">
-            Couldn’t finish the update. {error}
+            {/* t(error) translates the app's own messages (see desktop-update.ts); the shell's pass through. */}
+            {error
+              ? t('Couldn’t finish the update. {1}', { 1: t(error) })
+              : t('Couldn’t finish the update.')}
           </span>
           <div className="flex items-center gap-2">
-            <Button variant="outline" size="sm" onClick={dismiss}>Dismiss</Button>
+            <Button variant="outline" size="sm" onClick={dismiss}>{t('Dismiss')}</Button>
           </div>
         </div>
       )}

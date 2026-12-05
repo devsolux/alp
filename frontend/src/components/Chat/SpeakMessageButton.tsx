@@ -1,3 +1,4 @@
+import { useTranslation } from '@/lib/i18n';
 import { Volume2, Square } from 'lucide-react';
 import { useTts } from '../../hooks/useTts';
 import { useAppStore } from '../../lib/store';
@@ -9,6 +10,7 @@ interface Props {
 
 /** Reads one assistant message aloud through the server's TTS backend. */
 export function SpeakMessageButton({ messageId, content }: Props) {
+  const t = useTranslation();
   const voiceOutputEnabled = useAppStore((s) => s.settings.voiceOutputEnabled);
   const { speak, stop, speakingId, available, state, error, errorId } = useTts();
 
@@ -18,7 +20,8 @@ export function SpeakMessageButton({ messageId, content }: Props) {
   // that utterance is this message.
   const isMine = speakingId === messageId;
   const busy = isMine && (state === 'loading' || state === 'speaking');
-  const messageError = errorId === messageId ? error : null;
+  // The store keeps English, so a language change also changes the message.
+  const messageError = errorId === messageId && error ? t(error) : null;
 
   return (
     <>
@@ -29,12 +32,12 @@ export function SpeakMessageButton({ messageId, content }: Props) {
         title={
           messageError ||
           (isMine && state === 'loading'
-            ? 'Preparing audio…'
+            ? t('Preparing audio…')
             : isMine && state === 'speaking'
-              ? 'Stop'
-              : 'Read aloud')
+              ? t('Stop')
+              : t('Read aloud'))
         }
-        aria-label={busy ? 'Stop reading message' : 'Read message aloud'}
+        aria-label={busy ? t('Stop reading message') : t('Read message aloud')}
       >
         {busy ? <Square size={14} aria-hidden="true" /> : <Volume2 size={15} aria-hidden="true" />}
       </button>

@@ -1,3 +1,4 @@
+import { useTranslation } from '@/lib/i18n';
 import { Loader2, Mic, Square } from 'lucide-react';
 import type { SpeechState } from '../../hooks/useSpeech';
 import { cn } from '../../lib/utils';
@@ -10,18 +11,19 @@ interface MicButtonProps {
 }
 
 export function MicButton({ state, onClick, disabled, reason }: MicButtonProps) {
+  const t = useTranslation();
   const label =
     reason === 'not-enabled'
-      ? 'Voice input is off. Turn it on in Settings.'
+      ? t('Voice input is off. Turn it on in Settings.')
       : reason === 'no-backend'
-        ? 'Voice input needs a speech backend. Set one up in Settings.'
+        ? t('Voice input needs a speech backend. Set one up in Settings.')
         : reason === 'streaming'
-          ? 'Voice input is available when the answer finishes'
+          ? t('Voice input is available when the answer finishes')
           : state === 'recording'
-            ? 'Stop recording'
+            ? t('Stop recording')
             : state === 'transcribing'
-              ? 'Transcribing…'
-              : 'Dictate a message';
+              ? t('Transcribing…')
+              : t('Dictate a message');
 
   const isInactive = disabled || state === 'transcribing';
   const recording = state === 'recording';

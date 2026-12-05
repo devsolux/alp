@@ -1,3 +1,4 @@
+import { useTranslation } from '@/lib/i18n';
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { Loader2, CheckCircle2, XCircle, Cpu, Server, Database } from 'lucide-react';
 import {
@@ -11,6 +12,7 @@ import { useAppStore } from '../lib/store';
 import { isEmbedOnlyModel } from '../lib/model-capabilities';
 import { InferenceRecoveryButton, InferenceSourceSetup } from './InferenceSourceSetup';
 import { AppIcon } from '@/components/AppIcon';
+import { SetupLanguageSelect } from '@/components/LanguageSelect';
 
 const STEPS = [
   { key: 'ollama_ready', label: 'Inference Engine', icon: Cpu, detail: 'Starting Ollama…' },
@@ -39,6 +41,7 @@ function StepRow({
   active: boolean;
   detail: string;
 }) {
+  const t = useTranslation();
   return (
     <li
       aria-current={active ? 'step' : undefined}
@@ -55,9 +58,9 @@ function StepRow({
         <Icon size={18} />
       </div>
       <div className="min-w-0 flex-1">
-        <div className="text-sm font-medium text-fg">{label}</div>
+        <div className="text-sm font-medium text-fg">{t(label)}</div>
         <div className="truncate text-xs text-fg-2">
-          {done ? 'Ready' : active ? detail : 'Waiting'}
+          {done ? t('Ready') : active ? t(detail) : t('Waiting')}
         </div>
       </div>
       <div className="shrink-0" aria-hidden="true">
@@ -74,6 +77,7 @@ function StepRow({
 }
 
 export function SetupScreen({ onReady }: { onReady: () => void }) {
+  const t = useTranslation();
   const [status, setStatus] = useState<SetupStatus | null>(null);
   const [statusChecked, setStatusChecked] = useState(false);
   const [setupInitiated, setSetupInitiated] = useState(false);
@@ -170,20 +174,21 @@ export function SetupScreen({ onReady }: { onReady: () => void }) {
           <h1 className="mb-1 text-2xl font-bold text-fg">ALP</h1>
           <p className="text-sm text-fg-2">
             {!statusChecked
-              ? 'Checking your saved setup…'
+              ? t('Checking your saved setup…')
               : status?.source === 'custom'
-                ? 'Connecting to your AI server…'
-                : 'Setting up your local AI…'}
+                ? t('Connecting to your AI server…')
+                : t('Setting up your local AI…')}
           </p>
+          <SetupLanguageSelect />
         </div>
 
         {/* Announces each step once, not every detail update. */}
         <p role="status" className="sr-only">
-          {activeLabel ? `${activeLabel}: in progress` : readyCount === 3 ? 'Setup complete' : ''}
+          {activeLabel ? t('{1}: in progress', { 1: t(activeLabel) }) : readyCount === 3 ? t('Setup complete') : ''}
         </p>
 
         {/* Steps */}
-        <ol aria-label="Setup steps" className="mb-8 flex flex-col gap-2">
+        <ol aria-label={t('Setup steps')} className="mb-8 flex flex-col gap-2">
           {steps.map((step) => (
             <StepRow
               key={step.key}
@@ -228,11 +233,11 @@ export function SetupScreen({ onReady }: { onReady: () => void }) {
         {!status?.error && (
           <div
             role="progressbar"
-            aria-label="Setup progress"
+            aria-label={t('Setup progress')}
             aria-valuemin={0}
             aria-valuemax={3}
             aria-valuenow={readyCount}
-            aria-valuetext={`${readyCount} of 3 steps ready`}
+            aria-valuetext={t('{1} of 3 steps ready', { 1: readyCount })}
             className="mt-4 h-1 overflow-hidden rounded-full bg-fill-2"
           >
             <div

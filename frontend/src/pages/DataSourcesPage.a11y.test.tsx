@@ -39,6 +39,16 @@ function tagsWith(html: string, attribute: string): string[] {
   return html.match(new RegExp(`<[a-z]+[^>]*\\s${attribute}[^>]*>`, 'g')) ?? [];
 }
 
+/** The text a sighted reader sees, without markup. */
+function textOf(html: string): string {
+  return html.replace(/<[^>]+>/g, '');
+}
+
+/** The button with this accessible name (aria-label) and visible label. */
+function buttonNamed(name: string, label: string): RegExp {
+  return new RegExp(`<button(?=[^>]*\\saria-label="${name}")[^>]*>${label}</button>`);
+}
+
 describe('Data Sources page', () => {
   it('exposes the sections as a keyboard tab list', () => {
     const html = renderPage([]);
@@ -62,8 +72,9 @@ describe('Data Sources page', () => {
       { connector_id: 'gmail_imap', display_name: 'Gmail', connected: true, chunks: 0, auth_type: 'oauth' },
     ]);
 
-    expect(html).toMatch(/>Disconnect<span class="sr-only"> Gmail<\/span><\/button>/);
-    expect(html).toMatch(/>Sync Now<span class="sr-only"> Gmail<\/span><\/button>/);
+    // One translatable name per button, which starts with the visible label.
+    expect(html).toMatch(buttonNamed('Disconnect Gmail', 'Disconnect'));
+    expect(html).toMatch(buttonNamed('Sync Now for Gmail', 'Sync Now'));
     expect(html).toMatch(/<h2[^>]*>.*Connected · 1<\/h2>/);
   });
 
@@ -122,6 +133,23 @@ describe('SyncStatusDisplay progress', () => {
     );
 
     expect(html).not.toContain('role="progressbar"');
-    expect(html).toContain('250 emails');
+    expect(textOf(html)).toContain('Indexed 250 emails (building corpus) · Still indexing…');
+  });
+
+  // Regression: the label and the error were joined without a space.
+  it('separates the sync error from its label and names the retry button', () => {
+    const html = renderToStaticMarkup(
+      <SyncStatusDisplay
+        chunks={0}
+        sync={{ ...idle, error: 'IMAP login failed' }}
+        unitLabel="emails"
+        connectorId="gmail_imap"
+        sourceName="Gmail"
+        onSyncTriggered={() => {}}
+      />,
+    );
+
+    expect(textOf(html)).toContain('Sync failed: IMAP login failed');
+    expect(html).toMatch(buttonNamed('Retry Sync for Gmail', 'Retry Sync'));
   });
 });

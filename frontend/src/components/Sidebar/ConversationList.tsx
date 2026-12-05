@@ -1,3 +1,5 @@
+import { useLocale, useTranslation } from '@/lib/i18n';
+import { displayChatTitle } from '@/lib/locale';
 import { Trash2 } from 'lucide-react';
 import { useNavigate } from 'react-router';
 import { toast } from 'sonner';
@@ -25,14 +27,19 @@ export function groupConversations(conversations: Conversation[], now: number = 
     { label: 'Older', items: [] },
   ];
   for (const conv of conversations) {
-    const t = conv.updatedAt;
-    const index = t >= today ? 0 : t >= today - day ? 1 : t >= today - 7 * day ? 2 : t >= today - 30 * day ? 3 : 4;
+    const timestamp = conv.updatedAt;
+    const index = timestamp >= today ? 0
+      : timestamp >= today - day ? 1
+      : timestamp >= today - 7 * day ? 2
+      : timestamp >= today - 30 * day ? 3 : 4;
     buckets[index].items.push(conv);
   }
   return buckets.filter((b) => b.items.length > 0);
 }
 
 export function ConversationList({ searchQuery }: Props) {
+  const t = useTranslation();
+  const locale = useLocale();
   const navigate = useNavigate();
   const conversations = useAppStore((s) => s.conversations);
   const activeId = useAppStore((s) => s.activeId);
@@ -43,15 +50,17 @@ export function ConversationList({ searchQuery }: Props) {
   const deleteConversation = useAppStore((s) => s.deleteConversation);
   const restoreConversation = useAppStore((s) => s.restoreConversation);
 
-  const query = searchQuery.trim().toLowerCase();
+  const titleOf = (conv: Conversation) => displayChatTitle(conv.title, conv.messages.length === 0, t);
+  const normalize = (text: string) => text.normalize().toLocaleLowerCase(locale);
+  const query = normalize(searchQuery.trim());
   const filtered = query
-    ? conversations.filter((c) => c.title.toLowerCase().includes(query))
+    ? conversations.filter((conv) => normalize(titleOf(conv)).includes(query))
     : conversations;
 
   if (filtered.length === 0) {
     return (
       <p className="px-3 py-6 text-center text-callout text-fg-3">
-        {query ? 'No chats match your search.' : 'Your chats will appear here.'}
+        {query ? t('No chats match your search.') : t('Your chats will appear here.')}
       </p>
     );
   }
@@ -60,10 +69,10 @@ export function ConversationList({ searchQuery }: Props) {
   const handleDelete = (conv: Conversation) => {
     const wasActive = conv.id === activeId;
     deleteConversation(conv.id);
-    toast('Chat deleted', {
-      description: conv.title,
+    toast(t('Chat deleted'), {
+      description: titleOf(conv),
       action: {
-        label: 'Undo',
+        label: t('Undo'),
         onClick: () => restoreConversation(conv, wasActive),
       },
     });
@@ -72,8 +81,8 @@ export function ConversationList({ searchQuery }: Props) {
   return (
     <div className="flex flex-col gap-3 py-1">
       {groupConversations(filtered).map((group) => (
-        <section key={group.label} aria-label={group.label}>
-          <h3 className="px-2.5 pb-1 text-footnote font-medium text-fg-3">{group.label}</h3>
+        <section key={group.label} aria-label={t(group.label)}>
+          <h3 className="px-2.5 pb-1 text-footnote font-medium text-fg-3">{t(group.label)}</h3>
           <ul className="flex flex-col gap-px">
             {group.items.map((conv) => {
               const isActive = conv.id === activeId;
@@ -95,24 +104,24 @@ export function ConversationList({ searchQuery }: Props) {
                     }}
                     aria-current={isActive ? 'page' : undefined}
                     className={cn(
-                      'flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md pr-8 pl-2.5 text-left text-sm',
+                      'flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md pe-8 ps-2.5 text-start text-sm',
                       isActive ? 'font-medium text-fg' : 'text-fg-2',
                     )}
                   >
                     {isStreaming && (
                       <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-tint" aria-hidden="true" />
                     )}
-                    <span className="truncate">{conv.title}</span>
-                    {isStreaming && <span className="sr-only"> (responding)</span>}
+                    <bdi className="truncate">{titleOf(conv)}</bdi>
+                    {isStreaming && <span className="sr-only"> {t('(responding)')}</span>}
                   </button>
                   <button
                     type="button"
                     onClick={() => handleDelete(conv)}
                     disabled={isStreaming}
-                    aria-label={`Delete “${conv.title}”`}
-                    title={isStreaming ? 'Stop generating before deleting this chat' : 'Delete chat'}
+                    aria-label={t('Delete “{1}”', { 1: titleOf(conv) })}
+                    title={isStreaming ? t('Stop generating before deleting this chat') : t('Delete chat')}
                     className={cn(
-                      'absolute right-1 inline-flex size-6 items-center justify-center rounded text-fg-3 transition-opacity hover:bg-fill-2 hover:text-danger',
+                      'absolute end-1 inline-flex size-6 items-center justify-center rounded text-fg-3 transition-opacity hover:bg-fill-2 hover:text-danger',
                       'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100',
                       'disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-fg-3',
                     )}

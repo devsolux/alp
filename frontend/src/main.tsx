@@ -5,6 +5,9 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import App from './App';
 import { initApiBase } from './lib/api';
 import { applyTextSize, applyTheme, type TextSize, type ThemeMode } from './lib/theme';
+import { LanguageProvider } from '@/lib/i18n';
+import { applyDocumentLocale, resolveLocale } from '@/lib/locale';
+import { useAppStore } from '@/lib/store';
 import { MotionConfig } from 'motion/react';
 import './index.css';
 
@@ -24,6 +27,7 @@ function applyInitialAppearance() {
 }
 
 applyInitialAppearance();
+applyDocumentLocale(document.documentElement, resolveLocale(useAppStore.getState().settings.language));
 
 // Fetch the API base URL from the Tauri backend before rendering.
 // This ensures ALP_PORT is defined in one place (the Rust backend).
@@ -31,13 +35,15 @@ applyInitialAppearance();
 initApiBase().finally(() => {
   createRoot(document.getElementById('root')!).render(
     <StrictMode>
-      <ErrorBoundary>
-        <MotionConfig reducedMotion="user">
-          <BrowserRouter>
-            <App />
-          </BrowserRouter>
-        </MotionConfig>
-      </ErrorBoundary>
+      <LanguageProvider>
+        <ErrorBoundary>
+          <MotionConfig reducedMotion="user">
+            <BrowserRouter>
+              <App />
+            </BrowserRouter>
+          </MotionConfig>
+        </ErrorBoundary>
+      </LanguageProvider>
     </StrictMode>,
   );
 });

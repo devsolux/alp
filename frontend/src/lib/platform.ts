@@ -33,3 +33,19 @@ export function shortcutLabel(key: string, opts: { shift?: boolean; platform?: s
 export function hasModKey(e: { metaKey: boolean; ctrlKey: boolean }, platform?: string): boolean {
   return isMacPlatform(platform) ? e.metaKey : e.ctrlKey;
 }
+
+const PUNCTUATION_CODES: Readonly<Record<string, string>> = { Comma: ',', Period: '.' };
+
+/**
+ * Retain letter, comma and period shortcuts on layouts whose keys produce non-Latin letters,
+ * such as Russian (б and ю sit on the comma and period keys) or Arabic.
+ */
+export function shortcutKey(event: Pick<KeyboardEvent, 'key' | 'code'>): string {
+  if (/^\p{L}$/u.test(event.key) && !/^[a-z]$/i.test(event.key)) {
+    if (/^Key[A-Z]$/.test(event.code)) return event.code.slice(3).toLowerCase();
+    if (Object.prototype.hasOwnProperty.call(PUNCTUATION_CODES, event.code)) {
+      return PUNCTUATION_CODES[event.code];
+    }
+  }
+  return event.key.toLowerCase();
+}

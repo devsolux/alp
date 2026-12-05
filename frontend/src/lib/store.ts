@@ -18,6 +18,7 @@ import type {
 import type { ManagedAgent } from './api';
 import { isEmbedOnlyModel } from './model-capabilities';
 import type { TextSize, ThemeMode } from './theme';
+import { resolveLocale, translator, type LanguagePreference } from '@/lib/locale';
 
 export interface CachedConnector {
   connector_id: string;
@@ -102,7 +103,8 @@ export function parseConversationStore(value: unknown): ConversationStore | null
     if (id === '__proto__' || !isRecord(raw) || !Array.isArray(raw.messages)) continue;
     conversations[id] = {
       id,
-      title: typeof raw.title === 'string' ? raw.title : 'Untitled chat',
+      // An empty title reads as "Untitled chat" in the interface language (displayChatTitle).
+      title: typeof raw.title === 'string' ? raw.title : '',
       createdAt: typeof raw.createdAt === 'number' ? raw.createdAt : 0,
       updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : 0,
       model: typeof raw.model === 'string' ? raw.model : 'default',
@@ -123,9 +125,10 @@ export function parseConversationStore(value: unknown): ConversationStore | null
 let unsavedConversations: string | null = null;
 
 function warnHistoryNotSaved(): void {
-  toast.error('Chat history is full, so new messages are not being saved.', {
+  const t = translator(resolveLocale(useAppStore.getState().settings.language));
+  toast.error(t('Chat history is full, so new messages are not being saved.'), {
     id: 'alp-history-storage-full',
-    description: 'Export your conversations in Settings, then clear old ones.',
+    description: t('Export your conversations in Settings, then clear old ones.'),
     duration: 10000,
   });
 }
@@ -159,6 +162,7 @@ function saveConversations(store: ConversationStore): void {
 
 
 interface Settings {
+  language: LanguagePreference;
   theme: ThemeMode;
   apiUrl: string;
   // Local server API key (ALP_API_KEY). Sent as a Bearer token on
@@ -179,6 +183,7 @@ interface Settings {
 
 function loadSettings(): Settings {
   const defaults: Settings = {
+    language: 'system',
     theme: 'system',
     apiUrl: '',
     apiKey: '',
@@ -195,7 +200,14 @@ function loadSettings(): Settings {
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
     if (!raw) return defaults;
-    return { ...defaults, ...JSON.parse(raw) };
+    const stored = JSON.parse(raw);
+    return {
+      ...defaults,
+      ...stored,
+      language: stored?.language === undefined || stored.language === 'system'
+        ? 'system'
+        : resolveLocale(stored.language),
+    };
   } catch {
     return defaults;
   }
@@ -402,9 +414,11 @@ export const useAppStore = create<AppState>((set, get) => {
         const existing = store.conversations[overlay.id];
         // Only update if the overlay has newer/more messages
         if (existing && existing.messages.length >= messages.length) return;
+        // The title is saved, so it takes the language in use when the chat arrives.
+        const t = translator(resolveLocale(get().settings.language));
         store.conversations[overlay.id] = {
           id: overlay.id,
-          title: typeof overlay.title === 'string' && overlay.title ? overlay.title : 'Overlay chat',
+          title: typeof overlay.title === 'string' && overlay.title ? overlay.title : t('Overlay chat'),
           createdAt: typeof overlay.createdAt === 'number' ? overlay.createdAt : Date.now(),
           updatedAt: typeof overlay.updatedAt === 'number' ? overlay.updatedAt : Date.now(),
           model: typeof overlay.model === 'string' && overlay.model ? overlay.model : 'default',
@@ -508,13 +522,12 @@ export const useAppStore = create<AppState>((set, get) => {
       const store = loadConversations();
       const conv = store.conversations[conversationId];
       if (!conv) return;
+      if (message.role === 'user' && conv.title === 'New chat' && !conv.messages.some((item) => item.role === 'user')) {
+        const characters = Array.from(message.content);
+        conv.title = characters.slice(0, 50).join('') + (characters.length > 50 ? '...' : '');
+      }
       conv.messages.push(message);
       conv.updatedAt = Date.now();
-      if (message.role === 'user' && conv.title === 'New chat') {
-        conv.title =
-          message.content.slice(0, 50) +
-          (message.content.length > 50 ? '...' : '');
-      }
       saveConversations(store);
       const conversations = Object.values(store.conversations).sort(
         (a, b) => b.updatedAt - a.updatedAt,

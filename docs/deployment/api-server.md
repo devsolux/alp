@@ -234,6 +234,13 @@ HTTP 503:
 
 Serves the built-in Savings Dashboard, an HTML page that displays real-time statistics on inference calls served locally and estimated cost savings compared to cloud API providers. The dashboard auto-refreshes every 5 seconds by polling the `/v1/savings` endpoint.
 
+### `POST /v1/speech/transcribe`
+
+Upload an audio `file` as multipart form data. An optional text field named
+`language` overrides the server's `[speech].language` setting. If both are
+empty, the speech backend detects the language. Supported codes depend on
+the configured backend.
+
 ### `GET /v1/channels`
 
 List registered channel backends and their connection status.

@@ -1,3 +1,6 @@
+import { LocalizedText, useLocale, useTranslation } from '@/lib/i18n';
+import { InlineConnectForm } from '@/components/setup/ConnectorForm';
+import { localeDirection, logicalArrowKey, relativeTime, type Locale, type Translate } from '@/lib/locale';
 import { useEffect, useState, useCallback, useId, useRef } from 'react';
 import type { KeyboardEvent, ReactNode } from 'react';
 import ReactMarkdown from 'react-markdown';
@@ -122,9 +125,10 @@ function statusLabel(status: string): string {
 }
 
 function StatusBadge({ status }: { status: string }) {
+  const t = useTranslation();
   return (
     <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${statusTone(status).badge}`}>
-      {statusLabel(status)}
+      {t(statusLabel(status))}
     </span>
   );
 }
@@ -159,70 +163,96 @@ function LiveMessage({
   );
 }
 
-function formatCost(cost?: number): string {
+/** A US dollar amount in the reader's number format. Costs and budgets are in USD. */
+export function formatUsd(amount: number, locale: Locale, maximumFractionDigits = 4): string {
+  return new Intl.NumberFormat(locale, {
+    style: 'currency',
+    currency: 'USD',
+    minimumFractionDigits: Math.min(2, maximumFractionDigits),
+    maximumFractionDigits,
+  }).format(amount);
+}
+
+export function formatCost(cost: number | null | undefined, locale: Locale): string {
   if (cost === undefined || cost === null) return '—';
-  return `$${cost.toFixed(4)}`;
+  return formatUsd(cost, locale);
 }
 
-function formatRelativeTime(ts?: number | null): string {
-  if (!ts) return 'Never';
-  const diff = Date.now() - ts * 1000;
-  const mins = Math.floor(diff / 60000);
-  if (mins < 1) return 'Just now';
-  if (mins < 60) return `${mins}m ago`;
-  const hours = Math.floor(mins / 60);
-  if (hours < 24) return `${hours}h ago`;
-  return `${Math.floor(hours / 24)}d ago`;
+/** A duration such as "1.5s" or "1,5 sn.", to one decimal place. */
+export function formatSeconds(seconds: number, locale: Locale): string {
+  return new Intl.NumberFormat(locale, {
+    style: 'unit',
+    unit: 'second',
+    unitDisplay: 'narrow',
+    minimumFractionDigits: 1,
+    maximumFractionDigits: 1,
+  }).format(seconds);
 }
 
-function formatSchedule(type?: string, value?: string): string {
-  if (!type || type === 'manual') return 'Manual';
-  if (type === 'cron' && value) {
-    // Try to display human-readable for common cron patterns
-    const parts = value.trim().split(/\s+/);
-    if (parts.length === 5) {
-      const [min, hour, , , dow] = parts;
-      const hourNum = parseInt(hour, 10);
-      const formatHour = (h: number) => {
-        if (h === 0) return '12:00 AM';
-        if (h < 12) return `${h}:00 AM`;
-        if (h === 12) return '12:00 PM';
-        return `${h - 12}:00 PM`;
-      };
-      // Daily pattern: 0 H * * *
-      if (min === '0' && !isNaN(hourNum) && parts[2] === '*' && parts[3] === '*' && dow === '*') {
-        return `Daily at ${formatHour(hourNum)}`;
-      }
-      // Weekly pattern: 0 H * * days
-      if (min === '0' && !isNaN(hourNum) && parts[2] === '*' && parts[3] === '*' && dow !== '*') {
-        const DAY_NAMES: Record<string, string> = { '1': 'Mon', '2': 'Tue', '3': 'Wed', '4': 'Thu', '5': 'Fri', '6': 'Sat', '7': 'Sun' };
-        const dayList = dow.split(',').map(d => DAY_NAMES[d] || d).join(', ');
-        return `Weekly on ${dayList} at ${formatHour(hourNum)}`;
-      }
-    }
-    return `Cron: ${value}`;
+/** How many items a data source has synced, in the source's own unit. */
+export function formatSyncedCount(count: number, unit: string | undefined, t: Translate): string {
+  switch (unit) {
+    case 'documents': return t.plural(count, '{1} document', '{1} documents');
+    case 'emails': return t.plural(count, '{1} email', '{1} emails');
+    case 'messages': return t.plural(count, '{1} message', '{1} messages');
+    case 'pages': return t.plural(count, '{1} page', '{1} pages');
+    case 'meeting notes': return t.plural(count, '{1} meeting note', '{1} meeting notes');
+    case 'notes': return t.plural(count, '{1} note', '{1} notes');
+    case 'files': return t.plural(count, '{1} file', '{1} files');
+    case 'events': return t.plural(count, '{1} event', '{1} events');
+    case 'contacts': return t.plural(count, '{1} contact', '{1} contacts');
+    default: return t.plural(count, '{1} item', '{1} items');
   }
-  if (type === 'cron') return 'Cron';
-  if (type === 'interval' && value) {
-    const total = parseInt(value);
-    if (!isNaN(total) && total > 0) {
-      const h = Math.floor(total / 3600);
-      const m = Math.floor((total % 3600) / 60);
-      const s = total % 60;
-      const parts: string[] = [];
-      if (h > 0) parts.push(`${h}h`);
-      if (m > 0) parts.push(`${m}m`);
-      if (s > 0) parts.push(`${s}s`);
-      return `Every ${parts.join(' ') || '0s'}`;
-    }
-    return `Every ${value}`;
-  }
-  return type || 'Manual';
 }
 
-function formatAgentSchedule(agent: ManagedAgent): string {
+function formatRelativeTime(ts: number | null | undefined, locale: Locale, t: Translate): string {
+  return ts ? relativeTime(ts * 1000, locale) : t('Never');
+}
+
+function formatScheduleHour(hour: number, locale: Locale): string {
+  return new Date(Date.UTC(2020, 0, 1, hour)).toLocaleTimeString(locale, {
+    hour: 'numeric', minute: '2-digit', timeZone: 'UTC',
+  });
+}
+
+function formatWeekday(day: number, locale: Locale, width: 'short' | 'long'): string {
+  // January 4, 2021 was a Monday. Sunday has cron value 0 or 7.
+  const date = new Date(Date.UTC(2021, 0, 4 + (day || 7) - 1));
+  return date.toLocaleDateString(locale, { weekday: width, timeZone: 'UTC' });
+}
+
+function formatAgentSchedule(agent: ManagedAgent, locale: Locale, t: Translate): string {
   const { type, value } = getAgentSchedule(agent);
-  return formatSchedule(type, value);
+  if (!type || type === 'manual') return t('Manual');
+  if (type === 'cron' && value) {
+    const [minute, hour, day, month, weekday, ...rest] = value.trim().split(/\s+/);
+    const singleHour = /^(?:[01]?\d|2[0-3])$/.test(hour ?? '');
+    if (minute === '0' && singleHour && day === '*' && month === '*' && rest.length === 0) {
+      const hourLabel = formatScheduleHour(Number(hour), locale);
+      if (weekday === '*') return t('Daily at {1}', { 1: hourLabel });
+      if (/^[0-7](?:,[0-7])*$/.test(weekday ?? '')) {
+        const weekdays = weekday.split(',').map((item) => formatWeekday(Number(item), locale, 'short'));
+        const days = weekdays.join(locale === 'ar' ? '، ' : ', ');
+        return t('Weekly on {1} at {2}', { 1: days, 2: hourLabel });
+      }
+    }
+    return t('Cron: {1}', { 1: value });
+  }
+  if (type === 'interval' && value) {
+    const total = Number.parseInt(value, 10);
+    if (total > 0) {
+      const hours = Math.floor(total / 3600);
+      const minutes = Math.floor((total % 3600) / 60);
+      const seconds = total % 60;
+      const parts: string[] = [];
+      if (hours > 0) parts.push(t('{1} h', { 1: hours }));
+      if (minutes > 0) parts.push(t('{1} min', { 1: minutes }));
+      if (seconds > 0) parts.push(t('{1} s', { 1: seconds }));
+      return t('Every {1}', { 1: parts.join(' ') });
+    }
+    return t('Every {1}', { 1: value });
+  }
+  return type === 'cron' ? t('Cron') : type;
 }
 
 // ---------------------------------------------------------------------------
@@ -346,8 +376,9 @@ const CHECK_SERVER = 'Check that the ALP server is running, then try again.';
 /**
  * Shows a failed action as an error toast. The title says what failed; the
  * description gives the server's reason, when it sent one, then what to do.
+ * Pass the title and the fix already translated; the default fix is translated here.
  */
-export function reportFailure(title: string, err: unknown, fix: string = CHECK_SERVER): void {
+export function reportFailure(title: string, err: unknown, t: Translate, fix: string = t(CHECK_SERVER)): void {
   const reason = err instanceof Error ? err.message.trim() : '';
   // The API helpers' bare status ("Failed: 500") tells the reader nothing.
   const informative = reason !== '' && !/^Failed: \d+$/.test(reason);
@@ -356,45 +387,53 @@ export function reportFailure(title: string, err: unknown, fix: string = CHECK_S
 }
 
 /** Saves the agent's instruction. Resolves to false, after a toast, when it failed. */
-export async function saveAgentInstruction(agent: ManagedAgent, instruction: string): Promise<boolean> {
+export async function saveAgentInstruction(agent: ManagedAgent, instruction: string, t: Translate): Promise<boolean> {
   try {
     await updateManagedAgent(agent.id, { config: { ...(agent.config || {}), instruction: instruction.trim() } });
     return true;
   } catch (err) {
     reportFailure(
-      'Couldn’t save the instruction',
+      t('Couldn’t save the instruction'),
       err,
-      'Your text is still in the editor. Check that the ALP server is running, then choose Save Instruction again.',
+      t,
+      t('Your text is still in the editor. Check that the ALP server is running, then choose Save Instruction again.'),
     );
     return false;
   }
 }
 
 /** Switches the agent's model. Resolves to false, after a toast, when it failed. */
-export async function changeAgentModel(agent: ManagedAgent, model: string): Promise<boolean> {
+export async function changeAgentModel(agent: ManagedAgent, model: string, t: Translate): Promise<boolean> {
   try {
     await updateManagedAgent(agent.id, { config: { ...(agent.config || {}), model } });
     return true;
   } catch (err) {
     reportFailure(
-      `Couldn’t switch to ${model}`,
+      t('Couldn’t switch to {1}', { 1: model }),
       err,
-      'The agent keeps its current model. Check that the ALP server is running, then choose the model again.',
+      t,
+      t('The agent keeps its current model. Check that the ALP server is running, then choose the model again.'),
     );
     return false;
   }
 }
 
 /** Connects a data source. Resolves to false, after a toast, when it failed. */
-export async function connectAgentSource(id: string, name: string, req: ConnectRequest): Promise<boolean> {
+export async function connectAgentSource(
+  id: string,
+  name: string,
+  req: ConnectRequest,
+  t: Translate,
+): Promise<boolean> {
   try {
     await connectSource(id, req);
     return true;
   } catch (err) {
     reportFailure(
-      `Couldn’t connect ${name}`,
+      t('Couldn’t connect {1}', { 1: name }),
       err,
-      'Check the details you entered and that the ALP server is running, then choose Connect again.',
+      t,
+      t('Check the details you entered and that the ALP server is running, then choose Connect again.'),
     );
     return false;
   }
@@ -405,45 +444,56 @@ export async function connectMessagingChannel(
   agentId: string,
   channel: { type: string; name: string },
   config: Record<string, string>,
+  t: Translate,
 ): Promise<boolean> {
   try {
     await bindAgentChannel(agentId, channel.type, config);
     return true;
   } catch (err) {
     reportFailure(
-      `Couldn’t connect ${channel.name}`,
+      t('Couldn’t connect {1}', { 1: channel.name }),
       err,
-      `Check the tokens you entered and that the ALP server is running, then choose Connect ${channel.name} again.`,
+      t,
+      t('Check the tokens you entered and that the ALP server is running, then choose Connect {1} again.', {
+        1: channel.name,
+      }),
     );
     return false;
   }
 }
 
 /** Removes a messaging channel. Resolves to false, after a toast, when it failed. */
-export async function removeMessagingChannel(agentId: string, bindingId: string, name: string): Promise<boolean> {
+export async function removeMessagingChannel(
+  agentId: string,
+  bindingId: string,
+  name: string,
+  t: Translate,
+): Promise<boolean> {
   try {
     await unbindAgentChannel(agentId, bindingId);
     return true;
   } catch (err) {
     reportFailure(
-      `Couldn’t remove ${name}`,
+      t('Couldn’t remove {1}', { 1: name }),
       err,
-      `${name} is still connected. Check that the ALP server is running, then try again.`,
+      t,
+      t('{1} is still connected. Check that the ALP server is running, then try again.', { 1: name }),
     );
     return false;
   }
 }
 
 /** Starts a learning pass. Resolves to false, after a toast, when it failed. */
-export async function runAgentLearning(agentId: string): Promise<boolean> {
+export async function runAgentLearning(agentId: string, t: Translate): Promise<boolean> {
   try {
     await triggerLearning(agentId);
     return true;
   } catch (err) {
     reportFailure(
-      'Couldn’t run learning',
+      t('Couldn’t run learning'),
       err,
-      'Check that the ALP server is running, then choose Run Learning again.',
+      t,
+      t('Check that the ALP server is running, then choose Run Learning again.'),
     );
     return false;
   }
@@ -453,11 +503,11 @@ export async function runAgentLearning(agentId: string): Promise<boolean> {
  * Re-creates the SendBlue bridge by binding the channel again with its saved
  * settings. Resolves to false, after a toast, when it failed.
  */
-export async function reconnectSendBlue(agentId: string, binding: ChannelBinding): Promise<boolean> {
+export async function reconnectSendBlue(agentId: string, binding: ChannelBinding, t: Translate): Promise<boolean> {
   try {
     await unbindAgentChannel(agentId, binding.id);
   } catch (err) {
-    reportFailure('Couldn’t reconnect iMessage / SMS', err);
+    reportFailure(t('Couldn’t reconnect iMessage / SMS'), err, t);
     return false;
   }
   try {
@@ -465,9 +515,10 @@ export async function reconnectSendBlue(agentId: string, binding: ChannelBinding
     return true;
   } catch (err) {
     reportFailure(
-      'Couldn’t reconnect iMessage / SMS',
+      t('Couldn’t reconnect iMessage / SMS'),
       err,
-      'The old connection was removed. Choose Set Up and enter your SendBlue API key and secret again.',
+      t,
+      t('The old connection was removed. Choose Set Up and enter your SendBlue API key and secret again.'),
     );
     return false;
   }
@@ -502,29 +553,30 @@ const TOOL_CATEGORY_ORDER = [
   'other',
 ];
 
+/** English sources for the category headings; CSS sets them in capitals. */
 const TOOL_CATEGORY_LABELS: Record<string, string> = {
-  filesystem: 'filesystem',
-  system: 'shell & exec',
-  code: 'code & repl',
-  vcs: 'git',
-  storage: 'memory · storage',
-  memory: 'memory',
-  knowledge: 'knowledge',
-  knowledge_graph: 'knowledge graph',
-  search: 'search',
-  network: 'network',
-  browser: 'browser',
-  database: 'database',
-  data: 'data',
-  math: 'math',
-  reasoning: 'reasoning',
-  inference: 'inference',
-  media: 'media',
-  audio: 'audio',
-  skill: 'skills',
-  channel: 'channel primitives',
-  communication: 'channels',
-  other: 'other',
+  filesystem: 'Files',
+  system: 'Shell & execution',
+  code: 'Code & REPL',
+  vcs: 'Git',
+  storage: 'Storage',
+  memory: 'Memory',
+  knowledge: 'Knowledge',
+  knowledge_graph: 'Knowledge graph',
+  search: 'Web search',
+  network: 'Network',
+  browser: 'Browser',
+  database: 'Database',
+  data: 'Data',
+  math: 'Math',
+  reasoning: 'Reasoning',
+  inference: 'Inference',
+  media: 'Media',
+  audio: 'Audio',
+  skill: 'Skills',
+  channel: 'Channel tools',
+  communication: 'Communication',
+  other: 'Other',
 };
 
 /** Where the tool list stands: still loading, failed, or loaded. */
@@ -543,7 +595,9 @@ export function ToolsPicker({
   loadState?: ToolsLoadState;
   onRetry?: () => void;
 }) {
+  const t = useTranslation();
   const [hovered, setHovered] = useState<ToolInfo | null>(null);
+  const locale = useLocale();
   const labelId = useId();
   const descriptionId = useId();
 
@@ -561,7 +615,7 @@ export function ToolsPicker({
       (buckets[cat] ||= []).push(t);
     }
     for (const cat of Object.keys(buckets)) {
-      buckets[cat].sort((a, b) => a.name.localeCompare(b.name));
+      buckets[cat].sort((a, b) => a.name.localeCompare(b.name, locale));
     }
     return TOOL_CATEGORY_ORDER
       .filter((cat) => buckets[cat]?.length)
@@ -580,24 +634,29 @@ export function ToolsPicker({
   };
 
   const credentialHint = (tool: ToolInfo) =>
-    `Needs ${tool.credential_keys.join(', ') || 'credentials'}`;
+    tool.credential_keys.length > 0
+      ? t('Needs {1}', { 1: new Intl.ListFormat(locale, { type: 'conjunction' }).format(tool.credential_keys) })
+      : t('Needs credentials');
 
   const hint = hovered
     ? hovered.configured
       ? hovered.description || hovered.name
       : credentialHint(hovered)
-    : 'Hover over or focus a tool to see what it does.';
+    : t('Hover over or focus a tool to see what it does.');
 
   return (
     <div>
       <div className="mb-1 flex items-baseline justify-between">
-        <span id={labelId} className="block text-callout font-medium text-fg-2">
-          Tools
-        </span>
+        <span id={labelId} className="block text-callout font-medium text-fg-2">{t('Tools')}</span>
         <div className="flex items-center gap-2 font-mono text-footnote text-fg-3">
           <span>
-            <span className="font-medium text-fg">{selected.length}</span> of{' '}
-            {tollableTools.length} selected
+            <LocalizedText
+              message="{selected} of {total} selected"
+              slots={{
+                selected: <span className="font-medium text-fg">{selected.length.toLocaleString(locale)}</span>,
+                total: tollableTools.length.toLocaleString(locale),
+              }}
+            />
           </span>
           <span aria-hidden="true">·</span>
           <button
@@ -606,23 +665,20 @@ export function ToolsPicker({
             disabled={tools.length === 0}
             className="rounded font-mono text-footnote text-fg-2 underline underline-offset-2 transition-colors hover:text-fg disabled:cursor-default disabled:no-underline disabled:opacity-60"
           >
-            {allSelected ? 'Deselect All' : 'Select All'}
+            {allSelected ? t('Deselect All') : t('Select All')}
           </button>
         </div>
       </div>
       <p id={descriptionId} className="mb-2 text-footnote text-fg-3">
-        What the agent is allowed to call. An empty selection makes a
-        chat-only agent.
+        {t('What the agent is allowed to call. An empty selection makes a chat-only agent.')}
       </p>
       {loadState === 'error' ? (
         <div className="flex items-center gap-3 rounded-lg border border-danger/40 bg-danger/10 px-3 py-2">
           <p role="alert" className="min-w-0 flex-1 text-xs text-danger">
-            Couldn’t load the available tools. Check that the ALP server is running, then choose Try Again.
+            {t('Couldn’t load the available tools. Check that the ALP server is running, then choose Try Again.')}
           </p>
           {onRetry && (
-            <Button variant="outline" size="xs" onClick={onRetry}>
-              Try Again
-            </Button>
+            <Button variant="outline" size="xs" onClick={onRetry}>{t('Try Again')}</Button>
           )}
         </div>
       ) : tools.length === 0 ? (
@@ -631,8 +687,8 @@ export function ToolsPicker({
           className="rounded-lg border border-line bg-fill-1 px-3 py-2 text-xs text-fg-3"
         >
           {loadState === 'loading'
-            ? 'Loading available tools…'
-            : 'No tools are available. The agent will be chat-only.'}
+            ? t('Loading available tools…')
+            : t('No tools are available. The agent will be chat-only.')}
         </div>
       ) : (
         <div
@@ -649,7 +705,7 @@ export function ToolsPicker({
               <div key={category} className={idx === 0 ? undefined : 'mt-2.5'}>
                 <div className="mb-1.5 flex items-center gap-1.5 font-mono text-footnote uppercase tracking-[0.1em] text-fg-3">
                   <span aria-hidden="true">─</span>
-                  <span>{TOOL_CATEGORY_LABELS[category] || category}</span>
+                  <span>{t(TOOL_CATEGORY_LABELS[category] || category)}</span>
                   <span aria-hidden="true" className="mb-[3px] flex-1 border-b border-dashed border-line" />
                 </div>
                 <div className="flex flex-wrap gap-1">
@@ -674,7 +730,7 @@ export function ToolsPicker({
                         }}
                         onMouseEnter={() => setHovered(tool)}
                         onFocus={() => setHovered(tool)}
-                        className={`inline-flex items-center gap-[5px] rounded border py-[3px] pr-[7px] pl-[5px] font-mono text-footnote leading-[1.2] transition-[background-color,color,border-color,transform] duration-100 motion-reduce:transform-none ${tone}`}
+                        className={`inline-flex items-center gap-[5px] rounded border py-[3px] pe-[7px] ps-[5px] font-mono text-footnote leading-[1.2] transition-[background-color,color,border-color,transform] duration-100 motion-reduce:transform-none ${tone}`}
                       >
                         <span aria-hidden="true" className={isSelected ? undefined : 'opacity-70'}>
                           {disabled ? '⨯' : isSelected ? '▣' : '□'}
@@ -709,15 +765,15 @@ export function ToolsPicker({
   );
 }
 
-const WEEKDAYS = [
-  { short: 'Mon', long: 'Monday' },
-  { short: 'Tue', long: 'Tuesday' },
-  { short: 'Wed', long: 'Wednesday' },
-  { short: 'Thu', long: 'Thursday' },
-  { short: 'Fri', long: 'Friday' },
-  { short: 'Sat', long: 'Saturday' },
-  { short: 'Sun', long: 'Sunday' },
-] as const;
+const WEEKDAYS = [1, 2, 3, 4, 5, 6, 7] as const;
+
+/**
+ * The sentence around the hours field of an hourly schedule. The field sits
+ * inside it, so the plural form follows the number typed there.
+ */
+export function hourIntervalMessage(hours: number, locale: Locale): string {
+  return new Intl.PluralRules(locale).select(hours) === 'one' ? 'Every {input} hour' : 'Every {input} hours';
+}
 
 function LaunchWizard({
   templates,
@@ -728,6 +784,8 @@ function LaunchWizard({
   onClose: () => void;
   onLaunched: () => void;
 }) {
+  const t = useTranslation();
+  const locale = useLocale();
   const UNIVERSAL_DEFAULTS = {
     memoryExtraction: 'structured_json',
     observationCompression: 'summarize',
@@ -833,7 +891,7 @@ function LaunchWizard({
   }
 
   async function handleLaunch() {
-    if (!wizard.name.trim()) { toast.error('Enter a name for the agent.'); return; }
+    if (!wizard.name.trim()) { toast.error(t('Enter a name for the agent.')); return; }
     setLaunching(true);
     try {
       const { type: apiScheduleType, value: apiScheduleValue } = normalizeAgentSchedule(
@@ -863,11 +921,11 @@ function LaunchWizard({
         template_id: wizard.templateId || undefined,
         config,
       });
-      toast.success(`Agent “${wizard.name}” created`);
+      toast.success(t('Agent “{1}” created', { 1: wizard.name.trim() }));
       onLaunched();
     } catch (err: any) {
-      toast.error('Couldn’t create the agent', {
-        description: err.message || 'Check that the ALP server is running, then try again.',
+      toast.error(t('Couldn’t create the agent'), {
+        description: err.message || t('Check that the ALP server is running, then try again.'),
       });
     } finally {
       setLaunching(false);
@@ -875,28 +933,26 @@ function LaunchWizard({
   }
 
   const formatScheduleLabel = (type: string, value: string) => {
-    if (type === 'manual') return 'Manual (run on demand)';
-    if (type === 'cron') return `Cron: ${value}`;
+    if (type === 'manual') return t('Manual (run on demand)');
+    if (type === 'cron') return t('Cron: {1}', { 1: value });
     if (type === 'interval') {
       const secs = parseInt(value, 10);
-      if (secs >= 3600) return `Every ${secs / 3600}h`;
-      if (secs >= 60) return `Every ${secs / 60}m`;
-      return `Every ${secs}s`;
+      if (secs >= 3600) return t('Every {1}h', { 1: secs / 3600 });
+      if (secs >= 60) return t('Every {1}m', { 1: secs / 60 });
+      return t('Every {1}s', { 1: secs });
     }
     return type;
   };
 
-  const hourLabel = (i: number) =>
-    i === 0 ? '12 AM' : i < 12 ? `${i} AM` : i === 12 ? '12 PM' : `${i - 12} PM`;
   const hourOptions = Array.from({ length: 24 }, (_, i) => (
-    <option key={i} value={String(i)}>{hourLabel(i)}</option>
+    <option key={i} value={String(i)}>{formatScheduleHour(i, locale)}</option>
   ));
   const scheduleHour = (() => {
     const m = wizard.scheduleValue.match(/^0\s+(\d+)\s/);
     return m ? m[1] : '9';
   })();
   const templateCard =
-    'flex flex-col items-start rounded-lg border border-line bg-fill-1 p-4 text-left transition-colors hover:border-line-strong hover:bg-fill-2';
+    'flex flex-col items-start rounded-lg border border-line bg-fill-1 p-4 text-start transition-colors hover:border-line-strong hover:bg-fill-2';
   const showInstructionHint = wizard.instruction.includes('[');
 
   return (
@@ -911,10 +967,10 @@ function LaunchWizard({
         {wizard.step === 1 ? (
           // ── Step 1: Template Selection ──
           <>
-            <div className="pr-8">
-              <DialogTitle>New Agent</DialogTitle>
+            <div className="pe-8">
+              <DialogTitle>{t('New Agent')}</DialogTitle>
               <DialogDescription className="mt-1">
-                Start from a template, or build a custom agent from scratch.
+                {t('Start from a template, or build a custom agent from scratch.')}
               </DialogDescription>
             </div>
             <div className="grid grid-cols-2 gap-3">
@@ -941,8 +997,8 @@ function LaunchWizard({
                         ))}
                         {tplTools.length > 4 && (
                           <span className="rounded px-1.5 py-0.5 text-xs text-fg-3">
-                            +{tplTools.length - 4}
-                            <span className="sr-only"> more tools</span>
+                            <span aria-hidden="true">+{(tplTools.length - 4).toLocaleString(locale)}</span>
+                            <span className="sr-only">{t('{1} more tools', { 1: tplTools.length - 4 })}</span>
                           </span>
                         )}
                       </span>
@@ -953,10 +1009,10 @@ function LaunchWizard({
               <button type="button" onClick={() => selectTemplate(null)} className={templateCard}>
                 <span className="mb-1 flex items-center gap-2">
                   <span aria-hidden="true" className="text-lg">⚙️</span>
-                  <span className="text-sm font-semibold text-fg">Custom Agent</span>
+                  <span className="text-sm font-semibold text-fg">{t('Custom Agent')}</span>
                 </span>
                 <span className="mt-1 block text-xs text-fg-2">
-                  Start from scratch. Pick your own tools, schedule, and behavior.
+                  {t('Start from scratch. Pick your own tools, schedule, and behavior.')}
                 </span>
               </button>
             </div>
@@ -964,50 +1020,50 @@ function LaunchWizard({
         ) : (
           // ── Step 2: Configuration ──
           <>
-            <div className="flex items-center gap-2 pr-8">
+            <div className="flex items-center gap-2 pe-8">
               <Button
                 variant="ghost"
                 size="icon-sm"
-                aria-label="Back to Templates"
+                aria-label={t('Back to Templates')}
                 onClick={() => setWizard((w) => ({ ...w, step: 1 }))}
               >
-                <ChevronLeft aria-hidden="true" />
+                <ChevronLeft aria-hidden="true" className="rtl:-scale-x-100" />
               </Button>
               <DialogTitle>
-                {wizard.templateData ? `New ${wizard.templateData.name}` : 'New Custom Agent'}
+                {wizard.templateData ? t('New {1}', { 1: wizard.templateData.name }) : t('New Custom Agent')}
               </DialogTitle>
             </div>
 
             <div className="space-y-4">
               {/* Name */}
               <div>
-                <label htmlFor={ids.name} className={FIELD_LABEL}>Agent Name</label>
+                <label htmlFor={ids.name} className={FIELD_LABEL}>{t('Agent Name')}</label>
                 <Input
                   id={ids.name}
                   autoFocus
                   required
                   value={wizard.name}
                   onChange={(e) => setWizard((w) => ({ ...w, name: e.target.value }))}
-                  placeholder="e.g. AI Research Tracker"
+                  placeholder={t('e.g. AI Research Tracker')}
                   className="h-9"
                 />
               </div>
 
               {/* Instruction */}
               <div>
-                <label htmlFor={ids.instruction} className={FIELD_LABEL}>What should this agent do?</label>
-                <textarea
+                <label htmlFor={ids.instruction} className={FIELD_LABEL}>{t('What should this agent do?')}</label>
+                <textarea dir="auto"
                   id={ids.instruction}
                   aria-describedby={showInstructionHint ? ids.instructionHint : undefined}
                   value={wizard.instruction}
                   onChange={(e) => setWizard((w) => ({ ...w, instruction: e.target.value }))}
-                  placeholder="e.g. Monitor the latest research papers on reasoning and chain-of-thought in LLMs"
+                  placeholder={t('e.g. Monitor the latest research papers on reasoning and chain-of-thought in LLMs')}
                   rows={3}
                   className={`${FIELD} resize-none`}
                 />
                 {showInstructionHint && (
                   <p id={ids.instructionHint} className="mt-1 text-footnote text-caution">
-                    Replace the [bracketed text] with your own values.
+                    {t('Replace the [bracketed text] with your own values.')}
                   </p>
                 )}
               </div>
@@ -1026,7 +1082,7 @@ function LaunchWizard({
               {/* Model + Schedule row */}
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label htmlFor={ids.model} className={FIELD_LABEL}>Intelligence</label>
+                  <label htmlFor={ids.model} className={FIELD_LABEL}>{t('Intelligence')}</label>
                   <select
                     id={ids.model}
                     value={wizard.model}
@@ -1035,28 +1091,28 @@ function LaunchWizard({
                   >
                     {models.map((m) => (
                       <option key={m.id} value={m.id}>
-                        {m.id}{m.id === recommendedModel ? ' (recommended)' : ''}
+                        {m.id === recommendedModel ? t('{1} (recommended)', { 1: m.id }) : m.id}
                       </option>
                     ))}
                   </select>
                 </div>
                 <div>
-                  <label htmlFor={ids.schedule} className={FIELD_LABEL}>Schedule</label>
+                  <label htmlFor={ids.schedule} className={FIELD_LABEL}>{t('Schedule')}</label>
                   <select
                     id={ids.schedule}
                     value={wizard.scheduleType}
                     onChange={(e) => setWizard((w) => ({ ...w, scheduleType: e.target.value, scheduleValue: e.target.value === 'manual' ? '' : w.scheduleValue }))}
                     className={FIELD}
                   >
-                    <option value="manual">Manual (run on demand)</option>
-                    <option value="daily">Daily</option>
-                    <option value="weekly">Weekly</option>
-                    <option value="hourly">Every N hours</option>
-                    <option value="cron">Custom (cron expression)</option>
+                    <option value="manual">{t('Manual (run on demand)')}</option>
+                    <option value="daily">{t('Daily')}</option>
+                    <option value="weekly">{t('Weekly')}</option>
+                    <option value="hourly">{t('Every N hours')}</option>
+                    <option value="cron">{t('Custom (cron expression)')}</option>
                   </select>
                   {wizard.scheduleType === 'daily' && (
                     <select
-                      aria-label="Time of day"
+                      aria-label={t('Time of day')}
                       value={scheduleHour}
                       onChange={(e) => setWizard((w) => ({ ...w, scheduleValue: `0 ${e.target.value} * * *` }))}
                       className={`${FIELD_SM} mt-1.5`}
@@ -1066,18 +1122,18 @@ function LaunchWizard({
                   )}
                   {wizard.scheduleType === 'weekly' && (
                     <div className="mt-1.5 space-y-1.5">
-                      <div role="group" aria-label="Days" className="flex gap-1">
-                        {WEEKDAYS.map(({ short, long }, idx) => {
-                          const dayNum = String(idx + 1);
+                      <div role="group" aria-label={t('Days')} className="flex gap-1">
+                        {WEEKDAYS.map((day) => {
+                          const dayNum = String(day);
                           const cronParts = wizard.scheduleValue.match(/\*\s+\*\s+(.+)$/);
                           const selectedDays = cronParts ? cronParts[1].split(',') : [];
                           const isSelected = selectedDays.includes(dayNum);
                           return (
                             <button
-                              key={short}
+                              key={day}
                               type="button"
                               aria-pressed={isSelected}
-                              aria-label={long}
+                              aria-label={formatWeekday(day, locale, 'long')}
                               onClick={() => {
                                 const newDays = isSelected ? selectedDays.filter(d => d !== dayNum) : [...selectedDays, dayNum].sort();
                                 const hourMatch = wizard.scheduleValue.match(/^0\s+(\d+)\s/);
@@ -1090,13 +1146,13 @@ function LaunchWizard({
                                   : 'border-line bg-canvas text-fg-2 hover:bg-fill-1 hover:text-fg'
                               }`}
                             >
-                              {short}
+                              {formatWeekday(day, locale, 'short')}
                             </button>
                           );
                         })}
                       </div>
                       <select
-                        aria-label="Time of day"
+                        aria-label={t('Time of day')}
                         value={scheduleHour}
                         onChange={(e) => {
                           const cronParts = wizard.scheduleValue.match(/\*\s+\*\s+(.+)$/);
@@ -1109,25 +1165,34 @@ function LaunchWizard({
                       </select>
                     </div>
                   )}
-                  {wizard.scheduleType === 'hourly' && (
-                    <div className="mt-1.5 flex items-center gap-2 text-xs text-fg-2">
-                      <span>Every</span>
-                      <input
-                        type="number" min="1" max="24"
-                        aria-label="Hours between runs"
-                        value={(() => { const secs = parseInt(wizard.scheduleValue || '0', 10); return secs > 0 ? Math.round(secs / 3600) : 1; })()}
-                        onChange={(e) => {
-                          const hrs = Math.min(24, Math.max(1, parseInt(e.target.value, 10) || 1));
-                          setWizard((w) => ({ ...w, scheduleValue: String(hrs * 3600) }));
-                        }}
-                        className="w-14 rounded-md border border-line-strong bg-field px-2 py-1 text-center text-xs text-fg"
-                      />
-                      <span>hours</span>
-                    </div>
-                  )}
+                  {wizard.scheduleType === 'hourly' && (() => {
+                    const secs = parseInt(wizard.scheduleValue || '0', 10);
+                    const hours = secs > 0 ? Math.round(secs / 3600) : 1;
+                    return (
+                      <div className="mt-1.5 flex items-center gap-2 text-xs text-fg-2">
+                        <LocalizedText
+                          message={hourIntervalMessage(hours, locale)}
+                          slots={{
+                            input: (
+                              <input
+                                type="number" min="1" max="24"
+                                aria-label={t('Hours between runs')}
+                                value={hours}
+                                onChange={(e) => {
+                                  const hrs = Math.min(24, Math.max(1, parseInt(e.target.value, 10) || 1));
+                                  setWizard((w) => ({ ...w, scheduleValue: String(hrs * 3600) }));
+                                }}
+                                className="w-14 rounded-md border border-line-strong bg-field px-2 py-1 text-center text-xs text-fg"
+                              />
+                            ),
+                          }}
+                        />
+                      </div>
+                    );
+                  })()}
                   {wizard.scheduleType === 'cron' && (
                     <input
-                      aria-label="Cron expression"
+                      aria-label={t('Cron expression')}
                       value={wizard.scheduleValue}
                       onChange={(e) => setWizard((w) => ({ ...w, scheduleValue: e.target.value }))}
                       placeholder="0 9 * * *"
@@ -1140,7 +1205,7 @@ function LaunchWizard({
               {/* Selected tools */}
               {wizard.selectedTools.length > 0 && (
                 <div>
-                  <p className={FIELD_LABEL}>Selected Tools</p>
+                  <p className={FIELD_LABEL}>{t('Selected Tools')}</p>
                   <ul className="flex flex-wrap gap-1.5">
                     {wizard.selectedTools.map((t) => (
                       <li key={t} className="rounded bg-agent-soft px-2 py-1 text-xs text-agent">{t}</li>
@@ -1151,79 +1216,78 @@ function LaunchWizard({
 
               {/* Advanced Settings */}
               <details className="rounded-lg border border-line">
-                <summary className="cursor-pointer rounded-lg px-3 py-2 text-sm font-medium text-fg-2 hover:text-fg">
-                  Advanced Settings <span className="text-xs font-normal text-fg-3">(optional)</span>
+                <summary className="cursor-pointer rounded-lg px-3 py-2 text-sm font-medium text-fg-2 hover:text-fg">{t('Advanced Settings')}{' '}<span className="text-xs font-normal text-fg-3">{t('(optional)')}</span>
                 </summary>
                 <div className="border-t border-line px-3 pt-3 pb-3">
                   <div className="grid grid-cols-2 gap-3 text-sm">
                     <div>
-                      <label htmlFor={ids.memory} className={FIELD_LABEL_SM}>Memory Extraction</label>
+                      <label htmlFor={ids.memory} className={FIELD_LABEL_SM}>{t('Memory Extraction')}</label>
                       <select id={ids.memory} aria-describedby={ids.memoryHint} value={wizard.memoryExtraction} onChange={(e) => setWizard((w) => ({ ...w, memoryExtraction: e.target.value }))}
                         className={FIELD_SM}>
-                        <option value="structured_json">Structured JSON</option>
-                        <option value="causality_graph">Causality Graph</option>
-                        <option value="scratchpad">Scratchpad</option>
-                        <option value="none">None</option>
+                        <option value="structured_json">{t('Structured JSON')}</option>
+                        <option value="causality_graph">{t('Causality Graph')}</option>
+                        <option value="scratchpad">{t('Scratchpad')}</option>
+                        <option value="none">{t('None')}</option>
                       </select>
-                      <FieldHint id={ids.memoryHint}>How the agent remembers context between runs.</FieldHint>
+                      <FieldHint id={ids.memoryHint}>{t('How the agent remembers context between runs.')}</FieldHint>
                     </div>
                     <div>
-                      <label htmlFor={ids.compression} className={FIELD_LABEL_SM}>Observation Compression</label>
+                      <label htmlFor={ids.compression} className={FIELD_LABEL_SM}>{t('Observation Compression')}</label>
                       <select id={ids.compression} aria-describedby={ids.compressionHint} value={wizard.observationCompression} onChange={(e) => setWizard((w) => ({ ...w, observationCompression: e.target.value }))}
                         className={FIELD_SM}>
-                        <option value="summarize">Summarize</option>
-                        <option value="truncate">Truncate</option>
-                        <option value="none">None</option>
+                        <option value="summarize">{t('Summarize')}</option>
+                        <option value="truncate">{t('Truncate')}</option>
+                        <option value="none">{t('None')}</option>
                       </select>
-                      <FieldHint id={ids.compressionHint}>How the agent shortens long tool output.</FieldHint>
+                      <FieldHint id={ids.compressionHint}>{t('How the agent shortens long tool output.')}</FieldHint>
                     </div>
                     <div>
-                      <label htmlFor={ids.retrieval} className={FIELD_LABEL_SM}>Retrieval Strategy</label>
+                      <label htmlFor={ids.retrieval} className={FIELD_LABEL_SM}>{t('Retrieval Strategy')}</label>
                       <select id={ids.retrieval} aria-describedby={ids.retrievalHint} value={wizard.retrievalStrategy} onChange={(e) => setWizard((w) => ({ ...w, retrievalStrategy: e.target.value }))}
                         className={FIELD_SM}>
                         <option value="sqlite">BM25 (SQLite FTS5)</option>
-                        <option value="hybrid">Hybrid (BM25 + Semantic)</option>
+                        <option value="hybrid">{t('Hybrid (BM25 + Semantic)')}</option>
                         <option value="colbert">ColBERTv2</option>
-                        <option value="none">None</option>
+                        <option value="none">{t('None')}</option>
                       </select>
-                      <FieldHint id={ids.retrievalHint}>How the agent searches your knowledge base.</FieldHint>
+                      <FieldHint id={ids.retrievalHint}>{t('How the agent searches your knowledge base.')}</FieldHint>
                     </div>
                     <div>
-                      <label htmlFor={ids.decomposition} className={FIELD_LABEL_SM}>Task Decomposition</label>
+                      <label htmlFor={ids.decomposition} className={FIELD_LABEL_SM}>{t('Task Decomposition')}</label>
                       <select id={ids.decomposition} aria-describedby={ids.decompositionHint} value={wizard.taskDecomposition} onChange={(e) => setWizard((w) => ({ ...w, taskDecomposition: e.target.value }))}
                         className={FIELD_SM}>
-                        <option value="hierarchical">Hierarchical</option>
-                        <option value="phased">Phased</option>
-                        <option value="monolithic">Monolithic</option>
+                        <option value="hierarchical">{t('Hierarchical')}</option>
+                        <option value="phased">{t('Phased')}</option>
+                        <option value="monolithic">{t('Monolithic')}</option>
                       </select>
-                      <FieldHint id={ids.decompositionHint}>How the agent breaks complex tasks into steps.</FieldHint>
+                      <FieldHint id={ids.decompositionHint}>{t('How the agent breaks complex tasks into steps.')}</FieldHint>
                     </div>
                     <div>
-                      <label htmlFor={ids.maxTurns} className={FIELD_LABEL_SM}>Max Turns</label>
+                      <label htmlFor={ids.maxTurns} className={FIELD_LABEL_SM}>{t('Max Turns')}</label>
                       <input id={ids.maxTurns} type="number" value={wizard.maxTurns} onChange={(e) => setWizard((w) => ({ ...w, maxTurns: parseInt(e.target.value, 10) || 25 }))}
                         className={FIELD_SM} />
                     </div>
                     <div>
-                      <label htmlFor={ids.temperature} className={FIELD_LABEL_SM}>Temperature</label>
+                      <label htmlFor={ids.temperature} className={FIELD_LABEL_SM}>{t('Temperature')}</label>
                       <input id={ids.temperature} type="number" step="0.1" min="0" max="2" value={wizard.temperature}
                         onChange={(e) => setWizard((w) => ({ ...w, temperature: parseFloat(e.target.value) || 0.3 }))}
                         className={FIELD_SM} />
                     </div>
                     <div>
-                      <label htmlFor={ids.budget} className={FIELD_LABEL_SM}>Budget ($)</label>
+                      <label htmlFor={ids.budget} className={FIELD_LABEL_SM}>{t('Budget ($)')}</label>
                       <input id={ids.budget} type="number" step="0.01" value={wizard.budget} onChange={(e) => setWizard((w) => ({ ...w, budget: e.target.value }))}
-                        placeholder="Unlimited"
+                        placeholder={t('Unlimited')}
                         className={FIELD_SM} />
                     </div>
                     <div>
-                      <label htmlFor={ids.scheduleType} className={FIELD_LABEL_SM}>Schedule Type</label>
+                      <label htmlFor={ids.scheduleType} className={FIELD_LABEL_SM}>{t('Schedule Type')}</label>
                       <select id={ids.scheduleType} value={wizard.scheduleType} onChange={(e) => setWizard((w) => ({ ...w, scheduleType: e.target.value, scheduleValue: e.target.value === 'manual' ? '' : w.scheduleValue }))}
                         className={FIELD_SM}>
-                        <option value="manual">Manual</option>
-                        <option value="daily">Daily</option>
-                        <option value="weekly">Weekly</option>
-                        <option value="hourly">Every N hours</option>
-                        <option value="cron">Custom (cron)</option>
+                        <option value="manual">{t('Manual')}</option>
+                        <option value="daily">{t('Daily')}</option>
+                        <option value="weekly">{t('Weekly')}</option>
+                        <option value="hourly">{t('Every N hours')}</option>
+                        <option value="cron">{t('Custom (cron)')}</option>
                       </select>
                     </div>
                   </div>
@@ -1232,16 +1296,14 @@ function LaunchWizard({
 
               {/* Launch */}
               <div className="flex gap-3 pt-2">
-                <Button variant="outline" size="lg" className="px-4" onClick={onClose}>
-                  Cancel
-                </Button>
+                <Button variant="outline" size="lg" className="px-4" onClick={onClose}>{t('Cancel')}</Button>
                 <Button
                   size="lg"
                   className="flex-1 font-semibold"
                   onClick={handleLaunch}
                   disabled={launching || !wizard.name.trim()}
                 >
-                  {launching ? 'Launching…' : 'Launch Agent'}
+                  {launching ? t('Launching…') : t('Launch Agent')}
                 </Button>
               </div>
             </div>
@@ -1265,6 +1327,7 @@ function OverflowMenu({
   agentName: string;
   onDelete: (id: string) => void;
 }) {
+  const t = useTranslation();
   return (
     <Menu.Root>
       <Menu.Trigger
@@ -1272,8 +1335,8 @@ function OverflowMenu({
           <Button
             variant="ghost"
             size="icon-sm"
-            aria-label={`More actions for ${agentName}`}
-            title="More Actions"
+            aria-label={t('More actions for {1}', { 1: agentName })}
+            title={t('More Actions')}
             className="hover:bg-fill-2"
           />
         }
@@ -1287,7 +1350,8 @@ function OverflowMenu({
               onClick={() => onDelete(agentId)}
               className="flex cursor-default items-center gap-2 rounded-md px-2.5 py-1.5 text-xs text-danger outline-none select-none data-highlighted:bg-danger/10"
             >
-              <Trash2 size={12} aria-hidden="true" /> Delete Agent…
+              <Trash2 size={12} aria-hidden="true" />
+              {t('Delete Agent…')}
             </Menu.Item>
           </Menu.Popup>
         </Menu.Positioner>
@@ -1321,6 +1385,8 @@ export function AgentCard({
   onChat: (id: string) => void;
   onEdit: (id: string) => void;
 }) {
+  const t = useTranslation();
+  const locale = useLocale();
   const canPause = agent.status === 'running' || agent.status === 'idle';
   const canResume = agent.status === 'paused';
   const canRecover = agent.status === 'error' || agent.status === 'stalled' || agent.status === 'needs_attention';
@@ -1339,33 +1405,33 @@ export function AgentCard({
           <button
             type="button"
             onClick={onClick}
-            className="min-w-0 truncate text-left text-sm font-medium text-fg outline-none after:absolute after:inset-0 after:rounded-lg after:content-[''] focus-visible:after:ring-2 focus-visible:after:ring-ring"
+            className="min-w-0 truncate text-start text-sm font-medium text-fg outline-none after:absolute after:inset-0 after:rounded-lg after:content-[''] focus-visible:after:ring-2 focus-visible:after:ring-ring"
           >
             {agent.name}
           </button>
         </div>
         <span className="flex shrink-0 items-center gap-1.5 text-footnote text-fg-2">
           <StatusDot status={agent.status} />
-          {statusLabel(agent.status)}
+          {t(statusLabel(agent.status))}
         </span>
       </div>
 
       {/* Row 2: Schedule + last run */}
       <div className="mb-2 flex items-center gap-3 text-xs text-fg-3">
-        <span>{formatAgentSchedule(agent)}</span>
+        <span>{formatAgentSchedule(agent, locale, t)}</span>
         <span aria-hidden="true">·</span>
-        <span>Last run: {formatRelativeTime(agent.last_run_at)}</span>
+        <span>{t('Last run:')} {formatRelativeTime(agent.last_run_at, locale, t)}</span>
       </div>
 
       {/* Row 3: Stats */}
       <div className="mb-3 flex items-center gap-4 text-xs text-fg-2">
         <span className="flex items-center gap-1">
           <Activity size={11} aria-hidden="true" />
-          {agent.total_runs ?? 0} runs
+          {t.plural(agent.total_runs ?? 0, '{1} run', '{1} runs')}
         </span>
         <span className="flex items-center gap-1">
           <DollarSign size={11} aria-hidden="true" />
-          {formatCost(agent.total_cost)}
+          {formatCost(agent.total_cost, locale)}
         </span>
       </div>
 
@@ -1373,9 +1439,9 @@ export function AgentCard({
       {maxCost > 0 && (
         <div className="mb-3">
           <div className="mb-1 flex justify-between text-xs text-fg-3">
-            <span>Budget</span>
+            <span>{t('Budget')}</span>
             <span>
-              {formatCost(agent.total_cost)} / ${maxCost.toFixed(0)}
+              {formatCost(agent.total_cost, locale)} / {formatUsd(maxCost, locale, 0)}
             </span>
           </div>
           <div aria-hidden="true" className="h-1.5 w-full rounded-full bg-canvas">
@@ -1396,8 +1462,8 @@ export function AgentCard({
           size="icon-sm"
           className={iconButton}
           onClick={() => onChat(agent.id)}
-          aria-label={`Chat with ${agent.name}`}
-          title="Chat"
+          aria-label={t('Chat with {1}', { 1: agent.name })}
+          title={t('Chat')}
         >
           <MessageSquare aria-hidden="true" className="size-3.5" />
         </Button>
@@ -1406,8 +1472,8 @@ export function AgentCard({
           size="icon-sm"
           className={iconButton}
           onClick={() => onEdit(agent.id)}
-          aria-label={`Edit ${agent.name}`}
-          title="Edit"
+          aria-label={t('Edit {1}', { 1: agent.name })}
+          title={t('Edit')}
         >
           <Pencil aria-hidden="true" className="size-3.5" />
         </Button>
@@ -1417,7 +1483,8 @@ export function AgentCard({
           onClick={() => onRun(agent.id)}
           className="bg-tint-soft text-tint hover:bg-tint-soft hover:text-tint-hover"
         >
-          <Zap aria-hidden="true" className="size-3" /> Run Now
+          <Zap aria-hidden="true" className="size-3" />
+          {t('Run Now')}
         </Button>
         {canPause && (
           <Button
@@ -1425,8 +1492,8 @@ export function AgentCard({
             size="icon-sm"
             className={iconButton}
             onClick={() => onPause(agent.id)}
-            aria-label={`Pause ${agent.name}`}
-            title="Pause"
+            aria-label={t('Pause {1}', { 1: agent.name })}
+            title={t('Pause')}
           >
             <Pause aria-hidden="true" className="size-3.5" />
           </Button>
@@ -1437,8 +1504,8 @@ export function AgentCard({
             size="icon-sm"
             className="text-positive hover:bg-fill-2 hover:text-positive"
             onClick={() => onResume(agent.id)}
-            aria-label={`Resume ${agent.name}`}
-            title="Resume"
+            aria-label={t('Resume {1}', { 1: agent.name })}
+            title={t('Resume')}
           >
             <Play aria-hidden="true" className="size-3.5" />
           </Button>
@@ -1450,10 +1517,11 @@ export function AgentCard({
             onClick={() => onRecover(agent.id)}
             className="bg-danger/10 text-danger hover:bg-danger/15 hover:text-danger"
           >
-            <AlertTriangle aria-hidden="true" className="size-3" /> Recover
+            <AlertTriangle aria-hidden="true" className="size-3" />
+            {t('Recover')}
           </Button>
         )}
-        <div className="ml-auto">
+        <div className="ms-auto">
           <OverflowMenu agentId={agent.id} agentName={agent.name} onDelete={onDelete} />
         </div>
       </div>
@@ -1466,6 +1534,7 @@ export function AgentCard({
 // ---------------------------------------------------------------------------
 
 function AgentInstructionSection({ agent, onAgentUpdated }: { agent: ManagedAgent; onAgentUpdated: () => void }) {
+  const t = useTranslation();
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [draft, setDraft] = useState('');
@@ -1474,7 +1543,7 @@ function AgentInstructionSection({ agent, onAgentUpdated }: { agent: ManagedAgen
 
   async function save() {
     setSaving(true);
-    const saved = await saveAgentInstruction(agent, draft);
+    const saved = await saveAgentInstruction(agent, draft, t);
     setSaving(false);
     // A failed save keeps the editor open, so the text isn't lost.
     if (!saved) return;
@@ -1485,21 +1554,21 @@ function AgentInstructionSection({ agent, onAgentUpdated }: { agent: ManagedAgen
   return (
     <section aria-labelledby={headingId} className="rounded-lg border border-line bg-fill-1 p-3">
       <div className="mb-2 flex items-center gap-2">
-        <h2 id={headingId} className="text-sm font-semibold text-fg">Instruction</h2>
+        <h2 id={headingId} className="text-sm font-semibold text-fg">{t('Instruction')}</h2>
         {!editing && (
           <Button
             variant="outline"
             size="xs"
-            aria-label="Edit Instruction"
+            aria-label={t('Edit Instruction')}
             onClick={() => { setDraft(currentInstruction); setEditing(true); }}
           >
-            Edit
+            {t('Edit')}
           </Button>
         )}
       </div>
       {editing ? (
         <div className="space-y-2">
-          <textarea
+          <textarea dir="auto"
             autoFocus
             aria-labelledby={headingId}
             value={draft}
@@ -1515,14 +1584,14 @@ function AgentInstructionSection({ agent, onAgentUpdated }: { agent: ManagedAgen
           />
           <div className="flex gap-2">
             <Button size="sm" onClick={save} disabled={saving}>
-              {saving ? 'Saving…' : 'Save Instruction'}
+              {saving ? t('Saving…') : t('Save Instruction')}
             </Button>
-            <Button variant="outline" size="sm" onClick={() => setEditing(false)}>Cancel</Button>
+            <Button variant="outline" size="sm" onClick={() => setEditing(false)}>{t('Cancel')}</Button>
           </div>
         </div>
       ) : (
         <p className={currentInstruction ? 'text-sm text-fg' : 'text-sm text-fg-3'}>
-          {currentInstruction || 'No instruction yet. Choose Edit to tell the agent what to do.'}
+          {currentInstruction || t('No instruction yet. Choose Edit to tell the agent what to do.')}
         </p>
       )}
     </section>
@@ -1530,10 +1599,13 @@ function AgentInstructionSection({ agent, onAgentUpdated }: { agent: ManagedAgen
 }
 
 function AgentConfigGrid({ agent, onAgentUpdated }: { agent: ManagedAgent; onAgentUpdated: () => void }) {
+  const t = useTranslation();
+  const locale = useLocale();
   const [editingModel, setEditingModel] = useState(false);
   const [changingModel, setChangingModel] = useState(false);
   const [models, setModels] = useState<string[]>([]);
-  const currentModel = (agent.config?.model as string) || '(default)';
+  // Empty when the agent uses the server's default model.
+  const currentModel = (agent.config?.model as string) || '';
 
   // Model availability status: 'available' | 'unavailable' | 'unknown'
   const [modelAvailable, setModelAvailable] = useState<'available' | 'unavailable' | 'unknown'>('unknown');
@@ -1550,7 +1622,7 @@ function AgentConfigGrid({ agent, onAgentUpdated }: { agent: ManagedAgent; onAge
         const installed = (await fetchModels()).map((m) => m.id);
         if (cancelled) return;
         setOllamaModels(installed);
-        if (currentModel === '(default)') {
+        if (!currentModel) {
           setModelAvailable(installed.length > 0 ? 'available' : 'unknown');
         } else {
           const isInstalled = installed.some(
@@ -1584,28 +1656,28 @@ function AgentConfigGrid({ agent, onAgentUpdated }: { agent: ManagedAgent; onAge
 
   async function changeModel(newModel: string) {
     setChangingModel(true);
-    if (await changeAgentModel(agent, newModel)) {
+    if (await changeAgentModel(agent, newModel, t)) {
       onAgentUpdated();
-      toast.success(`Model changed to ${newModel}`);
+      toast.success(t('Model changed to {1}', { 1: newModel }));
     }
     setEditingModel(false);
     setChangingModel(false);
   }
 
   const modelStatus = modelAvailable === 'available'
-    ? { dot: 'bg-positive', label: 'Model installed' }
+    ? { dot: 'bg-positive', label: t('Model installed') }
     : modelAvailable === 'unavailable'
-      ? { dot: 'bg-danger', label: 'Model not available' }
-      : { dot: 'bg-fg-3', label: 'Couldn’t check the model status' };
+      ? { dot: 'bg-danger', label: t('Model not available') }
+      : { dot: 'bg-fg-3', label: t('Couldn’t check the model status') };
 
   const rows: [string, React.ReactNode][] = [
     ['Intelligence', editingModel ? (
       changingModel ? (
-        <span role="status" className="text-sm text-fg-3">Switching model…</span>
+        <span role="status" className="text-sm text-fg-3">{t('Switching model…')}</span>
       ) : (
         <select
           autoFocus
-          aria-label="Model"
+          aria-label={t('Model')}
           defaultValue={currentModel}
           onChange={(e) => changeModel(e.target.value)}
           onBlur={() => setEditingModel(false)}
@@ -1615,7 +1687,7 @@ function AgentConfigGrid({ agent, onAgentUpdated }: { agent: ManagedAgent; onAge
             const installed = isModelInstalled(m);
             return (
               <option key={m} value={m}>
-                {m}{!installed ? ' (not installed)' : ''}
+                {installed ? m : t('{1} (not installed)', { 1: m })}
               </option>
             );
           })}
@@ -1629,33 +1701,33 @@ function AgentConfigGrid({ agent, onAgentUpdated }: { agent: ManagedAgent; onAge
           title={modelStatus.label}
           className={`inline-block size-2 shrink-0 rounded-full ${modelStatus.dot}`}
         />
-        <span className="text-fg">{currentModel}</span>
+        <span className="text-fg">{currentModel || t('Default')}</span>
         {modelAvailable === 'unavailable' && (
-          <span className="text-xs text-danger">Not available</span>
+          <span className="text-xs text-danger">{t('Not available')}</span>
         )}
         <Button
           variant="outline"
           size="xs"
-          aria-label="Change Model"
+          aria-label={t('Change Model')}
           onClick={startEditingModel}
           className={modelAvailable === 'unavailable' ? 'border-danger/50 text-danger' : undefined}
         >
-          Change
+          {t('Change')}
         </Button>
       </span>
     )],
     ['Agent Type', <span key="at">{agent.agent_type}</span>],
-    ['Schedule', <span key="sc">{formatAgentSchedule(agent)}</span>],
-    ['Last Run', <span key="lr">{formatRelativeTime(agent.last_run_at)}</span>],
-    ['Budget', <span key="bg">{agent.budget ? formatCost(agent.budget) : 'Unlimited'}</span>],
-    ['Learning', <span key="le">{agent.learning_enabled ? 'Enabled' : 'Disabled'}</span>],
+    ['Schedule', <span key="sc">{formatAgentSchedule(agent, locale, t)}</span>],
+    ['Last Run', <span key="lr">{formatRelativeTime(agent.last_run_at, locale, t)}</span>],
+    ['Budget', <span key="bg">{agent.budget ? formatCost(agent.budget, locale) : t('Unlimited')}</span>],
+    ['Learning', <span key="le">{agent.learning_enabled ? t('Enabled') : t('Disabled')}</span>],
   ];
 
   return (
     <dl className="grid grid-cols-2 gap-x-6 gap-y-1.5">
       {rows.map(([label, value]) => (
         <div key={label as string} className="flex items-center gap-2 text-sm">
-          <dt className="min-w-[110px] font-medium text-fg-2">{label}</dt>
+          <dt className="min-w-[110px] font-medium text-fg-2">{t(String(label))}</dt>
           <dd className="text-fg">{value}</dd>
         </div>
       ))}
@@ -1709,6 +1781,8 @@ function stepToToolCall(
 // users can interrogate the agent about its work ("tell me more about X").
 // ---------------------------------------------------------------------------
 function InteractTab({ agentId, agentStatus, onRunStateChange }: { agentId: string; agentStatus: string; onRunStateChange?: () => void }) {
+  const t = useTranslation();
+  const locale = useLocale();
   const [agent, setAgent] = useState<ManagedAgent | null>(null);
   const [activity, setActivity] = useState('');
   const [running, setRunning] = useState(agentStatus === 'running');
@@ -1797,7 +1871,7 @@ function InteractTab({ agentId, agentStatus, onRunStateChange }: { agentId: stri
           setElapsedMs(0);
           setRunning(true);
           setErrorMsg('');
-          setLiveItems([{ kind: 'note', id: `start-${ev.timestamp}`, label: 'Run started' }]);
+          setLiveItems([{ kind: 'note', id: `start-${ev.timestamp}`, label: t('Run started') }]);
           break;
         }
         case 'tool_call_start': {
@@ -1846,14 +1920,14 @@ function InteractTab({ agentId, agentStatus, onRunStateChange }: { agentId: stri
         case 'agent_tick_end':
         case 'agent_tick_error': {
           if (ev.type === 'agent_tick_error') {
-            setErrorMsg(String(data.error || 'The run failed. Open the Logs tab for details.'));
+            setErrorMsg(String(data.error || t('The run failed. Open the Logs tab for details.')));
           }
           finishRun();
           break;
         }
       }
     },
-    [finishRun],
+    [finishRun, t],
   );
 
   useAgentEvents(agentId, onEvent, [
@@ -1897,7 +1971,7 @@ function InteractTab({ agentId, agentStatus, onRunStateChange }: { agentId: stri
     setQuestion(q);
     setErrorMsg('');
     setSending(true);
-    setLiveItems([{ kind: 'note', id: 'queued', label: 'Starting run…' }]);
+    setLiveItems([{ kind: 'note', id: 'queued', label: t('Starting run…') }]);
     startRef.current = Date.now();
     setElapsedMs(0);
     try {
@@ -1907,7 +1981,7 @@ function InteractTab({ agentId, agentStatus, onRunStateChange }: { agentId: stri
       setRunning(true);
       onRunStateChange?.(); // flip the parent status badge to "running" now
     } catch {
-      setErrorMsg('Couldn’t start the run. Check that the ALP server is running, then ask again.');
+      setErrorMsg(t('Couldn’t start the run. Check that the ALP server is running, then ask again.'));
       setLiveItems([]);
     } finally {
       setSending(false);
@@ -1924,19 +1998,18 @@ function InteractTab({ agentId, agentStatus, onRunStateChange }: { agentId: stri
       <div className="mb-2 flex items-center justify-between">
         <h2 id={traceHeadingId} className="flex items-center gap-2 text-sm font-medium text-fg">
           <Activity size={14} aria-hidden="true" className="text-fg-2" />
-          Activity Trace
+          {t('Activity Trace')}
         </h2>
         <div className="flex items-center gap-2 text-xs text-fg-3">
           {isBusy ? (
             <>
-              <span aria-hidden="true" className="inline-block size-2 rounded-full bg-tint" />
-              Running{elapsedMs > 0 ? ` · ${(elapsedMs / 1000).toFixed(1)}s` : ''}
+              <span aria-hidden="true" className="inline-block size-2 rounded-full bg-tint" />{t('Running')}{elapsedMs > 0 ? ` · ${formatSeconds(elapsedMs / 1000, locale)}` : ''}
             </>
           ) : (
             <>
               {agent?.last_run_at
-                ? `Last run ${new Date(agent.last_run_at * 1000).toLocaleString()}`
-                : 'Idle'}
+                ? t('Last run {1}', { 1: new Date(agent.last_run_at * 1000).toLocaleString(locale) })
+                : t('Idle')}
               {lastTrace && ` · ${lastTrace.outcome}`}
             </>
           )}
@@ -1944,7 +2017,7 @@ function InteractTab({ agentId, agentStatus, onRunStateChange }: { agentId: stri
       </div>
       {/* Announces run start and end; the ticking timer above stays silent. */}
       <p role="status" className="sr-only">
-        {isBusy ? 'The agent is running.' : question ? 'The run finished.' : ''}
+        {isBusy ? t('The agent is running.') : question ? t('The run finished.') : ''}
       </p>
 
       {/* ── Trace area body ────────────────────────────────── */}
@@ -1956,7 +2029,7 @@ function InteractTab({ agentId, agentStatus, onRunStateChange }: { agentId: stri
       >
         {question && (
           <div className="text-xs text-fg-3">
-            <span className="text-fg-2">Question:</span> {question}
+            <span className="text-fg-2">{t('Question:')}</span> {question}
           </div>
         )}
 
@@ -1982,7 +2055,7 @@ function InteractTab({ agentId, agentStatus, onRunStateChange }: { agentId: stri
             )}
             <div className="flex items-center gap-2 text-sm text-fg-2">
               <Loader2 size={13} aria-hidden="true" className="animate-spin text-tint" />
-              {activity || 'Agent is working…'}
+              {activity || t('Agent is working…')}
             </div>
           </>
         ) : (
@@ -1997,16 +2070,14 @@ function InteractTab({ agentId, agentStatus, onRunStateChange }: { agentId: stri
             )}
             {findings ? (
               <div className="rounded-lg border border-line bg-canvas px-3 py-2 text-sm text-fg">
-                <div className="mb-1 text-xs text-fg-3">Result</div>
+                <div className="mb-1 text-xs text-fg-3">{t('Result')}</div>
                 <div className="prose max-w-none">
                   <ReactMarkdown remarkPlugins={[remarkGfm]}>{findings}</ReactMarkdown>
                 </div>
               </div>
             ) : (
               traceSteps.length === 0 && (
-                <div className="py-8 text-center text-sm text-fg-3">
-                  No runs yet. Ask a question below to run the agent.
-                </div>
+                <div className="py-8 text-center text-sm text-fg-3">{t('No runs yet. Ask a question below to run the agent.')}</div>
               )
             )}
           </>
@@ -2016,8 +2087,8 @@ function InteractTab({ agentId, agentStatus, onRunStateChange }: { agentId: stri
 
       {/* ── Follow-up chat input ───────────────────────────── */}
       <div className="mt-3 border-t border-line pt-3">
-        <label htmlFor={inputId} className="sr-only">Question for the agent</label>
-        <textarea
+        <label htmlFor={inputId} className="sr-only">{t('Question for the agent')}</label>
+        <textarea dir="auto"
           id={inputId}
           aria-describedby={inputHelpId}
           value={input}
@@ -2028,13 +2099,13 @@ function InteractTab({ agentId, agentStatus, onRunStateChange }: { agentId: stri
               handleAsk();
             }
           }}
-          placeholder={isBusy ? 'The agent is running…' : "Ask a follow-up about this agent's work…"}
+          placeholder={isBusy ? t('The agent is running…') : t('Ask a follow-up about this agent\'s work…')}
           disabled={isBusy}
           className={`${FIELD} min-h-16 resize-none`}
         />
         <div className="mt-2 flex items-center justify-between gap-3">
           <span id={inputHelpId} className="text-xs text-fg-3">
-            Sends your question as a one-off run. Results appear in the trace above.
+            {t('Sends your question as a one-off run. Results appear in the trace above.')}
           </span>
           <Button onClick={handleAsk} disabled={isBusy || !input.trim()} className="gap-1.5">
             {isBusy ? (
@@ -2042,7 +2113,7 @@ function InteractTab({ agentId, agentStatus, onRunStateChange }: { agentId: stri
             ) : (
               <Send aria-hidden="true" className="size-3.5" />
             )}
-            {isBusy ? 'Running…' : 'Ask'}
+            {isBusy ? t('Running…') : t('Ask')}
           </Button>
         </div>
       </div>
@@ -2055,6 +2126,7 @@ function InteractTab({ agentId, agentStatus, onRunStateChange }: { agentId: stri
 // ---------------------------------------------------------------------------
 
 function ChannelsTab({ agentId }: { agentId: string }) {
+  const t = useTranslation();
   const [connectors, setConnectors] = useState<
     Array<{ connector_id: string; display_name: string; connected: boolean; chunks: number }>
   >([]);
@@ -2092,7 +2164,7 @@ function ChannelsTab({ agentId }: { agentId: string }) {
       const name = connectors.find((c) => c.connector_id === id)?.display_name
         ?? SOURCE_CATALOG.find((s) => s.connector_id === id)?.display_name
         ?? id;
-      if (!(await connectAgentSource(id, name, req))) return;
+      if (!(await connectAgentSource(id, name, req, t))) return;
       setExpandedId(null);
       // Poll for connection status (OAuth flow runs in background thread)
       for (let i = 0; i < 30; i++) {
@@ -2127,16 +2199,13 @@ function ChannelsTab({ agentId }: { agentId: string }) {
 
   return (
     <div className="p-4">
-      <p className="mb-3 text-xs text-fg-2">
-        Data sources your agent can search across.
-      </p>
+      <p className="mb-3 text-xs text-fg-2">{t('Data sources your agent can search across.')}</p>
 
       {/* Connected sources grid */}
       {connected.length > 0 && (
         <ul className="mb-3 grid grid-cols-2 gap-1.5">
           {connected.map((c) => {
             const meta = SOURCE_CATALOG.find(s => s.connector_id === c.connector_id);
-            const unit = meta?.unitLabel || 'items';
             const isReconnecting = expandedId === c.connector_id;
             return (
             <li
@@ -2151,25 +2220,23 @@ function ChannelsTab({ agentId }: { agentId: string }) {
                   </div>
                   <div className={c.chunks > 0 ? 'text-xs text-positive' : 'text-xs text-caution'}>
                     {c.chunks > 0
-                      ? `${c.chunks.toLocaleString()} ${unit}`
-                      : 'Connected — no data synced yet'}
+                      ? formatSyncedCount(c.chunks, meta?.unitLabel, t)
+                      : t('Connected — no data synced yet')}
                   </div>
                 </div>
                 <Button
                   variant="outline"
                   size="xs"
                   aria-expanded={isReconnecting}
-                  aria-label={isReconnecting ? `Cancel Reconnecting ${c.display_name}` : `Reconnect ${c.display_name}`}
+                  aria-label={isReconnecting ? t('Cancel Reconnecting {1}', { 1: c.display_name }) : t('Reconnect {1}', { 1: c.display_name })}
                   onClick={() => setExpandedId(isReconnecting ? null : c.connector_id)}
                 >
-                  {isReconnecting ? 'Cancel' : 'Reconnect'}
+                  {isReconnecting ? t('Cancel') : t('Reconnect')}
                 </Button>
               </div>
               {isReconnecting && meta?.steps && (
                 <div className="border-t border-line p-3">
-                  <p className="mb-2 text-xs text-caution">
-                    Enter your credentials again to reconnect this source.
-                  </p>
+                  <p className="mb-2 text-xs text-caution">{t('Enter your credentials again to reconnect this source.')}</p>
                   <SetupSteps steps={meta.steps} />
                   {meta.inputFields && (
                     <InlineConnectForm
@@ -2204,22 +2271,20 @@ function ChannelsTab({ agentId }: { agentId: string }) {
                   onClick={() =>
                     setExpandedId(isExpanded ? null : c.connector_id)
                   }
-                  className={`flex w-full items-center gap-2 px-3.5 py-3 text-left transition-colors hover:bg-fill-2 ${INSET_FOCUS}`}
+                  className={`flex w-full items-center gap-2 px-3.5 py-3 text-start transition-colors hover:bg-fill-2 ${INSET_FOCUS}`}
                 >
                   <span aria-hidden="true" className="text-xl">{iconMap[c.connector_id] || '🔗'}</span>
                   <span className="min-w-0 flex-1">
                     <span className="block text-sm font-semibold text-fg-2">
                       {c.display_name}
                     </span>
-                    <span className="block text-xs text-fg-2">
-                      Not connected
-                    </span>
+                    <span className="block text-xs text-fg-2">{t('Not connected')}</span>
                   </span>
                   <span className="flex items-center gap-1 text-footnote font-medium text-tint">
                     {isExpanded ? (
-                      <><X size={11} aria-hidden="true" /> Close</>
+                      <><X size={11} aria-hidden="true" /> {t('Close')}</>
                     ) : (
-                      <><Plus size={11} aria-hidden="true" /> Add</>
+                      <><Plus size={11} aria-hidden="true" /> {t('Add')}</>
                     )}
                   </span>
                 </button>
@@ -2238,8 +2303,8 @@ function ChannelsTab({ agentId }: { agentId: string }) {
                       />
                     )}
                     <p className="mt-2 text-center text-footnote text-fg-2">
-                      <span aria-hidden="true">{'🔒'} </span>Read-only access {'·'} No data leaves your device
-                    </p>
+                      <span aria-hidden="true">{'🔒'} </span>
+                      {t('Read-only access')} · {t('No data leaves your device')}</p>
                   </div>
                 )}
               </li>
@@ -2253,12 +2318,13 @@ function ChannelsTab({ agentId }: { agentId: string }) {
 
 /** Numbered setup steps for a data source, with an optional link per step. */
 function SetupSteps({ steps }: { steps: SetupStep[] }) {
+  const t = useTranslation();
   return (
     <ol className="mb-2 space-y-2">
       {steps.map((step, i) => (
         <li key={i} className="rounded-md border border-line bg-canvas p-2.5">
-          <div className="mb-0.5 text-footnote font-semibold text-fg-2">Step {i + 1}</div>
-          <div className={step.url ? 'mb-1 text-xs text-fg' : 'text-xs text-fg'}>{step.label}</div>
+          <div className="mb-0.5 text-footnote font-semibold text-fg-2">{t('Step {1}', { 1: i + 1 })}</div>
+          <div className={step.url ? 'mb-1 text-xs text-fg' : 'text-xs text-fg'}>{t(step.label)}</div>
           {step.url && (
             <a
               href={step.url}
@@ -2266,79 +2332,14 @@ function SetupSteps({ steps }: { steps: SetupStep[] }) {
               rel="noopener noreferrer"
               className={`text-footnote ${LINK}`}
             >
-              {(step.urlLabel || 'Open').replace(/\s*→$/, '')}{' '}
+              {t((step.urlLabel || 'Open').replace(/\s*→$/, ''))}{' '}
               <span aria-hidden="true">{'→'}</span>
-              <span className="sr-only"> (opens in a new window)</span>
+              <span className="sr-only"> {t('(opens in a new window)')}</span>
             </a>
           )}
         </li>
       ))}
     </ol>
-  );
-}
-
-/** Accessible names for connector input fields; the placeholder is only an example. */
-const CONNECT_FIELD_LABELS: Record<string, string> = {
-  email: 'Email',
-  password: 'Password',
-  token: 'Token',
-  path: 'Path',
-};
-
-function InlineConnectForm({
-  fields,
-  loading,
-  onSubmit,
-}: {
-  fields: Array<{ name: string; placeholder: string; type?: string }>;
-  loading: boolean;
-  onSubmit: (req: ConnectRequest) => void;
-}) {
-  const [inputs, setInputs] = useState<Record<string, string>>({});
-
-  const update = (name: string, value: string) =>
-    setInputs((p) => ({ ...p, [name]: value }));
-
-  const allFilled = fields.every((f) => inputs[f.name]?.trim());
-
-  const submit = () => {
-    const req: ConnectRequest = {};
-    for (const f of fields) {
-      if (f.name === 'email') req.email = inputs.email;
-      else if (f.name === 'password') req.password = inputs.password;
-      else if (f.name === 'token') req.token = inputs.token;
-      else if (f.name === 'path') req.path = inputs.path;
-    }
-    if (req.email && req.password) {
-      req.token = `${req.email}:${req.password}`;
-      req.code = req.token;
-    }
-    if (req.token && !req.code) req.code = req.token;
-    onSubmit(req);
-  };
-
-  return (
-    <form
-      className="space-y-1.5"
-      onSubmit={(e) => {
-        e.preventDefault();
-        if (!loading && allFilled) submit();
-      }}
-    >
-      {fields.map((f) => (
-        <Input
-          key={f.name}
-          aria-label={CONNECT_FIELD_LABELS[f.name] ?? f.placeholder}
-          value={inputs[f.name] || ''}
-          onChange={(e) => update(f.name, e.target.value)}
-          placeholder={f.placeholder}
-          type={f.type || 'text'}
-        />
-      ))}
-      <Button type="submit" className="w-full" disabled={loading || !allFilled}>
-        {loading ? 'Connecting…' : 'Connect'}
-      </Button>
-    </form>
   );
 }
 
@@ -2401,6 +2402,7 @@ function SendBlueWebhookStep({
 }: {
   apiKey: string; apiSecret: string; selectedNumber: string;
 }) {
+  const t = useTranslation();
   const [webhookUrl, setWebhookUrl] = useState('');
   const [webhookStatus, setWebhookStatus] = useState<'idle' | 'registering' | 'done' | 'error'>('idle');
   const urlId = useId();
@@ -2421,20 +2423,31 @@ function SendBlueWebhookStep({
     <div className="border-t border-line bg-canvas p-3.5">
       <div role="status" className="mb-3 rounded-md border border-positive/25 bg-positive/10 p-3 text-center">
         <div className="mb-1 text-footnote font-semibold text-positive">
-          <span aria-hidden="true">{'✓'} </span>Your agent can now be reached by iMessage or SMS
+          <span aria-hidden="true">{'✓'} </span>
+          {t('Your agent can now be reached by iMessage or SMS')}
         </div>
         <div className="text-lg font-bold text-positive">{selectedNumber}</div>
       </div>
 
       {/* Webhook / ngrok step */}
       <div className="mt-3">
-        <StepHeading marker={4}>Set up a webhook to receive texts</StepHeading>
-        <ol className="mb-2.5 list-decimal space-y-1 rounded-md border-l-[3px] border-line-strong bg-fill-1 py-2 pr-2.5 pl-7 text-footnote leading-relaxed text-fg-2">
-          <li>Open a terminal and run <code className={INLINE_CODE}>ngrok http 8000</code></li>
-          <li>Copy the <code className={INLINE_CODE}>https://</code> forwarding URL</li>
-          <li>Paste it below and choose Register Webhook</li>
+        <StepHeading marker={4}>{t('Set up a webhook to receive texts')}</StepHeading>
+        <ol className="mb-2.5 list-decimal space-y-1 rounded-md border-s-[3px] border-line-strong bg-fill-1 py-2 pe-2.5 ps-7 text-footnote leading-relaxed text-fg-2">
+          <li>
+            <LocalizedText
+              message="Open a terminal and run {command}"
+              slots={{ command: <code dir="ltr" className={INLINE_CODE}>ngrok http 8000</code> }}
+            />
+          </li>
+          <li>
+            <LocalizedText
+              message="Copy the {scheme} forwarding URL"
+              slots={{ scheme: <code dir="ltr" className={INLINE_CODE}>https://</code> }}
+            />
+          </li>
+          <li>{t('Paste it below and choose Register Webhook')}</li>
         </ol>
-        <label htmlFor={urlId} className="sr-only">ngrok forwarding URL</label>
+        <label htmlFor={urlId} className="sr-only">{t('ngrok forwarding URL')}</label>
         <div className="flex gap-1.5">
           <Input
             id={urlId}
@@ -2448,24 +2461,21 @@ function SendBlueWebhookStep({
             onClick={registerWebhook}
             disabled={!webhookUrl.trim() || webhookStatus === 'registering'}
           >
-            {webhookStatus === 'registering' ? 'Registering…'
-              : webhookStatus === 'done' ? 'Registered'
-              : webhookStatus === 'error' ? 'Try Again'
-              : 'Register Webhook'}
+            {webhookStatus === 'registering' ? t('Registering…')
+              : webhookStatus === 'done' ? t('Registered')
+              : webhookStatus === 'error' ? t('Try Again')
+              : t('Register Webhook')}
           </Button>
         </div>
         <LiveMessage tone="status" className="mt-1.5 text-footnote text-positive">
-          {webhookStatus === 'done' && 'Webhook registered. Incoming texts now go to your agent.'}
+          {webhookStatus === 'done' && t('Webhook registered. Incoming texts now go to your agent.')}
         </LiveMessage>
         <LiveMessage tone="error" className="mt-1.5 text-footnote text-danger">
           {webhookStatus === 'error' &&
-            'Couldn’t register the webhook. Check that ngrok is running and the URL is correct, then try again.'}
+            t('Couldn’t register the webhook. Check that ngrok is running and the URL is correct, then try again.')}
         </LiveMessage>
-        <p className="mt-2 text-footnote text-fg-3">
-          Don’t have ngrok?{' '}
-          <a href="https://ngrok.com/download" target="_blank" rel="noopener noreferrer" className={LINK}>
-            Download it for free
-            <span className="sr-only"> (opens in a new window)</span>
+        <p className="mt-2 text-footnote text-fg-3">{t('Don’t have ngrok?')}{' '}
+          <a href="https://ngrok.com/download" target="_blank" rel="noopener noreferrer" className={LINK}>{t('Download it for free')}<span className="sr-only"> {t('(opens in a new window)')}</span>
           </a>
         </p>
       </div>
@@ -2481,10 +2491,12 @@ function StepHeading({
   done = false,
   children,
 }: {
-  marker: ReactNode;
+  /** The step number, or the check mark of a finished step. */
+  marker: number | string;
   done?: boolean;
   children: ReactNode;
 }) {
+  const t = useTranslation();
   return (
     <div className="mb-2.5 flex items-center gap-2">
       <span
@@ -2496,7 +2508,7 @@ function StepHeading({
         {marker}
       </span>
       <h4 className={done ? 'text-xs font-semibold text-positive' : 'text-xs font-semibold text-fg'}>
-        {!done && <span className="sr-only">Step {marker}: </span>}
+        {!done && <span className="sr-only">{t('Step {1}:', { 1: marker })}{' '}</span>}
         {children}
       </h4>
     </div>
@@ -2518,6 +2530,7 @@ function SendBlueWizard({
   onDone: () => void;
   onRemove: (id: string) => void;
 }) {
+  const t = useTranslation();
   const [expanded, setExpanded] = useState(false);
   const [step, setStep] = useState<'idle' | 'creds' | 'verifying' | 'verified' | 'connecting' | 'done' | 'test'>('idle');
   const [apiKey, setApiKey] = useState('');
@@ -2551,7 +2564,7 @@ function SendBlueWizard({
   const handleReconnect = async () => {
     if (!binding) return;
     setReconnecting(true);
-    const reconnected = await reconnectSendBlue(agentId, binding);
+    const reconnected = await reconnectSendBlue(agentId, binding, t);
     setReconnecting(false);
     if (reconnected) setHealthy(true);
     // Refresh either way: a failed reconnect may already have removed the old binding.
@@ -2578,7 +2591,7 @@ function SendBlueWizard({
         setSelectedNumber('');
         setStep('verified');
       } else {
-        setError('SendBlue didn’t accept these credentials. Check the API key ID and secret, then verify again.');
+        setError(t('SendBlue didn’t accept these credentials. Check the API key ID and secret, then verify again.'));
         setStep('creds');
       }
     } catch (e) {
@@ -2633,9 +2646,11 @@ function SendBlueWizard({
     <ConfirmDialog
       open={confirmRemove}
       onOpenChange={setConfirmRemove}
-      title="Remove iMessage / SMS?"
-      description={`Your agent stops answering texts sent to ${activeNumber || 'its number'}. To reconnect later, you’ll need your SendBlue API key and secret again.`}
-      confirmLabel="Remove Channel"
+      title={t('Remove iMessage / SMS?')}
+      description={activeNumber
+        ? t('Your agent stops answering texts sent to {1}. To reconnect later, you’ll need your SendBlue API key and secret again.', { 1: activeNumber })
+        : t('Your agent stops answering texts, and ALP deletes the saved SendBlue API key and secret. Your SendBlue account and phone number stay as they are. To reconnect, run the setup again.')}
+      confirmLabel={t('Remove Channel')}
       destructive
       onConfirm={() => onRemove(binding.id)}
     />
@@ -2658,12 +2673,12 @@ function SendBlueWizard({
       <div className={cardClass}>
         {header(
           <div className={healthy ? 'text-footnote text-positive' : 'text-footnote text-caution'}>
-            {healthy ? `Active on ${activeNumber}` : `Disconnected — ${activeNumber}`}
+            {healthy ? t('Active on {1}', { 1: activeNumber }) : t('Disconnected — {1}', { 1: activeNumber })}
           </div>,
           <div className="flex items-center gap-2">
             {!healthy && (
               <Button size="xs" onClick={handleReconnect} disabled={reconnecting}>
-                {reconnecting ? 'Reconnecting…' : 'Reconnect'}
+                {reconnecting ? t('Reconnecting…') : t('Reconnect')}
               </Button>
             )}
             <span
@@ -2671,11 +2686,9 @@ function SendBlueWizard({
                 healthy ? 'bg-positive/15 text-positive' : 'bg-caution/15 text-caution'
               }`}
             >
-              {healthy ? 'Active' : 'Disconnected'}
+              {healthy ? t('Active') : t('Disconnected')}
             </span>
-            <Button variant="outline" size="xs" aria-expanded={false} onClick={() => setExpanded(true)}>
-              Details
-            </Button>
+            <Button variant="outline" size="xs" aria-expanded={false} onClick={() => setExpanded(true)}>{t('Details')}</Button>
           </div>,
         )}
         {removeDialog}
@@ -2688,29 +2701,30 @@ function SendBlueWizard({
     return (
       <div className={cardClass}>
         {header(
-          <div className="text-footnote text-positive">Active on {activeNumber}</div>,
+          <div className="text-footnote text-positive">{t('Active on {1}', { 1: activeNumber })}</div>,
           <div className="flex gap-2">
-            <Button variant="outline" size="xs" aria-expanded={true} onClick={() => setExpanded(false)}>
-              Hide Details
-            </Button>
+            <Button variant="outline" size="xs" aria-expanded={true} onClick={() => setExpanded(false)}>{t('Hide Details')}</Button>
             <Button
               variant="outline"
               size="xs"
               onClick={() => setConfirmRemove(true)}
               className="text-danger hover:bg-danger/10 hover:text-danger"
             >
-              Remove…
+              {t('Remove…')}
             </Button>
           </div>,
         )}
         <div className="border-t border-line bg-canvas p-3.5">
           <p className="mb-2.5 text-xs leading-relaxed text-fg">
-            <span aria-hidden="true">{'→'} </span>Text <strong>{activeNumber}</strong> from any phone to talk to your agent.
-            Replies arrive as iMessage (blue bubbles) when possible, and as SMS otherwise.
+            <span aria-hidden="true">{'→'} </span>
+            <LocalizedText
+              message="Text {number} from any phone to talk to your agent. Replies arrive as iMessage (blue bubbles) when possible, and as SMS otherwise."
+              slots={{ number: <strong dir="ltr">{activeNumber}</strong> }}
+            />
           </p>
 
           <label htmlFor={ids.test} className="mb-2 block text-footnote font-semibold text-fg-2">
-            Send a test message
+            {t('Send a test message')}
           </label>
           <div className="flex gap-1.5">
             <Input
@@ -2718,15 +2732,15 @@ function SendBlueWizard({
               type="tel"
               value={testNumber}
               onChange={(e) => { setTestNumber(e.target.value); setTestSent(false); }}
-              placeholder="Your phone number (+1…)"
+              placeholder={t('Your phone number (+1…)')}
               className="flex-1"
             />
             <Button size="sm" onClick={handleTest} disabled={!testNumber.trim() || testSent}>
-              {testSent ? 'Test Sent' : 'Send Test'}
+              {testSent ? t('Test Sent') : t('Send Test')}
             </Button>
           </div>
           <LiveMessage tone="status" className="mt-1.5 text-footnote text-positive">
-            {testSent && 'Test message sent. Check your phone.'}
+            {testSent && t('Test message sent. Check your phone.')}
           </LiveMessage>
           <LiveMessage tone="error" className="mt-1.5 text-footnote text-danger">{error}</LiveMessage>
         </div>
@@ -2740,53 +2754,54 @@ function SendBlueWizard({
   return (
     <div className={cardClass}>
       {header(
-        <div className="text-footnote text-fg-2">
-          Your agent gets its own phone number. Text it by iMessage or SMS.
-        </div>,
+        <div className="text-footnote text-fg-2">{t('Your agent gets its own phone number. Text it by iMessage or SMS.')}</div>,
         <Button
           size="xs"
           aria-expanded={step !== 'idle'}
           onClick={() => setStep(step === 'idle' ? 'creds' : 'idle')}
           className="after:absolute after:inset-0 after:content-['']"
         >
-          {step === 'idle' ? 'Set Up' : 'Cancel'}
+          {step === 'idle' ? t('Set Up') : t('Cancel')}
         </Button>,
       )}
 
       {/* Step 1: Sign up + enter credentials */}
       {(step === 'creds' || step === 'verifying') && (
         <div className="border-t border-line bg-canvas p-3.5">
-          <StepHeading marker={1}>Create a SendBlue account</StepHeading>
+          <StepHeading marker={1}>{t('Create a SendBlue account')}</StepHeading>
           <Button
             variant="outline"
             size="sm"
             className="mb-3.5"
             onClick={() => window.open('https://dashboard.sendblue.com/company-signup', '_blank')}
           >
-            Open SendBlue Sign-Up <span aria-hidden="true">{'→'}</span>
+            {t('Open SendBlue Sign-Up')}<span aria-hidden="true">{'→'}</span>
           </Button>
 
-          <StepHeading marker={2}>Paste your API credentials</StepHeading>
+          <StepHeading marker={2}>{t('Paste your API credentials')}</StepHeading>
           <p className="mb-2 text-footnote text-fg-2">
-            Go to your{' '}
-            <a href="https://dashboard.sendblue.co/api-credentials" target="_blank" rel="noopener noreferrer" className={LINK}>
-              SendBlue API Credentials page
-              <span className="sr-only"> (opens in a new window)</span>
-            </a>{' '}
-            and copy the API Key and API Secret.
+            <LocalizedText
+              message="Copy the API Key and API Secret from this page: {link}."
+              slots={{
+                link: (
+                  <a href="https://dashboard.sendblue.co/api-credentials" target="_blank" rel="noopener noreferrer" className={LINK}>
+                    {t('SendBlue API Credentials page')}
+                    <span className="sr-only"> {t('(opens in a new window)')}</span>
+                  </a>
+                ),
+              }}
+            />
           </p>
 
           <div className="mb-2">
-            <label htmlFor={ids.apiKey} className="mb-1 block text-footnote font-medium text-fg-2">
-              API Key ID <span aria-hidden="true">*</span>
+            <label htmlFor={ids.apiKey} className="mb-1 block text-footnote font-medium text-fg-2">{t('API Key ID')}<span aria-hidden="true">*</span>
             </label>
-            <Input id={ids.apiKey} required autoComplete="off" value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder="Your API key ID" />
+            <Input id={ids.apiKey} required autoComplete="off" value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder={t('Your API key ID')} />
           </div>
           <div className="mb-3">
-            <label htmlFor={ids.apiSecret} className="mb-1 block text-footnote font-medium text-fg-2">
-              API Secret Key <span aria-hidden="true">*</span>
+            <label htmlFor={ids.apiSecret} className="mb-1 block text-footnote font-medium text-fg-2">{t('API Secret Key')}<span aria-hidden="true">*</span>
             </label>
-            <Input id={ids.apiSecret} required autoComplete="off" value={apiSecret} onChange={(e) => setApiSecret(e.target.value)} placeholder="Your API secret key" type="password" />
+            <Input id={ids.apiSecret} required autoComplete="off" value={apiSecret} onChange={(e) => setApiSecret(e.target.value)} placeholder={t('Your API secret key')} type="password" />
           </div>
 
           <LiveMessage tone="error" className="mb-2 text-footnote text-danger">{error}</LiveMessage>
@@ -2796,7 +2811,7 @@ function SendBlueWizard({
             onClick={handleVerify}
             disabled={!apiKey.trim() || !apiSecret.trim() || step === 'verifying'}
           >
-            {step === 'verifying' ? 'Verifying…' : 'Verify & Find Number'}
+            {step === 'verifying' ? t('Verifying…') : t('Verify & Find Number')}
           </Button>
         </div>
       )}
@@ -2804,13 +2819,13 @@ function SendBlueWizard({
       {/* Step 2: Number found — confirm + connect */}
       {(step === 'verified' || step === 'connecting') && (
         <div className="border-t border-line bg-canvas p-3.5">
-          <StepHeading marker={'✓'} done>Credentials verified</StepHeading>
-          <StepHeading marker={3}>Your agent’s phone number</StepHeading>
+          <StepHeading marker={'✓'} done>{t('Credentials verified')}</StepHeading>
+          <StepHeading marker={3}>{t('Your agent’s phone number')}</StepHeading>
 
           {numbers.length > 1 ? (
             <div className="mb-3">
               <label htmlFor={ids.number} className="mb-1 block text-footnote font-medium text-fg-2">
-                Select a number for your agent
+                {t('Select a number for your agent')}
               </label>
               <select
                 id={ids.number}
@@ -2826,17 +2841,19 @@ function SendBlueWizard({
               <span aria-hidden="true" className="text-xl">{'📱'}</span>
               <div>
                 <div className="text-sm font-bold text-positive">{selectedNumber}</div>
-                <div className="text-footnote text-fg-2">This will be your agent’s phone number</div>
+                <div className="text-footnote text-fg-2">{t('This will be your agent’s phone number')}</div>
               </div>
             </div>
           ) : (
             <div className="mb-3">
-              <p className="mb-2 rounded-md border-l-[3px] border-line-strong bg-fill-1 px-2.5 py-2 text-footnote leading-normal text-fg-2">
-                Copy the phone number shown under <strong>“Send from”</strong> in your SendBlue dashboard
-                and paste it below. On the free tier this is a shared number.
+              <p className="mb-2 rounded-md border-s-[3px] border-line-strong bg-fill-1 px-2.5 py-2 text-footnote leading-normal text-fg-2">
+                {/* "Send from" stays in English: it is the label in SendBlue’s English-only dashboard. */}
+                <LocalizedText
+                  message="Copy the phone number shown under “{label}” in your SendBlue dashboard and paste it below. On the free tier this is a shared number."
+                  slots={{ label: <strong>Send from</strong> }}
+                />
               </p>
-              <label htmlFor={ids.number} className="mb-1 block text-footnote font-medium text-fg-2">
-                SendBlue phone number <span aria-hidden="true">*</span>
+              <label htmlFor={ids.number} className="mb-1 block text-footnote font-medium text-fg-2">{t('SendBlue phone number')}<span aria-hidden="true">*</span>
               </label>
               <Input
                 id={ids.number}
@@ -2856,7 +2873,7 @@ function SendBlueWizard({
             onClick={handleConnect}
             disabled={step === 'connecting' || !selectedNumber.trim()}
           >
-            {step === 'connecting' ? 'Activating…' : 'Activate Phone Number'}
+            {step === 'connecting' ? t('Activating…') : t('Activate Phone Number')}
           </Button>
         </div>
       )}
@@ -2874,6 +2891,7 @@ function SendBlueWizard({
 }
 
 function MessagingTab({ agentId }: { agentId: string }) {
+  const t = useTranslation();
   const [bindings, setBindings] = useState<ChannelBinding[]>([]);
   const [setupType, setSetupType] = useState<string | null>(null);
   const [formValues, setFormValues] = useState<Record<string, string>>({});
@@ -2905,7 +2923,7 @@ function MessagingTab({ agentId }: { agentId: string }) {
       const v = formValues[f.key]?.trim();
       if (v) config[f.key] = v;
     }
-    const connected = await connectMessagingChannel(agentId, ch, config);
+    const connected = await connectMessagingChannel(agentId, ch, config, t);
     setLoading(false);
     // A failed setup keeps the form filled in, so the tokens can be corrected.
     if (!connected) return;
@@ -2915,24 +2933,24 @@ function MessagingTab({ agentId }: { agentId: string }) {
   };
 
   const handleRemove = async (bindingId: string, name: string) => {
-    if (await removeMessagingChannel(agentId, bindingId, name)) loadBindings();
+    if (await removeMessagingChannel(agentId, bindingId, name, t)) loadBindings();
   };
 
   const copyText = (text: string) => {
     if (!navigator.clipboard) {
-      toast.error('Couldn’t copy the manifest', { description: 'Select the text and copy it yourself.' });
+      toast.error(t('Couldn’t copy the manifest'), { description: t('Select the text and copy it yourself.') });
       return;
     }
     navigator.clipboard.writeText(text).then(
-      () => toast.success('Manifest copied'),
-      () => toast.error('Couldn’t copy the manifest', { description: 'Select the text and copy it yourself.' }),
+      () => toast.success(t('Manifest copied')),
+      () => toast.error(t('Couldn’t copy the manifest'), { description: t('Select the text and copy it yourself.') }),
     );
   };
 
   return (
     <div className="p-4">
       <p className="mb-3.5 text-xs text-fg-2">
-        Connect a messaging channel so you can talk to your agent from your phone or other devices.
+        {t('Connect a messaging channel so you can talk to your agent from your phone or other devices.')}
       </p>
 
       {/* SendBlue wizard — primary option */}
@@ -2944,7 +2962,7 @@ function MessagingTab({ agentId }: { agentId: string }) {
       />
 
       <h3 className="mt-3.5 mb-2 text-footnote font-semibold tracking-wider text-fg-2 uppercase">
-        Other Messaging Channels
+        {t('Other Messaging Channels')}
       </h3>
 
       {MESSAGING_CHANNELS.map((ch) => {
@@ -2970,37 +2988,35 @@ function MessagingTab({ agentId }: { agentId: string }) {
               <div className="min-w-0 flex-1">
                 <h4 className="text-callout font-semibold text-fg">{ch.name}</h4>
                 <div className={binding ? 'text-footnote text-positive' : 'text-footnote text-fg-2'}>
-                  {binding ? ch.activeLabel(cfg) : ch.description}
+                  {t(binding ? ch.activeLabel(cfg) : ch.description)}
                 </div>
               </div>
               {binding ? (
                 <div className="flex items-center gap-2">
-                  <span className="rounded-full bg-positive/15 px-2 py-0.5 text-footnote font-semibold text-positive">
-                    Active
-                  </span>
+                  <span className="rounded-full bg-positive/15 px-2 py-0.5 text-footnote font-semibold text-positive">{t('Active')}</span>
                   <Button
                     variant="outline"
                     size="xs"
-                    aria-label={`Remove ${ch.name}`}
+                    aria-label={t('Remove {1}', { 1: ch.name })}
                     onClick={() => {
                       setPendingRemove({ id: binding.id, name: ch.name });
                       setRemoveOpen(true);
                     }}
                   >
-                    Remove…
+                    {t('Remove…')}
                   </Button>
                 </div>
               ) : (
                 <Button
                   size="xs"
                   aria-expanded={isSetup}
-                  aria-label={isSetup ? `Cancel ${ch.name} Setup` : `Set Up ${ch.name}`}
+                  aria-label={isSetup ? t('Cancel {1} Setup', { 1: ch.name }) : t('Set Up {1}', { 1: ch.name })}
                   onClick={() => {
                     setSetupType(isSetup ? null : ch.type);
                     setFormValues({});
                   }}
                 >
-                  {isSetup ? 'Cancel' : 'Set Up'}
+                  {isSetup ? t('Cancel') : t('Set Up')}
                 </Button>
               )}
             </div>
@@ -3010,7 +3026,7 @@ function MessagingTab({ agentId }: { agentId: string }) {
               <div className="border-t border-line bg-canvas px-3.5 py-2.5">
                 <div className="flex items-start gap-1.5 text-footnote text-fg-2">
                   <span aria-hidden="true" className="shrink-0">{'→'}</span>
-                  <span>{ch.howToUse(cfg)}</span>
+                  <span>{t(ch.howToUse(cfg))}</span>
                 </div>
               </div>
             )}
@@ -3025,7 +3041,7 @@ function MessagingTab({ agentId }: { agentId: string }) {
                 }}
               >
                 {/* Setup instructions */}
-                <div className="mb-3 rounded-md border-l-[3px] border-line-strong bg-fill-1 px-2.5 py-2 text-footnote leading-normal text-fg-2">
+                <div className="mb-3 rounded-md border-s-[3px] border-line-strong bg-fill-1 px-2.5 py-2 text-footnote leading-normal text-fg-2">
                   {ch.setupSteps.map((step, i) => {
                     if (step.startsWith('COPYABLE:')) {
                       const text = step.slice(9);
@@ -3035,11 +3051,12 @@ function MessagingTab({ agentId }: { agentId: string }) {
                             <Button
                               variant="secondary"
                               size="xs"
-                              aria-label="Copy App Manifest"
+                              aria-label={t('Copy App Manifest')}
                               onClick={() => copyText(text)}
-                              className="sticky top-0 float-right ml-2 gap-1 font-sans"
+                              className="sticky top-0 float-end ms-2 gap-1 font-sans"
                             >
-                              <Copy aria-hidden="true" /> Copy
+                              <Copy aria-hidden="true" />
+                              {t('Copy')}
                             </Button>
                             {text}
                           </div>
@@ -3048,7 +3065,7 @@ function MessagingTab({ agentId }: { agentId: string }) {
                     }
                     return (
                       <div key={i} className={i < ch.setupSteps.length - 1 ? 'mb-1' : undefined}>
-                        {step}
+                        {t(step)}
                       </div>
                     );
                   })}
@@ -3060,7 +3077,7 @@ function MessagingTab({ agentId }: { agentId: string }) {
                   return (
                     <div key={field.key} className="mb-2">
                       <label htmlFor={fieldId} className="mb-1 block text-footnote font-medium text-fg-2">
-                        {field.label}
+                        {t(field.label)}
                         {field.required && <span aria-hidden="true"> *</span>}
                       </label>
                       <Input
@@ -3078,7 +3095,7 @@ function MessagingTab({ agentId }: { agentId: string }) {
 
                 {/* Connect button */}
                 <Button type="submit" size="sm" className="mt-1" disabled={loading || !canConnect}>
-                  {loading ? 'Connecting…' : `Connect ${ch.name}`}
+                  {loading ? t('Connecting…') : t('Connect {1}', { 1: ch.name })}
                 </Button>
               </form>
             )}
@@ -3086,12 +3103,15 @@ function MessagingTab({ agentId }: { agentId: string }) {
         );
       })}
 
+      {/* pendingRemove is set before the dialog opens; the fallbacks only cover the first, closed render. */}
       <ConfirmDialog
         open={removeOpen}
         onOpenChange={setRemoveOpen}
-        title={`Remove ${pendingRemove?.name ?? 'Channel'}?`}
-        description={`Your agent stops receiving messages from ${pendingRemove?.name ?? 'this channel'}. To reconnect later, you’ll need to enter its tokens again.`}
-        confirmLabel="Remove Channel"
+        title={pendingRemove ? t('Remove {1}?', { 1: pendingRemove.name }) : t('Remove Channel')}
+        description={pendingRemove
+          ? t('Your agent stops receiving messages from {1}. To reconnect later, you’ll need to enter its tokens again.', { 1: pendingRemove.name })
+          : undefined}
+        confirmLabel={t('Remove Channel')}
         destructive
         onConfirm={async () => {
           if (pendingRemove) await handleRemove(pendingRemove.id, pendingRemove.name);
@@ -3106,6 +3126,8 @@ function MessagingTab({ agentId }: { agentId: string }) {
 // ---------------------------------------------------------------------------
 
 function LearningTab({ agentId, learningEnabled }: { agentId: string; learningEnabled: boolean }) {
+  const t = useTranslation();
+  const locale = useLocale();
   const [logs, setLogs] = useState<LearningLogEntry[]>([]);
   const [triggering, setTriggering] = useState(false);
 
@@ -3115,7 +3137,7 @@ function LearningTab({ agentId, learningEnabled }: { agentId: string; learningEn
 
   async function handleTrigger() {
     setTriggering(true);
-    const started = await runAgentLearning(agentId);
+    const started = await runAgentLearning(agentId, t);
     setTriggering(false);
     // Refresh after a short delay
     if (started) setTimeout(() => fetchLearningLog(agentId).then(setLogs).catch(() => {}), 1000);
@@ -3125,23 +3147,23 @@ function LearningTab({ agentId, learningEnabled }: { agentId: string; learningEn
     <div className="space-y-4">
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2">
-          <h2 className="text-sm font-medium text-fg">Learning</h2>
+          <h2 className="text-sm font-medium text-fg">{t('Learning')}</h2>
           <span
             className={`rounded-full px-2 py-0.5 text-xs ${
               learningEnabled ? 'bg-positive/10 text-positive' : 'bg-fill-1 text-fg-3'
             }`}
           >
-            {learningEnabled ? 'Enabled' : 'Disabled'}
+            {learningEnabled ? t('Enabled') : t('Disabled')}
           </span>
         </div>
         <Button size="sm" onClick={handleTrigger} disabled={triggering} className="gap-1.5">
           <RefreshCw aria-hidden="true" className={triggering ? 'size-3 animate-spin' : 'size-3'} />
-          {triggering ? 'Running…' : 'Run Learning'}
+          {triggering ? t('Running…') : t('Run Learning')}
         </Button>
       </div>
       {logs.length === 0 ? (
         <div className="py-8 text-center text-sm text-fg-3">
-          No learning events yet. Run the agent, or choose Run Learning to start a pass now.
+          {t('No learning events yet. Run the agent, or choose Run Learning to start a pass now.')}
         </div>
       ) : (
         <ul className="space-y-2">
@@ -3152,7 +3174,7 @@ function LearningTab({ agentId, learningEnabled }: { agentId: string; learningEn
                   {entry.event_type}
                 </span>
                 <span className="text-xs text-fg-3">
-                  {formatRelativeTime(entry.created_at)}
+                  {formatRelativeTime(entry.created_at, locale, t)}
                 </span>
               </div>
               {entry.description && (
@@ -3171,6 +3193,8 @@ function LearningTab({ agentId, learningEnabled }: { agentId: string; learningEn
 // ---------------------------------------------------------------------------
 
 function LogsTab({ agentId }: { agentId: string }) {
+  const t = useTranslation();
+  const locale = useLocale();
   const [traces, setTraces] = useState<AgentTrace[]>([]);
   const [learningEntries, setLearningEntries] = useState<LearningLogEntry[]>([]);
   const [expandedTrace, setExpandedTrace] = useState<string | null>(null);
@@ -3223,11 +3247,11 @@ function LogsTab({ agentId }: { agentId: string }) {
   };
 
   const learningEventLabel = (eventType: string) => {
-    if (eventType === 'query_start') return 'Query';
-    if (eventType === 'query_complete') return 'Complete';
-    if (eventType === 'tool_call') return 'Tool Call';
-    if (eventType === 'tool_result') return 'Tool Result';
-    if (eventType === 'query_error') return 'Error';
+    if (eventType === 'query_start') return t('Query');
+    if (eventType === 'query_complete') return t('Complete');
+    if (eventType === 'tool_call') return t('Tool Call');
+    if (eventType === 'tool_result') return t('Tool Result');
+    if (eventType === 'query_error') return t('Error');
     return eventType;
   };
 
@@ -3241,16 +3265,13 @@ function LogsTab({ agentId }: { agentId: string }) {
   return (
     <div className="space-y-3">
       <div className="flex items-center justify-between">
-        <h2 className="text-sm font-medium text-fg">
-          Activity Log
-        </h2>
+        <h2 className="text-sm font-medium text-fg">{t('Activity Log')}</h2>
         <span className="text-xs text-fg-3">
-          {timeline.length} entr{timeline.length !== 1 ? 'ies' : 'y'} · updates automatically
-        </span>
+          {t.plural(timeline.length, '{1} entry · updates automatically', '{1} entries · updates automatically')}</span>
       </div>
       {timeline.length === 0 ? (
         <div className="py-8 text-center text-sm text-fg-3">
-          No activity yet. Ask the agent a question or run it to see its activity here.
+          {t('No activity yet. Ask the agent a question or run it to see its activity here.')}
         </div>
       ) : (
         <ul className="space-y-2">
@@ -3271,7 +3292,7 @@ function LogsTab({ agentId }: { agentId: string }) {
                       </span>
                     </div>
                     <span className="text-xs text-fg-3">
-                      {formatRelativeTime(e.created_at)}
+                      {formatRelativeTime(e.created_at, locale, t)}
                     </span>
                   </div>
                   <div className="mt-1 text-xs text-fg-2">
@@ -3282,14 +3303,14 @@ function LogsTab({ agentId }: { agentId: string }) {
             }
 
             // Trace entry
-            const t = entry.data;
-            const errorDetail = t.metadata?.error_detail as
+            const trace = entry.data;
+            const errorDetail = trace.metadata?.error_detail as
               | { error_type: string; error_message: string; suggested_action: string }
               | undefined;
-            const isError = t.outcome !== 'success';
-            const isExpanded = expandedTrace === t.id;
+            const isError = trace.outcome !== 'success';
+            const isExpanded = expandedTrace === trace.id;
             const expandable = isError && !!errorDetail;
-            const detailId = `trace-${t.id}-detail`;
+            const detailId = `trace-${trace.id}-detail`;
 
             // Spans only: this sits inside a <button> when the row expands.
             const summary = (
@@ -3298,12 +3319,10 @@ function LogsTab({ agentId }: { agentId: string }) {
                   <span className="flex items-center gap-2">
                     <span
                       aria-hidden="true"
-                      className={`inline-block size-2 rounded-full ${t.outcome === 'success' ? 'bg-positive' : 'bg-danger'}`}
+                      className={`inline-block size-2 rounded-full ${trace.outcome === 'success' ? 'bg-positive' : 'bg-danger'}`}
                     />
-                    <span className="text-fg">{t.outcome}</span>
-                    <span className="rounded bg-canvas px-1.5 py-0.5 text-footnote font-medium text-fg-2">
-                      Trace
-                    </span>
+                    <span className="text-fg">{trace.outcome}</span>
+                    <span className="rounded bg-canvas px-1.5 py-0.5 text-footnote font-medium text-fg-2">{t('Trace')}</span>
                     {errorDetail && (
                       <span className={`rounded px-1.5 py-0.5 text-footnote font-medium ${errorTypeTone(errorDetail.error_type)}`}>
                         {errorDetail.error_type}
@@ -3311,26 +3330,26 @@ function LogsTab({ agentId }: { agentId: string }) {
                     )}
                   </span>
                   <span className="flex items-center gap-1 text-xs text-fg-3">
-                    {formatRelativeTime(t.started_at)}
+                    {formatRelativeTime(trace.started_at, locale, t)}
                     {expandable && (
                       <ChevronRight
                         size={13}
                         aria-hidden="true"
-                        className={`transition-transform ${isExpanded ? 'rotate-90' : ''}`}
+                        className={`transition-transform ${isExpanded ? 'rotate-90' : 'rtl:-scale-x-100'}`}
                       />
                     )}
                   </span>
                 </span>
                 <span className="mt-1 flex items-center gap-3 text-xs text-fg-3">
-                  <span>{t.duration.toFixed(1)}s</span>
-                  <span>{t.steps} step{t.steps !== 1 ? 's' : ''}</span>
+                  <span>{formatSeconds(trace.duration, locale)}</span>
+                  <span>{t.plural(trace.steps, '{1} step', '{1} steps')}</span>
                 </span>
               </>
             );
 
             return (
               <li
-                key={`trace-${t.id}`}
+                key={`trace-${trace.id}`}
                 className="rounded-lg border border-line bg-fill-1 text-sm"
               >
                 {expandable ? (
@@ -3338,8 +3357,8 @@ function LogsTab({ agentId }: { agentId: string }) {
                     type="button"
                     aria-expanded={isExpanded}
                     aria-controls={detailId}
-                    onClick={() => setExpandedTrace(isExpanded ? null : t.id)}
-                    className={`block w-full rounded-lg p-3 text-left transition-colors hover:bg-fill-2 ${INSET_FOCUS}`}
+                    onClick={() => setExpandedTrace(isExpanded ? null : trace.id)}
+                    className={`block w-full rounded-lg p-3 text-start transition-colors hover:bg-fill-2 ${INSET_FOCUS}`}
                   >
                     {summary}
                   </button>
@@ -3349,11 +3368,11 @@ function LogsTab({ agentId }: { agentId: string }) {
                 {isExpanded && errorDetail && (
                   <div id={detailId} className="mx-3 mb-3 space-y-1.5 border-t border-line pt-2 text-xs">
                     <div>
-                      <span className="font-medium text-fg-2">Error: </span>
+                      <span className="font-medium text-fg-2">{t('Error:')} </span>
                       <span className="text-fg">{errorDetail.error_message}</span>
                     </div>
                     <div>
-                      <span className="font-medium text-fg-2">Action: </span>
+                      <span className="font-medium text-fg-2">{t('Action:')} </span>
                       <span className="text-fg">{errorDetail.suggested_action}</span>
                     </div>
                   </div>
@@ -3421,9 +3440,11 @@ export function DetailTabList({
   active: DetailTab;
   onChange: (tab: DetailTab) => void;
 }) {
+  const t = useTranslation();
+  const direction = localeDirection(useLocale());
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     const current = DETAIL_TABS.findIndex((t) => t.id === active);
-    const next = nextTabIndex(e.key, current, DETAIL_TABS.length);
+    const next = nextTabIndex(logicalArrowKey(e.key, direction), current, DETAIL_TABS.length);
     if (next === null) return;
     e.preventDefault();
     const tab = DETAIL_TABS[next].id;
@@ -3434,7 +3455,7 @@ export function DetailTabList({
   return (
     <div
       role="tablist"
-      aria-label="Agent sections"
+      aria-label={t('Agent sections')}
       onKeyDown={onKeyDown}
       className="mb-6 flex gap-1 overflow-x-auto rounded-lg bg-fill-1 p-1"
     >
@@ -3457,7 +3478,7 @@ export function DetailTabList({
             }`}
           >
             <Icon size={13} aria-hidden="true" />
-            {label}
+            {t(label)}
           </button>
         );
       })}
@@ -3466,6 +3487,8 @@ export function DetailTabList({
 }
 
 export function AgentsPage() {
+  const t = useTranslation();
+  const locale = useLocale();
   const managedAgents = useAppStore((s) => s.managedAgents);
   const setManagedAgents = useAppStore((s) => s.setManagedAgents);
   const selectedAgentId = useAppStore((s) => s.selectedAgentId);
@@ -3524,8 +3547,8 @@ export function AgentsPage() {
     try {
       await deleteManagedAgent(id);
     } catch (err: any) {
-      toast.error('Couldn’t delete the agent', {
-        description: err?.message || 'Check that the ALP server is running, then try again.',
+      toast.error(t('Couldn’t delete the agent'), {
+        description: err?.message || t('Check that the ALP server is running, then try again.'),
       });
       await refresh();
       return;
@@ -3544,8 +3567,8 @@ export function AgentsPage() {
     try {
       await runManagedAgent(id);
     } catch (err: any) {
-      toast.error('Couldn’t start the agent', {
-        description: err.message || 'Check that the ALP server is running, then try again.',
+      toast.error(t('Couldn’t start the agent'), {
+        description: err.message || t('Check that the ALP server is running, then try again.'),
       });
       await refresh();
       return;
@@ -3555,12 +3578,12 @@ export function AgentsPage() {
       try {
         const agent = await fetchManagedAgent(id);
         if (agent.status === 'error') {
-          toast.error(`Agent “${agent.name}” failed`, {
-            description: agent.summary_memory?.replace(/^ERROR: /, '') || 'Open the agent’s Logs tab for details.',
+          toast.error(t('Agent “{1}” failed', { 1: agent.name }), {
+            description: agent.summary_memory?.replace(/^ERROR: /, '') || t('Open the agent’s Logs tab for details.'),
           });
           useAppStore.getState().addLogEntry({
             timestamp: Date.now(), level: 'error', category: 'model',
-            message: `Agent "${agent.name}" failed: ${agent.summary_memory || 'Unknown error'}`,
+            message: t('Agent "{1}" failed: {2}', { 1: agent.name, 2: agent.summary_memory || t('Unknown error') }),
           });
         }
       } catch {}
@@ -3572,14 +3595,14 @@ export function AgentsPage() {
     try {
       const result = await recoverManagedAgent(id);
       if (result.checkpoint) {
-        toast.success('Agent recovered from checkpoint');
+        toast.success(t('Agent recovered from checkpoint'));
       } else {
-        toast.success('Agent reset to idle', { description: 'No checkpoint was available to restore.' });
+        toast.success(t('Agent reset to idle'), { description: t('No checkpoint was available to restore.') });
       }
       setDetailTab('overview');
     } catch (err: any) {
-      toast.error('Couldn’t recover the agent', {
-        description: err.message || 'Check that the ALP server is running, then try again.',
+      toast.error(t('Couldn’t recover the agent'), {
+        description: err.message || t('Check that the ALP server is running, then try again.'),
       });
     }
     await refresh();
@@ -3593,8 +3616,8 @@ export function AgentsPage() {
         for (const agent of agents) {
           const prev = prevStatuses.current[agent.id];
           if (prev && prev !== 'error' && agent.status === 'error') {
-            toast.error(`Agent “${agent.name}” failed`, {
-              description: agent.summary_memory?.replace(/^ERROR: /, '') || 'Open the agent’s Logs tab for details.',
+            toast.error(t('Agent “{1}” failed', { 1: agent.name }), {
+              description: agent.summary_memory?.replace(/^ERROR: /, '') || t('Open the agent’s Logs tab for details.'),
             });
           }
           prevStatuses.current[agent.id] = agent.status;
@@ -3607,13 +3630,11 @@ export function AgentsPage() {
       } catch {}
     }, 5000);
     return () => clearInterval(interval);
-  }, [setManagedAgents]);
+  }, [setManagedAgents, t]);
 
   if (loading) {
     return (
-      <div role="status" className="flex flex-1 items-center justify-center text-fg-3">
-        Loading agents…
-      </div>
+      <div role="status" className="flex flex-1 items-center justify-center text-fg-3">{t('Loading agents…')}</div>
     );
   }
 
@@ -3636,10 +3657,11 @@ export function AgentsPage() {
           variant="ghost"
           size="sm"
           onClick={() => setSelectedAgentId(null)}
-          aria-label="Back to Agents"
-          className="mb-4 -ml-2 gap-1"
+          aria-label={t('Back to Agents')}
+          className="mb-4 -ms-2 gap-1"
         >
-          <ChevronLeft aria-hidden="true" className="size-4" /> Agents
+          <ChevronLeft aria-hidden="true" className="size-4 rtl:-scale-x-100" />
+          {t('Agents')}
         </Button>
 
         {/* Header */}
@@ -3662,34 +3684,39 @@ export function AgentsPage() {
           <div className="flex items-center gap-2">
             {detailTab === 'interact' ? (
               <span className="flex items-center gap-1.5 rounded-lg border border-positive/25 bg-positive/10 px-3 py-1.5 text-xs text-positive">
-                <MessageSquare size={13} aria-hidden="true" /> Ready. Ask a question below.
+                <MessageSquare size={13} aria-hidden="true" />
+                {t('Ready. Ask a question below.')}
               </span>
             ) : (
               <Button onClick={() => handleRun(selectedAgent.id)} className="gap-1.5">
-                <Zap aria-hidden="true" className="size-3.5" /> Run Now
+                <Zap aria-hidden="true" className="size-3.5" />
+                {t('Run Now')}
               </Button>
             )}
             {(selectedAgent.status === 'running' || selectedAgent.status === 'idle') && (
               <Button variant="outline" onClick={() => handlePause(selectedAgent.id)} className="gap-1.5">
-                <Pause aria-hidden="true" className="size-3.5" /> Pause
+                <Pause aria-hidden="true" className="size-3.5" />
+                {t('Pause')}
               </Button>
             )}
             {selectedAgent.status === 'paused' && (
               <Button variant="outline" onClick={() => handleResume(selectedAgent.id)} className="gap-1.5">
-                <Play aria-hidden="true" className="size-3.5 text-positive" /> Resume
+                <Play aria-hidden="true" className="size-3.5 text-positive" />
+                {t('Resume')}
               </Button>
             )}
             {(selectedAgent.status === 'error' || selectedAgent.status === 'stalled' || selectedAgent.status === 'needs_attention') && (
               <Button variant="destructive" onClick={() => handleRecover(selectedAgent.id)} className="gap-1.5">
-                <AlertTriangle aria-hidden="true" className="size-3.5" /> Recover
+                <AlertTriangle aria-hidden="true" className="size-3.5" />
+                {t('Recover')}
               </Button>
             )}
             <Button
               variant="ghost"
               size="icon"
               onClick={() => requestDelete(selectedAgent)}
-              aria-label="Delete Agent"
-              title="Delete Agent"
+              aria-label={t('Delete Agent')}
+              title={t('Delete Agent')}
               className="text-danger hover:bg-danger/10 hover:text-danger"
             >
               <Trash2 aria-hidden="true" />
@@ -3708,13 +3735,10 @@ export function AgentsPage() {
 
             {/* Configuration */}
             <section className="rounded-lg border border-line bg-fill-1 p-3">
-              <h2 className="mb-2 text-sm font-semibold text-fg">
-                Configuration
-              </h2>
+              <h2 className="mb-2 text-sm font-semibold text-fg">{t('Configuration')}</h2>
               <AgentConfigGrid agent={selectedAgent} onAgentUpdated={refresh} />
               <div className="mt-2 border-t border-line pt-2">
-                <span className="font-mono text-xs text-fg-3">
-                  ID: {selectedAgent.id}
+                <span className="font-mono text-xs text-fg-3">{t('ID:')}{selectedAgent.id}
                 </span>
               </div>
             </section>
@@ -3724,15 +3748,14 @@ export function AgentsPage() {
               <div className="flex items-start gap-3 rounded-lg border border-line bg-fill-1 p-3 text-sm">
                 <Database size={16} aria-hidden="true" className="mt-0.5 shrink-0 text-fg-2" />
                 <div className="text-fg-2">
-                  <strong className="text-fg">Tip:</strong> Connect your personal data in the{' '}
-                  <button type="button" onClick={() => setDetailTab('channels')} className={LINK}>
-                    Data Sources
-                  </button>{' '}
-                  tab, then set up{' '}
-                  <button type="button" onClick={() => setDetailTab('messaging')} className={LINK}>
-                    Messaging Channels
-                  </button>{' '}
-                  to talk to this agent from your phone.
+                  <strong className="text-fg">{t('Tip:')}</strong>{' '}
+                  <LocalizedText
+                    message="Connect your personal data in the {sources} tab, then set up {channels} to talk to this agent from your phone."
+                    slots={{
+                      sources: <button type="button" onClick={() => setDetailTab('channels')} className={LINK}>{t('Data Sources')}</button>,
+                      channels: <button type="button" onClick={() => setDetailTab('messaging')} className={LINK}>{t('Messaging Channels')}</button>,
+                    }}
+                  />
                 </div>
               </div>
             )}
@@ -3752,7 +3775,10 @@ export function AgentsPage() {
               ];
               const energyWh = (inTok + outTok) / 1000 * 0.4;
               const energyKj = energyWh * 3.6;
-              const fmtFlops = flops >= 1e15 ? `${(flops / 1e15).toFixed(1)} PFLOPs` : `${(flops / 1e12).toFixed(1)} TFLOPs`;
+              const oneDecimal = { minimumFractionDigits: 1, maximumFractionDigits: 1 };
+              const fmtFlops = flops >= 1e15
+                ? t('{1} PFLOPs', { 1: (flops / 1e15).toLocaleString(locale, oneDecimal) })
+                : t('{1} TFLOPs', { 1: (flops / 1e12).toLocaleString(locale, oneDecimal) });
               const hasSavings = inTok + outTok > 0;
               const sectionTitle = 'mb-2 text-footnote font-semibold tracking-wide text-fg-3 uppercase';
               const figure = 'text-xl font-bold leading-none';
@@ -3761,20 +3787,20 @@ export function AgentsPage() {
                 <div className="rounded-xl border border-line bg-fill-1 p-4">
                   <div className="flex flex-wrap items-stretch gap-0">
                     {/* Agent Statistics */}
-                    <div className="pr-5">
-                      <h3 className={sectionTitle}>Agent Statistics</h3>
+                    <div className="pe-5">
+                      <h3 className={sectionTitle}>{t('Agent Statistics')}</h3>
                       <div className="flex gap-5">
                         <div>
-                          <p className={`${figure} text-fg`}>{selectedAgent.total_runs ?? 0}</p>
-                          <p className={caption}>Total Queries</p>
+                          <p className={`${figure} text-fg`}>{(selectedAgent.total_runs ?? 0).toLocaleString(locale)}</p>
+                          <p className={caption}>{t('Total Queries')}</p>
                         </div>
                         <div>
-                          <p className={`${figure} text-fg`}>{inTok.toLocaleString()}</p>
-                          <p className={caption}>Input Tokens</p>
+                          <p className={`${figure} text-fg`}>{inTok.toLocaleString(locale)}</p>
+                          <p className={caption}>{t('Input Tokens')}</p>
                         </div>
                         <div>
-                          <p className={`${figure} text-fg`}>{outTok.toLocaleString()}</p>
-                          <p className={caption}>Output Tokens</p>
+                          <p className={`${figure} text-fg`}>{outTok.toLocaleString(locale)}</p>
+                          <p className={caption}>{t('Output Tokens')}</p>
                         </div>
                       </div>
                     </div>
@@ -3782,28 +3808,32 @@ export function AgentsPage() {
                       <div aria-hidden="true" className="w-px bg-line" />
                       {/* Local Utilization */}
                       <div className="px-5">
-                        <h3 className={sectionTitle}>Local Utilization</h3>
+                        <h3 className={sectionTitle}>{t('Local Utilization')}</h3>
                         <div className="flex gap-5">
                           <div>
                             <p className={`${figure} text-positive`}>{fmtFlops}</p>
-                            <p className={caption}>Compute</p>
+                            <p className={caption}>{t('Compute')}</p>
                           </div>
                           <div>
-                            <p className={`${figure} text-positive`}>{energyKj.toFixed(2)} kJ</p>
-                            <p className={caption}>Energy</p>
+                            <p className={`${figure} text-positive`}>
+                              {t('{1} kJ', {
+                                1: energyKj.toLocaleString(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
+                              })}
+                            </p>
+                            <p className={caption}>{t('Energy')}</p>
                           </div>
                         </div>
                       </div>
                       <div aria-hidden="true" className="w-px bg-line" />
                       {/* Dollars Saved */}
-                      <div className="pl-5">
-                        <h3 className={sectionTitle}>Dollars Saved vs.</h3>
+                      <div className="ps-5">
+                        <h3 className={sectionTitle}>{t('Dollars Saved vs.')}</h3>
                         <div className="flex gap-5">
                           {providers.map((p) => {
                             const cost = (inTok / 1e6) * p.inPer1M + (outTok / 1e6) * p.outPer1M;
                             return (
                               <div key={p.label}>
-                                <p className={`${figure} text-positive`}>${cost.toFixed(4)}</p>
+                                <p className={`${figure} text-positive`}>{formatCost(cost, locale)}</p>
                                 <p className={caption}>{p.label}</p>
                               </div>
                             );
@@ -3818,9 +3848,7 @@ export function AgentsPage() {
             {/* Channels summary */}
             {channels.length > 0 && (
               <section className="rounded-lg border border-line bg-fill-1 p-4">
-                <h2 className="mb-2 text-sm font-medium text-fg-2">
-                  Messaging Channels
-                </h2>
+                <h2 className="mb-2 text-sm font-medium text-fg-2">{t('Messaging Channels')}</h2>
                 <ul>
                   {channels.map((b) => (
                     <li key={b.id} className="py-1 text-sm text-fg">
@@ -3849,19 +3877,17 @@ export function AgentsPage() {
         {/* Tab: Tasks */}
         {detailTab === 'tasks' && (
           tasks.length === 0 ? (
-            <div className="py-8 text-center text-sm text-fg-3">
-              No tasks yet. Tasks appear here when the agent runs.
-            </div>
+            <div className="py-8 text-center text-sm text-fg-3">{t('No tasks yet. Tasks appear here when the agent runs.')}</div>
           ) : (
             <ul className="space-y-2">
-              {tasks.map((t) => (
-                <li key={t.id} className="rounded-lg border border-line bg-fill-1 p-3">
+              {tasks.map((task) => (
+                <li key={task.id} className="rounded-lg border border-line bg-fill-1 p-3">
                   <div className="flex items-start justify-between gap-3">
                     <span className="text-sm text-fg">
-                      {t.description}
+                      {task.description}
                     </span>
-                    <span className={`shrink-0 rounded px-2 py-0.5 text-xs ${statusTone(t.status).badge}`}>
-                      {statusLabel(t.status)}
+                    <span className={`shrink-0 rounded px-2 py-0.5 text-xs ${statusTone(task.status).badge}`}>
+                      {t(statusLabel(task.status))}
                     </span>
                   </div>
                 </li>
@@ -3874,10 +3900,11 @@ export function AgentsPage() {
         {detailTab === 'memory' && (
           <section className="rounded-lg border border-line bg-fill-1 p-4">
             <h2 className="mb-3 flex items-center gap-2 text-sm font-medium text-fg-2">
-              <Brain size={14} aria-hidden="true" /> Summary Memory
+              <Brain size={14} aria-hidden="true" />
+              {t('Summary Memory')}
             </h2>
             <p className={`whitespace-pre-wrap text-sm ${selectedAgent.summary_memory ? 'text-fg' : 'text-fg-3'}`}>
-              {selectedAgent.summary_memory || 'No memory yet. The agent saves a summary here after each run.'}
+              {selectedAgent.summary_memory || t('No memory yet. The agent saves a summary here after each run.')}
             </p>
           </section>
         )}
@@ -3914,9 +3941,7 @@ export function AgentsPage() {
 
         <header className="mb-6">
           <div className="flex items-center justify-between">
-            <h1 className="text-lg font-semibold text-fg">
-              Agents
-            </h1>
+            <h1 className="text-lg font-semibold text-fg">{t('Agents')}</h1>
             {/* With no agents yet, the empty state below carries the one primary action. */}
             {managedAgents.length > 0 && (
               <Button
@@ -3924,12 +3949,13 @@ export function AgentsPage() {
                 disabled={newAgentDisabled}
                 className="gap-2"
               >
-                <Plus aria-hidden="true" /> New Agent
+                <Plus aria-hidden="true" />
+                {t('New Agent')}
               </Button>
             )}
           </div>
           <p className="mt-2 max-w-2xl text-sm text-fg-2">
-            Long-running autonomous agents that can monitor sources, run tasks on a schedule, and message you through connected channels.
+            {t('Long-running autonomous agents that can monitor sources, run tasks on a schedule, and message you through connected channels.')}
           </p>
         </header>
 
@@ -3940,9 +3966,10 @@ export function AgentsPage() {
           >
             <AlertTriangle size={16} aria-hidden="true" className="shrink-0" />
             <span>
-              The agent manager is turned off. Set{' '}
-              <code className="font-mono text-xs">agent_manager.enabled = true</code> in your config, then restart the
-              ALP server.
+              <LocalizedText
+                message="The agent manager is turned off. Set {config} in your config, then restart the ALP server."
+                slots={{ config: <code dir="ltr" className="font-mono text-xs">agent_manager.enabled = true</code> }}
+              />
             </span>
           </div>
         )}
@@ -3980,11 +4007,9 @@ export function AgentsPage() {
         {managedAgents.length === 0 && (
           <div className="py-16 text-center text-fg-3">
             <Bot size={48} aria-hidden="true" className="mx-auto mb-4 text-fg-3" />
-            <h2 className="mb-2 font-medium text-fg-2">
-              No agents yet
-            </h2>
+            <h2 className="mb-2 font-medium text-fg-2">{t('No agents yet')}</h2>
             <p className="mb-6 text-sm">
-              Create an agent to run tasks on a schedule, watch your sources and message you with what it finds.
+              {t('Create an agent to run tasks on a schedule, watch your sources and message you with what it finds.')}
             </p>
             <Button
               size="lg"
@@ -3992,7 +4017,8 @@ export function AgentsPage() {
               disabled={newAgentDisabled}
               className="gap-2 px-4"
             >
-              <Plus aria-hidden="true" /> Create Your First Agent
+              <Plus aria-hidden="true" />
+              {t('Create Your First Agent')}
             </Button>
           </div>
         )}
@@ -4005,12 +4031,13 @@ export function AgentsPage() {
     <>
       {view}
       {/* One dialog for both views, so it survives the switch back to the list. */}
+      {/* deleteTarget is set before the dialog opens; the fallback only covers the first, closed render. */}
       <ConfirmDialog
         open={deleteOpen}
         onOpenChange={setDeleteOpen}
-        title={`Delete “${deleteTarget?.name ?? 'Agent'}”?`}
-        description="The agent stops running and is removed from your agents. You can’t undo this."
-        confirmLabel="Delete Agent"
+        title={deleteTarget ? t('Delete “{1}”?', { 1: deleteTarget.name }) : t('Delete Agent')}
+        description={t('The agent stops running and is removed from your agents. You can’t undo this.')}
+        confirmLabel={t('Delete Agent')}
         destructive
         onConfirm={async () => {
           if (deleteTarget) await handleDelete(deleteTarget.id);

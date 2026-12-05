@@ -1,6 +1,16 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import type { SavingsData } from '@/types';
+import type { Locale } from '@/lib/locale';
+
+const active = vi.hoisted(() => ({ locale: 'en' as Locale }));
+vi.mock('@/lib/i18n', async () => {
+  const { translator } = await import('@/lib/locale');
+  return {
+    useLocale: () => active.locale,
+    useTranslation: () => translator(active.locale),
+  };
+});
 
 const savings: SavingsData = {
   total_calls: 7,
@@ -29,6 +39,20 @@ describe('SystemPanel', () => {
     expect(html).toContain('Cost Comparison');
     expect(html).toContain('$0.0123');
     expect(html).toContain('3.4K');
+  });
+
+  it('formats counts, power and costs for the reader’s language', () => {
+    active.locale = 'de';
+    try {
+      const html = renderToStaticMarkup(<SystemPanel />);
+
+      expect(html).toContain('0,0123');
+      expect(html).not.toContain('$0.0123');
+      // Power keeps one decimal, with the unit styled apart from the number.
+      expect(html).toMatch(/>0,0<span[^>]*>W<\/span>/);
+    } finally {
+      active.locale = 'en';
+    }
   });
 
   it('labels the icon-only close button for assistive technology', () => {

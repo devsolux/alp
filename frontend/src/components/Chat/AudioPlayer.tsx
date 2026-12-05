@@ -1,3 +1,5 @@
+import { useTranslation } from '@/lib/i18n';
+import type { TranslationValues } from '@/lib/locale';
 import { useRef, useState, useEffect, useCallback } from 'react';
 import { Play, Pause, Volume2, Loader2, AlertCircle } from 'lucide-react';
 import { loadAudioSource } from '../../lib/authenticated-audio';
@@ -14,6 +16,7 @@ function formatTime(seconds: number): string {
 }
 
 export function AudioPlayer({ src }: AudioPlayerProps) {
+  const t = useTranslation();
   const audioRef = useRef<HTMLAudioElement>(null);
   const [playing, setPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
@@ -27,7 +30,8 @@ export function AudioPlayer({ src }: AudioPlayerProps) {
   const [loading, setLoading] = useState<boolean>(
     !src.startsWith('blob:') && !src.startsWith('data:'),
   );
-  const [error, setError] = useState<string | null>(null);
+  // English message and its values, translated when shown.
+  const [error, setError] = useState<{ message: string; values?: TranslationValues } | null>(null);
 
   useEffect(() => {
     audioRef.current?.pause();
@@ -43,9 +47,9 @@ export function AudioPlayer({ src }: AudioPlayerProps) {
         setAudioUrl(url);
         setLoading(false);
       },
-      (message) => {
+      (message, values) => {
         setLoading(false);
-        setError(message);
+        setError({ message, values });
       },
     );
   }, [src]);
@@ -76,7 +80,7 @@ export function AudioPlayer({ src }: AudioPlayerProps) {
     };
     const onError = () => {
       setPlaying(false);
-      setError('Playback failed');
+      setError({ message: 'Playback failed' });
     };
 
     el.addEventListener('timeupdate', onTime);
@@ -99,7 +103,7 @@ export function AudioPlayer({ src }: AudioPlayerProps) {
     setCurrentTime(seconds);
   };
 
-  const playLabel = loading ? 'Loading audio…' : error ? 'Audio unavailable' : playing ? 'Pause' : 'Play';
+  const playLabel = loading ? t('Loading audio…') : error ? t('Audio unavailable') : playing ? t('Pause') : t('Play');
 
   return (
     <div className="mb-3 flex items-center gap-3 rounded-xl border border-line bg-fill-1 px-4 py-3">
@@ -119,18 +123,16 @@ export function AudioPlayer({ src }: AudioPlayerProps) {
         ) : playing ? (
           <Pause size={16} aria-hidden="true" />
         ) : (
-          <Play size={16} className="ml-0.5" aria-hidden="true" />
+          <Play size={16} className="ms-0.5" aria-hidden="true" />
         )}
       </button>
 
       <div className="flex min-w-0 flex-1 flex-col gap-1.5">
         <div className="flex items-center gap-2">
           <Volume2 size={14} className="text-fg-3" aria-hidden="true" />
-          <span className="text-xs font-medium text-fg-2">Morning Digest</span>
+          <span className="text-xs font-medium text-fg-2">{t('Morning Digest')}</span>
           {error && (
-            <span role="alert" className="truncate text-xs text-danger" title={error}>
-              Can’t play this audio.
-            </span>
+            <span role="alert" className="truncate text-xs text-danger" title={t(error.message, error.values)}>{t('Can’t play this audio.')}</span>
           )}
         </div>
 
@@ -142,8 +144,10 @@ export function AudioPlayer({ src }: AudioPlayerProps) {
           value={currentTime}
           disabled={!duration}
           onChange={(e) => seek(Number(e.target.value))}
-          aria-label="Playback position"
-          aria-valuetext={`${formatTime(currentTime)} of ${duration > 0 ? formatTime(duration) : 'unknown length'}`}
+          aria-label={t('Playback position')}
+          aria-valuetext={duration > 0
+            ? t('{1} of {2}', { 1: formatTime(currentTime), 2: formatTime(duration) })
+            : t('{1} of unknown length', { 1: formatTime(currentTime) })}
           className="h-1.5 w-full cursor-pointer accent-tint disabled:cursor-default"
         />
 

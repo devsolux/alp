@@ -2,8 +2,10 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const shellOpen = vi.hoisted(() => vi.fn());
+const toastError = vi.hoisted(() => vi.fn());
 
 vi.mock('@tauri-apps/plugin-shell', () => ({ open: shellOpen }));
+vi.mock('sonner', () => ({ toast: { error: toastError } }));
 
 import { AboutCard, CHANGELOG_URL, openAboutLink, REPOSITORY_URL } from './AboutCard';
 import packageJson from '../../package.json';
@@ -17,6 +19,7 @@ function click(href: string) {
 afterEach(() => {
   vi.unstubAllGlobals();
   shellOpen.mockReset();
+  toastError.mockReset();
 });
 
 describe('AboutCard', () => {
@@ -24,7 +27,7 @@ describe('AboutCard', () => {
     const html = renderToStaticMarkup(<AboutCard />);
 
     expect(html).toMatch(/<h3 id="about-alp-title"[^>]*>ALP<\/h3>/);
-    expect(html).toContain(`Version ${packageJson.version}`);
+    expect(html).toContain(`>Version ${packageJson.version}</p>`);
     expect(html).toContain('Local-first AI agents.');
   });
 
@@ -66,5 +69,24 @@ describe('openAboutLink', () => {
     const preventDefault = click(CHANGELOG_URL);
     await vi.waitFor(() => expect(shellOpen).toHaveBeenCalledWith(CHANGELOG_URL));
     expect(preventDefault).toHaveBeenCalledOnce();
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it('says what to do when the system browser does not open', async () => {
+    vi.stubGlobal('window', { __TAURI_INTERNALS__: {} });
+    shellOpen.mockRejectedValueOnce('denied');
+
+    click(REPOSITORY_URL);
+    await vi.waitFor(() => expect(toastError).toHaveBeenCalledWith(
+      'Couldn’t open the link in your browser. Copy the address and open it yourself.',
+    ));
+  });
+
+  it('shows the shell’s own reason when it gives one', async () => {
+    vi.stubGlobal('window', { __TAURI_INTERNALS__: {} });
+    shellOpen.mockRejectedValueOnce(new Error('No browser is set up.'));
+
+    click(REPOSITORY_URL);
+    await vi.waitFor(() => expect(toastError).toHaveBeenCalledWith('No browser is set up.'));
   });
 });

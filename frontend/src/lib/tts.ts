@@ -15,6 +15,7 @@ interface TtsStore {
   state: TtsState;
   /** id of the message currently loading or speaking, if any. */
   speakingId: string | null;
+  /** English message for the display to translate, or the server's explanation. */
   error: string | null;
   /** Message whose read-aloud attempt failed, if any. */
   errorId: string | null;
@@ -50,6 +51,16 @@ export function shouldAutoplayFinishedReply(
     && lastMessage !== undefined
     && lastMessage.role === 'assistant'
     && lastMessage.id !== autoSpokenId;
+}
+
+/**
+ * The message for a failed read-aloud. The API client's status-only
+ * "Speech synthesis failed: 503" becomes the translatable "Speech synthesis failed";
+ * an explanation from the server is kept as sent.
+ */
+export function synthesisErrorMessage(err: unknown): string {
+  const message = err instanceof Error ? err.message.trim() : '';
+  return !message || /^Speech synthesis failed(: \d+)?$/.test(message) ? 'Speech synthesis failed' : message;
 }
 
 function teardown(): void {
@@ -141,7 +152,7 @@ export const useTtsStore = create<TtsStore>((set, get) => ({
       set({
         state: 'idle',
         speakingId: null,
-        error: err instanceof Error ? err.message : 'Speech synthesis failed',
+        error: synthesisErrorMessage(err),
         errorId: id,
       });
     }

@@ -1,3 +1,5 @@
+import { LocalizedText, useLocale, useTranslation } from '@/lib/i18n';
+import { localeDirection, logicalArrowKey, relativeTime, translator, type Locale, type Translate } from '@/lib/locale';
 import { useEffect, useState, useCallback, useId, useRef } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { motion } from 'motion/react';
@@ -32,7 +34,6 @@ import { Input } from '@/components/ui/input';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { cn } from '@/lib/utils';
 import {
-  connectorFieldLabel,
   openSetupLink,
   parseDataSourcesTab,
   shouldAutoCreateAgent,
@@ -40,6 +41,7 @@ import {
   tabIndexForKey,
 } from '@/components/setup/connector-ui';
 import type { DataSourcesTab } from '@/components/setup/connector-ui';
+import { FIELD_CLASS, InlineConnectForm, LABEL_CLASS } from '@/components/setup/ConnectorForm';
 import { SOURCE_CATALOG } from '../types/connectors';
 import type { ConnectRequest, ConnectorMeta, SyncStatus, OAuthSetupInfo } from '../types/connectors';
 import { listConnectors, connectSource, disconnectSourceUntilComplete, getConnector, getSyncStatus, triggerSync, startServerOAuth } from '../lib/connectors-api';
@@ -48,11 +50,6 @@ import { listConnectors, connectSource, disconnectSourceUntilComplete, getConnec
 // Shared styles and small pieces
 // ---------------------------------------------------------------------------
 
-/** Native select and textarea, matched to the Input primitive: the 3:1 field
- *  border, and a focus ring in place of the outline. */
-const FIELD_CLASS =
-  'block w-full min-w-0 rounded-lg border border-line-strong bg-field px-2.5 py-1.5 text-sm text-fg outline-none transition-colors placeholder:text-fg-3 focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/40 disabled:cursor-not-allowed disabled:opacity-60';
-const LABEL_CLASS = 'mb-1 block text-footnote font-medium text-fg-2';
 const HINT_CLASS = 'text-callout text-fg-2';
 const LINK_CLASS = 'text-tint underline underline-offset-2 hover:text-tint-hover';
 const SUBPANEL_CLASS = 'rounded-lg border border-line bg-canvas p-2.5';
@@ -61,7 +58,7 @@ const CODE_CLASS = 'rounded bg-canvas px-1 py-px font-mono text-fg';
 /** A full-width header button inside a `.panel`: the panel clips overflow,
  *  so the focus outline is drawn inside the button instead of around it. */
 const PANEL_HEADER_BUTTON_CLASS =
-  'flex w-full items-center gap-3 px-3.5 py-3 text-left transition-colors hover:bg-fill-1 focus-visible:-outline-offset-2';
+  'flex w-full items-center gap-3 px-3.5 py-3 text-start transition-colors hover:bg-fill-1 focus-visible:-outline-offset-2';
 
 function IconTile({ icon: Icon }: { icon: LucideIcon }) {
   return (
@@ -76,12 +73,13 @@ function IconTile({ icon: Icon }: { icon: LucideIcon }) {
 
 /** An external setup link. Opens in the system browser in the desktop app. */
 function SetupLink({ href, children, className }: { href: string; children: React.ReactNode; className?: string }) {
+  const t = useTranslation();
   return (
     <a
       href={href}
       target="_blank"
       rel="noopener noreferrer"
-      onClick={openSetupLink}
+      onClick={(event) => openSetupLink(event, t)}
       className={cn(LINK_CLASS, className)}
     >
       {children}
@@ -93,6 +91,7 @@ function SetupLink({ href, children, className }: { href: string; children: Reac
  *  between tabs and select them. */
 function useTabs<T extends string>(ids: readonly T[], active: T, onChange: (id: T) => void, idPrefix: string) {
   const refs = useRef<Array<HTMLButtonElement | null>>([]);
+  const direction = localeDirection(useLocale());
   const tabId = (id: T) => `${idPrefix}-tab-${id}`;
   const panelId = (id: T) => `${idPrefix}-panel-${id}`;
   const tabProps = (id: T, index: number) => ({
@@ -108,7 +107,7 @@ function useTabs<T extends string>(ids: readonly T[], active: T, onChange: (id: 
     tabIndex: id === active ? 0 : -1,
     onClick: () => onChange(id),
     onKeyDown: (event: ReactKeyboardEvent<HTMLButtonElement>) => {
-      const next = tabIndexForKey(event.key, index, ids.length);
+      const next = tabIndexForKey(logicalArrowKey(event.key, direction), index, ids.length);
       if (next === null) return;
       event.preventDefault();
       onChange(ids[next]);
@@ -124,8 +123,10 @@ function useTabs<T extends string>(ids: readonly T[], active: T, onChange: (id: 
   return { tabProps, panelProps };
 }
 
-/** Copies text and confirms it in place and to screen readers. */
+/** Copies text and confirms it in place and to screen readers. `what` is
+ *  the translated name of the text. */
 function CopyButton({ text, what, className }: { text: string; what: string; className?: string }) {
+  const t = useTranslation();
   const [copied, setCopied] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -142,138 +143,27 @@ function CopyButton({ text, what, className }: { text: string; what: string; cla
         timer.current = setTimeout(() => setCopied(false), 2000);
       })
       .catch(() => {
-        toast.error('Couldn’t copy to the clipboard. Select the text and copy it instead.');
+        toast.error(t('Couldn’t copy to the clipboard. Select the text and copy it instead.'));
       });
   };
 
   return (
     <>
-      <Button type="button" variant="secondary" size="xs" onClick={copy} className={className}>
+      <Button
+        type="button"
+        variant="secondary"
+        size="xs"
+        onClick={copy}
+        aria-label={copied ? t('Copied') : t('Copy {1}', { 1: what })}
+        className={className}
+      >
         {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
-        {copied ? 'Copied' : 'Copy'}
-        <span className="sr-only"> {what}</span>
+        {copied ? t('Copied') : t('Copy')}
       </Button>
       <span role="status" className="sr-only">
-        {copied ? `${what} copied to the clipboard` : ''}
+        {copied ? t('{1} copied to the clipboard', { 1: what }) : ''}
       </span>
     </>
-  );
-}
-
-// ---------------------------------------------------------------------------
-// Inline connect form (reused from AgentsPage pattern)
-// ---------------------------------------------------------------------------
-
-type ConnectorField = NonNullable<ConnectorMeta['inputFields']>[number];
-
-function ConnectorFieldControl({
-  field,
-  value,
-  onChange,
-}: {
-  field: ConnectorField;
-  value: string;
-  onChange: (value: string) => void;
-}) {
-  const id = useId();
-  const { label, placeholder } = connectorFieldLabel(field);
-  return (
-    <div>
-      <label htmlFor={id} className={LABEL_CLASS}>
-        {label}
-      </label>
-      {field.type === 'select' ? (
-        <select
-          id={id}
-          value={value || field.defaultValue || ''}
-          onChange={(e) => onChange(e.target.value)}
-          className={FIELD_CLASS}
-        >
-          {(field.options || []).map((option) => (
-            <option key={option.value} value={option.value}>{option.label}</option>
-          ))}
-        </select>
-      ) : (
-        <Input
-          id={id}
-          value={value || ''}
-          onChange={(e) => onChange(e.target.value)}
-          placeholder={placeholder}
-          type={field.type || 'text'}
-          required={field.required !== false}
-          autoComplete="off"
-          spellCheck={false}
-        />
-      )}
-    </div>
-  );
-}
-
-function InlineConnectForm({
-  fields,
-  loading,
-  disabled = false,
-  onSubmit,
-}: {
-  fields: NonNullable<ConnectorMeta['inputFields']>;
-  loading: boolean;
-  disabled?: boolean;
-  onSubmit: (req: ConnectRequest) => void;
-}) {
-  const [inputs, setInputs] = useState<Record<string, string>>(() =>
-    Object.fromEntries(fields.map((field) => [field.name, field.defaultValue || ''])),
-  );
-
-  const update = (name: string, value: string) =>
-    setInputs((p) => ({ ...p, [name]: value }));
-
-  const allFilled = fields
-    .filter((field) => field.required !== false)
-    .every((field) => inputs[field.name]?.trim());
-  const submitDisabled = loading || disabled || !allFilled;
-
-  const submit = () => {
-    const req: ConnectRequest = {};
-    for (const f of fields) {
-      if (f.name === 'email') req.email = inputs.email;
-      else if (f.name === 'password') req.password = inputs.password;
-      else if (f.name === 'token') req.token = inputs.token;
-      else if (f.name === 'path') req.path = inputs.path;
-      else if (f.name === 'host' && inputs.host?.trim()) req.host = inputs.host.trim();
-      else if (f.name === 'port' && inputs.port?.trim()) req.port = Number(inputs.port);
-      else if (f.name === 'security' && (inputs.security === 'tls' || inputs.security === 'starttls')) {
-        req.security = inputs.security;
-      }
-      else req.config = { ...(req.config || {}), [f.name]: inputs[f.name] };
-    }
-    if (req.email && req.password) {
-      req.token = `${req.email}:${req.password}`;
-      req.code = req.token;
-    }
-    if (req.token && !req.code) req.code = req.token;
-    onSubmit(req);
-  };
-
-  return (
-    <form
-      className="flex flex-col gap-2"
-      onSubmit={(event) => {
-        event.preventDefault();
-        if (!submitDisabled) submit();
-      }}
-    >
-      {fields.map((f) => (
-        <ConnectorFieldControl
-          key={f.name}
-          field={f}
-          value={inputs[f.name] || ''}
-          onChange={(value) => update(f.name, value)}
-        />
-      ))}
-      <Button type="submit" size="lg" className="mt-1 w-full" disabled={submitDisabled}>
-        {loading ? 'Connecting…' : 'Connect'}
-      </Button>
-    </form>
   );
 }
 
@@ -287,7 +177,7 @@ function InlineConnectForm({
 // entries already use (InlineConnectForm, oauth start+poll).
 // ---------------------------------------------------------------------------
 
-function GenericConnectPanel({
+export function GenericConnectPanel({
   connectorId,
   displayName,
   authType,
@@ -304,6 +194,7 @@ function GenericConnectPanel({
   onConnect: (req: ConnectRequest) => void;
   onOAuthStart: () => void;
 }) {
+  const t = useTranslation();
   const [oauthSetup, setOauthSetup] = useState<OAuthSetupInfo | null>(null);
   const [feedUrls, setFeedUrls] = useState('');
   const feedsId = useId();
@@ -339,10 +230,8 @@ function GenericConnectPanel({
           }}
         >
           <div>
-            <label htmlFor={feedsId} className={LABEL_CLASS}>Feed URLs</label>
-            <p id={feedsHintId} className={cn(HINT_CLASS, 'mb-1.5')}>
-              Add one RSS or Atom feed URL per line.
-            </p>
+            <label htmlFor={feedsId} className={LABEL_CLASS}>{t('Feed URLs')}</label>
+            <p id={feedsHintId} className={cn(HINT_CLASS, 'mb-1.5')}>{t('Add one RSS or Atom feed URL per line.')}</p>
             <textarea
               id={feedsId}
               aria-describedby={feedsHintId}
@@ -355,7 +244,7 @@ function GenericConnectPanel({
             />
           </div>
           <Button type="submit" size="lg" className="w-full" disabled={saveDisabled}>
-            {loading ? 'Connecting…' : 'Save Feeds'}
+            {loading ? t('Connecting…') : t('Save Feeds')}
           </Button>
         </form>
       );
@@ -363,11 +252,10 @@ function GenericConnectPanel({
     return (
       <div className="flex flex-col gap-2.5">
         <p className={HINT_CLASS}>
-          {displayName} reads data directly from this device. Grant access if
-          prompted, then connect.
+          {t('{1} reads data directly from this device. Grant access if prompted, then connect.', { 1: displayName })}
         </p>
         <Button size="lg" className="w-full" onClick={() => onConnect({})} disabled={loading || disabled}>
-          {loading ? 'Connecting…' : `Connect ${displayName}`}
+          {loading ? t('Connecting…') : t('Connect {1}', { 1: displayName })}
         </Button>
       </div>
     );
@@ -377,15 +265,17 @@ function GenericConnectPanel({
     return (
       <div>
         <p className={cn(HINT_CLASS, 'mb-2.5')}>
-          Enter your {displayName} API token.
+          {t('Enter your {1} API token.', { 1: displayName })}
         </p>
+        {/* Field placeholders are English sources: ConnectorFieldControl
+            translates them. Only the token label needs the provider name. */}
         <InlineConnectForm
           fields={connectorId === 'weather'
             ? [
                 { name: 'token', placeholder: 'OpenWeather API key', type: 'password' },
                 { name: 'location', placeholder: 'City, country (for example: Boston,US)', type: 'text' },
               ]
-            : [{ name: 'token', placeholder: `${displayName} API token`, type: 'password' }]}
+            : [{ name: 'token', placeholder: t('{1} API token', { 1: displayName }), type: 'password' }]}
           loading={loading}
           disabled={disabled}
           onSubmit={onConnect}
@@ -399,11 +289,12 @@ function GenericConnectPanel({
     return (
       <div className="flex flex-col gap-2.5">
         <p className={HINT_CLASS}>
-          OAuth app credentials are already configured. Continue directly to
-          {oauthSetup.provider ? ` ${oauthSetup.provider}` : ' the provider'} sign-in.
+          {oauthSetup.provider
+            ? t('OAuth app credentials are already configured. Continue to sign in with {1}.', { 1: oauthSetup.provider })
+            : t('OAuth app credentials are already configured. Continue directly to the provider sign-in.')}
         </p>
         <Button size="lg" className="w-full" onClick={onOAuthStart} disabled={loading || disabled}>
-          {loading ? 'Connecting…' : `Continue with ${oauthSetup.provider || displayName}`}
+          {loading ? t('Connecting…') : t('Continue with {1}', { 1: oauthSetup.provider || displayName })}
         </Button>
       </div>
     );
@@ -413,16 +304,14 @@ function GenericConnectPanel({
     <div>
       {oauthSetup && !oauthSetup.has_credentials && (
         <div className={cn(SUBPANEL_CLASS, 'mb-2.5')}>
-          <p className="mb-0.5 text-footnote font-semibold text-fg-2">Setup required</p>
+          <p className="mb-0.5 text-footnote font-semibold text-fg-2">{t('Setup required')}</p>
           <p className="mb-1.5 text-callout text-fg">{oauthSetup.setup_hint}</p>
           <SetupLink href={oauthSetup.setup_url} className="text-footnote">
-            Open developer dashboard <span aria-hidden="true">→</span>
+            {t('Open developer dashboard')} <span aria-hidden="true">→</span>
           </SetupLink>
         </div>
       )}
-      <p className={cn(HINT_CLASS, 'mb-2.5')}>
-        Paste the Client ID and Client Secret from the app you created above.
-      </p>
+      <p className={cn(HINT_CLASS, 'mb-2.5')}>{t('Paste the Client ID and Client Secret from the app you created above.')}</p>
       <InlineConnectForm
         fields={[
           { name: 'email', placeholder: 'Client ID', type: 'text' },
@@ -447,7 +336,7 @@ const UPLOAD_TABS = [
   { id: 'upload', label: 'Upload Files' },
 ] as const;
 type UploadTab = (typeof UPLOAD_TABS)[number]['id'];
-const UPLOAD_TAB_IDS: readonly UploadTab[] = UPLOAD_TABS.map((t) => t.id);
+const UPLOAD_TAB_IDS: readonly UploadTab[] = UPLOAD_TABS.map((option) => option.id);
 
 /** What an upload changes on the form. */
 export interface UploadFormControls {
@@ -457,52 +346,69 @@ export interface UploadFormControls {
   clear: () => void;
 }
 
-function countOf(count: number, noun: string): string {
-  return `${count} ${noun}${count === 1 ? '' : 's'}`;
-}
-
 function uploadErrorMessage(err: unknown, fallback: string): string {
   return err instanceof Error && err.message ? err.message : fallback;
 }
 
-/** Adds pasted text to the knowledge base. Resolves to whether it was added. */
+/** Adds pasted text to the knowledge base. Resolves to whether it was added.
+ *  Messages are in `locale`. */
 export async function submitPastedText(
   title: string,
   content: string,
   form: UploadFormControls,
+  locale: Locale,
 ): Promise<boolean> {
+  const t = translator(locale);
   try {
     const data = await ingestText(title.trim(), content);
-    form.setResult(`Added ${countOf(data.chunks_added, 'chunk')} to the knowledge base.`);
+    form.setResult(t.plural(
+      data.chunks_added,
+      'Added {1} chunk to the knowledge base.',
+      'Added {1} chunks to the knowledge base.',
+    ));
     form.clear();
     return true;
   } catch (err) {
-    form.setError(uploadErrorMessage(err, 'Couldn’t add the text. Check that the ALP server is running, then try again.'));
+    form.setError(uploadErrorMessage(err, t('Couldn’t add the text. Check that the ALP server is running, then try again.')));
     return false;
   }
 }
 
-/** Uploads files to the knowledge base. Resolves to whether they were added. */
+/** Uploads files to the knowledge base. Resolves to whether they were added.
+ *  Messages are in `locale`. */
 export async function submitFiles(
   files: File[],
   title: string,
   form: UploadFormControls,
+  locale: Locale,
 ): Promise<boolean> {
+  const t = translator(locale);
   try {
     const data = await ingestFiles(files, title.trim() || undefined);
-    form.setResult(`Added ${countOf(data.chunks_added, 'chunk')} from ${countOf(files.length, 'file')}.`);
+    // Two counts, so the sentence is chosen by both. Like `t.plural`, a count
+    // in the language's `one` category takes the singular form; any other
+    // count takes the plural form.
+    const plural = new Intl.PluralRules(locale);
+    const chunkOne = plural.select(data.chunks_added) === 'one';
+    const fileOne = plural.select(files.length) === 'one';
+    const counts = { 1: data.chunks_added, 2: files.length };
+    form.setResult(chunkOne
+      ? t(fileOne ? 'Added {1} chunk from {2} file.' : 'Added {1} chunk from {2} files.', counts)
+      : t(fileOne ? 'Added {1} chunks from {2} file.' : 'Added {1} chunks from {2} files.', counts));
     form.clear();
     return true;
   } catch (err) {
     form.setError(uploadErrorMessage(
       err,
-      'Couldn’t upload the files. Check that they are .txt, .md, .pdf, .docx or .csv, then try again.',
+      t('Couldn’t upload the files. Check that they are .txt, .md, .pdf, .docx or .csv, then try again.'),
     ));
     return false;
   }
 }
 
-function UploadForm({ onDone }: { onDone?: () => void }) {
+export function UploadForm({ onDone }: { onDone?: () => void }) {
+  const t = useTranslation();
+  const locale = useLocale();
   const [tab, setTab] = useState<UploadTab>('paste');
   const [title, setTitle] = useState('');
   const [content, setContent] = useState('');
@@ -528,7 +434,7 @@ function UploadForm({ onDone }: { onDone?: () => void }) {
           setTitle('');
           setContent('');
         },
-      });
+      }, locale);
       if (added) onDone?.();
     } finally {
       setBusy(false);
@@ -549,7 +455,7 @@ function UploadForm({ onDone }: { onDone?: () => void }) {
           setTitle('');
           setFilePickerKey((key) => key + 1);
         },
-      });
+      }, locale);
       if (added) onDone?.();
     } finally {
       setBusy(false);
@@ -560,21 +466,21 @@ function UploadForm({ onDone }: { onDone?: () => void }) {
     <div>
       <div
         role="tablist"
-        aria-label="Add content"
+        aria-label={t('Add content')}
         className="mb-2.5 flex gap-1 rounded-lg bg-fill-1 p-0.5"
       >
-        {UPLOAD_TABS.map((t, index) => {
-          const active = tab === t.id;
+        {UPLOAD_TABS.map((option, index) => {
+          const active = tab === option.id;
           return (
             <button
-              key={t.id}
-              {...tabs.tabProps(t.id, index)}
+              key={option.id}
+              {...tabs.tabProps(option.id, index)}
               className={cn(
                 'flex-1 rounded-md py-1.5 text-center text-callout font-semibold transition-colors',
                 active ? 'bg-elevated text-fg shadow-sm' : 'text-fg-2 hover:text-fg',
               )}
             >
-              {t.label}
+              {t(option.label)}
             </button>
           );
         })}
@@ -582,7 +488,7 @@ function UploadForm({ onDone }: { onDone?: () => void }) {
 
       <div {...tabs.panelProps(tab, { focusable: false })} className="flex flex-col gap-2">
         <div>
-          <label htmlFor={`${baseId}-title`} className={LABEL_CLASS}>Title (optional)</label>
+          <label htmlFor={`${baseId}-title`} className={LABEL_CLASS}>{t('Title (optional)')}</label>
           <Input
             id={`${baseId}-title`}
             value={title}
@@ -593,18 +499,18 @@ function UploadForm({ onDone }: { onDone?: () => void }) {
         {tab === 'paste' && (
           <>
             <div>
-              <label htmlFor={`${baseId}-text`} className={LABEL_CLASS}>Text</label>
+              <label htmlFor={`${baseId}-text`} className={LABEL_CLASS}>{t('Text')}</label>
               <textarea
                 id={`${baseId}-text`}
                 value={content}
                 onChange={(e) => setContent(e.target.value)}
-                placeholder="Paste your text here…"
+                placeholder={t('Paste your text here…')}
                 rows={6}
                 className={cn(FIELD_CLASS, 'min-h-[100px] resize-y')}
               />
             </div>
             <Button size="lg" className="w-full" onClick={handlePaste} disabled={busy || !content.trim()}>
-              {busy ? 'Adding…' : 'Add to Knowledge Base'}
+              {busy ? t('Adding…') : t('Add to Knowledge Base')}
             </Button>
           </>
         )}
@@ -612,7 +518,7 @@ function UploadForm({ onDone }: { onDone?: () => void }) {
         {tab === 'upload' && (
           <>
             <div>
-              <label htmlFor={`${baseId}-files`} className={LABEL_CLASS}>Files</label>
+              <label htmlFor={`${baseId}-files`} className={LABEL_CLASS}>{t('Files')}</label>
               <Input
                 key={filePickerKey}
                 id={`${baseId}-files`}
@@ -627,7 +533,7 @@ function UploadForm({ onDone }: { onDone?: () => void }) {
                 className="h-auto py-1"
               />
               <p id={`${baseId}-files-hint`} className="mt-1 text-footnote text-fg-3">
-                .txt, .md, .pdf, .docx or .csv
+                {t('.txt, .md, .pdf, .docx or .csv')}
               </p>
             </div>
             {files.length > 0 && (
@@ -636,7 +542,7 @@ function UploadForm({ onDone }: { onDone?: () => void }) {
               </p>
             )}
             <Button size="lg" className="w-full" onClick={handleUpload} disabled={busy || files.length === 0}>
-              {busy ? 'Uploading…' : 'Upload & Index'}
+              {busy ? t('Uploading…') : t('Upload & Index')}
             </Button>
           </>
         )}
@@ -702,6 +608,7 @@ function GmailOAuthAdvanced({
   disabled?: boolean;
   onConnect: (req: ConnectRequest) => void;
 }) {
+  const t = useTranslation();
   const [open, setOpen] = useState(false);
   const regionId = useId();
   return (
@@ -717,19 +624,19 @@ function GmailOAuthAdvanced({
         <ChevronRight
           aria-hidden="true"
           size={12}
-          className={cn('transition-transform', open && 'rotate-90')}
+          className={cn('transition-transform', open ? 'rotate-90' : 'rtl:-scale-x-100')}
         />
-        Advanced: Connect with Google OAuth
+        {t('Advanced: Connect with Google OAuth')}
       </button>
       {open && (
         <div id={regionId} className={cn(SUBPANEL_CLASS, 'mt-2')}>
           <p className="mb-2 text-footnote text-fg-2">
-            For developers with an existing Google Cloud project. Enable the
-            Gmail API and create a Desktop OAuth client at{' '}
-            <SetupLink href="https://console.cloud.google.com/apis/credentials">
-              Google Cloud Credentials
-            </SetupLink>
-            , then paste the Client ID and Client Secret below.
+            <LocalizedText
+              message="For developers with an existing Google Cloud project. Enable the Gmail API and create a Desktop OAuth client at {credentials}, then paste the Client ID and Client Secret below."
+              slots={{
+                credentials: <SetupLink href="https://console.cloud.google.com/apis/credentials">{t('Google Cloud Credentials')}</SetupLink>,
+              }}
+            />
           </p>
           <InlineConnectForm
             fields={[
@@ -748,16 +655,17 @@ function GmailOAuthAdvanced({
 
 /** Numbered setup steps from a catalog entry. */
 function SetupSteps({ steps }: { steps: NonNullable<ConnectorMeta['steps']> }) {
+  const t = useTranslation();
   return (
     <ol className="mb-2 flex flex-col gap-2">
       {steps.map((step, i) => (
         <li key={i} className={SUBPANEL_CLASS}>
-          <p className="mb-0.5 text-footnote font-semibold text-fg-3">Step {i + 1}</p>
-          <p className={cn('text-callout text-fg', step.url && 'mb-1')}>{step.label}</p>
+          <p className="mb-0.5 text-footnote font-semibold text-fg-3">{t('Step {1}', { 1: i + 1 })}</p>
+          <p className={cn('text-callout text-fg', step.url && 'mb-1')}>{t(step.label)}</p>
           {step.url && (
             <SetupLink href={step.url} className="text-footnote">
               {/* Some catalog labels already end in an arrow. */}
-              {(step.urlLabel || 'Open').replace(/\s*→\s*$/, '')} <span aria-hidden="true">→</span>
+              {t((step.urlLabel || 'Open').replace(/\s*→\s*$/, ''))} <span aria-hidden="true">→</span>
             </SetupLink>
           )}
         </li>
@@ -766,23 +674,40 @@ function SetupSteps({ steps }: { steps: NonNullable<ConnectorMeta['steps']> }) {
   );
 }
 
+/** Where a connection attempt is. Empty when none is in progress. */
+type ConnectStage = '' | 'connecting' | 'signing-in' | 'connected' | 'authenticating' | 'waiting' | 'syncing';
+
+/** What the person reads for each connection stage. */
+export function connectStageText(stage: ConnectStage, t: Translate): string {
+  switch (stage) {
+    case 'connecting': return t('Connecting…');
+    case 'signing-in': return t('Opening the sign-in page…');
+    case 'connected': return t('Connected. Starting the first sync…');
+    case 'authenticating': return t('Authenticating…');
+    case 'waiting': return t('Waiting for the connection…');
+    case 'syncing': return t('Syncing data…');
+    case '': return '';
+  }
+}
+
 /** Connection progress. The live region stays mounted so the first stage is
  *  announced too. The bar is a staged estimate, so it is hidden from
  *  assistive technology; the stage text carries the meaning. */
-function ConnectProgress({ stage, showBar }: { stage: string; showBar: boolean }) {
+function ConnectProgress({ stage, showBar }: { stage: ConnectStage; showBar: boolean }) {
+  const t = useTranslation();
   return (
     <div role="status" className={stage ? 'mt-2' : undefined}>
       {stage && (
         <>
           <p className="flex items-center gap-1.5 text-callout text-fg-2">
             <Loader2 aria-hidden="true" size={12} className="animate-spin text-tint" />
-            {stage}
+            {connectStageText(stage, t)}
           </p>
           {showBar && (
             <div aria-hidden="true" className="mt-1.5 h-[3px] overflow-hidden rounded-full bg-fill-2">
               <div
                 className="h-full rounded-full bg-tint transition-[width] duration-500"
-                style={{ width: stage.includes('Sync') ? '75%' : stage.includes('Connected') ? '50%' : '25%' }}
+                style={{ width: stage === 'syncing' ? '75%' : stage === 'connected' ? '50%' : '25%' }}
               />
             </div>
           )}
@@ -796,39 +721,19 @@ function ConnectProgress({ stage, showBar }: { stage: string; showBar: boolean }
 // Data Sources section
 // ---------------------------------------------------------------------------
 
-// Sync status display component with progress bar
-function formatTimeAgo(iso: string | null | undefined): string | null {
-  if (!iso) return null;
-  const t = new Date(iso).getTime();
-  if (Number.isNaN(t)) return null;
-  const diffSec = (Date.now() - t) / 1000;
-  if (diffSec < 30) return 'just now';
-  if (diffSec < 60) return 'less than a min ago';
-  if (diffSec < 3600) {
-    const m = Math.round(diffSec / 60);
-    return `${m} min${m === 1 ? '' : 's'} ago`;
-  }
-  if (diffSec < 86400) {
-    const h = Math.round(diffSec / 3600);
-    return `${h} hr${h === 1 ? '' : 's'} ago`;
-  }
-  const d = Math.round(diffSec / 86400);
-  return `${d} day${d === 1 ? '' : 's'} ago`;
-}
-
 /** Render how far back the corpus extends, given the oldest indexed
  *  item's timestamp. Returns null when there isn't enough data yet. */
-function formatBacklogRange(iso: string | null | undefined): string | null {
+function formatBacklogRange(t: Translate, iso: string | null | undefined): string | null {
   if (!iso) return null;
-  const t = new Date(iso).getTime();
-  if (Number.isNaN(t)) return null;
-  const days = (Date.now() - t) / 86400_000;
-  if (days < 7) return 'past few days';
-  if (days < 30) return 'past month';
-  if (days < 90) return 'past 3 months';
-  if (days < 365) return 'past year';
+  const timestamp = Date.parse(iso);
+  if (Number.isNaN(timestamp)) return null;
+  const days = (Date.now() - timestamp) / 86400_000;
+  if (days < 7) return t('past few days');
+  if (days < 30) return t('past month');
+  if (days < 90) return t('past 3 months');
+  if (days < 365) return t('past year');
   const years = Math.round(days / 365);
-  return `past ${years} year${years === 1 ? '' : 's'}`;
+  return years === 1 ? t('past year') : t('past {1} years', { 1: years });
 }
 
 export function SyncStatusDisplay({
@@ -844,12 +749,14 @@ export function SyncStatusDisplay({
   sync: SyncStatus | undefined;
   unitLabel: string;
   connectorId: string;
-  /** Completes the sync button's accessible name ("Sync Now Gmail"), so
-   *  several cards on one page stay distinguishable. */
+  /** Names the source in the sync button's accessible name ("Sync Now for
+   *  Gmail"), so several cards on one page stay distinguishable. */
   sourceName?: string;
   disabled?: boolean;
   onSyncTriggered: () => void;
 }) {
+  const t = useTranslation();
+  const locale = useLocale();
   const [syncing, setSyncing] = useState(false);
   const [syncError, setSyncError] = useState('');
 
@@ -861,13 +768,16 @@ export function SyncStatusDisplay({
       await triggerSync(connectorId);
       onSyncTriggered();
     } catch (err: any) {
-      setSyncError(err.message || 'Couldn’t start the sync. Check that the ALP server is running, then try again.');
+      setSyncError(err.message || t('Couldn’t start the sync. Check that the ALP server is running, then try again.'));
     } finally {
       setSyncing(false);
     }
   };
 
-  const nameSuffix = sourceName ? <span className="sr-only"> {sourceName}</span> : null;
+  // Sync buttons show a short label; their accessible names add the source.
+  const syncNowName = sourceName
+    ? t(syncing ? 'Syncing {1}…' : 'Sync Now for {1}', { 1: sourceName })
+    : undefined;
 
   // Disconnect cleanup only begins after the active sync worker exits. Keep
   // every competing lifecycle action unavailable while the backend reports
@@ -875,12 +785,8 @@ export function SyncStatusDisplay({
   if (sync?.state === 'stopping') {
     return (
       <div role="status" className="mt-0.5">
-        <p className="mb-1 text-callout text-caution">
-          Disconnect pending — waiting for the active sync to stop.
-        </p>
-        <p className="text-footnote text-fg-3">
-          Indexed data will be cleaned up before this source disconnects.
-        </p>
+        <p className="mb-1 text-callout text-caution">{t('Disconnect pending — waiting for the active sync to stop.')}</p>
+        <p className="text-footnote text-fg-3">{t('Indexed data will be cleaned up before this source disconnects.')}</p>
       </div>
     );
   }
@@ -891,11 +797,17 @@ export function SyncStatusDisplay({
     return (
       <div className="mt-0.5">
         <p role="status" className="mb-1.5 text-callout text-danger">
-          Sync failed: {sync.error}
+          {t('Sync failed: {1}', { 1: sync.error })}
         </p>
-        <Button size="xs" onClick={handleSync} disabled={syncing || disabled}>
-          {syncing ? 'Retrying…' : 'Retry Sync'}
-          {nameSuffix}
+        <Button
+          size="xs"
+          onClick={handleSync}
+          disabled={syncing || disabled}
+          aria-label={sourceName
+            ? t(syncing ? 'Retrying Sync for {1}…' : 'Retry Sync for {1}', { 1: sourceName })
+            : undefined}
+        >
+          {syncing ? t('Retrying…') : t('Retry Sync')}
         </Button>
       </div>
     );
@@ -907,7 +819,7 @@ export function SyncStatusDisplay({
   // both the syncing and idle branches need to display consistently.
   const totalIndexed = sync?.items_synced ?? chunks;
   const itemsTotal = sync?.items_total ?? 0;
-  const backlogRange = formatBacklogRange(sync?.oldest_item_date);
+  const backlogRange = formatBacklogRange(t, sync?.oldest_item_date);
   // "Complete inbox" — the user has indexed everything reachable. Only
   // surface this label when idle (during a sync we always show how far
   // back we've gotten so far).
@@ -917,26 +829,33 @@ export function SyncStatusDisplay({
   // Actively syncing — status line, a determinate bar when the total is
   // known, and a reassurance line.
   if (sync?.state === 'syncing' || syncing) {
-    const rangeLabel = backlogRange ?? 'building corpus';
+    const rangeLabel = backlogRange ?? t('building corpus');
     const progress = syncProgress(totalIndexed, itemsTotal);
     return (
       <div className="mt-0.5">
         <p className="mb-1 text-footnote text-fg-2">
-          Indexed{' '}
-          <span key={totalIndexed} className="sync-bump font-medium text-fg tabular-nums">
-            {totalIndexed.toLocaleString()} {unitLabel}
-          </span>{' '}
+          <LocalizedText
+            message="Indexed {1} {2}"
+            slots={{
+              1: (
+                <span key={totalIndexed} className="sync-bump font-medium text-fg tabular-nums">
+                  {totalIndexed.toLocaleString(locale)}
+                </span>
+              ),
+              2: <span className="font-medium text-fg">{t(unitLabel)}</span>,
+            }}
+          />{' '}
           <span className="text-fg-3">({rangeLabel})</span>{' '}
-          <span className="text-fg-3">· Still indexing…</span>
+          <span className="text-fg-3">{t('· Still indexing…')}</span>
         </p>
         {progress && (
           <div
             role="progressbar"
-            aria-label={sourceName ? `${sourceName} sync progress` : 'Sync progress'}
+            aria-label={sourceName ? t('{1} sync progress', { 1: sourceName }) : t('Sync progress')}
             aria-valuemin={0}
             aria-valuemax={progress.max}
             aria-valuenow={progress.value}
-            aria-valuetext={`${progress.value.toLocaleString()} of ${progress.max.toLocaleString()} ${unitLabel}`}
+            aria-valuetext={t('{1} of {2} {3}', { 1: progress.value, 2: progress.max, 3: t(unitLabel) })}
             className="mb-1 h-1 max-w-xs overflow-hidden rounded-full bg-fill-2"
           >
             <div
@@ -946,7 +865,7 @@ export function SyncStatusDisplay({
           </div>
         )}
         <p className="text-footnote text-fg-3">
-          Deep Research available now · results improve as more {unitLabel} are indexed
+          {t('Deep Research is available. Results improve as more data is indexed.')}
         </p>
       </div>
     );
@@ -955,25 +874,24 @@ export function SyncStatusDisplay({
   // Idle — already has indexed items: show the corpus size + range or
   // "complete inbox" label, plus how long ago we last refreshed it.
   if (totalIndexed > 0) {
-    const lastSyncLabel = formatTimeAgo(sync?.last_sync);
+    const lastSync = Date.parse(sync?.last_sync ?? '');
+    const lastSyncLabel = Number.isFinite(lastSync) ? relativeTime(lastSync, locale) : null;
     const rangeLabel = isComplete
-      ? 'complete inbox'
+      ? t('complete inbox')
       : backlogRange;
     return (
       <div className="mt-0.5">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          <p className="text-callout text-positive">
-            Indexed {totalIndexed.toLocaleString()} {unitLabel}
+          <p className="text-callout text-positive">{t('Indexed {1} {2}', { 1: totalIndexed, 2: t(unitLabel) })}
             {rangeLabel && (
               <span className="text-fg-3">{' '}({rangeLabel})</span>
             )}
             {lastSyncLabel && (
-              <span className="text-fg-3">{' · '}Last synced {lastSyncLabel}</span>
+              <span className="text-fg-3">{' · '}{t('Last synced {1}', { 1: lastSyncLabel })}</span>
             )}
           </p>
-          <Button variant="outline" size="xs" onClick={handleSync} disabled={syncing || disabled}>
-            {syncing ? 'Syncing…' : 'Sync Now'}
-            {nameSuffix}
+          <Button variant="outline" size="xs" onClick={handleSync} disabled={syncing || disabled} aria-label={syncNowName}>
+            {syncing ? t('Syncing…') : t('Sync Now')}
           </Button>
         </div>
         {syncError && (
@@ -992,17 +910,16 @@ export function SyncStatusDisplay({
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
         <p className="text-callout text-fg-3">
           {hasSynced
-            ? `Synced — no ${unitLabel} found`
-            : 'Connected — not synced yet'}
+            ? t('Synced — no {1} found', { 1: t(unitLabel) })
+            : t('Connected — not synced yet')}
         </p>
-        <Button variant="outline" size="xs" onClick={handleSync} disabled={syncing || disabled}>
-          {syncing ? 'Syncing…' : 'Sync Now'}
-          {nameSuffix}
+        <Button variant="outline" size="xs" onClick={handleSync} disabled={syncing || disabled} aria-label={syncNowName}>
+          {syncing ? t('Syncing…') : t('Sync Now')}
         </Button>
       </div>
       {hasSynced && connectorId === 'slack' && (
         <p className="mt-1 text-footnote text-fg-3">
-          Tip: invite the bot to channels with /invite @ALP, then sync again.
+          {t('Tip: invite the bot to channels with /invite @ALP, then sync again.')}
         </p>
       )}
       {syncError && (
@@ -1031,16 +948,24 @@ export function disconnectDescription(
   name: string,
   unit: string,
   connectedIds: readonly string[],
+  t: Translate = translator('en'),
 ): string {
   const gmail = GMAIL_SIGN_IN[connectorId];
   if (gmail && connectedIds.includes(gmail.partner)) {
     const kept = GMAIL_SIGN_IN[gmail.partner].method;
-    return `ALP removes the saved ${name} connection that uses ${gmail.method}. ${name} stays connected with ${kept}, so the ${unit} ALP indexed stay. To delete them, disconnect ${name} again. Nothing changes in ${name} itself.`;
+    return t(
+      'ALP removes the saved {1} connection that uses {2}. {3} stays connected with {4}, so the {5} ALP indexed stay. To delete them, disconnect {6} again. Nothing changes in {7} itself.',
+      { 1: name, 2: t(gmail.method), 3: name, 4: t(kept), 5: t(unit), 6: name, 7: name },
+    );
   }
-  return `ALP deletes the ${unit} it indexed from ${name}, and its saved connection details. Nothing changes in ${name} itself. You can connect again later, but indexing starts over.`;
+  return t(
+    'ALP deletes the {1} it indexed from {2}, and its saved connection details. Nothing changes in {3} itself. You can connect again later, but indexing starts over.',
+    { 1: t(unit), 2: name, 3: name },
+  );
 }
 
 function DataSourcesSection() {
+  const t = useTranslation();
   const cachedConnectors = useAppStore((s) => s.cachedConnectors);
   const setCachedConnectors = useAppStore((s) => s.setCachedConnectors);
   const connectors = cachedConnectors ?? [];
@@ -1105,7 +1030,7 @@ function DataSourcesSection() {
   }, [connectors, loadSyncStatuses]);
 
   const [connectingId, setConnectingId] = useState<string | null>(null);
-  const [connectStage, setConnectStage] = useState<string>('');
+  const [connectStage, setConnectStage] = useState<ConnectStage>('');
   const [connectError, setConnectError] = useState<string>('');
 
   useEffect(() => () => disconnectAbortRef.current?.abort(), []);
@@ -1149,7 +1074,7 @@ function DataSourcesSection() {
           id,
           message: err instanceof Error && err.message
             ? err.message
-            : 'Check that the ALP server is running, then try again.',
+            : t('Check that the ALP server is running, then try again.'),
         });
       }
     } finally {
@@ -1164,7 +1089,7 @@ function DataSourcesSection() {
     if (loading || disconnectAbortRef.current) return;
     setLoading(true);
     setConnectingId(id);
-    setConnectStage('Connecting…');
+    setConnectStage('connecting');
     setConnectError('');
     try {
       const resp = req === null ? null : await connectSource(id, req);
@@ -1176,11 +1101,11 @@ function DataSourcesSection() {
       // and wait for the callback to flip the connector to connected. Without
       // this the connector would stay "pending" forever — the exact #512 bug.
       if (req === null || resp?.status === 'oauth_required') {
-        setConnectStage('Opening the sign-in page…');
+        setConnectStage('signing-in');
         await startServerOAuth(id, resp?.oauth_start);
       }
 
-      setConnectStage('Connected. Starting the first sync…');
+      setConnectStage('connected');
 
       // Wait for connector to show as connected
       for (let i = 0; i < 20; i++) {
@@ -1197,11 +1122,11 @@ function DataSourcesSection() {
           })));
           break;
         }
-        setConnectStage(i < 5 ? 'Authenticating…' : 'Waiting for the connection…');
+        setConnectStage(i < 5 ? 'authenticating' : 'waiting');
       }
 
       // Trigger sync
-      setConnectStage('Syncing data…');
+      setConnectStage('syncing');
       try {
         await triggerSync(id);
       } catch { /* sync may already be running */ }
@@ -1212,11 +1137,14 @@ function DataSourcesSection() {
       loadConnectors();
       loadSyncStatuses();
     } catch (err: any) {
-      let errorMsg = err.message || 'Couldn’t connect. Check the details you entered, then try again.';
-      if (id === 'gmail_imap' && (errorMsg.includes('auth') || errorMsg.includes('credentials') || errorMsg.includes('LOGIN'))) {
-        errorMsg = 'Gmail didn’t accept the sign-in. Use a 16-character app password, not your regular Gmail password.';
+      const message: string = err.message || '';
+      if (id === 'gmail_imap' && (message.includes('auth') || message.includes('credentials') || message.includes('LOGIN'))) {
+        setConnectError(t('Gmail didn’t accept the sign-in. Use a 16-character app password, not your regular Gmail password.'));
+      } else {
+        // startServerOAuth's own messages (pop-ups blocked, timed out) are
+        // translation keys; text from the server passes through t() as is.
+        setConnectError(message ? t(message) : t('Couldn’t connect. Check the details you entered, then try again.'));
       }
-      setConnectError(errorMsg);
       setConnectStage('');
     } finally {
       setLoading(false);
@@ -1262,9 +1190,7 @@ function DataSourcesSection() {
     return (
       <div className="flex flex-col gap-5">
         <section aria-busy="true">
-          <p role="status" className="panel-label mb-2">
-            Loading sources…
-          </p>
+          <p role="status" className="panel-label mb-2">{t('Loading sources…')}</p>
           <div aria-hidden="true" className="flex flex-col gap-2">
             {[0, 1, 2, 3].map((i) => (
               <div
@@ -1286,12 +1212,12 @@ function DataSourcesSection() {
         <section aria-labelledby={`${headingId}-connected`}>
           <h2 id={`${headingId}-connected`} className="panel-label mb-2 flex items-center gap-2">
             <span aria-hidden="true" className="inline-block size-1.5 rounded-full bg-positive" />
-            Connected · {connected.length}
+            {t('Connected · {1}', { 1: connected.length })}
           </h2>
           <ul className="flex flex-col gap-2">
           {connected.map((c) => {
             const meta = metaFor(c.connector_id);
-            const name = meta?.display_name ?? c.display_name;
+            const name = t(meta?.display_name ?? c.display_name);
             const unit = meta?.unitLabel || 'items';
             const sync = syncStatuses[c.connector_id];
             const hasError = !!sync?.error;
@@ -1314,8 +1240,7 @@ function DataSourcesSection() {
                     onSyncTriggered={loadConnectors}
                   />
                   {disconnectError?.id === c.connector_id && (
-                    <p role="alert" className="mt-1 text-footnote text-danger">
-                      Couldn’t disconnect {name}. {disconnectError.message}
+                    <p role="alert" className="mt-1 text-footnote text-danger">{t('Couldn’t disconnect {1}.', { 1: name })} {disconnectError.message}
                     </p>
                   )}
                 </div>
@@ -1323,6 +1248,9 @@ function DataSourcesSection() {
                   variant="outline"
                   size="sm"
                   disabled={connectorActionsBusy}
+                  aria-label={disconnectingId === c.connector_id
+                    ? isStopping ? t('Cleaning Up {1}…', { 1: name }) : t('Disconnecting {1}…', { 1: name })
+                    : isStopping ? t('Finish Disconnecting {1}', { 1: name }) : t('Disconnect {1}', { 1: name })}
                   onClick={() => {
                     // A pending disconnect was already confirmed; finishing it
                     // only retries the cleanup.
@@ -1338,15 +1266,15 @@ function DataSourcesSection() {
                         name,
                         unit,
                         connectors.filter((x) => x.connected).map((x) => x.connector_id),
+                        t,
                       ),
                     });
                     setConfirmDisconnectOpen(true);
                   }}
                 >
                   {disconnectingId === c.connector_id
-                    ? isStopping ? 'Cleaning Up…' : 'Disconnecting…'
-                    : isStopping ? 'Finish Disconnect' : 'Disconnect'}
-                  <span className="sr-only"> {name}</span>
+                    ? isStopping ? t('Cleaning Up…') : t('Disconnecting…')
+                    : isStopping ? t('Finish Disconnect') : t('Disconnect')}
                 </Button>
               </li>
             );
@@ -1360,12 +1288,12 @@ function DataSourcesSection() {
         <section aria-labelledby={`${headingId}-available`}>
           <h2 id={`${headingId}-available`} className="panel-label mb-2 flex items-center gap-2">
             <span aria-hidden="true" className="inline-block size-1.5 rounded-full bg-fg-3" />
-            Available · {notConnected.length}
+            {t('Available · {1}', { 1: notConnected.length })}
           </h2>
           <ul className="grid grid-cols-2 gap-2">
           {notConnected.map((c) => {
             const meta = metaFor(c.connector_id);
-            const name = meta?.display_name ?? c.display_name;
+            const name = t(meta?.display_name ?? c.display_name);
             const isExpanded = expandedId === c.connector_id;
             const setupPanelId = `${headingId}-setup-${c.connector_id}`;
             const isConnectingThis = connectingId === c.connector_id;
@@ -1387,19 +1315,19 @@ function DataSourcesSection() {
                   <span className="min-w-0 flex-1">
                     <span className="block text-sm font-semibold text-fg">{name}</span>
                     <span className="mt-0.5 block text-footnote text-fg-3">
-                      {meta?.description ?? 'Not connected'}
+                      {t(meta?.description ?? 'Not connected')}
                     </span>
                   </span>
                   <span aria-hidden="true" className="flex shrink-0 items-center gap-1 text-callout font-medium text-fg-2">
                     {isExpanded ? <X size={14} /> : <Plus size={14} />}
-                    {isExpanded ? 'Close' : 'Add'}
+                    {isExpanded ? t('Close') : t('Add')}
                   </span>
                 </button>
 
                 {isExpanded && c.connector_id === 'upload' && (
                   <div id={setupPanelId} className="border-t border-line p-3">
                     <p className={cn(HINT_CLASS, 'mb-2.5')}>
-                      Paste text or upload files (.txt, .md, .pdf, .docx, .csv) to add them to your knowledge base.
+                      {t('Paste text or upload files (.txt, .md, .pdf, .docx, .csv) to add them to your knowledge base.')}
                     </p>
                     <UploadForm onDone={loadConnectors} />
                   </div>
@@ -1425,13 +1353,11 @@ function DataSourcesSection() {
                     )}
                     {meta?.troubleshooting && (
                       <details className="mt-2">
-                        <summary className="w-fit cursor-pointer rounded text-footnote text-fg-2 hover:text-fg">
-                          Having trouble?
-                        </summary>
-                        <ul className="mt-1 list-disc space-y-1 pl-4">
+                        <summary className="w-fit cursor-pointer rounded text-footnote text-fg-2 hover:text-fg">{t('Having trouble?')}</summary>
+                        <ul className="mt-1 list-disc space-y-1 ps-4">
                           {meta.troubleshooting.map((tip: string, i: number) => (
                             <li key={i} className="text-footnote text-fg-2">
-                              {tip}
+                              {t(tip)}
                             </li>
                           ))}
                         </ul>
@@ -1475,9 +1401,9 @@ function DataSourcesSection() {
       <ConfirmDialog
         open={confirmDisconnectOpen}
         onOpenChange={setConfirmDisconnectOpen}
-        title={`Disconnect ${disconnectTarget?.name ?? 'Source'}?`}
+        title={disconnectTarget ? t('Disconnect {1}?', { 1: disconnectTarget.name }) : t('Disconnect')}
         description={disconnectTarget?.description}
-        confirmLabel="Disconnect"
+        confirmLabel={t('Disconnect')}
         destructive
         onConfirm={() => {
           // Close the dialog at once; the card shows the disconnect's
@@ -1546,7 +1472,7 @@ const SENDBLUE_DISCONNECT_DESCRIPTION =
   'Your agent stops answering texts, and ALP deletes the saved SendBlue API key and secret. Your SendBlue account and phone number stay as they are. To reconnect, run the setup again.';
 
 // SendBlue wizard — simplified for standalone page
-function SendBlueSection({
+export function SendBlueSection({
   agentId,
   binding,
   onDone,
@@ -1557,6 +1483,7 @@ function SendBlueSection({
   onDone: () => void;
   onRemove: (id: string) => void;
 }) {
+  const t = useTranslation();
   const [step, setStep] = useState(0);
   const [apiKey, setApiKey] = useState('');
   const [apiSecret, setApiSecret] = useState('');
@@ -1588,6 +1515,7 @@ function SendBlueSection({
 
   if (binding) {
     const cfg = (binding.config || {}) as Record<string, unknown>;
+    const phoneNumber = typeof cfg.phone_number === 'string' ? cfg.phone_number : '';
     return (
       <div className="panel mb-2.5 border-positive/25">
         <div className="flex items-center gap-3 px-3.5 py-3">
@@ -1595,16 +1523,23 @@ function SendBlueSection({
           <div className="min-w-0 flex-1">
             <h2 className="text-sm font-semibold text-fg">{SENDBLUE_NAME}</h2>
             <p className="text-footnote text-positive">
-              Active — text {(cfg.phone_number as string) || 'your number'} to chat
+              {phoneNumber
+                ? t('Active — text {1} to chat', { 1: phoneNumber })
+                : t('Active — text your number to chat')}
             </p>
           </div>
-          <Button variant="outline" size="sm" onClick={() => onRemove(binding.id)}>
-            Disconnect<span className="sr-only"> {SENDBLUE_NAME}</span>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => onRemove(binding.id)}
+            aria-label={t('Disconnect {1}', { 1: SENDBLUE_NAME })}
+          >
+            {t('Disconnect')}
           </Button>
         </div>
         {health && (
           <p className="border-t border-line px-3.5 py-2 text-footnote text-fg-2">
-            Webhook: {health.webhook_registered ? 'registered' : 'not registered'}
+            {t('Webhook: {1}', { 1: health.webhook_registered ? t('registered') : t('not registered') })}
             {health.phone_number && ` • ${health.phone_number}`}
           </p>
         )}
@@ -1615,30 +1550,30 @@ function SendBlueSection({
   // Not active — setup wizard
   const steps = [
     {
-      title: 'Get SendBlue API keys',
+      title: t('Get SendBlue API keys'),
       content: (
         <div>
           <p className="mb-2 text-callout text-fg">
-            SendBlue lets your agent send and receive iMessages and SMS. You need an account and API credentials.
+            {t('SendBlue lets your agent send and receive iMessages and SMS. You need an account and API credentials.')}
           </p>
           <ol className="mb-2 flex flex-col gap-1.5 text-callout">
             <li>
               <SetupLink href="https://sendblue.co">
-                1. Sign up at sendblue.co <span aria-hidden="true">→</span>
+                {t('1. Sign up at sendblue.co')} <span aria-hidden="true">→</span>
               </SetupLink>
             </li>
             <li>
               <SetupLink href="https://dashboard.sendblue.co/api-credentials">
-                2. Go to your API Credentials page <span aria-hidden="true">→</span>
+                {t('2. Go to your API Credentials page')} <span aria-hidden="true">→</span>
               </SetupLink>
             </li>
           </ol>
           <p className="mb-2 text-footnote text-fg-2">
-            Copy the API key and API secret from the credentials page and paste them below.
+            {t('Copy the API key and API secret from the credentials page and paste them below.')}
           </p>
           <div className="flex flex-col gap-2">
             <div>
-              <label htmlFor={`${baseId}-key`} className={LABEL_CLASS}>API key</label>
+              <label htmlFor={`${baseId}-key`} className={LABEL_CLASS}>{t('API key')}</label>
               <Input
                 id={`${baseId}-key`}
                 value={apiKey}
@@ -1648,7 +1583,7 @@ function SendBlueSection({
               />
             </div>
             <div>
-              <label htmlFor={`${baseId}-secret`} className={LABEL_CLASS}>API secret</label>
+              <label htmlFor={`${baseId}-secret`} className={LABEL_CLASS}>{t('API secret')}</label>
               <Input
                 id={`${baseId}-secret`}
                 type="password"
@@ -1663,13 +1598,13 @@ function SendBlueSection({
       canAdvance: apiKey.trim() && apiSecret.trim(),
     },
     {
-      title: 'Enter your phone number',
+      title: t('Enter your phone number'),
       content: (
         <div>
           <p className="mb-2 text-callout text-fg">
-            Which phone number should SendBlue use? This is the number people will text to reach your agent.
+            {t('Which phone number should SendBlue use? This is the number people will text to reach your agent.')}
           </p>
-          <label htmlFor={`${baseId}-phone`} className={LABEL_CLASS}>SendBlue phone number</label>
+          <label htmlFor={`${baseId}-phone`} className={LABEL_CLASS}>{t('SendBlue phone number')}</label>
           <Input
             id={`${baseId}-phone`}
             type="tel"
@@ -1683,18 +1618,24 @@ function SendBlueSection({
       canAdvance: phone.trim().length >= 10,
     },
     {
-      title: 'Set up webhook (ngrok tunnel)',
+      title: t('Set up webhook (ngrok tunnel)'),
       content: (
         <div>
           <p className="mb-2 text-callout text-fg">
-            SendBlue needs a public URL to send incoming messages to your local server. Use ngrok to create a tunnel.
+            {t('SendBlue needs a public URL to send incoming messages to your local server. Use ngrok to create a tunnel.')}
           </p>
-          <ol className="mb-2.5 flex flex-col gap-1 rounded-lg border-l-[3px] border-line-strong bg-fill-1 px-2.5 py-2 text-footnote leading-relaxed text-fg-2">
-            <li><strong>1.</strong> Open a terminal and run: <code className={CODE_CLASS}>ngrok http 8000</code></li>
-            <li><strong>2.</strong> Copy the <code className={CODE_CLASS}>https://</code> forwarding URL (e.g. https://abc123.ngrok.io)</li>
-            <li><strong>3.</strong> Paste it below and choose Register Webhook</li>
+          <ol className="mb-2.5 flex flex-col gap-1 rounded-lg border-s-[3px] border-line-strong bg-fill-1 px-2.5 py-2 text-footnote leading-relaxed text-fg-2">
+            <li><strong>1.</strong> {t('Open a terminal and run:')} <code className={CODE_CLASS}>ngrok http 8000</code></li>
+            <li>
+              <strong>2.</strong>{' '}
+              <LocalizedText
+                message="Copy the {1} forwarding URL (e.g. {2})"
+                slots={{ 1: <code className={CODE_CLASS}>https://</code>, 2: 'https://abc123.ngrok.io' }}
+              />
+            </li>
+            <li><strong>3.</strong> {t('Paste it below and choose Register Webhook')}</li>
           </ol>
-          <label htmlFor={`${baseId}-webhook`} className={LABEL_CLASS}>Public forwarding URL</label>
+          <label htmlFor={`${baseId}-webhook`} className={LABEL_CLASS}>{t('Public forwarding URL')}</label>
           <div className="flex gap-1.5">
             <Input
               id={`${baseId}-webhook`}
@@ -1712,26 +1653,27 @@ function SendBlueSection({
               disabled={!webhookUrl.trim() || webhookStatus === 'registering'}
             >
               {webhookStatus === 'done' && <Check aria-hidden="true" />}
-              {webhookStatus === 'registering' ? 'Registering…'
-                : webhookStatus === 'done' ? 'Registered'
-                : webhookStatus === 'error' ? 'Try Again'
-                : 'Register Webhook'}
+              {webhookStatus === 'registering' ? t('Registering…')
+                : webhookStatus === 'done' ? t('Registered')
+                : webhookStatus === 'error' ? t('Try Again')
+                : t('Register Webhook')}
             </Button>
           </div>
           <div role="status">
             {webhookStatus === 'done' && (
-              <p className="mt-1.5 text-footnote text-positive">
-                Webhook registered. Incoming texts now go to your agent.
-              </p>
+              <p className="mt-1.5 text-footnote text-positive">{t('Webhook registered. Incoming texts now go to your agent.')}</p>
             )}
           </div>
           {webhookStatus === 'error' && (
             <p role="alert" className="mt-1.5 text-footnote text-danger">
-              Couldn’t register the webhook. Check the forwarding URL and your SendBlue API key and secret, then try again.
+              {t('Couldn’t register the webhook. Check the forwarding URL and your SendBlue API key and secret, then try again.')}
             </p>
           )}
           <p className="mt-2 text-footnote text-fg-3">
-            Don’t have ngrok? <SetupLink href="https://ngrok.com/download">Download it free</SetupLink>. You can also skip this step and register the webhook later.
+            <LocalizedText
+              message="Don’t have ngrok? {1}. You can also skip this step and register the webhook later."
+              slots={{ 1: <SetupLink href="https://ngrok.com/download">{t('Download it free')}</SetupLink> }}
+            />
           </p>
         </div>
       ),
@@ -1766,8 +1708,8 @@ function SendBlueSection({
     } catch (err: any) {
       setError(
         err.message
-          ? `Couldn’t connect SendBlue: ${err.message}`
-          : 'Couldn’t connect SendBlue. Check your API key, secret and phone number, then try again.',
+          ? t('Couldn’t connect SendBlue: {1}', { 1: err.message })
+          : t('Couldn’t connect SendBlue. Check your API key, secret and phone number, then try again.'),
       );
     } finally {
       setLoading(false);
@@ -1789,9 +1731,7 @@ function SendBlueSection({
         <IconTile icon={Smartphone} />
         <span className="min-w-0 flex-1">
           <span className="block text-sm font-semibold text-fg">{SENDBLUE_NAME} (SendBlue)</span>
-          <span className="block text-footnote text-fg-2">
-            Let people text your agent from any phone
-          </span>
+          <span className="block text-footnote text-fg-2">{t('Let people text your agent from any phone')}</span>
         </span>
         <ChevronDown
           aria-hidden="true"
@@ -1803,7 +1743,7 @@ function SendBlueSection({
       {expanded && (
         <div id={regionId} className="border-t border-line p-3.5">
           <p className="mb-1 text-footnote font-medium text-fg-3">
-            Step {step + 1} of {steps.length}
+            {t('Step {1} of {2}', { 1: step + 1, 2: steps.length })}
           </p>
           <div aria-hidden="true" className="mb-3 flex gap-1">
             {steps.map((_, i) => (
@@ -1825,15 +1765,13 @@ function SendBlueSection({
 
           <div className="mt-3 flex gap-2">
             {step > 0 && (
-              <Button variant="outline" onClick={() => setStep(step - 1)}>Back</Button>
+              <Button variant="outline" onClick={() => setStep(step - 1)}>{t('Back')}</Button>
             )}
             {step < steps.length - 1 ? (
-              <Button onClick={() => setStep(step + 1)} disabled={!steps[step]?.canAdvance}>
-                Next
-              </Button>
+              <Button onClick={() => setStep(step + 1)} disabled={!steps[step]?.canAdvance}>{t('Next')}</Button>
             ) : (
               <Button onClick={handleFinish} disabled={loading || !steps[step]?.canAdvance}>
-                {loading ? 'Connecting…' : 'Connect'}
+                {loading ? t('Connecting…') : t('Connect')}
               </Button>
             )}
           </div>
@@ -1844,6 +1782,7 @@ function SendBlueSection({
 }
 
 function MessagingSection({ agentId }: { agentId: string }) {
+  const t = useTranslation();
   const [bindings, setBindings] = useState<ChannelBinding[]>([]);
   const [setupType, setSetupType] = useState<string | null>(null);
   const [formValues, setFormValues] = useState<Record<string, string>>({});
@@ -1881,7 +1820,7 @@ function MessagingSection({ agentId }: { agentId: string }) {
       setFormValues({});
       loadBindings();
     } catch {
-      setSetupError(`Couldn’t connect ${ch.name}. Check both tokens, then try again.`);
+      setSetupError(t('Couldn’t connect {1}. Check both tokens, then try again.', { 1: ch.name }));
     } finally { setLoading(false); }
   };
 
@@ -1891,7 +1830,7 @@ function MessagingSection({ agentId }: { agentId: string }) {
       await unbindAgentChannel(agentId, bindingId);
       loadBindings();
     } catch {
-      setRemoveError(`Couldn’t disconnect ${name}. Check that the ALP server is running, then try again.`);
+      setRemoveError(`${t('Couldn’t disconnect {1}.', { 1: name })} ${t('Check that the ALP server is running, then try again.')}`);
     }
   };
 
@@ -1932,20 +1871,19 @@ function MessagingSection({ agentId }: { agentId: string }) {
               <div className="min-w-0 flex-1">
                 <h2 className="text-sm font-semibold text-fg">{ch.name}</h2>
                 <p className={cn('text-footnote', binding ? 'text-positive' : 'text-fg-2')}>
-                  {binding ? ch.activeLabel(cfg) : ch.description}
+                  {t(binding ? ch.activeLabel(cfg) : ch.description)}
                 </p>
               </div>
               {binding ? (
                 <div className="flex items-center gap-2">
-                  <span className="rounded-full bg-positive/15 px-2 py-0.5 text-footnote font-semibold text-positive">
-                    Active
-                  </span>
+                  <span className="rounded-full bg-positive/15 px-2 py-0.5 text-footnote font-semibold text-positive">{t('Active')}</span>
                   <Button
                     variant="outline"
                     size="sm"
                     onClick={() => requestRemove(binding.id, ch.name, ch.disconnectDescription)}
+                    aria-label={t('Disconnect {1}', { 1: ch.name })}
                   >
-                    Disconnect<span className="sr-only"> {ch.name}</span>
+                    {t('Disconnect')}
                   </Button>
                 </div>
               ) : (
@@ -1954,10 +1892,10 @@ function MessagingSection({ agentId }: { agentId: string }) {
                   variant={isSetup ? 'outline' : 'default'}
                   aria-expanded={isSetup}
                   aria-controls={isSetup ? setupId : undefined}
+                  aria-label={isSetup ? t('Cancel {1} Setup', { 1: ch.name }) : t('Set Up {1}', { 1: ch.name })}
                   onClick={() => { setSetupType(isSetup ? null : ch.type); setFormValues({}); setSetupError(''); }}
                 >
-                  {isSetup ? 'Cancel' : 'Set Up'}
-                  <span className="sr-only">{isSetup ? ` ${ch.name} setup` : ` ${ch.name}`}</span>
+                  {isSetup ? t('Cancel') : t('Set Up')}
                 </Button>
               )}
             </div>
@@ -1965,7 +1903,7 @@ function MessagingSection({ agentId }: { agentId: string }) {
             {binding && (
               <p className="flex items-start gap-1.5 border-t border-line bg-canvas px-3.5 py-2.5 text-footnote text-fg-2">
                 <span aria-hidden="true" className="shrink-0">{'→'}</span>
-                <span>{ch.howToUse(cfg)}</span>
+                <span>{t(ch.howToUse(cfg))}</span>
               </p>
             )}
 
@@ -1978,7 +1916,7 @@ function MessagingSection({ agentId }: { agentId: string }) {
                   if (!loading && canConnect) void handleSetup(ch);
                 }}
               >
-                <ol className="mb-3 flex flex-col gap-1 rounded-lg border-l-[3px] border-line-strong bg-fill-1 px-2.5 py-2 text-footnote leading-normal text-fg-2">
+                <ol className="mb-3 flex flex-col gap-1 rounded-lg border-s-[3px] border-line-strong bg-fill-1 px-2.5 py-2 text-footnote leading-normal text-fg-2">
                   {ch.setupSteps.map((s, i) => {
                     if (s.startsWith('COPYABLE:')) {
                       const text = s.slice(9);
@@ -1986,17 +1924,17 @@ function MessagingSection({ agentId }: { agentId: string }) {
                         <li key={i} className="my-1">
                           <div
                             role="region"
-                            aria-label="Slack app manifest"
+                            aria-label={t('Slack app manifest')}
                             tabIndex={0}
                             className="max-h-20 overflow-y-auto rounded-md border border-line bg-canvas px-2.5 py-2 font-mono text-footnote leading-snug break-all text-fg"
                           >
-                            <CopyButton text={text} what="Slack app manifest" className="sticky top-0 float-right ml-2" />
+                            <CopyButton text={text} what={t('Slack app manifest')} className="sticky top-0 float-end ms-2" />
                             {text}
                           </div>
                         </li>
                       );
                     }
-                    return <li key={i}>{s}</li>;
+                    return <li key={i}>{t(s)}</li>;
                   })}
                 </ol>
                 <div className="flex flex-col gap-2">
@@ -2005,7 +1943,7 @@ function MessagingSection({ agentId }: { agentId: string }) {
                     return (
                       <div key={field.key}>
                         <label htmlFor={fieldId} className={LABEL_CLASS}>
-                          {field.label}
+                          {t(field.label)}
                           {field.required && <span aria-hidden="true"> *</span>}
                         </label>
                         <Input
@@ -2026,7 +1964,7 @@ function MessagingSection({ agentId }: { agentId: string }) {
                   <p role="alert" className="mt-2 text-footnote text-danger">{setupError}</p>
                 )}
                 <Button type="submit" size="lg" className="mt-3 px-5" disabled={loading || !canConnect}>
-                  {loading ? 'Connecting…' : 'Connect'}
+                  {loading ? t('Connecting…') : t('Connect')}
                 </Button>
               </form>
             )}
@@ -2037,9 +1975,9 @@ function MessagingSection({ agentId }: { agentId: string }) {
       <ConfirmDialog
         open={confirmRemoveOpen}
         onOpenChange={setConfirmRemoveOpen}
-        title={`Disconnect ${removeTarget?.name ?? 'Channel'}?`}
-        description={removeTarget?.description}
-        confirmLabel="Disconnect"
+        title={removeTarget ? t('Disconnect {1}?', { 1: removeTarget.name }) : t('Disconnect')}
+        description={removeTarget ? t(removeTarget.description) : undefined}
+        confirmLabel={t('Disconnect')}
         destructive
         onConfirm={async () => {
           if (removeTarget) await handleRemove(removeTarget.bindingId, removeTarget.name);
@@ -2054,6 +1992,8 @@ function MessagingSection({ agentId }: { agentId: string }) {
 // ---------------------------------------------------------------------------
 
 function MemorySection() {
+  const t = useTranslation();
+  const locale = useLocale();
   const [stats, setStats] = useState<MemoryStats | null>(null);
   const [statsError, setStatsError] = useState('');
 
@@ -2086,10 +2026,10 @@ function MemorySection() {
         setStatsError(
           error instanceof Error && error.message
             ? error.message
-            : 'Couldn’t reach the memory backend. Check that the ALP server is running.',
+            : t('Couldn’t reach the memory backend. Check that the ALP server is running.'),
         );
       });
-  }, []);
+  }, [t]);
 
   useEffect(() => {
     loadStats();
@@ -2117,7 +2057,7 @@ function MemorySection() {
     if (isTauri()) {
       try {
         const { open } = await import('@tauri-apps/plugin-dialog');
-        const selected = await open({ directory: true, multiple: false, title: 'Select folder to index' });
+        const selected = await open({ directory: true, multiple: false, title: t('Select folder to index') });
         if (selected) setIndexPath(selected as string);
         return;
       } catch {
@@ -2145,11 +2085,11 @@ function MemorySection() {
     setIndexError('');
     try {
       const res = await indexMemoryPath(indexPath.trim());
-      setIndexResult(`Indexed ${res.chunks_indexed} chunk${res.chunks_indexed !== 1 ? 's' : ''}.`);
+      setIndexResult(t.plural(res.chunks_indexed, 'Indexed {1} chunk.', 'Indexed {1} chunks.'));
       setIndexPath('');
       loadStats();
     } catch (err: any) {
-      setIndexError(err.message || 'Couldn’t index the folder. Check the path, then try again.');
+      setIndexError(err.message || t('Couldn’t index the folder. Check the path, then try again.'));
     } finally {
       setIndexing(false);
     }
@@ -2162,11 +2102,11 @@ function MemorySection() {
     setStoreError('');
     try {
       await storeMemory(storeContent.trim());
-      setStoreResult('Saved to memory.');
+      setStoreResult(t('Saved to memory.'));
       setStoreContent('');
       loadStats();
     } catch (err: any) {
-      setStoreError(err.message || 'Couldn’t store the text. Check that the memory backend is running, then try again.');
+      setStoreError(err.message || t('Couldn’t store the text. Check that the memory backend is running, then try again.'));
     } finally {
       setStoring(false);
     }
@@ -2174,6 +2114,7 @@ function MemorySection() {
 
   const searchHeadingId = `${baseId}-search`;
   const resultCount = searchResults.length;
+  const percent = new Intl.NumberFormat(locale, { style: 'percent', maximumFractionDigits: 0 });
 
   return (
     <div className="space-y-4">
@@ -2185,13 +2126,11 @@ function MemorySection() {
               <Brain size={18} />
             </span>
             <div className="min-w-0">
-              <h2 id={`${baseId}-stats`} className="text-sm font-semibold text-fg">Memory Backend</h2>
+              <h2 id={`${baseId}-stats`} className="text-sm font-semibold text-fg">{t('Memory Backend')}</h2>
               {statsError ? (
                 <div className="mt-0.5">
                   <p role="alert" className="text-xs break-words text-danger">{statsError}</p>
-                  <Button variant="link" size="xs" onClick={loadStats} className="mt-1 h-auto px-0">
-                    Try Again
-                  </Button>
+                  <Button variant="link" size="xs" onClick={loadStats} className="mt-1 h-auto px-0">{t('Try Again')}</Button>
                 </div>
               ) : stats ? (
                 <div className="mt-0.5 flex items-center gap-2">
@@ -2200,20 +2139,20 @@ function MemorySection() {
                     className={cn('size-1.5 rounded-full', stats.entries > 0 ? 'bg-positive' : 'bg-fg-3')}
                   />
                   <span className="text-xs text-fg-2">
-                    {stats.backend} &middot; {stats.entries.toLocaleString()} {stats.entries === 1 ? 'chunk' : 'chunks'}
+                    {stats.backend} &middot; {t.plural(stats.entries, '{1} chunk', '{1} chunks')}
                   </span>
                 </div>
               ) : (
-                <p role="status" className="mt-0.5 text-xs text-fg-3">Connecting…</p>
+                <p role="status" className="mt-0.5 text-xs text-fg-3">{t('Connecting…')}</p>
               )}
             </div>
           </div>
           {stats && stats.entries > 0 && (
-            <div className="shrink-0 text-right">
+            <div className="shrink-0 text-end">
               <div className="text-lg font-bold text-fg tabular-nums">
-                {stats.entries.toLocaleString()}
+                {stats.entries.toLocaleString(locale)}
               </div>
-              <div className="text-footnote text-fg-3">indexed</div>
+              <div className="text-footnote text-fg-3">{t('indexed')}</div>
             </div>
           )}
         </div>
@@ -2223,7 +2162,7 @@ function MemorySection() {
       <section aria-labelledby={searchHeadingId} className={CARD_CLASS}>
         <div className="mb-3 flex items-center gap-2">
           <Search aria-hidden="true" size={14} className="text-fg-3" />
-          <h2 id={searchHeadingId} className="text-sm font-semibold text-fg">Search Memory</h2>
+          <h2 id={searchHeadingId} className="text-sm font-semibold text-fg">{t('Search Memory')}</h2>
         </div>
         <form
           role="search"
@@ -2239,22 +2178,22 @@ function MemorySection() {
             aria-labelledby={searchHeadingId}
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="What are you looking for?"
+            placeholder={t('What are you looking for?')}
             className="h-9 flex-1"
           />
           <Button type="submit" size="lg" className="px-4" disabled={searching || !searchQuery.trim()}>
             {searching
               ? <Loader2 aria-hidden="true" className="animate-spin" />
               : <Search aria-hidden="true" />}
-            {searching ? 'Searching…' : 'Search'}
+            {searching ? t('Searching…') : t('Search')}
           </Button>
         </form>
 
         <p role="status" className="sr-only">
           {searchDone && !searching
             ? resultCount === 0
-              ? 'No memories match that search.'
-              : `${resultCount} ${resultCount === 1 ? 'memory matches' : 'memories match'} that search.`
+              ? t('No memories match that search.')
+              : t.plural(resultCount, '{1} memory matches that search.', '{1} memories match that search.')
             : ''}
         </p>
 
@@ -2262,10 +2201,8 @@ function MemorySection() {
         {searchDone && resultCount === 0 && (
           <div className="flex flex-col items-center gap-1.5 py-6 text-center">
             <Search aria-hidden="true" size={20} className="text-fg-3" />
-            <p className="text-callout text-fg-2">No memories match that search.</p>
-            <p className="text-footnote text-fg-3">
-              Try other words, or add content with Index Folder or Store Text below.
-            </p>
+            <p className="text-callout text-fg-2">{t('No memories match that search.')}</p>
+            <p className="text-footnote text-fg-3">{t('Try other words, or add content with Index Folder or Store Text below.')}</p>
           </div>
         )}
         {resultCount > 0 && (
@@ -2286,7 +2223,7 @@ function MemorySection() {
                           : 'bg-fill-2 text-fg-3',
                     )}
                   >
-                    {(r.score * 100).toFixed(0)}% match
+                    {t('{1} match', { 1: percent.format(r.score) })}
                   </span>
                   {r.metadata?.source != null && (
                     <span className="text-footnote text-fg-3">
@@ -2306,12 +2243,12 @@ function MemorySection() {
         <section aria-labelledby={`${baseId}-index`} className={CARD_CLASS}>
           <div className="mb-3 flex items-center gap-2">
             <FolderOpen aria-hidden="true" size={14} className="text-fg-3" />
-            <h2 id={`${baseId}-index`} className="text-sm font-semibold text-fg">Index Folder</h2>
+            <h2 id={`${baseId}-index`} className="text-sm font-semibold text-fg">{t('Index Folder')}</h2>
           </div>
           <p id={`${baseId}-index-hint`} className="mb-3 text-xs text-fg-2">
-            Scan a folder and index all supported files into memory.
+            {t('Scan a folder and index all supported files into memory.')}
           </p>
-          <label htmlFor={`${baseId}-index-path`} className="sr-only">Folder path</label>
+          <label htmlFor={`${baseId}-index-path`} className="sr-only">{t('Folder path')}</label>
           <div className="mb-2 flex gap-2">
             <Input
               id={`${baseId}-index-path`}
@@ -2325,13 +2262,13 @@ function MemorySection() {
             {isTauri() && (
               <Button variant="outline" size="lg" onClick={handleBrowse}>
                 <FolderOpen aria-hidden="true" />
-                Browse…
+                {t('Browse…')}
               </Button>
             )}
           </div>
           <Button size="lg" className="w-full" onClick={handleIndex} disabled={indexing || !indexPath.trim()}>
             {indexing && <Loader2 aria-hidden="true" className="animate-spin" />}
-            {indexing ? 'Indexing…' : 'Index Folder'}
+            {indexing ? t('Indexing…') : t('Index Folder')}
           </Button>
           <div role="status">
             {indexResult && (
@@ -2347,24 +2284,24 @@ function MemorySection() {
         <section aria-labelledby={`${baseId}-store`} className={CARD_CLASS}>
           <div className="mb-3 flex items-center gap-2">
             <FileText aria-hidden="true" size={14} className="text-fg-3" />
-            <h2 id={`${baseId}-store`} className="text-sm font-semibold text-fg">Store Text</h2>
+            <h2 id={`${baseId}-store`} className="text-sm font-semibold text-fg">{t('Store Text')}</h2>
           </div>
           <p id={`${baseId}-store-hint`} className="mb-3 text-xs text-fg-2">
-            Paste any text to add directly to your memory store.
+            {t('Paste any text to add directly to your memory store.')}
           </p>
-          <label htmlFor={`${baseId}-store-text`} className="sr-only">Text to store</label>
+          <label htmlFor={`${baseId}-store-text`} className="sr-only">{t('Text to store')}</label>
           <textarea
             id={`${baseId}-store-text`}
             aria-describedby={`${baseId}-store-hint`}
             value={storeContent}
             onChange={(e) => setStoreContent(e.target.value)}
-            placeholder="Paste or type content here…"
+            placeholder={t('Paste or type content here…')}
             rows={4}
             className={cn(FIELD_CLASS, 'mb-2 min-h-20 resize-y')}
           />
           <Button size="lg" className="w-full" onClick={handleStore} disabled={storing || !storeContent.trim()}>
             {storing && <Loader2 aria-hidden="true" className="animate-spin" />}
-            {storing ? 'Storing…' : 'Store Text'}
+            {storing ? t('Storing…') : t('Store Text')}
           </Button>
           <div role="status">
             {storeResult && (
@@ -2389,9 +2326,10 @@ const PAGE_TABS: ReadonlyArray<{ id: DataSourcesTab; label: string }> = [
   { id: 'messaging', label: 'Messaging Channels' },
   { id: 'memory', label: 'Memory' },
 ];
-const PAGE_TAB_IDS: readonly DataSourcesTab[] = PAGE_TABS.map((t) => t.id);
+const PAGE_TAB_IDS: readonly DataSourcesTab[] = PAGE_TABS.map((tab) => tab.id);
 
 export function DataSourcesPage() {
+  const t = useTranslation();
   const [agents, setAgents] = useState<ManagedAgent[]>([]);
   const [agentsLoaded, setAgentsLoaded] = useState(false);
   const [activeTab, setActiveTab] = useState<DataSourcesTab>('sources');
@@ -2429,7 +2367,7 @@ export function DataSourcesPage() {
     setAgentError(false);
     try {
       const agent = await createManagedAgent({
-        name: "My Assistant",
+        name: t('My Assistant'),
         template_id: "personal_deep_research",
       });
       setAgents((prev) => [...prev, agent]);
@@ -2440,7 +2378,7 @@ export function DataSourcesPage() {
     } finally {
       setCreatingAgent(false);
     }
-  }, [firstAgent]);
+  }, [firstAgent, t]);
 
   // Auto-create agent when switching to messaging tab, once the agent list
   // has loaded (so an existing agent is never duplicated) and not again
@@ -2460,17 +2398,15 @@ export function DataSourcesPage() {
     <div className="flex-1 overflow-y-auto px-6 py-10">
       <div className="mx-auto max-w-5xl">
       <header className="mb-6">
-        <h1 className="text-lg font-semibold text-fg">
-          Data Sources, Channels &amp; Memory
-        </h1>
+        <h1 className="text-lg font-semibold text-fg">{t('Data Sources, Channels & Memory')}</h1>
         <p className="mt-2 max-w-2xl text-sm text-fg-2">
-          Connect personal data so the assistant can search across everything, and set up messaging channels to chat from your phone.
+          {t('Connect personal data so the assistant can search across everything, and set up messaging channels to chat from your phone.')}
         </p>
       </header>
 
       <div
         role="tablist"
-        aria-label="Data sources, channels and memory"
+        aria-label={t('Data sources, channels and memory')}
         className="mb-6 flex gap-1 border-b border-line"
       >
         {PAGE_TABS.map((tab, index) => {
@@ -2484,12 +2420,12 @@ export function DataSourcesPage() {
                 isActive ? 'text-fg' : 'text-fg-2',
               )}
             >
-              {tab.label}
+              {t(tab.label)}
               {isActive && (
                 <motion.span
                   aria-hidden="true"
                   layoutId="data-sources-tab-indicator"
-                  className="absolute right-0 -bottom-px left-0 h-0.5 bg-tint"
+                  className="absolute end-0 -bottom-px start-0 h-0.5 bg-tint"
                   transition={{ type: 'spring', stiffness: 380, damping: 30 }}
                 />
               )}
@@ -2505,18 +2441,16 @@ export function DataSourcesPage() {
             <MessagingSection agentId={firstAgent.id} />
           ) : agentError && !creatingAgent ? (
             <div role="alert" className="flex flex-col items-start gap-2 rounded-xl border border-line bg-elevated p-4">
-              <p className="text-sm font-medium text-fg">Couldn’t set up an assistant for messaging channels.</p>
+              <p className="text-sm font-medium text-fg">{t('Couldn’t set up an assistant for messaging channels.')}</p>
               <p className="text-callout text-fg-2">
-                Channels deliver messages to an assistant. Check that the ALP server is running, then try again.
+                {t('Channels deliver messages to an assistant. Check that the ALP server is running, then try again.')}
               </p>
-              <Button variant="outline" size="sm" onClick={() => void ensureAgent()}>
-                Try Again
-              </Button>
+              <Button variant="outline" size="sm" onClick={() => void ensureAgent()}>{t('Try Again')}</Button>
             </div>
           ) : (
             <div role="status" className="flex items-center gap-3 p-4 text-sm text-fg-2">
               <Loader2 aria-hidden="true" size={16} className="animate-spin text-tint" />
-              {creatingAgent ? 'Setting up your assistant…' : 'Loading channels…'}
+              {creatingAgent ? t('Setting up your assistant…') : t('Loading channels…')}
             </div>
           )
         )}

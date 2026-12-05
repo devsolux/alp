@@ -1,3 +1,4 @@
+import { useTranslation } from '@/lib/i18n';
 import { useEffect, useState } from 'react';
 import { Outlet, useNavigate } from 'react-router';
 import { CircleAlert } from 'lucide-react';
@@ -8,6 +9,7 @@ import { useAppStore } from '../lib/store';
 import { checkHealth } from '../lib/api';
 
 export function Layout() {
+  const t = useTranslation();
   const sidebarOpen = useAppStore((s) => s.sidebarOpen);
   const setSidebarOpen = useAppStore((s) => s.setSidebarOpen);
   const [apiReachable, setApiReachable] = useState<boolean | null>(null);
@@ -48,14 +50,14 @@ export function Layout() {
         >
           <CircleAlert size={16} className="shrink-0 text-danger" aria-hidden="true" />
           <span className="min-w-0 flex-1">
-            Can’t reach the ALP server. Check that it’s running, or change its address in Settings.
+            {t('Can’t reach the ALP server. Check that it’s running, or change its address in Settings.')}
           </span>
           <button
             type="button"
             onClick={() => navigate('/settings')}
             className="shrink-0 rounded-md px-2 py-1 text-sm font-medium text-tint hover:bg-tint-soft"
           >
-            Open Settings
+            {t('Open Settings')}
           </button>
         </div>
       )}

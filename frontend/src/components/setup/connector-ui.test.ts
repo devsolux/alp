@@ -11,16 +11,59 @@ vi.mock('sonner', () => ({ toast: { error: toastError } }));
 
 import {
   connectorFieldLabel,
+  connectRequestFromInputs,
+  requiredFieldsFilled,
   openSetupLink,
   parseDataSourcesTab,
   shouldAutoCreateAgent,
   syncProgress,
   tabIndexForKey,
 } from './connector-ui';
+import { SOURCE_CATALOG } from '@/types/connectors';
 
 afterEach(() => {
   vi.clearAllMocks();
   api.isTauri.mockReturnValue(false);
+});
+
+const IMAP_FIELDS = SOURCE_CATALOG.find((entry) => entry.connector_id === 'imap')!.inputFields!;
+
+// Regression: the Agents page form required the optional IMAP host and port,
+// showed the security choice as a text box and never sent the three settings.
+// Both pages now share one form built on these helpers.
+describe('connector form values', () => {
+  it('lets the optional IMAP server settings stay empty', () => {
+    expect(requiredFieldsFilled(IMAP_FIELDS, { email: 'me@example.com', password: 'app-pass' })).toBe(true);
+    expect(requiredFieldsFilled(IMAP_FIELDS, { email: 'me@example.com', password: ' ' })).toBe(false);
+  });
+
+  it('omits empty IMAP settings so the server detects them, and keeps the default security', () => {
+    expect(connectRequestFromInputs(IMAP_FIELDS, { email: 'me@example.com', password: 'app-pass', host: ' ', port: '' }))
+      .toEqual({
+        email: 'me@example.com',
+        password: 'app-pass',
+        security: 'tls',
+        token: 'me@example.com:app-pass',
+        code: 'me@example.com:app-pass',
+      });
+  });
+
+  it('sends a chosen host, port and security', () => {
+    expect(connectRequestFromInputs(IMAP_FIELDS, {
+      email: 'me@example.com', password: 'app-pass', host: ' imap.example.com ', port: '143', security: 'starttls',
+    })).toMatchObject({ host: 'imap.example.com', port: 143, security: 'starttls' });
+  });
+
+  it.each(['0', '65536', '99.5', 'abc'])('drops the invalid port %s instead of sending it', (port) => {
+    const req = connectRequestFromInputs(IMAP_FIELDS, { email: 'a@b.c', password: 'p', port });
+    expect(req).not.toHaveProperty('port');
+    expect(req).not.toHaveProperty('config');
+  });
+
+  it('puts fields without a request property into config', () => {
+    expect(connectRequestFromInputs([{ name: 'location', placeholder: 'City' }], { location: 'Boston,US' }))
+      .toEqual({ config: { location: 'Boston,US' } });
+  });
 });
 
 describe('connectorFieldLabel', () => {

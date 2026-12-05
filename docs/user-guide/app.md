@@ -38,7 +38,8 @@ Click the model at the top of the sidebar or press ⌘K. The picker has three ta
 ## Keyboard shortcuts
 
 Use Ctrl instead of ⌘ on Windows and Linux. Settings → Keyboard Shortcuts shows the same list
-with the keys for your platform.
+with the keys for your platform. On keyboard layouts that type non-Latin letters, such as
+Russian or Arabic, press the keys in the same positions as on an English layout.
 
 | Shortcut | Action |
 |---|---|
@@ -61,10 +62,18 @@ with the keys for your platform.
 - **Scrolling:** you can keep typing while an answer streams. If you scroll up to read, the
   view stays put; **Jump to Latest** takes you back to the end.
 
-## Appearance and accessibility
+## Language, appearance and accessibility
 
 Settings → Appearance has:
 
+- **App language** defaults to **Automatic (device language)**. ALP uses the first supported
+  language in your device or browser preferences and falls back to English if none match.
+  Regional variants such as German (Austria) use the base language. Choose English, Türkçe,
+  Deutsch, Français, Italiano, Nederlands, Русский or العربية here or during desktop setup.
+  Your choice takes effect immediately and is saved on this device. Select **Automatic
+  (device language)** again to follow changes to your device or browser preferences.
+  German uses informal `du`, and Turkish uses the equivalent singular form. Arabic switches
+  the interface to right-to-left.
 - **Theme:** Light, Dark or System. System follows macOS and switches as soon as the system
   appearance changes.
 - **Text size:** Small, Default or Large. It scales all interface text. Browser zoom works on
@@ -78,3 +87,8 @@ The app also follows these system settings:
 
 Every control can be reached and used from the keyboard, and screen readers hear when ALP
 starts and finishes an answer.
+
+The app language is independent of the language you use in chats and dictation. Dictation
+auto-detects the spoken language by default. To specify a language for the configured speech
+backend, set `language = "de"`, `"tr"` or `"ar"` in the server's `[speech]` settings when the
+backend supports that language.

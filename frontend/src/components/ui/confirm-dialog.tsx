@@ -3,6 +3,7 @@ import { AlertDialog as AlertDialogPrimitive } from "@base-ui/react/alert-dialog
 
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
+import { useTranslation } from '@/lib/i18n'
 
 /**
  * A confirmation for an action that cannot be undone, such as deleting a
@@ -18,7 +19,7 @@ function ConfirmDialog({
   title,
   description,
   confirmLabel,
-  cancelLabel = "Cancel",
+  cancelLabel,
   destructive = false,
   onConfirm,
 }: {
@@ -32,6 +33,7 @@ function ConfirmDialog({
   destructive?: boolean
   onConfirm: () => void | Promise<void>
 }) {
+  const t = useTranslation()
   const cancelRef = React.useRef<HTMLButtonElement>(null)
   const [busy, setBusy] = React.useState(false)
 
@@ -72,7 +74,7 @@ function ConfirmDialog({
               disabled={busy}
               render={<Button variant="outline" size="lg" className="px-4" />}
             >
-              {cancelLabel}
+              {cancelLabel ?? t('Cancel')}
             </AlertDialogPrimitive.Close>
             <Button
               variant={destructive ? "destructive" : "default"}

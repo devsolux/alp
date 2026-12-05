@@ -1,8 +1,11 @@
+import { useTranslation } from '@/lib/i18n';
 import type { MouseEvent } from 'react';
 import { ArrowUpRight, FolderGit2, ScrollText, type LucideIcon } from 'lucide-react';
 import { toast } from 'sonner';
 import { AppIcon } from '@/components/AppIcon';
 import { isTauri, openExternalUrl } from '@/lib/api';
+import { resolveLocale, translator } from '@/lib/locale';
+import { useAppStore } from '@/lib/store';
 
 export const REPOSITORY_URL = 'https://github.com/devsolux/alp';
 export const CHANGELOG_URL = `${REPOSITORY_URL}/blob/main/CHANGELOG.md`;
@@ -21,11 +24,16 @@ export function openAboutLink(event: Pick<MouseEvent<HTMLAnchorElement>, 'preven
   if (!isTauri()) return;
   event.preventDefault();
   openExternalUrl(event.currentTarget.href).catch((err: unknown) => {
-    toast.error(err instanceof Error && err.message ? err.message : "Couldn't open the link in your browser. Copy the address and open it yourself.");
+    // A click handler has no hook context, so read the interface language from the store.
+    const t = translator(resolveLocale(useAppStore.getState().settings.language));
+    toast.error(err instanceof Error && err.message
+      ? err.message
+      : t('Couldn’t open the link in your browser. Copy the address and open it yourself.'));
   });
 }
 
 export function AboutCard({ version = __APP_VERSION__ }: { version?: string }) {
+  const t = useTranslation();
   return (
     <section
       aria-labelledby="about-alp-title"
@@ -35,10 +43,9 @@ export function AboutCard({ version = __APP_VERSION__ }: { version?: string }) {
       <h3 id="about-alp-title" className="mt-5 text-2xl font-semibold tracking-tight text-fg">
         ALP
       </h3>
-      <p className="mt-1 text-xs tabular-nums text-fg-2">Version {version}</p>
+      <p className="mt-1 text-xs tabular-nums text-fg-2">{t('Version {1}', { 1: version })}</p>
       <p className="mt-4 max-w-sm text-sm leading-relaxed text-pretty text-fg-2">
-        Local-first AI agents. ALP runs agents on your own hardware and calls a cloud model only when
-        you configure one.
+        {t('Local-first AI agents. ALP runs agents on your own hardware and calls a cloud model only when you configure one.')}
       </p>
       <ul className="mt-6 flex flex-wrap justify-center gap-2">
         {LINKS.map(({ label, href, icon: Icon }) => (
@@ -51,9 +58,9 @@ export function AboutCard({ version = __APP_VERSION__ }: { version?: string }) {
               className="inline-flex items-center gap-1.5 rounded-full border border-line bg-fill-1 px-4 py-2 text-sm font-medium text-fg transition-colors hover:bg-fill-2 motion-reduce:transition-none"
             >
               <Icon aria-hidden="true" className="size-4 text-tint" />
-              {label}
+              {t(label)}
               <ArrowUpRight aria-hidden="true" className="size-3.5 text-fg-3" />
-              <span className="sr-only"> (opens in your browser)</span>
+              <span className="sr-only"> {t('(opens in your browser)')}</span>
             </a>
           </li>
         ))}

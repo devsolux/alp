@@ -1,11 +1,68 @@
 import type { MouseEvent } from 'react';
 import { toast } from 'sonner';
 import { isTauri, openExternalUrl } from '@/lib/api';
+import { translator, type Translate } from '@/lib/locale';
+import type { ConnectRequest, ConnectorMeta } from '@/types/connectors';
 
 /*
- * Pure helpers for the Data Sources page. They live outside the component
- * so vitest can test them in Node.
+ * Pure helpers for the connector setup UI on the Data Sources and Agents
+ * pages. They live outside the components so vitest can test them in Node.
  */
+
+export type ConnectorField = NonNullable<ConnectorMeta['inputFields']>[number];
+
+/** Whether the form can be sent: every field not marked optional has a value or a default. */
+export function requiredFieldsFilled(
+  fields: readonly ConnectorField[],
+  inputs: Readonly<Record<string, string>>,
+): boolean {
+  return fields.every(
+    (field) => field.required === false || Boolean((inputs[field.name] ?? field.defaultValue)?.trim()),
+  );
+}
+
+/**
+ * The connect request for the values typed into a connector form. Optional
+ * IMAP settings left empty are omitted so the server auto-detects them, and a
+ * port is sent only as a whole number from 1 to 65535. Fields without a
+ * dedicated request property go into `config`.
+ */
+export function connectRequestFromInputs(
+  fields: readonly ConnectorField[],
+  inputs: Readonly<Record<string, string>>,
+): ConnectRequest {
+  const req: ConnectRequest = {};
+  for (const field of fields) {
+    const value = inputs[field.name] ?? field.defaultValue ?? '';
+    switch (field.name) {
+      case 'email':
+      case 'password':
+      case 'token':
+      case 'path':
+        req[field.name] = value;
+        break;
+      case 'host':
+        if (value.trim()) req.host = value.trim();
+        break;
+      case 'port': {
+        const port = Number(value.trim());
+        if (value.trim() && Number.isInteger(port) && port >= 1 && port <= 65535) req.port = port;
+        break;
+      }
+      case 'security':
+        if (value === 'tls' || value === 'starttls') req.security = value;
+        break;
+      default:
+        req.config = { ...req.config, [field.name]: value };
+    }
+  }
+  if (req.email && req.password) {
+    req.token = `${req.email}:${req.password}`;
+    req.code = req.token;
+  }
+  if (req.token && !req.code) req.code = req.token;
+  return req;
+}
 
 // ---------------------------------------------------------------------------
 // Connector form fields
@@ -23,7 +80,8 @@ const FIELD_NAME_LABELS: Record<string, string> = {
 };
 
 /**
- * The visible label and the placeholder for a connector input.
+ * The visible label and the placeholder for a connector input, translated
+ * with `t`.
  *
  * Catalog fields carry only a placeholder, and a placeholder disappears as
  * soon as someone types, so it cannot be the label. A placeholder that reads
@@ -31,19 +89,32 @@ const FIELD_NAME_LABELS: Record<string, string> = {
  * label, and its trailing parenthetical stays behind as the hint. A sample
  * value with no spaces ("you@gmail.com", "xoxp-...") stays the placeholder,
  * and the label comes from the field name.
+ *
+ * The choice is made on the English source: a translation can be one
+ * compound word ("Client-ID"), which is not a sample value. A placeholder
+ * with its own translation is translated whole, then split, so the hint can
+ * carry a localized example. Otherwise the label and the hint are translated
+ * separately, and an "e.g." hint keeps its sample value out of the key.
  */
-export function connectorFieldLabel(field: { name: string; placeholder: string }): {
+export function connectorFieldLabel(
+  field: { name: string; placeholder: string },
+  t: Translate = translator('en'),
+): {
   label: string;
   placeholder?: string;
 } {
   const text = field.placeholder.trim();
   if (!/\s/.test(text)) {
     const fallback = field.name.charAt(0).toUpperCase() + field.name.slice(1).replace(/_/g, ' ');
-    return { label: FIELD_NAME_LABELS[field.name] ?? fallback, placeholder: text || undefined };
+    return { label: t(FIELD_NAME_LABELS[field.name] ?? fallback), placeholder: text || undefined };
   }
-  const match = /^(.*\S)\s*\(([^()]+)\)$/.exec(text);
-  if (match) return { label: match[1], placeholder: match[2] };
-  return { label: text };
+  const match = /^(.*\S)\s*\(([^()]+)\)$/.exec(t(text));
+  if (!match) return { label: t(text) };
+  const example = /^e\.g\.\s+(.+)$/.exec(match[2]);
+  return {
+    label: t(match[1]),
+    placeholder: example ? t('e.g. {1}', { 1: example[1] }) : t(match[2]),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -128,10 +199,11 @@ export function shouldAutoCreateAgent(state: {
  */
 export function openSetupLink(
   event: Pick<MouseEvent<HTMLAnchorElement>, 'preventDefault' | 'currentTarget'>,
+  t: Translate = translator('en'),
 ): void {
   if (!isTauri()) return;
   event.preventDefault();
   openExternalUrl(event.currentTarget.href).catch((err: unknown) => {
-    toast.error(err instanceof Error && err.message ? err.message : 'Couldn’t open the link.');
+    toast.error(err instanceof Error && err.message ? err.message : t('Could not open the link.'));
   });
 }

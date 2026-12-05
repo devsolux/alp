@@ -45,6 +45,12 @@ interface DesktopUpdateStore {
   update: DesktopUpdate | null;
   /** Download progress from 0 to 100, or null while the size is unknown. */
   progress: number | null;
+  /**
+   * What went wrong, in English. The banner translates it when it renders, so it follows the
+   * interface language. The app's own messages have translations: "Restart ALP to finish the
+   * update." from here, and "Could not install the update" and "Updates are installed by the
+   * desktop app only." from `installDesktopUpdate`. The shell's messages are shown as they are.
+   */
   error: string | null;
   /** The user chose "Later" for the update on offer. */
   dismissed: boolean;

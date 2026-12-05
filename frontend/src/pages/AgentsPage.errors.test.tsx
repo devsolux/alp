@@ -36,6 +36,15 @@ import {
   saveAgentInstruction,
 } from './AgentsPage';
 import type { ChannelBinding, ManagedAgent } from '@/lib/api';
+import { translator, type Translate, type TranslationValues } from '@/lib/locale';
+
+const en = translator('en');
+
+/** An English translator that brackets everything it returns, to show what went through t(). */
+const bracketing: Translate = Object.assign(
+  (english: string, values?: TranslationValues) => `[${en(english, values)}]`,
+  { plural: (count: number, one: string, other: string) => `[${en.plural(count, one, other)}]` },
+);
 
 const agent: ManagedAgent = {
   id: 'a1',
@@ -80,7 +89,7 @@ beforeEach(() => {
 
 describe('reportFailure', () => {
   it('puts what failed in the title and what to do in the description', () => {
-    reportFailure('Couldn’t run learning', new Error('Failed: 500'));
+    reportFailure('Couldn’t run learning', new Error('Failed: 500'), en);
     const [title, description] = shownError();
 
     expect(title).toBe('Couldn’t run learning');
@@ -89,15 +98,72 @@ describe('reportFailure', () => {
   });
 
   it('keeps the server’s reason ahead of the next step', () => {
-    reportFailure('Couldn’t connect Slack', new Error('invalid_auth'), 'Check the tokens, then try again.');
+    reportFailure('Couldn’t connect Slack', new Error('invalid_auth'), en, 'Check the tokens, then try again.');
 
     expect(shownError()[1]).toBe('invalid_auth. Check the tokens, then try again.');
   });
 
   it('never apologises', () => {
-    reportFailure('Couldn’t remove Slack', new Error('Network error!'));
+    reportFailure('Couldn’t remove Slack', new Error('Network error!'), en);
 
     expect(shownError().join(' ')).not.toMatch(/sorry|apolog|oops/i);
+  });
+
+  // Regression: the default next step was always English.
+  it('gives the default next step in the app language', () => {
+    reportFailure('Lernen fehlgeschlagen', new Error('Failed: 500'), translator('de'));
+
+    expect(shownError()).toEqual([
+      'Lernen fehlgeschlagen',
+      'Prüfe, ob der ALP-Server läuft, und versuche es erneut.',
+    ]);
+  });
+});
+
+// Regression: these toasts used to be hard-coded English template strings.
+describe('Agent action toasts go through the translator', () => {
+  it('translates the title and next step, with the model as a placeholder value', async () => {
+    mocks.updateManagedAgent.mockRejectedValue(new Error('Failed: 500'));
+
+    await changeAgentModel(agent, 'llama3.2:3b', bracketing);
+
+    expect(shownError()).toEqual([
+      '[Couldn’t switch to llama3.2:3b]',
+      '[The agent keeps its current model. Check that the ALP server is running, then choose the model again.]',
+    ]);
+  });
+
+  it('translates the channel name into both sentences of a failed removal', async () => {
+    mocks.unbindAgentChannel.mockRejectedValue(new Error('Failed: 500'));
+
+    await removeMessagingChannel('a1', 'b2', 'Slack', bracketing);
+
+    expect(shownError()).toEqual([
+      '[Couldn’t remove Slack]',
+      '[Slack is still connected. Check that the ALP server is running, then try again.]',
+    ]);
+  });
+
+  it('translates the default next step when no specific one is given', async () => {
+    mocks.unbindAgentChannel.mockRejectedValue(new Error('Failed: 500'));
+
+    await reconnectSendBlue('a1', sendblue, bracketing);
+
+    expect(shownError()).toEqual([
+      '[Couldn’t reconnect iMessage / SMS]',
+      '[Check that the ALP server is running, then try again.]',
+    ]);
+  });
+
+  it('keeps the server’s reason untranslated ahead of the translated next step', async () => {
+    mocks.bindAgentChannel.mockRejectedValue(new Error('invalid_auth'));
+
+    await connectMessagingChannel('a1', { type: 'slack', name: 'Slack' }, {}, bracketing);
+
+    expect(shownError()).toEqual([
+      '[Couldn’t connect Slack]',
+      'invalid_auth. [Check the tokens you entered and that the ALP server is running, then choose Connect Slack again.]',
+    ]);
   });
 });
 
@@ -105,7 +171,7 @@ describe('Agent actions report their failures', () => {
   it('keeps the instruction editor open when the save fails', async () => {
     mocks.updateManagedAgent.mockRejectedValue(new Error('Failed: 503'));
 
-    await expect(saveAgentInstruction(agent, '  New  ')).resolves.toBe(false);
+    await expect(saveAgentInstruction(agent, '  New  ', en)).resolves.toBe(false);
 
     expect(mocks.updateManagedAgent).toHaveBeenCalledWith('a1', {
       config: { model: 'qwen3:8b', instruction: 'New' },
@@ -119,14 +185,14 @@ describe('Agent actions report their failures', () => {
   it('saves the instruction without a toast when the server accepts it', async () => {
     mocks.updateManagedAgent.mockResolvedValue(agent);
 
-    await expect(saveAgentInstruction(agent, 'New')).resolves.toBe(true);
+    await expect(saveAgentInstruction(agent, 'New', en)).resolves.toBe(true);
     expect(mocks.toast.error).not.toHaveBeenCalled();
   });
 
   it('reports a failed model change', async () => {
     mocks.updateManagedAgent.mockRejectedValue(new Error('Failed: 500'));
 
-    await expect(changeAgentModel(agent, 'llama3.2:3b')).resolves.toBe(false);
+    await expect(changeAgentModel(agent, 'llama3.2:3b', en)).resolves.toBe(false);
 
     const [title, description] = shownError();
     expect(title).toBe('Couldn’t switch to llama3.2:3b');
@@ -137,7 +203,7 @@ describe('Agent actions report their failures', () => {
   it('reports a failed data source connection with the server’s reason', async () => {
     mocks.connectSource.mockRejectedValue(new Error('The Client ID is malformed.'));
 
-    await expect(connectAgentSource('gmail', 'Gmail', { token: 't' })).resolves.toBe(false);
+    await expect(connectAgentSource('gmail', 'Gmail', { token: 't' }, en)).resolves.toBe(false);
 
     const [title, description] = shownError();
     expect(title).toBe('Couldn’t connect Gmail');
@@ -150,7 +216,7 @@ describe('Agent actions report their failures', () => {
     mocks.bindAgentChannel.mockRejectedValue(new Error('Failed: 400'));
 
     await expect(
-      connectMessagingChannel('a1', { type: 'slack', name: 'Slack' }, { bot_token: 'xoxb', app_token: 'xapp' }),
+      connectMessagingChannel('a1', { type: 'slack', name: 'Slack' }, { bot_token: 'xoxb', app_token: 'xapp' }, en),
     ).resolves.toBe(false);
 
     expect(mocks.bindAgentChannel).toHaveBeenCalledWith('a1', 'slack', { bot_token: 'xoxb', app_token: 'xapp' });
@@ -162,7 +228,7 @@ describe('Agent actions report their failures', () => {
   it('reports a failed Slack removal', async () => {
     mocks.unbindAgentChannel.mockRejectedValue(new Error('Failed: 500'));
 
-    await expect(removeMessagingChannel('a1', 'b2', 'Slack')).resolves.toBe(false);
+    await expect(removeMessagingChannel('a1', 'b2', 'Slack', en)).resolves.toBe(false);
 
     const [title, description] = shownError();
     expect(title).toBe('Couldn’t remove Slack');
@@ -172,7 +238,7 @@ describe('Agent actions report their failures', () => {
   it('reports a failed learning run', async () => {
     mocks.triggerLearning.mockRejectedValue(new Error('Failed: 500'));
 
-    await expect(runAgentLearning('a1')).resolves.toBe(false);
+    await expect(runAgentLearning('a1', en)).resolves.toBe(false);
 
     const [title, description] = shownError();
     expect(title).toBe('Couldn’t run learning');
@@ -182,7 +248,7 @@ describe('Agent actions report their failures', () => {
   it('reports a SendBlue reconnect that could not remove the old bridge', async () => {
     mocks.unbindAgentChannel.mockRejectedValue(new Error('Failed: 500'));
 
-    await expect(reconnectSendBlue('a1', sendblue)).resolves.toBe(false);
+    await expect(reconnectSendBlue('a1', sendblue, en)).resolves.toBe(false);
 
     expect(mocks.bindAgentChannel).not.toHaveBeenCalled();
     expect(shownError()).toEqual([
@@ -195,7 +261,7 @@ describe('Agent actions report their failures', () => {
     mocks.unbindAgentChannel.mockResolvedValue(undefined);
     mocks.bindAgentChannel.mockRejectedValue(new Error('Failed: 502'));
 
-    await expect(reconnectSendBlue('a1', sendblue)).resolves.toBe(false);
+    await expect(reconnectSendBlue('a1', sendblue, en)).resolves.toBe(false);
 
     expect(mocks.bindAgentChannel).toHaveBeenCalledWith('a1', 'sendblue', sendblue.config);
     const [title, description] = shownError();
@@ -207,7 +273,7 @@ describe('Agent actions report their failures', () => {
     mocks.unbindAgentChannel.mockResolvedValue(undefined);
     mocks.bindAgentChannel.mockResolvedValue(sendblue);
 
-    await expect(reconnectSendBlue('a1', sendblue)).resolves.toBe(true);
+    await expect(reconnectSendBlue('a1', sendblue, en)).resolves.toBe(true);
     expect(mocks.toast.error).not.toHaveBeenCalled();
   });
 });

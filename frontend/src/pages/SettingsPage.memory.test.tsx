@@ -1,9 +1,20 @@
 import { renderToStaticMarkup } from 'react-dom/server';
+import type { ReactElement } from 'react';
 import { describe, expect, it, vi } from 'vitest';
+import type { Locale } from '@/lib/locale';
 
 vi.mock('../lib/store', () => ({ useAppStore: vi.fn() }));
 
+import { LanguageProvider } from '@/lib/i18n';
+import { useAppStore } from '../lib/store';
 import { MemoryConfigRows, MemoryStatusRow } from './SettingsPage';
+
+function renderInLanguage(language: Locale, node: ReactElement): string {
+  vi.mocked(useAppStore).mockImplementation(
+    ((select: (state: unknown) => unknown) => select({ settings: { language } })) as typeof useAppStore,
+  );
+  return renderToStaticMarkup(<LanguageProvider>{node}</LanguageProvider>);
+}
 
 describe('Settings memory status', () => {
   it('shows the failure detail and a Retry action, then the recovered count', () => {
@@ -42,6 +53,21 @@ describe('Settings memory status', () => {
     expect(html).toContain('Not configured');
     expect(html).not.toContain('0 entries');
   });
+
+  // Regression: the count always used the plural form ("1 entries").
+  it('counts entries with the language’s plural rules', () => {
+    const row = (language: Locale, entries: number) => renderInLanguage(
+      language,
+      <MemoryStatusRow status={{ kind: 'ready', stats: { backend: 'sqlite', entries } }} onRetry={vi.fn()} />,
+    );
+
+    const one = row('en', 1);
+    expect(one).toContain('sqlite backend — 1 entry');
+    expect(one).toContain('>1 entry</span>');
+    expect(row('en', 1200)).toContain('>1,200 entries</span>');
+    expect(row('fr', 0)).toContain('>0 entrée</span>');
+    expect(row('fr', 2)).toContain('>Entrées : 2</span>');
+  });
 });
 
 describe('Settings memory context', () => {
@@ -65,8 +91,15 @@ describe('Settings memory context', () => {
     expect(html).toMatch(/>Memory context<.*>Off</);
     expect(html).toMatch(/>Results added<.*>7</);
     expect(html).toMatch(/>Minimum relevance<.*>0\.25</);
-    expect(html).toMatch(/>Max context tokens<.*>1024</);
+    expect(html).toMatch(/>Max context tokens<.*>1,024</);
     expect(html).not.toMatch(/<(input|select)\b|role="switch"/);
+  });
+
+  it('writes the values in the interface language', () => {
+    const html = renderInLanguage('de', <MemoryConfigRows status={{ kind: 'ready', config }} onRetry={vi.fn()} />);
+
+    expect(html).toMatch(/>Mindestrelevanz<.*>0,25</);
+    expect(html).toMatch(/>1\.024</);
   });
 
   it('shows the failure detail and a Retry action', () => {

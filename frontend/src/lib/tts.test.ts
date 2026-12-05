@@ -6,7 +6,7 @@ vi.mock('./api', () => ({
 }));
 
 import { synthesizeSpeech, fetchTtsHealth } from './api';
-import { useTtsStore, __resetTtsForTests, shouldAutoplayFinishedReply } from './tts';
+import { useTtsStore, __resetTtsForTests, shouldAutoplayFinishedReply, synthesisErrorMessage } from './tts';
 
 const synth = vi.mocked(synthesizeSpeech);
 const health = vi.mocked(fetchTtsHealth);
@@ -159,6 +159,16 @@ describe('shared voice output', () => {
     expect(useTtsStore.getState().error).toBe('No text-to-speech backend available');
     expect(useTtsStore.getState().errorId).toBe('m1');
     expect(useTtsStore.getState().state).toBe('idle');
+  });
+
+  it('stores a status-only synthesis failure as a message the display can translate', async () => {
+    synth.mockRejectedValue(new Error('Speech synthesis failed: 500'));
+
+    await useTtsStore.getState().speak('m1', 'Hallo');
+
+    expect(useTtsStore.getState().error).toBe('Speech synthesis failed');
+    expect(synthesisErrorMessage('not an error')).toBe('Speech synthesis failed');
+    expect(synthesisErrorMessage(new Error(''))).toBe('Speech synthesis failed');
   });
 
   it('ignores empty text', async () => {

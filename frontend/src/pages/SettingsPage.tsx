@@ -1,3 +1,4 @@
+import { useLocale, useTranslation } from '@/lib/i18n';
 import { useState, useEffect, useCallback, useMemo, useRef, type KeyboardEvent, type ReactNode } from 'react';
 import {
   Check,
@@ -38,8 +39,10 @@ import { cn } from '@/lib/utils';
 import { describeModelHost } from '@/lib/model-location';
 import { AboutCard, openAboutLink } from '@/components/AboutCard';
 import { KeyboardShortcutList } from '@/components/KeyboardShortcutList';
+import { LanguageSelect } from '@/components/LanguageSelect';
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
+import { localeDirection, logicalArrowKey } from '@/lib/locale';
 
 const CLOUD_KEY_STATUS_CHANGED = 'alp-cloud-key-status-changed';
 
@@ -47,10 +50,6 @@ const CLOUD_KEY_STATUS_CHANGED = 'alp-cloud-key-status-changed';
 const FIELD_CLASS = 'h-8 rounded-lg border border-line-strong bg-field px-2.5 text-sm text-fg placeholder:text-fg-3';
 const SELECT_CLASS = `${FIELD_CLASS} cursor-pointer`;
 const SLIDER_CLASS = 'w-32 cursor-pointer accent-tint';
-
-function plural(count: number, noun: string): string {
-  return `${count} ${noun}${count === 1 ? '' : 's'}`;
-}
 
 /** The installed models, as the ALP server reports them, or why they're missing. */
 export type LocalModelsState =
@@ -77,17 +76,18 @@ export async function loadLocalModels(): Promise<LocalModelsState> {
 }
 
 export function LocalModelList({ state }: { state: LocalModelsState }) {
-  if (state.kind === 'loading') return <span role="status" className="text-xs text-fg-2">Loading models…</span>;
+  const t = useTranslation();
+  if (state.kind === 'loading') return <span role="status" className="text-xs text-fg-2">{t('Loading models…')}</span>;
   if (state.kind === 'error') {
     return (
       <span role="alert" className="text-xs text-danger">
-        Couldn’t list the models. Check that the ALP server is running, then reopen Settings.
+        {t('Couldn’t list the models. Check that the ALP server is running, then reopen Settings.')}
       </span>
     );
   }
-  if (state.models.length === 0) return <span className="text-xs text-fg-2">No models found</span>;
+  if (state.models.length === 0) return <span className="text-xs text-fg-2">{t('No models found')}</span>;
   return (
-    <ul aria-label="Local models" className="flex max-w-xs flex-wrap justify-end gap-1">
+    <ul aria-label={t('Local models')} className="flex max-w-xs flex-wrap justify-end gap-1">
       {state.models.map((name) => (
         <li key={name} className="flex items-center gap-1 rounded bg-fill-2 px-2 py-0.5 text-xs text-fg">
           <span aria-hidden="true" className="inline-block size-1.5 rounded-full bg-positive" />
@@ -124,6 +124,7 @@ function ApiKeyInput({
   placeholder: string;
   toolName?: string;
 }) {
+  const t = useTranslation();
   const [value, setValue] = useState('');
   const [saved, setSaved] = useState(false);
   const [hasKey, setHasKey] = useState(false);
@@ -172,7 +173,7 @@ function ApiKeyInput({
       window.dispatchEvent(new Event(CLOUD_KEY_STATUS_CHANGED));
       setTimeout(() => setSaved(false), 2000);
     } catch (e: any) {
-      setError(e?.message || `Couldn't save the ${label} key. Check the key and try again.`);
+      setError(e?.message || t('Couldn’t save the {1} key. Check the key and try again.', { 1: label }));
     }
   };
 
@@ -192,7 +193,7 @@ function ApiKeyInput({
       window.dispatchEvent(new Event(CLOUD_KEY_STATUS_CHANGED));
       setTimeout(() => setSaved(false), 2000);
     } catch (e: any) {
-      setError(e?.message || `Couldn't remove the ${label} key. Try again.`);
+      setError(e?.message || t('Couldn’t remove the {1} key. Try again.', { 1: label }));
     }
   };
 
@@ -207,7 +208,7 @@ function ApiKeyInput({
           onChange={e => setValue(e.target.value)}
           onBlur={() => { if (value.trim()) void save(value); }}
           onKeyDown={e => { if (e.key === 'Enter' && value.trim()) void save(value); }}
-          placeholder={hasKey ? (desktopKeyStorage ? 'Saved in secure storage' : 'Saved by local server') : placeholder}
+          placeholder={hasKey ? (desktopKeyStorage ? t('Saved in secure storage') : t('Saved by local server')) : placeholder}
           disabled={!canManage}
           autoComplete="off"
           spellCheck={false}
@@ -217,23 +218,23 @@ function ApiKeyInput({
           <Button
             variant="outline"
             size="sm"
-            aria-label={`Remove ${label} API key`}
+            aria-label={t('Remove {1} API key', { 1: label })}
             className="border-danger/60 text-danger hover:bg-danger/10"
             onClick={() => setConfirmRemove(true)}
           >
-            Remove
+            {t('Remove')}
           </Button>
         )}
       </div>
       {/* Always mounted so the change is announced; empty, it takes no space. */}
-      <span role="status" className={saved ? 'mt-1 text-xs text-positive' : ''}>{saved ? 'Saved' : ''}</span>
-      {error && <span role="alert" className="mt-1 max-w-xs text-right text-xs text-danger">{error}</span>}
+      <span role="status" className={saved ? 'mt-1 text-xs text-positive' : ''}>{saved ? t('Saved') : ''}</span>
+      {error && <span role="alert" className="mt-1 max-w-xs text-end text-xs text-danger">{error}</span>}
       <ConfirmDialog
         open={confirmRemove}
         onOpenChange={setConfirmRemove}
-        title={`Remove ${label} API Key?`}
-        description={`ALP can't use ${label} until you add a key again. Many providers show a key only once, so keep a copy before you remove it.`}
-        confirmLabel="Remove Key"
+        title={t('Remove {1} API Key?', { 1: label })}
+        description={t('ALP can\'t use {1} until you add a key again. Many providers show a key only once, so keep a copy before you remove it.', { 1: label })}
+        confirmLabel={t('Remove Key')}
         destructive
         onConfirm={remove}
       />
@@ -242,6 +243,7 @@ function ApiKeyInput({
 }
 
 function CloudProviderStatus({ label, keyName }: { label: string; keyName: string }) {
+  const t = useTranslation();
   const [hasKey, setHasKey] = useState(false);
   const desktopKeyStorage = isTauri();
 
@@ -275,8 +277,8 @@ function CloudProviderStatus({ label, keyName }: { label: string; keyName: strin
           hasKey ? 'bg-positive' : 'border border-line-strong',
         )}
       />
-      {label}
-      <span className="sr-only">{hasKey ? ': key saved' : ': no key'}</span>
+      <span aria-hidden="true">{label}</span>
+      <span className="sr-only">{t(hasKey ? '{1}: key saved' : '{1}: no key', { 1: label })}</span>
     </li>
   );
 }
@@ -388,7 +390,7 @@ function Switch({
         aria-hidden="true"
         className={cn(
           'inline-block size-5 rounded-full shadow-sm transition-transform motion-reduce:transition-none',
-          checked ? 'translate-x-4.5 bg-on-tint' : 'translate-x-0 bg-elevated ring-1 ring-line-strong dark:bg-fg-2',
+          checked ? 'translate-x-4.5 bg-on-tint rtl:-translate-x-4.5' : 'translate-x-0 bg-elevated ring-1 ring-line-strong dark:bg-fg-2',
         )}
       />
     </button>
@@ -435,10 +437,12 @@ function ThemePicker({
   describedBy?: string;
 }) {
   const buttons = useRef<Array<HTMLButtonElement | null>>([]);
+  const direction = localeDirection(useLocale());
+  const t = useTranslation();
   const selected = Math.max(0, themeOptions.findIndex((opt) => opt.value === value));
 
   const onKeyDown = (index: number) => (event: KeyboardEvent<HTMLButtonElement>) => {
-    const next = nextRadioIndex(index, event.key, themeOptions.length);
+    const next = nextRadioIndex(index, logicalArrowKey(event.key, direction), themeOptions.length);
     if (next === null) return;
     event.preventDefault();
     onChange(themeOptions[next].value);
@@ -470,7 +474,7 @@ function ThemePicker({
             )}
           >
             <opt.icon size={14} aria-hidden="true" />
-            {opt.label}
+            {t(opt.label)}
           </button>
         );
       })}
@@ -478,7 +482,7 @@ function ThemePicker({
   );
 }
 
-/** A range input with its current value shown beside it. */
+/** A range input with its current value, in the interface language's number format, beside it. */
 function Slider({
   id,
   min,
@@ -486,7 +490,6 @@ function Slider({
   step,
   value,
   onChange,
-  format = String,
 }: {
   id: string;
   min: number;
@@ -494,8 +497,8 @@ function Slider({
   step: number;
   value: number;
   onChange: (value: string) => void;
-  format?: (value: number) => string;
 }) {
+  const locale = useLocale();
   return (
     <div className="flex items-center gap-3">
       <input
@@ -509,8 +512,8 @@ function Slider({
         onChange={(e) => onChange(e.target.value)}
         className={SLIDER_CLASS}
       />
-      <output htmlFor={id} className="w-12 text-right text-xs text-fg-2 tabular-nums">
-        {format(value)}
+      <output htmlFor={id} className="w-12 text-end text-xs text-fg-2 tabular-nums">
+        {new Intl.NumberFormat(locale).format(value)}
       </output>
     </div>
   );
@@ -544,24 +547,28 @@ export function MemoryStatusRow({
   status: MemoryStatus;
   onRetry: () => void;
 }) {
+  const t = useTranslation();
+  const locale = useLocale();
   const stats = status.kind === 'ready' ? status.stats : null;
+  // The sentence has two values, so pick the plural form here rather than with t.plural.
+  const oneEntry = stats !== null && new Intl.PluralRules(locale).select(stats.entries) === 'one';
   const description = status.kind === 'error'
     ? status.message
     : status.kind === 'loading'
-      ? 'Checking memory backend…'
+      ? t('Checking memory backend…')
       : stats?.backend === 'none'
-        ? 'Memory is not configured'
-        : `${stats?.backend} backend — ${stats?.entries} entries`;
+        ? t('Memory is not configured')
+        : t(oneEntry ? '{1} backend — {2} entry' : '{1} backend — {2} entries', { 1: status.stats.backend, 2: status.stats.entries });
   const label = status.kind === 'loading'
-    ? 'Checking…'
+    ? t('Checking…')
     : stats?.backend === 'none'
-      ? 'Not configured'
+      ? t('Not configured')
       : stats
-        ? `${stats.entries} entries`
-        : 'Unavailable';
+        ? t.plural(stats.entries, '{1} entry', '{1} entries')
+        : t('Unavailable');
 
   return (
-    <SettingRow label="Memory status" description={description}>
+    <SettingRow label={t('Memory status')} description={description}>
       <div className="flex items-center gap-2">
         <Brain
           size={14}
@@ -570,9 +577,7 @@ export function MemoryStatusRow({
         />
         <span className="text-xs whitespace-nowrap text-fg-2">{label}</span>
         {status.kind === 'error' && (
-          <Button variant="outline" size="xs" onClick={onRetry}>
-            Retry
-          </Button>
+          <Button variant="outline" size="xs" onClick={onRetry}>{t('Retry')}</Button>
         )}
       </div>
     </SettingRow>
@@ -605,41 +610,42 @@ export function MemoryConfigRows({
   status: MemoryConfigStatus;
   onRetry: () => void;
 }) {
+  const t = useTranslation();
+  const locale = useLocale();
+  const numbers = new Intl.NumberFormat(locale);
   if (status.kind === 'error') {
     return (
-      <SettingRow label="Memory context" description={status.message}>
+      <SettingRow label={t('Memory context')} description={status.message}>
         <div className="flex items-center gap-2">
-          <span className="text-xs whitespace-nowrap text-fg-2">Unavailable</span>
-          <Button variant="outline" size="xs" onClick={onRetry}>
-            Retry
-          </Button>
+          <span className="text-xs whitespace-nowrap text-fg-2">{t('Unavailable')}</span>
+          <Button variant="outline" size="xs" onClick={onRetry}>{t('Retry')}</Button>
         </div>
       </SettingRow>
     );
   }
   const config = status.kind === 'ready' ? status.config : null;
-  const show = (value: (c: MemoryConfig) => string) => (config ? value(config) : 'Checking…');
+  const show = (value: (c: MemoryConfig) => string) => (config ? value(config) : t('Checking…'));
   return (
     <>
       <ReadOnlyRow
-        label="Memory context"
-        description="Adds relevant memories to each message."
-        value={show((c) => (c.context_from_memory ? 'On' : 'Off'))}
+        label={t('Memory context')}
+        description={t('Adds relevant memories to each message.')}
+        value={show((c) => (c.context_from_memory ? t('On') : t('Off')))}
       />
       <ReadOnlyRow
-        label="Results added"
-        description="The most memories added to one message."
-        value={show((c) => String(c.context_top_k))}
+        label={t('Results added')}
+        description={t('The most memories added to one message.')}
+        value={show((c) => numbers.format(c.context_top_k))}
       />
       <ReadOnlyRow
-        label="Minimum relevance"
-        description="Memories scoring below this are left out."
-        value={show((c) => String(c.context_min_score))}
+        label={t('Minimum relevance')}
+        description={t('Memories scoring below this are left out.')}
+        value={show((c) => numbers.format(c.context_min_score))}
       />
       <ReadOnlyRow
-        label="Max context tokens"
-        description="The most tokens memories may take up."
-        value={show((c) => String(c.context_max_tokens))}
+        label={t('Max context tokens')}
+        description={t('The most tokens memories may take up.')}
+        value={show((c) => numbers.format(c.context_max_tokens))}
       />
     </>
   );
@@ -655,11 +661,13 @@ const UPDATE_CHECK_MESSAGES: Record<UpdateCheckState, string> = {
   failed: "Couldn't check for updates. Check your internet connection and try again.",
 };
 
-type SourceStatus = { kind: 'saved' | 'error'; text: string } | null;
+/** What the last save did. `message` is the shell's own error text, shown as it is. */
+type SourceStatus = { kind: 'saved' } | { kind: 'error'; message?: string } | null;
 
 type ConversationImport = NonNullable<ReturnType<typeof parseConversationStore>>;
 
 export function SettingsPage() {
+  const t = useTranslation();
   const settings = useAppStore((s) => s.settings);
   const timeZones = useMemo(listTimeZones, []);
   const updateSettings = useAppStore((s) => s.updateSettings);
@@ -719,12 +727,9 @@ export function SettingsPage() {
       } else {
         await setInferenceSource({ kind: 'ollama' });
       }
-      setSrcStatus({ kind: 'saved', text: 'Saved. Restart ALP to use this source.' });
+      setSrcStatus({ kind: 'saved' });
     } catch (e: any) {
-      setSrcStatus({
-        kind: 'error',
-        text: e?.message ?? "Couldn't save the inference source. Check the server URL and model, then try again.",
-      });
+      setSrcStatus({ kind: 'error', message: e?.message || undefined });
     }
   }, [srcKind, customHost, customModel, customEngine, customKey]);
 
@@ -790,7 +795,7 @@ export function SettingsPage() {
     try {
       localStorage.setItem('alp-conversations', JSON.stringify(data));
     } catch {
-      toast.error("Couldn't import the conversations: browser storage is full. Delete some conversations, then try again.");
+      toast.error(t('Couldn’t import the conversations: browser storage is full. Delete some conversations, then try again.'));
       return;
     }
     useAppStore.getState().loadConversations();
@@ -815,7 +820,7 @@ export function SettingsPage() {
           data = null;
         }
         if (!data) {
-          toast.error('This file is not an ALP conversation export. Choose a file you exported from Settings.');
+          toast.error(t('This file is not an ALP conversation export. Choose a file you exported from Settings.'));
           return;
         }
         if (useAppStore.getState().conversations.length > 0) {
@@ -830,37 +835,50 @@ export function SettingsPage() {
   };
 
   const [confirmClear, setConfirmClear] = useState(false);
+  const conversationCount = (count: number) =>
+    t.plural(count, '{1} conversation', '{1} conversations');
   const handleClear = () => {
     localStorage.removeItem('alp-conversations');
     useAppStore.getState().loadConversations();
     showSaved();
   };
 
-  const themeDescription = 'Choose how ALP looks. System matches your device’s appearance.';
-
   return (
     <div className="flex-1 overflow-y-auto px-6 py-10">
       <div className="mx-auto max-w-2xl">
         <header className="mb-8">
           <div className="flex items-center justify-between gap-3">
-            <h1 className="text-lg font-semibold text-fg">Settings</h1>
+            <h1 className="text-lg font-semibold text-fg">{t('Settings')}</h1>
             {/* Always mounted, so screen readers announce each "Saved". */}
             <span role="status" className="flex min-h-6 items-center">
               {saved && (
                 <span className="flex items-center gap-1 rounded-full bg-fill-1 px-2 py-1 text-xs text-fg-2">
-                  <Check size={12} aria-hidden="true" className="text-positive" /> Saved
+                  <Check size={12} aria-hidden="true" className="text-positive" />
+                  {t('Saved')}
                 </span>
               )}
             </span>
           </div>
           <p className="mt-2 max-w-2xl text-sm text-fg-2">
-            Appearance, models, memory, voice, keyboard shortcuts and your data. Changes save as you make them.
+            {t('Appearance, models, memory, voice, keyboard shortcuts and your data. Changes save as you make them.')}
           </p>
         </header>
 
         <div className="flex flex-col gap-8">
-          <Section id="settings-appearance" title="Appearance">
-            <SettingRow label="Theme" description={themeDescription} controlId="settings-theme" group>
+          <Section id="settings-appearance" title={t('Appearance')}>
+            <SettingRow
+              label={t('App language')}
+              description={t('Use your device language or choose a language for the ALP interface.')}
+              controlId="settings-language"
+            >
+              <LanguageSelect
+                id="settings-language"
+                aria-describedby="settings-language-description"
+                className={`${SELECT_CLASS} max-w-[min(14rem,50vw)]`}
+                onSaved={showSaved}
+              />
+            </SettingRow>
+            <SettingRow label={t('Theme')} description={t('Choose how ALP looks. System matches your device’s appearance.')} controlId="settings-theme" group>
               <ThemePicker
                 value={settings.theme}
                 onChange={(theme) => { updateSettings({ theme }); showSaved(); }}
@@ -869,8 +887,8 @@ export function SettingsPage() {
               />
             </SettingRow>
             <SettingRow
-              label="Text size"
-              description="Scales text throughout ALP. Browser zoom still applies."
+              label={t('Text size')}
+              description={t('Scales text throughout ALP. Browser zoom still applies.')}
               controlId="settings-text-size"
             >
               <select
@@ -880,14 +898,14 @@ export function SettingsPage() {
                 onChange={(e) => { updateSettings({ fontSize: e.target.value as TextSize }); showSaved(); }}
                 className={SELECT_CLASS}
               >
-                <option value="small">Small</option>
-                <option value="default">Default</option>
-                <option value="large">Large</option>
+                <option value="small">{t('Small')}</option>
+                <option value="default">{t('Default')}</option>
+                <option value="large">{t('Large')}</option>
               </select>
             </SettingRow>
             <SettingRow
-              label="Time zone"
-              description={`Dates and times in answers use this zone. Now: ${resolveTimeZone(settings.timeZone)} (${utcOffsetLabel(resolveTimeZone(settings.timeZone))})`}
+              label={t('Time zone')}
+              description={t('Dates and times in answers use this zone. Now: {1} ({2})', { 1: resolveTimeZone(settings.timeZone), 2: utcOffsetLabel(resolveTimeZone(settings.timeZone)) })}
               controlId="settings-time-zone"
             >
               <select
@@ -897,7 +915,7 @@ export function SettingsPage() {
                 onChange={(e) => { updateSettings({ timeZone: e.target.value }); showSaved(); }}
                 className={`${SELECT_CLASS} max-w-[14rem]`}
               >
-                <option value="">Automatic ({deviceTimeZone()})</option>
+                <option value="">{t('Automatic ({1})', { 1: deviceTimeZone() })}</option>
                 {timeZones.map((zone) => (
                   <option key={zone} value={zone}>{zone}</option>
                 ))}
@@ -905,15 +923,15 @@ export function SettingsPage() {
             </SettingRow>
           </Section>
 
-          <Section id="settings-connection" title="Connection">
-            <SettingRow label="Server status" description={serverInfo ? `${serverInfo.engine} / ${serverInfo.model}` : 'Not connected'}>
+          <Section id="settings-connection" title={t('Connection')}>
+            <SettingRow label={t('Server status')} description={serverInfo ? `${serverInfo.engine} / ${serverInfo.model}` : t('Not connected')}>
               <StatusText tone={healthy === true ? 'positive' : healthy === false ? 'danger' : 'neutral'}>
-                {healthy === true ? 'Connected' : healthy === false ? 'Disconnected' : 'Checking…'}
+                {healthy === true ? t('Connected') : healthy === false ? t('Disconnected') : t('Checking…')}
               </StatusText>
             </SettingRow>
             <SettingRow
-              label="API URL"
-              description="Change this only if the ALP server runs on another port or host."
+              label={t('API URL')}
+              description={t('Change this only if the ALP server runs on another port or host.')}
               controlId="settings-api-url"
             >
               <input
@@ -930,8 +948,8 @@ export function SettingsPage() {
               />
             </SettingRow>
             <SettingRow
-              label="API key"
-              description="Needed only if the server was started with an API key."
+              label={t('API key')}
+              description={t('Needed only if the server was started with an API key.')}
               controlId="settings-api-key"
             >
               <input
@@ -948,12 +966,12 @@ export function SettingsPage() {
             </SettingRow>
           </Section>
 
-          <Section id="settings-models" title="Models">
+          <Section id="settings-models" title={t('Models')}>
             {desktop && (
               <>
                 <SettingRow
-                  label="Inference source"
-                  description="Where the app runs models. Applies after you restart ALP."
+                  label={t('Inference source')}
+                  description={t('Where the app runs models. Applies after you restart ALP.')}
                   controlId="settings-source"
                 >
                   <select
@@ -963,15 +981,15 @@ export function SettingsPage() {
                     onChange={(e) => { setSrcKind(e.target.value as InferenceSource['kind']); setSrcStatus(null); }}
                     className={`w-56 ${SELECT_CLASS}`}
                   >
-                    <option value="ollama">Bundled Ollama (default)</option>
-                    <option value="custom">Custom OpenAI-compatible server</option>
+                    <option value="ollama">{t('Bundled Ollama (default)')}</option>
+                    <option value="custom">{t('Custom OpenAI-compatible server')}</option>
                   </select>
                 </SettingRow>
                 {srcKind === 'custom' && (
                   <>
                     <SettingRow
-                      label="Server URL"
-                      description="For example, LM Studio: http://localhost:1234/v1"
+                      label={t('Server URL')}
+                      description={t('For example, LM Studio: http://localhost:1234/v1')}
                       controlId="settings-source-host"
                     >
                       <input
@@ -987,7 +1005,7 @@ export function SettingsPage() {
                         className={`w-56 ${FIELD_CLASS}`}
                       />
                     </SettingRow>
-                    <SettingRow label="Model" description="The model ID your server serves" controlId="settings-source-model">
+                    <SettingRow label={t('Model')} description={t('The model ID your server serves')} controlId="settings-source-model">
                       <input
                         id="settings-source-model"
                         aria-describedby="settings-source-model-description"
@@ -1000,7 +1018,7 @@ export function SettingsPage() {
                         className={`w-56 ${FIELD_CLASS}`}
                       />
                     </SettingRow>
-                    <SettingRow label="Server type" description="The OpenAI-compatible engine" controlId="settings-source-engine">
+                    <SettingRow label={t('Server type')} description={t('The OpenAI-compatible engine')} controlId="settings-source-engine">
                       <select
                         id="settings-source-engine"
                         aria-describedby="settings-source-engine-description"
@@ -1016,8 +1034,8 @@ export function SettingsPage() {
                       </select>
                     </SettingRow>
                     <SettingRow
-                      label="Server API key (optional)"
-                      description="Only if your server requires one"
+                      label={t('Server API key (optional)')}
+                      description={t('Only if your server requires one')}
                       controlId="settings-source-key"
                     >
                       <input
@@ -1027,7 +1045,7 @@ export function SettingsPage() {
                         autoComplete="off"
                         value={customKey}
                         onChange={(e) => { setCustomKey(e.target.value); setSrcStatus(null); }}
-                        placeholder="Leave blank if none"
+                        placeholder={t('Leave blank if none')}
                         className={`w-56 ${FIELD_CLASS}`}
                       />
                     </SettingRow>
@@ -1038,27 +1056,30 @@ export function SettingsPage() {
                     role="status"
                     className={cn('min-w-0 text-xs break-words', srcStatus?.kind === 'error' ? 'text-danger' : 'text-fg-2')}
                   >
-                    {srcStatus?.text ?? ''}
+                    {srcStatus === null
+                      ? ''
+                      : srcStatus.kind === 'saved'
+                        ? t('Saved. Restart ALP to use this source.')
+                        : srcStatus.message ?? t('Couldn’t save the inference source. Check the server URL and model, then try again.')}
                   </p>
-                  <Button onClick={saveSource}>Save Inference Source</Button>
+                  <Button onClick={saveSource}>{t('Save Inference Source')}</Button>
                 </div>
               </>
             )}
-            <SettingRow label="Local models (Ollama)" description="Models available for local inference">
+            <SettingRow label={t('Local models (Ollama)')} description={t('Models available for local inference')}>
               <OllamaModelList />
             </SettingRow>
             <p className="border-b border-line-subtle py-3 text-xs text-fg-2">
-              To add a model, run{' '}
-              <code className="rounded bg-fill-2 px-1 py-0.5 font-mono text-xs text-fg">ollama pull &lt;model-name&gt;</code>{' '}
-              in your terminal.
+              {t('To add a model, run this command in your terminal:')}{' '}
+              <code dir="ltr" className="rounded bg-fill-2 px-1 py-0.5 font-mono text-xs text-fg">ollama pull &lt;model-name&gt;</code>
             </p>
             <SettingRow
-              label="Cloud providers"
+              label={t('Cloud providers')}
               description={desktop
-                ? 'A filled dot marks a provider with a saved API key.'
-                : 'The ALP server reads cloud keys from its environment.'}
+                ? t('A filled dot marks a provider with a saved API key.')
+                : t('The ALP server reads cloud keys from its environment.')}
             >
-              <ul aria-label="Cloud providers" className="flex max-w-xs flex-wrap justify-end gap-3">
+              <ul aria-label={t('Cloud providers')} className="flex max-w-xs flex-wrap justify-end gap-3">
                 <CloudProviderStatus label="OpenAI" keyName="OPENAI_API_KEY" />
                 <CloudProviderStatus label="Anthropic" keyName="ANTHROPIC_API_KEY" />
                 <CloudProviderStatus label="Google" keyName="GEMINI_API_KEY" />
@@ -1068,10 +1089,10 @@ export function SettingsPage() {
             </SettingRow>
           </Section>
 
-          <Section id="settings-model-defaults" title="Model Defaults">
+          <Section id="settings-model-defaults" title={t('Model Defaults')}>
             <SettingRow
-              label="Temperature"
-              description="Lower is more focused, higher is more varied."
+              label={t('Temperature')}
+              description={t('Lower is more focused, higher is more varied.')}
               controlId="settings-temperature"
             >
               <Slider
@@ -1084,8 +1105,8 @@ export function SettingsPage() {
               />
             </SettingRow>
             <SettingRow
-              label="Max tokens"
-              description="The longest reply a model may write."
+              label={t('Max tokens')}
+              description={t('The longest reply a model may write.')}
               controlId="settings-max-tokens"
             >
               <Slider
@@ -1101,41 +1122,40 @@ export function SettingsPage() {
 
           <Section
             id="settings-api-keys"
-            title="API Keys"
+            title={t('API Keys')}
             description={desktop
-              ? 'ALP stores these keys in your system keychain.'
-              : 'In the browser, cloud keys come from the ALP server’s environment. The desktop app stores them in the system keychain.'}
+              ? t('ALP stores these keys in your system keychain.')
+              : t('In the browser, cloud keys come from the ALP server’s environment. The desktop app stores them in the system keychain.')}
           >
-            <SettingRow label="OpenAI" description="GPT models" controlId="settings-key-openai">
+            <SettingRow label="OpenAI" description={t('GPT models')} controlId="settings-key-openai">
               <ApiKeyInput id="settings-key-openai" label="OpenAI" keyName="OPENAI_API_KEY" placeholder="sk-..." />
             </SettingRow>
-            <SettingRow label="Anthropic" description="Claude models" controlId="settings-key-anthropic">
+            <SettingRow label="Anthropic" description={t('Claude models')} controlId="settings-key-anthropic">
               <ApiKeyInput id="settings-key-anthropic" label="Anthropic" keyName="ANTHROPIC_API_KEY" placeholder="sk-ant-..." />
             </SettingRow>
-            <SettingRow label="Google" description="Gemini models" controlId="settings-key-google">
+            <SettingRow label="Google" description={t('Gemini models')} controlId="settings-key-google">
               <ApiKeyInput id="settings-key-google" label="Google" keyName="GEMINI_API_KEY" placeholder="AI..." />
             </SettingRow>
-            <SettingRow label="OpenRouter" description="Multi-provider routing" controlId="settings-key-openrouter">
+            <SettingRow label="OpenRouter" description={t('Multi-provider routing')} controlId="settings-key-openrouter">
               <ApiKeyInput id="settings-key-openrouter" label="OpenRouter" keyName="OPENROUTER_API_KEY" placeholder="sk-or-..." />
             </SettingRow>
-            <SettingRow label="Atlas Cloud" description="Models routed through Atlas Cloud" controlId="settings-key-atlascloud">
-              <ApiKeyInput id="settings-key-atlascloud" label="Atlas Cloud" keyName="ATLASCLOUD_API_KEY" placeholder="Atlas Cloud API key" />
+            <SettingRow label="Atlas Cloud" description={t('Models routed through Atlas Cloud')} controlId="settings-key-atlascloud">
+              <ApiKeyInput id="settings-key-atlascloud" label="Atlas Cloud" keyName="ATLASCLOUD_API_KEY" placeholder={t('Atlas Cloud API key')} />
             </SettingRow>
-            <SettingRow label="Web search (Tavily)" description="Used by the web search tool" controlId="settings-key-tavily">
+            <SettingRow label={t('Web search (Tavily)')} description={t('Used by the web search tool')} controlId="settings-key-tavily">
               <ApiKeyInput id="settings-key-tavily" label="Tavily" keyName="TAVILY_API_KEY" placeholder="tvly-..." toolName="web_search" />
             </SettingRow>
           </Section>
 
           <Section
             id="settings-memory"
-            title="Memory"
+            title={t('Memory')}
             description={
               <>
-                The server’s current settings. To change them, edit{' '}
-                <code className="font-mono">~/.alp/config.toml</code> (
-                <code className="font-mono">context_from_memory</code> under{' '}
-                <code className="font-mono">[agent]</code>, the backend and context limits under{' '}
-                <code className="font-mono">[tools.storage]</code>), then restart ALP.
+                {t('The server’s current memory settings are read from this file. Restart ALP after editing it.')}{' '}
+                <code dir="ltr" className="font-mono">~/.alp/config.toml</code> (
+                <code dir="ltr" className="font-mono">[agent].context_from_memory</code>,{' '}
+                <code dir="ltr" className="font-mono">[tools.storage]</code>)
               </>
             }
           >
@@ -1143,10 +1163,10 @@ export function SettingsPage() {
             <MemoryConfigRows status={memoryConfig} onRetry={() => { void refreshMemoryStatus(); }} />
           </Section>
 
-          <Section id="settings-voice" title="Voice">
+          <Section id="settings-voice" title={t('Voice')}>
             <SettingRow
-              label="Voice input"
-              description="Dictate messages with the microphone."
+              label={t('Voice input')}
+              description={t('Dictate messages with the microphone.')}
               controlId="settings-speech-input"
             >
               <Switch
@@ -1157,8 +1177,8 @@ export function SettingsPage() {
               />
             </SettingRow>
             <SettingRow
-              label="Read replies aloud"
-              description="Show a read-aloud button on assistant replies."
+              label={t('Read replies aloud')}
+              description={t('Show a read-aloud button on assistant replies.')}
               controlId="settings-voice-output"
             >
               <Switch
@@ -1169,10 +1189,10 @@ export function SettingsPage() {
               />
             </SettingRow>
             <SettingRow
-              label="Speak replies automatically"
+              label={t('Speak replies automatically')}
               description={settings.voiceOutputEnabled
-                ? 'Read each reply aloud as soon as it finishes.'
-                : 'Turn on Read replies aloud to use this.'}
+                ? t('Read each reply aloud as soon as it finishes.')
+                : t('Turn on Read replies aloud to use this.')}
               controlId="settings-voice-autoplay"
             >
               <Switch
@@ -1183,23 +1203,23 @@ export function SettingsPage() {
                 onCheckedChange={() => { updateSettings({ voiceAutoplay: !settings.voiceAutoplay }); showSaved(); }}
               />
             </SettingRow>
-            <SettingRow label="Voice" description="The backend and voice used for spoken replies">
+            <SettingRow label={t('Voice')} description={t('The backend and voice used for spoken replies')}>
               <StatusText tone={ttsBackend?.available ? 'positive' : 'neutral'}>
-                {ttsBackend === null ? 'Checking…'
+                {ttsBackend === null ? t('Checking…')
                   : ttsBackend.available ? `${ttsBackend.backend}${ttsBackend.voice_id ? ` / ${ttsBackend.voice_id}` : ''}`
-                  : 'Not configured'}
+                  : t('Not configured')}
               </StatusText>
             </SettingRow>
-            <SettingRow label="Speech backend" description="Voice input needs Whisper, Deepgram or another speech backend.">
+            <SettingRow label={t('Speech backend')} description={t('Voice input needs Whisper, Deepgram or another speech backend.')}>
               <StatusText tone={speechBackendAvailable === true ? 'positive' : 'neutral'}>
-                {speechBackendAvailable === null ? 'Checking…'
-                  : speechBackendAvailable ? 'Available'
-                  : 'Not configured'}
+                {speechBackendAvailable === null ? t('Checking…')
+                  : speechBackendAvailable ? t('Available')
+                  : t('Not configured')}
               </StatusText>
             </SettingRow>
             {!speechBackendAvailable && speechBackendAvailable !== null && (
               <p className="py-3 text-xs text-fg-2">
-                Set up a speech backend to use voice input. The{' '}
+                {t('Set up a speech backend to use voice input.')}{' '}
                 <a
                   href="https://devsolux.github.io/alp/user-guide/tools/"
                   target="_blank"
@@ -1207,50 +1227,52 @@ export function SettingsPage() {
                   onClick={openAboutLink}
                   className="text-tint underline underline-offset-2 hover:text-tint-hover"
                 >
-                  tools guide
-                  <span className="sr-only"> (opens in your browser)</span>
-                </a>{' '}
-                explains how.
+                  {t('Tools guide')}
+                  <span className="sr-only"> {t('(opens in your browser)')}</span>
+                </a>
               </p>
             )}
           </Section>
 
           <Section
             id="settings-keyboard"
-            title="Keyboard Shortcuts"
-            description="These work anywhere in ALP."
+            title={t('Keyboard Shortcuts')}
+            description={t('These work anywhere in ALP.')}
           >
             <KeyboardShortcutList desktop={desktop} />
           </Section>
 
-          <Section id="settings-data" title="Data">
-            <SettingRow label="Conversations" description={`${plural(conversations.length, 'conversation')} stored on this device`}>
+          <Section id="settings-data" title={t('Data')}>
+            <SettingRow label={t('Conversations')} description={t.plural(conversations.length, '{1} conversation stored on this device', '{1} conversations stored on this device')}>
               <div className="flex gap-2">
                 <Button variant="outline" size="sm" onClick={handleExport}>
-                  <Download aria-hidden="true" /> Export
+                  <Download aria-hidden="true" />
+                  {t('Export')}
                 </Button>
                 <Button variant="outline" size="sm" onClick={handleImport}>
-                  <Upload aria-hidden="true" /> Import…
+                  <Upload aria-hidden="true" />
+                  {t('Import…')}
                 </Button>
               </div>
             </SettingRow>
-            <SettingRow label="Delete all conversations" description="Permanently removes every conversation from this device.">
+            <SettingRow label={t('Delete all conversations')} description={t('Permanently removes every conversation from this device.')}>
               <Button
                 variant="destructive"
                 size="sm"
                 onClick={() => setConfirmClear(true)}
                 disabled={conversations.length === 0}
               >
-                <Trash2 aria-hidden="true" /> Delete All
+                <Trash2 aria-hidden="true" />
+                {t('Delete All')}
               </Button>
             </SettingRow>
           </Section>
 
           {desktop && (
-            <Section id="settings-updates" title="Updates">
+            <Section id="settings-updates" title={t('Updates')}>
               <SettingRow
-                label="Check automatically"
-                description="Look for new stable releases every 30 minutes."
+                label={t('Check automatically')}
+                description={t('Look for new stable releases every 30 minutes.')}
                 controlId="settings-auto-update"
               >
                 <Switch
@@ -1261,11 +1283,10 @@ export function SettingsPage() {
                 />
               </SettingRow>
               <SettingRow
-                label="Check for updates"
+                label={t('Check for updates')}
                 description={
-                  <>
-                    Look for a new stable release now.{' '}
-                    <span role="status">{UPDATE_CHECK_MESSAGES[updateCheckState]}</span>
+                  <>{t('Look for a new stable release now.')}{' '}
+                    <span role="status">{t(UPDATE_CHECK_MESSAGES[updateCheckState])}</span>
                   </>
                 }
               >
@@ -1279,14 +1300,14 @@ export function SettingsPage() {
                     aria-hidden="true"
                     className={updateCheckState === 'checking' ? 'animate-spin' : ''}
                   />
-                  {updateCheckState === 'checking' ? 'Checking…' : 'Check Now'}
+                  {updateCheckState === 'checking' ? t('Checking…') : t('Check Now')}
                 </Button>
               </SettingRow>
             </Section>
           )}
 
           <section aria-labelledby="settings-about-heading" className="flex flex-col gap-2">
-            <h2 id="settings-about-heading" className="px-1 text-sm font-semibold text-fg">About</h2>
+            <h2 id="settings-about-heading" className="px-1 text-sm font-semibold text-fg">{t('About')}</h2>
             <AboutCard />
           </section>
         </div>
@@ -1295,18 +1316,23 @@ export function SettingsPage() {
       <ConfirmDialog
         open={confirmClear}
         onOpenChange={setConfirmClear}
-        title="Delete All Conversations?"
-        description={`This permanently deletes ${plural(conversations.length, 'conversation')} from this device. Export them first if you want a copy.`}
-        confirmLabel="Delete All Conversations"
+        title={t('Delete All Conversations?')}
+        description={t('This permanently deletes {1} from this device. Export them first if you want a copy.', {
+          1: conversationCount(conversations.length),
+        })}
+        confirmLabel={t('Delete All Conversations')}
         destructive
         onConfirm={handleClear}
       />
       <ConfirmDialog
         open={pendingImport !== null}
         onOpenChange={(open) => { if (!open) setPendingImport(null); }}
-        title="Replace Your Conversations?"
-        description={`Importing replaces the ${plural(conversations.length, 'conversation')} on this device with the ${plural(pendingImport ? Object.keys(pendingImport.conversations).length : 0, 'conversation')} in the file. Export your current conversations first if you want to keep them.`}
-        confirmLabel="Replace Conversations"
+        title={t('Replace Your Conversations?')}
+        description={t('Importing replaces the {1} on this device with the {2} in the file. Export your current conversations first if you want to keep them.', {
+          1: conversationCount(conversations.length),
+          2: conversationCount(pendingImport ? Object.keys(pendingImport.conversations).length : 0),
+        })}
+        confirmLabel={t('Replace Conversations')}
         destructive
         onConfirm={() => { if (pendingImport) applyImport(pendingImport); }}
       />

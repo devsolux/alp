@@ -10,6 +10,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **App languages.** The web and desktop interface supports English, Turkish, German, French,
+  Italian, Dutch, Russian and Arabic. By default, ALP uses the first supported language in your
+  device or browser preferences and falls back to English. Choose a language during desktop setup
+  or in Settings → Appearance. ALP saves your choice locally and follows your device again when
+  you select Automatic.
+  German and Turkish use informal singular address, and Arabic uses right-to-left layout and navigation.
+  Counts, numbers, prices and dates follow the chosen language, and keyboard shortcuts keep
+  working on layouts that type non-Latin letters, such as Russian and Arabic.
+  See [Using the app](docs/user-guide/app.md#language-appearance-and-accessibility).
+- **Dictation language.** The speech API now honors the server's `[speech].language` setting
+  when the request does not specify a language. An empty setting continues to use detection.
 - **Settings → About** is a centered card with the app icon, the version, a short description
   and links to the repository and the changelog. In the desktop app the links open in the
   system browser.
@@ -208,6 +219,11 @@ These changes break existing setups. Each entry gives the upgrade step.
 
 ### Fixed
 
+- **Connecting an email account from an agent's Data Sources tab.** The form there required
+  the optional IMAP host and port, showed connection security as a text field and never sent
+  the host, port or security to the server. It now uses the same form as the Data Sources
+  page: those settings are optional and sent when set, security is a menu, and every field
+  has a visible label. Empty optional settings are no longer sent as connector configuration.
 - **Choosing a model no longer calls Ollama from the browser.** The model picker used to
   post to `http://127.0.0.1:11434` itself, guessing from the model's name and owner which
   models were Ollama's. That loaded models on the viewer's machine rather than the server's,

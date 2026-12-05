@@ -39,7 +39,43 @@ async function freshStoreModule() {
   return await import('./store');
 }
 
+describe('stored app language', () => {
+  it('follows the device language when settings have no language field', async () => {
+    localStorage.setItem('alp-settings', JSON.stringify({ theme: 'dark' }));
+    const { useAppStore } = await freshStoreModule();
+    expect(useAppStore.getState().settings).toMatchObject({ language: 'system', theme: 'dark' });
+  });
+
+  it.each(['ar', 'fr', 'it', 'nl', 'ru'] as const)('persists %s through a reload', async (language) => {
+    const first = (await freshStoreModule()).useAppStore.getState();
+    first.updateSettings({ language });
+    vi.resetModules();
+    expect((await freshStoreModule()).useAppStore.getState().settings.language).toBe(language);
+  });
+
+  it('persists a return to automatic after a manual choice', async () => {
+    localStorage.setItem('alp-settings', JSON.stringify({ language: 'de' }));
+    const { useAppStore } = await freshStoreModule();
+    useAppStore.getState().updateSettings({ language: 'system' });
+    vi.resetModules();
+    expect((await freshStoreModule()).useAppStore.getState().settings.language).toBe('system');
+  });
+
+  it('reads unsupported saved languages as English', async () => {
+    localStorage.setItem('alp-settings', JSON.stringify({ language: 'es-MX' }));
+    expect((await freshStoreModule()).useAppStore.getState().settings.language).toBe('en');
+  });
+});
+
 describe('stored conversation history', () => {
+  it('keeps a generated title intact across supplementary characters', async () => {
+    const { useAppStore } = await freshStoreModule();
+    const { createConversation, addMessage } = useAppStore.getState();
+    const id = createConversation();
+    addMessage(id, { id: 'one', role: 'user', content: '😊'.repeat(51), timestamp: 1 });
+    expect(useAppStore.getState().conversations[0].title).toBe('😊'.repeat(50) + '...');
+  });
+
   it('starts with an empty history when the stored blob has no conversations', async () => {
     // An imported `{"version":1}` used to crash the store module at import, so
     // the app never rendered again until site data was cleared by hand.
@@ -139,6 +175,33 @@ describe('stored conversation history', () => {
     }
   });
 
+  it('titles an untitled overlay conversation in the language in use', async () => {
+    localStorage.setItem('alp-settings', JSON.stringify({ language: 'de' }));
+    vi.doMock('@/locales/translations', () => ({
+      translations: { 'Overlay chat': ['', 'Overlay-Chat', '', '', '', '', ''] },
+    }));
+    vi.doMock('@tauri-apps/api/core', () => ({
+      invoke: vi.fn().mockResolvedValue(JSON.stringify({
+        id: 'overlay-2',
+        messages: [
+          { role: 'user', content: 'q', timestamp: 1 },
+          { role: 'assistant', content: 'a', timestamp: 2 },
+        ],
+      })),
+    }));
+    try {
+      const { useAppStore } = await freshStoreModule();
+      await useAppStore.getState().importOverlayConversation();
+
+      // The title is saved with the chat, so it is written in German now.
+      const saved = JSON.parse(localStorage.getItem(CONVERSATIONS_KEY) ?? '{}');
+      expect(saved.conversations['overlay-2'].title).toBe('Overlay-Chat');
+    } finally {
+      vi.doUnmock('@tauri-apps/api/core');
+      vi.doUnmock('@/locales/translations');
+    }
+  });
+
   it('ignores an active id that is not one of the conversations', async () => {
     localStorage.setItem(CONVERSATIONS_KEY, JSON.stringify({
       version: 1,
@@ -163,6 +226,12 @@ describe('stored conversation history', () => {
       conversations: {},
       activeId: null,
     });
+  });
+
+  it('leaves a missing title empty so the interface can name it in the active language', async () => {
+    const { parseConversationStore } = await freshStoreModule();
+    const parsed = parseConversationStore({ version: 1, conversations: { a: { messages: [] } } });
+    expect(parsed?.conversations.a.title).toBe('');
   });
 
   it('stops showing the open chat once Settings clears the history', async () => {

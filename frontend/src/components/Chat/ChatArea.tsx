@@ -1,3 +1,4 @@
+import { useTranslation } from '@/lib/i18n';
 import { useRef, useEffect, useState, useCallback } from 'react';
 import { useNavigate } from 'react-router';
 import { MessageBubble } from './MessageBubble';
@@ -32,6 +33,7 @@ function getGreeting(): string {
 }
 
 export function ChatArea() {
+  const t = useTranslation();
   const activeId = useAppStore((s) => s.activeId);
   const messages = useAppStore((s) => s.messages);
   const streamState = useAppStore((s) => s.streamState);
@@ -191,29 +193,29 @@ export function ChatArea() {
   return (
     <div className="relative flex h-full flex-col">
       <div className="sr-only" role="status" aria-live="polite">
-        {announcement}
+        {t(announcement)}
       </div>
 
       {/* Toolbar */}
       <header
         className={cn(
           'flex h-12 shrink-0 items-center gap-2 border-b border-line-subtle px-3',
-          !sidebarOpen && 'pl-14',
+          !sidebarOpen && 'ps-14',
         )}
       >
         {/* The approvals bell floats at the window's top right; keep the title clear of it. */}
-        <h1 className={cn('min-w-0 flex-1 truncate text-sm font-semibold text-fg', !systemPanelOpen && 'pr-10')}>
-          {isEmpty ? 'New Chat' : conversationTitle || 'Chat'}
+        <h1 className={cn('min-w-0 flex-1 truncate text-sm font-semibold text-fg', !systemPanelOpen && 'pe-10')}>
+          {isEmpty ? t('New Chat') : conversationTitle ? <bdi>{conversationTitle}</bdi> : t('Chat')}
         </h1>
         <button
           type="button"
           onClick={toggleSystemPanel}
-          aria-label={systemPanelOpen ? 'Hide system panel' : 'Show system panel'}
+          aria-label={systemPanelOpen ? t('Hide system panel') : t('Show system panel')}
           aria-pressed={systemPanelOpen}
-          title={`${systemPanelOpen ? 'Hide' : 'Show'} system panel (${shortcutLabel('I')})`}
+          title={t(systemPanelOpen ? 'Hide system panel ({1})' : 'Show system panel ({1})', { 1: shortcutLabel('I') })}
           className="inline-flex size-8 items-center justify-center rounded-md text-fg-2 transition-colors hover:bg-fill-1 hover:text-fg"
         >
-          <PanelIcon size={17} aria-hidden="true" />
+          <PanelIcon size={17} aria-hidden="true" className="rtl:-scale-x-100" />
         </button>
       </header>
 
@@ -223,19 +225,19 @@ export function ChatArea() {
           <div className="flex w-full items-center gap-3 rounded-lg border border-line bg-fill-1 px-3 py-2.5 text-sm">
             <Database size={16} className="shrink-0 text-tint" aria-hidden="true" />
             <span className="min-w-0 flex-1 text-fg-2">
-              Connect Gmail, iMessage, Slack and more to get answers grounded in your own data.
+              {t('Connect Gmail, iMessage, Slack and more to get answers grounded in your own data.')}
             </span>
             <button
               type="button"
               onClick={() => navigate('/data-sources')}
               className="shrink-0 rounded-md bg-tint px-3 py-1 text-callout font-medium text-on-tint hover:bg-tint-hover"
             >
-              Connect
+              {t('Connect')}
             </button>
             <button
               type="button"
               onClick={dismissBanner}
-              aria-label="Dismiss"
+              aria-label={t('Dismiss')}
               className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-fg-3 hover:bg-fill-2 hover:text-fg"
             >
               <X size={14} aria-hidden="true" />
@@ -252,24 +254,24 @@ export function ChatArea() {
         {isEmpty ? (
           <div className="flex h-full flex-col items-center justify-center px-6 pb-8 text-center">
             <AppIcon size={56} className="mb-5 shadow-raised" />
-            <h2 className="mb-1.5 text-2xl font-semibold tracking-tight text-fg">{getGreeting()}</h2>
+            <h2 className="mb-1.5 text-2xl font-semibold tracking-tight text-fg">{t(getGreeting())}</h2>
             <p className="mb-6 max-w-md text-sm text-fg-2">
-              Ask anything. ALP answers with your own models and, when you connect them, your own data.
+              {t('Ask anything. ALP answers with your own models and, when you connect them, your own data.')}
             </p>
 
             <button
               type="button"
               onClick={() => setCommandPaletteOpen(true)}
-              className="mb-6 inline-flex items-center gap-2 rounded-full border border-line bg-elevated py-1.5 pr-2 pl-3 text-callout text-fg-2 shadow-sm transition-colors hover:bg-fill-1"
+              className="mb-6 inline-flex items-center gap-2 rounded-full border border-line bg-elevated py-1.5 pe-2 ps-3 text-callout text-fg-2 shadow-sm transition-colors hover:bg-fill-1"
             >
               <Cpu size={14} className="text-tint" aria-hidden="true" />
               {selectedModel ? (
                 <>
                   <span className="font-medium text-fg">{selectedModel}</span>
-                  {host && <span className="text-fg-3">· {host.label}</span>}
+                  {host && <span className="text-fg-3">· {t(host.label)}</span>}
                 </>
               ) : (
-                <span className="font-medium text-fg">Choose a model to start</span>
+                <span className="font-medium text-fg">{t('Choose a model to start')}</span>
               )}
               <Kbd aria-hidden="true">{shortcutLabel('K')}</Kbd>
             </button>
@@ -282,7 +284,7 @@ export function ChatArea() {
                   className="inline-flex items-center gap-2 rounded-lg border border-line px-3.5 py-2 text-sm text-fg-2 transition-colors hover:bg-fill-1 hover:text-fg"
                 >
                   <Database size={15} className="text-fg-3" aria-hidden="true" />
-                  Connect Data Sources
+                  {t('Connect Data Sources')}
                 </button>
               )}
               <button
@@ -291,7 +293,7 @@ export function ChatArea() {
                 className="inline-flex items-center gap-2 rounded-lg border border-line px-3.5 py-2 text-sm text-fg-2 transition-colors hover:bg-fill-1 hover:text-fg"
               >
                 <MessageSquare size={15} className="text-fg-3" aria-hidden="true" />
-                Set Up Messaging Channels
+                {t('Set Up Messaging Channels')}
               </button>
             </div>
           </div>
@@ -332,7 +334,7 @@ export function ChatArea() {
             className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-line bg-elevated px-3 py-1.5 text-callout font-medium text-fg shadow-raised transition-colors hover:bg-fill-1"
           >
             <ArrowDown size={14} aria-hidden="true" />
-            Jump to Latest
+            {t('Jump to Latest')}
           </button>
         </div>
       )}

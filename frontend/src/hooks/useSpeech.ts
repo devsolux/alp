@@ -19,6 +19,17 @@ export function releaseCapture(
   stream?.getTracks().forEach((track) => track.stop());
 }
 
+/**
+ * What to tell the user when transcription fails. `error` from the hook holds an
+ * English message that the caller translates, so the API client's status-only
+ * "Transcription failed: 503" becomes the translatable "Transcription failed". An
+ * explanation from the server is shown as sent.
+ */
+export function transcriptionErrorMessage(err: unknown): string {
+  const message = err instanceof Error ? err.message.trim() : '';
+  return !message || /^Transcription failed(: \d+)?$/.test(message) ? 'Transcription failed' : message;
+}
+
 export function useSpeech() {
   const [state, setState] = useState<SpeechState>('idle');
   const [error, setError] = useState<string | null>(null);
@@ -107,8 +118,7 @@ export function useSpeech() {
           resolve(result.text);
         } catch (err) {
           setState('idle');
-          const msg = err instanceof Error ? err.message : 'Transcription failed';
-          setError(msg);
+          setError(transcriptionErrorMessage(err));
           reject(err);
         }
       };

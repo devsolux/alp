@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { releaseCapture } from '@/hooks/useSpeech';
+import { releaseCapture, transcriptionErrorMessage } from '@/hooks/useSpeech';
+import { translations } from '@/locales/translations';
 
 function fakeStream() {
   const tracks = [{ stop: vi.fn() }, { stop: vi.fn() }];
@@ -44,5 +45,27 @@ describe('releaseCapture', () => {
     releaseCapture(recorder, null);
 
     expect(recorder.stop).not.toHaveBeenCalled();
+  });
+});
+
+describe('transcriptionErrorMessage', () => {
+  it('turns the API client’s status-only failure into a translatable message', () => {
+    const message = transcriptionErrorMessage(new Error('Transcription failed: 503'));
+
+    expect(message).toBe('Transcription failed');
+    expect(translations).toHaveProperty([message]);
+  });
+
+  it.each([new Error(''), new Error('Transcription failed'), 'not an error', undefined])(
+    'falls back to the translatable message for %j',
+    (err) => {
+      expect(transcriptionErrorMessage(err)).toBe('Transcription failed');
+    },
+  );
+
+  it('keeps an explanation from the server as sent', () => {
+    expect(transcriptionErrorMessage(new Error('No speech backend is configured'))).toBe(
+      'No speech backend is configured',
+    );
   });
 });

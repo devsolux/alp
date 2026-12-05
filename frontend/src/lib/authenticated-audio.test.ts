@@ -62,8 +62,16 @@ describe('authenticated audio source lifecycle', () => {
     mocks.apiFetch.mockResolvedValue(new Response(null, { status: 401 }));
     const ready = vi.fn(); const error = vi.fn();
     const dispose = loadAudioSource('/api/digest/audio', ready, error);
-    await vi.waitFor(() => expect(error).toHaveBeenCalledWith('Failed to load audio (401)'));
+    // An English message for the player to translate, with the status as its value.
+    await vi.waitFor(() => expect(error).toHaveBeenCalledWith('Failed to load audio ({1})', { 1: '401' }));
     expect(ready).not.toHaveBeenCalled(); expect(URL.createObjectURL).not.toHaveBeenCalled(); dispose();
+  });
+
+  it('reports a failure without an explanation as the translatable fallback', async () => {
+    mocks.apiFetch.mockRejectedValue(new Error(''));
+    const error = vi.fn(); const dispose = loadAudioSource('/api/digest/audio', vi.fn(), error);
+    await vi.waitFor(() => expect(error).toHaveBeenCalledWith('Failed to load audio'));
+    dispose();
   });
 
   it('reports a rejected destination and suppresses cancellation errors', async () => {

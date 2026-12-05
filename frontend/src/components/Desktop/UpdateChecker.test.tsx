@@ -62,6 +62,12 @@ describe('UpdateChecker banner', () => {
     expect(html).toContain('text-danger');
   });
 
+  it('reports a failure in one sentence, with or without a reason', () => {
+    expect(render({ phase: 'error', error: 'Could not install the update' }))
+      .toContain('>Couldn’t finish the update. Could not install the update</span>');
+    expect(render({ phase: 'error', error: null })).toContain('>Couldn’t finish the update.</span>');
+  });
+
   it('stays hidden after the user chose Later', () => {
     expect(render({ phase: 'available', update: { version: '1.0.1' }, dismissed: true })).toBe('');
   });

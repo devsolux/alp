@@ -1,3 +1,5 @@
+import { useLocale, useTranslation } from '@/lib/i18n';
+import { relativeTime } from '@/lib/locale';
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { Bell, Check, ChevronDown, Clock, ShieldCheck, X } from 'lucide-react';
 import { toast } from 'sonner';
@@ -13,17 +15,9 @@ const TIER_STYLES: Record<string, { label: string; className: string }> = {
   high:    { label: 'High risk',    className: 'bg-danger/12 text-danger' },
 };
 
-function timeAgo(iso: string): string {
-  const diff = Date.now() - new Date(iso).getTime();
-  const m = Math.floor(diff / 60000);
-  if (m < 1) return 'just now';
-  if (m < 60) return `${m}m ago`;
-  const h = Math.floor(m / 60);
-  if (h < 24) return `${h}h ago`;
-  return `${Math.floor(h / 24)}d ago`;
-}
-
 export function ApprovalBell() {
+  const t = useTranslation();
+  const locale = useLocale();
   const [approvals, setApprovals] = useState<PendingApproval[]>([]);
   const [open, setOpen] = useState(false);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
@@ -73,8 +67,8 @@ export function ApprovalBell() {
       await (approve ? approveAction(id) : denyAction(id));
       setApprovals(prev => prev.filter(a => a.id !== id));
     } catch (err) {
-      toast.error(approve ? 'Couldn’t approve the action.' : 'Couldn’t deny the action.', {
-        description: err instanceof Error && err.message ? err.message : 'Check that the ALP server is running, then try again.',
+      toast.error(t(approve ? 'Couldn’t approve the action.' : 'Couldn’t deny the action.'), {
+        description: err instanceof Error && err.message ? err.message : t('Check that the ALP server is running, then try again.'),
       });
     } finally {
       setProcessing(p => ({ ...p, [id]: false }));
@@ -84,16 +78,16 @@ export function ApprovalBell() {
   const count = approvals.length;
 
   return (
-    <div ref={containerRef} className="fixed top-2 right-12 z-40">
+    <div ref={containerRef} className="fixed top-2 end-12 z-40">
       <button
         ref={triggerRef}
         type="button"
         onClick={() => setOpen(o => !o)}
-        aria-label={count > 0 ? `Agent approvals, ${count} waiting` : 'Agent approvals'}
+        aria-label={count > 0 ? t('Agent approvals, {1} waiting', { 1: count }) : t('Agent approvals')}
         aria-expanded={open}
         aria-controls={open ? panelId : undefined}
         aria-haspopup="dialog"
-        title="Agent approvals"
+        title={t('Agent approvals')}
         className={cn(
           'relative inline-flex size-8 items-center justify-center rounded-md transition-colors',
           open ? 'bg-fill-2 text-fg' : count > 0 ? 'text-fg hover:bg-fill-1' : 'text-fg-2 hover:bg-fill-1 hover:text-fg',
@@ -103,9 +97,9 @@ export function ApprovalBell() {
         {count > 0 && (
           <span
             aria-hidden="true"
-            className="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-danger px-1 text-footnote leading-none font-semibold text-canvas tabular-nums"
+            className="absolute -top-0.5 -end-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-danger px-1 text-footnote leading-none font-semibold text-canvas tabular-nums"
           >
-            {count > 99 ? '99+' : count}
+            {count > 99 ? '99+' : count.toLocaleString(locale)}
           </span>
         )}
       </button>
@@ -114,13 +108,13 @@ export function ApprovalBell() {
         <div
           id={panelId}
           role="dialog"
-          aria-label="Agent approvals"
-          className="absolute top-full right-0 mt-1.5 flex max-h-[min(500px,75vh)] w-[min(360px,calc(100vw-2rem))] flex-col overflow-hidden rounded-xl bg-elevated shadow-overlay ring-1 ring-line"
+          aria-label={t('Agent approvals')}
+          className="absolute top-full end-0 mt-1.5 flex max-h-[min(500px,75vh)] w-[min(360px,calc(100vw-2rem))] flex-col overflow-hidden rounded-xl bg-elevated shadow-overlay ring-1 ring-line"
         >
           <div className="flex shrink-0 items-center justify-between border-b border-line px-4 py-3">
-            <h2 className="text-sm font-semibold text-fg">Agent Approvals</h2>
+            <h2 className="text-sm font-semibold text-fg">{t('Agent Approvals')}</h2>
             {count > 0 && (
-              <span className="text-footnote font-medium text-fg-2">{count} waiting</span>
+              <span className="text-footnote font-medium text-fg-2">{t('Waiting: {1}', { 1: count })}</span>
             )}
           </div>
 
@@ -128,8 +122,8 @@ export function ApprovalBell() {
             {count === 0 ? (
               <div className="flex flex-col items-center justify-center gap-2 px-6 py-10 text-center">
                 <ShieldCheck size={26} className="text-fg-3" aria-hidden="true" />
-                <p className="text-sm font-medium text-fg">Nothing to approve</p>
-                <p className="text-xs text-fg-2">When an agent wants to do something that needs your OK, it waits here.</p>
+                <p className="text-sm font-medium text-fg">{t('Nothing to approve')}</p>
+                <p className="text-xs text-fg-2">{t('When an agent wants to do something that needs your OK, it waits here.')}</p>
               </div>
             ) : (
               <ul>
@@ -148,11 +142,11 @@ export function ApprovalBell() {
                         </span>
                         <div className="flex shrink-0 items-center gap-2">
                           <span className={cn('rounded px-1.5 py-0.5 text-footnote font-medium', tier.className)}>
-                            {tier.label}
+                            {t(tier.label)}
                           </span>
                           <span className="flex items-center gap-1 text-footnote text-fg-3">
                             <Clock size={11} aria-hidden="true" />
-                            {timeAgo(action.created_at)}
+                            {relativeTime(Date.parse(action.created_at), locale)}
                           </span>
                         </div>
                       </div>
@@ -168,7 +162,7 @@ export function ApprovalBell() {
                           onClick={() => setExpanded(e => ({ ...e, [action.id]: !e[action.id] }))}
                         >
                           <ChevronDown size={12} aria-hidden="true" className={cn('transition-transform', isExpanded && 'rotate-180')} />
-                          {isExpanded ? 'Hide Details' : 'Show Details'}
+                          {isExpanded ? t('Hide Details') : t('Show Details')}
                         </button>
                       )}
 
@@ -186,21 +180,21 @@ export function ApprovalBell() {
                           type="button"
                           onClick={() => decide(action.id, false)}
                           disabled={isLoading}
-                          aria-label={`Deny ${action.action_type}`}
+                          aria-label={t('Deny {1}', { 1: action.action_type })}
                           className="flex h-8 flex-1 items-center justify-center gap-1.5 rounded-md border border-line text-xs font-semibold text-fg transition-colors hover:bg-fill-1 disabled:opacity-50"
                         >
                           <X size={13} aria-hidden="true" />
-                          Deny
+                          {t('Deny')}
                         </button>
                         <button
                           type="button"
                           onClick={() => decide(action.id, true)}
                           disabled={isLoading}
-                          aria-label={`Approve ${action.action_type}`}
+                          aria-label={t('Approve {1}', { 1: action.action_type })}
                           className="flex h-8 flex-1 items-center justify-center gap-1.5 rounded-md bg-tint text-xs font-semibold text-on-tint transition-colors hover:bg-tint-hover disabled:opacity-50"
                         >
                           <Check size={13} aria-hidden="true" />
-                          Approve
+                          {t('Approve')}
                         </button>
                       </div>
                     </li>

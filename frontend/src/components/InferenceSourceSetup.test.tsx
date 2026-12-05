@@ -1,5 +1,5 @@
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   CustomEndpointSetup,
   InferenceRecoveryButton,
@@ -9,6 +9,10 @@ import {
   persistAndStartInferenceSource,
   type InferenceSourceSubmission,
 } from './InferenceSourceSetup';
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 describe('first-run inference source navigation', () => {
   it('requires a second, explicit confirmation before local setup', () => {
@@ -40,6 +44,24 @@ describe('first-run inference source navigation', () => {
     expect(html).toContain('Going back leaves Ollama stopped');
     expect(html).toContain('Use Ollama and Continue');
     expect(html).toContain('Back');
+  });
+
+  // Regression: the back button's default label was a raw English 'Back'.
+  it('labels the back button in the interface language', async () => {
+    vi.resetModules();
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => key === 'alp-settings' ? JSON.stringify({ language: 'tr' }) : null,
+    });
+    const [{ LanguageProvider }, { OllamaConsent: TurkishConsent }] = await Promise.all([
+      import('@/lib/i18n'),
+      import('./InferenceSourceSetup'),
+    ]);
+    const html = renderToStaticMarkup(
+      <LanguageProvider><TurkishConsent onBack={vi.fn()} onConfirm={vi.fn()} /></LanguageProvider>,
+    );
+
+    expect(html).toMatch(/<button type="button"[^>]*><svg[^>]*>.*?<\/svg>Geri<\/button>/);
+    expect(html).not.toContain('>Back<');
   });
 
   it('requires endpoint coordinates and keeps an explicit cancel control', () => {

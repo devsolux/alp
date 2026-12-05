@@ -6,6 +6,10 @@ vi.mock('../../lib/store', () => ({
     selector({ settings: { voiceOutputEnabled: true } }),
 }));
 vi.mock('../../hooks/useTts', () => ({ useTts: vi.fn() }));
+// Marks every translated string, so the test sees which text went through t().
+vi.mock('@/lib/i18n', () => ({
+  useTranslation: () => Object.assign((english: string) => `[t] ${english}`, { plural: () => '' }),
+}));
 
 import { useTts } from '../../hooks/useTts';
 import { SpeakMessageButton } from './SpeakMessageButton';
@@ -32,7 +36,9 @@ describe('read-aloud feedback', () => {
     );
 
     expect(failed).toContain('role="alert"');
-    expect(failed).toContain('Playback failed');
+    // The store keeps English; the message is translated where it is shown.
+    expect(failed).toContain('title="[t] Playback failed"');
+    expect(failed).toMatch(/role="alert"[^>]*>\[t\] Playback failed</);
     expect(other).not.toContain('Playback failed');
   });
 });

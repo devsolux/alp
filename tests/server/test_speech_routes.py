@@ -87,6 +87,37 @@ def test_transcribe_endpoint_offloads_backend_work(client, mock_speech_backend):
     assert response.json()["text"] == "Offloaded"
 
 
+@pytest.mark.parametrize(
+    ("configured", "requested", "expected"),
+    [("de", None, "de"), ("tr", "  ", "tr"), ("de", " ar ", "ar"), ("", None, None)],
+)
+def test_transcribe_language(
+    client, app_with_speech, mock_speech_backend, configured, requested, expected
+):
+    app_with_speech.state.config = SimpleNamespace(
+        speech=SimpleNamespace(language=configured)
+    )
+    response = client.post(
+        "/v1/speech/transcribe",
+        files={"file": ("test.wav", b"recording", "audio/wav")},
+        data={"language": requested} if requested is not None else {},
+    )
+    assert response.status_code == 200
+    assert mock_speech_backend.transcribe.call_args.kwargs["language"] == expected
+
+
+def test_transcribe_rejects_a_file_in_the_language_field(client, mock_speech_backend):
+    response = client.post(
+        "/v1/speech/transcribe",
+        files={
+            "file": ("test.wav", b"recording", "audio/wav"),
+            "language": ("code.txt", b"de", "text/plain"),
+        },
+    )
+    assert response.status_code == 400
+    mock_speech_backend.transcribe.assert_not_called()
+
+
 def test_transcribe_endpoint_forwards_hotwords(client, mock_speech_backend):
     """The optional wake-word hint reaches the backend."""
     mock_speech_backend.supports_hotwords = True

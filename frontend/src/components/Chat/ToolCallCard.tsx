@@ -1,8 +1,10 @@
+import { useLocale, useTranslation } from '@/lib/i18n';
 import { useId, useState } from 'react';
 import { ChevronRight, Loader2, CheckCircle2, XCircle } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import type { ToolCallInfo } from '../../types';
 import { serializeToolCallArguments } from '../../lib/tool-call';
+import { formatDuration } from './XRayFooter';
 
 interface Props {
   toolCall: ToolCallInfo;
@@ -34,6 +36,8 @@ function previewArgs(raw: string): string {
 }
 
 export function ToolCallCard({ toolCall }: Props) {
+  const t = useTranslation();
+  const locale = useLocale();
   const [expanded, setExpanded] = useState(false);
   const detailsId = useId();
   const config = statusConfig[toolCall.status];
@@ -50,15 +54,15 @@ export function ToolCallCard({ toolCall }: Props) {
         onClick={() => setExpanded(!expanded)}
         aria-expanded={expanded}
         aria-controls={detailsId}
-        className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left transition-colors hover:bg-fill-2"
+        className="flex w-full items-center gap-2 px-2.5 py-1.5 text-start transition-colors hover:bg-fill-2"
       >
         <ChevronRight
           size={12}
           aria-hidden="true"
-          className={cn('shrink-0 text-fg-3 transition-transform', expanded && 'rotate-90')}
+          className={cn('shrink-0 text-fg-3 transition-transform', expanded ? 'rotate-90' : 'rtl:-scale-x-100')}
         />
         <StatusIcon size={13} aria-hidden="true" className={cn('shrink-0', config.className)} />
-        <span className="sr-only">{`${config.label}: `}</span>
+        <span className="sr-only">{`${t(config.label)}: `}</span>
         <span className="shrink-0 font-mono font-medium text-fg">{toolCall.tool}</span>
         {preview && !expanded && (
           <span className="truncate font-mono text-footnote text-fg-3">
@@ -70,9 +74,7 @@ export function ToolCallCard({ toolCall }: Props) {
         {toolCall.latency != null && (
           <span className="shrink-0 text-footnote text-fg-3 tabular-nums">
             <span className="sr-only">, </span>
-            {toolCall.latency < 1000
-              ? `${Math.round(toolCall.latency)}ms`
-              : `${(toolCall.latency / 1000).toFixed(1)}s`}
+            {formatDuration(toolCall.latency, locale)}
           </span>
         )}
       </button>
@@ -80,7 +82,7 @@ export function ToolCallCard({ toolCall }: Props) {
         <div id={detailsId} className="border-t border-line-subtle px-2.5 pt-0.5 pb-2">
           {argumentsText && (
             <div className="mt-1.5">
-              <div className="mb-1 text-footnote font-medium text-fg-3">Arguments</div>
+              <div className="mb-1 text-footnote font-medium text-fg-3">{t('Arguments')}</div>
               <pre className="max-h-[120px] overflow-auto rounded-md bg-code p-2 font-mono text-footnote whitespace-pre-wrap break-all text-fg-2">
                 {formatJson(argumentsText)}
               </pre>
@@ -88,7 +90,7 @@ export function ToolCallCard({ toolCall }: Props) {
           )}
           {toolCall.result && (
             <div className="mt-1.5">
-              <div className="mb-1 text-footnote font-medium text-fg-3">Result</div>
+              <div className="mb-1 text-footnote font-medium text-fg-3">{t('Result')}</div>
               <pre className="max-h-[180px] overflow-auto rounded-md bg-code p-2 font-mono text-footnote whitespace-pre-wrap break-words text-fg-2">
                 {toolCall.result}
               </pre>

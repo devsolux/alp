@@ -1011,7 +1011,12 @@ async def transcribe_speech(request: Request):
         raise HTTPException(status_code=400, detail="Missing 'file' field")
 
     audio_bytes = await audio_file.read()
-    language = form.get("language")
+    raw_language = form.get("language")
+    if raw_language is not None and not isinstance(raw_language, str):
+        raise HTTPException(status_code=400, detail="'language' must be text")
+    config = getattr(request.app.state, "config", None)
+    configured_language = getattr(getattr(config, "speech", None), "language", "")
+    language = (raw_language or "").strip() or configured_language.strip()
     raw_hotwords = form.get("hotwords")
     if raw_hotwords is not None and not isinstance(raw_hotwords, str):
         raise HTTPException(status_code=400, detail="'hotwords' must be text")

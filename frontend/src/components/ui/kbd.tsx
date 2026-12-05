@@ -6,6 +6,7 @@ import { cn } from "@/lib/utils"
 function Kbd({ className, ...props }: React.ComponentProps<"kbd">) {
   return (
     <kbd
+      dir="ltr"
       data-slot="kbd"
       className={cn(
         "inline-flex h-5 min-w-5 items-center justify-center rounded-[5px] border border-line bg-fill-1 px-1 font-sans text-footnote font-medium text-fg-2 tabular-nums",

@@ -1,3 +1,4 @@
+import { useTranslation } from '@/lib/i18n';
 import { useState, useMemo, useEffect, useId } from 'react';
 import { useNavigate } from 'react-router';
 import {
@@ -25,8 +26,8 @@ const GITHUB_BASE =
 
 interface Platform {
   id: string;
+  /** The English source of the platform's name, translated where it is shown. */
   label: string;
-  shortLabel: string;
   file: string;
   icon: typeof Apple;
 }
@@ -35,35 +36,30 @@ const PLATFORMS: Platform[] = [
   {
     id: 'mac-arm',
     label: 'macOS (Apple Silicon)',
-    shortLabel: 'macOS (Apple Silicon)',
     file: 'ALP_universal.dmg',
     icon: Apple,
   },
   {
     id: 'mac-intel',
     label: 'macOS (Intel)',
-    shortLabel: 'macOS (Intel)',
     file: 'ALP_universal.dmg',
     icon: Apple,
   },
   {
     id: 'windows',
     label: 'Windows (64-bit)',
-    shortLabel: 'Windows (64-bit)',
     file: 'ALP_x64-setup.exe',
     icon: Monitor,
   },
   {
     id: 'linux-deb',
     label: 'Linux (DEB)',
-    shortLabel: 'Linux (DEB)',
     file: 'ALP_amd64.deb',
     icon: Terminal,
   },
   {
     id: 'linux-rpm',
     label: 'Linux (RPM)',
-    shortLabel: 'Linux (RPM)',
     file: 'ALP_x86_64.rpm',
     icon: Terminal,
   },
@@ -108,7 +104,8 @@ function detectPlatform(): string {
 const PRIMARY_ACTION_CLASS =
   'inline-flex cursor-pointer items-center gap-2.5 rounded-xl bg-tint px-6 py-3 text-sm font-medium text-on-tint transition-colors hover:bg-tint-hover motion-reduce:transition-none';
 
-function CodeBlock({ code, label = 'Copy commands' }: { code: string; label?: string }) {
+function CodeBlock({ code, label }: { code: string; label: string }) {
+  const t = useTranslation();
   const [copied, setCopied] = useState(false);
 
   const handleCopy = () => {
@@ -121,7 +118,7 @@ function CodeBlock({ code, label = 'Copy commands' }: { code: string; label?: st
   };
 
   return (
-    <div className="group relative overflow-x-auto rounded-lg bg-fill-2 px-4 py-3 pr-12 font-mono text-sm text-fg">
+    <div className="group relative overflow-x-auto rounded-lg bg-fill-2 px-4 py-3 pe-12 font-mono text-sm text-fg">
       <pre className="break-all whitespace-pre-wrap select-text">{code}</pre>
       {/* Hidden until hover, but always shown on focus and on touch screens. */}
       <button
@@ -129,11 +126,11 @@ function CodeBlock({ code, label = 'Copy commands' }: { code: string; label?: st
         onClick={handleCopy}
         aria-label={label}
         title={label}
-        className="absolute top-2 right-2 cursor-pointer rounded-md bg-fill-1 p-1.5 text-fg-2 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 hover:text-fg focus-visible:opacity-100 pointer-coarse:opacity-100 motion-reduce:transition-none"
+        className="absolute top-2 end-2 cursor-pointer rounded-md bg-fill-1 p-1.5 text-fg-2 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 hover:text-fg focus-visible:opacity-100 pointer-coarse:opacity-100 motion-reduce:transition-none"
       >
         {copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
       </button>
-      <span role="status" className="sr-only">{copied ? 'Copied' : ''}</span>
+      <span role="status" className="sr-only">{copied ? t('Copied') : ''}</span>
     </div>
   );
 }
@@ -161,7 +158,7 @@ function Section({
           onClick={() => setOpen(!open)}
           aria-expanded={open}
           aria-controls={open ? panelId : undefined}
-          className={`flex w-full cursor-pointer items-center gap-3 px-5 py-4 text-left transition-colors hover:bg-fill-1 motion-reduce:transition-none ${open ? 'bg-fill-1' : 'bg-elevated'}`}
+          className={`flex w-full cursor-pointer items-center gap-3 px-5 py-4 text-start transition-colors hover:bg-fill-1 motion-reduce:transition-none ${open ? 'bg-fill-1' : 'bg-elevated'}`}
         >
           <span
             aria-hidden="true"
@@ -170,7 +167,7 @@ function Section({
             <Icon size={16} />
           </span>
           <span className="flex-1 text-sm font-medium text-fg">{title}</span>
-          <Chevron size={16} aria-hidden="true" className="text-fg-3" />
+          <Chevron size={16} aria-hidden="true" className={`text-fg-3 ${open ? '' : 'rtl:-scale-x-100'}`} />
         </button>
       </h2>
       {open && (
@@ -193,9 +190,10 @@ function Hero({ title, children }: { title: string; children: React.ReactNode })
 }
 
 function VersionBadge() {
+  const t = useTranslation();
   return (
     <span className="inline-block rounded-full bg-fill-2 px-2.5 py-1 font-mono text-xs text-fg-2">
-      Version {__APP_VERSION__}
+      {t('Version {1}', { 1: __APP_VERSION__ })}
     </span>
   );
 }
@@ -204,6 +202,7 @@ function VersionBadge() {
 // Hosted view: visitor on a deployed website
 // ---------------------------------------------------------------------------
 function HostedView() {
+  const t = useTranslation();
   const navigate = useNavigate();
   const [healthy, setHealthy] = useState<boolean | null>(null);
 
@@ -214,30 +213,29 @@ function HostedView() {
   return (
     <Hero title="ALP">
       <p className="mx-auto mb-6 max-w-md text-sm leading-relaxed text-fg-2">
-        Private AI that runs on your hardware. Chat, tools, agents, and
-        energy profiling &mdash; no cloud required.
+        {t('Private AI that runs on your hardware. Chat, tools, agents, and energy profiling — no cloud required.')}
       </p>
 
       <div role="status">
         {healthy === true && (
           <div className="flex items-center justify-center gap-2 text-sm text-positive">
             <CheckCircle2 size={16} aria-hidden="true" />
-            <span>The server is running.</span>
+            <span>{t('The server is running.')}</span>
           </div>
         )}
         {healthy === false && (
           <div className="mt-4 inline-flex items-center gap-2 rounded-lg bg-danger/10 px-4 py-2 text-sm text-danger">
-            The ALP server isn’t responding. If it’s still starting, wait a moment and reload this page.
+            {t('The ALP server isn’t responding. If it’s still starting, wait a moment and reload this page.')}
           </div>
         )}
-        {healthy === null && <div className="text-sm text-fg-2">Checking the server…</div>}
+        {healthy === null && <div className="text-sm text-fg-2">{t('Checking the server…')}</div>}
       </div>
 
       {healthy === true && (
         <button type="button" onClick={() => navigate('/')} className={`mt-4 ${PRIMARY_ACTION_CLASS}`}>
           <MessageSquare size={18} aria-hidden="true" />
-          Start Chatting
-          <ArrowRight size={16} aria-hidden="true" />
+          {t('Start Chatting')}
+          <ArrowRight size={16} aria-hidden="true" className="rtl:-scale-x-100" />
         </button>
       )}
     </Hero>
@@ -248,14 +246,14 @@ function HostedView() {
 // Desktop view: running in the Tauri app
 // ---------------------------------------------------------------------------
 function DesktopView() {
+  const t = useTranslation();
   const navigate = useNavigate();
 
   return (
     <>
-      <Hero title="ALP Desktop">
+      <Hero title={t('ALP Desktop')}>
         <p className="mx-auto mb-4 max-w-md text-sm leading-relaxed text-fg-2">
-          Your local AI is ready. Everything runs on your device &mdash; no
-          data leaves your machine.
+          {t('Your local AI is ready. Everything runs on your device — no data leaves your machine.')}
         </p>
         <VersionBadge />
       </Hero>
@@ -263,20 +261,18 @@ function DesktopView() {
       <div className="mb-8 rounded-xl border border-line bg-elevated p-6 text-center">
         <div className="mb-2 flex items-center justify-center gap-2 text-positive">
           <CheckCircle2 size={18} aria-hidden="true" />
-          <span className="text-sm font-medium">All systems running</span>
+          <span className="text-sm font-medium">{t('All systems running')}</span>
         </div>
-        <p className="mb-5 text-xs text-fg-2">
-          Ollama inference engine, API server, and AI model are active.
-        </p>
+        <p className="mb-5 text-xs text-fg-2">{t('Ollama inference engine, API server, and AI model are active.')}</p>
         <button type="button" onClick={() => navigate('/')} className={PRIMARY_ACTION_CLASS}>
           <MessageSquare size={18} aria-hidden="true" />
-          Start Chatting
-          <ArrowRight size={16} aria-hidden="true" />
+          {t('Start Chatting')}
+          <ArrowRight size={16} aria-hidden="true" className="rtl:-scale-x-100" />
         </button>
       </div>
 
       <div className="mb-8 flex flex-col gap-3">
-        <Section icon={Keyboard} title="Keyboard Shortcuts" defaultOpen>
+        <Section icon={Keyboard} title={t('Keyboard Shortcuts')} defaultOpen>
           <KeyboardShortcutList desktop />
         </Section>
       </div>
@@ -288,6 +284,7 @@ function DesktopView() {
 // Self-hosted view: running on localhost (manual setup)
 // ---------------------------------------------------------------------------
 function SelfHostedView() {
+  const t = useTranslation();
   const detectedId = useMemo(() => detectPlatform(), []);
   const primary = PLATFORMS.find((p) => p.id === detectedId) || PLATFORMS[0];
   const others = PLATFORMS.filter((p) => p.id !== primary.id);
@@ -296,8 +293,7 @@ function SelfHostedView() {
     <>
       <Hero title="ALP">
         <p className="mx-auto mb-4 max-w-md text-sm leading-relaxed text-fg-2">
-          Private AI that runs on your hardware. Chat, tools, agents, and
-          energy profiling &mdash; no cloud required.
+          {t('Private AI that runs on your hardware. Chat, tools, agents, and energy profiling — no cloud required.')}
         </p>
         <VersionBadge />
       </Hero>
@@ -307,28 +303,24 @@ function SelfHostedView() {
         <div className="rounded-xl border border-line bg-elevated p-8 text-center">
           <div className="mb-1 flex items-center justify-center gap-2">
             <Monitor size={18} aria-hidden="true" className="text-fg-2" />
-            <h2 id="get-started-desktop" className="text-base font-semibold text-fg">
-              Desktop App
-            </h2>
+            <h2 id="get-started-desktop" className="text-base font-semibold text-fg">{t('Desktop App')}</h2>
           </div>
-          <p className="mb-6 text-xs text-fg-2">
-            One-click install. Bundles Ollama and the server &mdash; no setup required.
-          </p>
+          <p className="mb-6 text-xs text-fg-2">{t('One-click install. Bundles Ollama and the server — no setup required.')}</p>
 
           <a href={`${GITHUB_BASE}/${primary.file}`} className={PRIMARY_ACTION_CLASS}>
             <Download size={18} aria-hidden="true" />
-            Download for {primary.label}
+            {t('Download for {1}', { 1: t(primary.label) })}
           </a>
 
           <div className="mt-4 flex flex-wrap items-center justify-center gap-x-4 gap-y-1">
-            <span className="text-xs text-fg-2">Or</span>
+            <span className="text-xs text-fg-2">{t('Or')}</span>
             {others.map((p) => (
               <a
                 key={p.id}
                 href={`${GITHUB_BASE}/${p.file}`}
                 className="text-xs text-fg-2 underline underline-offset-2 transition-colors hover:text-tint motion-reduce:transition-none"
               >
-                {p.shortLabel}
+                {t(p.label)}
               </a>
             ))}
           </div>
@@ -337,36 +329,26 @@ function SelfHostedView() {
 
       {/* CLI + Browser sections */}
       <div className="mb-10 flex flex-col gap-3">
-        <Section icon={Terminal} title="Command Line (macOS / Linux)" defaultOpen>
-          <p className="text-xs text-fg-2">
-            Clone and install (Python 3.13+ required):
-          </p>
-          <CodeBlock code={"git clone https://github.com/devsolux/alp.git\ncd alp\nuv sync"} label="Copy install commands" />
-          <p className="mt-1 text-xs text-fg-2">
-            Then get started:
-          </p>
-          <CodeBlock code={"alp init\nalp doctor\nalp chat"} label="Copy first-run commands" />
+        <Section icon={Terminal} title={t('Command Line (macOS / Linux)')} defaultOpen>
+          <p className="text-xs text-fg-2">{t('Clone and install (Python 3.13+ required):')}</p>
+          <CodeBlock code={"git clone https://github.com/devsolux/alp.git\ncd alp\nuv sync"} label={t('Copy install commands')} />
+          <p className="mt-1 text-xs text-fg-2">{t('Then get started:')}</p>
+          <CodeBlock code={"alp init\nalp doctor\nalp chat"} label={t('Copy first-run commands')} />
         </Section>
 
-        <Section icon={Globe} title="Browser App (Self-Hosted)">
+        <Section icon={Globe} title={t('Browser App (Self-Hosted)')}>
+          <p className="text-xs text-fg-2">{t('Launch the API server to get the full UI in your browser:')}</p>
+          <CodeBlock code={"git clone https://github.com/devsolux/alp.git\ncd alp\nuv sync --extra desktop\nalp serve --port 8000"} label={t('Copy server commands')} />
           <p className="text-xs text-fg-2">
-            Launch the API server to get the full UI in your browser:
-          </p>
-          <CodeBlock code={"git clone https://github.com/devsolux/alp.git\ncd alp\nuv sync --extra desktop\nalp serve --port 8000"} label="Copy server commands" />
-          <p className="text-xs text-fg-2">
-            The chat, dashboard, energy profiling, and cost comparison all run
-            locally on your machine.
+            {t('The chat, dashboard, energy profiling, and cost comparison all run locally on your machine.')}
           </p>
         </Section>
 
-        <Section icon={Globe} title="Docker (Cloud / VPS Deploy)">
+        <Section icon={Globe} title={t('Docker (Cloud / VPS Deploy)')}>
+          <p className="text-xs text-fg-2">{t('Deploy with Docker Compose for a zero-setup hosted instance:')}</p>
+          <CodeBlock code={"git clone https://github.com/devsolux/alp.git\ncd alp\ndocker compose -f deploy/docker/docker-compose.yml up -d"} label={t('Copy Docker commands')} />
           <p className="text-xs text-fg-2">
-            Deploy with Docker Compose for a zero-setup hosted instance:
-          </p>
-          <CodeBlock code={"git clone https://github.com/devsolux/alp.git\ncd alp\ndocker compose -f deploy/docker/docker-compose.yml up -d"} label="Copy Docker commands" />
-          <p className="text-xs text-fg-2">
-            This starts both the API server and Ollama. The web UI is bundled and
-            served automatically at port 8000.
+            {t('This starts both the API server and Ollama. The web UI is bundled and served automatically at port 8000.')}
           </p>
         </Section>
       </div>
@@ -375,22 +357,20 @@ function SelfHostedView() {
       <section aria-labelledby="get-started-requirements" className="rounded-xl border border-line bg-fill-1 px-6 py-5">
         <div className="mb-3 flex items-center gap-2">
           <Cpu size={14} aria-hidden="true" className="text-fg-2" />
-          <h2 id="get-started-requirements" className="text-sm font-semibold text-fg">
-            System Requirements
-          </h2>
+          <h2 id="get-started-requirements" className="text-sm font-semibold text-fg">{t('System Requirements')}</h2>
         </div>
         <dl className="grid grid-cols-1 gap-3 text-xs text-fg-2 sm:grid-cols-3">
           <div>
-            <dt className="mb-0.5 font-medium text-fg">Desktop App</dt>
-            <dd>No prerequisites &mdash; everything is bundled</dd>
+            <dt className="mb-0.5 font-medium text-fg">{t('Desktop App')}</dt>
+            <dd>{t('No prerequisites — everything is bundled')}</dd>
           </div>
           <div>
-            <dt className="mb-0.5 font-medium text-fg">CLI / Self-Hosted</dt>
-            <dd>Python 3.13+ and an inference engine (Ollama recommended)</dd>
+            <dt className="mb-0.5 font-medium text-fg">{t('CLI / Self-Hosted')}</dt>
+            <dd>{t('Python 3.13+ and an inference engine (Ollama recommended)')}</dd>
           </div>
           <div>
-            <dt className="mb-0.5 font-medium text-fg">Memory</dt>
-            <dd>8 GB+ RAM recommended</dd>
+            <dt className="mb-0.5 font-medium text-fg">{t('Memory')}</dt>
+            <dd>{t('8 GB+ RAM recommended')}</dd>
           </div>
         </dl>
       </section>

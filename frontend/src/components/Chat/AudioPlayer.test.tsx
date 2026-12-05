@@ -27,6 +27,8 @@ describe('AudioPlayer', () => {
     expect(html).toContain('0:00');
     expect(html).toContain('--:--');
     expect(html).toContain('button');
+    expect(html).toContain('aria-label="Loading audio…"');
+    expect(html).toContain('aria-valuetext="0:00 of unknown length"');
   });
 
   it('renders audio element immediately when given a blob URL', () => {

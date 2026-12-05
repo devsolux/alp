@@ -1,3 +1,4 @@
+import { useLocale, useTranslation } from '@/lib/i18n';
 import { useState, useEffect, useCallback } from 'react';
 import {
   Zap,
@@ -33,6 +34,12 @@ const CLOUD_PRICING = [
 ];
 
 export function SystemPanel() {
+  const t = useTranslation();
+  const locale = useLocale();
+  const count = new Intl.NumberFormat(locale);
+  const compact = new Intl.NumberFormat(locale, { notation: 'compact', maximumFractionDigits: 1 });
+  const oneDecimal = new Intl.NumberFormat(locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+  const usd = new Intl.NumberFormat(locale, { style: 'currency', currency: 'USD', maximumFractionDigits: 4 });
   const savings = useAppStore((s) => s.savings);
   const toggleSystemPanel = useAppStore((s) => s.toggleSystemPanel);
   const liveEnergy = useAppStore((s) => s.liveEnergy);
@@ -73,18 +80,18 @@ export function SystemPanel() {
 
   return (
     <aside
-      aria-label="System"
-      className="flex h-full w-[280px] min-w-[280px] flex-col overflow-y-auto border-l border-line bg-canvas"
+      aria-label={t('System')}
+      className="flex h-full w-[280px] min-w-[280px] flex-col overflow-y-auto border-s border-line bg-canvas"
     >
       {/* Header */}
       <div className="flex h-12 shrink-0 items-center justify-between border-b border-line-subtle px-4">
-        <h2 className="text-sm font-semibold text-fg">System</h2>
+        <h2 className="text-sm font-semibold text-fg">{t('System')}</h2>
         <button
           type="button"
           onClick={toggleSystemPanel}
           className="inline-flex size-7 items-center justify-center rounded-md text-fg-3 transition-colors hover:bg-fill-1 hover:text-fg"
-          title="Close panel"
-          aria-label="Close system panel"
+          title={t('Close panel')}
+          aria-label={t('Close system panel')}
         >
           <X size={15} aria-hidden="true" />
         </button>
@@ -93,40 +100,34 @@ export function SystemPanel() {
       <div className="flex flex-col gap-4 p-4">
         {/* Session Stats */}
         <section>
-          <h3 className="mb-2 text-footnote font-semibold text-fg-2">
-            Session
-          </h3>
+          <h3 className="mb-2 text-footnote font-semibold text-fg-2">{t('Session')}</h3>
           <div className="grid grid-cols-2 gap-2">
-            <MiniStat icon={Hash} label="Requests" value={String(savings?.total_calls ?? telemetry?.total_requests ?? 0)} />
-            <MiniStat icon={Hash} label="Output Tokens" value={formatNumber(savings?.total_completion_tokens ?? telemetry?.total_tokens ?? 0)} />
+            <MiniStat icon={Hash} label={t('Requests')} value={count.format(savings?.total_calls ?? telemetry?.total_requests ?? 0)} />
+            <MiniStat icon={Hash} label={t('Output Tokens')} value={compact.format(savings?.total_completion_tokens ?? telemetry?.total_tokens ?? 0)} />
           </div>
         </section>
 
         {/* Device */}
         <section>
-          <h3 className="mb-2 text-footnote font-semibold text-fg-2">
-            Device
-          </h3>
+          <h3 className="mb-2 text-footnote font-semibold text-fg-2">{t('Device')}</h3>
           <div className="grid grid-cols-2 gap-2">
             {energy?.cpu_temp_c != null && (
-              <MiniStat icon={Thermometer} label="CPU Temp" value={String(Math.round(energy.cpu_temp_c))} unit="°C" />
+              <MiniStat icon={Thermometer} label={t('CPU Temp')} value={count.format(Math.round(energy.cpu_temp_c))} unit={t('{1} °C')} />
             )}
             {energy?.gpu_temp_c != null && (
-              <MiniStat icon={Thermometer} label="GPU Temp" value={String(Math.round(energy.gpu_temp_c))} unit="°C" />
+              <MiniStat icon={Thermometer} label={t('GPU Temp')} value={count.format(Math.round(energy.gpu_temp_c))} unit={t('{1} °C')} />
             )}
             <MiniStat
               icon={Zap}
-              label="Power"
-              value={(liveEnergy?.power_w ?? energy?.avg_power_w ?? 0).toFixed(1)}
-              unit="W"
+              label={t('Power')}
+              value={oneDecimal.format(liveEnergy?.power_w ?? energy?.avg_power_w ?? 0)}
+              unit={t('{1} W')}
             />
             <MiniStat
               icon={Activity}
-              label="Energy"
-              value={(
-                ((liveEnergy?.energy_j ?? energy?.total_energy_j ?? 0) / 1000)
-              ).toFixed(1)}
-              unit="kJ"
+              label={t('Energy')}
+              value={oneDecimal.format((liveEnergy?.energy_j ?? energy?.total_energy_j ?? 0) / 1000)}
+              unit={t('{1} kJ')}
             />
           </div>
         </section>
@@ -134,18 +135,16 @@ export function SystemPanel() {
 
         {/* Cost Comparison */}
         <section>
-          <h3 className="mb-2 text-footnote font-semibold text-fg-2">
-            Cost Comparison
-          </h3>
+          <h3 className="mb-2 text-footnote font-semibold text-fg-2">{t('Cost Comparison')}</h3>
 
           {/* Local */}
           <div className="mb-2 flex items-center gap-2 rounded-lg border border-tint/40 bg-tint-soft px-3 py-2">
             <HardDrive size={14} className="text-tint" aria-hidden="true" />
             <div className="min-w-0 flex-1">
-              <div className="truncate text-xs font-medium text-fg">Local</div>
+              <div className="truncate text-xs font-medium text-fg">{t('Local')}</div>
             </div>
             <div className="text-sm font-semibold text-positive tabular-nums">
-              ${(savings?.local_cost ?? 0).toFixed(4)}
+              {usd.format(savings?.local_cost ?? 0)}
             </div>
           </div>
 
@@ -165,14 +164,14 @@ export function SystemPanel() {
                       {provider.name}
                     </div>
                   </div>
-                  <div className="shrink-0 text-right">
+                  <div className="shrink-0 text-end">
                     <div className="text-xs text-fg tabular-nums">
-                      ${cost.toFixed(4)}
+                      {usd.format(cost)}
                     </div>
                     {saved > 0.0001 && (
                       <div className="flex items-center justify-end gap-0.5 text-footnote text-positive tabular-nums">
                         <TrendingDown size={11} aria-hidden="true" />
-                        ${saved.toFixed(4)}
+                        {usd.format(saved)}
                       </div>
                     )}
                   </div>
@@ -190,13 +189,16 @@ function MiniStat({
   icon: Icon,
   label,
   value,
-  unit,
+  unit = '{1}',
 }: {
   icon: typeof Zap;
   label: string;
   value: string;
+  /** Translated pattern with `{1}` where the number goes, such as "{1} W". */
   unit?: string;
 }) {
+  // The language decides which side of the number the unit sits on.
+  const [before = '', after = ''] = unit.split('{1}').map((part) => part.trim());
   return (
     <div className="rounded-lg border border-line bg-fill-1 px-2.5 py-2">
       <div className="flex items-center gap-1 mb-0.5">
@@ -206,19 +208,10 @@ function MiniStat({
         </span>
       </div>
       <div className="text-sm font-semibold tabular-nums text-fg">
+        {before && <span className="me-0.5 text-footnote font-normal text-fg-3">{before}</span>}
         {value}
-        {unit && (
-          <span className="ml-0.5 text-footnote font-normal text-fg-3">
-            {unit}
-          </span>
-        )}
+        {after && <span className="ms-0.5 text-footnote font-normal text-fg-3">{after}</span>}
       </div>
     </div>
   );
-}
-
-function formatNumber(n: number): string {
-  if (n >= 1_000_000) return (n / 1_000_000).toFixed(1) + 'M';
-  if (n >= 1_000) return (n / 1_000).toFixed(1) + 'K';
-  return String(n);
 }

@@ -15,10 +15,14 @@ import { useAppStore } from './lib/store';
 import { fetchModels, fetchServerInfo, fetchSavings, isTauri } from './lib/api';
 import { UpdateChecker } from './components/Desktop/UpdateChecker';
 import { useNewChat } from './hooks/useNewChat';
-import { hasModKey } from './lib/platform';
+import { hasModKey, shortcutKey } from './lib/platform';
 import { applyTextSize, applyTheme, watchSystemTheme } from './lib/theme';
+import { useLocale, useTranslation } from '@/lib/i18n';
+import { localeDirection } from '@/lib/locale';
 
 export default function App() {
+  const t = useTranslation();
+  const locale = useLocale();
   const [setupDone, setSetupDone] = useState(!isTauri());
   const handleSetupReady = useCallback(() => setSetupDone(true), []);
   const setModels = useAppStore((s) => s.setModels);
@@ -93,21 +97,21 @@ export default function App() {
   useEffect(() => {
     if (!setupDone) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (!hasModKey(e) || e.altKey) return;
-      const key = e.key.toLowerCase();
+      if (!hasModKey(e) || e.altKey || e.isComposing) return;
+      const key = shortcutKey(e);
       if (key === 'k' && !e.shiftKey) {
         e.preventDefault();
         setCommandPaletteOpen(!useAppStore.getState().commandPaletteOpen);
       } else if (key === 'i' && !e.shiftKey) {
         e.preventDefault();
         toggleSystemPanel();
-      } else if (e.key === ',' && !e.shiftKey) {
+      } else if (key === ',' && !e.shiftKey) {
         e.preventDefault();
         navigate('/settings');
       } else if ((key === 'o' && e.shiftKey) || (key === 'n' && !e.shiftKey && isTauri())) {
         e.preventDefault();
         newChat();
-      } else if (e.key === '.' && !e.shiftKey && useAppStore.getState().streamState.isStreaming) {
+      } else if (key === '.' && !e.shiftKey && useAppStore.getState().streamState.isStreaming) {
         e.preventDefault();
         useAppStore.getState().stopStream();
       }
@@ -136,7 +140,13 @@ export default function App() {
         </Route>
       </Routes>
       {/* Top centre, below the 48 px toolbar: clear of the composer and its Send button. */}
-      <Toaster position="top-center" offset={{ top: 56 }} />
+      <Toaster
+        position="top-center"
+        offset={{ top: 56 }}
+        dir={localeDirection(locale)}
+        containerAriaLabel={t('Notifications')}
+        toastOptions={{ closeButtonAriaLabel: t('Close') }}
+      />
       {commandPaletteOpen && <CommandPalette />}
     </>
   );

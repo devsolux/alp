@@ -1,4 +1,5 @@
 import type { ResearchSource } from '../types';
+import { translator, type Locale } from '@/lib/locale';
 
 interface HastNode {
   type: string;
@@ -20,44 +21,22 @@ const SKIP_TAGS = new Set(['code', 'pre', 'script', 'style']);
 const CITATION_RE =
   /\[(\s*\d+(?:\s*,\s*\d+)*\s*)\](\s+(?=[.,;:!?]))?/g;
 
-const TOOLTIP_DATE = new Intl.DateTimeFormat('en-US', {
-  month: 'short',
-  day: 'numeric',
-  year: 'numeric',
-});
-
-function formatTooltipDate(iso: string | undefined): string | null {
+function formatTooltipDate(iso: string | undefined, locale: Locale): string | null {
   if (!iso) return null;
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso.trim() || null;
-  return TOOLTIP_DATE.format(d);
+  return d.toLocaleDateString(locale, { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
-function buildTooltip(src: ResearchSource): string {
+function buildTooltip(src: ResearchSource, locale: Locale): string {
   const parts: string[] = [];
   if (src.title) parts.push(src.title);
   const meta: string[] = [];
   if (src.sender) meta.push(src.sender);
-  const date = formatTooltipDate(src.date);
+  const date = formatTooltipDate(src.date, locale);
   if (date) meta.push(date);
   if (meta.length > 0) parts.push(meta.join(' · '));
   return parts.join('\n');
-}
-
-function buildPill(n: number, src: ResearchSource): HastNode {
-  return {
-    type: 'element',
-    tagName: 'a',
-    properties: {
-      href: src.url,
-      target: '_blank',
-      rel: 'noopener noreferrer',
-      className: ['research-citation'],
-      'data-ref': String(n),
-      title: buildTooltip(src) || `Source ${n}`,
-    },
-    children: [{ type: 'text', value: String(n) }],
-  };
 }
 
 function parseRefList(inner: string): number[] {
@@ -83,10 +62,28 @@ function parseRefList(inner: string): number[] {
  */
 export function rehypeCitations(options: {
   sources: Map<number, ResearchSource>;
+  locale?: Locale;
 }) {
-  const { sources } = options;
+  const { sources, locale = 'en' } = options;
   if (sources.size === 0) {
     return () => undefined;
+  }
+  const t = translator(locale);
+
+  function buildPill(n: number, src: ResearchSource): HastNode {
+    return {
+      type: 'element',
+      tagName: 'a',
+      properties: {
+        href: src.url,
+        target: '_blank',
+        rel: 'noopener noreferrer',
+        className: ['research-citation'],
+        'data-ref': String(n),
+        title: buildTooltip(src, locale) || t('Source {1}', { 1: n }),
+      },
+      children: [{ type: 'text', value: String(n) }],
+    };
   }
 
   function transformText(text: string): HastNode[] | null {
