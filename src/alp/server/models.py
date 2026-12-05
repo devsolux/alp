@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 import uuid
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -111,6 +111,10 @@ class ModelObject(BaseModel):
     object: str = "model"
     created: int = Field(default_factory=lambda: int(time.time()))
     owned_by: str = "alp"
+    # ALP extension to the OpenAI model object: where the engine serving the
+    # model runs. "local" is this machine or the local network; "cloud" means
+    # requests leave it for a hosted provider.
+    location: Literal["local", "cloud"]
 
 
 class ModelListResponse(BaseModel):

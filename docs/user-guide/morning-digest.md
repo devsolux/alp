@@ -223,7 +223,7 @@ alp serve  # Start the server
 
 ## Frontend
 
-The desktop and browser apps show an inline audio player when a digest is generated. The "Connect" buttons in the setup wizard handle OAuth flows automatically — click to connect, authorize in the browser popup, done.
+The desktop and browser apps show an inline audio player when a digest is generated. The Connect buttons on the Data Sources page handle OAuth flows automatically: click to connect, authorize in the browser, done.
 
 ## Troubleshooting
 

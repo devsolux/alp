@@ -151,6 +151,14 @@ The fastest way is to use the App Manifest — paste this JSON to configure ever
 | No emails syncing | Check that IMAP is enabled: [Gmail Settings → Forwarding and POP/IMAP](https://mail.google.com/mail/u/0/#settings/fwdandpop) |
 | Only getting recent emails | By default, the last 500 emails are synced. Increase with `max_messages` config |
 
+### Disconnecting
+
+**Disconnect** on the Data Sources page removes the saved connection and deletes the emails
+ALP indexed. Gmail can be connected two ways, with an app password or with Google OAuth
+(**Advanced: Connect with Google OAuth** on the Gmail card), and both store mail in the same
+place. If both are connected, disconnecting one keeps the emails, and the confirmation says
+so. Disconnect Gmail again to remove the other connection and delete them.
+
 ---
 
 ## Google Drive
@@ -429,7 +437,7 @@ See [Notion's API upgrade guide](https://developers.notion.com/guides/get-starte
 2. Apple Notes is detected automatically when Full Disk Access is granted
 
 ALP searches an indexed snapshot rather than querying Notes.app live.
-After creating notes, open **Data Sources** and click **Re-sync** on Apple Notes
+After creating notes, open **Data Sources** and click **Sync Now** on Apple Notes
 before searching for the new content.
 
 ### Troubleshooting
@@ -438,7 +446,7 @@ before searching for the new content.
 |-------|----------|
 | "Not connected" despite Full Disk Access | Restart your terminal app after granting access |
 | Notes content is garbled | Some very old notes may have encoding issues. Most notes should be clean. |
-| New notes are missing | In **Data Sources**, click **Re-sync** on Apple Notes to refresh the index. |
+| New notes are missing | In **Data Sources**, click **Sync Now** on Apple Notes to refresh the index. |
 | Missing notes | Only notes stored locally or in iCloud are indexed. Notes in third-party accounts (Gmail, Exchange) may not appear. |
 
 ---
@@ -544,8 +552,8 @@ Same as Apple Notes — requires Full Disk Access.
 
 | Issue | Solution |
 |-------|----------|
-| "Connected — no data synced yet" | The connector authenticated but hasn't synced. Try running `uv run alp deep-research-setup --skip-chat` to trigger a sync. |
-| Data seems stale | Connectors sync on demand. Run the setup command or click "Reconnect" to re-sync. |
+| "Connected — not synced yet" | The connector authenticated but hasn't synced. Click **Sync Now** in **Data Sources**, or run `uv run alp deep-research-setup --skip-chat`. |
+| Data seems stale | Connectors sync on demand. Click **Sync Now** in **Data Sources**, or run the setup command. |
 | Want to reset a connector | Click "Reconnect" in the Channels tab, or delete the credential file at `~/.alp/connectors/{connector}.json` |
 
 ### Where credentials are stored

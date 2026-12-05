@@ -6,8 +6,23 @@ import { StreamingDots } from './StreamingDots';
 import { useAppStore } from '../../lib/store';
 import { shouldAutoplayFinishedReply, useTtsStore } from '../../lib/tts';
 import { stripThinkTags } from '../../lib/message-text';
-import { Sparkles, PanelRightOpen, PanelRightClose, Database, MessageSquare, X } from 'lucide-react';
+import { PanelRightOpen, PanelRightClose, Database, MessageSquare, X, ArrowDown, Cpu } from 'lucide-react';
 import { listConnectors } from '../../lib/connectors-api';
+import { shortcutLabel } from '../../lib/platform';
+import { hostOfModel } from '../../lib/model-location';
+import { cn } from '../../lib/utils';
+import { AppIcon } from '../AppIcon';
+import { Kbd } from '../ui/kbd';
+
+const SOURCES_BANNER_KEY = 'alp-sources-banner-dismissed';
+
+function readBannerDismissed(): boolean {
+  try {
+    return localStorage.getItem(SOURCES_BANNER_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
 
 function getGreeting(): string {
   const hour = new Date().getHours();
@@ -22,6 +37,11 @@ export function ChatArea() {
   const streamState = useAppStore((s) => s.streamState);
   const systemPanelOpen = useAppStore((s) => s.systemPanelOpen);
   const toggleSystemPanel = useAppStore((s) => s.toggleSystemPanel);
+  const sidebarOpen = useAppStore((s) => s.sidebarOpen);
+  const conversationTitle = useAppStore((s) => s.conversations.find((c) => c.id === s.activeId)?.title);
+  const selectedModel = useAppStore((s) => s.selectedModel);
+  const models = useAppStore((s) => s.models);
+  const setCommandPaletteOpen = useAppStore((s) => s.setCommandPaletteOpen);
   const navigate = useNavigate();
   const listRef = useRef<HTMLDivElement>(null);
   const shouldAutoScroll = useRef(true);
@@ -89,7 +109,32 @@ export function ChatArea() {
 
   // Check if any data sources are connected
   const [hasConnectedSources, setHasConnectedSources] = useState<boolean | null>(null);
-  const [bannerDismissed, setBannerDismissed] = useState(false);
+  const [bannerDismissed, setBannerDismissed] = useState(readBannerDismissed);
+  const dismissBanner = () => {
+    setBannerDismissed(true);
+    try {
+      localStorage.setItem(SOURCES_BANNER_KEY, '1');
+    } catch {
+      // Storage unavailable: the banner stays hidden for this session.
+    }
+  };
+
+  // "Jump to latest" appears once the reader has scrolled away from the end.
+  const [showJump, setShowJump] = useState(false);
+
+  // One polite announcement when a reply starts and one when it ends, never
+  // per token (WCAG 4.1.3).
+  const [announcement, setAnnouncement] = useState('');
+  const announcedStreaming = useRef(false);
+  useEffect(() => {
+    if (isCurrentChatStreaming && !announcedStreaming.current) {
+      announcedStreaming.current = true;
+      setAnnouncement('ALP is responding…');
+    } else if (!isCurrentChatStreaming && announcedStreaming.current) {
+      announcedStreaming.current = false;
+      setAnnouncement('Response ready.');
+    }
+  }, [isCurrentChatStreaming]);
 
   useEffect(() => {
     listConnectors()
@@ -115,6 +160,7 @@ export function ChatArea() {
     const distance = scrollHeight - scrollTop - clientHeight;
     const scrolledUp = scrollTop < lastScrollTop.current;
     lastScrollTop.current = scrollTop;
+    setShowJump(distance > 240);
     if (scrolledUp && distance >= 1) {
       // Any upward scroll away from the bottom stops autoscroll immediately,
       // so streaming content never fights the user (no jitter). Sub-1px
@@ -128,107 +174,129 @@ export function ChatArea() {
     }
   };
 
+  const jumpToLatest = useCallback(() => {
+    const list = listRef.current;
+    if (!list) return;
+    shouldAutoScroll.current = true;
+    setShowJump(false);
+    const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    list.scrollTo({ top: list.scrollHeight, behavior: reduce ? 'auto' : 'smooth' });
+  }, []);
+
   const isEmpty = messages.length === 0 && !isCurrentChatStreaming;
 
   const PanelIcon = systemPanelOpen ? PanelRightClose : PanelRightOpen;
+  const host = selectedModel ? hostOfModel(models, selectedModel) : null;
 
   return (
-    <div className="flex flex-col h-full">
-      {/* Toggle bar */}
-      <div className="flex items-center justify-end px-3 py-1.5 shrink-0">
-        <button
-          onClick={toggleSystemPanel}
-          className="p-1.5 rounded-md transition-colors cursor-pointer"
-          style={{ color: 'var(--color-text-tertiary)' }}
-          title={`${systemPanelOpen ? 'Hide' : 'Show'} system panel (${navigator.platform.includes('Mac') ? '⌘' : 'Ctrl'}+I)`}
-        >
-          <PanelIcon size={16} />
-        </button>
+    <div className="relative flex h-full flex-col">
+      <div className="sr-only" role="status" aria-live="polite">
+        {announcement}
       </div>
 
-      {/* Data sources banner */}
-      {hasConnectedSources === false && !bannerDismissed && (
-        <div
-          className="mx-4 mb-2 flex items-center gap-3 px-4 py-3 rounded-lg text-sm shrink-0"
-          style={{
-            background: 'var(--color-accent-subtle)',
-            border: '1px solid var(--color-border)',
-          }}
+      {/* Toolbar */}
+      <header
+        className={cn(
+          'flex h-12 shrink-0 items-center gap-2 border-b border-line-subtle px-3',
+          !sidebarOpen && 'pl-14',
+        )}
+      >
+        {/* The approvals bell floats at the window's top right; keep the title clear of it. */}
+        <h1 className={cn('min-w-0 flex-1 truncate text-sm font-semibold text-fg', !systemPanelOpen && 'pr-10')}>
+          {isEmpty ? 'New Chat' : conversationTitle || 'Chat'}
+        </h1>
+        <button
+          type="button"
+          onClick={toggleSystemPanel}
+          aria-label={systemPanelOpen ? 'Hide system panel' : 'Show system panel'}
+          aria-pressed={systemPanelOpen}
+          title={`${systemPanelOpen ? 'Hide' : 'Show'} system panel (${shortcutLabel('I')})`}
+          className="inline-flex size-8 items-center justify-center rounded-md text-fg-2 transition-colors hover:bg-fill-1 hover:text-fg"
         >
-          <Database size={16} style={{ color: 'var(--color-accent)', flexShrink: 0 }} />
-          <span style={{ color: 'var(--color-text-secondary)', flex: 1 }}>
-            Connect your data sources (Gmail, iMessage, Slack, etc.) to get personalized answers.
-          </span>
-          <button
-            onClick={() => navigate('/data-sources')}
-            className="px-3 py-1 rounded text-xs font-medium cursor-pointer"
-            style={{ background: 'var(--color-accent)', color: 'var(--color-on-accent)', border: 'none' }}
-          >
-            Connect
-          </button>
-          <button
-            onClick={() => setBannerDismissed(true)}
-            className="p-1 rounded cursor-pointer"
-            style={{ color: 'var(--color-text-tertiary)', background: 'transparent', border: 'none' }}
-          >
-            <X size={14} />
-          </button>
+          <PanelIcon size={17} aria-hidden="true" />
+        </button>
+      </header>
+
+      {/* Data sources banner */}
+      {hasConnectedSources === false && !bannerDismissed && !isEmpty && (
+        <div className="mx-auto mt-3 flex w-full max-w-[var(--chat-max-width)] shrink-0 px-4">
+          <div className="flex w-full items-center gap-3 rounded-lg border border-line bg-fill-1 px-3 py-2.5 text-sm">
+            <Database size={16} className="shrink-0 text-tint" aria-hidden="true" />
+            <span className="min-w-0 flex-1 text-fg-2">
+              Connect Gmail, iMessage, Slack and more to get answers grounded in your own data.
+            </span>
+            <button
+              type="button"
+              onClick={() => navigate('/data-sources')}
+              className="shrink-0 rounded-md bg-tint px-3 py-1 text-callout font-medium text-on-tint hover:bg-tint-hover"
+            >
+              Connect
+            </button>
+            <button
+              type="button"
+              onClick={dismissBanner}
+              aria-label="Dismiss"
+              className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-fg-3 hover:bg-fill-2 hover:text-fg"
+            >
+              <X size={14} aria-hidden="true" />
+            </button>
+          </div>
         </div>
       )}
+
       <div
         ref={listRef}
         onScroll={handleScroll}
         className="flex-1 overflow-y-auto"
       >
         {isEmpty ? (
-          <div className="flex flex-col items-center justify-center h-full px-4">
-            <div
-              className="w-12 h-12 rounded-2xl flex items-center justify-center mb-4"
-              style={{ background: 'var(--color-accent-subtle)', color: 'var(--color-accent)' }}
-            >
-              <Sparkles size={24} />
-            </div>
-            <h2 className="text-xl font-semibold mb-2" style={{ color: 'var(--color-text)' }}>
-              {getGreeting()}
-            </h2>
-            <p className="text-sm text-center max-w-sm mb-6" style={{ color: 'var(--color-text-secondary)' }}>
-              Ask anything. Your AI runs locally — private, fast, and always available.
+          <div className="flex h-full flex-col items-center justify-center px-6 pb-8 text-center">
+            <AppIcon size={56} className="mb-5 shadow-raised" />
+            <h2 className="mb-1.5 text-2xl font-semibold tracking-tight text-fg">{getGreeting()}</h2>
+            <p className="mb-6 max-w-md text-sm text-fg-2">
+              Ask anything. ALP answers with your own models and, when you connect them, your own data.
             </p>
 
-            {/* Quick action hints */}
-            <div className="flex gap-3">
+            <button
+              type="button"
+              onClick={() => setCommandPaletteOpen(true)}
+              className="mb-6 inline-flex items-center gap-2 rounded-full border border-line bg-elevated py-1.5 pr-2 pl-3 text-callout text-fg-2 shadow-sm transition-colors hover:bg-fill-1"
+            >
+              <Cpu size={14} className="text-tint" aria-hidden="true" />
+              {selectedModel ? (
+                <>
+                  <span className="font-medium text-fg">{selectedModel}</span>
+                  {host && <span className="text-fg-3">· {host.label}</span>}
+                </>
+              ) : (
+                <span className="font-medium text-fg">Choose a model to start</span>
+              )}
+              <Kbd aria-hidden="true">{shortcutLabel('K')}</Kbd>
+            </button>
+
+            <div className="flex flex-wrap justify-center gap-2">
+              {hasConnectedSources !== true && (
+                <button
+                  type="button"
+                  onClick={() => navigate('/data-sources')}
+                  className="inline-flex items-center gap-2 rounded-lg border border-line px-3.5 py-2 text-sm text-fg-2 transition-colors hover:bg-fill-1 hover:text-fg"
+                >
+                  <Database size={15} className="text-fg-3" aria-hidden="true" />
+                  Connect Data Sources
+                </button>
+              )}
               <button
-                onClick={() => navigate('/data-sources')}
-                className="flex items-center gap-2 px-4 py-2.5 rounded-lg text-xs cursor-pointer transition-colors"
-                style={{
-                  background: 'var(--color-bg-secondary)',
-                  border: '1px solid var(--color-border)',
-                  color: 'var(--color-text-secondary)',
-                }}
-                onMouseEnter={(e) => (e.currentTarget.style.borderColor = 'var(--color-accent)')}
-                onMouseLeave={(e) => (e.currentTarget.style.borderColor = 'var(--color-border)')}
-              >
-                <Database size={14} style={{ color: 'var(--color-accent)' }} />
-                Connect Data Sources
-              </button>
-              <button
+                type="button"
                 onClick={() => { navigate('/data-sources'); setTimeout(() => window.dispatchEvent(new CustomEvent('switch-tab', { detail: 'messaging' })), 100); }}
-                className="flex items-center gap-2 px-4 py-2.5 rounded-lg text-xs cursor-pointer transition-colors"
-                style={{
-                  background: 'var(--color-bg-secondary)',
-                  border: '1px solid var(--color-border)',
-                  color: 'var(--color-text-secondary)',
-                }}
-                onMouseEnter={(e) => (e.currentTarget.style.borderColor = 'var(--color-accent)')}
-                onMouseLeave={(e) => (e.currentTarget.style.borderColor = 'var(--color-border)')}
+                className="inline-flex items-center gap-2 rounded-lg border border-line px-3.5 py-2 text-sm text-fg-2 transition-colors hover:bg-fill-1 hover:text-fg"
               >
-                <MessageSquare size={14} style={{ color: 'var(--color-accent)' }} />
+                <MessageSquare size={15} className="text-fg-3" aria-hidden="true" />
                 Set Up Messaging Channels
               </button>
             </div>
           </div>
         ) : (
-          <div className="max-w-[var(--chat-max-width)] mx-auto px-4 py-6">
+          <div className="mx-auto max-w-[var(--chat-max-width)] px-4 py-6">
             {messages.map((msg, i) => {
               const isLastAssistant =
                 i === messages.length - 1 && msg.role === 'assistant';
@@ -247,7 +315,7 @@ export function ChatArea() {
               const last = messages[messages.length - 1];
               if (last?.role === 'assistant' && last.isResearch) return null;
               return (
-                <div className="flex justify-start mb-4">
+                <div className="mb-4 flex justify-start">
                   <StreamingDots phase={streamState.phase} />
                 </div>
               );
@@ -255,6 +323,20 @@ export function ChatArea() {
           </div>
         )}
       </div>
+
+      {showJump && !isEmpty && (
+        <div className="pointer-events-none absolute inset-x-0 bottom-36 z-10 flex justify-center">
+          <button
+            type="button"
+            onClick={jumpToLatest}
+            className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-line bg-elevated px-3 py-1.5 text-callout font-medium text-fg shadow-raised transition-colors hover:bg-fill-1"
+          >
+            <ArrowDown size={14} aria-hidden="true" />
+            Jump to Latest
+          </button>
+        </div>
+      )}
+
       <InputArea />
     </div>
   );

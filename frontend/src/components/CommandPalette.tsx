@@ -1,6 +1,11 @@
-import { useState, useRef, useEffect, useCallback } from 'react';
+import { useState, useRef, useEffect, useCallback, useId } from 'react';
+import { Dialog as DialogPrimitive } from '@base-ui/react/dialog';
 import { Search, Cpu, X, Download, Loader2, Trash2, Check, Cloud, Key, Eye, EyeOff } from 'lucide-react';
 import { useAppStore } from '../lib/store';
+import { isMacPlatform } from '../lib/platform';
+import { cn } from '../lib/utils';
+import { describeModelHost } from '../lib/model-location';
+import { ConfirmDialog } from './ui/confirm-dialog';
 import {
   pullModel,
   deleteModel,
@@ -98,7 +103,10 @@ export function CommandPalette() {
   const [cloudKeyStatus, setCloudKeyStatus] = useState<Record<string, boolean>>({});
   const [cloudKeyError, setCloudKeyError] = useState<string | null>(null);
   const [savingKey, setSavingKey] = useState<string | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLUListElement>(null);
+  const baseId = useId();
 
   const models = useAppStore((s) => s.models);
   const selectedModel = useAppStore((s) => s.selectedModel);
@@ -134,10 +142,6 @@ export function CommandPalette() {
     : []; // cloud tab doesn't use filtered
 
   useEffect(() => {
-    inputRef.current?.focus();
-  }, []);
-
-  useEffect(() => {
     void refreshCloudKeyStatus();
   }, [refreshCloudKeyStatus]);
 
@@ -152,7 +156,7 @@ export function CommandPalette() {
     }
   }, [pullSuccess]);
 
-  const handleSelect = async (modelId: string, owner?: string) => {
+  const handleSelect = async (modelId: string) => {
     const previousModel = selectedModel;
     setSelectedModel(modelId);
     setCommandPaletteOpen(false);
@@ -162,8 +166,13 @@ export function CommandPalette() {
       setModelLoading(true);
       addLogEntry({ timestamp: Date.now(), level: 'info', category: 'model', message: `Switching to ${modelId}...` });
       try {
-        await preloadModel(modelId, owner);
-        addLogEntry({ timestamp: Date.now(), level: 'info', category: 'model', message: `${modelId} loaded` });
+        const status = await preloadModel(modelId);
+        addLogEntry({
+          timestamp: Date.now(),
+          level: 'info',
+          category: 'model',
+          message: status === 'loaded' ? `${modelId} loaded` : `Switched to ${modelId}`,
+        });
       } catch (e: any) {
         addLogEntry({ timestamp: Date.now(), level: 'error', category: 'model', message: `Failed to load ${modelId}: ${e.message}` });
       } finally {
@@ -192,7 +201,7 @@ export function CommandPalette() {
       await refreshModels();
       setSelectedModel(modelId);
     } catch (e: any) {
-      setPullError(e.message || 'Download failed');
+      setPullError(e.message || `Couldn’t download ${modelId}. Check your connection and the model name, then try again.`);
       useAppStore.getState().addLogEntry({
         timestamp: Date.now(), level: 'error', category: 'model',
         message: `Download failed for ${modelId}: ${e.message}`,
@@ -215,7 +224,9 @@ export function CommandPalette() {
         const remaining = models.filter((m) => m.id !== modelId);
         if (remaining.length > 0) setSelectedModel(remaining[0].id);
       }
-    } catch {} finally {
+    } catch (e: any) {
+      setPullError(`Couldn’t delete ${modelId}. ${e?.message || 'Check that Ollama is running, then try again.'}`);
+    } finally {
       setDeleting(null);
     }
   };
@@ -253,10 +264,17 @@ export function CommandPalette() {
     if (draft.trim()) void handleSaveKey(provider, draft);
   };
 
+  const TABS: Tab[] = ['installed', 'catalogue', 'cloud'];
+  const TAB_LABELS: Record<Tab, string> = {
+    installed: `Installed (${models.length})`,
+    catalogue: 'Download',
+    cloud: 'Cloud',
+  };
+  const close = () => setCommandPaletteOpen(false);
+  const returnKey = isMacPlatform() ? 'Return' : 'Enter';
+
   const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Escape') {
-      setCommandPaletteOpen(false);
-    } else if (e.key === 'ArrowDown') {
+    if (e.key === 'ArrowDown') {
       e.preventDefault();
       setSelectedIdx((i) => Math.min(i + 1, filtered.length - 1));
     } else if (e.key === 'ArrowUp') {
@@ -265,322 +283,368 @@ export function CommandPalette() {
     } else if (e.key === 'Enter' && tab === 'installed' && filtered.length > 0) {
       e.preventDefault();
       const model = filtered[selectedIdx] as (typeof models)[number];
-      handleSelect(model.id, model.owned_by);
+      handleSelect(model.id);
     }
   };
 
-  const TAB_LABELS: Record<Tab, string> = {
-    installed: `Installed Models (${models.length})`,
-    catalogue: 'Download',
-    cloud: 'Cloud Models',
+  // Keep the highlighted row in view while arrowing through a long list.
+  useEffect(() => {
+    listRef.current
+      ?.querySelector<HTMLElement>(`[data-index="${selectedIdx}"]`)
+      ?.scrollIntoView({ block: 'nearest' });
+  }, [selectedIdx]);
+
+  const handleTabKeyDown = (e: React.KeyboardEvent) => {
+    const i = TABS.indexOf(tab);
+    let next: Tab | null = null;
+    if (e.key === 'ArrowRight') next = TABS[(i + 1) % TABS.length];
+    else if (e.key === 'ArrowLeft') next = TABS[(i - 1 + TABS.length) % TABS.length];
+    else if (e.key === 'Home') next = TABS[0];
+    else if (e.key === 'End') next = TABS[TABS.length - 1];
+    if (!next) return;
+    e.preventDefault();
+    setTab(next);
+    document.getElementById(`${baseId}-tab-${next}`)?.focus();
   };
 
+  const pill = 'inline-flex h-5 shrink-0 items-center rounded-full px-2 text-footnote font-medium';
+
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-start justify-center pt-[15vh]"
-      onClick={() => setCommandPaletteOpen(false)}
-    >
-      <div className="fixed inset-0" style={{ background: 'rgba(0,0,0,0.5)' }} />
+    <DialogPrimitive.Root open onOpenChange={(open) => { if (!open) close(); }}>
+      <DialogPrimitive.Portal>
+        <DialogPrimitive.Backdrop className="fixed inset-0 z-50 bg-black/30 duration-150 dark:bg-black/55 data-open:animate-in data-open:fade-in-0" />
+        <DialogPrimitive.Popup
+          initialFocus={inputRef}
+          className="fixed top-[12vh] left-1/2 z-50 flex max-h-[76vh] w-[calc(100%-2rem)] max-w-xl -translate-x-1/2 flex-col overflow-hidden rounded-xl bg-elevated text-fg shadow-overlay ring-1 ring-line outline-none duration-150 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95"
+        >
+          <DialogPrimitive.Title className="sr-only">Choose a Model</DialogPrimitive.Title>
 
-      <div
-        className="relative w-full max-w-lg rounded-xl overflow-hidden"
-        style={{
-          background: 'var(--color-surface)',
-          border: '1px solid var(--color-border)',
-          boxShadow: 'var(--shadow-lg)',
-        }}
-        onClick={(e) => e.stopPropagation()}
-      >
-        {/* Tabs */}
-        <div className="flex" style={{ borderBottom: '1px solid var(--color-border)' }}>
-          {(['installed', 'catalogue', 'cloud'] as Tab[]).map((t) => (
-            <button
-              key={t}
-              onClick={() => setTab(t)}
-              className="flex-1 px-3 py-2.5 text-xs font-medium transition-colors cursor-pointer"
-              style={{
-                color: tab === t ? 'var(--color-accent)' : 'var(--color-text-tertiary)',
-                borderBottom: tab === t ? '2px solid var(--color-accent)' : '2px solid transparent',
-                background: 'transparent',
-              }}
-            >
-              {TAB_LABELS[t]}
-            </button>
-          ))}
-        </div>
-
-        {/* Search (not for cloud tab) */}
-        {tab !== 'cloud' && (
-          <div
-            className="flex items-center gap-3 px-4 py-3"
-            style={{ borderBottom: '1px solid var(--color-border)' }}
-          >
-            <Search size={18} style={{ color: 'var(--color-text-tertiary)' }} />
+          {/* Search */}
+          <div className="flex items-center gap-3 border-b border-line px-4 py-3">
+            <Search size={18} className="shrink-0 text-fg-3" aria-hidden="true" />
             <input
               ref={inputRef}
-              type="text"
+              type="search"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={handleKeyDown}
-              placeholder={tab === 'installed' ? 'Search installed models...' : 'Search models to download...'}
-              className="flex-1 bg-transparent outline-none text-sm"
-              style={{ color: 'var(--color-text)' }}
+              aria-label={tab === 'catalogue' ? 'Search models to download' : 'Search installed models'}
+              placeholder={tab === 'catalogue' ? 'Search models to download' : tab === 'cloud' ? 'Search is for local models' : 'Search models'}
+              disabled={tab === 'cloud'}
+              className="min-w-0 flex-1 bg-transparent text-[0.9375rem] text-fg outline-none placeholder:text-fg-3 disabled:cursor-default [&::-webkit-search-cancel-button]:hidden"
             />
-            <button
-              onClick={() => setCommandPaletteOpen(false)}
-              className="p-1 rounded cursor-pointer"
-              style={{ color: 'var(--color-text-tertiary)' }}
+            <DialogPrimitive.Close
+              aria-label="Close"
+              className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-fg-3 transition-colors hover:bg-fill-1 hover:text-fg"
             >
-              <X size={16} />
-            </button>
+              <X size={16} aria-hidden="true" />
+            </DialogPrimitive.Close>
           </div>
-        )}
 
-        {/* Status messages */}
-        {pullError && (
-          <div className="px-4 py-2 text-xs" style={{ color: 'var(--color-error)', background: 'rgba(220,38,38,0.05)' }}>
-            {pullError}
+          {/* Tabs */}
+          <div role="tablist" aria-label="Model sources" className="flex gap-1 border-b border-line px-3 pt-1.5" onKeyDown={handleTabKeyDown}>
+            {TABS.map((t) => (
+              <button
+                key={t}
+                id={`${baseId}-tab-${t}`}
+                type="button"
+                role="tab"
+                aria-selected={tab === t}
+                aria-controls={`${baseId}-panel`}
+                tabIndex={tab === t ? 0 : -1}
+                onClick={() => setTab(t)}
+                className={cn(
+                  '-mb-px border-b-2 px-3 pt-1 pb-2 text-callout font-medium transition-colors',
+                  tab === t ? 'border-tint text-fg' : 'border-transparent text-fg-3 hover:text-fg-2',
+                )}
+              >
+                {TAB_LABELS[t]}
+              </button>
+            ))}
           </div>
-        )}
-        {pullSuccess && (
-          <div className="px-4 py-2 text-xs flex items-center gap-1.5" style={{ color: 'var(--color-success)', background: 'color-mix(in srgb, var(--color-success) 5%, transparent)' }}>
-            <Check size={12} /> Downloaded {pullSuccess} successfully
-          </div>
-        )}
-        {tab === 'cloud' && cloudKeyError && (
-          <div className="px-4 py-2 text-xs" style={{ color: 'var(--color-error)', background: 'rgba(220,38,38,0.05)' }}>
-            {cloudKeyError}
-          </div>
-        )}
 
-        {/* Results */}
-        <div className="max-h-[400px] overflow-y-auto py-2">
-          {tab === 'installed' ? (
-            filtered.length === 0 ? (
-              <div className="px-4 py-6 text-center text-sm" style={{ color: 'var(--color-text-tertiary)' }}>
-                {models.length === 0
-                  ? 'No models available — switch to "Download" to get started'
-                  : 'No matching models'}
+          {/* Status messages */}
+          <div aria-live="polite">
+            {pullError && (
+              <div role="alert" className="bg-danger/8 px-4 py-2 text-xs text-danger">
+                {pullError}
               </div>
-            ) : (
-              (filtered as typeof models).map((model, idx) => {
-                const isActive = model.id === selectedModel;
-                const isSelected = idx === selectedIdx;
-                const isDeleting = deleting === model.id;
-                return (
-                  <div
-                    key={model.id}
-                    className="flex items-center gap-3 w-full px-4 py-2.5 transition-colors"
-                    style={{ background: isSelected ? 'var(--color-bg-secondary)' : 'transparent' }}
-                    onMouseEnter={() => setSelectedIdx(idx)}
-                  >
-                    <button
-                      onClick={() => handleSelect(model.id, model.owned_by)}
-                      className="flex items-center gap-3 flex-1 min-w-0 text-left cursor-pointer"
-                      style={{ background: 'none', border: 'none', padding: 0 }}
-                    >
-                      {model.owned_by === 'litellm' ? (
-                        <Cloud size={16} style={{ color: isActive ? 'var(--color-accent)' : 'var(--color-text-tertiary)' }} />
-                      ) : (
-                        <Cpu size={16} style={{ color: isActive ? 'var(--color-accent)' : 'var(--color-text-tertiary)' }} />
-                      )}
-                      <div className="flex-1 min-w-0">
-                        <div className="text-sm truncate" style={{ color: isActive ? 'var(--color-accent)' : 'var(--color-text)', fontWeight: isActive ? 500 : 400 }}>
-                          {model.id}
-                        </div>
-                      </div>
-                      {isActive && (
-                        <span className="text-[10px] px-2 py-0.5 rounded-full" style={{ background: 'var(--color-accent-subtle)', color: 'var(--color-accent)' }}>
-                          Active
-                        </span>
-                      )}
-                    </button>
-                    {model.owned_by !== 'litellm' && (
-                      <button
-                        onClick={() => handleDelete(model.id)}
-                        disabled={isDeleting}
-                        className="p-1 rounded transition-colors cursor-pointer"
-                        style={{ color: 'var(--color-text-tertiary)', opacity: 0 }}
-                        title="Delete model"
-                        onMouseEnter={(e) => { e.currentTarget.style.opacity = '1'; e.currentTarget.style.color = 'var(--color-error)'; }}
-                        onMouseLeave={(e) => { e.currentTarget.style.opacity = '0'; e.currentTarget.style.color = 'var(--color-text-tertiary)'; }}
+            )}
+            {pullSuccess && (
+              <div className="flex items-center gap-1.5 bg-positive/8 px-4 py-2 text-xs text-positive">
+                <Check size={12} aria-hidden="true" /> Downloaded {pullSuccess}.
+              </div>
+            )}
+            {tab === 'cloud' && cloudKeyError && (
+              <div role="alert" className="bg-danger/8 px-4 py-2 text-xs text-danger">
+                {cloudKeyError}
+              </div>
+            )}
+          </div>
+
+          {/* Results */}
+          <div
+            id={`${baseId}-panel`}
+            role="tabpanel"
+            aria-labelledby={`${baseId}-tab-${tab}`}
+            className="min-h-0 flex-1 overflow-y-auto py-1.5"
+          >
+            {tab === 'installed' ? (
+              filtered.length === 0 ? (
+                <p className="px-4 py-8 text-center text-sm text-fg-3">
+                  {models.length === 0
+                    ? 'No models yet. Open Download to get one.'
+                    : 'No models match your search.'}
+                </p>
+              ) : (
+                <ul ref={listRef} aria-label="Installed models" className="px-1.5">
+                  {(filtered as typeof models).map((model, idx) => {
+                    const isActive = model.id === selectedModel;
+                    const isSelected = idx === selectedIdx;
+                    const isDeleting = deleting === model.id;
+                    const host = describeModelHost(model.location);
+                    const isCloud = host.location === 'cloud';
+                    // Only models on ALP's own local engines can be deleted here;
+                    // a self-hosted NIM is local but isn't managed by ALP.
+                    const canDelete = model.owned_by === 'alp' && !isCloud;
+                    return (
+                      <li
+                        key={model.id}
+                        data-index={idx}
+                        className={cn(
+                          'group flex items-center gap-1 rounded-lg pr-1.5 transition-colors',
+                          isSelected ? 'bg-fill-1' : 'hover:bg-fill-1',
+                        )}
+                        onMouseMove={() => idx !== selectedIdx && setSelectedIdx(idx)}
                       >
-                        {isDeleting ? <Loader2 size={14} className="animate-spin" /> : <Trash2 size={14} />}
-                      </button>
-                    )}
-                  </div>
-                );
-              })
-            )
-          ) : tab === 'catalogue' ? (
-            <>
-              {(filtered as typeof CATALOGUE_MODELS).map((model) => {
-                const isPulling = pulling === model.id;
-                const justInstalled = pullSuccess === model.id;
-                return (
-                  <div key={model.id} className="flex items-center gap-3 w-full px-4 py-2.5">
-                    <Download size={16} style={{ color: 'var(--color-text-tertiary)' }} />
-                    <div className="flex-1 min-w-0">
-                      <div className="text-sm truncate" style={{ color: 'var(--color-text)' }}>{model.id}</div>
-                      <div className="text-[11px]" style={{ color: 'var(--color-text-tertiary)' }}>{model.desc} &middot; {model.size}</div>
-                    </div>
+                        <button
+                          type="button"
+                          onClick={() => handleSelect(model.id)}
+                          aria-current={isActive ? 'true' : undefined}
+                          className="flex min-w-0 flex-1 items-center gap-3 rounded-lg px-2.5 py-2 text-left"
+                        >
+                          {isCloud ? (
+                            <Cloud size={16} aria-hidden="true" className={isActive ? 'text-tint' : 'text-fg-3'} />
+                          ) : (
+                            <Cpu size={16} aria-hidden="true" className={isActive ? 'text-tint' : 'text-fg-3'} />
+                          )}
+                          <span className={cn('min-w-0 flex-1 truncate text-sm', isActive ? 'font-medium text-fg' : 'text-fg')}>
+                            {model.id}
+                          </span>
+                          <span className="shrink-0 text-footnote text-fg-3">{host.label}</span>
+                          {isActive && (
+                            <span className={cn(pill, 'bg-tint-soft text-tint')}>In Use</span>
+                          )}
+                        </button>
+                        {canDelete && (
+                          <button
+                            type="button"
+                            onClick={() => setPendingDelete(model.id)}
+                            disabled={isDeleting}
+                            aria-label={`Delete ${model.id}`}
+                            title="Delete model"
+                            className={cn(
+                              'inline-flex size-7 shrink-0 items-center justify-center rounded-md text-fg-3 transition-opacity hover:bg-fill-2 hover:text-danger',
+                              isDeleting
+                                ? 'opacity-100'
+                                : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100',
+                            )}
+                          >
+                            {isDeleting ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : <Trash2 size={14} aria-hidden="true" />}
+                          </button>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              )
+            ) : tab === 'catalogue' ? (
+              <>
+                <ul aria-label="Models to download" className="px-1.5">
+                  {(filtered as typeof CATALOGUE_MODELS).map((model) => {
+                    const isPulling = pulling === model.id;
+                    const justInstalled = pullSuccess === model.id;
+                    return (
+                      <li key={model.id} className="flex items-center gap-3 rounded-lg px-2.5 py-2">
+                        <Download size={16} className="shrink-0 text-fg-3" aria-hidden="true" />
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate text-sm text-fg">{model.id}</div>
+                          <div className="truncate text-footnote text-fg-3">{model.desc} · {model.size}</div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handlePull(model.id)}
+                          disabled={!!pulling || justInstalled}
+                          aria-label={justInstalled ? `${model.id} installed` : `Download ${model.id}`}
+                          className={cn(
+                            'inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-3 text-xs font-medium transition-colors disabled:cursor-not-allowed',
+                            justInstalled
+                              ? 'bg-tint-soft text-tint'
+                              : 'bg-tint text-on-tint hover:bg-tint-hover disabled:opacity-50',
+                          )}
+                        >
+                          {isPulling ? <><Loader2 size={12} className="animate-spin" aria-hidden="true" /> Downloading…</> :
+                           justInstalled ? <><Check size={12} aria-hidden="true" /> Installed</> :
+                           <><Download size={12} aria-hidden="true" /> Download</>}
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+                <div className="mx-4 mt-2 border-t border-line pt-3 pb-1">
+                  <label htmlFor={`${baseId}-custom`} className="mb-2 block text-footnote text-fg-2">
+                    Or enter any Ollama model name
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      id={`${baseId}-custom`}
+                      type="text" value={customModel}
+                      onChange={(e) => setCustomModel(e.target.value)}
+                      onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); handleCustomPull(); } }}
+                      placeholder="e.g. codellama:7b"
+                      className="h-8 min-w-0 flex-1 rounded-md border border-line-strong bg-field px-2.5 text-sm text-fg outline-none placeholder:text-fg-3 focus-visible:border-tint focus-visible:ring-2 focus-visible:ring-ring/30"
+                    />
                     <button
-                      onClick={() => handlePull(model.id)}
-                      disabled={isPulling || !!pulling}
-                      className="flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-medium cursor-pointer"
-                      style={{
-                        background: justInstalled ? 'var(--color-accent-subtle)' : 'var(--color-accent)',
-                        color: justInstalled ? 'var(--color-accent)' : 'var(--color-on-accent)',
-                        opacity: (isPulling || (pulling && !isPulling)) ? 0.5 : 1,
-                      }}
+                      type="button"
+                      onClick={handleCustomPull} disabled={!customModel.trim() || !!pulling}
+                      className="inline-flex h-8 items-center gap-1.5 rounded-md bg-tint px-3 text-xs font-medium text-on-tint transition-colors hover:bg-tint-hover disabled:cursor-not-allowed disabled:opacity-50"
                     >
-                      {isPulling ? <><Loader2 size={12} className="animate-spin" /> Downloading...</> :
-                       justInstalled ? <><Check size={12} /> Installed</> :
-                       <><Download size={12} /> Download</>}
+                      <Download size={12} aria-hidden="true" /> Download
                     </button>
                   </div>
-                );
-              })}
-              <div className="px-4 py-3 mt-1" style={{ borderTop: '1px solid var(--color-border)' }}>
-                <div className="text-[11px] mb-2" style={{ color: 'var(--color-text-tertiary)' }}>Or enter any Ollama model name:</div>
-                <div className="flex gap-2">
-                  <input
-                    type="text" value={customModel}
-                    onChange={(e) => setCustomModel(e.target.value)}
-                    onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); handleCustomPull(); } }}
-                    placeholder="e.g. codellama:7b"
-                    className="flex-1 text-sm px-3 py-1.5 rounded-lg outline-none"
-                    style={{ background: 'var(--color-bg-secondary)', color: 'var(--color-text)', border: '1px solid var(--color-border)' }}
-                  />
-                  <button
-                    onClick={handleCustomPull} disabled={!customModel.trim() || !!pulling}
-                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer"
-                    style={{ background: 'var(--color-accent)', color: 'var(--color-on-accent)', opacity: (!customModel.trim() || pulling) ? 0.5 : 1 }}
-                  >
-                    <Download size={12} /> Pull
-                  </button>
                 </div>
-              </div>
-            </>
-          ) : (
-            /* ── Cloud Models tab ── */
-            <div className="px-4 py-2">
-              <div className="text-[11px] mb-3" style={{ color: 'var(--color-text-tertiary)' }}>
-                {desktopKeyStorage
-                  ? 'Add your API keys to use cloud models. Keys are stored in secure desktop storage.'
-                  : 'Configure cloud provider keys in the server environment to use cloud models.'}
-              </div>
+              </>
+            ) : (
+              /* ── Cloud Models tab ── */
+              <div className="px-4 py-2">
+                <p className="mb-3 text-xs text-fg-2">
+                  {desktopKeyStorage
+                    ? 'Add an API key to use that provider’s models. Keys are kept in secure desktop storage.'
+                    : 'Cloud provider keys are set in the server environment. Restart the server after you change them.'}
+                </p>
 
-              {CLOUD_PROVIDERS.map((provider) => {
-                const key = apiKeys[provider.envKey] || '';
-                const hasSavedKey = !!cloudKeyStatus[provider.envKey];
-                const hasKey = hasSavedKey || !!key.trim();
-                const isVisible = showKeys[provider.envKey];
-                const isSaving = savingKey === provider.envKey;
+                {CLOUD_PROVIDERS.map((provider) => {
+                  const key = apiKeys[provider.envKey] || '';
+                  const hasSavedKey = !!cloudKeyStatus[provider.envKey];
+                  const hasKey = hasSavedKey || !!key.trim();
+                  const isVisible = showKeys[provider.envKey];
+                  const isSaving = savingKey === provider.envKey;
+                  const inputId = `${baseId}-key-${provider.envKey}`;
 
-                return (
-                  <div key={provider.name} className="mb-4">
-                    <div className="flex items-center gap-2 mb-2">
-                      <Cloud size={14} style={{ color: hasKey ? 'var(--color-success)' : 'var(--color-text-tertiary)' }} />
-                      <span className="text-xs font-medium" style={{ color: 'var(--color-text)' }}>{provider.name}</span>
+                  return (
+                    <section key={provider.name} className="mb-4" aria-labelledby={`${inputId}-label`}>
+                      <div className="mb-2 flex items-center gap-2">
+                        <Cloud size={14} aria-hidden="true" className={hasKey ? 'text-positive' : 'text-fg-3'} />
+                        <h3 id={`${inputId}-label`} className="text-xs font-semibold text-fg">{provider.name}</h3>
+                        {hasKey && (
+                          <span className={cn(pill, 'bg-positive/10 text-positive')}>Connected</span>
+                        )}
+                      </div>
+
+                      <div className="mb-2 flex gap-1.5">
+                        <div className="flex flex-1 items-center rounded-md border border-line-strong bg-field focus-within:border-tint focus-within:ring-2 focus-within:ring-ring/30">
+                          <Key size={12} className="ml-2.5 shrink-0 text-fg-3" aria-hidden="true" />
+                          <input
+                            id={inputId}
+                            type={isVisible ? 'text' : 'password'}
+                            value={key}
+                            onChange={(e) => setApiKeys((prev) => ({ ...prev, [provider.envKey]: e.target.value }))}
+                            onBlur={() => handleKeyBlur(provider)}
+                            aria-label={`${provider.name} API key`}
+                            placeholder={hasSavedKey ? 'Saved in secure storage' : provider.envKey}
+                            disabled={!desktopKeyStorage || isSaving}
+                            autoComplete="off"
+                            spellCheck={false}
+                            className="min-w-0 flex-1 bg-transparent px-2 py-1.5 font-mono text-xs text-fg outline-none placeholder:text-fg-3 disabled:cursor-not-allowed"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowKeys((prev) => ({ ...prev, [provider.envKey]: !prev[provider.envKey] }))}
+                            aria-label={isVisible ? `Hide ${provider.name} key` : `Show ${provider.name} key`}
+                            aria-pressed={isVisible}
+                            className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-fg-3 hover:text-fg"
+                          >
+                            {isVisible ? <EyeOff size={13} aria-hidden="true" /> : <Eye size={13} aria-hidden="true" />}
+                          </button>
+                        </div>
+                        {hasSavedKey && (
+                          <button
+                            type="button"
+                            onClick={() => handleSaveKey(provider, '')}
+                            disabled={isSaving}
+                            className="h-8 shrink-0 rounded-md border border-danger/40 px-2.5 text-xs font-medium text-danger transition-colors hover:bg-danger/8 disabled:opacity-50"
+                          >
+                            {isSaving ? 'Saving…' : 'Remove Key'}
+                          </button>
+                        )}
+                      </div>
+
                       {hasKey && (
-                        <span className="text-[10px] px-1.5 py-0.5 rounded-full" style={{ background: 'color-mix(in srgb, var(--color-success) 10%, transparent)', color: 'var(--color-success)' }}>
-                          Connected
-                        </span>
+                        <ul className="ml-5 flex flex-col gap-0.5" aria-label={`${provider.name} models`}>
+                          {provider.models.map((model) => {
+                            const isActive = model.id === selectedModel;
+                            return (
+                              <li key={model.id}>
+                                <button
+                                  type="button"
+                                  onClick={() => handleSelect(model.id)}
+                                  aria-current={isActive ? 'true' : undefined}
+                                  className={cn(
+                                    'flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left transition-colors',
+                                    isActive ? 'bg-tint-soft' : 'hover:bg-fill-1',
+                                  )}
+                                >
+                                  <Cloud size={12} aria-hidden="true" className={isActive ? 'text-tint' : 'text-fg-3'} />
+                                  <span className="min-w-0 flex-1">
+                                    <span className={cn('block truncate text-xs', isActive ? 'font-medium text-tint' : 'text-fg')}>
+                                      {model.id}
+                                    </span>
+                                    <span className="block truncate text-footnote text-fg-3">{model.desc}</span>
+                                  </span>
+                                  {isActive && (
+                                    <span className={cn(pill, 'bg-tint-soft text-tint')}>In Use</span>
+                                  )}
+                                </button>
+                              </li>
+                            );
+                          })}
+                        </ul>
                       )}
-                    </div>
+                    </section>
+                  );
+                })}
+              </div>
+            )}
+          </div>
 
-                    {/* API key input */}
-                    <div className="flex gap-1.5 mb-2">
-                      <div className="flex-1 flex items-center rounded-lg" style={{ background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)' }}>
-                        <Key size={12} className="ml-2.5 shrink-0" style={{ color: 'var(--color-text-tertiary)' }} />
-                        <input
-                          type={isVisible ? 'text' : 'password'}
-                          value={key}
-                          onChange={(e) => setApiKeys((prev) => ({ ...prev, [provider.envKey]: e.target.value }))}
-                          onBlur={() => handleKeyBlur(provider)}
-                          placeholder={hasSavedKey ? 'Saved in secure storage' : provider.envKey}
-                          disabled={!desktopKeyStorage || isSaving}
-                          className="flex-1 text-xs px-2 py-1.5 bg-transparent outline-none font-mono"
-                          style={{ color: 'var(--color-text)' }}
-                        />
-                        <button
-                          onClick={() => setShowKeys((prev) => ({ ...prev, [provider.envKey]: !prev[provider.envKey] }))}
-                          className="px-2 cursor-pointer" style={{ color: 'var(--color-text-tertiary)' }}
-                        >
-                          {isVisible ? <EyeOff size={12} /> : <Eye size={12} />}
-                        </button>
-                      </div>
-                      {hasSavedKey && (
-                        <button
-                          onClick={() => handleSaveKey(provider, '')}
-                          disabled={isSaving}
-                          className="px-2 py-1 rounded-lg text-[10px] cursor-pointer"
-                          style={{ color: 'var(--color-error)', border: '1px solid var(--color-error)', opacity: isSaving ? 0.5 : 1 }}
-                        >
-                          {isSaving ? 'Saving' : 'Remove'}
-                        </button>
-                      )}
-                    </div>
+          {/* Footer */}
+          <div className="flex items-center gap-4 border-t border-line px-4 py-2 text-footnote text-fg-3">
+            {tab === 'installed' ? (
+              <>
+                <span>↑↓ to move</span>
+                <span>{returnKey} to choose</span>
+                <span>Esc to close</span>
+              </>
+            ) : tab === 'catalogue' ? (
+              <span>Models download from the Ollama registry and run locally.</span>
+            ) : (
+              <span>Cloud models send your messages to that provider.</span>
+            )}
+          </div>
 
-                    {/* Models for this provider (only show if key is set) */}
-                    {hasKey && (
-                      <div className="ml-5 flex flex-col gap-1">
-                        {provider.models.map((model) => {
-                          const isActive = model.id === selectedModel;
-                          return (
-                            <button
-                              key={model.id}
-                              onClick={() => handleSelect(model.id)}
-                              className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left cursor-pointer transition-colors"
-                              style={{ background: isActive ? 'var(--color-accent-subtle)' : 'transparent' }}
-                              onMouseEnter={(e) => { if (!isActive) e.currentTarget.style.background = 'var(--color-bg-secondary)'; }}
-                              onMouseLeave={(e) => { if (!isActive) e.currentTarget.style.background = 'transparent'; }}
-                            >
-                              <Cloud size={12} style={{ color: isActive ? 'var(--color-accent)' : 'var(--color-text-tertiary)' }} />
-                              <div className="flex-1 min-w-0">
-                                <div className="text-xs truncate" style={{ color: isActive ? 'var(--color-accent)' : 'var(--color-text)', fontWeight: isActive ? 500 : 400 }}>
-                                  {model.id}
-                                </div>
-                                <div className="text-[10px] truncate" style={{ color: 'var(--color-text-tertiary)' }}>
-                                  {model.desc}
-                                </div>
-                              </div>
-                              {isActive && (
-                                <span className="text-[9px] px-1.5 py-0.5 rounded-full shrink-0" style={{ background: 'var(--color-accent-subtle)', color: 'var(--color-accent)' }}>
-                                  Active
-                                </span>
-                              )}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-
-        {/* Footer */}
-        <div
-          className="flex items-center gap-4 px-4 py-2 text-[11px]"
-          style={{ borderTop: '1px solid var(--color-border)', color: 'var(--color-text-tertiary)' }}
-        >
-          {tab === 'installed' ? (
-            <>
-              <span><kbd className="font-mono">↑↓</kbd> Navigate</span>
-              <span><kbd className="font-mono">Enter</kbd> Select</span>
-              <span><kbd className="font-mono">Esc</kbd> Close</span>
-            </>
-          ) : tab === 'catalogue' ? (
-            <span>Models are downloaded from the Ollama registry</span>
-          ) : (
-            <span>API keys are stored locally and never sent to ALP servers</span>
-          )}
-        </div>
-      </div>
-    </div>
+          <ConfirmDialog
+            open={pendingDelete !== null}
+            onOpenChange={(open) => { if (!open) setPendingDelete(null); }}
+            title={`Delete ${pendingDelete ?? 'model'}?`}
+            description="This removes the model files from this device. You can download it again later."
+            confirmLabel="Delete Model"
+            destructive
+            onConfirm={async () => {
+              if (pendingDelete) await handleDelete(pendingDelete);
+            }}
+          />
+        </DialogPrimitive.Popup>
+      </DialogPrimitive.Portal>
+    </DialogPrimitive.Root>
   );
 }

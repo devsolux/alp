@@ -315,6 +315,26 @@ Use it to inform your response, citing sources where applicable:
 [Source: docs/config.md] Configuration is stored in TOML format...
 ```
 
+### Settings in the app
+
+Settings → Memory in the desktop and browser apps shows the backend, how many entries it
+holds, and the context settings the server uses: whether memory context is on, results added,
+minimum relevance and max context tokens. The app shows them but can't change them. Set them
+in `~/.alp/config.toml`, then restart ALP:
+
+```toml
+[agent]
+context_from_memory = true
+
+[tools.storage]
+default_backend = "sqlite"
+context_top_k = 5
+context_min_score = 0.0
+context_max_tokens = 2048
+```
+
+See [Configuration](../getting-started/configuration.md) for each key.
+
 ### Disabling Context Injection
 
 === "CLI"

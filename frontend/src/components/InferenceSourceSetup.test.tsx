@@ -27,7 +27,7 @@ describe('first-run inference source navigation', () => {
     expect(html).toContain('Local Ollama');
     expect(html).toContain('OpenAI-compatible server');
     expect(html).toContain('Nothing is installed, started, or downloaded until you confirm');
-    expect(html).not.toContain('Starting local setup');
+    expect(html).not.toContain('Starting Local Setup');
   });
 
   it('discloses the model download and offers a no-op back path', () => {
@@ -38,7 +38,7 @@ describe('first-run inference source navigation', () => {
     expect(html).toContain('may download one model');
     expect(html).toContain('several gigabytes');
     expect(html).toContain('Going back leaves Ollama stopped');
-    expect(html).toContain('Use Ollama and continue');
+    expect(html).toContain('Use Ollama and Continue');
     expect(html).toContain('Back');
   });
 
@@ -63,9 +63,9 @@ describe('first-run inference source navigation', () => {
       <InferenceRecoveryButton recovering onChange={vi.fn()} />,
     );
 
-    expect(ready).toContain('Change inference source');
+    expect(ready).toContain('Change Inference Source');
     expect(ready).not.toMatch(/ disabled(?:=""|>)/);
-    expect(stopping).toContain('Stopping setup...');
+    expect(stopping).toContain('Stopping Setup…');
     expect(stopping).toMatch(/ disabled(?:=""|>)/);
   });
 });

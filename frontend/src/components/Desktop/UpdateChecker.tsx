@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import { useEffect } from 'react';
 import { isTauri } from '../../lib/api';
 import {
   UPDATE_CHECK_INTERVAL_MS,
@@ -6,6 +6,7 @@ import {
   setAutoUpdateDisabled,
   useDesktopUpdate,
 } from '../../lib/desktop-update';
+import { Button } from '@/components/ui/button';
 
 /** Local development escape hatch: `VITE_ALP_NO_UPDATER=1 npm run tauri dev`. */
 function updaterOffForDevelopment(): boolean {
@@ -52,117 +53,67 @@ export function UpdateChecker() {
   if (dismissed && (phase === 'available' || phase === 'ready')) return null;
 
   return (
-    <div style={styles.banner} role="status" aria-live="polite">
+    <div
+      role="status"
+      aria-live="polite"
+      className="border-b border-line bg-fill-1 px-6 py-2.5 text-callout text-fg"
+    >
       {phase === 'available' && update && (
-        <div style={styles.row}>
-          <span>Update available: <strong>v{update.version}</strong></span>
-          <div style={styles.actions}>
-            <button style={styles.primaryBtn} onClick={() => void install()}>Download and install</button>
-            <button style={styles.secondaryBtn} onClick={dismiss}>Later</button>
-            <button style={styles.muteBtn} onClick={turnOffChecks}>Turn off automatic checks</button>
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+          <span>ALP <strong className="font-semibold">{update.version}</strong> is available.</span>
+          <div className="flex items-center gap-2">
+            <Button size="sm" onClick={() => void install()}>Download and Install</Button>
+            <Button variant="outline" size="sm" onClick={dismiss}>Later</Button>
+            <Button variant="ghost" size="sm" onClick={turnOffChecks}>Turn Off Automatic Checks</Button>
           </div>
         </div>
       )}
 
       {phase === 'downloading' && (
-        <div style={styles.row}>
-          <span>{progress === null ? 'Downloading update…' : `Downloading update… ${progress}%`}</span>
-          <div style={styles.progressBar}>
-            <div style={{ ...styles.progressFill, width: `${progress ?? 0}%` }} />
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+          <span>Downloading the update…</span>
+          <div className="flex flex-1 items-center justify-end gap-3">
+            <div
+              role="progressbar"
+              aria-label="Update download"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={progress ?? undefined}
+              className="h-1.5 w-full max-w-[300px] overflow-hidden rounded-full bg-fill-2"
+            >
+              <div
+                className="h-full rounded-full bg-tint transition-[width] duration-300 motion-reduce:transition-none"
+                style={{ width: `${progress ?? 0}%` }}
+              />
+            </div>
+            {/* The percentage is for sighted users; the progress bar reports it to screen readers. */}
+            <span aria-hidden="true" className="w-10 text-right text-xs text-fg-2 tabular-nums">
+              {progress === null ? '' : `${progress}%`}
+            </span>
           </div>
         </div>
       )}
 
       {phase === 'ready' && (
-        <div style={styles.row}>
-          <span style={{ color: '#a6e3a1' }}>Update installed. Relaunch ALP to finish.</span>
-          <div style={styles.actions}>
-            <button style={styles.successBtn} onClick={() => void relaunch()}>Relaunch now</button>
-            <button style={styles.secondaryBtn} onClick={dismiss}>Later</button>
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+          <span className="text-positive">The update is installed. Relaunch ALP to finish.</span>
+          <div className="flex items-center gap-2">
+            <Button size="sm" onClick={() => void relaunch()}>Relaunch Now</Button>
+            <Button variant="outline" size="sm" onClick={dismiss}>Later</Button>
           </div>
         </div>
       )}
 
       {phase === 'error' && (
-        <div style={styles.row}>
-          <span style={{ color: '#f38ba8' }}>Update error: {error}</span>
-          <div style={styles.actions}>
-            <button style={styles.secondaryBtn} onClick={dismiss}>Dismiss</button>
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+          <span className="text-danger select-text">
+            Couldn’t finish the update. {error}
+          </span>
+          <div className="flex items-center gap-2">
+            <Button variant="outline" size="sm" onClick={dismiss}>Dismiss</Button>
           </div>
         </div>
       )}
     </div>
   );
 }
-
-const styles: Record<string, React.CSSProperties> = {
-  banner: {
-    padding: '10px 24px',
-    backgroundColor: '#181825',
-    borderBottom: '1px solid #313244',
-  },
-  row: {
-    display: 'flex',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: '16px',
-    fontSize: '13px',
-  },
-  actions: {
-    display: 'flex',
-    gap: '8px',
-    alignItems: 'center',
-  },
-  primaryBtn: {
-    padding: '4px 14px',
-    border: 'none',
-    borderRadius: '4px',
-    backgroundColor: '#89b4fa',
-    color: '#1e1e2e',
-    fontSize: '12px',
-    fontWeight: 600,
-    cursor: 'pointer',
-  },
-  successBtn: {
-    padding: '4px 14px',
-    border: 'none',
-    borderRadius: '4px',
-    backgroundColor: '#a6e3a1',
-    color: '#1e1e2e',
-    fontSize: '12px',
-    fontWeight: 600,
-    cursor: 'pointer',
-  },
-  secondaryBtn: {
-    padding: '4px 14px',
-    border: '1px solid #45475a',
-    borderRadius: '4px',
-    backgroundColor: 'transparent',
-    color: '#a6adc8',
-    fontSize: '12px',
-    cursor: 'pointer',
-  },
-  muteBtn: {
-    padding: '0',
-    border: 'none',
-    backgroundColor: 'transparent',
-    color: '#585b70',
-    fontSize: '11px',
-    cursor: 'pointer',
-    textDecoration: 'underline',
-  },
-  progressBar: {
-    flex: 1,
-    maxWidth: '300px',
-    height: '6px',
-    backgroundColor: '#313244',
-    borderRadius: '3px',
-    overflow: 'hidden',
-  },
-  progressFill: {
-    height: '100%',
-    backgroundColor: '#89b4fa',
-    borderRadius: '3px',
-    transition: 'width 0.3s ease',
-  },
-};

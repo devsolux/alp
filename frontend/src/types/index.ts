@@ -157,11 +157,15 @@ export interface StreamState {
 
 // --- API Types ---
 
+/** Where a model runs, as the server reports it: this machine or local network, or a hosted provider. */
+export type ModelLocation = 'local' | 'cloud';
+
 export interface ModelInfo {
   id: string;
   object: string;
   created: number;
   owned_by: string;
+  location: ModelLocation;
 }
 
 export interface ProviderSavings {

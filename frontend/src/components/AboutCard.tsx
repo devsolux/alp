@@ -21,7 +21,7 @@ export function openAboutLink(event: Pick<MouseEvent<HTMLAnchorElement>, 'preven
   if (!isTauri()) return;
   event.preventDefault();
   openExternalUrl(event.currentTarget.href).catch((err: unknown) => {
-    toast.error(err instanceof Error && err.message ? err.message : 'Could not open the link.');
+    toast.error(err instanceof Error && err.message ? err.message : "Couldn't open the link in your browser. Copy the address and open it yourself.");
   });
 }
 
@@ -29,14 +29,14 @@ export function AboutCard({ version = __APP_VERSION__ }: { version?: string }) {
   return (
     <section
       aria-labelledby="about-alp-title"
-      className="flex flex-col items-center rounded-xl border border-(--color-border) bg-(--color-surface) px-6 py-10 text-center"
+      className="flex flex-col items-center rounded-xl border border-line bg-elevated px-6 py-10 text-center"
     >
-      <AppIcon size={80} className="shadow-[0_8px_28px_var(--color-accent-glow)]" />
-      <h3 id="about-alp-title" className="mt-5 text-2xl font-semibold tracking-tight text-(--color-text)">
+      <AppIcon size={80} className="shadow-overlay" />
+      <h3 id="about-alp-title" className="mt-5 text-2xl font-semibold tracking-tight text-fg">
         ALP
       </h3>
-      <p className="mt-1 text-xs tabular-nums text-(--color-text-secondary)">Version {version}</p>
-      <p className="mt-4 max-w-sm text-sm leading-relaxed text-pretty text-(--color-text-secondary)">
+      <p className="mt-1 text-xs tabular-nums text-fg-2">Version {version}</p>
+      <p className="mt-4 max-w-sm text-sm leading-relaxed text-pretty text-fg-2">
         Local-first AI agents. ALP runs agents on your own hardware and calls a cloud model only when
         you configure one.
       </p>
@@ -48,11 +48,11 @@ export function AboutCard({ version = __APP_VERSION__ }: { version?: string }) {
               target="_blank"
               rel="noopener noreferrer"
               onClick={openAboutLink}
-              className="inline-flex items-center gap-1.5 rounded-full border border-(--color-border) bg-(--color-bg-secondary) px-4 py-2 text-sm font-medium text-(--color-text) transition-colors hover:bg-(--color-bg-tertiary) focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--color-accent) motion-reduce:transition-none"
+              className="inline-flex items-center gap-1.5 rounded-full border border-line bg-fill-1 px-4 py-2 text-sm font-medium text-fg transition-colors hover:bg-fill-2 motion-reduce:transition-none"
             >
-              <Icon aria-hidden="true" className="size-4 text-(--color-accent)" />
+              <Icon aria-hidden="true" className="size-4 text-tint" />
               {label}
-              <ArrowUpRight aria-hidden="true" className="size-3.5 text-(--color-text-tertiary)" />
+              <ArrowUpRight aria-hidden="true" className="size-3.5 text-fg-3" />
               <span className="sr-only"> (opens in your browser)</span>
             </a>
           </li>

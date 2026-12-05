@@ -1,8 +1,10 @@
-import { useEffect, useState, useCallback, useRef } from 'react';
+import { useEffect, useState, useCallback, useId, useRef } from 'react';
+import type { KeyboardEvent, ReactNode } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { toast } from 'sonner';
-import { useAppStore } from '../lib/store';
+import { Menu } from '@base-ui/react/menu';
+import { useAppStore } from '@/lib/store';
 import {
   fetchManagedAgents,
   fetchAgentTasks,
@@ -30,10 +32,14 @@ import {
   sendblueRegisterWebhook,
   sendblueTest,
   sendblueHealth,
-} from '../lib/api';
-import type { AgentTask, ChannelBinding, AgentTemplate, ManagedAgent, LearningLogEntry, AgentTrace, AgentTraceDetail, ToolInfo } from '../lib/api';
-import { useAgentEvents } from '../lib/useAgentEvents';
-import type { AgentEvent } from '../lib/useAgentEvents';
+} from '@/lib/api';
+import type { AgentTask, ChannelBinding, AgentTemplate, ManagedAgent, LearningLogEntry, AgentTrace, AgentTraceDetail, ToolInfo } from '@/lib/api';
+import { useAgentEvents } from '@/lib/useAgentEvents';
+import type { AgentEvent } from '@/lib/useAgentEvents';
+import { Button } from '@/components/ui/button';
+import { ConfirmDialog } from '@/components/ui/confirm-dialog';
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
 import {
   Plus,
   Bot,
@@ -58,66 +64,98 @@ import {
   Wifi,
   Database,
   Copy,
-  Check,
   Pencil,
   Loader2,
 } from 'lucide-react';
-import { SOURCE_CATALOG } from '../types/connectors';
-import type { ConnectRequest } from '../types/connectors';
-import { listConnectors, connectSource } from '../lib/connectors-api';
-import type { ToolCallInfo } from '../types';
-import { ToolCallCard } from '../components/Chat/ToolCallCard';
-import { getAgentSchedule, normalizeAgentSchedule } from '../lib/agent-schedule';
+import { SOURCE_CATALOG } from '@/types/connectors';
+import type { ConnectRequest, SetupStep } from '@/types/connectors';
+import { listConnectors, connectSource } from '@/lib/connectors-api';
+import type { ToolCallInfo } from '@/types';
+import { ToolCallCard } from '@/components/Chat/ToolCallCard';
+import { getAgentSchedule, normalizeAgentSchedule } from '@/lib/agent-schedule';
+
+// Class names are joined with template strings in this file, not cn():
+// tailwind-merge reads text-footnote and text-callout as colours and would
+// drop the text colour that sits next to them.
+
+/** A form field: native select, textarea or input outside the Input primitive. */
+const FIELD =
+  'w-full rounded-lg border border-line-strong bg-field px-2.5 py-1.5 text-sm text-fg placeholder:text-fg-3 disabled:cursor-not-allowed disabled:opacity-60';
+/** The compact field used in Advanced Settings. */
+const FIELD_SM =
+  'w-full rounded-md border border-line-strong bg-field px-2 py-1 text-xs text-fg placeholder:text-fg-3';
+const FIELD_LABEL = 'mb-1 block text-sm font-medium text-fg-2';
+const FIELD_LABEL_SM = 'mb-1 block text-xs text-fg-2';
+/** A full-bleed button inside an overflow-hidden card draws its focus ring inside. */
+const INSET_FOCUS = 'focus-visible:outline-offset-[-2px]';
+const LINK = 'text-tint underline underline-offset-2 hover:text-tint-hover';
 
 // ---------------------------------------------------------------------------
 // Status helpers
 // ---------------------------------------------------------------------------
 
-type AgentStatus =
-  | 'idle'
-  | 'running'
-  | 'paused'
-  | 'error'
-  | 'archived'
-  | 'needs_attention'
-  | 'budget_exceeded'
-  | 'stalled';
-
-const STATUS_COLOR: Record<AgentStatus, string> = {
-  idle: 'var(--color-success)',
-  running: 'var(--color-accent)',
-  paused: 'var(--color-text-tertiary)',
-  error: 'var(--color-error)',
-  archived: 'var(--color-text-tertiary)',
-  needs_attention: 'var(--color-warning)',
-  budget_exceeded: 'var(--color-warning)',
-  stalled: 'var(--color-warning)',
+/** Badge and dot classes per agent or task status. Cyan marks a live run only. */
+const STATUS_TONE: Record<string, { badge: string; dot: string }> = {
+  idle: { badge: 'bg-positive/10 text-positive', dot: 'bg-positive' },
+  running: { badge: 'bg-tint-soft text-tint', dot: 'bg-tint' },
+  active: { badge: 'bg-tint-soft text-tint', dot: 'bg-tint' },
+  completed: { badge: 'bg-positive/10 text-positive', dot: 'bg-positive' },
+  paused: { badge: 'bg-fill-2 text-fg-2', dot: 'bg-fg-3' },
+  pending: { badge: 'bg-fill-2 text-fg-2', dot: 'bg-fg-3' },
+  archived: { badge: 'bg-fill-2 text-fg-2', dot: 'bg-fg-3' },
+  error: { badge: 'bg-danger/10 text-danger', dot: 'bg-danger' },
+  failed: { badge: 'bg-danger/10 text-danger', dot: 'bg-danger' },
+  needs_attention: { badge: 'bg-caution/10 text-caution', dot: 'bg-caution' },
+  budget_exceeded: { badge: 'bg-caution/10 text-caution', dot: 'bg-caution' },
+  stalled: { badge: 'bg-caution/10 text-caution', dot: 'bg-caution' },
 };
+const NEUTRAL_TONE = { badge: 'bg-fill-2 text-fg-2', dot: 'bg-fg-3' };
 
-function statusColor(s: string): string {
-  return STATUS_COLOR[s as AgentStatus] || 'var(--color-text-tertiary)';
+function statusTone(status: string) {
+  return STATUS_TONE[status] ?? NEUTRAL_TONE;
+}
+
+/** "needs_attention" → "Needs attention". */
+function statusLabel(status: string): string {
+  const words = status.replace(/_/g, ' ').trim();
+  return words ? words[0].toUpperCase() + words.slice(1) : 'Unknown';
 }
 
 function StatusBadge({ status }: { status: string }) {
-  const color = statusColor(status);
   return (
-    <span
-      className="px-2 py-0.5 rounded-full text-xs font-medium"
-      style={{ background: color + '20', color }}
-    >
-      {status.replace('_', ' ')}
+    <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${statusTone(status).badge}`}>
+      {statusLabel(status)}
     </span>
   );
 }
 
+/** A coloured dot. Always pair it with a visible status label. */
 function StatusDot({ status }: { status: string }) {
-  const color = statusColor(status);
   return (
     <span
-      className="w-2 h-2 rounded-full inline-block flex-shrink-0"
-      style={{ background: color }}
-      title={status}
+      aria-hidden="true"
+      className={`inline-block size-2 shrink-0 rounded-full ${statusTone(status).dot}`}
     />
+  );
+}
+
+/**
+ * A live region that stays mounted, so screen readers announce the message
+ * when it appears. Errors use role="alert", everything else role="status".
+ */
+function LiveMessage({
+  tone,
+  className,
+  children,
+}: {
+  tone: 'status' | 'error';
+  className: string;
+  children?: ReactNode;
+}) {
+  return (
+    <div role={tone === 'error' ? 'alert' : 'status'}>
+      {children ? <p className={className}>{children}</p> : null}
+    </div>
   );
 }
 
@@ -290,8 +328,149 @@ const TEMPLATE_INSTRUCTIONS: Record<string, string> = {
   'inbox_triager': 'Check my recent emails and messages. Categorize them by priority (urgent, important, FYI, spam). Summarize the top items I should act on.',
 };
 
-function Tooltip({ text }: { text: string }) {
-  return <span className="inline-block ml-1 cursor-help" style={{ color: 'var(--color-text-tertiary)', fontSize: 10 }} title={text}>(?)</span>;
+/** Help text under a field. Reference it from the field with aria-describedby. */
+function FieldHint({ id, children }: { id: string; children: ReactNode }) {
+  return (
+    <p id={id} className="mt-1 text-footnote text-fg-3">
+      {children}
+    </p>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Actions that report their own failures
+// ---------------------------------------------------------------------------
+
+const CHECK_SERVER = 'Check that the ALP server is running, then try again.';
+
+/**
+ * Shows a failed action as an error toast. The title says what failed; the
+ * description gives the server's reason, when it sent one, then what to do.
+ */
+export function reportFailure(title: string, err: unknown, fix: string = CHECK_SERVER): void {
+  const reason = err instanceof Error ? err.message.trim() : '';
+  // The API helpers' bare status ("Failed: 500") tells the reader nothing.
+  const informative = reason !== '' && !/^Failed: \d+$/.test(reason);
+  const sentence = /[.!?…]$/.test(reason) ? reason : `${reason}.`;
+  toast.error(title, { description: informative ? `${sentence} ${fix}` : fix });
+}
+
+/** Saves the agent's instruction. Resolves to false, after a toast, when it failed. */
+export async function saveAgentInstruction(agent: ManagedAgent, instruction: string): Promise<boolean> {
+  try {
+    await updateManagedAgent(agent.id, { config: { ...(agent.config || {}), instruction: instruction.trim() } });
+    return true;
+  } catch (err) {
+    reportFailure(
+      'Couldn’t save the instruction',
+      err,
+      'Your text is still in the editor. Check that the ALP server is running, then choose Save Instruction again.',
+    );
+    return false;
+  }
+}
+
+/** Switches the agent's model. Resolves to false, after a toast, when it failed. */
+export async function changeAgentModel(agent: ManagedAgent, model: string): Promise<boolean> {
+  try {
+    await updateManagedAgent(agent.id, { config: { ...(agent.config || {}), model } });
+    return true;
+  } catch (err) {
+    reportFailure(
+      `Couldn’t switch to ${model}`,
+      err,
+      'The agent keeps its current model. Check that the ALP server is running, then choose the model again.',
+    );
+    return false;
+  }
+}
+
+/** Connects a data source. Resolves to false, after a toast, when it failed. */
+export async function connectAgentSource(id: string, name: string, req: ConnectRequest): Promise<boolean> {
+  try {
+    await connectSource(id, req);
+    return true;
+  } catch (err) {
+    reportFailure(
+      `Couldn’t connect ${name}`,
+      err,
+      'Check the details you entered and that the ALP server is running, then choose Connect again.',
+    );
+    return false;
+  }
+}
+
+/** Connects a messaging channel such as Slack. Resolves to false, after a toast, when it failed. */
+export async function connectMessagingChannel(
+  agentId: string,
+  channel: { type: string; name: string },
+  config: Record<string, string>,
+): Promise<boolean> {
+  try {
+    await bindAgentChannel(agentId, channel.type, config);
+    return true;
+  } catch (err) {
+    reportFailure(
+      `Couldn’t connect ${channel.name}`,
+      err,
+      `Check the tokens you entered and that the ALP server is running, then choose Connect ${channel.name} again.`,
+    );
+    return false;
+  }
+}
+
+/** Removes a messaging channel. Resolves to false, after a toast, when it failed. */
+export async function removeMessagingChannel(agentId: string, bindingId: string, name: string): Promise<boolean> {
+  try {
+    await unbindAgentChannel(agentId, bindingId);
+    return true;
+  } catch (err) {
+    reportFailure(
+      `Couldn’t remove ${name}`,
+      err,
+      `${name} is still connected. Check that the ALP server is running, then try again.`,
+    );
+    return false;
+  }
+}
+
+/** Starts a learning pass. Resolves to false, after a toast, when it failed. */
+export async function runAgentLearning(agentId: string): Promise<boolean> {
+  try {
+    await triggerLearning(agentId);
+    return true;
+  } catch (err) {
+    reportFailure(
+      'Couldn’t run learning',
+      err,
+      'Check that the ALP server is running, then choose Run Learning again.',
+    );
+    return false;
+  }
+}
+
+/**
+ * Re-creates the SendBlue bridge by binding the channel again with its saved
+ * settings. Resolves to false, after a toast, when it failed.
+ */
+export async function reconnectSendBlue(agentId: string, binding: ChannelBinding): Promise<boolean> {
+  try {
+    await unbindAgentChannel(agentId, binding.id);
+  } catch (err) {
+    reportFailure('Couldn’t reconnect iMessage / SMS', err);
+    return false;
+  }
+  try {
+    await bindAgentChannel(agentId, 'sendblue', binding.config || {});
+    return true;
+  } catch (err) {
+    reportFailure(
+      'Couldn’t reconnect iMessage / SMS',
+      err,
+      'The old connection was removed. Choose Set Up and enter your SendBlue API key and secret again.',
+    );
+    return false;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -348,17 +527,25 @@ const TOOL_CATEGORY_LABELS: Record<string, string> = {
   other: 'other',
 };
 
-function ToolsPicker({
+/** Where the tool list stands: still loading, failed, or loaded. */
+export type ToolsLoadState = 'loading' | 'error' | 'ready';
+
+export function ToolsPicker({
   tools,
   selected,
   onChange,
+  loadState = 'ready',
+  onRetry,
 }: {
   tools: ToolInfo[];
   selected: string[];
   onChange: (next: string[]) => void;
+  loadState?: ToolsLoadState;
+  onRetry?: () => void;
 }) {
   const [hovered, setHovered] = useState<ToolInfo | null>(null);
-  const [pulseKey, setPulseKey] = useState(0);
+  const labelId = useId();
+  const descriptionId = useId();
 
   // Channels (source === 'channel') live in ChannelRegistry and aren't
   // directly callable by the LLM — the agent talks to them through the
@@ -390,187 +577,110 @@ function ToolsPicker({
       ? selected.filter((t) => t !== name)
       : [...selected, name];
     onChange(next);
-    setPulseKey((k) => k + 1);
   };
+
+  const credentialHint = (tool: ToolInfo) =>
+    `Needs ${tool.credential_keys.join(', ') || 'credentials'}`;
 
   const hint = hovered
     ? hovered.configured
       ? hovered.description || hovered.name
-      : `Needs ${hovered.credential_keys.join(', ') || 'credentials'}`
-    : 'hover a tool for details';
+      : credentialHint(hovered)
+    : 'Hover over or focus a tool to see what it does.';
 
   return (
     <div>
-      <div className="flex items-baseline justify-between mb-1">
-        <label
-          className="block text-[13px] font-medium"
-          style={{ color: 'var(--color-text-secondary)' }}
-        >
+      <div className="mb-1 flex items-baseline justify-between">
+        <span id={labelId} className="block text-callout font-medium text-fg-2">
           Tools
-        </label>
-        <div className="flex items-center gap-2">
-          <span
-            key={pulseKey}
-            className="tools-count"
-            style={{
-              fontFamily:
-                'ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace',
-              fontSize: 10.5,
-              color: 'var(--color-text-tertiary)',
-            }}
-          >
-            <span style={{ color: 'var(--color-accent)' }}>
-              {selected.length}
-            </span>
-            <span style={{ opacity: 0.5 }}> / {tollableTools.length}</span>
+        </span>
+        <div className="flex items-center gap-2 font-mono text-footnote text-fg-3">
+          <span>
+            <span className="font-medium text-fg">{selected.length}</span> of{' '}
+            {tollableTools.length} selected
           </span>
-          <span style={{ color: 'var(--color-text-tertiary)', opacity: 0.3 }}>·</span>
+          <span aria-hidden="true">·</span>
           <button
             type="button"
             onClick={() => onChange(allSelected ? [] : configurable)}
             disabled={tools.length === 0}
-            className="transition-colors"
-            style={{
-              fontFamily:
-                'ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace',
-              fontSize: 10,
-              color: 'var(--color-text-tertiary)',
-              background: 'none',
-              border: 'none',
-              padding: 0,
-              cursor: tools.length === 0 ? 'default' : 'pointer',
-              textDecoration: 'underline',
-              textUnderlineOffset: 2,
-            }}
-            onMouseEnter={(e) =>
-              (e.currentTarget.style.color = 'var(--color-text)')
-            }
-            onMouseLeave={(e) =>
-              (e.currentTarget.style.color = 'var(--color-text-tertiary)')
-            }
+            className="rounded font-mono text-footnote text-fg-2 underline underline-offset-2 transition-colors hover:text-fg disabled:cursor-default disabled:no-underline disabled:opacity-60"
           >
-            {allSelected ? 'none' : 'all'}
+            {allSelected ? 'Deselect All' : 'Select All'}
           </button>
         </div>
       </div>
-      <p
-        className="text-[10.5px] mb-2"
-        style={{ color: 'var(--color-text-tertiary)' }}
-      >
+      <p id={descriptionId} className="mb-2 text-footnote text-fg-3">
         What the agent is allowed to call. An empty selection makes a
         chat-only agent.
       </p>
-      {tools.length === 0 ? (
+      {loadState === 'error' ? (
+        <div className="flex items-center gap-3 rounded-lg border border-danger/40 bg-danger/10 px-3 py-2">
+          <p role="alert" className="min-w-0 flex-1 text-xs text-danger">
+            Couldn’t load the available tools. Check that the ALP server is running, then choose Try Again.
+          </p>
+          {onRetry && (
+            <Button variant="outline" size="xs" onClick={onRetry}>
+              Try Again
+            </Button>
+          )}
+        </div>
+      ) : tools.length === 0 ? (
         <div
-          className="px-3 py-2 rounded-lg text-xs"
-          style={{
-            background: 'var(--color-bg-secondary)',
-            border: '1px solid var(--color-border)',
-            color: 'var(--color-text-tertiary)',
-          }}
+          role="status"
+          className="rounded-lg border border-line bg-fill-1 px-3 py-2 text-xs text-fg-3"
         >
-          Loading available tools…
+          {loadState === 'loading'
+            ? 'Loading available tools…'
+            : 'No tools are available. The agent will be chat-only.'}
         </div>
       ) : (
         <div
-          className="rounded-lg overflow-hidden"
-          style={{
-            background: 'var(--color-bg-secondary)',
-            border: '1px solid var(--color-border)',
-          }}
+          className="overflow-hidden rounded-lg border border-line bg-fill-1"
           onMouseLeave={() => setHovered(null)}
         >
           <div
-            className="px-2.5 py-2 overflow-y-auto"
-            style={{ maxHeight: 200 }}
+            role="group"
+            aria-labelledby={labelId}
+            aria-describedby={descriptionId}
+            className="max-h-[200px] overflow-y-auto px-2.5 py-2"
           >
             {grouped.map(({ category, items }, idx) => (
-              <div key={category} style={{ marginTop: idx === 0 ? 0 : 10 }}>
-                <div
-                  className="flex items-center gap-1.5 mb-1.5"
-                  style={{
-                    fontFamily:
-                      'ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace',
-                    fontSize: 9.5,
-                    color: 'var(--color-text-tertiary)',
-                    textTransform: 'uppercase',
-                    letterSpacing: '0.1em',
-                  }}
-                >
-                  <span style={{ opacity: 0.5 }}>─</span>
+              <div key={category} className={idx === 0 ? undefined : 'mt-2.5'}>
+                <div className="mb-1.5 flex items-center gap-1.5 font-mono text-footnote uppercase tracking-[0.1em] text-fg-3">
+                  <span aria-hidden="true">─</span>
                   <span>{TOOL_CATEGORY_LABELS[category] || category}</span>
-                  <span
-                    className="flex-1"
-                    style={{
-                      borderBottom: '1px dashed var(--color-border)',
-                      marginBottom: 3,
-                      opacity: 0.5,
-                    }}
-                  />
+                  <span aria-hidden="true" className="mb-[3px] flex-1 border-b border-dashed border-line" />
                 </div>
                 <div className="flex flex-wrap gap-1">
                   {items.map((tool) => {
                     const isSelected = selected.includes(tool.name);
                     const disabled = !tool.configured;
+                    const tone = disabled
+                      ? 'cursor-not-allowed border-dashed border-line bg-canvas text-fg-3'
+                      : isSelected
+                        ? 'border-tint bg-tint-soft text-tint active:scale-[0.97]'
+                        : 'border-line bg-canvas text-fg-2 hover:border-line-strong hover:text-fg active:scale-[0.97]';
                     return (
+                      // Unconfigured tools stay focusable (aria-disabled) so
+                      // keyboard users can still read which credentials they need.
                       <button
                         key={tool.name}
                         type="button"
-                        disabled={disabled}
-                        onClick={() => toggle(tool.name)}
+                        aria-pressed={isSelected}
+                        aria-disabled={disabled || undefined}
+                        onClick={() => {
+                          if (!disabled) toggle(tool.name);
+                        }}
                         onMouseEnter={() => setHovered(tool)}
                         onFocus={() => setHovered(tool)}
-                        className="tool-chip"
-                        style={{
-                          fontFamily:
-                            'ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace',
-                          fontSize: 11,
-                          lineHeight: 1.2,
-                          padding: '3px 7px 3px 5px',
-                          borderRadius: 4,
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: 5,
-                          background: isSelected
-                            ? 'color-mix(in srgb, var(--color-accent) 14%, transparent)'
-                            : 'var(--color-bg)',
-                          color: disabled
-                            ? 'var(--color-text-tertiary)'
-                            : isSelected
-                              ? 'var(--color-accent)'
-                              : 'var(--color-text-secondary)',
-                          border: disabled
-                            ? '1px dashed var(--color-border)'
-                            : `1px solid ${isSelected ? 'var(--color-accent)' : 'var(--color-border)'}`,
-                          boxShadow: isSelected
-                            ? 'inset 0 0 0 1px color-mix(in srgb, var(--color-accent) 30%, transparent)'
-                            : 'none',
-                          cursor: disabled ? 'not-allowed' : 'pointer',
-                          opacity: disabled ? 0.55 : 1,
-                          transition:
-                            'background 120ms, color 120ms, border-color 120ms, transform 80ms',
-                        }}
-                        onMouseDown={(e) =>
-                          !disabled && (e.currentTarget.style.transform = 'scale(0.97)')
-                        }
-                        onMouseUp={(e) =>
-                          (e.currentTarget.style.transform = 'scale(1)')
-                        }
+                        className={`inline-flex items-center gap-[5px] rounded border py-[3px] pr-[7px] pl-[5px] font-mono text-footnote leading-[1.2] transition-[background-color,color,border-color,transform] duration-100 motion-reduce:transform-none ${tone}`}
                       >
-                        <span
-                          style={{
-                            opacity: isSelected ? 1 : 0.5,
-                            color: disabled
-                              ? 'var(--color-text-tertiary)'
-                              : isSelected
-                                ? 'var(--color-accent)'
-                                : 'var(--color-text-tertiary)',
-                            fontSize: 10.5,
-                          }}
-                        >
+                        <span aria-hidden="true" className={isSelected ? undefined : 'opacity-70'}>
                           {disabled ? '⨯' : isSelected ? '▣' : '□'}
                         </span>
                         <span>{tool.name}</span>
+                        {disabled && <span className="sr-only">, {credentialHint(tool)}</span>}
                       </button>
                     );
                   })}
@@ -578,68 +688,36 @@ function ToolsPicker({
               </div>
             ))}
           </div>
-          {/* Live description strip */}
-          <div
-            className="flex items-start gap-2 px-2.5 py-1.5"
-            style={{
-              borderTop: '1px solid var(--color-border)',
-              background: 'var(--color-bg)',
-              fontFamily:
-                'ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace',
-              fontSize: 10.5,
-              color: 'var(--color-text-tertiary)',
-              minHeight: 26,
-            }}
-          >
+          {/* Description of the hovered or focused tool */}
+          <div className="flex min-h-[26px] items-start gap-2 border-t border-line bg-canvas px-2.5 py-1.5 font-mono text-footnote text-fg-3">
             <span
-              style={{
-                color: hovered
-                  ? hovered.configured
-                    ? 'var(--color-accent)'
-                    : '#f59e0b'
-                  : 'var(--color-text-tertiary)',
-                opacity: hovered ? 1 : 0.5,
-              }}
+              aria-hidden="true"
+              className={
+                hovered ? (hovered.configured ? 'text-fg-2' : 'text-caution') : undefined
+              }
             >
               {hovered ? (hovered.configured ? '▸' : '!') : '·'}
             </span>
-            {hovered && (
-              <span
-                style={{
-                  color: 'var(--color-text)',
-                  fontWeight: 500,
-                }}
-              >
-                {hovered.name}
-              </span>
-            )}
-            <span
-              className="min-w-0 whitespace-normal break-words"
-              style={{
-                flex: 1,
-                color: 'var(--color-text-tertiary)',
-                lineHeight: 1.4,
-              }}
-            >
+            {hovered && <span className="font-medium text-fg">{hovered.name}</span>}
+            <span className="min-w-0 flex-1 whitespace-normal break-words leading-[1.4] text-fg-3">
               {hovered ? `— ${hint}` : hint}
             </span>
           </div>
         </div>
       )}
-      <style>{`
-        @keyframes tools-count-pulse {
-          0% { transform: scale(1); }
-          40% { transform: scale(1.18); }
-          100% { transform: scale(1); }
-        }
-        .tools-count {
-          display: inline-block;
-          animation: tools-count-pulse 220ms ease-out;
-        }
-      `}</style>
     </div>
   );
 }
+
+const WEEKDAYS = [
+  { short: 'Mon', long: 'Monday' },
+  { short: 'Tue', long: 'Tuesday' },
+  { short: 'Wed', long: 'Wednesday' },
+  { short: 'Thu', long: 'Thursday' },
+  { short: 'Fri', long: 'Friday' },
+  { short: 'Sat', long: 'Saturday' },
+  { short: 'Sun', long: 'Sunday' },
+] as const;
 
 function LaunchWizard({
   templates,
@@ -676,7 +754,36 @@ function LaunchWizard({
   const [launching, setLaunching] = useState(false);
   const [recommendedModel, setRecommendedModel] = useState('');
   const [availableTools, setAvailableTools] = useState<ToolInfo[]>([]);
+  const [toolsState, setToolsState] = useState<ToolsLoadState>('loading');
   const models = useAppStore((s) => s.models);
+  const fid = useId();
+  const ids = {
+    name: `${fid}-name`,
+    instruction: `${fid}-instruction`,
+    instructionHint: `${fid}-instruction-hint`,
+    model: `${fid}-model`,
+    schedule: `${fid}-schedule`,
+    memory: `${fid}-memory`,
+    memoryHint: `${fid}-memory-hint`,
+    compression: `${fid}-compression`,
+    compressionHint: `${fid}-compression-hint`,
+    retrieval: `${fid}-retrieval`,
+    retrievalHint: `${fid}-retrieval-hint`,
+    decomposition: `${fid}-decomposition`,
+    decompositionHint: `${fid}-decomposition-hint`,
+    maxTurns: `${fid}-max-turns`,
+    temperature: `${fid}-temperature`,
+    budget: `${fid}-budget`,
+    scheduleType: `${fid}-schedule-type`,
+  };
+
+  const loadTools = useCallback(() => {
+    setToolsState('loading');
+    fetchAvailableTools().then((tools) => {
+      setAvailableTools(tools);
+      setToolsState('ready');
+    }).catch(() => setToolsState('error'));
+  }, []);
 
   useEffect(() => {
     fetchRecommendedModel().then((r) => {
@@ -685,10 +792,8 @@ function LaunchWizard({
         setWizard((w) => ({ ...w, model: r.model }));
       }
     }).catch(() => {});
-    fetchAvailableTools().then((tools) => {
-      setAvailableTools(tools);
-    }).catch(() => {});
-  }, []);
+    loadTools();
+  }, [loadTools]);
 
   function selectTemplate(tpl: AgentTemplate | null) {
     if (tpl) {
@@ -728,7 +833,7 @@ function LaunchWizard({
   }
 
   async function handleLaunch() {
-    if (!wizard.name.trim()) { toast.error('Name is required'); return; }
+    if (!wizard.name.trim()) { toast.error('Enter a name for the agent.'); return; }
     setLaunching(true);
     try {
       const { type: apiScheduleType, value: apiScheduleValue } = normalizeAgentSchedule(
@@ -758,10 +863,12 @@ function LaunchWizard({
         template_id: wizard.templateId || undefined,
         config,
       });
-      toast.success(`Agent "${wizard.name}" created`);
+      toast.success(`Agent “${wizard.name}” created`);
       onLaunched();
     } catch (err: any) {
-      toast.error(err.message || 'Failed to create agent');
+      toast.error('Couldn’t create the agent', {
+        description: err.message || 'Check that the ALP server is running, then try again.',
+      });
     } finally {
       setLaunching(false);
     }
@@ -779,342 +886,369 @@ function LaunchWizard({
     return type;
   };
 
-  // ── Step 1: Template Selection ──
-  if (wizard.step === 1) {
-    return (
-      <div className="fixed inset-0 z-50 flex items-center justify-center" style={{ background: 'rgba(0,0,0,0.6)' }}>
-        <div className="rounded-xl p-6 w-full max-w-lg" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)' }}>
-          <div className="flex justify-between items-center mb-4">
-            <h2 className="text-lg font-semibold" style={{ color: 'var(--color-text)' }}>New Agent — Choose Template</h2>
-            <button onClick={onClose} className="p-1 rounded hover:bg-opacity-10" style={{ color: 'var(--color-text-tertiary)' }}><X size={18} /></button>
-          </div>
-          <div className="grid grid-cols-2 gap-3">
-            {templates.map((tpl) => (
-              <button
-                key={tpl.id}
-                onClick={() => selectTemplate(tpl)}
-                className="text-left p-4 rounded-lg transition-all items-start"
-                style={{ border: '1px solid var(--color-border)', background: 'var(--color-bg-secondary)' }}
-                onMouseEnter={(e) => { e.currentTarget.style.borderColor = 'var(--color-accent)'; e.currentTarget.style.background = 'color-mix(in srgb, var(--color-accent-purple) 6%, transparent)'; }}
-                onMouseLeave={(e) => { e.currentTarget.style.borderColor = 'var(--color-border)'; e.currentTarget.style.background = 'var(--color-bg-secondary)'; }}
-              >
-                <div className="flex items-center gap-2 mb-1">
-                  <span className="text-lg">{(tpl as any).icon || '🤖'}</span>
-                  <span className="font-semibold text-sm" style={{ color: 'var(--color-text)' }}>{tpl.name}</span>
-                </div>
-                <div className="text-xs mt-1" style={{ color: 'var(--color-text-tertiary)', textAlign: 'left' }}>{tpl.description}</div>
-                {(tpl as any).tools && (
-                  <div className="flex flex-wrap gap-1 mt-2">
-                    {((tpl as any).tools as string[]).slice(0, 4).map((t: string) => (
-                      <span key={t} className="text-xs px-1.5 py-0.5 rounded" style={{ background: 'color-mix(in srgb, var(--color-accent-purple) 12%, transparent)', color: 'var(--color-accent-purple)' }}>{t}</span>
-                    ))}
-                    {((tpl as any).tools as string[]).length > 4 && (
-                      <span className="text-xs px-1.5 py-0.5 rounded" style={{ color: 'var(--color-text-tertiary)' }}>+{((tpl as any).tools as string[]).length - 4}</span>
-                    )}
-                  </div>
-                )}
-              </button>
-            ))}
-            <button
-              onClick={() => selectTemplate(null)}
-              className="text-left p-4 rounded-lg transition-all items-start"
-              style={{ border: '1px solid var(--color-border)', background: 'var(--color-bg-secondary)' }}
-              onMouseEnter={(e) => { e.currentTarget.style.borderColor = 'var(--color-accent)'; e.currentTarget.style.background = 'color-mix(in srgb, var(--color-accent-purple) 6%, transparent)'; }}
-              onMouseLeave={(e) => { e.currentTarget.style.borderColor = 'var(--color-border)'; e.currentTarget.style.background = 'var(--color-bg-secondary)'; }}
-            >
-              <div className="flex items-center gap-2 mb-1">
-                <span className="text-lg">⚙️</span>
-                <span className="font-semibold text-sm" style={{ color: 'var(--color-text)' }}>Custom Agent</span>
-              </div>
-              <div className="text-xs mt-1" style={{ color: 'var(--color-text-tertiary)', textAlign: 'left' }}>Start from scratch. Pick your own tools, schedule, and behavior.</div>
-            </button>
-          </div>
-        </div>
-      </div>
-    );
-  }
+  const hourLabel = (i: number) =>
+    i === 0 ? '12 AM' : i < 12 ? `${i} AM` : i === 12 ? '12 PM' : `${i - 12} PM`;
+  const hourOptions = Array.from({ length: 24 }, (_, i) => (
+    <option key={i} value={String(i)}>{hourLabel(i)}</option>
+  ));
+  const scheduleHour = (() => {
+    const m = wizard.scheduleValue.match(/^0\s+(\d+)\s/);
+    return m ? m[1] : '9';
+  })();
+  const templateCard =
+    'flex flex-col items-start rounded-lg border border-line bg-fill-1 p-4 text-left transition-colors hover:border-line-strong hover:bg-fill-2';
+  const showInstructionHint = wizard.instruction.includes('[');
 
-  // ── Step 2: Configuration ──
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center" style={{ background: 'rgba(0,0,0,0.6)' }}>
-      <div className="rounded-xl p-6 w-full max-w-lg max-h-[85vh] overflow-y-auto" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)' }}>
-        <div className="flex justify-between items-center mb-4">
-          <div className="flex items-center gap-2">
-            <button onClick={() => setWizard((w) => ({ ...w, step: 1 }))} className="p-1 rounded" style={{ color: 'var(--color-text-tertiary)' }}><ChevronLeft size={18} /></button>
-            <h2 className="text-lg font-semibold" style={{ color: 'var(--color-text)' }}>
-              {wizard.templateData ? `New ${wizard.templateData.name}` : 'New Custom Agent'}
-            </h2>
-          </div>
-          <button onClick={onClose} className="p-1 rounded" style={{ color: 'var(--color-text-tertiary)' }}><X size={18} /></button>
-        </div>
-
-        <div className="space-y-4">
-          {/* Name */}
-          <div>
-            <label className="block text-sm font-medium mb-1" style={{ color: 'var(--color-text-secondary)' }}>Agent Name</label>
-            <input
-              value={wizard.name}
-              onChange={(e) => setWizard((w) => ({ ...w, name: e.target.value }))}
-              placeholder="e.g. AI Research Tracker"
-              className="w-full px-3 py-2 rounded-lg text-sm bg-transparent"
-              style={{ border: '1px solid var(--color-border)', color: 'var(--color-text)' }}
-            />
-          </div>
-
-          {/* Instruction */}
-          <div>
-            <label className="block text-sm font-medium mb-1" style={{ color: 'var(--color-text-secondary)' }}>What should this agent do?</label>
-            <textarea
-              value={wizard.instruction}
-              onChange={(e) => setWizard((w) => ({ ...w, instruction: e.target.value }))}
-              placeholder="e.g. Monitor the latest research papers on reasoning and chain-of-thought in LLMs"
-              rows={3}
-              className="w-full px-3 py-2 rounded-lg text-sm bg-transparent resize-none"
-              style={{ border: '1px solid var(--color-border)', color: 'var(--color-text)' }}
-            />
-            {wizard.instruction.includes('[') && (
-              <p className="text-[10px] mt-1" style={{ color: 'var(--color-warning)' }}>
-                Replace the [bracketed text] with your own values
-              </p>
-            )}
-          </div>
-
-          {/* Tools picker */}
-          <ToolsPicker
-            tools={availableTools}
-            selected={wizard.selectedTools}
-            onChange={(next) =>
-              setWizard((w) => ({ ...w, selectedTools: next }))
-            }
-          />
-
-          {/* Model + Schedule row */}
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="block text-sm font-medium mb-1" style={{ color: 'var(--color-text-secondary)' }}>Intelligence</label>
-              <select
-                value={wizard.model}
-                onChange={(e) => setWizard((w) => ({ ...w, model: e.target.value }))}
-                className="w-full px-3 py-2 rounded-lg text-sm"
-                style={{ background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }}
-              >
-                {models.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.id}{m.id === recommendedModel ? ' (recommended)' : ''}
-                  </option>
-                ))}
-              </select>
+    <Dialog
+      open
+      disablePointerDismissal
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+    >
+      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-lg">
+        {wizard.step === 1 ? (
+          // ── Step 1: Template Selection ──
+          <>
+            <div className="pr-8">
+              <DialogTitle>New Agent</DialogTitle>
+              <DialogDescription className="mt-1">
+                Start from a template, or build a custom agent from scratch.
+              </DialogDescription>
             </div>
-            <div>
-              <label className="block text-sm font-medium mb-1" style={{ color: 'var(--color-text-secondary)' }}>Schedule</label>
-              <select
-                value={wizard.scheduleType}
-                onChange={(e) => setWizard((w) => ({ ...w, scheduleType: e.target.value, scheduleValue: e.target.value === 'manual' ? '' : w.scheduleValue }))}
-                className="w-full px-3 py-2 rounded-lg text-sm"
-                style={{ background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }}
-              >
-                <option value="manual">Manual (run on demand)</option>
-                <option value="daily">Daily</option>
-                <option value="weekly">Weekly</option>
-                <option value="hourly">Every N hours</option>
-                <option value="cron">Custom (cron expression)</option>
-              </select>
-              {wizard.scheduleType === 'daily' && (
-                <select
-                  value={(() => { const m = wizard.scheduleValue.match(/^0\s+(\d+)\s/); return m ? m[1] : '9'; })()}
-                  onChange={(e) => setWizard((w) => ({ ...w, scheduleValue: `0 ${e.target.value} * * *` }))}
-                  className="w-full px-3 py-1.5 rounded-lg text-xs mt-1.5"
-                  style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }}
-                >
-                  {Array.from({ length: 24 }, (_, i) => {
-                    const label = i === 0 ? '12 AM' : i < 12 ? `${i} AM` : i === 12 ? '12 PM' : `${i - 12} PM`;
-                    return <option key={i} value={String(i)}>{label}</option>;
-                  })}
-                </select>
-              )}
-              {wizard.scheduleType === 'weekly' && (
-                <div className="mt-1.5 space-y-1.5">
-                  <div className="flex gap-1">
-                    {(['Mon','Tue','Wed','Thu','Fri','Sat','Sun'] as const).map((day, idx) => {
-                      const dayNum = String(idx + 1);
-                      const cronParts = wizard.scheduleValue.match(/\*\s+\*\s+(.+)$/);
-                      const selectedDays = cronParts ? cronParts[1].split(',') : [];
-                      const isSelected = selectedDays.includes(dayNum);
-                      return (
-                        <button
-                          key={day}
-                          type="button"
-                          onClick={() => {
-                            const newDays = isSelected ? selectedDays.filter(d => d !== dayNum) : [...selectedDays, dayNum].sort();
-                            const hourMatch = wizard.scheduleValue.match(/^0\s+(\d+)\s/);
-                            const hour = hourMatch ? hourMatch[1] : '9';
-                            setWizard((w) => ({ ...w, scheduleValue: newDays.length > 0 ? `0 ${hour} * * ${newDays.join(',')}` : '' }));
-                          }}
-                          className="px-1.5 py-1 rounded text-xs font-medium"
-                          style={{
-                            background: isSelected ? 'var(--color-accent)' : 'var(--color-bg)',
-                            color: isSelected ? 'var(--color-on-accent)' : 'var(--color-text-tertiary)',
-                            border: `1px solid ${isSelected ? 'var(--color-accent)' : 'var(--color-border)'}`,
-                          }}
-                        >
-                          {day}
-                        </button>
-                      );
-                    })}
-                  </div>
-                  <select
-                    value={(() => { const m = wizard.scheduleValue.match(/^0\s+(\d+)\s/); return m ? m[1] : '9'; })()}
-                    onChange={(e) => {
-                      const cronParts = wizard.scheduleValue.match(/\*\s+\*\s+(.+)$/);
-                      const days = cronParts ? cronParts[1] : '1';
-                      setWizard((w) => ({ ...w, scheduleValue: `0 ${e.target.value} * * ${days}` }));
-                    }}
-                    className="w-full px-3 py-1.5 rounded-lg text-xs"
-                    style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }}
+            <div className="grid grid-cols-2 gap-3">
+              {templates.map((tpl) => {
+                const tplTools = (tpl as any).tools as string[] | undefined;
+                return (
+                  <button
+                    key={tpl.id}
+                    type="button"
+                    onClick={() => selectTemplate(tpl)}
+                    className={templateCard}
                   >
-                    {Array.from({ length: 24 }, (_, i) => {
-                      const label = i === 0 ? '12 AM' : i < 12 ? `${i} AM` : i === 12 ? '12 PM' : `${i - 12} PM`;
-                      return <option key={i} value={String(i)}>{label}</option>;
-                    })}
-                  </select>
-                </div>
-              )}
-              {wizard.scheduleType === 'hourly' && (
-                <div className="flex items-center gap-2 mt-1.5">
-                  <span className="text-xs" style={{ color: 'var(--color-text-tertiary)' }}>Every</span>
-                  <input
-                    type="number" min="1" max="24"
-                    value={(() => { const secs = parseInt(wizard.scheduleValue || '0', 10); return secs > 0 ? Math.round(secs / 3600) : 1; })()}
-                    onChange={(e) => {
-                      const hrs = Math.min(24, Math.max(1, parseInt(e.target.value, 10) || 1));
-                      setWizard((w) => ({ ...w, scheduleValue: String(hrs * 3600) }));
-                    }}
-                    className="w-14 px-2 py-1 rounded text-xs text-center"
-                    style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }}
-                  />
-                  <span className="text-xs" style={{ color: 'var(--color-text-tertiary)' }}>hours</span>
-                </div>
-              )}
-              {wizard.scheduleType === 'cron' && (
-                <input
-                  value={wizard.scheduleValue}
-                  onChange={(e) => setWizard((w) => ({ ...w, scheduleValue: e.target.value }))}
-                  placeholder="0 9 * * *"
-                  className="w-full px-3 py-1.5 rounded-lg text-xs bg-transparent mt-1.5"
-                  style={{ border: '1px solid var(--color-border)', color: 'var(--color-text)' }}
+                    <span className="mb-1 flex items-center gap-2">
+                      <span aria-hidden="true" className="text-lg">{(tpl as any).icon || '🤖'}</span>
+                      <span className="text-sm font-semibold text-fg">{tpl.name}</span>
+                    </span>
+                    <span className="mt-1 block text-xs text-fg-2">{tpl.description}</span>
+                    {tplTools && (
+                      <span className="mt-2 flex flex-wrap gap-1">
+                        {tplTools.slice(0, 4).map((t) => (
+                          <span key={t} className="rounded bg-agent-soft px-1.5 py-0.5 text-xs text-agent">
+                            {t}
+                          </span>
+                        ))}
+                        {tplTools.length > 4 && (
+                          <span className="rounded px-1.5 py-0.5 text-xs text-fg-3">
+                            +{tplTools.length - 4}
+                            <span className="sr-only"> more tools</span>
+                          </span>
+                        )}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+              <button type="button" onClick={() => selectTemplate(null)} className={templateCard}>
+                <span className="mb-1 flex items-center gap-2">
+                  <span aria-hidden="true" className="text-lg">⚙️</span>
+                  <span className="text-sm font-semibold text-fg">Custom Agent</span>
+                </span>
+                <span className="mt-1 block text-xs text-fg-2">
+                  Start from scratch. Pick your own tools, schedule, and behavior.
+                </span>
+              </button>
+            </div>
+          </>
+        ) : (
+          // ── Step 2: Configuration ──
+          <>
+            <div className="flex items-center gap-2 pr-8">
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label="Back to Templates"
+                onClick={() => setWizard((w) => ({ ...w, step: 1 }))}
+              >
+                <ChevronLeft aria-hidden="true" />
+              </Button>
+              <DialogTitle>
+                {wizard.templateData ? `New ${wizard.templateData.name}` : 'New Custom Agent'}
+              </DialogTitle>
+            </div>
+
+            <div className="space-y-4">
+              {/* Name */}
+              <div>
+                <label htmlFor={ids.name} className={FIELD_LABEL}>Agent Name</label>
+                <Input
+                  id={ids.name}
+                  autoFocus
+                  required
+                  value={wizard.name}
+                  onChange={(e) => setWizard((w) => ({ ...w, name: e.target.value }))}
+                  placeholder="e.g. AI Research Tracker"
+                  className="h-9"
                 />
-              )}
-            </div>
-          </div>
-
-          {/* Tools tags */}
-          {wizard.selectedTools.length > 0 && (
-            <div>
-              <label className="block text-sm font-medium mb-1" style={{ color: 'var(--color-text-secondary)' }}>
-                Tools <span style={{ color: 'var(--color-text-tertiary)', fontWeight: 400 }}>(from template)</span>
-              </label>
-              <div className="flex flex-wrap gap-1.5">
-                {wizard.selectedTools.map((t) => (
-                  <span key={t} className="text-xs px-2 py-1 rounded" style={{ background: 'color-mix(in srgb, var(--color-accent-purple) 12%, transparent)', color: 'var(--color-accent-purple)' }}>{t}</span>
-                ))}
               </div>
-            </div>
-          )}
 
-          {/* Advanced Settings */}
-          <details className="rounded-lg" style={{ border: '1px solid var(--color-border)' }}>
-            <summary className="px-3 py-2 cursor-pointer text-sm font-medium" style={{ color: 'var(--color-text-tertiary)' }}>
-              Advanced Settings <span className="text-xs font-normal">(optional)</span>
-            </summary>
-            <div className="px-3 pb-3 pt-1 space-y-3" style={{ borderTop: '1px solid var(--color-border)' }}>
-              <div className="grid grid-cols-2 gap-3 text-sm">
+              {/* Instruction */}
+              <div>
+                <label htmlFor={ids.instruction} className={FIELD_LABEL}>What should this agent do?</label>
+                <textarea
+                  id={ids.instruction}
+                  aria-describedby={showInstructionHint ? ids.instructionHint : undefined}
+                  value={wizard.instruction}
+                  onChange={(e) => setWizard((w) => ({ ...w, instruction: e.target.value }))}
+                  placeholder="e.g. Monitor the latest research papers on reasoning and chain-of-thought in LLMs"
+                  rows={3}
+                  className={`${FIELD} resize-none`}
+                />
+                {showInstructionHint && (
+                  <p id={ids.instructionHint} className="mt-1 text-footnote text-caution">
+                    Replace the [bracketed text] with your own values.
+                  </p>
+                )}
+              </div>
+
+              {/* Tools picker */}
+              <ToolsPicker
+                tools={availableTools}
+                loadState={toolsState}
+                onRetry={loadTools}
+                selected={wizard.selectedTools}
+                onChange={(next) =>
+                  setWizard((w) => ({ ...w, selectedTools: next }))
+                }
+              />
+
+              {/* Model + Schedule row */}
+              <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs mb-1" style={{ color: 'var(--color-text-tertiary)' }}>Memory Extraction<Tooltip text="How the agent remembers context between runs" /></label>
-                  <select value={wizard.memoryExtraction} onChange={(e) => setWizard((w) => ({ ...w, memoryExtraction: e.target.value }))}
-                    className="w-full px-2 py-1 rounded text-xs" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }}>
-                    <option value="structured_json">Structured JSON</option>
-                    <option value="causality_graph">Causality Graph</option>
-                    <option value="scratchpad">Scratchpad</option>
-                    <option value="none">None</option>
+                  <label htmlFor={ids.model} className={FIELD_LABEL}>Intelligence</label>
+                  <select
+                    id={ids.model}
+                    value={wizard.model}
+                    onChange={(e) => setWizard((w) => ({ ...w, model: e.target.value }))}
+                    className={FIELD}
+                  >
+                    {models.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.id}{m.id === recommendedModel ? ' (recommended)' : ''}
+                      </option>
+                    ))}
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs mb-1" style={{ color: 'var(--color-text-tertiary)' }}>Observation Compression<Tooltip text="How the agent summarizes long tool outputs" /></label>
-                  <select value={wizard.observationCompression} onChange={(e) => setWizard((w) => ({ ...w, observationCompression: e.target.value }))}
-                    className="w-full px-2 py-1 rounded text-xs" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }}>
-                    <option value="summarize">Summarize</option>
-                    <option value="truncate">Truncate</option>
-                    <option value="none">None</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs mb-1" style={{ color: 'var(--color-text-tertiary)' }}>Retrieval Strategy<Tooltip text="How the agent searches your knowledge base" /></label>
-                  <select value={wizard.retrievalStrategy} onChange={(e) => setWizard((w) => ({ ...w, retrievalStrategy: e.target.value }))}
-                    className="w-full px-2 py-1 rounded text-xs" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }}>
-                    <option value="sqlite">BM25 (SQLite FTS5)</option>
-                    <option value="hybrid">Hybrid (BM25 + Semantic)</option>
-                    <option value="colbert">ColBERTv2</option>
-                    <option value="none">None</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs mb-1" style={{ color: 'var(--color-text-tertiary)' }}>Task Decomposition<Tooltip text="How the agent breaks complex tasks into steps" /></label>
-                  <select value={wizard.taskDecomposition} onChange={(e) => setWizard((w) => ({ ...w, taskDecomposition: e.target.value }))}
-                    className="w-full px-2 py-1 rounded text-xs" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }}>
-                    <option value="hierarchical">Hierarchical</option>
-                    <option value="phased">Phased</option>
-                    <option value="monolithic">Monolithic</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs mb-1" style={{ color: 'var(--color-text-tertiary)' }}>Max Turns</label>
-                  <input type="number" value={wizard.maxTurns} onChange={(e) => setWizard((w) => ({ ...w, maxTurns: parseInt(e.target.value, 10) || 25 }))}
-                    className="w-full px-2 py-1 rounded text-xs" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }} />
-                </div>
-                <div>
-                  <label className="block text-xs mb-1" style={{ color: 'var(--color-text-tertiary)' }}>Temperature</label>
-                  <input type="number" step="0.1" min="0" max="2" value={wizard.temperature}
-                    onChange={(e) => setWizard((w) => ({ ...w, temperature: parseFloat(e.target.value) || 0.3 }))}
-                    className="w-full px-2 py-1 rounded text-xs" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }} />
-                </div>
-                <div>
-                  <label className="block text-xs mb-1" style={{ color: 'var(--color-text-tertiary)' }}>Budget ($)</label>
-                  <input type="number" step="0.01" value={wizard.budget} onChange={(e) => setWizard((w) => ({ ...w, budget: e.target.value }))}
-                    placeholder="Unlimited"
-                    className="w-full px-2 py-1 rounded text-xs" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }} />
-                </div>
-                <div>
-                  <label className="block text-xs mb-1" style={{ color: 'var(--color-text-tertiary)' }}>Schedule Type</label>
-                  <select value={wizard.scheduleType} onChange={(e) => setWizard((w) => ({ ...w, scheduleType: e.target.value, scheduleValue: e.target.value === 'manual' ? '' : w.scheduleValue }))}
-                    className="w-full px-2 py-1 rounded text-xs" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }}>
-                    <option value="manual">Manual</option>
+                  <label htmlFor={ids.schedule} className={FIELD_LABEL}>Schedule</label>
+                  <select
+                    id={ids.schedule}
+                    value={wizard.scheduleType}
+                    onChange={(e) => setWizard((w) => ({ ...w, scheduleType: e.target.value, scheduleValue: e.target.value === 'manual' ? '' : w.scheduleValue }))}
+                    className={FIELD}
+                  >
+                    <option value="manual">Manual (run on demand)</option>
                     <option value="daily">Daily</option>
                     <option value="weekly">Weekly</option>
                     <option value="hourly">Every N hours</option>
-                    <option value="cron">Custom (cron)</option>
+                    <option value="cron">Custom (cron expression)</option>
                   </select>
+                  {wizard.scheduleType === 'daily' && (
+                    <select
+                      aria-label="Time of day"
+                      value={scheduleHour}
+                      onChange={(e) => setWizard((w) => ({ ...w, scheduleValue: `0 ${e.target.value} * * *` }))}
+                      className={`${FIELD_SM} mt-1.5`}
+                    >
+                      {hourOptions}
+                    </select>
+                  )}
+                  {wizard.scheduleType === 'weekly' && (
+                    <div className="mt-1.5 space-y-1.5">
+                      <div role="group" aria-label="Days" className="flex gap-1">
+                        {WEEKDAYS.map(({ short, long }, idx) => {
+                          const dayNum = String(idx + 1);
+                          const cronParts = wizard.scheduleValue.match(/\*\s+\*\s+(.+)$/);
+                          const selectedDays = cronParts ? cronParts[1].split(',') : [];
+                          const isSelected = selectedDays.includes(dayNum);
+                          return (
+                            <button
+                              key={short}
+                              type="button"
+                              aria-pressed={isSelected}
+                              aria-label={long}
+                              onClick={() => {
+                                const newDays = isSelected ? selectedDays.filter(d => d !== dayNum) : [...selectedDays, dayNum].sort();
+                                const hourMatch = wizard.scheduleValue.match(/^0\s+(\d+)\s/);
+                                const hour = hourMatch ? hourMatch[1] : '9';
+                                setWizard((w) => ({ ...w, scheduleValue: newDays.length > 0 ? `0 ${hour} * * ${newDays.join(',')}` : '' }));
+                              }}
+                              className={`rounded border px-1.5 py-1 text-xs font-medium transition-colors ${
+                                isSelected
+                                  ? 'border-tint bg-tint text-on-tint'
+                                  : 'border-line bg-canvas text-fg-2 hover:bg-fill-1 hover:text-fg'
+                              }`}
+                            >
+                              {short}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <select
+                        aria-label="Time of day"
+                        value={scheduleHour}
+                        onChange={(e) => {
+                          const cronParts = wizard.scheduleValue.match(/\*\s+\*\s+(.+)$/);
+                          const days = cronParts ? cronParts[1] : '1';
+                          setWizard((w) => ({ ...w, scheduleValue: `0 ${e.target.value} * * ${days}` }));
+                        }}
+                        className={FIELD_SM}
+                      >
+                        {hourOptions}
+                      </select>
+                    </div>
+                  )}
+                  {wizard.scheduleType === 'hourly' && (
+                    <div className="mt-1.5 flex items-center gap-2 text-xs text-fg-2">
+                      <span>Every</span>
+                      <input
+                        type="number" min="1" max="24"
+                        aria-label="Hours between runs"
+                        value={(() => { const secs = parseInt(wizard.scheduleValue || '0', 10); return secs > 0 ? Math.round(secs / 3600) : 1; })()}
+                        onChange={(e) => {
+                          const hrs = Math.min(24, Math.max(1, parseInt(e.target.value, 10) || 1));
+                          setWizard((w) => ({ ...w, scheduleValue: String(hrs * 3600) }));
+                        }}
+                        className="w-14 rounded-md border border-line-strong bg-field px-2 py-1 text-center text-xs text-fg"
+                      />
+                      <span>hours</span>
+                    </div>
+                  )}
+                  {wizard.scheduleType === 'cron' && (
+                    <input
+                      aria-label="Cron expression"
+                      value={wizard.scheduleValue}
+                      onChange={(e) => setWizard((w) => ({ ...w, scheduleValue: e.target.value }))}
+                      placeholder="0 9 * * *"
+                      className={`${FIELD_SM} mt-1.5 font-mono`}
+                    />
+                  )}
                 </div>
               </div>
-            </div>
-          </details>
 
-          {/* Launch */}
-          <div className="flex gap-3 pt-2">
-            <button
-              onClick={handleLaunch}
-              disabled={launching || !wizard.name.trim()}
-              className="flex-1 py-2.5 rounded-lg text-sm font-semibold"
-              style={{ background: 'var(--color-accent)', color: 'var(--color-on-accent)', opacity: launching || !wizard.name.trim() ? 0.5 : 1 }}
-            >
-              {launching ? 'Creating...' : 'Launch Agent'}
-            </button>
-            <button onClick={onClose} className="px-4 py-2.5 rounded-lg text-sm" style={{ border: '1px solid var(--color-border)', color: 'var(--color-text-secondary)' }}>
-              Cancel
-            </button>
-          </div>
-        </div>
-      </div>
-    </div>
+              {/* Selected tools */}
+              {wizard.selectedTools.length > 0 && (
+                <div>
+                  <p className={FIELD_LABEL}>Selected Tools</p>
+                  <ul className="flex flex-wrap gap-1.5">
+                    {wizard.selectedTools.map((t) => (
+                      <li key={t} className="rounded bg-agent-soft px-2 py-1 text-xs text-agent">{t}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {/* Advanced Settings */}
+              <details className="rounded-lg border border-line">
+                <summary className="cursor-pointer rounded-lg px-3 py-2 text-sm font-medium text-fg-2 hover:text-fg">
+                  Advanced Settings <span className="text-xs font-normal text-fg-3">(optional)</span>
+                </summary>
+                <div className="border-t border-line px-3 pt-3 pb-3">
+                  <div className="grid grid-cols-2 gap-3 text-sm">
+                    <div>
+                      <label htmlFor={ids.memory} className={FIELD_LABEL_SM}>Memory Extraction</label>
+                      <select id={ids.memory} aria-describedby={ids.memoryHint} value={wizard.memoryExtraction} onChange={(e) => setWizard((w) => ({ ...w, memoryExtraction: e.target.value }))}
+                        className={FIELD_SM}>
+                        <option value="structured_json">Structured JSON</option>
+                        <option value="causality_graph">Causality Graph</option>
+                        <option value="scratchpad">Scratchpad</option>
+                        <option value="none">None</option>
+                      </select>
+                      <FieldHint id={ids.memoryHint}>How the agent remembers context between runs.</FieldHint>
+                    </div>
+                    <div>
+                      <label htmlFor={ids.compression} className={FIELD_LABEL_SM}>Observation Compression</label>
+                      <select id={ids.compression} aria-describedby={ids.compressionHint} value={wizard.observationCompression} onChange={(e) => setWizard((w) => ({ ...w, observationCompression: e.target.value }))}
+                        className={FIELD_SM}>
+                        <option value="summarize">Summarize</option>
+                        <option value="truncate">Truncate</option>
+                        <option value="none">None</option>
+                      </select>
+                      <FieldHint id={ids.compressionHint}>How the agent shortens long tool output.</FieldHint>
+                    </div>
+                    <div>
+                      <label htmlFor={ids.retrieval} className={FIELD_LABEL_SM}>Retrieval Strategy</label>
+                      <select id={ids.retrieval} aria-describedby={ids.retrievalHint} value={wizard.retrievalStrategy} onChange={(e) => setWizard((w) => ({ ...w, retrievalStrategy: e.target.value }))}
+                        className={FIELD_SM}>
+                        <option value="sqlite">BM25 (SQLite FTS5)</option>
+                        <option value="hybrid">Hybrid (BM25 + Semantic)</option>
+                        <option value="colbert">ColBERTv2</option>
+                        <option value="none">None</option>
+                      </select>
+                      <FieldHint id={ids.retrievalHint}>How the agent searches your knowledge base.</FieldHint>
+                    </div>
+                    <div>
+                      <label htmlFor={ids.decomposition} className={FIELD_LABEL_SM}>Task Decomposition</label>
+                      <select id={ids.decomposition} aria-describedby={ids.decompositionHint} value={wizard.taskDecomposition} onChange={(e) => setWizard((w) => ({ ...w, taskDecomposition: e.target.value }))}
+                        className={FIELD_SM}>
+                        <option value="hierarchical">Hierarchical</option>
+                        <option value="phased">Phased</option>
+                        <option value="monolithic">Monolithic</option>
+                      </select>
+                      <FieldHint id={ids.decompositionHint}>How the agent breaks complex tasks into steps.</FieldHint>
+                    </div>
+                    <div>
+                      <label htmlFor={ids.maxTurns} className={FIELD_LABEL_SM}>Max Turns</label>
+                      <input id={ids.maxTurns} type="number" value={wizard.maxTurns} onChange={(e) => setWizard((w) => ({ ...w, maxTurns: parseInt(e.target.value, 10) || 25 }))}
+                        className={FIELD_SM} />
+                    </div>
+                    <div>
+                      <label htmlFor={ids.temperature} className={FIELD_LABEL_SM}>Temperature</label>
+                      <input id={ids.temperature} type="number" step="0.1" min="0" max="2" value={wizard.temperature}
+                        onChange={(e) => setWizard((w) => ({ ...w, temperature: parseFloat(e.target.value) || 0.3 }))}
+                        className={FIELD_SM} />
+                    </div>
+                    <div>
+                      <label htmlFor={ids.budget} className={FIELD_LABEL_SM}>Budget ($)</label>
+                      <input id={ids.budget} type="number" step="0.01" value={wizard.budget} onChange={(e) => setWizard((w) => ({ ...w, budget: e.target.value }))}
+                        placeholder="Unlimited"
+                        className={FIELD_SM} />
+                    </div>
+                    <div>
+                      <label htmlFor={ids.scheduleType} className={FIELD_LABEL_SM}>Schedule Type</label>
+                      <select id={ids.scheduleType} value={wizard.scheduleType} onChange={(e) => setWizard((w) => ({ ...w, scheduleType: e.target.value, scheduleValue: e.target.value === 'manual' ? '' : w.scheduleValue }))}
+                        className={FIELD_SM}>
+                        <option value="manual">Manual</option>
+                        <option value="daily">Daily</option>
+                        <option value="weekly">Weekly</option>
+                        <option value="hourly">Every N hours</option>
+                        <option value="cron">Custom (cron)</option>
+                      </select>
+                    </div>
+                  </div>
+                </div>
+              </details>
+
+              {/* Launch */}
+              <div className="flex gap-3 pt-2">
+                <Button variant="outline" size="lg" className="px-4" onClick={onClose}>
+                  Cancel
+                </Button>
+                <Button
+                  size="lg"
+                  className="flex-1 font-semibold"
+                  onClick={handleLaunch}
+                  disabled={launching || !wizard.name.trim()}
+                >
+                  {launching ? 'Launching…' : 'Launch Agent'}
+                </Button>
+              </div>
+            </div>
+          </>
+        )}
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -1124,54 +1258,41 @@ function LaunchWizard({
 
 function OverflowMenu({
   agentId,
+  agentName,
   onDelete,
 }: {
   agentId: string;
+  agentName: string;
   onDelete: (id: string) => void;
 }) {
-  const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    function handler(e: MouseEvent) {
-      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
-    }
-    document.addEventListener('mousedown', handler);
-    return () => document.removeEventListener('mousedown', handler);
-  }, []);
-
   return (
-    <div ref={ref} className="relative">
-      <button
-        onClick={(e) => {
-          e.stopPropagation();
-          setOpen((v) => !v);
-        }}
-        className="p-1 rounded cursor-pointer"
-        style={{ color: 'var(--color-text-tertiary)' }}
-        title="More actions"
+    <Menu.Root>
+      <Menu.Trigger
+        render={
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label={`More actions for ${agentName}`}
+            title="More Actions"
+            className="hover:bg-fill-2"
+          />
+        }
       >
-        <MoreHorizontal size={14} />
-      </button>
-      {open && (
-        <div
-          className="absolute right-0 top-6 z-20 rounded-lg py-1 min-w-[120px]"
-          style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', boxShadow: '0 4px 12px rgba(0,0,0,0.15)' }}
-        >
-          <button
-            onClick={(e) => {
-              e.stopPropagation();
-              onDelete(agentId);
-              setOpen(false);
-            }}
-            className="w-full text-left px-3 py-1.5 text-xs cursor-pointer flex items-center gap-2"
-            style={{ color: 'var(--color-error)' }}
-          >
-            <Trash2 size={12} /> Delete
-          </button>
-        </div>
-      )}
-    </div>
+        <MoreHorizontal aria-hidden="true" className="size-3.5" />
+      </Menu.Trigger>
+      <Menu.Portal>
+        <Menu.Positioner align="end" sideOffset={4} className="z-50 outline-none">
+          <Menu.Popup className="min-w-[150px] rounded-lg border border-line bg-elevated p-1 text-sm text-fg shadow-raised outline-none">
+            <Menu.Item
+              onClick={() => onDelete(agentId)}
+              className="flex cursor-default items-center gap-2 rounded-md px-2.5 py-1.5 text-xs text-danger outline-none select-none data-highlighted:bg-danger/10"
+            >
+              <Trash2 size={12} aria-hidden="true" /> Delete Agent…
+            </Menu.Item>
+          </Menu.Popup>
+        </Menu.Positioner>
+      </Menu.Portal>
+    </Menu.Root>
   );
 }
 
@@ -1179,7 +1300,7 @@ function OverflowMenu({
 // Agent List Card
 // ---------------------------------------------------------------------------
 
-function AgentCard({
+export function AgentCard({
   agent,
   onClick,
   onPause,
@@ -1203,129 +1324,137 @@ function AgentCard({
   const canPause = agent.status === 'running' || agent.status === 'idle';
   const canResume = agent.status === 'paused';
   const canRecover = agent.status === 'error' || agent.status === 'stalled' || agent.status === 'needs_attention';
+  const maxCost = agent.config?.max_cost as number;
+  const spent = (agent.total_cost ?? 0) / maxCost;
+  const iconButton = 'text-fg-2 hover:bg-fill-2';
 
   return (
-    <div
-      onClick={onClick}
-      className="p-4 rounded-lg cursor-pointer transition-colors"
-      style={{ background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)' }}
-      onMouseEnter={(e) => (e.currentTarget.style.borderColor = 'var(--color-accent)')}
-      onMouseLeave={(e) => (e.currentTarget.style.borderColor = 'var(--color-border)')}
-    >
-      {/* Row 1: Name + status dot */}
-      <div className="flex items-center justify-between mb-2">
-        <div className="flex items-center gap-2 min-w-0">
-          <Bot size={16} style={{ color: 'var(--color-accent)', flexShrink: 0 }} />
-          <span className="font-medium text-sm truncate" style={{ color: 'var(--color-text)' }}>
+    // The name is a button whose ::after covers the card, so the whole card
+    // opens the agent while the action buttons (z-10) stay separate controls.
+    <div className="relative h-full rounded-lg border border-line bg-fill-1 p-4 transition-colors hover:border-line-strong">
+      {/* Row 1: Name + status */}
+      <div className="mb-2 flex items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <Bot size={16} aria-hidden="true" className="shrink-0 text-agent" />
+          <button
+            type="button"
+            onClick={onClick}
+            className="min-w-0 truncate text-left text-sm font-medium text-fg outline-none after:absolute after:inset-0 after:rounded-lg after:content-[''] focus-visible:after:ring-2 focus-visible:after:ring-ring"
+          >
             {agent.name}
-          </span>
+          </button>
         </div>
-        <StatusDot status={agent.status} />
+        <span className="flex shrink-0 items-center gap-1.5 text-footnote text-fg-2">
+          <StatusDot status={agent.status} />
+          {statusLabel(agent.status)}
+        </span>
       </div>
 
       {/* Row 2: Schedule + last run */}
-      <div className="text-xs mb-2 flex items-center gap-3" style={{ color: 'var(--color-text-tertiary)' }}>
+      <div className="mb-2 flex items-center gap-3 text-xs text-fg-3">
         <span>{formatAgentSchedule(agent)}</span>
-        <span>·</span>
+        <span aria-hidden="true">·</span>
         <span>Last run: {formatRelativeTime(agent.last_run_at)}</span>
       </div>
 
       {/* Row 3: Stats */}
-      <div className="flex items-center gap-4 mb-3 text-xs" style={{ color: 'var(--color-text-secondary)' }}>
+      <div className="mb-3 flex items-center gap-4 text-xs text-fg-2">
         <span className="flex items-center gap-1">
-          <Activity size={11} />
+          <Activity size={11} aria-hidden="true" />
           {agent.total_runs ?? 0} runs
         </span>
         <span className="flex items-center gap-1">
-          <DollarSign size={11} />
+          <DollarSign size={11} aria-hidden="true" />
           {formatCost(agent.total_cost)}
         </span>
       </div>
 
       {/* Budget progress bar */}
-      {(agent.config?.max_cost as number) > 0 && (
+      {maxCost > 0 && (
         <div className="mb-3">
-          <div className="flex justify-between text-xs mb-1" style={{ color: 'var(--color-text-tertiary)' }}>
+          <div className="mb-1 flex justify-between text-xs text-fg-3">
             <span>Budget</span>
             <span>
-              {formatCost(agent.total_cost)} / ${(agent.config?.max_cost as number).toFixed(0)}
+              {formatCost(agent.total_cost)} / ${maxCost.toFixed(0)}
             </span>
           </div>
-          <div className="w-full rounded-full h-1.5" style={{ background: 'var(--color-bg)' }}>
+          <div aria-hidden="true" className="h-1.5 w-full rounded-full bg-canvas">
             <div
-              className="h-1.5 rounded-full transition-all"
-              style={{
-                width: `${Math.min(100, ((agent.total_cost ?? 0) / (agent.config?.max_cost as number)) * 100)}%`,
-                background:
-                  ((agent.total_cost ?? 0) / (agent.config?.max_cost as number)) > 0.9
-                    ? 'var(--color-error)'
-                    : ((agent.total_cost ?? 0) / (agent.config?.max_cost as number)) > 0.75
-                      ? 'var(--color-warning)'
-                      : 'var(--color-success)',
-              }}
+              className={`h-1.5 rounded-full transition-[width] ${
+                spent > 0.9 ? 'bg-danger' : spent > 0.75 ? 'bg-caution' : 'bg-positive'
+              }`}
+              style={{ width: `${Math.min(100, spent * 100)}%` }}
             />
           </div>
         </div>
       )}
 
       {/* Row 4: Actions */}
-      <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
-        <button
-          onClick={(e) => { e.stopPropagation(); onChat(agent.id); }}
-          className="p-1.5 rounded cursor-pointer transition-colors"
-          style={{ background: 'var(--color-bg-tertiary)', color: 'var(--color-text-secondary)' }}
-          title="Chat with agent"
+      <div className="relative z-10 flex items-center gap-1">
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          className={iconButton}
+          onClick={() => onChat(agent.id)}
+          aria-label={`Chat with ${agent.name}`}
+          title="Chat"
         >
-          <MessageSquare size={13} />
-        </button>
-        <button
-          onClick={(e) => { e.stopPropagation(); onEdit(agent.id); }}
-          className="p-1.5 rounded cursor-pointer transition-colors"
-          style={{ background: 'var(--color-bg-tertiary)', color: 'var(--color-text-secondary)' }}
-          title="Edit agent"
+          <MessageSquare aria-hidden="true" className="size-3.5" />
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          className={iconButton}
+          onClick={() => onEdit(agent.id)}
+          aria-label={`Edit ${agent.name}`}
+          title="Edit"
         >
-          <Pencil size={13} />
-        </button>
-        <button
+          <Pencil aria-hidden="true" className="size-3.5" />
+        </Button>
+        <Button
+          variant="ghost"
+          size="sm"
           onClick={() => onRun(agent.id)}
-          className="flex items-center gap-1 px-2 py-1 rounded text-xs cursor-pointer transition-colors"
-          style={{ background: 'var(--color-accent)' + '15', color: 'var(--color-accent)' }}
-          title="Run now"
+          className="bg-tint-soft text-tint hover:bg-tint-soft hover:text-tint-hover"
         >
-          <Zap size={11} /> Run Now
-        </button>
+          <Zap aria-hidden="true" className="size-3" /> Run Now
+        </Button>
         {canPause && (
-          <button
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            className={iconButton}
             onClick={() => onPause(agent.id)}
-            className="p-1 rounded cursor-pointer"
-            style={{ color: 'var(--color-text-secondary)' }}
+            aria-label={`Pause ${agent.name}`}
             title="Pause"
           >
-            <Pause size={13} />
-          </button>
+            <Pause aria-hidden="true" className="size-3.5" />
+          </Button>
         )}
         {canResume && (
-          <button
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            className="text-positive hover:bg-fill-2 hover:text-positive"
             onClick={() => onResume(agent.id)}
-            className="p-1 rounded cursor-pointer"
-            style={{ color: 'var(--color-success)' }}
+            aria-label={`Resume ${agent.name}`}
             title="Resume"
           >
-            <Play size={13} />
-          </button>
+            <Play aria-hidden="true" className="size-3.5" />
+          </Button>
         )}
         {canRecover && (
-          <button
+          <Button
+            variant="ghost"
+            size="sm"
             onClick={() => onRecover(agent.id)}
-            className="flex items-center gap-1 px-2 py-1 rounded text-xs cursor-pointer"
-            style={{ background: 'var(--color-error)20', color: 'var(--color-error)' }}
-            title="Recover agent"
+            className="bg-danger/10 text-danger hover:bg-danger/15 hover:text-danger"
           >
-            <AlertTriangle size={11} /> Recover
-          </button>
+            <AlertTriangle aria-hidden="true" className="size-3" /> Recover
+          </Button>
         )}
         <div className="ml-auto">
-          <OverflowMenu agentId={agent.id} onDelete={onDelete} />
+          <OverflowMenu agentId={agent.id} agentName={agent.name} onDelete={onDelete} />
         </div>
       </div>
     </div>
@@ -1338,56 +1467,65 @@ function AgentCard({
 
 function AgentInstructionSection({ agent, onAgentUpdated }: { agent: ManagedAgent; onAgentUpdated: () => void }) {
   const [editing, setEditing] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [draft, setDraft] = useState('');
+  const headingId = useId();
   const currentInstruction = (agent.config?.instruction as string) || '';
 
   async function save() {
-    try {
-      const newConfig = { ...(agent.config || {}), instruction: draft.trim() };
-      await updateManagedAgent(agent.id, { config: newConfig });
-      onAgentUpdated();
-    } catch { /* ignore */ }
+    setSaving(true);
+    const saved = await saveAgentInstruction(agent, draft);
+    setSaving(false);
+    // A failed save keeps the editor open, so the text isn't lost.
+    if (!saved) return;
+    onAgentUpdated();
     setEditing(false);
   }
 
   return (
-    <div
-      className="p-3 rounded-lg"
-      style={{ background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)' }}
-    >
-      <div className="flex items-center gap-2 mb-2">
-        <h3 className="text-sm font-semibold" style={{ color: 'var(--color-text)' }}>Instruction</h3>
+    <section aria-labelledby={headingId} className="rounded-lg border border-line bg-fill-1 p-3">
+      <div className="mb-2 flex items-center gap-2">
+        <h2 id={headingId} className="text-sm font-semibold text-fg">Instruction</h2>
         {!editing && (
-          <button
+          <Button
+            variant="outline"
+            size="xs"
+            aria-label="Edit Instruction"
             onClick={() => { setDraft(currentInstruction); setEditing(true); }}
-            className="text-xs px-2 py-0.5 rounded cursor-pointer"
-            style={{ color: 'var(--color-accent)', border: '1px solid var(--color-accent)', opacity: 0.8 }}
           >
             Edit
-          </button>
+          </Button>
         )}
       </div>
       {editing ? (
         <div className="space-y-2">
           <textarea
             autoFocus
+            aria-labelledby={headingId}
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                setEditing(false);
+              }
+            }}
             rows={3}
-            className="w-full px-3 py-2 rounded-lg text-sm bg-transparent resize-none"
-            style={{ border: '1px solid var(--color-border)', color: 'var(--color-text)' }}
+            className={`${FIELD} resize-none`}
           />
           <div className="flex gap-2">
-            <button onClick={save} className="text-xs px-3 py-1 rounded font-medium cursor-pointer" style={{ background: 'var(--color-accent)', color: 'var(--color-on-accent)' }}>Save</button>
-            <button onClick={() => setEditing(false)} className="text-xs px-3 py-1 rounded cursor-pointer" style={{ color: 'var(--color-text-tertiary)', border: '1px solid var(--color-border)' }}>Cancel</button>
+            <Button size="sm" onClick={save} disabled={saving}>
+              {saving ? 'Saving…' : 'Save Instruction'}
+            </Button>
+            <Button variant="outline" size="sm" onClick={() => setEditing(false)}>Cancel</Button>
           </div>
         </div>
       ) : (
-        <p className="text-sm" style={{ color: currentInstruction ? 'var(--color-text)' : 'var(--color-text-tertiary)' }}>
-          {currentInstruction || '(No instruction set — click Edit to add one)'}
+        <p className={currentInstruction ? 'text-sm text-fg' : 'text-sm text-fg-3'}>
+          {currentInstruction || 'No instruction yet. Choose Edit to tell the agent what to do.'}
         </p>
       )}
-    </div>
+    </section>
   );
 }
 
@@ -1446,39 +1584,37 @@ function AgentConfigGrid({ agent, onAgentUpdated }: { agent: ManagedAgent; onAge
 
   async function changeModel(newModel: string) {
     setChangingModel(true);
-    try {
-      const newConfig = { ...(agent.config || {}), model: newModel };
-      await updateManagedAgent(agent.id, { config: newConfig });
+    if (await changeAgentModel(agent, newModel)) {
       onAgentUpdated();
       toast.success(`Model changed to ${newModel}`);
-    } catch { /* ignore */ }
+    }
     setEditingModel(false);
     setChangingModel(false);
   }
 
-  const modelStatusDot = modelAvailable === 'available'
-    ? 'var(--color-success)'
+  const modelStatus = modelAvailable === 'available'
+    ? { dot: 'bg-positive', label: 'Model installed' }
     : modelAvailable === 'unavailable'
-      ? 'var(--color-error)'
-      : 'var(--color-text-tertiary)';
+      ? { dot: 'bg-danger', label: 'Model not available' }
+      : { dot: 'bg-fg-3', label: 'Couldn’t check the model status' };
 
   const rows: [string, React.ReactNode][] = [
     ['Intelligence', editingModel ? (
       changingModel ? (
-        <span className="text-sm" style={{ color: 'var(--color-text-tertiary)' }}>Switching model...</span>
+        <span role="status" className="text-sm text-fg-3">Switching model…</span>
       ) : (
         <select
           autoFocus
+          aria-label="Model"
           defaultValue={currentModel}
           onChange={(e) => changeModel(e.target.value)}
           onBlur={() => setEditingModel(false)}
-          className="text-sm rounded px-1 py-0.5"
-          style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }}
+          className="rounded-md border border-line-strong bg-field px-1.5 py-0.5 text-sm text-fg"
         >
           {models.map((m) => {
             const installed = isModelInstalled(m);
             return (
-              <option key={m} value={m} style={!installed ? { color: 'var(--color-text-tertiary)' } : undefined}>
+              <option key={m} value={m}>
                 {m}{!installed ? ' (not installed)' : ''}
               </option>
             );
@@ -1488,35 +1624,24 @@ function AgentConfigGrid({ agent, onAgentUpdated }: { agent: ManagedAgent; onAge
     ) : (
       <span className="flex items-center gap-2">
         <span
-          style={{
-            width: 8,
-            height: 8,
-            borderRadius: '50%',
-            background: modelStatusDot,
-            display: 'inline-block',
-            flexShrink: 0,
-          }}
-          title={
-            modelAvailable === 'available' ? 'Model running'
-              : modelAvailable === 'unavailable' ? 'Model not available'
-                : 'Could not check model status'
-          }
+          role="img"
+          aria-label={modelStatus.label}
+          title={modelStatus.label}
+          className={`inline-block size-2 shrink-0 rounded-full ${modelStatus.dot}`}
         />
-        <span style={{ color: 'var(--color-text)' }}>{currentModel}</span>
+        <span className="text-fg">{currentModel}</span>
         {modelAvailable === 'unavailable' && (
-          <span className="text-xs" style={{ color: 'var(--color-error)' }}>Not available</span>
+          <span className="text-xs text-danger">Not available</span>
         )}
-        <button
+        <Button
+          variant="outline"
+          size="xs"
+          aria-label="Change Model"
           onClick={startEditingModel}
-          className="text-xs px-2 py-0.5 rounded cursor-pointer"
-          style={{
-            color: modelAvailable === 'unavailable' ? 'var(--color-error)' : 'var(--color-accent)',
-            border: `1px solid ${modelAvailable === 'unavailable' ? 'var(--color-error)' : 'var(--color-accent)'}`,
-            opacity: 0.8,
-          }}
+          className={modelAvailable === 'unavailable' ? 'border-danger/50 text-danger' : undefined}
         >
           Change
-        </button>
+        </Button>
       </span>
     )],
     ['Agent Type', <span key="at">{agent.agent_type}</span>],
@@ -1527,14 +1652,14 @@ function AgentConfigGrid({ agent, onAgentUpdated }: { agent: ManagedAgent; onAge
   ];
 
   return (
-    <div className="grid grid-cols-2 gap-x-6 gap-y-1.5">
+    <dl className="grid grid-cols-2 gap-x-6 gap-y-1.5">
       {rows.map(([label, value]) => (
-        <div key={label as string} className="flex gap-2 items-center text-sm">
-          <span className="font-medium" style={{ color: 'var(--color-text-secondary)', minWidth: 110 }}>{label}</span>
-          <span style={{ color: 'var(--color-text)' }}>{value}</span>
+        <div key={label as string} className="flex items-center gap-2 text-sm">
+          <dt className="min-w-[110px] font-medium text-fg-2">{label}</dt>
+          <dd className="text-fg">{value}</dd>
         </div>
       ))}
-    </div>
+    </dl>
   );
 }
 
@@ -1600,6 +1725,9 @@ function InteractTab({ agentId, agentStatus, onRunStateChange }: { agentId: stri
   const runningRef = useRef(running);
   runningRef.current = running;
   const bottomRef = useRef<HTMLDivElement>(null);
+  const traceHeadingId = useId();
+  const inputId = useId();
+  const inputHelpId = useId();
 
   const clearTimer = useCallback(() => {
     if (timerRef.current) {
@@ -1718,7 +1846,7 @@ function InteractTab({ agentId, agentStatus, onRunStateChange }: { agentId: stri
         case 'agent_tick_end':
         case 'agent_tick_error': {
           if (ev.type === 'agent_tick_error') {
-            setErrorMsg(String(data.error || 'The run failed.'));
+            setErrorMsg(String(data.error || 'The run failed. Open the Logs tab for details.'));
           }
           finishRun();
           break;
@@ -1757,7 +1885,9 @@ function InteractTab({ agentId, agentStatus, onRunStateChange }: { agentId: stri
 
   // Keep pinned to the newest live item.
   useEffect(() => {
-    if (running) bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+    if (!running) return;
+    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    bottomRef.current?.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth' });
   }, [liveItems, running]);
 
   async function handleAsk() {
@@ -1777,7 +1907,7 @@ function InteractTab({ agentId, agentStatus, onRunStateChange }: { agentId: stri
       setRunning(true);
       onRunStateChange?.(); // flip the parent status badge to "running" now
     } catch {
-      setErrorMsg('Could not start the agent run.');
+      setErrorMsg('Couldn’t start the run. Check that the ALP server is running, then ask again.');
       setLiveItems([]);
     } finally {
       setSending(false);
@@ -1789,26 +1919,17 @@ function InteractTab({ agentId, agentStatus, onRunStateChange }: { agentId: stri
   const traceSteps = lastTrace?.steps ?? [];
 
   return (
-    <div className="flex flex-col" style={{ minHeight: 360 }}>
+    <div className="flex min-h-[360px] flex-col">
       {/* ── Trace area header ──────────────────────────────── */}
-      <div className="flex items-center justify-between mb-2">
-        <div
-          className="flex items-center gap-2 text-sm font-medium"
-          style={{ color: 'var(--color-text)' }}
-        >
-          <Activity size={14} style={{ color: 'var(--color-accent)' }} />
-          Activity trace
-        </div>
-        <div
-          className="flex items-center gap-2 text-xs"
-          style={{ color: 'var(--color-text-tertiary)' }}
-        >
+      <div className="mb-2 flex items-center justify-between">
+        <h2 id={traceHeadingId} className="flex items-center gap-2 text-sm font-medium text-fg">
+          <Activity size={14} aria-hidden="true" className="text-fg-2" />
+          Activity Trace
+        </h2>
+        <div className="flex items-center gap-2 text-xs text-fg-3">
           {isBusy ? (
             <>
-              <span
-                className="inline-block w-2 h-2 rounded-full animate-pulse"
-                style={{ background: 'var(--color-accent)' }}
-              />
+              <span aria-hidden="true" className="inline-block size-2 rounded-full bg-tint" />
               Running{elapsedMs > 0 ? ` · ${(elapsedMs / 1000).toFixed(1)}s` : ''}
             </>
           ) : (
@@ -1821,35 +1942,30 @@ function InteractTab({ agentId, agentStatus, onRunStateChange }: { agentId: stri
           )}
         </div>
       </div>
+      {/* Announces run start and end; the ticking timer above stays silent. */}
+      <p role="status" className="sr-only">
+        {isBusy ? 'The agent is running.' : question ? 'The run finished.' : ''}
+      </p>
 
       {/* ── Trace area body ────────────────────────────────── */}
       <div
-        className="flex-1 overflow-y-auto rounded-lg p-3 space-y-3"
-        style={{
-          background: 'var(--color-bg-secondary)',
-          border: '1px solid var(--color-border)',
-          maxHeight: 'calc(100vh - 360px)',
-          minHeight: 200,
-        }}
+        role="region"
+        aria-labelledby={traceHeadingId}
+        tabIndex={0}
+        className="max-h-[calc(100vh-360px)] min-h-[200px] flex-1 space-y-3 overflow-y-auto rounded-lg border border-line bg-fill-1 p-3"
       >
         {question && (
-          <div className="text-xs" style={{ color: 'var(--color-text-tertiary)' }}>
-            <span style={{ color: 'var(--color-text-secondary)' }}>Question:</span> {question}
+          <div className="text-xs text-fg-3">
+            <span className="text-fg-2">Question:</span> {question}
           </div>
         )}
 
-        {errorMsg && (
-          <div
-            className="text-sm px-3 py-2 rounded-lg"
-            style={{
-              background: 'rgba(255,80,80,0.08)',
-              border: '1px solid var(--color-error)',
-              color: 'var(--color-error)',
-            }}
-          >
-            {errorMsg}
-          </div>
-        )}
+        <LiveMessage
+          tone="error"
+          className="rounded-lg border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger"
+        >
+          {errorMsg}
+        </LiveMessage>
 
         {isBusy ? (
           /* LIVE view — current tick */
@@ -1858,24 +1974,14 @@ function InteractTab({ agentId, agentStatus, onRunStateChange }: { agentId: stri
               it.kind === 'tool' ? (
                 <ToolCallCard key={it.id} toolCall={it.tool} />
               ) : (
-                <div
-                  key={it.id}
-                  className="flex items-center gap-2 text-sm"
-                  style={{ color: 'var(--color-text-secondary)' }}
-                >
-                  <span
-                    className="inline-block w-2 h-2 rounded-full animate-pulse"
-                    style={{ background: 'var(--color-accent)' }}
-                  />
+                <div key={it.id} className="flex items-center gap-2 text-sm text-fg-2">
+                  <span aria-hidden="true" className="inline-block size-2 rounded-full bg-tint" />
                   {it.label}
                 </div>
               ),
             )}
-            <div
-              className="flex items-center gap-2 text-sm"
-              style={{ color: 'var(--color-text-secondary)' }}
-            >
-              <Loader2 size={13} className="animate-spin" style={{ color: 'var(--color-accent)' }} />
+            <div className="flex items-center gap-2 text-sm text-fg-2">
+              <Loader2 size={13} aria-hidden="true" className="animate-spin text-tint" />
               {activity || 'Agent is working…'}
             </div>
           </>
@@ -1890,27 +1996,15 @@ function InteractTab({ agentId, agentStatus, onRunStateChange }: { agentId: stri
               </div>
             )}
             {findings ? (
-              <div
-                className="px-3 py-2 rounded-lg text-sm"
-                style={{
-                  background: 'var(--color-bg)',
-                  border: '1px solid var(--color-border)',
-                  color: 'var(--color-text)',
-                }}
-              >
-                <div className="text-xs mb-1" style={{ color: 'var(--color-text-tertiary)' }}>
-                  Result
-                </div>
-                <div className="prose prose-sm prose-invert max-w-none">
+              <div className="rounded-lg border border-line bg-canvas px-3 py-2 text-sm text-fg">
+                <div className="mb-1 text-xs text-fg-3">Result</div>
+                <div className="prose max-w-none">
                   <ReactMarkdown remarkPlugins={[remarkGfm]}>{findings}</ReactMarkdown>
                 </div>
               </div>
             ) : (
               traceSteps.length === 0 && (
-                <div
-                  className="text-sm text-center py-8"
-                  style={{ color: 'var(--color-text-tertiary)' }}
-                >
+                <div className="py-8 text-center text-sm text-fg-3">
                   No runs yet. Ask a question below to run the agent.
                 </div>
               )
@@ -1921,8 +2015,11 @@ function InteractTab({ agentId, agentStatus, onRunStateChange }: { agentId: stri
       </div>
 
       {/* ── Follow-up chat input ───────────────────────────── */}
-      <div className="mt-3 pt-3" style={{ borderTop: '1px solid var(--color-border)' }}>
+      <div className="mt-3 border-t border-line pt-3">
+        <label htmlFor={inputId} className="sr-only">Question for the agent</label>
         <textarea
+          id={inputId}
+          aria-describedby={inputHelpId}
           value={input}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={(e) => {
@@ -1931,33 +2028,22 @@ function InteractTab({ agentId, agentStatus, onRunStateChange }: { agentId: stri
               handleAsk();
             }
           }}
-          placeholder={isBusy ? 'Agent is running…' : "Ask a follow-up about this agent's work…"}
+          placeholder={isBusy ? 'The agent is running…' : "Ask a follow-up about this agent's work…"}
           disabled={isBusy}
-          className="w-full px-3 py-2 rounded-lg text-sm bg-transparent outline-none resize-none"
-          style={{
-            border: '1px solid var(--color-border)',
-            color: 'var(--color-text)',
-            minHeight: 64,
-            opacity: isBusy ? 0.6 : 1,
-          }}
+          className={`${FIELD} min-h-16 resize-none`}
         />
-        <div className="flex items-center justify-between mt-2">
-          <span className="text-xs" style={{ color: 'var(--color-text-tertiary)' }}>
-            Sends your question as an ad-hoc run — results appear in the trace above.
+        <div className="mt-2 flex items-center justify-between gap-3">
+          <span id={inputHelpId} className="text-xs text-fg-3">
+            Sends your question as a one-off run. Results appear in the trace above.
           </span>
-          <button
-            onClick={handleAsk}
-            disabled={isBusy || !input.trim()}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm cursor-pointer font-medium"
-            style={{
-              background: 'var(--color-accent)',
-              color: 'var(--color-on-accent)',
-              opacity: isBusy || !input.trim() ? 0.5 : 1,
-            }}
-          >
-            {isBusy ? <Loader2 size={13} className="animate-spin" /> : <Send size={13} />}
-            {isBusy ? 'Running' : 'Ask'}
-          </button>
+          <Button onClick={handleAsk} disabled={isBusy || !input.trim()} className="gap-1.5">
+            {isBusy ? (
+              <Loader2 aria-hidden="true" className="size-3.5 animate-spin" />
+            ) : (
+              <Send aria-hidden="true" className="size-3.5" />
+            )}
+            {isBusy ? 'Running…' : 'Ask'}
+          </Button>
         </div>
       </div>
     </div>
@@ -2003,19 +2089,22 @@ function ChannelsTab({ agentId }: { agentId: string }) {
   const handleConnect = async (id: string, req: ConnectRequest) => {
     setLoading(true);
     try {
-      await connectSource(id, req);
+      const name = connectors.find((c) => c.connector_id === id)?.display_name
+        ?? SOURCE_CATALOG.find((s) => s.connector_id === id)?.display_name
+        ?? id;
+      if (!(await connectAgentSource(id, name, req))) return;
       setExpandedId(null);
       // Poll for connection status (OAuth flow runs in background thread)
       for (let i = 0; i < 30; i++) {
         await new Promise((r) => setTimeout(r, 3000));
-        await loadConnectors();
+        loadConnectors();
         // Check if this connector is now connected
         const updated = await listConnectors();
         const target = updated.find((c) => c.connector_id === id);
         if (target?.connected) break;
       }
     } catch {
-      // error handling
+      // Polling stopped early; the 10-second refresh still picks up the result.
     } finally {
       setLoading(false);
     }
@@ -2037,109 +2126,51 @@ function ChannelsTab({ agentId }: { agentId: string }) {
   };
 
   return (
-    <div style={{ padding: 16 }}>
-      <div style={{
-        color: 'var(--color-text-secondary)',
-        fontSize: 12, marginBottom: 12,
-      }}>
-        Data sources your agent can search across
-      </div>
+    <div className="p-4">
+      <p className="mb-3 text-xs text-fg-2">
+        Data sources your agent can search across.
+      </p>
 
       {/* Connected sources grid */}
       {connected.length > 0 && (
-        <div style={{
-          display: 'grid',
-          gridTemplateColumns: '1fr 1fr',
-          gap: 6, marginBottom: 12,
-        }}>
+        <ul className="mb-3 grid grid-cols-2 gap-1.5">
           {connected.map((c) => {
             const meta = SOURCE_CATALOG.find(s => s.connector_id === c.connector_id);
             const unit = meta?.unitLabel || 'items';
             const isReconnecting = expandedId === c.connector_id;
             return (
-            <div
+            <li
               key={c.connector_id}
-              style={{
-                background: 'var(--color-bg-secondary)',
-                border: '1px solid color-mix(in srgb, var(--color-success) 22%, transparent)',
-                borderRadius: 6,
-                overflow: 'hidden',
-                gridColumn: isReconnecting ? '1 / -1' : undefined,
-              }}
+              className={`overflow-hidden rounded-md border border-positive/25 bg-fill-1 ${isReconnecting ? 'col-span-full' : ''}`}
             >
-              <div style={{
-                padding: '12px 14px',
-                display: 'flex', alignItems: 'center', gap: 8,
-              }}>
-                <span style={{ fontSize: 20 }}>{iconMap[c.connector_id] || '\uD83D\uDD17'}</span>
-                <div style={{ flex: 1 }}>
-                  <div style={{ fontSize: 14, fontWeight: 600 }}>
+              <div className="flex items-center gap-2 px-3.5 py-3">
+                <span aria-hidden="true" className="text-xl">{iconMap[c.connector_id] || '🔗'}</span>
+                <div className="min-w-0 flex-1">
+                  <div className="text-sm font-semibold text-fg">
                     {c.display_name}
                   </div>
-                  <div style={{ fontSize: 12, color: c.chunks > 0 ? 'var(--color-success)' : 'var(--color-warning)' }}>
+                  <div className={c.chunks > 0 ? 'text-xs text-positive' : 'text-xs text-caution'}>
                     {c.chunks > 0
                       ? `${c.chunks.toLocaleString()} ${unit}`
                       : 'Connected — no data synced yet'}
                   </div>
                 </div>
-                <button
+                <Button
+                  variant="outline"
+                  size="xs"
+                  aria-expanded={isReconnecting}
+                  aria-label={isReconnecting ? `Cancel Reconnecting ${c.display_name}` : `Reconnect ${c.display_name}`}
                   onClick={() => setExpandedId(isReconnecting ? null : c.connector_id)}
-                  style={{
-                    fontSize: 10, padding: '3px 10px',
-                    background: 'transparent',
-                    color: 'var(--color-text-secondary)',
-                    border: '1px solid var(--color-border)',
-                    borderRadius: 4, cursor: 'pointer',
-                  }}
                 >
                   {isReconnecting ? 'Cancel' : 'Reconnect'}
-                </button>
+                </Button>
               </div>
               {isReconnecting && meta?.steps && (
-                <div style={{
-                  borderTop: '1px solid var(--color-border)',
-                  padding: 12,
-                }}>
-                  <div style={{
-                    fontSize: 12, color: 'var(--color-warning)',
-                    marginBottom: 8,
-                  }}>
-                    Re-enter credentials to reconnect this source.
-                  </div>
-                  {meta.steps.map((step, i) => (
-                    <div
-                      key={i}
-                      style={{
-                        background: 'var(--color-bg)',
-                        border: '1px solid var(--color-border)',
-                        borderRadius: 6, padding: 10,
-                        marginBottom: 8,
-                      }}
-                    >
-                      <div style={{
-                        color: 'var(--color-accent-purple)', fontSize: 10,
-                        fontWeight: 600, marginBottom: 3,
-                      }}>
-                        STEP {i + 1}
-                      </div>
-                      <div style={{ fontSize: 12, marginBottom: step.url ? 4 : 0 }}>
-                        {step.label}
-                      </div>
-                      {step.url && (
-                        <a
-                          href={step.url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          style={{
-                            color: 'var(--color-accent)', fontSize: 11,
-                            textDecoration: 'underline',
-                          }}
-                        >
-                          {step.urlLabel || 'Open'} →
-                        </a>
-                      )}
-                    </div>
-                  ))}
+                <div className="border-t border-line p-3">
+                  <p className="mb-2 text-xs text-caution">
+                    Enter your credentials again to reconnect this source.
+                  </p>
+                  <SetupSteps steps={meta.steps} />
                   {meta.inputFields && (
                     <InlineConnectForm
                       fields={meta.inputFields}
@@ -2149,104 +2180,54 @@ function ChannelsTab({ agentId }: { agentId: string }) {
                   )}
                 </div>
               )}
-            </div>
+            </li>
             );
           })}
-        </div>
+        </ul>
       )}
 
       {/* Not connected grid */}
       {notConnected.length > 0 && (
-        <div style={{
-          display: 'grid',
-          gridTemplateColumns: '1fr 1fr',
-          gap: 6,
-        }}>
+        <ul className="grid grid-cols-2 gap-1.5">
           {notConnected.map((c) => {
             const meta = getMeta(c.connector_id);
             const isExpanded = expandedId === c.connector_id;
 
             return (
-              <div
+              <li
                 key={c.connector_id}
-                style={{
-                  background: 'var(--color-bg-secondary)',
-                  border: '1px dashed var(--color-border)',
-                  borderRadius: 6, overflow: 'hidden',
-                  opacity: isExpanded ? 1 : 0.6,
-                  gridColumn: isExpanded ? '1 / -1' : undefined,
-                }}
+                className={`overflow-hidden rounded-md border border-dashed border-line bg-fill-1 ${isExpanded ? 'col-span-full' : ''}`}
               >
-                <div
-                  style={{
-                    padding: '12px 14px', display: 'flex',
-                    alignItems: 'center', gap: 8,
-                    cursor: 'pointer',
-                  }}
+                <button
+                  type="button"
+                  aria-expanded={isExpanded}
                   onClick={() =>
                     setExpandedId(isExpanded ? null : c.connector_id)
                   }
+                  className={`flex w-full items-center gap-2 px-3.5 py-3 text-left transition-colors hover:bg-fill-2 ${INSET_FOCUS}`}
                 >
-                  <span style={{ fontSize: 20 }}>{iconMap[c.connector_id] || '\uD83D\uDD17'}</span>
-                  <div style={{ flex: 1 }}>
-                    <div style={{ fontSize: 14, fontWeight: 600,
-                      color: 'var(--color-text-secondary)' }}>
+                  <span aria-hidden="true" className="text-xl">{iconMap[c.connector_id] || '🔗'}</span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-sm font-semibold text-fg-2">
                       {c.display_name}
-                    </div>
-                    <div style={{ fontSize: 12,
-                      color: 'var(--color-text-secondary)' }}>
+                    </span>
+                    <span className="block text-xs text-fg-2">
                       Not connected
-                    </div>
-                  </div>
-                  <span style={{
-                    color: 'var(--color-accent-purple)', fontSize: 11, fontWeight: 500,
-                  }}>
-                    {isExpanded ? '\u2715 Close' : '+ Add'}
+                    </span>
                   </span>
-                </div>
+                  <span className="flex items-center gap-1 text-footnote font-medium text-tint">
+                    {isExpanded ? (
+                      <><X size={11} aria-hidden="true" /> Close</>
+                    ) : (
+                      <><Plus size={11} aria-hidden="true" /> Add</>
+                    )}
+                  </span>
+                </button>
 
                 {/* Inline setup panel */}
                 {isExpanded && meta?.steps && (
-                  <div style={{
-                    borderTop: '1px solid var(--color-border)',
-                    padding: 12,
-                  }}>
-                    {meta.steps.map((step, i) => (
-                      <div
-                        key={i}
-                        style={{
-                          background: 'var(--color-bg)',
-                          border: '1px solid var(--color-border)',
-                          borderRadius: 6, padding: 10,
-                          marginBottom: 8,
-                        }}
-                      >
-                        <div style={{
-                          color: 'var(--color-accent-purple)', fontSize: 10,
-                          fontWeight: 600, marginBottom: 3,
-                        }}>
-                          STEP {i + 1}
-                        </div>
-                        <div style={{
-                          fontSize: 12, marginBottom: step.url ? 4 : 0,
-                        }}>
-                          {step.label}
-                        </div>
-                        {step.url && (
-                          <a
-                            href={step.url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            style={{
-                              color: 'var(--color-accent)', fontSize: 11,
-                              textDecoration: 'underline',
-                            }}
-                          >
-                            {step.urlLabel || 'Open'} {'\u2192'}
-                          </a>
-                        )}
-                      </div>
-                    ))}
+                  <div className="border-t border-line p-3">
+                    <SetupSteps steps={meta.steps} />
                     {meta.inputFields && (
                       <InlineConnectForm
                         fields={meta.inputFields}
@@ -2256,22 +2237,53 @@ function ChannelsTab({ agentId }: { agentId: string }) {
                         }
                       />
                     )}
-                    <div style={{
-                      fontSize: 10, color: 'var(--color-text-secondary)',
-                      textAlign: 'center', marginTop: 8,
-                    }}>
-                      {'\uD83D\uDD12'} Read-only access {'\u00B7'} No data leaves your device
-                    </div>
+                    <p className="mt-2 text-center text-footnote text-fg-2">
+                      <span aria-hidden="true">{'🔒'} </span>Read-only access {'·'} No data leaves your device
+                    </p>
                   </div>
                 )}
-              </div>
+              </li>
             );
           })}
-        </div>
+        </ul>
       )}
     </div>
   );
 }
+
+/** Numbered setup steps for a data source, with an optional link per step. */
+function SetupSteps({ steps }: { steps: SetupStep[] }) {
+  return (
+    <ol className="mb-2 space-y-2">
+      {steps.map((step, i) => (
+        <li key={i} className="rounded-md border border-line bg-canvas p-2.5">
+          <div className="mb-0.5 text-footnote font-semibold text-fg-2">Step {i + 1}</div>
+          <div className={step.url ? 'mb-1 text-xs text-fg' : 'text-xs text-fg'}>{step.label}</div>
+          {step.url && (
+            <a
+              href={step.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className={`text-footnote ${LINK}`}
+            >
+              {(step.urlLabel || 'Open').replace(/\s*→$/, '')}{' '}
+              <span aria-hidden="true">{'→'}</span>
+              <span className="sr-only"> (opens in a new window)</span>
+            </a>
+          )}
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+/** Accessible names for connector input fields; the placeholder is only an example. */
+const CONNECT_FIELD_LABELS: Record<string, string> = {
+  email: 'Email',
+  password: 'Password',
+  token: 'Token',
+  path: 'Path',
+};
 
 function InlineConnectForm({
   fields,
@@ -2306,37 +2318,27 @@ function InlineConnectForm({
   };
 
   return (
-    <div>
+    <form
+      className="space-y-1.5"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (!loading && allFilled) submit();
+      }}
+    >
       {fields.map((f) => (
-        <input
+        <Input
           key={f.name}
+          aria-label={CONNECT_FIELD_LABELS[f.name] ?? f.placeholder}
           value={inputs[f.name] || ''}
           onChange={(e) => update(f.name, e.target.value)}
           placeholder={f.placeholder}
           type={f.type || 'text'}
-          style={{
-            width: '100%', padding: '7px 10px',
-            background: 'var(--color-bg)',
-            border: '1px solid var(--color-border)',
-            borderRadius: 4, color: 'var(--color-text)',
-            fontSize: 12, marginBottom: 6,
-            boxSizing: 'border-box',
-          }}
         />
       ))}
-      <button
-        onClick={submit}
-        disabled={loading || !allFilled}
-        style={{
-          width: '100%', padding: 8,
-          background: loading || !allFilled ? 'var(--color-disabled-bg)' : 'var(--color-accent-purple)',
-          color: 'var(--color-on-accent)', border: 'none',
-          borderRadius: 6, fontSize: 12, cursor: 'pointer',
-        }}
-      >
-        {loading ? 'Connecting...' : 'Connect'}
-      </button>
-    </div>
+      <Button type="submit" className="w-full" disabled={loading || !allFilled}>
+        {loading ? 'Connecting…' : 'Connect'}
+      </Button>
+    </form>
   );
 }
 
@@ -2376,14 +2378,14 @@ const MESSAGING_CHANNELS: MessagingChannelConfig[] = [
       '2. Select your workspace. When asked for the manifest format, choose JSON. Then paste the manifest below (click "Copy" to copy it):',
       'COPYABLE:{"display_information":{"name":"ALP"},"features":{"app_home":{"home_tab_enabled":true,"messages_tab_enabled":true,"messages_tab_read_only_enabled":false},"bot_user":{"display_name":"ALP","always_online":true}},"oauth_config":{"scopes":{"bot":["chat:write","im:write","im:read","im:history","mpim:read","mpim:history","users:read","channels:read","channels:history","channels:join","groups:read","groups:history","app_mentions:read"]}},"settings":{"event_subscriptions":{"bot_events":["message.im"]},"socket_mode_enabled":true}}',
       '3. Click "Next" → review the summary → click "Create". Then go to "Install App" in the left sidebar → click "Install to Workspace" → click "Allow"',
-      '4. In the left sidebar, click "OAuth & Permissions". Copy the "Bot User OAuth Token" (starts with xoxb-...)',
-      '5. In the left sidebar, click "Basic Information" → scroll to "App-Level Tokens" → click "Generate Token and Scopes" → name it "socket" → click "Add Scope" → select "connections:write" → click "Generate" → copy the token (starts with xapp-...)',
+      '4. In the left sidebar, click "OAuth & Permissions". Copy the "Bot User OAuth Token" (starts with xoxb-…)',
+      '5. In the left sidebar, click "Basic Information" → scroll to "App-Level Tokens" → click "Generate Token and Scopes" → name it "socket" → click "Add Scope" → select "connections:write" → click "Generate" → copy the token (starts with xapp-…)',
       '6. (Optional) Still in "Basic Information", scroll to "Display Information" → upload the ALP icon as the app icon',
       '7. Paste both tokens below and click Connect',
     ],
     fields: [
-      { key: 'bot_token', label: 'Bot Token', placeholder: 'xoxb-...', type: 'password', required: true },
-      { key: 'app_token', label: 'App Token', placeholder: 'xapp-...', type: 'password', required: true },
+      { key: 'bot_token', label: 'Bot Token', placeholder: 'xoxb-…', type: 'password', required: true },
+      { key: 'app_token', label: 'App Token', placeholder: 'xapp-…', type: 'password', required: true },
     ],
     activeLabel: () => 'Connected to Slack',
     howToUse: () => 'Open Slack and DM @ALP to talk to your agent.',
@@ -2401,6 +2403,7 @@ function SendBlueWebhookStep({
 }) {
   const [webhookUrl, setWebhookUrl] = useState('');
   const [webhookStatus, setWebhookStatus] = useState<'idle' | 'registering' | 'done' | 'error'>('idle');
+  const urlId = useId();
 
   const registerWebhook = async () => {
     if (!webhookUrl.trim()) return;
@@ -2415,77 +2418,87 @@ function SendBlueWebhookStep({
   };
 
   return (
-    <div style={{ borderTop: '1px solid var(--color-border)', padding: 14, background: 'var(--color-bg)' }}>
-      <div style={{
-        background: 'color-mix(in srgb, var(--color-success) 10%, var(--color-bg))', border: '1px solid color-mix(in srgb, var(--color-success) 22%, transparent)',
-        borderRadius: 6, padding: 12, marginBottom: 12, textAlign: 'center',
-      }}>
-        <div style={{ fontSize: 11, color: 'var(--color-success)', fontWeight: 600, marginBottom: 4 }}>
-          {'\u2713'} Your agent is now reachable via iMessage / SMS
+    <div className="border-t border-line bg-canvas p-3.5">
+      <div role="status" className="mb-3 rounded-md border border-positive/25 bg-positive/10 p-3 text-center">
+        <div className="mb-1 text-footnote font-semibold text-positive">
+          <span aria-hidden="true">{'✓'} </span>Your agent can now be reached by iMessage or SMS
         </div>
-        <div style={{ fontSize: 18, fontWeight: 700, color: 'var(--color-success)' }}>{selectedNumber}</div>
+        <div className="text-lg font-bold text-positive">{selectedNumber}</div>
       </div>
 
       {/* Webhook / ngrok step */}
-      <div style={{ marginTop: 12 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10 }}>
-          <span style={{ background: 'var(--color-accent-purple)', color: 'var(--color-on-accent)', borderRadius: '50%', width: 20, height: 20, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 11, fontWeight: 700, flexShrink: 0 }}>4</span>
-          <span style={{ fontSize: 12, fontWeight: 600 }}>Set up webhook to receive texts</span>
-        </div>
-        <div style={{
-          fontSize: 11, lineHeight: 1.6,
-          color: 'var(--color-text-secondary)',
-          padding: '8px 10px', marginBottom: 10,
-          background: 'var(--color-bg-secondary)',
-          borderRadius: 6,
-          borderLeft: '3px solid var(--color-accent, var(--color-accent-purple))',
-        }}>
-          <div><strong>1.</strong> Open a terminal and run: <code style={{ color: 'var(--color-accent)', background: 'var(--color-bg)', padding: '1px 4px', borderRadius: 3 }}>ngrok http 8000</code></div>
-          <div style={{ marginTop: 4 }}><strong>2.</strong> Copy the <code style={{ color: 'var(--color-accent)', background: 'var(--color-bg)', padding: '1px 4px', borderRadius: 3 }}>https://</code> forwarding URL</div>
-          <div style={{ marginTop: 4 }}><strong>3.</strong> Paste it below and click "Register Webhook"</div>
-        </div>
-        <div style={{ display: 'flex', gap: 6 }}>
-          <input
+      <div className="mt-3">
+        <StepHeading marker={4}>Set up a webhook to receive texts</StepHeading>
+        <ol className="mb-2.5 list-decimal space-y-1 rounded-md border-l-[3px] border-line-strong bg-fill-1 py-2 pr-2.5 pl-7 text-footnote leading-relaxed text-fg-2">
+          <li>Open a terminal and run <code className={INLINE_CODE}>ngrok http 8000</code></li>
+          <li>Copy the <code className={INLINE_CODE}>https://</code> forwarding URL</li>
+          <li>Paste it below and choose Register Webhook</li>
+        </ol>
+        <label htmlFor={urlId} className="sr-only">ngrok forwarding URL</label>
+        <div className="flex gap-1.5">
+          <Input
+            id={urlId}
             value={webhookUrl}
             onChange={(e) => { setWebhookUrl(e.target.value); setWebhookStatus('idle'); }}
             placeholder="https://abc123.ngrok-free.app"
-            style={{
-              flex: 1, padding: '7px 10px', background: 'var(--color-bg-secondary)',
-              border: '1px solid var(--color-border)', borderRadius: 4,
-              color: 'var(--color-text)', fontSize: 12, boxSizing: 'border-box' as const,
-            }}
+            className="flex-1"
           />
-          <button
+          <Button
+            size="sm"
             onClick={registerWebhook}
             disabled={!webhookUrl.trim() || webhookStatus === 'registering'}
-            style={{
-              fontSize: 11, padding: '7px 14px', whiteSpace: 'nowrap' as const,
-              background: webhookStatus === 'done' ? 'var(--color-success)' : 'var(--color-accent-purple)',
-              color: 'var(--color-on-accent)', border: 'none', borderRadius: 5,
-              cursor: 'pointer', fontWeight: 600,
-              opacity: !webhookUrl.trim() || webhookStatus === 'registering' ? 0.5 : 1,
-            }}
           >
-            {webhookStatus === 'registering' ? 'Registering...'
-              : webhookStatus === 'done' ? 'Registered!'
-              : webhookStatus === 'error' ? 'Retry'
+            {webhookStatus === 'registering' ? 'Registering…'
+              : webhookStatus === 'done' ? 'Registered'
+              : webhookStatus === 'error' ? 'Try Again'
               : 'Register Webhook'}
-          </button>
+          </Button>
         </div>
-        {webhookStatus === 'done' && (
-          <div style={{ fontSize: 11, color: 'var(--color-success)', marginTop: 6 }}>
-            Webhook registered! Incoming texts will be forwarded to your agent.
-          </div>
-        )}
-        {webhookStatus === 'error' && (
-          <div style={{ fontSize: 11, color: 'var(--color-error)', marginTop: 6 }}>
-            Failed to register. Check your ngrok URL and try again.
-          </div>
-        )}
-        <div style={{ fontSize: 10, color: 'var(--color-text-tertiary)', marginTop: 8 }}>
-          Don't have ngrok? <a href="https://ngrok.com/download" target="_blank" rel="noopener noreferrer" style={{ color: 'var(--color-accent)', textDecoration: 'underline' }}>Download it free</a>
-        </div>
+        <LiveMessage tone="status" className="mt-1.5 text-footnote text-positive">
+          {webhookStatus === 'done' && 'Webhook registered. Incoming texts now go to your agent.'}
+        </LiveMessage>
+        <LiveMessage tone="error" className="mt-1.5 text-footnote text-danger">
+          {webhookStatus === 'error' &&
+            'Couldn’t register the webhook. Check that ngrok is running and the URL is correct, then try again.'}
+        </LiveMessage>
+        <p className="mt-2 text-footnote text-fg-3">
+          Don’t have ngrok?{' '}
+          <a href="https://ngrok.com/download" target="_blank" rel="noopener noreferrer" className={LINK}>
+            Download it for free
+            <span className="sr-only"> (opens in a new window)</span>
+          </a>
+        </p>
       </div>
+    </div>
+  );
+}
+
+const INLINE_CODE = 'rounded bg-canvas px-1 py-px font-mono text-fg';
+
+/** A numbered (or checked) step heading in the SendBlue setup flow. */
+function StepHeading({
+  marker,
+  done = false,
+  children,
+}: {
+  marker: ReactNode;
+  done?: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <div className="mb-2.5 flex items-center gap-2">
+      <span
+        aria-hidden="true"
+        className={`flex size-5 shrink-0 items-center justify-center rounded-full text-footnote font-bold ${
+          done ? 'bg-positive/15 text-positive' : 'bg-fill-2 text-fg'
+        }`}
+      >
+        {marker}
+      </span>
+      <h4 className={done ? 'text-xs font-semibold text-positive' : 'text-xs font-semibold text-fg'}>
+        {!done && <span className="sr-only">Step {marker}: </span>}
+        {children}
+      </h4>
     </div>
   );
 }
@@ -2514,6 +2527,14 @@ function SendBlueWizard({
   const [error, setError] = useState('');
   const [testNumber, setTestNumber] = useState('');
   const [testSent, setTestSent] = useState(false);
+  const [confirmRemove, setConfirmRemove] = useState(false);
+  const fid = useId();
+  const ids = {
+    apiKey: `${fid}-api-key`,
+    apiSecret: `${fid}-api-secret`,
+    number: `${fid}-number`,
+    test: `${fid}-test`,
+  };
 
   const [healthy, setHealthy] = useState(true);
   const [reconnecting, setReconnecting] = useState(false);
@@ -2530,38 +2551,16 @@ function SendBlueWizard({
   const handleReconnect = async () => {
     if (!binding) return;
     setReconnecting(true);
-    try {
-      // Re-bind to re-create the bridge
-      const cfg = binding.config || {};
-      await unbindAgentChannel(agentId, binding.id);
-      await bindAgentChannel(agentId, 'sendblue', cfg as Record<string, unknown>);
-      setHealthy(true);
-      onDone();
-    } catch { /* */ } finally { setReconnecting(false); }
+    const reconnected = await reconnectSendBlue(agentId, binding);
+    setReconnecting(false);
+    if (reconnected) setHealthy(true);
+    // Refresh either way: a failed reconnect may already have removed the old binding.
+    onDone();
   };
 
-  const cardStyle: React.CSSProperties = {
-    background: 'var(--color-bg-secondary)',
-    border: isActive ? '1px solid color-mix(in srgb, var(--color-success) 22%, transparent)' : '1px dashed var(--color-border)',
-    borderRadius: 8, marginBottom: 10, overflow: 'hidden',
-  };
-
-  const btnPrimary: React.CSSProperties = {
-    fontSize: 12, padding: '7px 18px', background: 'var(--color-accent-purple)', color: 'var(--color-on-accent)',
-    border: 'none', borderRadius: 5, cursor: 'pointer', fontWeight: 600,
-  };
-
-  const btnSecondary: React.CSSProperties = {
-    fontSize: 11, padding: '5px 14px', background: 'transparent',
-    color: 'var(--color-text-secondary)', border: '1px solid var(--color-border)',
-    borderRadius: 4, cursor: 'pointer',
-  };
-
-  const inputStyle: React.CSSProperties = {
-    width: '100%', padding: '7px 10px', background: 'var(--color-bg-secondary)',
-    border: '1px solid var(--color-border)', borderRadius: 4,
-    color: 'var(--color-text)', fontSize: 12, boxSizing: 'border-box',
-  };
+  const cardClass = `mb-2.5 overflow-hidden rounded-lg bg-fill-1 ${
+    isActive ? 'border border-positive/25' : 'border border-dashed border-line'
+  }`;
 
   const handleVerify = async () => {
     setError('');
@@ -2579,7 +2578,7 @@ function SendBlueWizard({
         setSelectedNumber('');
         setStep('verified');
       } else {
-        setError('Invalid credentials. Check your API key and secret.');
+        setError('SendBlue didn’t accept these credentials. Check the API key ID and secret, then verify again.');
         setStep('creds');
       }
     } catch (e) {
@@ -2630,38 +2629,56 @@ function SendBlueWizard({
     }
   };
 
+  const removeDialog = binding ? (
+    <ConfirmDialog
+      open={confirmRemove}
+      onOpenChange={setConfirmRemove}
+      title="Remove iMessage / SMS?"
+      description={`Your agent stops answering texts sent to ${activeNumber || 'its number'}. To reconnect later, you’ll need your SendBlue API key and secret again.`}
+      confirmLabel="Remove Channel"
+      destructive
+      onConfirm={() => onRemove(binding.id)}
+    />
+  ) : null;
+
+  const header = (subtitle: ReactNode, actions: ReactNode) => (
+    <div className="relative flex items-center gap-2.5 px-3.5 py-3">
+      <span aria-hidden="true" className="text-lg">{'💬'}</span>
+      <div className="min-w-0 flex-1">
+        <h3 className="text-callout font-semibold text-fg">iMessage / SMS</h3>
+        {subtitle}
+      </div>
+      {actions}
+    </div>
+  );
+
   // Active state
   if (isActive && !expanded) {
     return (
-      <div style={cardStyle}>
-        <div style={{ display: 'flex', alignItems: 'center', padding: '12px 14px' }}>
-          <span style={{ fontSize: 18, marginRight: 10 }}>{'\uD83D\uDCAC'}</span>
-          <div style={{ flex: 1 }}>
-            <div style={{ fontWeight: 600, fontSize: 13 }}>iMessage / SMS</div>
-            <div style={{ fontSize: 11, color: healthy ? 'var(--color-success)' : 'var(--color-warning)' }}>
-              {healthy ? `Active on ${activeNumber}` : `Disconnected — ${activeNumber}`}
-            </div>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+      <div className={cardClass}>
+        {header(
+          <div className={healthy ? 'text-footnote text-positive' : 'text-footnote text-caution'}>
+            {healthy ? `Active on ${activeNumber}` : `Disconnected — ${activeNumber}`}
+          </div>,
+          <div className="flex items-center gap-2">
             {!healthy && (
-              <button
-                onClick={handleReconnect}
-                disabled={reconnecting}
-                style={{ ...btnPrimary, fontSize: 10, padding: '3px 10px' }}
-              >
-                {reconnecting ? '...' : 'Reconnect'}
-              </button>
+              <Button size="xs" onClick={handleReconnect} disabled={reconnecting}>
+                {reconnecting ? 'Reconnecting…' : 'Reconnect'}
+              </Button>
             )}
-            <span style={{
-              background: healthy ? 'color-mix(in srgb, var(--color-success) 22%, transparent)' : 'color-mix(in srgb, var(--color-warning) 18%, var(--color-bg))',
-              color: healthy ? 'var(--color-success)' : 'var(--color-warning)',
-              padding: '2px 8px', borderRadius: 10, fontSize: 10, fontWeight: 600,
-            }}>{healthy ? 'Active' : 'Disconnected'}</span>
-            <button onClick={() => setExpanded(true)} style={btnSecondary}>
+            <span
+              className={`rounded-full px-2 py-0.5 text-footnote font-semibold ${
+                healthy ? 'bg-positive/15 text-positive' : 'bg-caution/15 text-caution'
+              }`}
+            >
+              {healthy ? 'Active' : 'Disconnected'}
+            </span>
+            <Button variant="outline" size="xs" aria-expanded={false} onClick={() => setExpanded(true)}>
               Details
-            </button>
-          </div>
-        </div>
+            </Button>
+          </div>,
+        )}
+        {removeDialog}
       </div>
     );
   }
@@ -2669,192 +2686,178 @@ function SendBlueWizard({
   // Active + expanded (show how to use + test)
   if (isActive && expanded) {
     return (
-      <div style={cardStyle}>
-        <div style={{ display: 'flex', alignItems: 'center', padding: '12px 14px' }}>
-          <span style={{ fontSize: 18, marginRight: 10 }}>{'\uD83D\uDCAC'}</span>
-          <div style={{ flex: 1 }}>
-            <div style={{ fontWeight: 600, fontSize: 13 }}>iMessage / SMS</div>
-            <div style={{ fontSize: 11, color: 'var(--color-success)' }}>Active on {activeNumber}</div>
-          </div>
-          <div style={{ display: 'flex', gap: 8 }}>
-            <button onClick={() => setExpanded(false)} style={btnSecondary}>Collapse</button>
-            <button onClick={() => onRemove(binding!.id)} style={{ ...btnSecondary, color: 'var(--color-error)' }}>Remove</button>
-          </div>
-        </div>
-        <div style={{ borderTop: '1px solid var(--color-border)', padding: 14, background: 'var(--color-bg)' }}>
-          <div style={{ fontSize: 12, marginBottom: 10, lineHeight: 1.6 }}>
-            {'\u2192'} Text <strong>{activeNumber}</strong> from any phone to talk to your agent.
-            Responses arrive as iMessage (blue bubbles) when possible, SMS otherwise.
-          </div>
+      <div className={cardClass}>
+        {header(
+          <div className="text-footnote text-positive">Active on {activeNumber}</div>,
+          <div className="flex gap-2">
+            <Button variant="outline" size="xs" aria-expanded={true} onClick={() => setExpanded(false)}>
+              Hide Details
+            </Button>
+            <Button
+              variant="outline"
+              size="xs"
+              onClick={() => setConfirmRemove(true)}
+              className="text-danger hover:bg-danger/10 hover:text-danger"
+            >
+              Remove…
+            </Button>
+          </div>,
+        )}
+        <div className="border-t border-line bg-canvas p-3.5">
+          <p className="mb-2.5 text-xs leading-relaxed text-fg">
+            <span aria-hidden="true">{'→'} </span>Text <strong>{activeNumber}</strong> from any phone to talk to your agent.
+            Replies arrive as iMessage (blue bubbles) when possible, and as SMS otherwise.
+          </p>
 
-          <div style={{ fontSize: 11, color: 'var(--color-text-secondary)', marginBottom: 8, fontWeight: 600 }}>
+          <label htmlFor={ids.test} className="mb-2 block text-footnote font-semibold text-fg-2">
             Send a test message
-          </div>
-          <div style={{ display: 'flex', gap: 6 }}>
-            <input
+          </label>
+          <div className="flex gap-1.5">
+            <Input
+              id={ids.test}
+              type="tel"
               value={testNumber}
               onChange={(e) => { setTestNumber(e.target.value); setTestSent(false); }}
-              placeholder="Your phone number (+1...)"
-              style={{ ...inputStyle, flex: 1 }}
+              placeholder="Your phone number (+1…)"
+              className="flex-1"
             />
-            <button
-              onClick={handleTest}
-              disabled={!testNumber.trim() || testSent}
-              style={{ ...btnPrimary, opacity: !testNumber.trim() ? 0.5 : 1 }}
-            >
-              {testSent ? 'Sent!' : 'Send Test'}
-            </button>
+            <Button size="sm" onClick={handleTest} disabled={!testNumber.trim() || testSent}>
+              {testSent ? 'Test Sent' : 'Send Test'}
+            </Button>
           </div>
-          {error && <div style={{ color: 'var(--color-error)', fontSize: 11, marginTop: 6 }}>{error}</div>}
+          <LiveMessage tone="status" className="mt-1.5 text-footnote text-positive">
+            {testSent && 'Test message sent. Check your phone.'}
+          </LiveMessage>
+          <LiveMessage tone="error" className="mt-1.5 text-footnote text-danger">{error}</LiveMessage>
         </div>
+        {removeDialog}
       </div>
     );
   }
 
-  // Not active — setup wizard
+  // Not active — setup wizard. The Set Up button's ::after covers the header,
+  // so the whole header toggles the flow, as before.
   return (
-    <div style={cardStyle}>
-      {/* Header */}
-      <div
-        style={{ display: 'flex', alignItems: 'center', padding: '12px 14px', cursor: 'pointer' }}
-        onClick={() => setStep(step === 'idle' ? 'creds' : 'idle')}
-      >
-        <span style={{ fontSize: 18, marginRight: 10 }}>{'\uD83D\uDCAC'}</span>
-        <div style={{ flex: 1 }}>
-          <div style={{ fontWeight: 600, fontSize: 13 }}>iMessage / SMS</div>
-          <div style={{ fontSize: 11, color: 'var(--color-text-secondary)' }}>
-            Your agent gets its own phone number — text it via iMessage or SMS
-          </div>
-        </div>
-        <button
-          onClick={(e) => { e.stopPropagation(); setStep(step === 'idle' ? 'creds' : 'idle'); }}
-          style={{ fontSize: 10, padding: '3px 12px', background: 'var(--color-accent-purple)', color: 'var(--color-on-accent)', border: 'none', borderRadius: 5, cursor: 'pointer', fontWeight: 600 }}
+    <div className={cardClass}>
+      {header(
+        <div className="text-footnote text-fg-2">
+          Your agent gets its own phone number. Text it by iMessage or SMS.
+        </div>,
+        <Button
+          size="xs"
+          aria-expanded={step !== 'idle'}
+          onClick={() => setStep(step === 'idle' ? 'creds' : 'idle')}
+          className="after:absolute after:inset-0 after:content-['']"
         >
           {step === 'idle' ? 'Set Up' : 'Cancel'}
-        </button>
-      </div>
+        </Button>,
+      )}
 
       {/* Step 1: Sign up + enter credentials */}
       {(step === 'creds' || step === 'verifying') && (
-        <div style={{ borderTop: '1px solid var(--color-border)', padding: 14, background: 'var(--color-bg)' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10 }}>
-            <span style={{ background: 'var(--color-accent-purple)', color: 'var(--color-on-accent)', borderRadius: '50%', width: 20, height: 20, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 11, fontWeight: 700, flexShrink: 0 }}>1</span>
-            <span style={{ fontSize: 12, fontWeight: 600 }}>Create a SendBlue account</span>
-          </div>
-          <button
+        <div className="border-t border-line bg-canvas p-3.5">
+          <StepHeading marker={1}>Create a SendBlue account</StepHeading>
+          <Button
+            variant="outline"
+            size="sm"
+            className="mb-3.5"
             onClick={() => window.open('https://dashboard.sendblue.com/company-signup', '_blank')}
-            style={{ ...btnPrimary, marginBottom: 14, display: 'flex', alignItems: 'center', gap: 6 }}
           >
-            Open SendBlue signup {'\u2192'}
-          </button>
+            Open SendBlue Sign-Up <span aria-hidden="true">{'→'}</span>
+          </Button>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10 }}>
-            <span style={{ background: 'var(--color-accent-purple)', color: 'var(--color-on-accent)', borderRadius: '50%', width: 20, height: 20, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 11, fontWeight: 700, flexShrink: 0 }}>2</span>
-            <span style={{ fontSize: 12, fontWeight: 600 }}>Paste your API credentials</span>
-          </div>
-          <div style={{ fontSize: 11, color: 'var(--color-text-secondary)', marginBottom: 8 }}>
+          <StepHeading marker={2}>Paste your API credentials</StepHeading>
+          <p className="mb-2 text-footnote text-fg-2">
             Go to your{' '}
-            <a href="https://dashboard.sendblue.co/api-credentials" target="_blank" rel="noopener noreferrer" style={{ color: 'var(--color-accent)', textDecoration: 'underline' }}>
+            <a href="https://dashboard.sendblue.co/api-credentials" target="_blank" rel="noopener noreferrer" className={LINK}>
               SendBlue API Credentials page
+              <span className="sr-only"> (opens in a new window)</span>
             </a>{' '}
             and copy the API Key and API Secret.
-          </div>
+          </p>
 
-          <div style={{ marginBottom: 8 }}>
-            <label style={{ display: 'block', fontSize: 11, color: 'var(--color-text-secondary)', marginBottom: 3, fontWeight: 500 }}>
-              API Key ID *
+          <div className="mb-2">
+            <label htmlFor={ids.apiKey} className="mb-1 block text-footnote font-medium text-fg-2">
+              API Key ID <span aria-hidden="true">*</span>
             </label>
-            <input value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder="Your API key ID" style={inputStyle} />
+            <Input id={ids.apiKey} required autoComplete="off" value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder="Your API key ID" />
           </div>
-          <div style={{ marginBottom: 12 }}>
-            <label style={{ display: 'block', fontSize: 11, color: 'var(--color-text-secondary)', marginBottom: 3, fontWeight: 500 }}>
-              API Secret Key *
+          <div className="mb-3">
+            <label htmlFor={ids.apiSecret} className="mb-1 block text-footnote font-medium text-fg-2">
+              API Secret Key <span aria-hidden="true">*</span>
             </label>
-            <input value={apiSecret} onChange={(e) => setApiSecret(e.target.value)} placeholder="Your API secret key" type="password" style={inputStyle} />
+            <Input id={ids.apiSecret} required autoComplete="off" value={apiSecret} onChange={(e) => setApiSecret(e.target.value)} placeholder="Your API secret key" type="password" />
           </div>
 
-          {error && <div style={{ color: 'var(--color-error)', fontSize: 11, marginBottom: 8 }}>{error}</div>}
+          <LiveMessage tone="error" className="mb-2 text-footnote text-danger">{error}</LiveMessage>
 
-          <button
+          <Button
+            size="sm"
             onClick={handleVerify}
             disabled={!apiKey.trim() || !apiSecret.trim() || step === 'verifying'}
-            style={{ ...btnPrimary, opacity: !apiKey.trim() || !apiSecret.trim() ? 0.5 : 1 }}
           >
-            {step === 'verifying' ? 'Verifying...' : 'Verify & Find Number'}
-          </button>
+            {step === 'verifying' ? 'Verifying…' : 'Verify & Find Number'}
+          </Button>
         </div>
       )}
 
       {/* Step 2: Number found — confirm + connect */}
       {(step === 'verified' || step === 'connecting') && (
-        <div style={{ borderTop: '1px solid var(--color-border)', padding: 14, background: 'var(--color-bg)' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10 }}>
-            <span style={{ background: 'var(--color-success)', color: 'var(--color-on-accent)', borderRadius: '50%', width: 20, height: 20, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 11, fontWeight: 700, flexShrink: 0 }}>{'\u2713'}</span>
-            <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--color-success)' }}>Credentials verified</span>
-          </div>
-
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10 }}>
-            <span style={{ background: 'var(--color-accent-purple)', color: 'var(--color-on-accent)', borderRadius: '50%', width: 20, height: 20, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 11, fontWeight: 700, flexShrink: 0 }}>3</span>
-            <span style={{ fontSize: 12, fontWeight: 600 }}>Your agent's phone number</span>
-          </div>
+        <div className="border-t border-line bg-canvas p-3.5">
+          <StepHeading marker={'✓'} done>Credentials verified</StepHeading>
+          <StepHeading marker={3}>Your agent’s phone number</StepHeading>
 
           {numbers.length > 1 ? (
-            <div style={{ marginBottom: 12 }}>
-              <label style={{ display: 'block', fontSize: 11, color: 'var(--color-text-secondary)', marginBottom: 3, fontWeight: 500 }}>
+            <div className="mb-3">
+              <label htmlFor={ids.number} className="mb-1 block text-footnote font-medium text-fg-2">
                 Select a number for your agent
               </label>
               <select
+                id={ids.number}
                 value={selectedNumber}
                 onChange={(e) => setSelectedNumber(e.target.value)}
-                style={{ ...inputStyle, padding: '8px 10px' }}
+                className={FIELD}
               >
                 {numbers.map((n) => <option key={n} value={n}>{n}</option>)}
               </select>
             </div>
           ) : numbers.length === 1 ? (
-            <div style={{
-              background: 'var(--color-bg-secondary)', border: '1px solid color-mix(in srgb, var(--color-success) 22%, transparent)',
-              borderRadius: 6, padding: '10px 12px', marginBottom: 12,
-              display: 'flex', alignItems: 'center', gap: 8,
-            }}>
-              <span style={{ fontSize: 20 }}>{'\uD83D\uDCF1'}</span>
+            <div className="mb-3 flex items-center gap-2 rounded-md border border-positive/25 bg-fill-1 px-3 py-2.5">
+              <span aria-hidden="true" className="text-xl">{'📱'}</span>
               <div>
-                <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--color-success)' }}>{selectedNumber}</div>
-                <div style={{ fontSize: 11, color: 'var(--color-text-secondary)' }}>This will be your agent's phone number</div>
+                <div className="text-sm font-bold text-positive">{selectedNumber}</div>
+                <div className="text-footnote text-fg-2">This will be your agent’s phone number</div>
               </div>
             </div>
           ) : (
-            <div style={{ marginBottom: 12 }}>
-              <div style={{
-                fontSize: 11, color: 'var(--color-text-secondary)',
-                marginBottom: 8, lineHeight: 1.5,
-                padding: '8px 10px', background: 'var(--color-bg-secondary)',
-                borderRadius: 6, borderLeft: '3px solid var(--color-accent-purple)',
-              }}>
-                Copy the phone number shown under <strong>"Send from"</strong> in your SendBlue dashboard
+            <div className="mb-3">
+              <p className="mb-2 rounded-md border-l-[3px] border-line-strong bg-fill-1 px-2.5 py-2 text-footnote leading-normal text-fg-2">
+                Copy the phone number shown under <strong>“Send from”</strong> in your SendBlue dashboard
                 and paste it below. On the free tier this is a shared number.
-              </div>
-              <label style={{ display: 'block', fontSize: 11, color: 'var(--color-text-secondary)', marginBottom: 3, fontWeight: 500 }}>
-                SendBlue phone number *
+              </p>
+              <label htmlFor={ids.number} className="mb-1 block text-footnote font-medium text-fg-2">
+                SendBlue phone number <span aria-hidden="true">*</span>
               </label>
-              <input
+              <Input
+                id={ids.number}
+                type="tel"
+                required
                 value={selectedNumber}
                 onChange={(e) => setSelectedNumber(e.target.value)}
                 placeholder="+16452468235"
-                style={inputStyle}
               />
             </div>
           )}
 
-          {error && <div style={{ color: 'var(--color-error)', fontSize: 11, marginBottom: 8 }}>{error}</div>}
+          <LiveMessage tone="error" className="mb-2 text-footnote text-danger">{error}</LiveMessage>
 
-          <button
+          <Button
+            size="sm"
             onClick={handleConnect}
             disabled={step === 'connecting' || !selectedNumber.trim()}
-            style={{ ...btnPrimary, opacity: !selectedNumber.trim() ? 0.5 : 1 }}
           >
-            {step === 'connecting' ? 'Connecting...' : 'Activate Phone Number'}
-          </button>
+            {step === 'connecting' ? 'Activating…' : 'Activate Phone Number'}
+          </Button>
         </div>
       )}
 
@@ -2875,6 +2878,9 @@ function MessagingTab({ agentId }: { agentId: string }) {
   const [setupType, setSetupType] = useState<string | null>(null);
   const [formValues, setFormValues] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(false);
+  const [pendingRemove, setPendingRemove] = useState<{ id: string; name: string } | null>(null);
+  const [removeOpen, setRemoveOpen] = useState(false);
+  const fid = useId();
 
   const loadBindings = useCallback(() => {
     fetchAgentChannels(agentId).then(setBindings).catch(() => setBindings([]));
@@ -2894,59 +2900,52 @@ function MessagingTab({ agentId }: { agentId: string }) {
     if (missing.length > 0) return;
 
     setLoading(true);
-    try {
-      const config: Record<string, string> = {};
-      for (const f of ch.fields) {
-        const v = formValues[f.key]?.trim();
-        if (v) config[f.key] = v;
-      }
-      await bindAgentChannel(agentId, ch.type, config);
-      setSetupType(null);
-      setFormValues({});
-      loadBindings();
-    } catch { /* */ } finally { setLoading(false); }
+    const config: Record<string, string> = {};
+    for (const f of ch.fields) {
+      const v = formValues[f.key]?.trim();
+      if (v) config[f.key] = v;
+    }
+    const connected = await connectMessagingChannel(agentId, ch, config);
+    setLoading(false);
+    // A failed setup keeps the form filled in, so the tokens can be corrected.
+    if (!connected) return;
+    setSetupType(null);
+    setFormValues({});
+    loadBindings();
   };
 
-  const handleRemove = async (bindingId: string) => {
-    try {
-      await unbindAgentChannel(agentId, bindingId);
-      loadBindings();
-    } catch { /* */ }
+  const handleRemove = async (bindingId: string, name: string) => {
+    if (await removeMessagingChannel(agentId, bindingId, name)) loadBindings();
   };
 
-  const inputStyle: React.CSSProperties = {
-    width: '100%', padding: '6px 10px',
-    background: 'var(--color-bg-secondary)',
-    border: '1px solid var(--color-border)',
-    borderRadius: 4, color: 'var(--color-text)',
-    fontSize: 12, boxSizing: 'border-box',
+  const copyText = (text: string) => {
+    if (!navigator.clipboard) {
+      toast.error('Couldn’t copy the manifest', { description: 'Select the text and copy it yourself.' });
+      return;
+    }
+    navigator.clipboard.writeText(text).then(
+      () => toast.success('Manifest copied'),
+      () => toast.error('Couldn’t copy the manifest', { description: 'Select the text and copy it yourself.' }),
+    );
   };
 
   return (
-    <div style={{ padding: 16 }}>
-      <div style={{
-        color: 'var(--color-text-secondary)',
-        fontSize: 12, marginBottom: 14,
-      }}>
+    <div className="p-4">
+      <p className="mb-3.5 text-xs text-fg-2">
         Connect a messaging channel so you can talk to your agent from your phone or other devices.
-      </div>
+      </p>
 
       {/* SendBlue wizard — primary option */}
       <SendBlueWizard
         agentId={agentId}
         binding={bindings.find((b) => b.channel_type === 'sendblue')}
         onDone={loadBindings}
-        onRemove={(id) => { unbindAgentChannel(agentId, id).then(loadBindings).catch(() => {}); }}
+        onRemove={(id) => { void handleRemove(id, 'iMessage / SMS'); }}
       />
 
-      {/* Divider */}
-      <div style={{
-        fontSize: 10, color: 'var(--color-text-secondary)',
-        textTransform: 'uppercase', letterSpacing: 1,
-        margin: '14px 0 8px', fontWeight: 600,
-      }}>
-        Other messaging channels
-      </div>
+      <h3 className="mt-3.5 mb-2 text-footnote font-semibold tracking-wider text-fg-2 uppercase">
+        Other Messaging Channels
+      </h3>
 
       {MESSAGING_CHANNELS.map((ch) => {
         const binding = bindings.find((b) => b.channel_type === ch.type);
@@ -2961,78 +2960,56 @@ function MessagingTab({ agentId }: { agentId: string }) {
         return (
           <div
             key={ch.type}
-            style={{
-              background: 'var(--color-bg-secondary)',
-              border: binding
-                ? '1px solid color-mix(in srgb, var(--color-success) 22%, transparent)'
-                : '1px dashed var(--color-border)',
-              borderRadius: 8, marginBottom: 10,
-              overflow: 'hidden',
-            }}
+            className={`mb-2.5 overflow-hidden rounded-lg bg-fill-1 ${
+              binding ? 'border border-positive/25' : 'border border-dashed border-line'
+            }`}
           >
             {/* Header row */}
-            <div style={{
-              display: 'flex', alignItems: 'center',
-              padding: '12px 14px',
-            }}>
-              <span style={{ fontSize: 18, marginRight: 10 }}>{ch.icon}</span>
-              <div style={{ flex: 1 }}>
-                <div style={{ fontWeight: 600, fontSize: 13 }}>{ch.name}</div>
-                <div style={{
-                  fontSize: 11,
-                  color: binding ? 'var(--color-success)' : 'var(--color-text-secondary)',
-                }}>
+            <div className="flex items-center gap-2.5 px-3.5 py-3">
+              <span aria-hidden="true" className="text-lg">{ch.icon}</span>
+              <div className="min-w-0 flex-1">
+                <h4 className="text-callout font-semibold text-fg">{ch.name}</h4>
+                <div className={binding ? 'text-footnote text-positive' : 'text-footnote text-fg-2'}>
                   {binding ? ch.activeLabel(cfg) : ch.description}
                 </div>
               </div>
               {binding ? (
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <span style={{
-                    background: 'color-mix(in srgb, var(--color-success) 22%, transparent)', color: 'var(--color-success)',
-                    padding: '2px 8px', borderRadius: 10,
-                    fontSize: 10, fontWeight: 600,
-                  }}>Active</span>
-                  <button
-                    onClick={() => handleRemove(binding.id)}
-                    style={{
-                      fontSize: 10, padding: '2px 8px',
-                      background: 'transparent',
-                      color: 'var(--color-text-secondary)',
-                      border: '1px solid var(--color-border)',
-                      borderRadius: 4, cursor: 'pointer',
+                <div className="flex items-center gap-2">
+                  <span className="rounded-full bg-positive/15 px-2 py-0.5 text-footnote font-semibold text-positive">
+                    Active
+                  </span>
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    aria-label={`Remove ${ch.name}`}
+                    onClick={() => {
+                      setPendingRemove({ id: binding.id, name: ch.name });
+                      setRemoveOpen(true);
                     }}
-                  >Remove</button>
+                  >
+                    Remove…
+                  </Button>
                 </div>
               ) : (
-                <button
+                <Button
+                  size="xs"
+                  aria-expanded={isSetup}
+                  aria-label={isSetup ? `Cancel ${ch.name} Setup` : `Set Up ${ch.name}`}
                   onClick={() => {
                     setSetupType(isSetup ? null : ch.type);
                     setFormValues({});
                   }}
-                  style={{
-                    fontSize: 10, padding: '3px 12px',
-                    background: 'var(--color-accent-purple)', color: 'var(--color-on-accent)',
-                    border: 'none', borderRadius: 5,
-                    cursor: 'pointer', fontWeight: 600,
-                  }}
                 >
                   {isSetup ? 'Cancel' : 'Set Up'}
-                </button>
+                </Button>
               )}
             </div>
 
             {/* Active state: how to use */}
             {binding && (
-              <div style={{
-                borderTop: '1px solid var(--color-border)',
-                padding: '10px 14px',
-                background: 'var(--color-bg)',
-              }}>
-                <div style={{
-                  fontSize: 11, color: 'var(--color-text-secondary)',
-                  display: 'flex', alignItems: 'flex-start', gap: 6,
-                }}>
-                  <span style={{ flexShrink: 0 }}>{'\u2192'}</span>
+              <div className="border-t border-line bg-canvas px-3.5 py-2.5">
+                <div className="flex items-start gap-1.5 text-footnote text-fg-2">
+                  <span aria-hidden="true" className="shrink-0">{'→'}</span>
                   <span>{ch.howToUse(cfg)}</span>
                 </div>
               </div>
@@ -3040,52 +3017,37 @@ function MessagingTab({ agentId }: { agentId: string }) {
 
             {/* Setup form */}
             {isSetup && (
-              <div style={{
-                borderTop: '1px solid var(--color-border)',
-                padding: '14px',
-                background: 'var(--color-bg)',
-              }}>
+              <form
+                className="border-t border-line bg-canvas p-3.5"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!loading && canConnect) handleSetup(ch);
+                }}
+              >
                 {/* Setup instructions */}
-                <div style={{
-                  fontSize: 11, lineHeight: 1.5,
-                  color: 'var(--color-text-secondary)',
-                  marginBottom: 12,
-                  padding: '8px 10px',
-                  background: 'var(--color-bg-secondary)',
-                  borderRadius: 6,
-                  borderLeft: '3px solid var(--color-accent, var(--color-accent-purple))',
-                }}>
+                <div className="mb-3 rounded-md border-l-[3px] border-line-strong bg-fill-1 px-2.5 py-2 text-footnote leading-normal text-fg-2">
                   {ch.setupSteps.map((step, i) => {
                     if (step.startsWith('COPYABLE:')) {
                       const text = step.slice(9);
                       return (
-                        <div key={i} style={{ marginBottom: 6, marginTop: 4 }}>
-                          <div style={{
-                            position: 'relative',
-                            background: 'var(--color-bg)',
-                            border: '1px solid var(--color-border)',
-                            borderRadius: 4, padding: '8px 10px',
-                            fontSize: 10, fontFamily: 'monospace',
-                            wordBreak: 'break-all', lineHeight: 1.4,
-                            maxHeight: 80, overflowY: 'auto',
-                          }}>
+                        <div key={i} className="mt-1 mb-1.5">
+                          <div className="relative max-h-20 overflow-y-auto rounded border border-line bg-canvas px-2.5 py-2 font-mono text-footnote leading-snug break-all text-fg">
+                            <Button
+                              variant="secondary"
+                              size="xs"
+                              aria-label="Copy App Manifest"
+                              onClick={() => copyText(text)}
+                              className="sticky top-0 float-right ml-2 gap-1 font-sans"
+                            >
+                              <Copy aria-hidden="true" /> Copy
+                            </Button>
                             {text}
-                            <button
-                              onClick={() => { navigator.clipboard.writeText(text); }}
-                              style={{
-                                position: 'sticky', float: 'right', top: 0,
-                                fontSize: 10, padding: '2px 8px',
-                                background: 'var(--color-accent-purple)', color: 'var(--color-on-accent)',
-                                border: 'none', borderRadius: 3,
-                                cursor: 'pointer', fontWeight: 600,
-                              }}
-                            >Copy</button>
                           </div>
                         </div>
                       );
                     }
                     return (
-                      <div key={i} style={{ marginBottom: i < ch.setupSteps.length - 1 ? 4 : 0 }}>
+                      <div key={i} className={i < ch.setupSteps.length - 1 ? 'mb-1' : undefined}>
                         {step}
                       </div>
                     );
@@ -3093,45 +3055,48 @@ function MessagingTab({ agentId }: { agentId: string }) {
                 </div>
 
                 {/* Form fields */}
-                {ch.fields.map((field) => (
-                  <div key={field.key} style={{ marginBottom: 8 }}>
-                    <label style={{
-                      display: 'block', fontSize: 11,
-                      color: 'var(--color-text-secondary)',
-                      marginBottom: 3, fontWeight: 500,
-                    }}>
-                      {field.label}{field.required ? ' *' : ''}
-                    </label>
-                    <input
-                      type={field.type || 'text'}
-                      value={formValues[field.key] || ''}
-                      onChange={(e) => setField(field.key, e.target.value)}
-                      placeholder={field.placeholder}
-                      style={inputStyle}
-                    />
-                  </div>
-                ))}
+                {ch.fields.map((field) => {
+                  const fieldId = `${fid}-${ch.type}-${field.key}`;
+                  return (
+                    <div key={field.key} className="mb-2">
+                      <label htmlFor={fieldId} className="mb-1 block text-footnote font-medium text-fg-2">
+                        {field.label}
+                        {field.required && <span aria-hidden="true"> *</span>}
+                      </label>
+                      <Input
+                        id={fieldId}
+                        type={field.type || 'text'}
+                        required={field.required}
+                        autoComplete="off"
+                        value={formValues[field.key] || ''}
+                        onChange={(e) => setField(field.key, e.target.value)}
+                        placeholder={field.placeholder}
+                      />
+                    </div>
+                  );
+                })}
 
                 {/* Connect button */}
-                <button
-                  onClick={() => handleSetup(ch)}
-                  disabled={loading || !canConnect}
-                  style={{
-                    fontSize: 12, padding: '7px 20px',
-                    background: 'var(--color-accent-purple)', color: 'var(--color-on-accent)',
-                    border: 'none', borderRadius: 5,
-                    cursor: 'pointer', fontWeight: 600,
-                    opacity: loading || !canConnect ? 0.5 : 1,
-                    marginTop: 4,
-                  }}
-                >
-                  {loading ? 'Connecting...' : 'Connect'}
-                </button>
-              </div>
+                <Button type="submit" size="sm" className="mt-1" disabled={loading || !canConnect}>
+                  {loading ? 'Connecting…' : `Connect ${ch.name}`}
+                </Button>
+              </form>
             )}
           </div>
         );
       })}
+
+      <ConfirmDialog
+        open={removeOpen}
+        onOpenChange={setRemoveOpen}
+        title={`Remove ${pendingRemove?.name ?? 'Channel'}?`}
+        description={`Your agent stops receiving messages from ${pendingRemove?.name ?? 'this channel'}. To reconnect later, you’ll need to enter its tokens again.`}
+        confirmLabel="Remove Channel"
+        destructive
+        onConfirm={async () => {
+          if (pendingRemove) await handleRemove(pendingRemove.id, pendingRemove.name);
+        }}
+      />
     </div>
   );
 }
@@ -3150,75 +3115,52 @@ function LearningTab({ agentId, learningEnabled }: { agentId: string; learningEn
 
   async function handleTrigger() {
     setTriggering(true);
-    try {
-      await triggerLearning(agentId);
-      // Refresh after a short delay
-      setTimeout(() => fetchLearningLog(agentId).then(setLogs).catch(() => {}), 1000);
-    } catch {
-      // ignore
-    } finally {
-      setTriggering(false);
-    }
+    const started = await runAgentLearning(agentId);
+    setTriggering(false);
+    // Refresh after a short delay
+    if (started) setTimeout(() => fetchLearningLog(agentId).then(setLogs).catch(() => {}), 1000);
   }
 
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2">
-          <span className="text-sm font-medium" style={{ color: 'var(--color-text)' }}>Learning</span>
+          <h2 className="text-sm font-medium text-fg">Learning</h2>
           <span
-            className="text-xs px-2 py-0.5 rounded-full"
-            style={{
-              background: learningEnabled ? 'var(--color-success)20' : 'var(--color-bg-secondary)',
-              color: learningEnabled ? 'var(--color-success)' : 'var(--color-text-tertiary)',
-            }}
+            className={`rounded-full px-2 py-0.5 text-xs ${
+              learningEnabled ? 'bg-positive/10 text-positive' : 'bg-fill-1 text-fg-3'
+            }`}
           >
             {learningEnabled ? 'Enabled' : 'Disabled'}
           </span>
         </div>
-        <button
-          onClick={handleTrigger}
-          disabled={triggering}
-          className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs cursor-pointer font-medium"
-          style={{
-            background: 'var(--color-accent)',
-            color: 'var(--color-on-accent)',
-            opacity: triggering ? 0.6 : 1,
-          }}
-        >
-          <RefreshCw size={12} className={triggering ? 'animate-spin' : ''} />
-          Run Learning
-        </button>
+        <Button size="sm" onClick={handleTrigger} disabled={triggering} className="gap-1.5">
+          <RefreshCw aria-hidden="true" className={triggering ? 'size-3 animate-spin' : 'size-3'} />
+          {triggering ? 'Running…' : 'Run Learning'}
+        </Button>
       </div>
       {logs.length === 0 ? (
-        <div className="text-sm text-center py-8" style={{ color: 'var(--color-text-tertiary)' }}>
-          No learning events yet. Run the agent or trigger learning manually.
+        <div className="py-8 text-center text-sm text-fg-3">
+          No learning events yet. Run the agent, or choose Run Learning to start a pass now.
         </div>
       ) : (
-        <div className="space-y-2">
+        <ul className="space-y-2">
           {logs.map((entry) => (
-            <div
-              key={entry.id}
-              className="rounded-lg p-3 text-sm"
-              style={{ background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)' }}
-            >
-              <div className="flex items-center justify-between mb-1">
-                <span
-                  className="text-xs px-2 py-0.5 rounded"
-                  style={{ background: 'var(--color-accent)' + '20', color: 'var(--color-accent)' }}
-                >
+            <li key={entry.id} className="rounded-lg border border-line bg-fill-1 p-3 text-sm">
+              <div className="mb-1 flex items-center justify-between">
+                <span className="rounded bg-fill-2 px-2 py-0.5 text-xs text-fg-2">
                   {entry.event_type}
                 </span>
-                <span className="text-xs" style={{ color: 'var(--color-text-tertiary)' }}>
+                <span className="text-xs text-fg-3">
                   {formatRelativeTime(entry.created_at)}
                 </span>
               </div>
               {entry.description && (
-                <p style={{ color: 'var(--color-text-secondary)' }}>{entry.description}</p>
+                <p className="text-fg-2">{entry.description}</p>
               )}
-            </div>
+            </li>
           ))}
-        </div>
+        </ul>
       )}
     </div>
   );
@@ -3272,13 +3214,12 @@ function LogsTab({ agentId }: { agentId: string }) {
     ...learningEntries.map((e): TimelineEntry => ({ kind: 'learning', data: e, ts: e.created_at })),
   ].sort((a, b) => b.ts - a.ts);
 
-  const learningEventColor = (eventType: string) => {
-    if (eventType === 'query_start') return 'var(--color-accent)';
-    if (eventType === 'query_complete') return 'var(--color-success)';
-    if (eventType === 'tool_call') return 'var(--color-warning)';
-    if (eventType === 'tool_result') return 'var(--color-accent-purple)';
-    if (eventType === 'query_error') return 'var(--color-error)';
-    return 'var(--color-text-secondary)';
+  // Tool events are the agent at work (purple). Cyan is kept for live runs.
+  const learningEventTone = (eventType: string) => {
+    if (eventType === 'query_complete') return { dot: 'bg-positive', badge: 'bg-positive/10 text-positive' };
+    if (eventType === 'tool_call' || eventType === 'tool_result') return { dot: 'bg-agent', badge: 'bg-agent-soft text-agent' };
+    if (eventType === 'query_error') return { dot: 'bg-danger', badge: 'bg-danger/10 text-danger' };
+    return { dot: 'bg-fg-3', badge: 'bg-fill-2 text-fg-2' };
   };
 
   const learningEventLabel = (eventType: string) => {
@@ -3290,55 +3231,53 @@ function LogsTab({ agentId }: { agentId: string }) {
     return eventType;
   };
 
+  const errorTypeTone = (errorType: string) =>
+    errorType === 'fatal'
+      ? 'bg-danger/10 text-danger'
+      : errorType === 'escalate'
+        ? 'bg-caution/10 text-caution'
+        : 'bg-fill-2 text-fg-2';
+
   return (
     <div className="space-y-3">
       <div className="flex items-center justify-between">
-        <span className="text-sm font-medium" style={{ color: 'var(--color-text)' }}>
+        <h2 className="text-sm font-medium text-fg">
           Activity Log
-        </span>
-        <span className="text-xs" style={{ color: 'var(--color-text-tertiary)' }}>
-          {timeline.length} entr{timeline.length !== 1 ? 'ies' : 'y'} (auto-refreshing)
+        </h2>
+        <span className="text-xs text-fg-3">
+          {timeline.length} entr{timeline.length !== 1 ? 'ies' : 'y'} · updates automatically
         </span>
       </div>
       {timeline.length === 0 ? (
-        <div className="text-sm text-center py-8" style={{ color: 'var(--color-text-tertiary)' }}>
-          No activity yet. Send a message or run the agent to generate logs.
+        <div className="py-8 text-center text-sm text-fg-3">
+          No activity yet. Ask the agent a question or run it to see its activity here.
         </div>
       ) : (
-        <div className="space-y-2">
+        <ul className="space-y-2">
           {timeline.map((entry) => {
             if (entry.kind === 'learning') {
               const e = entry.data;
+              const tone = learningEventTone(e.event_type);
               return (
-                <div
+                <li
                   key={`learn-${e.id}`}
-                  className="rounded-lg p-3 text-sm"
-                  style={{ background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)' }}
+                  className="rounded-lg border border-line bg-fill-1 p-3 text-sm"
                 >
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2">
-                      <span
-                        className="w-2 h-2 rounded-full inline-block"
-                        style={{ background: learningEventColor(e.event_type) }}
-                      />
-                      <span
-                        className="text-[10px] px-1.5 py-0.5 rounded font-medium"
-                        style={{
-                          background: `${learningEventColor(e.event_type)}20`,
-                          color: learningEventColor(e.event_type),
-                        }}
-                      >
+                      <span aria-hidden="true" className={`inline-block size-2 rounded-full ${tone.dot}`} />
+                      <span className={`rounded px-1.5 py-0.5 text-footnote font-medium ${tone.badge}`}>
                         {learningEventLabel(e.event_type)}
                       </span>
                     </div>
-                    <span className="text-xs" style={{ color: 'var(--color-text-tertiary)' }}>
+                    <span className="text-xs text-fg-3">
                       {formatRelativeTime(e.created_at)}
                     </span>
                   </div>
-                  <div className="mt-1 text-xs" style={{ color: 'var(--color-text-secondary)' }}>
+                  <div className="mt-1 text-xs text-fg-2">
                     {e.description}
                   </div>
-                </div>
+                </li>
               );
             }
 
@@ -3349,65 +3288,80 @@ function LogsTab({ agentId }: { agentId: string }) {
               | undefined;
             const isError = t.outcome !== 'success';
             const isExpanded = expandedTrace === t.id;
+            const expandable = isError && !!errorDetail;
+            const detailId = `trace-${t.id}-detail`;
 
-            return (
-              <div
-                key={`trace-${t.id}`}
-                className="rounded-lg p-3 text-sm cursor-pointer"
-                style={{ background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)' }}
-                onClick={() => isError && errorDetail && setExpandedTrace(isExpanded ? null : t.id)}
-              >
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
+            // Spans only: this sits inside a <button> when the row expands.
+            const summary = (
+              <>
+                <span className="flex items-center justify-between">
+                  <span className="flex items-center gap-2">
                     <span
-                      className="w-2 h-2 rounded-full inline-block"
-                      style={{ background: t.outcome === 'success' ? 'var(--color-success)' : 'var(--color-error)' }}
+                      aria-hidden="true"
+                      className={`inline-block size-2 rounded-full ${t.outcome === 'success' ? 'bg-positive' : 'bg-danger'}`}
                     />
-                    <span style={{ color: 'var(--color-text)' }}>{t.outcome}</span>
-                    <span
-                      className="text-[10px] px-1.5 py-0.5 rounded font-medium"
-                      style={{ background: 'var(--color-bg)', color: 'var(--color-text-secondary)' }}
-                    >
+                    <span className="text-fg">{t.outcome}</span>
+                    <span className="rounded bg-canvas px-1.5 py-0.5 text-footnote font-medium text-fg-2">
                       Trace
                     </span>
                     {errorDetail && (
-                      <span
-                        className="text-[10px] px-1.5 py-0.5 rounded font-medium"
-                        style={{
-                          background: errorDetail.error_type === 'fatal' ? 'var(--color-error)20' :
-                            errorDetail.error_type === 'escalate' ? 'var(--color-warning)20' : 'var(--color-accent)20',
-                          color: errorDetail.error_type === 'fatal' ? 'var(--color-error)' :
-                            errorDetail.error_type === 'escalate' ? 'var(--color-warning)' : 'var(--color-accent)',
-                        }}
-                      >
+                      <span className={`rounded px-1.5 py-0.5 text-footnote font-medium ${errorTypeTone(errorDetail.error_type)}`}>
                         {errorDetail.error_type}
                       </span>
                     )}
-                  </div>
-                  <span className="text-xs" style={{ color: 'var(--color-text-tertiary)' }}>
-                    {formatRelativeTime(t.started_at)}
                   </span>
-                </div>
-                <div className="flex items-center gap-3 mt-1 text-xs" style={{ color: 'var(--color-text-tertiary)' }}>
+                  <span className="flex items-center gap-1 text-xs text-fg-3">
+                    {formatRelativeTime(t.started_at)}
+                    {expandable && (
+                      <ChevronRight
+                        size={13}
+                        aria-hidden="true"
+                        className={`transition-transform ${isExpanded ? 'rotate-90' : ''}`}
+                      />
+                    )}
+                  </span>
+                </span>
+                <span className="mt-1 flex items-center gap-3 text-xs text-fg-3">
                   <span>{t.duration.toFixed(1)}s</span>
                   <span>{t.steps} step{t.steps !== 1 ? 's' : ''}</span>
-                </div>
+                </span>
+              </>
+            );
+
+            return (
+              <li
+                key={`trace-${t.id}`}
+                className="rounded-lg border border-line bg-fill-1 text-sm"
+              >
+                {expandable ? (
+                  <button
+                    type="button"
+                    aria-expanded={isExpanded}
+                    aria-controls={detailId}
+                    onClick={() => setExpandedTrace(isExpanded ? null : t.id)}
+                    className={`block w-full rounded-lg p-3 text-left transition-colors hover:bg-fill-2 ${INSET_FOCUS}`}
+                  >
+                    {summary}
+                  </button>
+                ) : (
+                  <div className="p-3">{summary}</div>
+                )}
                 {isExpanded && errorDetail && (
-                  <div className="mt-2 pt-2 space-y-1.5 text-xs" style={{ borderTop: '1px solid var(--color-border)' }}>
+                  <div id={detailId} className="mx-3 mb-3 space-y-1.5 border-t border-line pt-2 text-xs">
                     <div>
-                      <span className="font-medium" style={{ color: 'var(--color-text-secondary)' }}>Error: </span>
-                      <span style={{ color: 'var(--color-text)' }}>{errorDetail.error_message}</span>
+                      <span className="font-medium text-fg-2">Error: </span>
+                      <span className="text-fg">{errorDetail.error_message}</span>
                     </div>
                     <div>
-                      <span className="font-medium" style={{ color: 'var(--color-text-secondary)' }}>Action: </span>
-                      <span style={{ color: 'var(--color-text)' }}>{errorDetail.suggested_action}</span>
+                      <span className="font-medium text-fg-2">Action: </span>
+                      <span className="text-fg">{errorDetail.suggested_action}</span>
                     </div>
                   </div>
                 )}
-              </div>
+              </li>
             );
           })}
-        </div>
+        </ul>
       )}
     </div>
   );
@@ -3416,6 +3370,100 @@ function LogsTab({ agentId }: { agentId: string }) {
 // ---------------------------------------------------------------------------
 // Main page component
 // ---------------------------------------------------------------------------
+
+type DetailTab = 'overview' | 'interact' | 'channels' | 'messaging' | 'tasks' | 'memory' | 'learning' | 'logs';
+
+const DETAIL_TABS = [
+  { id: 'interact', label: 'Interact', icon: MessageSquare },
+  { id: 'overview', label: 'Overview', icon: Activity },
+  { id: 'channels', label: 'Data Sources', icon: Database },
+  { id: 'messaging', label: 'Messaging Channels', icon: Wifi },
+  { id: 'tasks', label: 'Tasks', icon: ListTodo },
+  { id: 'memory', label: 'Memory', icon: Brain },
+  { id: 'learning', label: 'Learning', icon: Settings },
+  { id: 'logs', label: 'Logs', icon: FileText },
+] as const satisfies ReadonlyArray<{ id: DetailTab; label: string; icon: unknown }>;
+
+const DETAIL_PANEL_ID = 'agent-detail-panel';
+
+function detailTabId(tab: DetailTab): string {
+  return `agent-detail-tab-${tab}`;
+}
+
+/**
+ * The tab a key press moves to in a horizontal tab list, or null when the key
+ * is not a tab-navigation key. Arrows wrap; Home and End jump to the ends.
+ */
+export function nextTabIndex(key: string, current: number, count: number): number | null {
+  if (count <= 0) return null;
+  switch (key) {
+    case 'ArrowRight':
+      return (current + 1) % count;
+    case 'ArrowLeft':
+      return (current - 1 + count) % count;
+    case 'Home':
+      return 0;
+    case 'End':
+      return count - 1;
+    default:
+      return null;
+  }
+}
+
+/**
+ * The agent detail tabs. Arrow keys, Home and End move between tabs and
+ * select them (automatic activation); only the selected tab is in the Tab order.
+ */
+export function DetailTabList({
+  active,
+  onChange,
+}: {
+  active: DetailTab;
+  onChange: (tab: DetailTab) => void;
+}) {
+  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    const current = DETAIL_TABS.findIndex((t) => t.id === active);
+    const next = nextTabIndex(e.key, current, DETAIL_TABS.length);
+    if (next === null) return;
+    e.preventDefault();
+    const tab = DETAIL_TABS[next].id;
+    onChange(tab);
+    document.getElementById(detailTabId(tab))?.focus();
+  };
+
+  return (
+    <div
+      role="tablist"
+      aria-label="Agent sections"
+      onKeyDown={onKeyDown}
+      className="mb-6 flex gap-1 overflow-x-auto rounded-lg bg-fill-1 p-1"
+    >
+      {DETAIL_TABS.map(({ id, label, icon: Icon }) => {
+        const selected = id === active;
+        return (
+          <button
+            key={id}
+            id={detailTabId(id)}
+            type="button"
+            role="tab"
+            aria-selected={selected}
+            aria-controls={DETAIL_PANEL_ID}
+            tabIndex={selected ? 0 : -1}
+            onClick={() => onChange(id)}
+            className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-3 py-2 text-xs transition-colors ${INSET_FOCUS} ${
+              selected
+                ? 'bg-canvas font-medium text-fg shadow-sm'
+                : 'text-fg-2 hover:bg-fill-2 hover:text-fg'
+            }`}
+          >
+            <Icon size={13} aria-hidden="true" />
+            {label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
 
 export function AgentsPage() {
   const managedAgents = useAppStore((s) => s.managedAgents);
@@ -3429,7 +3477,9 @@ export function AgentsPage() {
   const [channels, setChannels] = useState<ChannelBinding[]>([]);
   const [templates, setTemplates] = useState<AgentTemplate[]>([]);
   const [showWizard, setShowWizard] = useState(false);
-  const [detailTab, setDetailTab] = useState<'overview' | 'interact' | 'channels' | 'messaging' | 'tasks' | 'memory' | 'learning' | 'logs'>('interact');
+  const [detailTab, setDetailTab] = useState<DetailTab>('interact');
+  const [deleteTarget, setDeleteTarget] = useState<ManagedAgent | null>(null);
+  const [deleteOpen, setDeleteOpen] = useState(false);
 
   const refresh = useCallback(async () => {
     try {
@@ -3471,17 +3521,31 @@ export function AgentsPage() {
   };
 
   const handleDelete = async (id: string) => {
-    await deleteManagedAgent(id).catch(() => {});
+    try {
+      await deleteManagedAgent(id);
+    } catch (err: any) {
+      toast.error('Couldn’t delete the agent', {
+        description: err?.message || 'Check that the ALP server is running, then try again.',
+      });
+      await refresh();
+      return;
+    }
     if (selectedAgentId === id) setSelectedAgentId(null);
     await refresh();
+  };
+
+  /** Asks before deleting: the agent can't be brought back from the UI. */
+  const requestDelete = (agent: ManagedAgent) => {
+    setDeleteTarget(agent);
+    setDeleteOpen(true);
   };
 
   const handleRun = async (id: string) => {
     try {
       await runManagedAgent(id);
     } catch (err: any) {
-      toast.error('Failed to start agent', {
-        description: err.message || 'Unknown error',
+      toast.error('Couldn’t start the agent', {
+        description: err.message || 'Check that the ALP server is running, then try again.',
       });
       await refresh();
       return;
@@ -3491,8 +3555,8 @@ export function AgentsPage() {
       try {
         const agent = await fetchManagedAgent(id);
         if (agent.status === 'error') {
-          toast.error(`Agent "${agent.name}" failed`, {
-            description: agent.summary_memory?.replace(/^ERROR: /, '') || 'Unknown error',
+          toast.error(`Agent “${agent.name}” failed`, {
+            description: agent.summary_memory?.replace(/^ERROR: /, '') || 'Open the agent’s Logs tab for details.',
           });
           useAppStore.getState().addLogEntry({
             timestamp: Date.now(), level: 'error', category: 'model',
@@ -3510,12 +3574,12 @@ export function AgentsPage() {
       if (result.checkpoint) {
         toast.success('Agent recovered from checkpoint');
       } else {
-        toast.success('Agent reset to idle (no checkpoint available)');
+        toast.success('Agent reset to idle', { description: 'No checkpoint was available to restore.' });
       }
       setDetailTab('overview');
     } catch (err: any) {
-      toast.error('Recovery failed', {
-        description: err.message || 'Unknown error',
+      toast.error('Couldn’t recover the agent', {
+        description: err.message || 'Check that the ALP server is running, then try again.',
       });
     }
     await refresh();
@@ -3529,8 +3593,8 @@ export function AgentsPage() {
         for (const agent of agents) {
           const prev = prevStatuses.current[agent.id];
           if (prev && prev !== 'error' && agent.status === 'error') {
-            toast.error(`Agent "${agent.name}" failed`, {
-              description: agent.summary_memory?.replace(/^ERROR: /, '') || 'Unknown error',
+            toast.error(`Agent “${agent.name}” failed`, {
+              description: agent.summary_memory?.replace(/^ERROR: /, '') || 'Open the agent’s Logs tab for details.',
             });
           }
           prevStatuses.current[agent.id] = agent.status;
@@ -3547,11 +3611,14 @@ export function AgentsPage() {
 
   if (loading) {
     return (
-      <div className="flex-1 flex items-center justify-center" style={{ color: 'var(--color-text-tertiary)' }}>
-        Loading agents...
+      <div role="status" className="flex flex-1 items-center justify-center text-fg-3">
+        Loading agents…
       </div>
     );
   }
+
+  const newAgentDisabled = agentManagerAvailable === false;
+  let view: ReactNode;
 
   // ── Detail View ─────────────────────────────────────────────────────────
 
@@ -3561,40 +3628,31 @@ export function AgentsPage() {
         ? Math.round((tasks.filter((t) => t.status === 'completed').length / tasks.length) * 100)
         : null;
 
-    const DETAIL_TABS = [
-      { id: 'interact', label: 'Interact', icon: MessageSquare },
-      { id: 'overview', label: 'Overview', icon: Activity },
-      { id: 'channels', label: 'Data Sources', icon: Database },
-      { id: 'messaging', label: 'Messaging Channels', icon: Wifi },
-      { id: 'tasks', label: 'Tasks', icon: ListTodo },
-      { id: 'memory', label: 'Memory', icon: Brain },
-      { id: 'learning', label: 'Learning', icon: Settings },
-      { id: 'logs', label: 'Logs', icon: FileText },
-    ] as const;
-
-    return (
+    view = (
       <div className="flex-1 overflow-y-auto px-6 py-10">
         <div className="max-w-5xl mx-auto">
         {/* Back button */}
-        <button
+        <Button
+          variant="ghost"
+          size="sm"
           onClick={() => setSelectedAgentId(null)}
-          className="flex items-center gap-1 mb-4 text-sm cursor-pointer"
-          style={{ color: 'var(--color-text-secondary)' }}
+          aria-label="Back to Agents"
+          className="mb-4 -ml-2 gap-1"
         >
-          <ChevronLeft size={16} /> Back to agents
-        </button>
+          <ChevronLeft aria-hidden="true" className="size-4" /> Agents
+        </Button>
 
         {/* Header */}
-        <div className="flex items-start justify-between mb-6">
+        <div className="mb-6 flex flex-wrap items-start justify-between gap-3">
           <div className="flex items-center gap-3">
-            <Bot size={24} style={{ color: 'var(--color-accent)' }} />
+            <Bot size={24} aria-hidden="true" className="text-agent" />
             <div>
-              <h1 className="text-xl font-semibold" style={{ color: 'var(--color-text)' }}>
+              <h1 className="text-xl font-semibold text-fg">
                 {selectedAgent.name}
               </h1>
-              <div className="flex items-center gap-2 mt-1">
+              <div className="mt-1 flex items-center gap-2">
                 <StatusBadge status={selectedAgent.status} />
-                <span className="text-xs" style={{ color: 'var(--color-text-tertiary)' }}>
+                <span className="text-xs text-fg-3">
                   {selectedAgent.agent_type}
                 </span>
               </div>
@@ -3603,84 +3661,45 @@ export function AgentsPage() {
           {/* Header actions */}
           <div className="flex items-center gap-2">
             {detailTab === 'interact' ? (
-              <span
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs"
-                style={{ background: 'var(--color-success)20', color: 'var(--color-success)', border: '1px solid var(--color-success)40' }}
-              >
-                <MessageSquare size={13} /> Chat ready — just type below
+              <span className="flex items-center gap-1.5 rounded-lg border border-positive/25 bg-positive/10 px-3 py-1.5 text-xs text-positive">
+                <MessageSquare size={13} aria-hidden="true" /> Ready. Ask a question below.
               </span>
             ) : (
-              <button
-                onClick={() => handleRun(selectedAgent.id)}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm cursor-pointer font-medium"
-                style={{ background: 'var(--color-accent)', color: 'var(--color-on-accent)' }}
-              >
-                <Zap size={13} /> Run Now
-              </button>
+              <Button onClick={() => handleRun(selectedAgent.id)} className="gap-1.5">
+                <Zap aria-hidden="true" className="size-3.5" /> Run Now
+              </Button>
             )}
             {(selectedAgent.status === 'running' || selectedAgent.status === 'idle') && (
-              <button
-                onClick={() => handlePause(selectedAgent.id)}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm cursor-pointer"
-                style={{ background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }}
-              >
-                <Pause size={13} /> Pause
-              </button>
+              <Button variant="outline" onClick={() => handlePause(selectedAgent.id)} className="gap-1.5">
+                <Pause aria-hidden="true" className="size-3.5" /> Pause
+              </Button>
             )}
             {selectedAgent.status === 'paused' && (
-              <button
-                onClick={() => handleResume(selectedAgent.id)}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm cursor-pointer"
-                style={{ background: 'var(--color-success)20', color: 'var(--color-success)', border: '1px solid var(--color-success)40' }}
-              >
-                <Play size={13} /> Resume
-              </button>
+              <Button variant="outline" onClick={() => handleResume(selectedAgent.id)} className="gap-1.5">
+                <Play aria-hidden="true" className="size-3.5 text-positive" /> Resume
+              </Button>
             )}
             {(selectedAgent.status === 'error' || selectedAgent.status === 'stalled' || selectedAgent.status === 'needs_attention') && (
-              <button
-                onClick={() => handleRecover(selectedAgent.id)}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm cursor-pointer"
-                style={{ background: 'var(--color-error)20', color: 'var(--color-error)', border: '1px solid var(--color-error)40' }}
-              >
-                <AlertTriangle size={13} /> Recover
-              </button>
+              <Button variant="destructive" onClick={() => handleRecover(selectedAgent.id)} className="gap-1.5">
+                <AlertTriangle aria-hidden="true" className="size-3.5" /> Recover
+              </Button>
             )}
-            <button
-              onClick={async () => {
-                if (window.confirm(`Delete ${selectedAgent.name}? This cannot be undone.`)) {
-                  await deleteManagedAgent(selectedAgent.id);
-                  setSelectedAgentId(null);
-                  await refresh();
-                }
-              }}
-              className="p-1.5 rounded-lg cursor-pointer transition-colors"
-              style={{ color: 'var(--color-error)', background: 'var(--color-error)15' }}
-              title="Delete agent"
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={() => requestDelete(selectedAgent)}
+              aria-label="Delete Agent"
+              title="Delete Agent"
+              className="text-danger hover:bg-danger/10 hover:text-danger"
             >
-              <Trash2 size={15} />
-            </button>
+              <Trash2 aria-hidden="true" />
+            </Button>
           </div>
         </div>
 
-        {/* Tabs */}
-        <div className="flex gap-1 mb-6 p-1 rounded-lg overflow-x-auto" style={{ background: 'var(--color-bg-secondary)' }}>
-          {DETAIL_TABS.map(({ id, label, icon: Icon }) => (
-            <button
-              key={id}
-              onClick={() => setDetailTab(id)}
-              className="px-3 py-2 rounded-md text-xs flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
-              style={{
-                background: detailTab === id ? 'var(--color-bg)' : 'transparent',
-                color: detailTab === id ? 'var(--color-text)' : 'var(--color-text-secondary)',
-                fontWeight: detailTab === id ? 500 : 400,
-              }}
-            >
-              <Icon size={13} />
-              {label}
-            </button>
-          ))}
-        </div>
+        <DetailTabList active={detailTab} onChange={setDetailTab} />
 
+        <div role="tabpanel" id={DETAIL_PANEL_ID} aria-labelledby={detailTabId(detailTab)}>
         {/* Tab: Overview */}
         {detailTab === 'overview' && (
           <div className="space-y-3">
@@ -3688,44 +3707,31 @@ export function AgentsPage() {
             <AgentInstructionSection agent={selectedAgent} onAgentUpdated={refresh} />
 
             {/* Configuration */}
-            <div
-              className="p-3 rounded-lg"
-              style={{ background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)' }}
-            >
-              <h3 className="text-sm font-semibold mb-2" style={{ color: 'var(--color-text)' }}>
+            <section className="rounded-lg border border-line bg-fill-1 p-3">
+              <h2 className="mb-2 text-sm font-semibold text-fg">
                 Configuration
-              </h3>
+              </h2>
               <AgentConfigGrid agent={selectedAgent} onAgentUpdated={refresh} />
-              <div className="mt-2 pt-2" style={{ borderTop: '1px solid var(--color-border)' }}>
-                <span className="text-xs font-mono" style={{ color: 'var(--color-text-tertiary)' }}>
+              <div className="mt-2 border-t border-line pt-2">
+                <span className="font-mono text-xs text-fg-3">
                   ID: {selectedAgent.id}
                 </span>
               </div>
-            </div>
+            </section>
 
             {/* Hint for deep research agents */}
             {selectedAgent.agent_type === 'deep_research' && (
-              <div
-                className="flex items-start gap-3 p-3 rounded-lg text-sm"
-                style={{
-                  background: 'var(--color-accent-subtle)',
-                  border: '1px solid var(--color-border)',
-                }}
-              >
-                <Database size={16} style={{ color: 'var(--color-accent)', flexShrink: 0, marginTop: 2 }} />
-                <div style={{ color: 'var(--color-text-secondary)' }}>
-                  <strong>Tip:</strong> Connect your personal data in the{' '}
-                  <button
-                    onClick={() => setDetailTab('channels')}
-                    className="cursor-pointer underline"
-                    style={{ color: 'var(--color-accent)', background: 'none', border: 'none', padding: 0, font: 'inherit' }}
-                  >Data Sources</button>{' '}
+              <div className="flex items-start gap-3 rounded-lg border border-line bg-fill-1 p-3 text-sm">
+                <Database size={16} aria-hidden="true" className="mt-0.5 shrink-0 text-fg-2" />
+                <div className="text-fg-2">
+                  <strong className="text-fg">Tip:</strong> Connect your personal data in the{' '}
+                  <button type="button" onClick={() => setDetailTab('channels')} className={LINK}>
+                    Data Sources
+                  </button>{' '}
                   tab, then set up{' '}
-                  <button
-                    onClick={() => setDetailTab('messaging')}
-                    className="cursor-pointer underline"
-                    style={{ color: 'var(--color-accent)', background: 'none', border: 'none', padding: 0, font: 'inherit' }}
-                  >Messaging Channels</button>{' '}
+                  <button type="button" onClick={() => setDetailTab('messaging')} className={LINK}>
+                    Messaging Channels
+                  </button>{' '}
                   to talk to this agent from your phone.
                 </div>
               </div>
@@ -3748,55 +3754,57 @@ export function AgentsPage() {
               const energyKj = energyWh * 3.6;
               const fmtFlops = flops >= 1e15 ? `${(flops / 1e15).toFixed(1)} PFLOPs` : `${(flops / 1e12).toFixed(1)} TFLOPs`;
               const hasSavings = inTok + outTok > 0;
-              const sectionTitle = { fontSize: 11, fontWeight: 600, color: 'var(--color-text-tertiary)', textTransform: 'uppercase' as const, letterSpacing: '0.05em', marginBottom: 8 };
+              const sectionTitle = 'mb-2 text-footnote font-semibold tracking-wide text-fg-3 uppercase';
+              const figure = 'text-xl font-bold leading-none';
+              const caption = 'mt-1 text-xs text-fg-3';
               return (
-                <div className="p-4 rounded-xl" style={{ background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)' }}>
-                  <div className="flex gap-0 flex-wrap items-stretch">
+                <div className="rounded-xl border border-line bg-fill-1 p-4">
+                  <div className="flex flex-wrap items-stretch gap-0">
                     {/* Agent Statistics */}
                     <div className="pr-5">
-                      <p style={sectionTitle}>Agent Statistics</p>
+                      <h3 className={sectionTitle}>Agent Statistics</h3>
                       <div className="flex gap-5">
                         <div>
-                          <p className="text-xl font-bold leading-none" style={{ color: 'var(--color-text)' }}>{selectedAgent.total_runs ?? 0}</p>
-                          <p className="text-xs mt-1" style={{ color: 'var(--color-text-tertiary)' }}>Total Queries</p>
+                          <p className={`${figure} text-fg`}>{selectedAgent.total_runs ?? 0}</p>
+                          <p className={caption}>Total Queries</p>
                         </div>
                         <div>
-                          <p className="text-xl font-bold leading-none" style={{ color: 'var(--color-text)' }}>{inTok.toLocaleString()}</p>
-                          <p className="text-xs mt-1" style={{ color: 'var(--color-text-tertiary)' }}>Input Tokens</p>
+                          <p className={`${figure} text-fg`}>{inTok.toLocaleString()}</p>
+                          <p className={caption}>Input Tokens</p>
                         </div>
                         <div>
-                          <p className="text-xl font-bold leading-none" style={{ color: 'var(--color-text)' }}>{outTok.toLocaleString()}</p>
-                          <p className="text-xs mt-1" style={{ color: 'var(--color-text-tertiary)' }}>Output Tokens</p>
+                          <p className={`${figure} text-fg`}>{outTok.toLocaleString()}</p>
+                          <p className={caption}>Output Tokens</p>
                         </div>
                       </div>
                     </div>
                     {hasSavings && (<>
-                      <div style={{ width: 1, background: 'var(--color-border)' }} />
+                      <div aria-hidden="true" className="w-px bg-line" />
                       {/* Local Utilization */}
                       <div className="px-5">
-                        <p style={sectionTitle}>Local Utilization</p>
+                        <h3 className={sectionTitle}>Local Utilization</h3>
                         <div className="flex gap-5">
                           <div>
-                            <p className="text-xl font-bold leading-none" style={{ color: 'var(--color-success)' }}>{fmtFlops}</p>
-                            <p className="text-xs mt-1" style={{ color: 'var(--color-text-tertiary)' }}>Compute</p>
+                            <p className={`${figure} text-positive`}>{fmtFlops}</p>
+                            <p className={caption}>Compute</p>
                           </div>
                           <div>
-                            <p className="text-xl font-bold leading-none" style={{ color: 'var(--color-success)' }}>{energyKj.toFixed(2)} kJ</p>
-                            <p className="text-xs mt-1" style={{ color: 'var(--color-text-tertiary)' }}>Energy</p>
+                            <p className={`${figure} text-positive`}>{energyKj.toFixed(2)} kJ</p>
+                            <p className={caption}>Energy</p>
                           </div>
                         </div>
                       </div>
-                      <div style={{ width: 1, background: 'var(--color-border)' }} />
+                      <div aria-hidden="true" className="w-px bg-line" />
                       {/* Dollars Saved */}
                       <div className="pl-5">
-                        <p style={sectionTitle}>Dollars Saved vs.</p>
+                        <h3 className={sectionTitle}>Dollars Saved vs.</h3>
                         <div className="flex gap-5">
                           {providers.map((p) => {
                             const cost = (inTok / 1e6) * p.inPer1M + (outTok / 1e6) * p.outPer1M;
                             return (
                               <div key={p.label}>
-                                <p className="text-xl font-bold leading-none" style={{ color: 'var(--color-success)' }}>${cost.toFixed(4)}</p>
-                                <p className="text-xs mt-1" style={{ color: 'var(--color-text-tertiary)' }}>{p.label}</p>
+                                <p className={`${figure} text-positive`}>${cost.toFixed(4)}</p>
+                                <p className={caption}>{p.label}</p>
                               </div>
                             );
                           })}
@@ -3809,19 +3817,18 @@ export function AgentsPage() {
 
             {/* Channels summary */}
             {channels.length > 0 && (
-              <div
-                className="p-4 rounded-lg"
-                style={{ background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)' }}
-              >
-                <h3 className="text-sm font-medium mb-2" style={{ color: 'var(--color-text-secondary)' }}>
+              <section className="rounded-lg border border-line bg-fill-1 p-4">
+                <h2 className="mb-2 text-sm font-medium text-fg-2">
                   Messaging Channels
-                </h3>
-                {channels.map((b) => (
-                  <div key={b.id} className="text-sm py-1" style={{ color: 'var(--color-text)' }}>
-                    {b.channel_type}: {b.routing_mode}
-                  </div>
-                ))}
-              </div>
+                </h2>
+                <ul>
+                  {channels.map((b) => (
+                    <li key={b.id} className="py-1 text-sm text-fg">
+                      {b.channel_type}: {b.routing_mode}
+                    </li>
+                  ))}
+                </ul>
+              </section>
             )}
           </div>
         )}
@@ -3841,50 +3848,38 @@ export function AgentsPage() {
 
         {/* Tab: Tasks */}
         {detailTab === 'tasks' && (
-          <div className="space-y-2">
-            {tasks.map((t) => (
-              <div
-                key={t.id}
-                className="p-3 rounded-lg"
-                style={{ background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)' }}
-              >
-                <div className="flex justify-between items-start gap-3">
-                  <span className="text-sm" style={{ color: 'var(--color-text)' }}>
-                    {t.description}
-                  </span>
-                  <span
-                    className="text-xs px-2 py-0.5 rounded flex-shrink-0"
-                    style={{
-                      background: statusColor(t.status) + '20',
-                      color: statusColor(t.status),
-                    }}
-                  >
-                    {t.status}
-                  </span>
-                </div>
-              </div>
-            ))}
-            {tasks.length === 0 && (
-              <div className="text-sm py-8 text-center" style={{ color: 'var(--color-text-tertiary)' }}>
-                No tasks assigned.
-              </div>
-            )}
-          </div>
+          tasks.length === 0 ? (
+            <div className="py-8 text-center text-sm text-fg-3">
+              No tasks yet. Tasks appear here when the agent runs.
+            </div>
+          ) : (
+            <ul className="space-y-2">
+              {tasks.map((t) => (
+                <li key={t.id} className="rounded-lg border border-line bg-fill-1 p-3">
+                  <div className="flex items-start justify-between gap-3">
+                    <span className="text-sm text-fg">
+                      {t.description}
+                    </span>
+                    <span className={`shrink-0 rounded px-2 py-0.5 text-xs ${statusTone(t.status).badge}`}>
+                      {statusLabel(t.status)}
+                    </span>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )
         )}
 
         {/* Tab: Memory */}
         {detailTab === 'memory' && (
-          <div
-            className="p-4 rounded-lg"
-            style={{ background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)' }}
-          >
-            <h3 className="text-sm font-medium mb-3 flex items-center gap-2" style={{ color: 'var(--color-text-secondary)' }}>
-              <Brain size={14} /> Summary Memory
-            </h3>
-            <p className="whitespace-pre-wrap text-sm" style={{ color: 'var(--color-text)' }}>
-              {selectedAgent.summary_memory || 'Agent has no stored memory yet.'}
+          <section className="rounded-lg border border-line bg-fill-1 p-4">
+            <h2 className="mb-3 flex items-center gap-2 text-sm font-medium text-fg-2">
+              <Brain size={14} aria-hidden="true" /> Summary Memory
+            </h2>
+            <p className={`whitespace-pre-wrap text-sm ${selectedAgent.summary_memory ? 'text-fg' : 'text-fg-3'}`}>
+              {selectedAgent.summary_memory || 'No memory yet. The agent saves a summary here after each run.'}
             </p>
-          </div>
+          </section>
         )}
 
         {/* Tab: Learning */}
@@ -3897,111 +3892,130 @@ export function AgentsPage() {
           <LogsTab agentId={selectedAgent.id} />
         )}
         </div>
+        </div>
+      </div>
+    );
+  } else {
+    // ── List View ─────────────────────────────────────────────────────────
+    view = (
+      <div className="flex-1 overflow-y-auto px-6 py-10">
+        <div className="max-w-5xl mx-auto">
+        {/* Launch wizard modal */}
+        {showWizard && (
+          <LaunchWizard
+            templates={templates}
+            onClose={() => setShowWizard(false)}
+            onLaunched={() => {
+              setShowWizard(false);
+              refresh();
+            }}
+          />
+        )}
+
+        <header className="mb-6">
+          <div className="flex items-center justify-between">
+            <h1 className="text-lg font-semibold text-fg">
+              Agents
+            </h1>
+            {/* With no agents yet, the empty state below carries the one primary action. */}
+            {managedAgents.length > 0 && (
+              <Button
+                onClick={() => agentManagerAvailable && setShowWizard(true)}
+                disabled={newAgentDisabled}
+                className="gap-2"
+              >
+                <Plus aria-hidden="true" /> New Agent
+              </Button>
+            )}
+          </div>
+          <p className="mt-2 max-w-2xl text-sm text-fg-2">
+            Long-running autonomous agents that can monitor sources, run tasks on a schedule, and message you through connected channels.
+          </p>
+        </header>
+
+        {newAgentDisabled && (
+          <div
+            role="status"
+            className="mb-4 flex items-center gap-3 rounded-lg border border-caution/25 bg-caution/10 px-4 py-3 text-sm text-caution"
+          >
+            <AlertTriangle size={16} aria-hidden="true" className="shrink-0" />
+            <span>
+              The agent manager is turned off. Set{' '}
+              <code className="font-mono text-xs">agent_manager.enabled = true</code> in your config, then restart the
+              ALP server.
+            </span>
+          </div>
+        )}
+
+        {/* Agent cards grid */}
+        {managedAgents.length > 0 && (
+          <ul className="grid grid-cols-[repeat(auto-fill,minmax(300px,1fr))] gap-3">
+            {managedAgents.map((a) => (
+              <li key={a.id}>
+                <AgentCard
+                  agent={a}
+                  onClick={() => {
+                    setSelectedAgentId(a.id);
+                    setDetailTab('overview');
+                  }}
+                  onPause={handlePause}
+                  onResume={handleResume}
+                  onRun={handleRun}
+                  onRecover={handleRecover}
+                  onDelete={() => requestDelete(a)}
+                  onChat={(id) => {
+                    setSelectedAgentId(id);
+                    setDetailTab('interact');
+                  }}
+                  onEdit={(id) => {
+                    setSelectedAgentId(id);
+                    setDetailTab('overview');
+                  }}
+                />
+              </li>
+            ))}
+          </ul>
+        )}
+
+        {managedAgents.length === 0 && (
+          <div className="py-16 text-center text-fg-3">
+            <Bot size={48} aria-hidden="true" className="mx-auto mb-4 text-fg-3" />
+            <h2 className="mb-2 font-medium text-fg-2">
+              No agents yet
+            </h2>
+            <p className="mb-6 text-sm">
+              Create an agent to run tasks on a schedule, watch your sources and message you with what it finds.
+            </p>
+            <Button
+              size="lg"
+              onClick={() => agentManagerAvailable && setShowWizard(true)}
+              disabled={newAgentDisabled}
+              className="gap-2 px-4"
+            >
+              <Plus aria-hidden="true" /> Create Your First Agent
+            </Button>
+          </div>
+        )}
+        </div>
       </div>
     );
   }
 
-  // ── List View ───────────────────────────────────────────────────────────
-
   return (
-    <div className="flex-1 overflow-y-auto px-6 py-10">
-      <div className="max-w-5xl mx-auto">
-      {/* Launch wizard modal */}
-      {showWizard && (
-        <LaunchWizard
-          templates={templates}
-          onClose={() => setShowWizard(false)}
-          onLaunched={() => {
-            setShowWizard(false);
-            refresh();
-          }}
-        />
-      )}
-
-      <header className="mb-6">
-        <div className="flex justify-between items-center">
-          <h1 className="text-lg font-semibold" style={{ color: 'var(--color-text)' }}>
-            Agents
-          </h1>
-          <button
-            onClick={() => agentManagerAvailable && setShowWizard(true)}
-            disabled={agentManagerAvailable === false}
-            className="flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium cursor-pointer transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-            style={{
-              background: agentManagerAvailable === false ? 'var(--color-bg-tertiary)' : 'var(--color-accent)',
-              color: agentManagerAvailable === false ? 'var(--color-text-tertiary)' : 'var(--color-on-accent)',
-            }}
-          >
-            <Plus size={15} /> New Agent
-          </button>
-        </div>
-        <p className="text-sm mt-2 max-w-2xl" style={{ color: 'var(--color-text-secondary)' }}>
-          Long-running autonomous agents that can monitor sources, run tasks on a schedule, and message you through connected channels.
-        </p>
-      </header>
-
-      {agentManagerAvailable === false && (
-        <div
-          className="mx-4 mt-2 px-4 py-3 rounded-lg flex items-center gap-3 text-sm"
-          style={{
-            background: 'var(--color-accent-amber-subtle)',
-            border: '1px solid color-mix(in srgb, var(--color-warning) 20%, transparent)',
-            color: 'var(--color-accent-amber)',
-          }}
-        >
-          <AlertTriangle size={16} />
-          <span>Agent manager is not enabled. Set <code className="font-mono text-xs">agent_manager.enabled = true</code> in your config.</span>
-        </div>
-      )}
-
-      {/* Agent cards grid */}
-      <div className="grid gap-3" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))' }}>
-        {managedAgents.map((a) => (
-          <AgentCard
-            key={a.id}
-            agent={a}
-            onClick={() => {
-              setSelectedAgentId(a.id);
-              setDetailTab('overview');
-            }}
-            onPause={handlePause}
-            onResume={handleResume}
-            onRun={handleRun}
-            onRecover={handleRecover}
-            onDelete={handleDelete}
-            onChat={(id) => {
-              setSelectedAgentId(id);
-              setDetailTab('interact');
-            }}
-            onEdit={(id) => {
-              setSelectedAgentId(id);
-              setDetailTab('overview');
-            }}
-          />
-        ))}
-      </div>
-
-      {managedAgents.length === 0 && (
-        <div className="text-center py-16" style={{ color: 'var(--color-text-tertiary)' }}>
-          <Bot size={48} className="mx-auto mb-4 opacity-30" />
-          <p className="mb-2 font-medium" style={{ color: 'var(--color-text-secondary)' }}>
-            No agents yet
-          </p>
-          <p className="text-sm mb-6">Create your first agent to get started with autonomous task management.</p>
-          <button
-            onClick={() => agentManagerAvailable && setShowWizard(true)}
-            disabled={agentManagerAvailable === false}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-            style={{
-              background: agentManagerAvailable === false ? 'var(--color-bg-tertiary)' : 'var(--color-accent)',
-              color: agentManagerAvailable === false ? 'var(--color-text-tertiary)' : 'var(--color-on-accent)',
-            }}
-          >
-            <Plus size={15} /> Launch your first agent
-          </button>
-        </div>
-      )}
-      </div>
-    </div>
+    <>
+      {view}
+      {/* One dialog for both views, so it survives the switch back to the list. */}
+      <ConfirmDialog
+        open={deleteOpen}
+        onOpenChange={setDeleteOpen}
+        title={`Delete “${deleteTarget?.name ?? 'Agent'}”?`}
+        description="The agent stops running and is removed from your agents. You can’t undo this."
+        confirmLabel="Delete Agent"
+        destructive
+        onConfirm={async () => {
+          if (deleteTarget) await handleDelete(deleteTarget.id);
+        }}
+      />
+    </>
   );
 }

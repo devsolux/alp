@@ -2,28 +2,16 @@ interface Props {
   phase: string;
 }
 
+/** Shown until the first token arrives: three dots and what ALP is doing. */
 export function StreamingDots({ phase }: Props) {
   return (
-    <div className="flex items-center gap-2 py-2">
-      <div className="flex gap-1">
-        <span
-          className="w-1.5 h-1.5 rounded-full animate-bounce"
-          style={{ background: 'var(--color-text-tertiary)', animationDelay: '0ms' }}
-        />
-        <span
-          className="w-1.5 h-1.5 rounded-full animate-bounce"
-          style={{ background: 'var(--color-text-tertiary)', animationDelay: '150ms' }}
-        />
-        <span
-          className="w-1.5 h-1.5 rounded-full animate-bounce"
-          style={{ background: 'var(--color-text-tertiary)', animationDelay: '300ms' }}
-        />
+    <div className="flex items-center gap-2.5 py-2 text-fg-3">
+      <div className="flex gap-1" aria-hidden="true">
+        <span className="size-1.5 animate-bounce rounded-full bg-current [animation-delay:0ms]" />
+        <span className="size-1.5 animate-bounce rounded-full bg-current [animation-delay:150ms]" />
+        <span className="size-1.5 animate-bounce rounded-full bg-current [animation-delay:300ms]" />
       </div>
-      {phase && (
-        <span className="text-xs" style={{ color: 'var(--color-text-tertiary)' }}>
-          {phase}
-        </span>
-      )}
+      <span className="text-callout">{phase ? phase.replace(/\.\.\.$/, '…') : 'Thinking…'}</span>
     </div>
   );
 }

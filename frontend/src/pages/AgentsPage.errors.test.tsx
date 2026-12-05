@@ -1,0 +1,241 @@
+import { renderToStaticMarkup } from 'react-dom/server';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const mocks = vi.hoisted(() => ({
+  toast: { error: vi.fn(), success: vi.fn() },
+  updateManagedAgent: vi.fn(),
+  bindAgentChannel: vi.fn(),
+  unbindAgentChannel: vi.fn(),
+  triggerLearning: vi.fn(),
+  connectSource: vi.fn(),
+}));
+
+vi.mock('sonner', () => ({ toast: mocks.toast }));
+vi.mock('@/lib/store', () => ({ useAppStore: vi.fn() }));
+vi.mock('@/lib/api', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/api')>()),
+  updateManagedAgent: mocks.updateManagedAgent,
+  bindAgentChannel: mocks.bindAgentChannel,
+  unbindAgentChannel: mocks.unbindAgentChannel,
+  triggerLearning: mocks.triggerLearning,
+}));
+vi.mock('@/lib/connectors-api', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/connectors-api')>()),
+  connectSource: mocks.connectSource,
+}));
+
+import {
+  ToolsPicker,
+  changeAgentModel,
+  connectAgentSource,
+  connectMessagingChannel,
+  reconnectSendBlue,
+  removeMessagingChannel,
+  reportFailure,
+  runAgentLearning,
+  saveAgentInstruction,
+} from './AgentsPage';
+import type { ChannelBinding, ManagedAgent } from '@/lib/api';
+
+const agent: ManagedAgent = {
+  id: 'a1',
+  name: 'Scout',
+  agent_type: 'monitor',
+  config: { model: 'qwen3:8b', instruction: 'Old' },
+  status: 'idle',
+  summary_memory: '',
+  created_at: 0,
+  updated_at: 0,
+};
+
+const sendblue: ChannelBinding = {
+  id: 'b1',
+  agent_id: 'a1',
+  channel_type: 'sendblue',
+  config: { api_key_id: 'k', api_secret_key: 's', from_number: '+15550100' },
+  session_id: '',
+  routing_mode: 'dedicated',
+};
+
+/** The one error toast shown, as [title, description]. */
+function shownError(): [string, string] {
+  expect(mocks.toast.error).toHaveBeenCalledOnce();
+  const [title, options] = mocks.toast.error.mock.calls[0];
+  return [title, options.description];
+}
+
+beforeEach(() => {
+  for (const mock of [
+    mocks.toast.error,
+    mocks.toast.success,
+    mocks.updateManagedAgent,
+    mocks.bindAgentChannel,
+    mocks.unbindAgentChannel,
+    mocks.triggerLearning,
+    mocks.connectSource,
+  ]) {
+    mock.mockReset();
+  }
+});
+
+describe('reportFailure', () => {
+  it('puts what failed in the title and what to do in the description', () => {
+    reportFailure('Couldn’t run learning', new Error('Failed: 500'));
+    const [title, description] = shownError();
+
+    expect(title).toBe('Couldn’t run learning');
+    // A bare status code tells the reader nothing, so it is left out.
+    expect(description).toBe('Check that the ALP server is running, then try again.');
+  });
+
+  it('keeps the server’s reason ahead of the next step', () => {
+    reportFailure('Couldn’t connect Slack', new Error('invalid_auth'), 'Check the tokens, then try again.');
+
+    expect(shownError()[1]).toBe('invalid_auth. Check the tokens, then try again.');
+  });
+
+  it('never apologises', () => {
+    reportFailure('Couldn’t remove Slack', new Error('Network error!'));
+
+    expect(shownError().join(' ')).not.toMatch(/sorry|apolog|oops/i);
+  });
+});
+
+describe('Agent actions report their failures', () => {
+  it('keeps the instruction editor open when the save fails', async () => {
+    mocks.updateManagedAgent.mockRejectedValue(new Error('Failed: 503'));
+
+    await expect(saveAgentInstruction(agent, '  New  ')).resolves.toBe(false);
+
+    expect(mocks.updateManagedAgent).toHaveBeenCalledWith('a1', {
+      config: { model: 'qwen3:8b', instruction: 'New' },
+    });
+    const [title, description] = shownError();
+    expect(title).toBe('Couldn’t save the instruction');
+    expect(description).toContain('Your text is still in the editor.');
+    expect(description).toContain('choose Save Instruction again');
+  });
+
+  it('saves the instruction without a toast when the server accepts it', async () => {
+    mocks.updateManagedAgent.mockResolvedValue(agent);
+
+    await expect(saveAgentInstruction(agent, 'New')).resolves.toBe(true);
+    expect(mocks.toast.error).not.toHaveBeenCalled();
+  });
+
+  it('reports a failed model change', async () => {
+    mocks.updateManagedAgent.mockRejectedValue(new Error('Failed: 500'));
+
+    await expect(changeAgentModel(agent, 'llama3.2:3b')).resolves.toBe(false);
+
+    const [title, description] = shownError();
+    expect(title).toBe('Couldn’t switch to llama3.2:3b');
+    expect(description).toContain('The agent keeps its current model.');
+    expect(mocks.toast.success).not.toHaveBeenCalled();
+  });
+
+  it('reports a failed data source connection with the server’s reason', async () => {
+    mocks.connectSource.mockRejectedValue(new Error('The Client ID is malformed.'));
+
+    await expect(connectAgentSource('gmail', 'Gmail', { token: 't' })).resolves.toBe(false);
+
+    const [title, description] = shownError();
+    expect(title).toBe('Couldn’t connect Gmail');
+    expect(description).toBe(
+      'The Client ID is malformed. Check the details you entered and that the ALP server is running, then choose Connect again.',
+    );
+  });
+
+  it('reports a failed Slack setup', async () => {
+    mocks.bindAgentChannel.mockRejectedValue(new Error('Failed: 400'));
+
+    await expect(
+      connectMessagingChannel('a1', { type: 'slack', name: 'Slack' }, { bot_token: 'xoxb', app_token: 'xapp' }),
+    ).resolves.toBe(false);
+
+    expect(mocks.bindAgentChannel).toHaveBeenCalledWith('a1', 'slack', { bot_token: 'xoxb', app_token: 'xapp' });
+    const [title, description] = shownError();
+    expect(title).toBe('Couldn’t connect Slack');
+    expect(description).toContain('choose Connect Slack again');
+  });
+
+  it('reports a failed Slack removal', async () => {
+    mocks.unbindAgentChannel.mockRejectedValue(new Error('Failed: 500'));
+
+    await expect(removeMessagingChannel('a1', 'b2', 'Slack')).resolves.toBe(false);
+
+    const [title, description] = shownError();
+    expect(title).toBe('Couldn’t remove Slack');
+    expect(description).toContain('Slack is still connected.');
+  });
+
+  it('reports a failed learning run', async () => {
+    mocks.triggerLearning.mockRejectedValue(new Error('Failed: 500'));
+
+    await expect(runAgentLearning('a1')).resolves.toBe(false);
+
+    const [title, description] = shownError();
+    expect(title).toBe('Couldn’t run learning');
+    expect(description).toContain('choose Run Learning again');
+  });
+
+  it('reports a SendBlue reconnect that could not remove the old bridge', async () => {
+    mocks.unbindAgentChannel.mockRejectedValue(new Error('Failed: 500'));
+
+    await expect(reconnectSendBlue('a1', sendblue)).resolves.toBe(false);
+
+    expect(mocks.bindAgentChannel).not.toHaveBeenCalled();
+    expect(shownError()).toEqual([
+      'Couldn’t reconnect iMessage / SMS',
+      'Check that the ALP server is running, then try again.',
+    ]);
+  });
+
+  it('says how to set SendBlue up again when the old bridge is gone', async () => {
+    mocks.unbindAgentChannel.mockResolvedValue(undefined);
+    mocks.bindAgentChannel.mockRejectedValue(new Error('Failed: 502'));
+
+    await expect(reconnectSendBlue('a1', sendblue)).resolves.toBe(false);
+
+    expect(mocks.bindAgentChannel).toHaveBeenCalledWith('a1', 'sendblue', sendblue.config);
+    const [title, description] = shownError();
+    expect(title).toBe('Couldn’t reconnect iMessage / SMS');
+    expect(description).toContain('The old connection was removed. Choose Set Up');
+  });
+
+  it('reconnects SendBlue with its saved settings', async () => {
+    mocks.unbindAgentChannel.mockResolvedValue(undefined);
+    mocks.bindAgentChannel.mockResolvedValue(sendblue);
+
+    await expect(reconnectSendBlue('a1', sendblue)).resolves.toBe(true);
+    expect(mocks.toast.error).not.toHaveBeenCalled();
+  });
+});
+
+describe('ToolsPicker load states', () => {
+  const noop = () => {};
+
+  it('shows an inline error with Try Again when the tools fail to load', () => {
+    const html = renderToStaticMarkup(
+      <ToolsPicker tools={[]} selected={[]} onChange={noop} loadState="error" onRetry={noop} />,
+    );
+
+    expect(html).toContain('role="alert"');
+    expect(html).toContain('Couldn’t load the available tools. Check that the ALP server is running, then choose Try Again.');
+    expect(html).toMatch(/<button[^>]*>Try Again<\/button>/);
+    expect(html).not.toContain('Loading available tools');
+  });
+
+  it('shows loading only while the request is in flight', () => {
+    const loading = renderToStaticMarkup(
+      <ToolsPicker tools={[]} selected={[]} onChange={noop} loadState="loading" />,
+    );
+    const empty = renderToStaticMarkup(
+      <ToolsPicker tools={[]} selected={[]} onChange={noop} loadState="ready" />,
+    );
+
+    expect(loading).toContain('Loading available tools…');
+    expect(empty).not.toContain('Loading available tools');
+    expect(empty).toContain('No tools are available.');
+  });
+});

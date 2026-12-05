@@ -236,3 +236,35 @@ describe('when storage is full', () => {
       .toEqual(['u1', 'a1', 'u2', 'a2']);
   });
 });
+
+describe('undoing a deleted conversation', () => {
+  it('puts the conversation and its messages back, and reopens it when it was open', async () => {
+    const stored = {
+      id: 'c1',
+      title: 'Trip plan',
+      createdAt: 1,
+      updatedAt: 5,
+      model: 'm',
+      messages: [{ id: 'u', role: 'user', content: 'hi', timestamp: 1 }],
+    };
+    localStorage.setItem(CONVERSATIONS_KEY, JSON.stringify({
+      version: 1,
+      activeId: 'c1',
+      conversations: { c1: stored, c2: { ...stored, id: 'c2', title: 'Other', updatedAt: 3 } },
+    }));
+
+    const { useAppStore } = await freshStoreModule();
+    const removed = useAppStore.getState().conversations.find((c) => c.id === 'c1')!;
+    useAppStore.getState().deleteConversation('c1');
+    expect(useAppStore.getState().conversations.map((c) => c.id)).toEqual(['c2']);
+
+    useAppStore.getState().restoreConversation(removed, true);
+
+    const state = useAppStore.getState();
+    expect(state.conversations.map((c) => c.id)).toEqual(['c1', 'c2']);
+    expect(state.activeId).toBe('c1');
+    expect(state.messages.map((m) => m.id)).toEqual(['u']);
+    // And it survives a reload.
+    expect(JSON.parse(localStorage.getItem(CONVERSATIONS_KEY)!).conversations.c1.title).toBe('Trip plan');
+  });
+});

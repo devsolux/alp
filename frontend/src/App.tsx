@@ -1,5 +1,5 @@
 import { useEffect, useState, useCallback } from 'react';
-import { Routes, Route } from 'react-router';
+import { Routes, Route, useNavigate } from 'react-router';
 import { Layout } from './components/Layout';
 import { ChatPage } from './pages/ChatPage';
 import { DashboardPage } from './pages/DashboardPage';
@@ -14,6 +14,9 @@ import { Toaster } from './components/ui/sonner';
 import { useAppStore } from './lib/store';
 import { fetchModels, fetchServerInfo, fetchSavings, isTauri } from './lib/api';
 import { UpdateChecker } from './components/Desktop/UpdateChecker';
+import { useNewChat } from './hooks/useNewChat';
+import { hasModKey } from './lib/platform';
+import { applyTextSize, applyTheme, watchSystemTheme } from './lib/theme';
 
 export default function App() {
   const [setupDone, setSetupDone] = useState(!isTauri());
@@ -26,13 +29,17 @@ export default function App() {
   const commandPaletteOpen = useAppStore((s) => s.commandPaletteOpen);
   const setCommandPaletteOpen = useAppStore((s) => s.setCommandPaletteOpen);
 
-  // Apply theme class to <html>
+  // Appearance: <html> always carries the resolved light or dark class, and
+  // follows the system while the setting is "system".
   useEffect(() => {
-    const root = document.documentElement;
-    root.classList.remove('dark', 'light');
-    if (settings.theme === 'dark') root.classList.add('dark');
-    else if (settings.theme === 'light') root.classList.add('light');
+    applyTheme(settings.theme);
+    if (settings.theme !== 'system') return;
+    return watchSystemTheme(() => applyTheme('system'));
   }, [settings.theme]);
+
+  useEffect(() => {
+    applyTextSize(settings.fontSize);
+  }, [settings.fontSize]);
 
   // Sync overlay conversations into the main app
   const importOverlay = useAppStore((s) => s.importOverlayConversation);
@@ -76,22 +83,38 @@ export default function App() {
   }, [setSavings]);
 
   const toggleSystemPanel = useAppStore((s) => s.toggleSystemPanel);
+  const navigate = useNavigate();
+  const newChat = useNewChat();
 
-  // Global keyboard shortcuts
+  // Global keyboard shortcuts. ⌘ on macOS, Ctrl elsewhere.
+  //   ⌘K  choose a model        ⌘,  Settings (HIG standard)
+  //   ⌘I  system panel          ⇧⌘O new chat (⌘N too in the desktop app,
+  //   ⌘.  stop generating            where the browser does not own it)
   useEffect(() => {
+    if (!setupDone) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
+      if (!hasModKey(e) || e.altKey) return;
+      const key = e.key.toLowerCase();
+      if (key === 'k' && !e.shiftKey) {
         e.preventDefault();
-        setCommandPaletteOpen(!commandPaletteOpen);
-      }
-      if ((e.metaKey || e.ctrlKey) && e.key === 'i') {
+        setCommandPaletteOpen(!useAppStore.getState().commandPaletteOpen);
+      } else if (key === 'i' && !e.shiftKey) {
         e.preventDefault();
         toggleSystemPanel();
+      } else if (e.key === ',' && !e.shiftKey) {
+        e.preventDefault();
+        navigate('/settings');
+      } else if ((key === 'o' && e.shiftKey) || (key === 'n' && !e.shiftKey && isTauri())) {
+        e.preventDefault();
+        newChat();
+      } else if (e.key === '.' && !e.shiftKey && useAppStore.getState().streamState.isStreaming) {
+        e.preventDefault();
+        useAppStore.getState().stopStream();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [commandPaletteOpen, setCommandPaletteOpen, toggleSystemPanel]);
+  }, [setupDone, setCommandPaletteOpen, toggleSystemPanel, navigate, newChat]);
 
 
   if (!setupDone) {
@@ -112,7 +135,8 @@ export default function App() {
           <Route path="logs" element={<LogsPage />} />
         </Route>
       </Routes>
-      <Toaster position="bottom-right" />
+      {/* Top centre, below the 48 px toolbar: clear of the composer and its Send button. */}
+      <Toaster position="top-center" offset={{ top: 56 }} />
       {commandPaletteOpen && <CommandPalette />}
     </>
   );

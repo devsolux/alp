@@ -72,41 +72,30 @@ export function SystemPanel() {
   const completionK = (savings?.total_completion_tokens ?? 0) / 1000;
 
   return (
-    <div
-      className="flex flex-col h-full overflow-y-auto"
-      style={{
-        width: 280,
-        minWidth: 280,
-        background: 'var(--color-bg)',
-        borderLeft: '1px solid var(--color-border)',
-      }}
+    <aside
+      aria-label="System"
+      className="flex h-full w-[280px] min-w-[280px] flex-col overflow-y-auto border-l border-line bg-canvas"
     >
       {/* Header */}
-      <div
-        className="flex items-center justify-between px-4 py-3 shrink-0"
-        style={{ borderBottom: '1px solid var(--color-border)' }}
-      >
-        <span className="text-xs font-semibold tracking-wide uppercase" style={{ color: 'var(--color-text-secondary)' }}>
-          System
-        </span>
+      <div className="flex h-12 shrink-0 items-center justify-between border-b border-line-subtle px-4">
+        <h2 className="text-sm font-semibold text-fg">System</h2>
         <button
           type="button"
           onClick={toggleSystemPanel}
-          className="p-1 rounded-md transition-colors cursor-pointer"
-          style={{ color: 'var(--color-text-tertiary)' }}
+          className="inline-flex size-7 items-center justify-center rounded-md text-fg-3 transition-colors hover:bg-fill-1 hover:text-fg"
           title="Close panel"
           aria-label="Close system panel"
         >
-          <X size={14} />
+          <X size={15} aria-hidden="true" />
         </button>
       </div>
 
       <div className="flex flex-col gap-4 p-4">
         {/* Session Stats */}
         <section>
-          <h4 className="text-[11px] font-medium uppercase tracking-wide mb-2" style={{ color: 'var(--color-text-tertiary)' }}>
+          <h3 className="mb-2 text-footnote font-semibold text-fg-2">
             Session
-          </h4>
+          </h3>
           <div className="grid grid-cols-2 gap-2">
             <MiniStat icon={Hash} label="Requests" value={String(savings?.total_calls ?? telemetry?.total_requests ?? 0)} />
             <MiniStat icon={Hash} label="Output Tokens" value={formatNumber(savings?.total_completion_tokens ?? telemetry?.total_tokens ?? 0)} />
@@ -115,9 +104,9 @@ export function SystemPanel() {
 
         {/* Device */}
         <section>
-          <h4 className="text-[11px] font-medium uppercase tracking-wide mb-2" style={{ color: 'var(--color-text-tertiary)' }}>
+          <h3 className="mb-2 text-footnote font-semibold text-fg-2">
             Device
-          </h4>
+          </h3>
           <div className="grid grid-cols-2 gap-2">
             {energy?.cpu_temp_c != null && (
               <MiniStat icon={Thermometer} label="CPU Temp" value={String(Math.round(energy.cpu_temp_c))} unit="°C" />
@@ -145,20 +134,17 @@ export function SystemPanel() {
 
         {/* Cost Comparison */}
         <section>
-          <h4 className="text-[11px] font-medium uppercase tracking-wide mb-2" style={{ color: 'var(--color-text-tertiary)' }}>
+          <h3 className="mb-2 text-footnote font-semibold text-fg-2">
             Cost Comparison
-          </h4>
+          </h3>
 
           {/* Local */}
-          <div
-            className="flex items-center gap-2 rounded-lg px-3 py-2 mb-2"
-            style={{ background: 'var(--color-accent-subtle)', border: '1px solid var(--color-accent)' }}
-          >
-            <HardDrive size={14} style={{ color: 'var(--color-accent)' }} />
-            <div className="flex-1 min-w-0">
-              <div className="text-xs font-medium truncate" style={{ color: 'var(--color-text)' }}>Local</div>
+          <div className="mb-2 flex items-center gap-2 rounded-lg border border-tint/40 bg-tint-soft px-3 py-2">
+            <HardDrive size={14} className="text-tint" aria-hidden="true" />
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-xs font-medium text-fg">Local</div>
             </div>
-            <div className="text-sm font-semibold" style={{ color: 'var(--color-success)' }}>
+            <div className="text-sm font-semibold text-positive tabular-nums">
               ${(savings?.local_cost ?? 0).toFixed(4)}
             </div>
           </div>
@@ -171,31 +157,21 @@ export function SystemPanel() {
               return (
                 <div
                   key={provider.name}
-                  className="flex items-center gap-2 rounded-lg px-3 py-2"
-                  style={{
-                    background: provider.primary ? 'var(--color-bg-secondary)' : 'var(--color-bg-secondary)',
-                    border: provider.primary ? '1px solid var(--color-border-accent, var(--color-accent))' : '1px solid transparent',
-                  }}
+                  className={`flex items-center gap-2 rounded-lg border bg-fill-1 px-3 py-2 ${provider.primary ? 'border-line' : 'border-transparent'}`}
                 >
-                  <Cloud size={14} style={{ color: 'var(--color-text-tertiary)' }} />
-                  <div className="flex-1 min-w-0">
-                    <div
-                      className="text-xs truncate"
-                      style={{
-                        color: provider.primary ? 'var(--color-text)' : 'var(--color-text-secondary)',
-                        fontWeight: provider.primary ? 500 : 400,
-                      }}
-                    >
+                  <Cloud size={14} className="text-fg-3" aria-hidden="true" />
+                  <div className="min-w-0 flex-1">
+                    <div className={`truncate text-xs ${provider.primary ? 'font-medium text-fg' : 'text-fg-2'}`}>
                       {provider.name}
                     </div>
                   </div>
-                  <div className="text-right shrink-0">
-                    <div className="text-xs font-mono" style={{ color: 'var(--color-text)' }}>
+                  <div className="shrink-0 text-right">
+                    <div className="text-xs text-fg tabular-nums">
                       ${cost.toFixed(4)}
                     </div>
                     {saved > 0.0001 && (
-                      <div className="text-[9px] flex items-center gap-0.5 justify-end" style={{ color: 'var(--color-success)' }}>
-                        <TrendingDown size={8} />
+                      <div className="flex items-center justify-end gap-0.5 text-footnote text-positive tabular-nums">
+                        <TrendingDown size={11} aria-hidden="true" />
                         ${saved.toFixed(4)}
                       </div>
                     )}
@@ -206,7 +182,7 @@ export function SystemPanel() {
           </div>
         </section>
       </div>
-    </div>
+    </aside>
   );
 }
 
@@ -222,20 +198,17 @@ function MiniStat({
   unit?: string;
 }) {
   return (
-    <div
-      className="rounded-lg px-2.5 py-2"
-      style={{ background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)' }}
-    >
+    <div className="rounded-lg border border-line bg-fill-1 px-2.5 py-2">
       <div className="flex items-center gap-1 mb-0.5">
-        <Icon size={10} style={{ color: 'var(--color-accent)' }} />
-        <span className="text-[10px]" style={{ color: 'var(--color-text-tertiary)' }}>
+        <Icon size={12} className="text-fg-3" aria-hidden="true" />
+        <span className="text-footnote text-fg-3">
           {label}
         </span>
       </div>
-      <div className="text-sm font-semibold" style={{ color: 'var(--color-text)' }}>
+      <div className="text-sm font-semibold tabular-nums text-fg">
         {value}
         {unit && (
-          <span className="text-[10px] font-normal ml-0.5" style={{ color: 'var(--color-text-tertiary)' }}>
+          <span className="ml-0.5 text-footnote font-normal text-fg-3">
             {unit}
           </span>
         )}

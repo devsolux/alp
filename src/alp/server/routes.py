@@ -8,7 +8,7 @@ import threading
 import uuid
 import weakref
 from dataclasses import replace
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
@@ -445,6 +445,44 @@ def _engine_key_for_model(engine: Any, model: str) -> str | None:
         engine_id = getattr(current, "engine_id", None)
         return engine_id if isinstance(engine_id, str) else None
     return None
+
+
+def _serving_engine(engine: Any, model: str) -> Any | None:
+    """Return the concrete engine behind *engine* that serves *model*.
+
+    Unwraps telemetry and guardrail layers and follows a MultiEngine to the
+    engine that advertised the model. Returns None when a MultiEngine has no
+    owner for it.
+    """
+    from alp.engine.multi import MultiEngine
+    from alp.security.guardrails import GuardrailsEngine
+    from alp.telemetry.instrumented_engine import InstrumentedEngine
+
+    current = engine
+    while True:
+        if isinstance(current, InstrumentedEngine):
+            current = current._inner
+        elif isinstance(current, GuardrailsEngine):
+            current = current._engine
+        elif isinstance(current, MultiEngine):
+            key = current.engine_key_for(model)
+            current = next((eng for k, eng in current._engines if k == key), None)
+            if current is None:
+                return None
+        else:
+            return current
+
+
+def _model_location(engine: Any, model: str) -> Literal["local", "cloud"]:
+    """Where *model* runs, as reported in ``/v1/models``.
+
+    Follows the serving engine's ``is_cloud`` flag, the same boundary the
+    engine fallback and the data-boundary audit use. NIM sets it from its base
+    URL: a loopback or private-network host is local, anything else (such as
+    NVIDIA's hosted ``integrate.api.nvidia.com``) is cloud.
+    """
+    serving = _serving_engine(engine, model)
+    return "cloud" if getattr(serving, "is_cloud", False) is True else "local"
 
 
 def _local_engine_advertises(
@@ -1200,19 +1238,15 @@ async def list_models(request: Request) -> ModelListResponse:
     if active_model and active_model in model_ids:
         model_ids = [active_model] + [m for m in model_ids if m != active_model]
 
-    return ModelListResponse(
-        data=[
-            ModelObject(
-                id=mid,
-                owned_by=(
-                    _engine_key_for_model(engine, mid)
-                    if _engine_key_for_model(engine, mid) in ("litellm", "nim")
-                    else "alp"
-                ),
-            )
-            for mid in model_ids
-        ],
-    )
+    def _model_object(mid: str) -> ModelObject:
+        engine_key = _engine_key_for_model(engine, mid)
+        return ModelObject(
+            id=mid,
+            owned_by=engine_key if engine_key in ("litellm", "nim") else "alp",
+            location=_model_location(engine, mid),
+        )
+
+    return ModelListResponse(data=[_model_object(mid) for mid in model_ids])
 
 
 @router.post("/v1/models/pull")
@@ -1251,6 +1285,57 @@ async def pull_model(request: Request):
         )
 
     return {"status": "ok", "model": model_name}
+
+
+@router.post("/v1/models/load")
+async def load_model(request: Request):
+    """Load a model into memory ahead of the first message.
+
+    Only an Ollama engine needs this. The server, not the UI, decides: it
+    finds the engine that serves the model and warms it on that engine's
+    Ollama host. Every other engine (cloud providers, NIM, LM Studio and the
+    rest) answers ``skipped`` without a network call.
+    """
+    body = await request.json()
+    model_name = body.get("model", "").strip() if isinstance(body, dict) else ""
+    if not model_name:
+        raise HTTPException(status_code=400, detail="'model' field is required")
+
+    engine = request.app.state.engine
+    # Follow the chat route: a model it sends straight to a cloud provider
+    # never reaches the configured engine, even when that engine is Ollama.
+    if await asyncio.to_thread(_uses_direct_cloud_router, engine, model_name):
+        return {"status": "skipped", "model": model_name}
+    serving = _serving_engine(engine, model_name)
+    if getattr(serving, "engine_id", None) != "ollama":
+        return {"status": "skipped", "model": model_name}
+
+    import httpx as _httpx
+
+    host = getattr(serving, "_host", "http://localhost:11434")
+    try:
+        async with _httpx.AsyncClient(base_url=host, timeout=120.0) as client:
+            # An empty prompt makes Ollama load the model without generating.
+            resp = await client.post(
+                "/api/generate",
+                json={"model": model_name, "prompt": "", "keep_alive": "5m"},
+            )
+        resp.raise_for_status()
+    except _httpx.TimeoutException as exc:
+        raise HTTPException(
+            status_code=504, detail=f"Ollama took too long to load {model_name}"
+        ) from exc
+    except _httpx.ConnectError as exc:
+        raise HTTPException(
+            status_code=502, detail=f"Ollama unreachable: {exc}"
+        ) from exc
+    except _httpx.HTTPStatusError as exc:
+        raise HTTPException(
+            status_code=exc.response.status_code,
+            detail=f"Ollama error: {exc.response.text[:300]}",
+        ) from exc
+
+    return {"status": "loaded", "model": model_name}
 
 
 @router.delete("/v1/models/{model_name:path}")

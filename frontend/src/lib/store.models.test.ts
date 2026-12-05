@@ -19,6 +19,7 @@ const model = (id: string): ModelInfo => ({
   object: 'model',
   created: 0,
   owned_by: 'alp',
+  location: 'local',
 });
 
 beforeEach(() => {

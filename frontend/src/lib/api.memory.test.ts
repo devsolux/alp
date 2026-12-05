@@ -63,3 +63,42 @@ describe('getMemoryStats', () => {
     ]);
   });
 });
+
+describe('getMemoryConfig', () => {
+  it('returns the settings the server reports', async () => {
+    const body = {
+      backend_type: 'sqlite',
+      available: true,
+      detail: null,
+      context_top_k: 5,
+      context_min_score: 0,
+      context_max_tokens: 2048,
+      context_from_memory: true,
+    };
+    fetchMock.mockResolvedValue(new Response(
+      JSON.stringify(body),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    ));
+    const { getMemoryConfig } = await import('./api');
+
+    await expect(getMemoryConfig()).resolves.toEqual(body);
+    expect(fetchMock.mock.calls[0][0]).toBe('/v1/memory/config');
+  });
+
+  it('shows the server detail and HTTP status for a failure', async () => {
+    fetchMock.mockResolvedValue(new Response(
+      JSON.stringify({ detail: 'config.toml could not be read' }),
+      { status: 500, headers: { 'Content-Type': 'application/json' } },
+    ));
+    const { getMemoryConfig } = await import('./api');
+
+    await expect(getMemoryConfig()).rejects.toThrow('config.toml could not be read (HTTP 500)');
+  });
+
+  it('says the API is unreachable when the request cannot be sent', async () => {
+    fetchMock.mockRejectedValue(new TypeError('Failed to fetch'));
+    const { getMemoryConfig } = await import('./api');
+
+    await expect(getMemoryConfig()).rejects.toThrow(/Check the server status and API URL/);
+  });
+});

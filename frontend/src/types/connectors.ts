@@ -8,9 +8,7 @@ export interface ConnectorMeta {
   connector_id: string;
   display_name: string;
   auth_type: 'oauth' | 'local' | 'bridge' | 'filesystem' | 'token';
-  category: 'communication' | 'documents' | 'pim' | 'other';
   icon: string;
-  color: string;
   description: string;
   unitLabel?: string;  // "emails", "messages", "meeting notes", "pages", "notes", etc.
   steps?: SetupStep[];
@@ -85,19 +83,13 @@ export interface ConnectResponse {
   sync_status?: string | null;
 }
 
-export type WizardStep = "pick" | "connect" | "ingest" | "ready";
-
-export type ConnectorCategory = ConnectorMeta['category'];
-
 export const SOURCE_CATALOG: ConnectorMeta[] = [
   // ── Upload / Paste ─────────────────────────────────────────────────
   {
     connector_id: 'upload',
     display_name: 'Upload / Paste',
     auth_type: 'filesystem',
-    category: 'other',
     icon: 'FileUp',
-    color: 'text-blue-400',
     description: 'Paste text or upload documents',
     unitLabel: 'documents',
     steps: [
@@ -113,9 +105,7 @@ export const SOURCE_CATALOG: ConnectorMeta[] = [
     connector_id: 'gmail_imap',
     display_name: 'Gmail',
     auth_type: 'oauth',
-    category: 'communication',
     icon: 'Mail',
-    color: 'text-red-400',
     description: 'Email messages and threads',
     unitLabel: 'emails',
     steps: [
@@ -138,9 +128,7 @@ export const SOURCE_CATALOG: ConnectorMeta[] = [
     connector_id: 'imap',
     display_name: 'Email (IMAP)',
     auth_type: 'oauth',
-    category: 'communication',
     icon: 'Mail',
-    color: 'text-amber-400',
     description: 'Any IMAP mailbox',
     unitLabel: 'emails',
     steps: [
@@ -184,9 +172,7 @@ export const SOURCE_CATALOG: ConnectorMeta[] = [
     connector_id: 'slack',
     display_name: 'Slack',
     auth_type: 'oauth',
-    category: 'communication',
     icon: 'Hash',
-    color: 'text-purple-400',
     description: 'Read messages from every channel, private channel, DM, and group DM you have access to',
     unitLabel: 'messages',
     steps: [
@@ -221,9 +207,7 @@ export const SOURCE_CATALOG: ConnectorMeta[] = [
     connector_id: 'notion',
     display_name: 'Notion',
     auth_type: 'oauth',
-    category: 'documents',
     icon: 'FileText',
-    color: 'text-gray-300',
     description: 'Pages and databases',
     unitLabel: 'pages',
     steps: [
@@ -250,9 +234,7 @@ export const SOURCE_CATALOG: ConnectorMeta[] = [
     connector_id: 'granola',
     display_name: 'Granola',
     auth_type: 'oauth',
-    category: 'documents',
     icon: 'Mic',
-    color: 'text-amber-400',
     description: 'AI meeting notes',
     unitLabel: 'meeting notes',
     steps: [
@@ -267,9 +249,7 @@ export const SOURCE_CATALOG: ConnectorMeta[] = [
     connector_id: 'imessage',
     display_name: 'iMessage',
     auth_type: 'local',
-    category: 'communication',
     icon: 'MessageSquare',
-    color: 'text-green-400',
     description: 'macOS Messages history',
     unitLabel: 'messages',
     steps: [
@@ -289,9 +269,7 @@ export const SOURCE_CATALOG: ConnectorMeta[] = [
     connector_id: 'obsidian',
     display_name: 'Obsidian',
     auth_type: 'filesystem',
-    category: 'documents',
     icon: 'FolderOpen',
-    color: 'text-purple-300',
     description: 'Markdown vault',
     unitLabel: 'notes',
     steps: [
@@ -313,9 +291,7 @@ export const SOURCE_CATALOG: ConnectorMeta[] = [
     connector_id: 'gdrive',
     display_name: 'Google Drive',
     auth_type: 'oauth',
-    category: 'documents',
     icon: 'FolderOpen',
-    color: 'text-blue-400',
     description: 'Docs, Sheets, and files',
     unitLabel: 'files',
     steps: [
@@ -348,9 +324,7 @@ export const SOURCE_CATALOG: ConnectorMeta[] = [
     connector_id: 'gcalendar',
     display_name: 'Google Calendar',
     auth_type: 'oauth',
-    category: 'pim',
     icon: 'Calendar',
-    color: 'text-blue-400',
     description: 'Events and meetings',
     unitLabel: 'events',
     steps: [
@@ -382,9 +356,7 @@ export const SOURCE_CATALOG: ConnectorMeta[] = [
     connector_id: 'gcontacts',
     display_name: 'Google Contacts',
     auth_type: 'oauth',
-    category: 'pim',
     icon: 'Users',
-    color: 'text-blue-400',
     description: 'People and contact info',
     unitLabel: 'contacts',
     steps: [
@@ -416,9 +388,7 @@ export const SOURCE_CATALOG: ConnectorMeta[] = [
     connector_id: 'apple_notes',
     display_name: 'Apple Notes',
     auth_type: 'local',
-    category: 'documents',
     icon: 'FileText',
-    color: 'text-yellow-400',
     description: 'macOS Notes app',
     unitLabel: 'notes',
     steps: [
@@ -437,9 +407,7 @@ export const SOURCE_CATALOG: ConnectorMeta[] = [
     connector_id: 'apple_contacts',
     display_name: 'Apple Contacts',
     auth_type: 'local',
-    category: 'pim',
     icon: 'Users',
-    color: 'text-orange-400',
     description: 'macOS Contacts app',
     unitLabel: 'contacts',
     steps: [
@@ -458,9 +426,7 @@ export const SOURCE_CATALOG: ConnectorMeta[] = [
     connector_id: 'outlook',
     display_name: 'Outlook',
     auth_type: 'oauth',
-    category: 'communication',
     icon: 'Mail',
-    color: 'text-blue-400',
     description: 'Microsoft email and calendar',
     unitLabel: 'emails',
     steps: [
@@ -488,9 +454,7 @@ export const SOURCE_CATALOG: ConnectorMeta[] = [
     connector_id: 'dropbox',
     display_name: 'Dropbox',
     auth_type: 'oauth',
-    category: 'documents',
     icon: 'FolderOpen',
-    color: 'text-blue-300',
     description: 'Cloud file storage',
     unitLabel: 'files',
     steps: [
@@ -514,9 +478,7 @@ export const SOURCE_CATALOG: ConnectorMeta[] = [
     connector_id: 'whatsapp',
     display_name: 'WhatsApp',
     auth_type: 'oauth',
-    category: 'communication',
     icon: 'MessageSquare',
-    color: 'text-green-400',
     description: 'WhatsApp messages (Meta Cloud API)',
     unitLabel: 'messages',
     steps: [

@@ -6,6 +6,7 @@ import {
   startBackend,
   type InferenceSource,
 } from '../lib/api';
+import { AppIcon } from '@/components/AppIcon';
 
 export type InferenceSetupStep = 'choose' | 'ollama' | 'custom';
 export type InferenceSetupAction = 'choose_ollama' | 'choose_custom' | 'back';
@@ -51,34 +52,38 @@ export async function persistAndStartInferenceSource(
   }
 }
 
+/** The primary button on each setup step. */
+const PRIMARY_BUTTON_CLASS =
+  'flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-tint px-4 py-3 text-sm font-semibold text-on-tint transition-colors hover:bg-tint-hover disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-tint motion-reduce:transition-none';
+
+/** Form fields. Focus uses the global :focus-visible outline. */
+const FIELD_CLASS =
+  'mt-1.5 block h-9 w-full rounded-lg border border-line-strong bg-field px-3 text-sm font-normal text-fg placeholder:text-fg-3';
+
 function SetupFrame({ children }: { children: React.ReactNode }) {
   return (
-    <div className="fixed inset-0 flex items-center justify-center" style={{ background: 'var(--color-bg)' }}>
-      <div className="w-full max-w-lg px-6">
-        <div className="text-center mb-8">
-          <div
-            className="w-16 h-16 rounded-2xl flex items-center justify-center mx-auto mb-4"
-            style={{ background: 'var(--color-accent-subtle)', color: 'var(--color-accent)' }}
-          >
-            <Cpu size={32} />
-          </div>
-          <h1 className="text-2xl font-bold mb-1" style={{ color: 'var(--color-text)' }}>
-            Choose your inference source
+    <div className="fixed inset-0 flex overflow-y-auto bg-canvas">
+      {/* m-auto centres without clipping the top when the window is short. */}
+      <main className="m-auto w-full max-w-lg px-6 py-8">
+        <div className="mb-8 text-center">
+          <AppIcon size={64} className="mx-auto mb-4" />
+          <h1 className="mb-1 text-2xl font-bold text-fg">
+            Choose Your Inference Source
           </h1>
-          <p className="text-sm" style={{ color: 'var(--color-text-secondary)' }}>
+          <p className="text-sm text-fg-2">
             Nothing is installed, started, or downloaded until you confirm a choice.
           </p>
         </div>
-        <div
-          className="p-6 rounded-2xl"
-          style={{ background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)' }}
-        >
+        <div className="rounded-2xl border border-line bg-fill-1 p-6">
           {children}
         </div>
-      </div>
+      </main>
     </div>
   );
 }
+
+const CHOICE_CLASS =
+  'flex w-full cursor-pointer items-start gap-4 rounded-xl border border-line bg-elevated p-4 text-left transition-colors hover:border-line-strong hover:bg-fill-1 motion-reduce:transition-none';
 
 export function InferenceSourceChooser({
   onChoose,
@@ -88,34 +93,24 @@ export function InferenceSourceChooser({
   return (
     <SetupFrame>
       <div className="flex flex-col gap-3">
-        <button
-          type="button"
-          onClick={() => onChoose('ollama')}
-          className="flex items-start gap-4 p-4 rounded-xl text-left transition-all cursor-pointer"
-          style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}
-        >
-          <Cpu size={22} className="shrink-0 mt-0.5" style={{ color: 'var(--color-accent)' }} />
+        <button type="button" onClick={() => onChoose('ollama')} className={CHOICE_CLASS}>
+          <Cpu size={22} aria-hidden="true" className="mt-0.5 shrink-0 text-fg-2" />
           <span>
-            <span className="block text-sm font-semibold" style={{ color: 'var(--color-text)' }}>
+            <span className="block text-sm font-semibold text-fg">
               Local Ollama
             </span>
-            <span className="block text-xs mt-1" style={{ color: 'var(--color-text-secondary)' }}>
+            <span className="mt-1 block text-xs text-fg-2">
               Run models on this computer. Requires a separate confirmation before Ollama starts or a model downloads.
             </span>
           </span>
         </button>
-        <button
-          type="button"
-          onClick={() => onChoose('custom')}
-          className="flex items-start gap-4 p-4 rounded-xl text-left transition-all cursor-pointer"
-          style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}
-        >
-          <Server size={22} className="shrink-0 mt-0.5" style={{ color: 'var(--color-accent)' }} />
+        <button type="button" onClick={() => onChoose('custom')} className={CHOICE_CLASS}>
+          <Server size={22} aria-hidden="true" className="mt-0.5 shrink-0 text-fg-2" />
           <span>
-            <span className="block text-sm font-semibold" style={{ color: 'var(--color-text)' }}>
+            <span className="block text-sm font-semibold text-fg">
               OpenAI-compatible server
             </span>
-            <span className="block text-xs mt-1" style={{ color: 'var(--color-text-secondary)' }}>
+            <span className="mt-1 block text-xs text-fg-2">
               Connect to LM Studio, vLLM, SGLang, llama.cpp, MLX, or another compatible endpoint. Ollama stays off.
             </span>
           </span>
@@ -131,10 +126,9 @@ function BackButton({ onClick, label = 'Back', disabled = false }: { onClick: ()
       type="button"
       onClick={onClick}
       disabled={disabled}
-      className="flex items-center gap-1.5 text-sm mb-5 cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
-      style={{ color: 'var(--color-text-secondary)' }}
+      className="mb-5 flex cursor-pointer items-center gap-1.5 rounded-md text-sm text-fg-2 hover:text-fg disabled:cursor-not-allowed disabled:opacity-50"
     >
-      <ArrowLeft size={15} />
+      <ArrowLeft size={15} aria-hidden="true" />
       {label}
     </button>
   );
@@ -152,14 +146,9 @@ export function InferenceRecoveryButton({
       type="button"
       onClick={onChange}
       disabled={recovering}
-      className="w-full mt-4 py-2.5 px-4 rounded-xl text-sm font-medium cursor-pointer disabled:cursor-not-allowed disabled:opacity-60"
-      style={{
-        color: 'var(--color-text-secondary)',
-        border: '1px solid var(--color-border)',
-        background: 'var(--color-surface)',
-      }}
+      className="mt-4 w-full cursor-pointer rounded-xl border border-line bg-elevated px-4 py-2.5 text-sm font-medium text-fg-2 transition-colors hover:bg-fill-1 hover:text-fg disabled:cursor-not-allowed disabled:opacity-60 motion-reduce:transition-none"
     >
-      {recovering ? 'Stopping setup...' : 'Change inference source'}
+      {recovering ? 'Stopping Setup…' : 'Change Inference Source'}
     </button>
   );
 }
@@ -178,51 +167,46 @@ export function OllamaConsent({
   return (
     <SetupFrame>
       <BackButton onClick={onBack} disabled={busy} />
-      <div className="flex items-start gap-3 mb-5">
-        <Download size={22} className="shrink-0 mt-0.5" style={{ color: 'var(--color-accent)' }} />
+      <div className="mb-5 flex items-start gap-3">
+        <Download size={22} aria-hidden="true" className="mt-0.5 shrink-0 text-fg-2" />
         <div>
-          <h2 className="text-base font-semibold mb-1" style={{ color: 'var(--color-text)' }}>
-            Allow local model setup?
+          <h2 className="mb-1 text-base font-semibold text-fg">
+            Allow Local Model Setup?
           </h2>
-          <p className="text-sm leading-relaxed" style={{ color: 'var(--color-text-secondary)' }}>
+          <p className="text-sm leading-relaxed text-fg-2">
             ALP will start Ollama and may download one model selected for this computer. Model downloads can use several gigabytes of disk space and network data.
           </p>
         </div>
       </div>
-      <div
-        className="flex items-start gap-2.5 px-3.5 py-3 rounded-lg text-xs mb-5"
-        style={{ background: 'var(--color-accent-subtle)', color: 'var(--color-text-secondary)' }}
-      >
-        <ShieldCheck size={16} className="shrink-0" style={{ color: 'var(--color-accent)' }} />
+      <div className="mb-5 flex items-start gap-2.5 rounded-lg bg-elevated px-3.5 py-3 text-xs text-fg-2">
+        <ShieldCheck size={16} aria-hidden="true" className="shrink-0 text-positive" />
         Going back leaves Ollama stopped and does not save this choice.
       </div>
-      {error && <SetupError message={error} />}
+      {error && (
+        <SetupError message={error} hint="Try again, or go back and connect to another server instead." />
+      )}
       <button
         type="button"
         onClick={onConfirm}
         disabled={busy}
-        className="w-full py-3 px-4 rounded-xl font-semibold text-sm flex items-center justify-center gap-2 cursor-pointer disabled:cursor-not-allowed disabled:opacity-70"
-        style={{ background: 'var(--color-accent)', color: 'white' }}
+        className={PRIMARY_BUTTON_CLASS}
       >
-        {busy && <Loader2 size={16} className="animate-spin" />}
-        {busy ? 'Starting local setup...' : 'Use Ollama and continue'}
+        {busy && <Loader2 size={16} aria-hidden="true" className="animate-spin" />}
+        {busy ? 'Starting Local Setup…' : 'Use Ollama and Continue'}
       </button>
     </SetupFrame>
   );
 }
 
-function SetupError({ message }: { message: string }) {
+/** What went wrong (the backend's message) and what to do next. */
+function SetupError({ message, hint }: { message: string; hint: string }) {
   return (
     <div
       role="alert"
-      className="px-3.5 py-3 rounded-lg text-sm mb-4"
-      style={{
-        background: 'color-mix(in srgb, var(--color-error) 10%, transparent)',
-        border: '1px solid color-mix(in srgb, var(--color-error) 20%, transparent)',
-        color: 'var(--color-error)',
-      }}
+      className="mb-4 rounded-lg border border-danger/20 bg-danger/10 px-3.5 py-3 text-sm text-danger"
     >
-      {message}
+      <p className="select-text wrap-anywhere">{message}</p>
+      <p className="mt-1 text-xs">{hint}</p>
     </div>
   );
 }
@@ -254,25 +238,19 @@ export function CustomEndpointSetup({
     });
   };
 
-  const fieldStyle = {
-    background: 'var(--color-surface)',
-    color: 'var(--color-text)',
-    border: '1px solid var(--color-border)',
-  };
-
   return (
     <SetupFrame>
       <BackButton onClick={onCancel} label="Cancel" disabled={busy} />
-      <form onSubmit={submit} className="flex flex-col gap-4">
+      <form onSubmit={submit} aria-labelledby="custom-endpoint-title" className="flex flex-col gap-4">
         <div>
-          <h2 className="text-base font-semibold mb-1" style={{ color: 'var(--color-text)' }}>
-            Connect your server
+          <h2 id="custom-endpoint-title" className="mb-1 text-base font-semibold text-fg">
+            Connect Your Server
           </h2>
-          <p className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
+          <p className="text-xs text-fg-2">
             ALP will connect only after you submit this form. Ollama will not start or download models.
           </p>
         </div>
-        <label className="text-xs font-medium" style={{ color: 'var(--color-text-secondary)' }}>
+        <label className="text-xs font-medium text-fg-2">
           Server URL
           <input
             aria-label="Server URL"
@@ -280,11 +258,12 @@ export function CustomEndpointSetup({
             required
             value={host}
             onChange={(event) => setHost(event.target.value)}
-            className="block w-full mt-1.5 px-3 py-2 rounded-lg text-sm outline-none"
-            style={fieldStyle}
+            autoCapitalize="off"
+            spellCheck={false}
+            className={FIELD_CLASS}
           />
         </label>
-        <label className="text-xs font-medium" style={{ color: 'var(--color-text-secondary)' }}>
+        <label className="text-xs font-medium text-fg-2">
           Model ID
           <input
             aria-label="Model ID"
@@ -293,18 +272,17 @@ export function CustomEndpointSetup({
             value={model}
             onChange={(event) => setModel(event.target.value)}
             placeholder="qwen2.5-7b-instruct"
-            className="block w-full mt-1.5 px-3 py-2 rounded-lg text-sm outline-none"
-            style={fieldStyle}
+            autoCapitalize="off"
+            spellCheck={false}
+            className={FIELD_CLASS}
           />
         </label>
-        <label className="text-xs font-medium" style={{ color: 'var(--color-text-secondary)' }}>
+        <label className="text-xs font-medium text-fg-2">
           Server type
           <select
-            aria-label="Server type"
             value={engine}
             onChange={(event) => setEngine(event.target.value)}
-            className="block w-full mt-1.5 px-3 py-2 rounded-lg text-sm outline-none"
-            style={fieldStyle}
+            className={`${FIELD_CLASS} cursor-pointer`}
           >
             <option value="lmstudio">LM Studio</option>
             <option value="vllm">vLLM</option>
@@ -313,27 +291,30 @@ export function CustomEndpointSetup({
             <option value="mlx">MLX</option>
           </select>
         </label>
-        <label className="text-xs font-medium" style={{ color: 'var(--color-text-secondary)' }}>
+        <label className="text-xs font-medium text-fg-2">
           API key (optional)
           <input
-            aria-label="API key"
             type="password"
             value={apiKey}
             onChange={(event) => setApiKey(event.target.value)}
             autoComplete="off"
-            className="block w-full mt-1.5 px-3 py-2 rounded-lg text-sm outline-none"
-            style={fieldStyle}
+            spellCheck={false}
+            className={FIELD_CLASS}
           />
         </label>
-        {error && <SetupError message={error} />}
+        {error && (
+          <SetupError
+            message={error}
+            hint="Check that the server is running and that the URL and model ID are right, then try again."
+          />
+        )}
         <button
           type="submit"
           disabled={busy || !host.trim() || !model.trim()}
-          className="w-full py-3 px-4 rounded-xl font-semibold text-sm flex items-center justify-center gap-2 cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
-          style={{ background: 'var(--color-accent)', color: 'white' }}
+          className={PRIMARY_BUTTON_CLASS}
         >
-          {busy && <Loader2 size={16} className="animate-spin" />}
-          {busy ? 'Connecting...' : 'Save and connect'}
+          {busy && <Loader2 size={16} aria-hidden="true" className="animate-spin" />}
+          {busy ? 'Connecting…' : 'Save and Connect'}
         </button>
       </form>
     </SetupFrame>

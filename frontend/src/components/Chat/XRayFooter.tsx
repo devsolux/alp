@@ -1,19 +1,23 @@
-import { useState } from 'react';
-import { ChevronDown, ChevronUp } from 'lucide-react';
+import { useId, useState, type ReactNode } from 'react';
+import { ChevronDown } from 'lucide-react';
 import type { TokenUsage, MessageTelemetry } from '../../types';
+import { cn } from '../../lib/utils';
 
 interface Props {
   usage?: TokenUsage;
   telemetry?: MessageTelemetry;
   isResearch?: boolean;
+  /** Message actions (copy, read aloud) shown at the start of the row. */
+  actions?: ReactNode;
 }
 
 function formatMs(ms: number): string {
   return ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(1)}s`;
 }
 
-export function XRayFooter({ usage, telemetry, isResearch = false }: Props) {
+export function XRayFooter({ usage, telemetry, isResearch = false, actions }: Props) {
   const [expanded, setExpanded] = useState(false);
+  const detailsId = useId();
 
   // Build collapsed summary parts. For Deep Research responses we hide the
   // chat-side engine/model (which doesn't reflect the planner that actually
@@ -28,14 +32,14 @@ export function XRayFooter({ usage, telemetry, isResearch = false }: Props) {
   if (telemetry?.complexity_tier) parts.push(telemetry.complexity_tier);
   if (telemetry?.total_ms) parts.push(formatMs(telemetry.total_ms));
   if (usage && (usage.prompt_tokens || usage.completion_tokens)) {
-    parts.push(`${usage.prompt_tokens} input tokens`);
-    parts.push(`${usage.completion_tokens} output tokens`);
+    parts.push(`${usage.prompt_tokens + usage.completion_tokens} tokens`);
   }
 
-  if (parts.length === 0 && !usage?.total_tokens) return null;
+  const hasTrace = parts.length > 0 || !!usage?.total_tokens;
+  if (!hasTrace && !actions) return null;
 
   // Fallback: just show total tokens if no telemetry
-  const summary = parts.length > 0 ? parts.join(' - ') : `${usage!.total_tokens} tokens`;
+  const summary = parts.length > 0 ? parts.join(' · ') : usage?.total_tokens ? `${usage.total_tokens} tokens` : '';
 
   // Build expanded rows
   const rows: Array<{ label: string; value: string; color?: string }> = [];
@@ -80,52 +84,45 @@ export function XRayFooter({ usage, telemetry, isResearch = false }: Props) {
   }
 
   return (
-    <div style={{ borderTop: '1px solid var(--color-border-subtle)', marginTop: '0.375rem' }}>
-      {/* Collapsed row */}
-      <button
-        onClick={() => rows.length > 0 && setExpanded(!expanded)}
-        className="flex items-center gap-2 w-full text-left py-1"
-        style={{ cursor: rows.length > 0 ? 'pointer' : 'default' }}
-      >
-        <span
-          className="w-1 h-1 rounded-full shrink-0"
-          style={{ background: 'var(--color-accent)' }}
-        />
-        <span
-          className="text-[11px] flex-1"
-          style={{ color: 'var(--color-text-tertiary)', fontFamily: 'system-ui' }}
-        >
-          {summary}
-        </span>
-        {rows.length > 0 && (
-          expanded
-            ? <ChevronUp size={10} style={{ color: 'var(--color-text-tertiary)' }} />
-            : <ChevronDown size={10} style={{ color: 'var(--color-text-tertiary)' }} />
+    <div className="mt-2">
+      <div className="flex min-h-7 items-center gap-1">
+        {actions}
+        {summary && (
+          <button
+            type="button"
+            onClick={() => rows.length > 0 && setExpanded(!expanded)}
+            aria-expanded={rows.length > 0 ? expanded : undefined}
+            aria-controls={rows.length > 0 ? detailsId : undefined}
+            disabled={rows.length === 0}
+            title={rows.length > 0 ? (expanded ? 'Hide details' : 'Show how this answer was made') : undefined}
+            className="ml-1 inline-flex min-w-0 items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-footnote text-fg-3 transition-colors enabled:hover:bg-fill-1 enabled:hover:text-fg-2 disabled:cursor-default"
+          >
+            <span className="truncate">{summary}</span>
+            {rows.length > 0 && (
+              <ChevronDown
+                size={12}
+                aria-hidden="true"
+                className={cn('shrink-0 transition-transform', expanded && 'rotate-180')}
+              />
+            )}
+          </button>
         )}
-      </button>
+      </div>
 
-      {/* Expanded trace */}
       {expanded && rows.length > 0 && (
-        <div
-          className="rounded-lg mt-1 px-3 py-2"
-          style={{ background: 'rgba(0, 0, 0, 0.15)' }}
+        <dl
+          id={detailsId}
+          className="mt-1 grid grid-cols-[auto_1fr] gap-x-4 gap-y-0.5 rounded-lg border border-line-subtle bg-fill-1 px-3 py-2 font-mono text-footnote"
         >
-          <div className="grid gap-y-0.5" style={{ gridTemplateColumns: 'auto 1fr', columnGap: '1rem' }}>
-            {rows.map((row) => (
-              <div key={row.label} className="contents">
-                <span className="text-[11px]" style={{ color: 'var(--color-text-tertiary)', fontFamily: 'monospace' }}>
-                  {row.label}
-                </span>
-                <span
-                  className="text-[11px]"
-                  style={{ color: row.color || 'var(--color-text-secondary)', fontFamily: 'monospace' }}
-                >
-                  {row.value}
-                </span>
-              </div>
-            ))}
-          </div>
-        </div>
+          {rows.map((row) => (
+            <div key={row.label} className="contents">
+              <dt className="text-fg-3">{row.label}</dt>
+              <dd className="text-fg-2" style={row.color ? { color: row.color } : undefined}>
+                {row.value}
+              </dd>
+            </div>
+          ))}
+        </dl>
       )}
     </div>
   );

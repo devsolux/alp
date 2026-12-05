@@ -23,6 +23,67 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
   On macOS the menu bar shows a template glyph that follows light and dark mode. The README
   and the docs' link previews show a matching banner.
+- **Redesigned app interface**, reviewed against Apple's Human Interface Guidelines and WCAG
+  2.2 AA. See [Using the app](docs/user-guide/app.md) and the
+  [design system](docs/development/design-system.md).
+  - **Look:** quiet system neutrals, with the icon's cyan kept for primary actions, selection
+    and live activity. The animated grid, glows and blinking HUD decoration are gone.
+  - **Sidebar:**
+    - Main sections at the top.
+    - The current model shows where it runs, Local or Cloud, as the server reports it.
+    - Chats are grouped by date (Today, Yesterday, Previous 7 Days…).
+    - Settings and Get Started sit at the bottom.
+  - **Chat:**
+    - A toolbar with the chat's title.
+    - A composer with Deep Research, dictation and send in one place. You can keep typing
+      while an answer streams.
+    - Each answer shows its actions and how it was made on one line.
+    - **Jump to Latest** appears after you scroll up.
+  - **Model picker:**
+    - Proper tabs.
+    - Each model shows where it runs. Downloaded models can be deleted from here.
+    - Cloud models say that messages go to their provider.
+    - Deleting a downloaded model asks first.
+  - **Settings** is grouped like macOS System Settings: Appearance, Connection, Models, Model
+    Defaults, API Keys, Memory, Voice, Keyboard Shortcuts, Data, Updates and About. Every field
+    has a label, and the theme picker works with the arrow keys. Updates and the inference
+    source appear only in the desktop app, where they work.
+  - **Agents, Data Sources and first-run setup** use the same controls and colours as the
+    rest of the app. Tabs, menus and the New Agent dialog work from the keyboard.
+  - **Undo** after deleting a chat. Notifications appear at the top of the window, clear of
+    the message field.
+  - **Confirmations** before irreversible actions, in place of the browser's `confirm()`
+    popup:
+    - deleting an agent, including from its card menu, which used to delete at once
+    - removing a messaging channel's saved credentials
+    - disconnecting a data source, which deletes what ALP indexed from it. When Gmail is
+      connected both with an app password and with Google OAuth, disconnecting one keeps the
+      mail, and the confirmation says so.
+    - deleting all conversations, and importing conversations over existing ones
+    - removing a cloud API key
+  - **Keyboard shortcuts:**
+    - ⌘, opens Settings.
+    - ⇧⌘O starts a new chat (⌘N too in the desktop app).
+    - ⌘. or Esc stops an answer.
+    - Shortcuts show ⌘ on macOS and Ctrl elsewhere.
+  - **Accessibility:**
+    - A visible focus ring on every control.
+    - Labels on icon-only buttons.
+    - Screen readers hear when an answer starts and ends, and hear errors and progress.
+    - A hidden sidebar leaves the tab order.
+    - Status is never shown by colour alone.
+    - The energy chart has a caption and a text summary.
+    - The app follows Reduce Motion, Increase Contrast and forced-colours modes.
+- **`GET /v1/models` says where each model runs.** Every entry has a `location` field,
+  `"local"` or `"cloud"`, taken from the engine that serves the model:
+  - Ollama and ALP's other local engines are `local`; LiteLLM is `cloud`.
+  - NVIDIA NIM is `local` when its base URL (`NIM_HOST`) is a loopback or private-network
+    address and `cloud` otherwise, including NVIDIA's hosted `integrate.api.nvidia.com`, the
+    default.
+
+  The app labels models from this field, so a hosted NIM now shows as Cloud instead of
+  "NVIDIA NIM". See [Using the app](docs/user-guide/app.md#choosing-a-model) and the
+  [API server reference](docs/deployment/api-server.md#get-v1models).
 
 ### Changed
 
@@ -147,6 +208,30 @@ These changes break existing setups. Each entry gives the upgrade step.
 
 ### Fixed
 
+- **Choosing a model no longer calls Ollama from the browser.** The model picker used to
+  post to `http://127.0.0.1:11434` itself, guessing from the model's name and owner which
+  models were Ollama's. That loaded models on the viewer's machine rather than the server's,
+  ignored a configured Ollama host, and logged "Failed to load" for every NVIDIA NIM model.
+  The picker now calls the new `POST /v1/models/load`. The server loads the model only when
+  Ollama serves it, on that engine's host, and skips every other engine. See the
+  [API server reference](docs/deployment/api-server.md#post-v1modelsload).
+- **Dark mode with the theme on System.** Dialogs, menus and toasts rendered light when macOS
+  was dark and the theme was "System". The app now always resolves the theme, and it follows
+  appearance changes while it is open.
+- **Settings → Appearance → Text size** had no effect. It now scales all interface text.
+- **Settings → Memory** had five controls that changed nothing: memory context on or off,
+  the backend, results added, minimum relevance and max context tokens. They saved only in
+  the browser, and the server never read them. The section now shows the values the server
+  uses, and says where in `config.toml` to change them. See
+  [Memory](docs/user-guide/memory.md#settings-in-the-app).
+- **Text contrast.** Secondary text (2.4:1), the accent on white (3.7:1) and white text on the
+  send button (3.7:1) were below WCAG AA. They now measure at least 4.5:1 in both themes.
+- Text was as small as 9 px in places. The smallest size is now 11 px.
+- Pressing Return to confirm a Japanese or Chinese input-method candidate no longer sends the
+  message.
+- Copying an answer or a code block shows an error when the clipboard is unavailable, instead
+  of claiming it was copied.
+- Approving or denying an agent action that fails now says so, instead of failing silently.
 - The desktop crate (`frontend/src-tauri/Cargo.toml`) declares the project's license,
   Apache-2.0. It said MIT.
 - The CLI startup banner shows the ALP wordmark and the tagline "Local-first AI agents". Its
@@ -173,12 +258,29 @@ These changes break existing setups. Each entry gives the upgrade step.
     tool fails, instead of returning the error text.
   - Blocking calls release the GIL.
 - Web UI:
+  - Numbered and bulleted lists in answers show their numbers and bullets again.
+  - The chat's "Set Up Messaging Channels" link opens the Messaging tab. It used to land on
+    Data Sources.
+  - The Messaging tab no longer creates a second assistant when it opens before the agent
+    list loads, and no longer retries a failed setup in a loop.
+  - Slack setup, channel removal and agent deletion errors are shown instead of being
+    dropped.
+  - Status colours on the Agents page rendered as nothing, because their tints were invalid
+    CSS.
+  - Get Started listed the wrong desktop shortcuts.
   - Tool-call cards no longer stay "running" when an SSE event is split across reads.
   - Stop works after you navigate away and back.
   - A malformed conversation import is rejected instead of stopping the app from starting.
   - The chat updates after you clear or import history.
   - The app warns when browser storage is full instead of losing messages.
   - The microphone turns off when you leave a chat while recording.
+  - The Agents page shows an error when saving an instruction, changing the model,
+    connecting a data source, setting up or removing Slack, running learning or reconnecting
+    SendBlue fails. A failed instruction save keeps the editor open. The launch wizard's tool
+    list shows an error with Try Again instead of loading forever.
+  - Settings lists local models from the ALP server's `/v1/models` instead of calling Ollama
+    on port 11434 from the page, and shows an error when the list can't load.
+  - The Data Sources file picker clears after a successful upload.
 - Release workflows:
   - A base64 Apple certificate wrapped over several lines no longer corrupts the build
     environment; the signing variables are written with a delimiter.

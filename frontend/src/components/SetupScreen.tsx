@@ -13,9 +13,15 @@ import { InferenceRecoveryButton, InferenceSourceSetup } from './InferenceSource
 import { AppIcon } from '@/components/AppIcon';
 
 const STEPS = [
-  { key: 'ollama_ready', label: 'Inference Engine', icon: Cpu, detail: 'Starting Ollama...' },
-  { key: 'model_ready', label: 'AI Model', icon: Database, detail: 'Loading model...' },
-  { key: 'server_ready', label: 'API Server', icon: Server, detail: 'Starting server...' },
+  { key: 'ollama_ready', label: 'Inference Engine', icon: Cpu, detail: 'Starting Ollama…' },
+  { key: 'model_ready', label: 'AI Model', icon: Database, detail: 'Loading the model…' },
+  { key: 'server_ready', label: 'API Server', icon: Server, detail: 'Starting the server…' },
+] as const;
+
+const CUSTOM_STEPS = [
+  { key: 'ollama_ready', label: 'Inference Engine', icon: Cpu, detail: 'Connecting to your server…' },
+  { key: 'model_ready', label: 'Endpoint', icon: Database, detail: 'Checking the endpoint…' },
+  { key: 'server_ready', label: 'API Server', icon: Server, detail: 'Starting the server…' },
 ] as const;
 
 type StepKey = (typeof STEPS)[number]['key'];
@@ -34,47 +40,36 @@ function StepRow({
   detail: string;
 }) {
   return (
-    <div
-      className="flex items-center gap-4 px-5 py-4 rounded-xl transition-all"
-      style={{
-        background: done
-          ? 'var(--color-accent-subtle)'
-          : active
-            ? 'var(--color-surface)'
-            : 'transparent',
-        border: active ? '1px solid var(--color-border)' : '1px solid transparent',
-      }}
+    <li
+      aria-current={active ? 'step' : undefined}
+      className={`flex items-center gap-4 rounded-xl border px-5 py-4 transition-colors motion-reduce:transition-none ${
+        done ? 'border-transparent bg-tint-soft' : active ? 'border-line bg-elevated' : 'border-transparent'
+      }`}
     >
       <div
-        className="w-10 h-10 rounded-lg flex items-center justify-center shrink-0"
-        style={{
-          background: done ? 'var(--color-accent)' : 'var(--color-bg-tertiary)',
-          color: done ? 'white' : 'var(--color-text-tertiary)',
-        }}
+        aria-hidden="true"
+        className={`flex size-10 shrink-0 items-center justify-center rounded-lg ${
+          done ? 'bg-tint text-on-tint' : 'bg-fill-2 text-fg-2'
+        }`}
       >
         <Icon size={18} />
       </div>
-      <div className="flex-1 min-w-0">
-        <div className="text-sm font-medium" style={{ color: 'var(--color-text)' }}>
-          {label}
-        </div>
-        <div className="text-xs truncate" style={{ color: 'var(--color-text-tertiary)', maxWidth: '280px' }}>
-          {done ? 'Ready' : active ? detail : 'Waiting...'}
+      <div className="min-w-0 flex-1">
+        <div className="text-sm font-medium text-fg">{label}</div>
+        <div className="truncate text-xs text-fg-2">
+          {done ? 'Ready' : active ? detail : 'Waiting'}
         </div>
       </div>
-      <div className="shrink-0">
+      <div className="shrink-0" aria-hidden="true">
         {done ? (
-          <CheckCircle2 size={18} style={{ color: 'var(--color-accent)' }} />
+          <CheckCircle2 size={18} className="text-tint" />
         ) : active ? (
-          <Loader2 size={18} className="animate-spin" style={{ color: 'var(--color-accent)' }} />
+          <Loader2 size={18} className="animate-spin text-tint" />
         ) : (
-          <div
-            className="w-4 h-4 rounded-full"
-            style={{ border: '2px solid var(--color-border)' }}
-          />
+          <div className="size-4 rounded-full border-2 border-line-strong" />
         )}
       </div>
-    </div>
+    </li>
   );
 }
 
@@ -160,37 +155,36 @@ export function SetupScreen({ onReady }: { onReady: () => void }) {
           ? 'server_ready'
           : null;
 
+  const steps = status?.source === 'custom' ? CUSTOM_STEPS : STEPS;
+  const readyCount =
+    (status?.ollama_ready ? 1 : 0) + (status?.model_ready ? 1 : 0) + (status?.server_ready ? 1 : 0);
+  const activeLabel = steps.find((step) => step.key === activeStep)?.label;
+
   return (
-    <div
-      className="fixed inset-0 flex items-center justify-center"
-      style={{ background: 'var(--color-bg)' }}
-    >
-      <div className="w-full max-w-md px-6">
+    <div className="fixed inset-0 flex overflow-y-auto bg-canvas">
+      {/* m-auto centres without clipping the top when the window is short. */}
+      <main className="m-auto w-full max-w-md px-6 py-8">
         {/* Logo */}
-        <div className="text-center mb-10">
+        <div className="mb-10 text-center">
           <AppIcon size={64} className="mx-auto mb-4" />
-          <h1 className="text-2xl font-bold mb-1" style={{ color: 'var(--color-text)' }}>
-            ALP
-          </h1>
-          <p className="text-sm" style={{ color: 'var(--color-text-secondary)' }}>
+          <h1 className="mb-1 text-2xl font-bold text-fg">ALP</h1>
+          <p className="text-sm text-fg-2">
             {!statusChecked
-              ? 'Checking your saved setup...'
+              ? 'Checking your saved setup…'
               : status?.source === 'custom'
-                ? 'Connecting to your AI server...'
-                : 'Setting up your local AI...'}
+                ? 'Connecting to your AI server…'
+                : 'Setting up your local AI…'}
           </p>
         </div>
 
+        {/* Announces each step once, not every detail update. */}
+        <p role="status" className="sr-only">
+          {activeLabel ? `${activeLabel}: in progress` : readyCount === 3 ? 'Setup complete' : ''}
+        </p>
+
         {/* Steps */}
-        <div className="flex flex-col gap-2 mb-8">
-          {(status?.source === 'custom'
-            ? [
-                { key: 'ollama_ready' as const, label: 'Inference Engine', icon: Cpu, detail: 'Connecting to your server...' },
-                { key: 'model_ready' as const, label: 'Endpoint', icon: Database, detail: 'Checking endpoint...' },
-                { key: 'server_ready' as const, label: 'API Server', icon: Server, detail: 'Starting server...' },
-              ]
-            : STEPS
-          ).map((step) => (
+        <ol aria-label="Setup steps" className="mb-8 flex flex-col gap-2">
+          {steps.map((step) => (
             <StepRow
               key={step.key}
               icon={step.icon}
@@ -204,29 +198,21 @@ export function SetupScreen({ onReady }: { onReady: () => void }) {
               }
             />
           ))}
-        </div>
+        </ol>
 
         {/* Error */}
         {status?.error && (
           <div
-            className="flex items-start gap-3 px-4 py-3 rounded-xl text-sm"
-            style={{
-              background: 'color-mix(in srgb, var(--color-error) 10%, transparent)',
-              border: '1px solid color-mix(in srgb, var(--color-error) 20%, transparent)',
-              color: 'var(--color-error)',
-            }}
+            role="alert"
+            className="flex items-start gap-3 rounded-xl border border-danger/20 bg-danger/10 px-4 py-3 text-sm text-danger"
           >
-            <XCircle size={16} className="shrink-0 mt-0.5" />
-            <span style={{ wordBreak: 'break-word', overflowWrap: 'anywhere' }}>{status.error}</span>
+            <XCircle size={16} aria-hidden="true" className="mt-0.5 shrink-0" />
+            <span className="min-w-0 wrap-anywhere select-text">{status.error}</span>
           </div>
         )}
 
         {recoveryError && (
-          <div
-            role="alert"
-            className="mt-3 px-4 py-3 rounded-xl text-sm"
-            style={{ color: 'var(--color-error)' }}
-          >
+          <div role="alert" className="mt-3 rounded-xl px-4 py-3 text-sm text-danger select-text">
             {recoveryError}
           </div>
         )}
@@ -241,24 +227,21 @@ export function SetupScreen({ onReady }: { onReady: () => void }) {
         {/* Progress bar */}
         {!status?.error && (
           <div
-            className="h-1 rounded-full overflow-hidden"
-            style={{ background: 'var(--color-bg-tertiary)' }}
+            role="progressbar"
+            aria-label="Setup progress"
+            aria-valuemin={0}
+            aria-valuemax={3}
+            aria-valuenow={readyCount}
+            aria-valuetext={`${readyCount} of 3 steps ready`}
+            className="mt-4 h-1 overflow-hidden rounded-full bg-fill-2"
           >
             <div
-              className="h-full rounded-full transition-all duration-500"
-              style={{
-                background: 'var(--color-accent)',
-                width: `${
-                  ((status?.ollama_ready ? 1 : 0) +
-                    (status?.model_ready ? 1 : 0) +
-                    (status?.server_ready ? 1 : 0)) *
-                  33.33
-                }%`,
-              }}
+              className="h-full rounded-full bg-tint transition-[width] duration-500 motion-reduce:transition-none"
+              style={{ width: `${(readyCount / 3) * 100}%` }}
             />
           </div>
         )}
-      </div>
+      </main>
     </div>
   );
 }

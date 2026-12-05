@@ -85,13 +85,22 @@ class TestModelListResponse:
     def test_with_models(self):
         resp = ModelListResponse(
             data=[
-                ModelObject(id="model-a"),
-                ModelObject(id="model-b"),
+                ModelObject(id="model-a", location="local"),
+                ModelObject(id="model-b", location="cloud"),
             ]
         )
         assert len(resp.data) == 2
         assert resp.data[0].id == "model-a"
         assert resp.data[0].object == "model"
+        assert [m.location for m in resp.data] == ["local", "cloud"]
+
+    def test_location_is_required_and_closed(self):
+        # The UI labels models from this field, so the server must always say
+        # where a model runs and may only say "local" or "cloud".
+        with pytest.raises(pydantic.ValidationError):
+            ModelObject(id="model-a")
+        with pytest.raises(pydantic.ValidationError):
+            ModelObject(id="model-a", location="unknown")
 
 
 class TestChatMessage:

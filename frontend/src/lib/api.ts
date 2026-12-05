@@ -362,27 +362,25 @@ export async function deleteModel(modelName: string): Promise<void> {
   }
 }
 
-const _CLOUD_PREFIXES = ['gpt-', 'o1-', 'o3-', 'o4-', 'claude-', 'gemini-', 'openrouter/'];
-
-export async function preloadModel(modelName: string, owner?: string): Promise<void> {
-  // Cloud models don't need Ollama preloading
-  if (owner === 'litellm' || _CLOUD_PREFIXES.some(p => modelName.startsWith(p))) {
-    return;
+/**
+ * Ask the server to load a model ahead of the first message.
+ *
+ * The server decides whether there is anything to load: it warms models that
+ * an Ollama engine serves and answers `skipped` for every other engine, such
+ * as a cloud provider or NVIDIA NIM.
+ */
+export async function preloadModel(modelName: string): Promise<'loaded' | 'skipped'> {
+  const res = await apiFetch(`/v1/models/load`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: modelName }),
+  });
+  if (!res.ok) {
+    const detail = await res.text().catch(() => res.statusText);
+    throw new Error(`Failed to load model: ${detail}`);
   }
-  // Trigger Ollama to load the model into memory (empty prompt, no generation).
-  const ollamaUrl = 'http://127.0.0.1:11434';
-  try {
-    const res = await fetch(`${ollamaUrl}/api/generate`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model: modelName, prompt: '', keep_alive: '5m' }),
-      signal: AbortSignal.timeout(120_000),
-    });
-    if (!res.ok) throw new Error(`Preload failed: ${res.status}`);
-  } catch (e: any) {
-    if (e.name === 'TimeoutError') throw new Error('Model load timed out (120s)');
-    throw e;
-  }
+  const data = (await res.json()) as { status?: string };
+  return data.status === 'loaded' ? 'loaded' : 'skipped';
 }
 
 export async function fetchSavings(): Promise<SavingsData> {
@@ -456,15 +454,32 @@ export async function fetchTelemetry(): Promise<unknown> {
   return res.json();
 }
 
-export async function fetchTraces(limit: number = 50): Promise<unknown> {
+/** One step of a trace. The server flattens its input, output and metadata into `data`. */
+export interface TraceStep {
+  step_type: string;
+  duration_ms?: number;
+  data?: Record<string, unknown>;
+}
+
+export interface TraceSummary {
+  id: string;
+  query: string;
+  steps: TraceStep[];
+  /** ISO 8601 start time; null when the trace never recorded one. */
+  created_at: string | null;
+}
+
+export async function fetchTraces(limit: number = 50): Promise<TraceSummary[]> {
   if (isTauri()) {
     try {
-      return await tauriInvoke('fetch_traces', { apiUrl: getBase(), limit });
+      const data = await tauriInvoke<{ traces?: TraceSummary[] }>('fetch_traces', { apiUrl: getBase(), limit });
+      return data?.traces ?? [];
     } catch {}
   }
   const res = await apiFetch(`/v1/traces?limit=${limit}`);
   if (!res.ok) throw new Error(`Failed: ${res.status}`);
-  return res.json();
+  const data = await res.json();
+  return data.traces ?? [];
 }
 
 // ---------------------------------------------------------------------------
@@ -1134,12 +1149,16 @@ export interface MemoryStats {
   [key: string]: unknown;
 }
 
+/** The memory settings the server runs with, from `GET /v1/memory/config`.
+ *  `config.toml` sets them (`[agent]` and `[tools.storage]`); the API only
+ *  reports them. */
 export interface MemoryConfig {
-  backend: string;
-  // Set by the server when the native `alp_rust` extension is missing,
-  // so the UI can show the real cause instead of a healthy-looking config.
-  available?: boolean;
-  detail?: string | null;
+  /** The backend in use, or `[tools.storage].default_backend` when none runs. */
+  backend_type: string;
+  // False, with the cause in `detail`, when the native `alp_rust` extension
+  // is missing, so the UI can show the real cause instead of a healthy config.
+  available: boolean;
+  detail: string | null;
   context_from_memory: boolean;
   context_top_k: number;
   context_min_score: number;
@@ -1206,8 +1225,58 @@ export async function indexMemoryPath(path: string): Promise<{ chunks_indexed: n
 }
 
 export async function getMemoryConfig(): Promise<MemoryConfig> {
-  const res = await apiFetch(`/v1/memory/config`);
-  if (!res.ok) throw new Error('Failed to fetch memory config');
+  let res: Response;
+  try {
+    res = await apiFetch(`/v1/memory/config`);
+  } catch {
+    throw new Error('Could not reach the ALP API. Check the server status and API URL, then retry.');
+  }
+  if (!res.ok) {
+    const detail = await memoryErrorDetail(res, 'Memory settings request failed');
+    throw new Error(`${detail} (HTTP ${res.status})`);
+  }
+  return res.json();
+}
+
+// ---------------------------------------------------------------------------
+// Knowledge base uploads
+// ---------------------------------------------------------------------------
+
+export interface IngestResult {
+  chunks_added: number;
+}
+
+/** Adds pasted text to the knowledge base. Rejects with the server's reason. */
+export async function ingestText(title: string, content: string): Promise<IngestResult> {
+  const res = await apiFetch(`/v1/connectors/upload/ingest`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ title, content }),
+  });
+  if (!res.ok) {
+    throw new Error(await memoryErrorDetail(
+      res,
+      `Couldn’t add the text (HTTP ${res.status}). Check that the ALP server is running, then try again.`,
+    ));
+  }
+  return res.json();
+}
+
+/** Uploads files for the server to split and index. Rejects with the server's reason. */
+export async function ingestFiles(files: File[], title?: string): Promise<IngestResult> {
+  const formData = new FormData();
+  for (const file of files) formData.append('files', file);
+  if (title) formData.append('title', title);
+  const res = await apiFetch(`/v1/connectors/upload/ingest/files`, {
+    method: 'POST',
+    body: formData,
+  });
+  if (!res.ok) {
+    throw new Error(await memoryErrorDetail(
+      res,
+      `Couldn’t upload the files (HTTP ${res.status}). Check that they are .txt, .md, .pdf, .docx or .csv, then try again.`,
+    ));
+  }
   return res.json();
 }
 

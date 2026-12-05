@@ -74,40 +74,44 @@ export function MarkdownLink({ node: _node, href, children, ...props }: any) {
   );
 }
 
-function CodeBlockPre({ children, ...props }: any) {
+/** Copy text and confirm in place. Fails visibly instead of silently. */
+function useCopy(): [boolean, (text: string) => void] {
   const [copied, setCopied] = useState(false);
+  const copy = (text: string) => {
+    navigator.clipboard.writeText(text).then(
+      () => {
+        setCopied(true);
+        setTimeout(() => setCopied(false), 2000);
+      },
+      () => toast.error('Couldn’t copy to the clipboard. Select the text and copy it instead.'),
+    );
+  };
+  return [copied, copy];
+}
+
+function CodeBlockPre({ children, ...props }: any) {
+  const [copied, copy] = useCopy();
   const codeElement = Array.isArray(children) ? children[0] : children;
   const className = codeElement?.props?.className || '';
   const match = /language-([\w-]+)/.exec(className);
   const lang = match ? match[1] : '';
   const code = getTextContent(codeElement?.props?.children).replace(/\n$/, '');
 
-  const handleCopy = () => {
-    navigator.clipboard.writeText(code);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
-  };
-
   return (
     <div
-      className="code-block-wrapper relative my-3"
+      className="code-block-wrapper relative my-3 overflow-hidden rounded-lg border border-line-subtle"
       dir="ltr"
-      style={{ borderRadius: 'var(--radius-md)', overflow: 'hidden' }}
     >
-      <div
-        className="flex items-center justify-between px-4 py-1.5 text-xs"
-        style={{ background: 'var(--color-bg-tertiary)', color: 'var(--color-text-tertiary)' }}
-      >
+      <div className="flex items-center justify-between bg-fill-1 py-1 pr-1.5 pl-3.5 text-xs text-fg-3">
         <span className="font-mono">{lang || 'code'}</span>
         <button
-          onClick={handleCopy}
-          className="flex items-center gap-1 px-2 py-0.5 rounded transition-colors cursor-pointer"
-          style={{ color: 'var(--color-text-tertiary)' }}
-          onMouseEnter={(e) => (e.currentTarget.style.color = 'var(--color-text-secondary)')}
-          onMouseLeave={(e) => (e.currentTarget.style.color = 'var(--color-text-tertiary)')}
+          type="button"
+          onClick={() => copy(code)}
+          aria-label={copied ? 'Copied' : `Copy ${lang || 'code'}`}
+          className="flex items-center gap-1 rounded-md px-2 py-1 text-fg-3 transition-colors hover:bg-fill-2 hover:text-fg"
         >
-          {copied ? <Check size={12} /> : <Copy size={12} />}
-          {copied ? 'Copied' : 'Copy'}
+          {copied ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
+          <span aria-hidden="true">{copied ? 'Copied' : 'Copy'}</span>
         </button>
       </div>
       <pre {...props} style={{ margin: 0, borderRadius: 0 }}>
@@ -118,22 +122,17 @@ function CodeBlockPre({ children, ...props }: any) {
 }
 
 function CopyMessageButton({ content }: { content: string }) {
-  const [copied, setCopied] = useState(false);
-
-  const handleCopy = () => {
-    navigator.clipboard.writeText(content);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
-  };
+  const [copied, copy] = useCopy();
 
   return (
     <button
-      onClick={handleCopy}
-      className="p-1 rounded opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
-      style={{ color: 'var(--color-text-tertiary)' }}
-      title="Copy message"
+      type="button"
+      onClick={() => copy(content)}
+      aria-label={copied ? 'Copied' : 'Copy answer'}
+      title={copied ? 'Copied' : 'Copy answer'}
+      className="inline-flex size-7 items-center justify-center rounded-md text-fg-3 transition-colors hover:bg-fill-1 hover:text-fg"
     >
-      {copied ? <Check size={14} /> : <Copy size={14} />}
+      {copied ? <Check size={15} className="text-positive" aria-hidden="true" /> : <Copy size={15} aria-hidden="true" />}
     </button>
   );
 }
@@ -161,17 +160,11 @@ export function MessageBubble({ message, isLive = false }: Props) {
 
   if (isUser) {
     return (
-      <div className="flex justify-end mb-4">
+      <div className="mb-6 flex justify-end">
+        <h3 className="sr-only">You said:</h3>
         <div
           dir="auto"
-          className="max-w-[85%] px-4 py-2.5 text-sm leading-relaxed"
-          style={{
-            background: 'var(--color-user-bubble)',
-            color: 'var(--color-user-bubble-text)',
-            borderRadius: 'var(--radius-xl) var(--radius-xl) var(--radius-sm) var(--radius-xl)',
-            whiteSpace: 'pre-wrap',
-            wordBreak: 'break-word',
-          }}
+          className="max-w-[85%] rounded-2xl rounded-br-md bg-bubble px-4 py-2.5 text-[0.9375rem] leading-relaxed whitespace-pre-wrap text-bubble-fg [overflow-wrap:anywhere]"
         >
           {message.content}
         </div>
@@ -180,7 +173,8 @@ export function MessageBubble({ message, isLive = false }: Props) {
   }
 
   return (
-    <div className="group mb-6">
+    <div className="mb-8">
+      <h3 className="sr-only">ALP said:</h3>
       {/* Deep Research timeline (steps + status) */}
       {(message.isResearch || (message.researchTraces && message.researchTraces.length > 0)) && (
         <ResearchTimeline
@@ -219,18 +213,22 @@ export function MessageBubble({ message, isLive = false }: Props) {
         </div>
       )}
 
-      {/* Footer: copy + read aloud + x-ray */}
-      <div className="flex items-center gap-2 mt-1.5">
-        <CopyMessageButton content={cleanContent} />
-        {!isUser && !isLive && (
-          <SpeakMessageButton messageId={message.id} content={cleanContent} />
-        )}
-      </div>
-      <XRayFooter
-        usage={message.usage}
-        telemetry={message.telemetry}
-        isResearch={message.isResearch}
-      />
+      {/* Footer: actions, then how the answer was made. Hidden while it streams. */}
+      {!isLive && (
+        <XRayFooter
+          usage={message.usage}
+          telemetry={message.telemetry}
+          isResearch={message.isResearch}
+          actions={
+            cleanContent ? (
+              <>
+                <CopyMessageButton content={cleanContent} />
+                <SpeakMessageButton messageId={message.id} content={cleanContent} />
+              </>
+            ) : undefined
+          }
+        />
+      )}
     </div>
   );
 }

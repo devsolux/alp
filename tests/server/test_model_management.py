@@ -106,6 +106,132 @@ class TestModelPull:
 
 
 # ---------------------------------------------------------------------------
+# Model load endpoint
+# ---------------------------------------------------------------------------
+
+
+def _ok_response():
+    resp = MagicMock()
+    resp.status_code = 200
+    resp.raise_for_status = MagicMock()
+    return resp
+
+
+class TestModelLoad:
+    def test_load_requires_model_field(self):
+        client = TestClient(_app(_make_ollama_engine(), engine_name="ollama"))
+        resp = client.post("/v1/models/load", json={})
+        assert resp.status_code == 400
+        assert "model" in resp.json()["detail"].lower()
+
+    @pytest.mark.parametrize("multi", [False, True])
+    def test_load_warms_an_ollama_model_on_its_own_host(self, multi):
+        from alp.engine.multi import MultiEngine
+
+        ollama = _make_ollama_engine(models=["qwen3:8b"])
+        ollama._host = "http://10.0.0.5:11434"
+        ollama.is_cloud = False
+        engine = MultiEngine([("ollama", ollama)]) if multi else ollama
+        client = TestClient(_app(engine, engine_name="ollama"))
+
+        with patch("httpx.AsyncClient") as MockClient:
+            instance = MockClient.return_value.__aenter__.return_value
+            instance.post = AsyncMock(return_value=_ok_response())
+
+            resp = client.post("/v1/models/load", json={"model": "qwen3:8b"})
+
+        assert resp.status_code == 200
+        assert resp.json() == {"status": "loaded", "model": "qwen3:8b"}
+        assert MockClient.call_args.kwargs["base_url"] == "http://10.0.0.5:11434"
+        instance.post.assert_awaited_once_with(
+            "/api/generate",
+            json={"model": "qwen3:8b", "prompt": "", "keep_alive": "5m"},
+        )
+
+    @pytest.mark.parametrize(
+        ("engine_id", "model", "is_cloud"),
+        [
+            ("nim", "meta/llama-3.1-70b-instruct", True),
+            ("nim", "meta/llama-3.1-70b-instruct", False),
+            ("litellm", "groq/llama-3.3-70b-versatile", True),
+            ("lmstudio", "qwen/qwen3-4b-2507", False),
+        ],
+    )
+    def test_load_skips_engines_that_are_not_ollama(self, engine_id, model, is_cloud):
+        from alp.engine.multi import MultiEngine
+
+        other = _make_engine(engine_id=engine_id, models=[model])
+        other.is_cloud = is_cloud
+        ollama = _make_ollama_engine(models=["qwen3:8b"])
+        ollama.is_cloud = False
+        engine = MultiEngine([("ollama", ollama), (engine_id, other)])
+        client = TestClient(_app(engine, engine_name="ollama"))
+
+        with patch("httpx.AsyncClient") as MockClient:
+            resp = client.post("/v1/models/load", json={"model": model})
+
+        assert resp.status_code == 200
+        assert resp.json() == {"status": "skipped", "model": model}
+        MockClient.assert_not_called()
+
+    def test_load_skips_a_direct_cloud_model_on_a_plain_ollama_engine(self):
+        # The Cloud tab's models go straight to their provider; Ollama must
+        # not be asked to load "gpt-4o".
+        ollama = _make_ollama_engine(models=["qwen3:8b"])
+        ollama.is_cloud = False
+        client = TestClient(_app(ollama, engine_name="ollama"))
+
+        with patch("httpx.AsyncClient") as MockClient:
+            resp = client.post("/v1/models/load", json={"model": "gpt-4o"})
+
+        assert resp.status_code == 200
+        assert resp.json()["status"] == "skipped"
+        MockClient.assert_not_called()
+
+    def test_load_reports_ollama_unreachable(self):
+        import httpx
+
+        client = TestClient(_app(_make_ollama_engine(), engine_name="ollama"))
+        with patch("httpx.AsyncClient") as MockClient:
+            instance = MockClient.return_value.__aenter__.return_value
+            instance.post = AsyncMock(side_effect=httpx.ConnectError("refused"))
+
+            resp = client.post("/v1/models/load", json={"model": "test-model"})
+
+        assert resp.status_code == 502
+
+    def test_load_reports_a_timeout(self):
+        import httpx
+
+        client = TestClient(_app(_make_ollama_engine(), engine_name="ollama"))
+        with patch("httpx.AsyncClient") as MockClient:
+            instance = MockClient.return_value.__aenter__.return_value
+            instance.post = AsyncMock(side_effect=httpx.ReadTimeout("slow"))
+
+            resp = client.post("/v1/models/load", json={"model": "test-model"})
+
+        assert resp.status_code == 504
+
+    def test_load_passes_on_an_ollama_error(self):
+        import httpx
+
+        client = TestClient(_app(_make_ollama_engine(), engine_name="ollama"))
+        missing = httpx.Response(
+            404,
+            text='{"error":"model not found"}',
+            request=httpx.Request("POST", "http://localhost:11434/api/generate"),
+        )
+        with patch("httpx.AsyncClient") as MockClient:
+            instance = MockClient.return_value.__aenter__.return_value
+            instance.post = AsyncMock(return_value=missing)
+
+            resp = client.post("/v1/models/load", json={"model": "test-model"})
+
+        assert resp.status_code == 404
+        assert "model not found" in resp.json()["detail"]
+
+
+# ---------------------------------------------------------------------------
 # Model delete endpoint
 # ---------------------------------------------------------------------------
 

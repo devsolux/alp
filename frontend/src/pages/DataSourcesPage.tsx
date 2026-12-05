@@ -1,5 +1,7 @@
-import { useEffect, useState, useCallback, useRef } from 'react';
+import { useEffect, useState, useCallback, useId, useRef } from 'react';
+import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { motion } from 'motion/react';
+import { toast } from 'sonner';
 import { useAppStore } from '../lib/store';
 import {
   fetchManagedAgents,
@@ -13,22 +15,199 @@ import {
   searchMemory,
   storeMemory,
   indexMemoryPath,
+  ingestText,
+  ingestFiles,
+  isTauri,
 } from '../lib/api';
 import type { ChannelBinding, ManagedAgent, MemoryStats, MemorySearchResult } from '../lib/api';
-import { getBase, isTauri, authHeaders } from '../lib/api';
 import {
-  Database, MessageSquare, Loader2, Brain, Search, FolderOpen, FileText,
+  Loader2, Brain, Search, FolderOpen, FileText,
   Mail, Hash, MessageCircle, CalendarDays, Contact, StickyNote, BookText,
-  Package, Upload, Link2, PhoneCall,
+  Package, Upload, Link2, PhoneCall, Smartphone, Check, ChevronDown, ChevronRight,
+  Copy, Plus, X,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { ConfirmDialog } from '@/components/ui/confirm-dialog';
+import { cn } from '@/lib/utils';
+import {
+  connectorFieldLabel,
+  openSetupLink,
+  parseDataSourcesTab,
+  shouldAutoCreateAgent,
+  syncProgress,
+  tabIndexForKey,
+} from '@/components/setup/connector-ui';
+import type { DataSourcesTab } from '@/components/setup/connector-ui';
 import { SOURCE_CATALOG } from '../types/connectors';
 import type { ConnectRequest, ConnectorMeta, SyncStatus, OAuthSetupInfo } from '../types/connectors';
 import { listConnectors, connectSource, disconnectSourceUntilComplete, getConnector, getSyncStatus, triggerSync, startServerOAuth } from '../lib/connectors-api';
 
 // ---------------------------------------------------------------------------
+// Shared styles and small pieces
+// ---------------------------------------------------------------------------
+
+/** Native select and textarea, matched to the Input primitive: the 3:1 field
+ *  border, and a focus ring in place of the outline. */
+const FIELD_CLASS =
+  'block w-full min-w-0 rounded-lg border border-line-strong bg-field px-2.5 py-1.5 text-sm text-fg outline-none transition-colors placeholder:text-fg-3 focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/40 disabled:cursor-not-allowed disabled:opacity-60';
+const LABEL_CLASS = 'mb-1 block text-footnote font-medium text-fg-2';
+const HINT_CLASS = 'text-callout text-fg-2';
+const LINK_CLASS = 'text-tint underline underline-offset-2 hover:text-tint-hover';
+const SUBPANEL_CLASS = 'rounded-lg border border-line bg-canvas p-2.5';
+const CARD_CLASS = 'rounded-xl border border-line bg-elevated p-5';
+const CODE_CLASS = 'rounded bg-canvas px-1 py-px font-mono text-fg';
+/** A full-width header button inside a `.panel`: the panel clips overflow,
+ *  so the focus outline is drawn inside the button instead of around it. */
+const PANEL_HEADER_BUTTON_CLASS =
+  'flex w-full items-center gap-3 px-3.5 py-3 text-left transition-colors hover:bg-fill-1 focus-visible:-outline-offset-2';
+
+function IconTile({ icon: Icon }: { icon: LucideIcon }) {
+  return (
+    <span
+      aria-hidden="true"
+      className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-fill-1 text-fg-2"
+    >
+      <Icon size={16} />
+    </span>
+  );
+}
+
+/** An external setup link. Opens in the system browser in the desktop app. */
+function SetupLink({ href, children, className }: { href: string; children: React.ReactNode; className?: string }) {
+  return (
+    <a
+      href={href}
+      target="_blank"
+      rel="noopener noreferrer"
+      onClick={openSetupLink}
+      className={cn(LINK_CLASS, className)}
+    >
+      {children}
+    </a>
+  );
+}
+
+/** Roving-focus tabs (WAI-ARIA tabs pattern): arrow keys, Home and End move
+ *  between tabs and select them. */
+function useTabs<T extends string>(ids: readonly T[], active: T, onChange: (id: T) => void, idPrefix: string) {
+  const refs = useRef<Array<HTMLButtonElement | null>>([]);
+  const tabId = (id: T) => `${idPrefix}-tab-${id}`;
+  const panelId = (id: T) => `${idPrefix}-panel-${id}`;
+  const tabProps = (id: T, index: number) => ({
+    ref: (element: HTMLButtonElement | null) => {
+      refs.current[index] = element;
+    },
+    id: tabId(id),
+    type: 'button' as const,
+    role: 'tab' as const,
+    'aria-selected': id === active,
+    // Only the selected tab's panel is rendered, so only it is referenced.
+    'aria-controls': id === active ? panelId(id) : undefined,
+    tabIndex: id === active ? 0 : -1,
+    onClick: () => onChange(id),
+    onKeyDown: (event: ReactKeyboardEvent<HTMLButtonElement>) => {
+      const next = tabIndexForKey(event.key, index, ids.length);
+      if (next === null) return;
+      event.preventDefault();
+      onChange(ids[next]);
+      refs.current[next]?.focus();
+    },
+  });
+  const panelProps = (id: T, { focusable = true }: { focusable?: boolean } = {}) => ({
+    id: panelId(id),
+    role: 'tabpanel' as const,
+    'aria-labelledby': tabId(id),
+    tabIndex: focusable ? 0 : undefined,
+  });
+  return { tabProps, panelProps };
+}
+
+/** Copies text and confirms it in place and to screen readers. */
+function CopyButton({ text, what, className }: { text: string; what: string; className?: string }) {
+  const [copied, setCopied] = useState(false);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => () => {
+    if (timer.current) clearTimeout(timer.current);
+  }, []);
+
+  const copy = () => {
+    Promise.resolve()
+      .then(() => navigator.clipboard.writeText(text))
+      .then(() => {
+        setCopied(true);
+        if (timer.current) clearTimeout(timer.current);
+        timer.current = setTimeout(() => setCopied(false), 2000);
+      })
+      .catch(() => {
+        toast.error('Couldn’t copy to the clipboard. Select the text and copy it instead.');
+      });
+  };
+
+  return (
+    <>
+      <Button type="button" variant="secondary" size="xs" onClick={copy} className={className}>
+        {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
+        {copied ? 'Copied' : 'Copy'}
+        <span className="sr-only"> {what}</span>
+      </Button>
+      <span role="status" className="sr-only">
+        {copied ? `${what} copied to the clipboard` : ''}
+      </span>
+    </>
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Inline connect form (reused from AgentsPage pattern)
 // ---------------------------------------------------------------------------
+
+type ConnectorField = NonNullable<ConnectorMeta['inputFields']>[number];
+
+function ConnectorFieldControl({
+  field,
+  value,
+  onChange,
+}: {
+  field: ConnectorField;
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  const id = useId();
+  const { label, placeholder } = connectorFieldLabel(field);
+  return (
+    <div>
+      <label htmlFor={id} className={LABEL_CLASS}>
+        {label}
+      </label>
+      {field.type === 'select' ? (
+        <select
+          id={id}
+          value={value || field.defaultValue || ''}
+          onChange={(e) => onChange(e.target.value)}
+          className={FIELD_CLASS}
+        >
+          {(field.options || []).map((option) => (
+            <option key={option.value} value={option.value}>{option.label}</option>
+          ))}
+        </select>
+      ) : (
+        <Input
+          id={id}
+          value={value || ''}
+          onChange={(e) => onChange(e.target.value)}
+          placeholder={placeholder}
+          type={field.type || 'text'}
+          required={field.required !== false}
+          autoComplete="off"
+          spellCheck={false}
+        />
+      )}
+    </div>
+  );
+}
 
 function InlineConnectForm({
   fields,
@@ -76,60 +255,25 @@ function InlineConnectForm({
   };
 
   return (
-    <div>
+    <form
+      className="flex flex-col gap-2"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (!submitDisabled) submit();
+      }}
+    >
       {fields.map((f) => (
-        f.type === 'select' ? (
-          <select
-            key={f.name}
-            value={inputs[f.name] || f.defaultValue || ''}
-            onChange={(e) => update(f.name, e.target.value)}
-            aria-label={f.placeholder}
-            style={{
-              width: '100%', padding: '7px 10px',
-              background: 'var(--color-bg)',
-              border: '1px solid var(--color-border)',
-              borderRadius: 4, color: 'var(--color-text)',
-              fontSize: 12, marginBottom: 6,
-              boxSizing: 'border-box',
-            }}
-          >
-            {(f.options || []).map((option) => (
-              <option key={option.value} value={option.value}>{option.label}</option>
-            ))}
-          </select>
-        ) : (
-          <input
-            key={f.name}
-            value={inputs[f.name] || ''}
-            onChange={(e) => update(f.name, e.target.value)}
-            placeholder={f.placeholder}
-            type={f.type || 'text'}
-            required={f.required !== false}
-            style={{
-              width: '100%', padding: '7px 10px',
-              background: 'var(--color-bg)',
-              border: '1px solid var(--color-border)',
-              borderRadius: 4, color: 'var(--color-text)',
-              fontSize: 12, marginBottom: 6,
-              boxSizing: 'border-box',
-            }}
-          />
-        )
+        <ConnectorFieldControl
+          key={f.name}
+          field={f}
+          value={inputs[f.name] || ''}
+          onChange={(value) => update(f.name, value)}
+        />
       ))}
-      <button
-        onClick={submit}
-        disabled={submitDisabled}
-        style={{
-          width: '100%', padding: 8,
-          background: submitDisabled ? 'var(--color-disabled-bg)' : 'var(--color-accent-purple)',
-          color: 'var(--color-on-accent)', border: 'none',
-          borderRadius: 6, fontSize: 12,
-          cursor: submitDisabled ? 'default' : 'pointer',
-        }}
-      >
-        Connect
-      </button>
-    </div>
+      <Button type="submit" size="lg" className="mt-1 w-full" disabled={submitDisabled}>
+        {loading ? 'Connecting…' : 'Connect'}
+      </Button>
+    </form>
   );
 }
 
@@ -162,6 +306,8 @@ function GenericConnectPanel({
 }) {
   const [oauthSetup, setOauthSetup] = useState<OAuthSetupInfo | null>(null);
   const [feedUrls, setFeedUrls] = useState('');
+  const feedsId = useId();
+  const feedsHintId = useId();
 
   useEffect(() => {
     if (authType !== 'oauth') return;
@@ -183,47 +329,46 @@ function GenericConnectPanel({
         .map((url) => url.trim())
         .filter(Boolean)
         .map((url) => ({ url }));
+      const saveDisabled = loading || disabled || feeds.length === 0;
       return (
-        <div>
-          <div style={{ fontSize: 12, color: 'var(--color-text-secondary)', marginBottom: 10 }}>
-            Add one RSS or Atom feed URL per line.
+        <form
+          className="flex flex-col gap-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (!saveDisabled) onConnect({ config: { feeds } });
+          }}
+        >
+          <div>
+            <label htmlFor={feedsId} className={LABEL_CLASS}>Feed URLs</label>
+            <p id={feedsHintId} className={cn(HINT_CLASS, 'mb-1.5')}>
+              Add one RSS or Atom feed URL per line.
+            </p>
+            <textarea
+              id={feedsId}
+              aria-describedby={feedsHintId}
+              value={feedUrls}
+              onChange={(event) => setFeedUrls(event.target.value)}
+              placeholder={'https://example.com/feed.xml\nhttps://example.org/rss'}
+              rows={4}
+              spellCheck={false}
+              className={cn(FIELD_CLASS, 'resize-y')}
+            />
           </div>
-          <textarea
-            value={feedUrls}
-            onChange={(event) => setFeedUrls(event.target.value)}
-            placeholder={'https://example.com/feed.xml\nhttps://example.org/rss'}
-            rows={4}
-            style={{ width: '100%', padding: '7px 10px', background: 'var(--color-bg)', border: '1px solid var(--color-border)', borderRadius: 4, color: 'var(--color-text)', fontSize: 12, marginBottom: 6, boxSizing: 'border-box' }}
-          />
-          <button
-            onClick={() => onConnect({ config: { feeds } })}
-            disabled={loading || disabled || feeds.length === 0}
-            style={{ width: '100%', padding: 8, background: loading || disabled || feeds.length === 0 ? 'var(--color-disabled-bg)' : 'var(--color-accent-purple)', color: 'var(--color-on-accent)', border: 'none', borderRadius: 6, fontSize: 12, cursor: loading || disabled || feeds.length === 0 ? 'default' : 'pointer' }}
-          >
-            {loading ? 'Connecting...' : 'Save feeds'}
-          </button>
-        </div>
+          <Button type="submit" size="lg" className="w-full" disabled={saveDisabled}>
+            {loading ? 'Connecting…' : 'Save Feeds'}
+          </Button>
+        </form>
       );
     }
     return (
-      <div>
-        <div style={{ fontSize: 12, color: 'var(--color-text-secondary)', marginBottom: 10 }}>
+      <div className="flex flex-col gap-2.5">
+        <p className={HINT_CLASS}>
           {displayName} reads data directly from this device. Grant access if
           prompted, then connect.
-        </div>
-        <button
-          onClick={() => onConnect({})}
-          disabled={loading || disabled}
-          style={{
-            width: '100%', padding: 8,
-            background: loading || disabled ? 'var(--color-disabled-bg)' : 'var(--color-accent-purple)',
-            color: 'var(--color-on-accent)', border: 'none',
-            borderRadius: 6, fontSize: 12,
-            cursor: loading || disabled ? 'default' : 'pointer',
-          }}
-        >
-          {loading ? 'Connecting...' : `Connect ${displayName}`}
-        </button>
+        </p>
+        <Button size="lg" className="w-full" onClick={() => onConnect({})} disabled={loading || disabled}>
+          {loading ? 'Connecting…' : `Connect ${displayName}`}
+        </Button>
       </div>
     );
   }
@@ -231,9 +376,9 @@ function GenericConnectPanel({
   if (authType === 'token') {
     return (
       <div>
-        <div style={{ fontSize: 12, color: 'var(--color-text-secondary)', marginBottom: 10 }}>
+        <p className={cn(HINT_CLASS, 'mb-2.5')}>
           Enter your {displayName} API token.
-        </div>
+        </p>
         <InlineConnectForm
           fields={connectorId === 'weather'
             ? [
@@ -252,24 +397,14 @@ function GenericConnectPanel({
   // auth_type === 'oauth' (default for anything else without a catalog entry)
   if (oauthSetup?.has_credentials) {
     return (
-      <div>
-        <div style={{ fontSize: 12, color: 'var(--color-text-secondary)', marginBottom: 10 }}>
+      <div className="flex flex-col gap-2.5">
+        <p className={HINT_CLASS}>
           OAuth app credentials are already configured. Continue directly to
           {oauthSetup.provider ? ` ${oauthSetup.provider}` : ' the provider'} sign-in.
-        </div>
-        <button
-          onClick={onOAuthStart}
-          disabled={loading || disabled}
-          style={{
-            width: '100%', padding: 8,
-            background: loading || disabled ? 'var(--color-disabled-bg)' : 'var(--color-accent-purple)',
-            color: 'var(--color-on-accent)', border: 'none',
-            borderRadius: 6, fontSize: 12,
-            cursor: loading || disabled ? 'default' : 'pointer',
-          }}
-        >
-          {loading ? 'Connecting...' : `Continue with ${oauthSetup.provider || displayName}`}
-        </button>
+        </p>
+        <Button size="lg" className="w-full" onClick={onOAuthStart} disabled={loading || disabled}>
+          {loading ? 'Connecting…' : `Continue with ${oauthSetup.provider || displayName}`}
+        </Button>
       </div>
     );
   }
@@ -277,28 +412,17 @@ function GenericConnectPanel({
   return (
     <div>
       {oauthSetup && !oauthSetup.has_credentials && (
-        <div style={{
-          background: 'var(--color-bg)',
-          border: '1px solid var(--color-border)',
-          borderRadius: 6, padding: 10, marginBottom: 10,
-        }}>
-          <div style={{ color: 'var(--color-accent-purple)', fontSize: 10, fontWeight: 600, marginBottom: 3 }}>
-            SETUP REQUIRED
-          </div>
-          <div style={{ fontSize: 12, marginBottom: 6 }}>{oauthSetup.setup_hint}</div>
-          <a
-            href={oauthSetup.setup_url}
-            target="_blank"
-            rel="noopener noreferrer"
-            style={{ color: 'var(--color-accent)', fontSize: 11, textDecoration: 'underline' }}
-          >
-            Open developer dashboard &rarr;
-          </a>
+        <div className={cn(SUBPANEL_CLASS, 'mb-2.5')}>
+          <p className="mb-0.5 text-footnote font-semibold text-fg-2">Setup required</p>
+          <p className="mb-1.5 text-callout text-fg">{oauthSetup.setup_hint}</p>
+          <SetupLink href={oauthSetup.setup_url} className="text-footnote">
+            Open developer dashboard <span aria-hidden="true">→</span>
+          </SetupLink>
         </div>
       )}
-      <div style={{ fontSize: 12, color: 'var(--color-text-secondary)', marginBottom: 10 }}>
+      <p className={cn(HINT_CLASS, 'mb-2.5')}>
         Paste the Client ID and Client Secret from the app you created above.
-      </div>
+      </p>
       <InlineConnectForm
         fields={[
           { name: 'email', placeholder: 'Client ID', type: 'text' },
@@ -318,14 +442,78 @@ function GenericConnectPanel({
 
 const ACCEPTED_EXTENSIONS = '.txt,.md,.pdf,.docx,.csv';
 
+const UPLOAD_TABS = [
+  { id: 'paste', label: 'Paste Text' },
+  { id: 'upload', label: 'Upload Files' },
+] as const;
+type UploadTab = (typeof UPLOAD_TABS)[number]['id'];
+const UPLOAD_TAB_IDS: readonly UploadTab[] = UPLOAD_TABS.map((t) => t.id);
+
+/** What an upload changes on the form. */
+export interface UploadFormControls {
+  setResult: (text: string) => void;
+  setError: (text: string) => void;
+  /** Empties the fields the upload sent. */
+  clear: () => void;
+}
+
+function countOf(count: number, noun: string): string {
+  return `${count} ${noun}${count === 1 ? '' : 's'}`;
+}
+
+function uploadErrorMessage(err: unknown, fallback: string): string {
+  return err instanceof Error && err.message ? err.message : fallback;
+}
+
+/** Adds pasted text to the knowledge base. Resolves to whether it was added. */
+export async function submitPastedText(
+  title: string,
+  content: string,
+  form: UploadFormControls,
+): Promise<boolean> {
+  try {
+    const data = await ingestText(title.trim(), content);
+    form.setResult(`Added ${countOf(data.chunks_added, 'chunk')} to the knowledge base.`);
+    form.clear();
+    return true;
+  } catch (err) {
+    form.setError(uploadErrorMessage(err, 'Couldn’t add the text. Check that the ALP server is running, then try again.'));
+    return false;
+  }
+}
+
+/** Uploads files to the knowledge base. Resolves to whether they were added. */
+export async function submitFiles(
+  files: File[],
+  title: string,
+  form: UploadFormControls,
+): Promise<boolean> {
+  try {
+    const data = await ingestFiles(files, title.trim() || undefined);
+    form.setResult(`Added ${countOf(data.chunks_added, 'chunk')} from ${countOf(files.length, 'file')}.`);
+    form.clear();
+    return true;
+  } catch (err) {
+    form.setError(uploadErrorMessage(
+      err,
+      'Couldn’t upload the files. Check that they are .txt, .md, .pdf, .docx or .csv, then try again.',
+    ));
+    return false;
+  }
+}
+
 function UploadForm({ onDone }: { onDone?: () => void }) {
-  const [tab, setTab] = useState<'paste' | 'upload'>('paste');
+  const [tab, setTab] = useState<UploadTab>('paste');
   const [title, setTitle] = useState('');
   const [content, setContent] = useState('');
   const [files, setFiles] = useState<File[]>([]);
+  // A file input keeps its selection until it remounts, so a new key clears it.
+  const [filePickerKey, setFilePickerKey] = useState(0);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState('');
   const [error, setError] = useState('');
+  const baseId = useId();
+  const tabs = useTabs(UPLOAD_TAB_IDS, tab, setTab, `${baseId}-upload`);
 
   const handlePaste = async () => {
     if (!content.trim()) return;
@@ -333,22 +521,15 @@ function UploadForm({ onDone }: { onDone?: () => void }) {
     setError('');
     setResult('');
     try {
-      const res = await fetch(`${getBase()}/v1/connectors/upload/ingest`, {
-        method: 'POST',
-        headers: authHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ title: title.trim(), content }),
+      const added = await submitPastedText(title, content, {
+        setResult,
+        setError,
+        clear: () => {
+          setTitle('');
+          setContent('');
+        },
       });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({ detail: res.statusText }));
-        throw new Error(err.detail || `Upload failed: ${res.status}`);
-      }
-      const data = await res.json();
-      setResult(`Added ${data.chunks_added} chunk${data.chunks_added !== 1 ? 's' : ''} to knowledge base`);
-      setTitle('');
-      setContent('');
-      onDone?.();
-    } catch (err: any) {
-      setError(err.message || 'Upload failed');
+      if (added) onDone?.();
     } finally {
       setBusy(false);
     }
@@ -360,140 +541,115 @@ function UploadForm({ onDone }: { onDone?: () => void }) {
     setError('');
     setResult('');
     try {
-      const formData = new FormData();
-      for (const f of files) formData.append('files', f);
-      if (title.trim()) formData.append('title', title.trim());
-
-      const res = await fetch(`${getBase()}/v1/connectors/upload/ingest/files`, {
-        method: 'POST',
-        headers: authHeaders(),
-        body: formData,
+      const added = await submitFiles(files, title, {
+        setResult,
+        setError,
+        clear: () => {
+          setFiles([]);
+          setTitle('');
+          setFilePickerKey((key) => key + 1);
+        },
       });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({ detail: res.statusText }));
-        throw new Error(err.detail || `Upload failed: ${res.status}`);
-      }
-      const data = await res.json();
-      setResult(`Added ${data.chunks_added} chunk${data.chunks_added !== 1 ? 's' : ''} from ${files.length} file${files.length !== 1 ? 's' : ''}`);
-      setFiles([]);
-      setTitle('');
-      onDone?.();
-    } catch (err: any) {
-      setError(err.message || 'Upload failed');
+      if (added) onDone?.();
     } finally {
       setBusy(false);
     }
   };
 
-  const tabStyle = (active: boolean): React.CSSProperties => ({
-    flex: 1, padding: '6px 0', textAlign: 'center',
-    fontSize: 12, fontWeight: 600, cursor: 'pointer',
-    background: active ? 'var(--color-accent-purple)' : 'transparent',
-    color: active ? 'white' : 'var(--color-text-secondary)',
-    border: 'none', borderRadius: 4,
-  });
-
-  const inputStyle: React.CSSProperties = {
-    width: '100%', padding: '7px 10px',
-    background: 'var(--color-bg)',
-    border: '1px solid var(--color-border)',
-    borderRadius: 4, color: 'var(--color-text)',
-    fontSize: 12, marginBottom: 6,
-    boxSizing: 'border-box' as const,
-  };
-
   return (
     <div>
-      {/* Tab bar */}
-      <div style={{ display: 'flex', gap: 4, marginBottom: 10,
-        background: 'var(--color-bg)', borderRadius: 6, padding: 2 }}>
-        <button style={tabStyle(tab === 'paste')} onClick={() => setTab('paste')}>
-          Paste Text
-        </button>
-        <button style={tabStyle(tab === 'upload')} onClick={() => setTab('upload')}>
-          Upload Files
-        </button>
+      <div
+        role="tablist"
+        aria-label="Add content"
+        className="mb-2.5 flex gap-1 rounded-lg bg-fill-1 p-0.5"
+      >
+        {UPLOAD_TABS.map((t, index) => {
+          const active = tab === t.id;
+          return (
+            <button
+              key={t.id}
+              {...tabs.tabProps(t.id, index)}
+              className={cn(
+                'flex-1 rounded-md py-1.5 text-center text-callout font-semibold transition-colors',
+                active ? 'bg-elevated text-fg shadow-sm' : 'text-fg-2 hover:text-fg',
+              )}
+            >
+              {t.label}
+            </button>
+          );
+        })}
       </div>
 
-      {/* Title input (shared) */}
-      <input
-        value={title}
-        onChange={(e) => setTitle(e.target.value)}
-        placeholder="Title (optional)"
-        style={inputStyle}
-      />
-
-      {tab === 'paste' && (
-        <>
-          <textarea
-            value={content}
-            onChange={(e) => setContent(e.target.value)}
-            placeholder="Paste your text here..."
-            rows={6}
-            style={{
-              ...inputStyle,
-              resize: 'vertical',
-              fontFamily: 'inherit',
-              minHeight: 100,
-            }}
+      <div {...tabs.panelProps(tab, { focusable: false })} className="flex flex-col gap-2">
+        <div>
+          <label htmlFor={`${baseId}-title`} className={LABEL_CLASS}>Title (optional)</label>
+          <Input
+            id={`${baseId}-title`}
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
           />
-          <button
-            onClick={handlePaste}
-            disabled={busy || !content.trim()}
-            style={{
-              width: '100%', padding: 8,
-              background: busy || !content.trim() ? 'var(--color-disabled-bg)' : 'var(--color-accent-purple)',
-              color: 'var(--color-on-accent)', border: 'none',
-              borderRadius: 6, fontSize: 12, cursor: 'pointer',
-            }}
-          >
-            {busy ? 'Adding...' : 'Add to Knowledge Base'}
-          </button>
-        </>
-      )}
+        </div>
 
-      {tab === 'upload' && (
-        <>
-          <input
-            type="file"
-            multiple
-            accept={ACCEPTED_EXTENSIONS}
-            onChange={(e) => {
-              const selected = Array.from(e.target.files || []);
-              setFiles(selected);
-            }}
-            style={{ ...inputStyle, padding: 6 }}
-          />
-          {files.length > 0 && (
-            <div style={{ fontSize: 11, color: 'var(--color-text-secondary)', marginBottom: 6 }}>
-              {files.map((f) => f.name).join(', ')}
+        {tab === 'paste' && (
+          <>
+            <div>
+              <label htmlFor={`${baseId}-text`} className={LABEL_CLASS}>Text</label>
+              <textarea
+                id={`${baseId}-text`}
+                value={content}
+                onChange={(e) => setContent(e.target.value)}
+                placeholder="Paste your text here…"
+                rows={6}
+                className={cn(FIELD_CLASS, 'min-h-[100px] resize-y')}
+              />
             </div>
-          )}
-          <button
-            onClick={handleUpload}
-            disabled={busy || files.length === 0}
-            style={{
-              width: '100%', padding: 8,
-              background: busy || files.length === 0 ? 'var(--color-disabled-bg)' : 'var(--color-accent-purple)',
-              color: 'var(--color-on-accent)', border: 'none',
-              borderRadius: 6, fontSize: 12, cursor: 'pointer',
-            }}
-          >
-            {busy ? 'Uploading...' : 'Upload & Index'}
-          </button>
-        </>
-      )}
+            <Button size="lg" className="w-full" onClick={handlePaste} disabled={busy || !content.trim()}>
+              {busy ? 'Adding…' : 'Add to Knowledge Base'}
+            </Button>
+          </>
+        )}
 
-      {result && (
-        <div style={{ fontSize: 12, color: 'var(--color-success)', marginTop: 8 }}>
-          {result}
+        {tab === 'upload' && (
+          <>
+            <div>
+              <label htmlFor={`${baseId}-files`} className={LABEL_CLASS}>Files</label>
+              <Input
+                key={filePickerKey}
+                id={`${baseId}-files`}
+                type="file"
+                multiple
+                accept={ACCEPTED_EXTENSIONS}
+                aria-describedby={`${baseId}-files-hint`}
+                onChange={(e) => {
+                  const selected = Array.from(e.target.files || []);
+                  setFiles(selected);
+                }}
+                className="h-auto py-1"
+              />
+              <p id={`${baseId}-files-hint`} className="mt-1 text-footnote text-fg-3">
+                .txt, .md, .pdf, .docx or .csv
+              </p>
+            </div>
+            {files.length > 0 && (
+              <p className="text-footnote text-fg-2">
+                {files.map((f) => f.name).join(', ')}
+              </p>
+            )}
+            <Button size="lg" className="w-full" onClick={handleUpload} disabled={busy || files.length === 0}>
+              {busy ? 'Uploading…' : 'Upload & Index'}
+            </Button>
+          </>
+        )}
+
+        <div role="status">
+          {result && <p className="text-callout text-positive">{result}</p>}
         </div>
-      )}
-      {error && (
-        <div style={{ fontSize: 12, color: 'var(--color-error)', marginTop: 8 }}>
-          {error}
-        </div>
-      )}
+        {error && (
+          <p role="alert" className="text-callout text-danger">
+            {error}
+          </p>
+        )}
+      </div>
     </div>
   );
 }
@@ -522,10 +678,7 @@ const iconMap: Record<string, LucideIcon> = {
   upload: Upload,
 };
 
-const IconFor = ({ id, size = 18 }: { id: string; size?: number }) => {
-  const Ico = iconMap[id] ?? Link2;
-  return <Ico size={size} />;
-};
+const SourceIcon = ({ id }: { id: string }) => <IconTile icon={iconMap[id] ?? Link2} />;
 
 // The Gmail card unifies the OAuth (`gmail`) and IMAP (`gmail_imap`) backend
 // connectors — both should resolve to the gmail_imap catalog entry so the
@@ -550,48 +703,34 @@ function GmailOAuthAdvanced({
   onConnect: (req: ConnectRequest) => void;
 }) {
   const [open, setOpen] = useState(false);
+  const regionId = useId();
   return (
-    <div style={{ marginTop: 12 }}>
+    <div className="mt-3">
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}
         disabled={disabled}
-        style={{
-          background: 'transparent',
-          border: 'none',
-          padding: 0,
-          fontSize: 11,
-          color: 'var(--color-text-tertiary)',
-          cursor: disabled ? 'default' : 'pointer',
-          opacity: disabled ? 0.5 : 1,
-          textDecoration: 'underline',
-        }}
+        aria-expanded={open}
+        aria-controls={open ? regionId : undefined}
+        className="inline-flex items-center gap-1 rounded text-footnote text-fg-2 underline underline-offset-2 hover:text-fg disabled:cursor-default disabled:opacity-50"
       >
-        {open ? 'Hide advanced' : 'Advanced: Connect with Google OAuth'}
+        <ChevronRight
+          aria-hidden="true"
+          size={12}
+          className={cn('transition-transform', open && 'rotate-90')}
+        />
+        Advanced: Connect with Google OAuth
       </button>
       {open && (
-        <div
-          style={{
-            marginTop: 8,
-            padding: 10,
-            background: 'var(--color-bg)',
-            border: '1px solid var(--color-border)',
-            borderRadius: 6,
-          }}
-        >
-          <div style={{ fontSize: 11, color: 'var(--color-text-tertiary)', marginBottom: 8 }}>
+        <div id={regionId} className={cn(SUBPANEL_CLASS, 'mt-2')}>
+          <p className="mb-2 text-footnote text-fg-2">
             For developers with an existing Google Cloud project. Enable the
             Gmail API and create a Desktop OAuth client at{' '}
-            <a
-              href="https://console.cloud.google.com/apis/credentials"
-              target="_blank"
-              rel="noopener noreferrer"
-              style={{ color: 'var(--color-accent)', textDecoration: 'underline' }}
-            >
-              Google Cloud Credentials →
-            </a>{' '}
-            then paste the Client ID and Client Secret below.
-          </div>
+            <SetupLink href="https://console.cloud.google.com/apis/credentials">
+              Google Cloud Credentials
+            </SetupLink>
+            , then paste the Client ID and Client Secret below.
+          </p>
           <InlineConnectForm
             fields={[
               { name: 'email', placeholder: 'Client ID', type: 'text' },
@@ -602,6 +741,52 @@ function GmailOAuthAdvanced({
             onSubmit={onConnect}
           />
         </div>
+      )}
+    </div>
+  );
+}
+
+/** Numbered setup steps from a catalog entry. */
+function SetupSteps({ steps }: { steps: NonNullable<ConnectorMeta['steps']> }) {
+  return (
+    <ol className="mb-2 flex flex-col gap-2">
+      {steps.map((step, i) => (
+        <li key={i} className={SUBPANEL_CLASS}>
+          <p className="mb-0.5 text-footnote font-semibold text-fg-3">Step {i + 1}</p>
+          <p className={cn('text-callout text-fg', step.url && 'mb-1')}>{step.label}</p>
+          {step.url && (
+            <SetupLink href={step.url} className="text-footnote">
+              {/* Some catalog labels already end in an arrow. */}
+              {(step.urlLabel || 'Open').replace(/\s*→\s*$/, '')} <span aria-hidden="true">→</span>
+            </SetupLink>
+          )}
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+/** Connection progress. The live region stays mounted so the first stage is
+ *  announced too. The bar is a staged estimate, so it is hidden from
+ *  assistive technology; the stage text carries the meaning. */
+function ConnectProgress({ stage, showBar }: { stage: string; showBar: boolean }) {
+  return (
+    <div role="status" className={stage ? 'mt-2' : undefined}>
+      {stage && (
+        <>
+          <p className="flex items-center gap-1.5 text-callout text-fg-2">
+            <Loader2 aria-hidden="true" size={12} className="animate-spin text-tint" />
+            {stage}
+          </p>
+          {showBar && (
+            <div aria-hidden="true" className="mt-1.5 h-[3px] overflow-hidden rounded-full bg-fill-2">
+              <div
+                className="h-full rounded-full bg-tint transition-[width] duration-500"
+                style={{ width: stage.includes('Sync') ? '75%' : stage.includes('Connected') ? '50%' : '25%' }}
+              />
+            </div>
+          )}
+        </>
       )}
     </div>
   );
@@ -651,6 +836,7 @@ export function SyncStatusDisplay({
   sync,
   unitLabel,
   connectorId,
+  sourceName,
   disabled = false,
   onSyncTriggered,
 }: {
@@ -658,6 +844,9 @@ export function SyncStatusDisplay({
   sync: SyncStatus | undefined;
   unitLabel: string;
   connectorId: string;
+  /** Completes the sync button's accessible name ("Sync Now Gmail"), so
+   *  several cards on one page stay distinguishable. */
+  sourceName?: string;
   disabled?: boolean;
   onSyncTriggered: () => void;
 }) {
@@ -672,46 +861,42 @@ export function SyncStatusDisplay({
       await triggerSync(connectorId);
       onSyncTriggered();
     } catch (err: any) {
-      setSyncError(err.message || 'Sync failed');
+      setSyncError(err.message || 'Couldn’t start the sync. Check that the ALP server is running, then try again.');
     } finally {
       setSyncing(false);
     }
   };
+
+  const nameSuffix = sourceName ? <span className="sr-only"> {sourceName}</span> : null;
 
   // Disconnect cleanup only begins after the active sync worker exits. Keep
   // every competing lifecycle action unavailable while the backend reports
   // this transitional state; the disconnect handler retries automatically.
   if (sync?.state === 'stopping') {
     return (
-      <div>
-        <div style={{ fontSize: 12, color: 'var(--color-warning)', marginBottom: 4 }}>
+      <div role="status" className="mt-0.5">
+        <p className="mb-1 text-callout text-caution">
           Disconnect pending — waiting for the active sync to stop.
-        </div>
-        <div style={{ fontSize: 10.5, color: 'var(--color-text-tertiary)' }}>
+        </p>
+        <p className="text-footnote text-fg-3">
           Indexed data will be cleaned up before this source disconnects.
-        </div>
+        </p>
       </div>
     );
   }
 
-  // Error state
+  // Error state. It arrives from background polling, so it is announced
+  // politely rather than interrupting whatever the person is doing.
   if (sync?.error) {
     return (
-      <div>
-        <div style={{ fontSize: 12, color: 'var(--color-error)', marginBottom: 4 }}>
-          Error: {sync.error}
-        </div>
-        <button
-          onClick={handleSync}
-          disabled={syncing || disabled}
-          style={{
-            fontSize: 10, padding: '2px 10px',
-            background: 'var(--color-accent-purple)', color: 'var(--color-on-accent)',
-            border: 'none', borderRadius: 3,
-            cursor: syncing || disabled ? 'default' : 'pointer', fontWeight: 600,
-            opacity: syncing || disabled ? 0.5 : 1,
-          }}
-        >{syncing ? 'Retrying...' : 'Retry Sync'}</button>
+      <div className="mt-0.5">
+        <p role="status" className="mb-1.5 text-callout text-danger">
+          Sync failed: {sync.error}
+        </p>
+        <Button size="xs" onClick={handleSync} disabled={syncing || disabled}>
+          {syncing ? 'Retrying…' : 'Retry Sync'}
+          {nameSuffix}
+        </Button>
       </div>
     );
   }
@@ -729,26 +914,40 @@ export function SyncStatusDisplay({
   const isComplete =
     totalIndexed > 0 && itemsTotal > 0 && totalIndexed >= itemsTotal;
 
-  // Actively syncing — single status line + reassurance line.
+  // Actively syncing — status line, a determinate bar when the total is
+  // known, and a reassurance line.
   if (sync?.state === 'syncing' || syncing) {
     const rangeLabel = backlogRange ?? 'building corpus';
+    const progress = syncProgress(totalIndexed, itemsTotal);
     return (
-      <div>
-        <div style={{ fontSize: 11, color: 'var(--color-warning)', marginBottom: 4 }}>
+      <div className="mt-0.5">
+        <p className="mb-1 text-footnote text-fg-2">
           Indexed{' '}
-          <span key={totalIndexed} className="sync-bump">
+          <span key={totalIndexed} className="sync-bump font-medium text-fg tabular-nums">
             {totalIndexed.toLocaleString()} {unitLabel}
           </span>{' '}
-          <span style={{ color: 'var(--color-text-tertiary)' }}>
-            ({rangeLabel})
-          </span>{' '}
-          <span style={{ color: 'var(--color-text-tertiary)' }}>
-            · Still indexing…
-          </span>
-        </div>
-        <div style={{ fontSize: 10.5, color: 'var(--color-text-tertiary)' }}>
+          <span className="text-fg-3">({rangeLabel})</span>{' '}
+          <span className="text-fg-3">· Still indexing…</span>
+        </p>
+        {progress && (
+          <div
+            role="progressbar"
+            aria-label={sourceName ? `${sourceName} sync progress` : 'Sync progress'}
+            aria-valuemin={0}
+            aria-valuemax={progress.max}
+            aria-valuenow={progress.value}
+            aria-valuetext={`${progress.value.toLocaleString()} of ${progress.max.toLocaleString()} ${unitLabel}`}
+            className="mb-1 h-1 max-w-xs overflow-hidden rounded-full bg-fill-2"
+          >
+            <div
+              className="h-full rounded-full bg-tint transition-[width] duration-500"
+              style={{ width: `${progress.percent}%` }}
+            />
+          </div>
+        )}
+        <p className="text-footnote text-fg-3">
           Deep Research available now · results improve as more {unitLabel} are indexed
-        </div>
+        </p>
       </div>
     );
   }
@@ -761,39 +960,26 @@ export function SyncStatusDisplay({
       ? 'complete inbox'
       : backlogRange;
     return (
-      <div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <span style={{ fontSize: 12, color: 'var(--color-success)' }}>
+      <div className="mt-0.5">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <p className="text-callout text-positive">
             Indexed {totalIndexed.toLocaleString()} {unitLabel}
             {rangeLabel && (
-              <span style={{ color: 'var(--color-text-tertiary)' }}>
-                {' '}({rangeLabel})
-              </span>
+              <span className="text-fg-3">{' '}({rangeLabel})</span>
             )}
             {lastSyncLabel && (
-              <span style={{ color: 'var(--color-text-tertiary)' }}>
-                {' · '}Last synced {lastSyncLabel}
-              </span>
+              <span className="text-fg-3">{' · '}Last synced {lastSyncLabel}</span>
             )}
-          </span>
-          <button
-            onClick={handleSync}
-            disabled={syncing || disabled}
-            style={{
-              fontSize: 9, padding: '1px 6px',
-              background: 'transparent',
-              color: 'var(--color-text-tertiary)',
-              border: '1px solid var(--color-border)',
-              borderRadius: 3,
-              cursor: syncing || disabled ? 'default' : 'pointer',
-              opacity: syncing || disabled ? 0.5 : 1,
-            }}
-          >{syncing ? '...' : 'Re-sync'}</button>
+          </p>
+          <Button variant="outline" size="xs" onClick={handleSync} disabled={syncing || disabled}>
+            {syncing ? 'Syncing…' : 'Sync Now'}
+            {nameSuffix}
+          </Button>
         </div>
         {syncError && (
-          <div style={{ fontSize: 11, color: 'var(--color-error)', marginTop: 4 }}>
+          <p role="alert" className="mt-1 text-footnote text-danger">
             {syncError}
-          </div>
+          </p>
         )}
       </div>
     );
@@ -802,37 +988,56 @@ export function SyncStatusDisplay({
   // Connected but nothing ever ingested. Mirror the original copy.
   const hasSynced = sync?.last_sync != null;
   return (
-    <div>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-        <span style={{ fontSize: 12, color: 'var(--color-text-tertiary)' }}>
+    <div className="mt-0.5">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <p className="text-callout text-fg-3">
           {hasSynced
-            ? `Synced — 0 ${unitLabel} found`
+            ? `Synced — no ${unitLabel} found`
             : 'Connected — not synced yet'}
-        </span>
-        <button
-          onClick={handleSync}
-          disabled={syncing || disabled}
-          style={{
-            fontSize: 10, padding: '2px 10px',
-            background: 'var(--color-accent-purple)', color: 'var(--color-on-accent)',
-            border: 'none', borderRadius: 3,
-            cursor: syncing || disabled ? 'default' : 'pointer', fontWeight: 600,
-            opacity: syncing || disabled ? 0.5 : 1,
-          }}
-        >{syncing ? 'Syncing...' : hasSynced ? 'Re-sync' : 'Sync Now'}</button>
+        </p>
+        <Button variant="outline" size="xs" onClick={handleSync} disabled={syncing || disabled}>
+          {syncing ? 'Syncing…' : 'Sync Now'}
+          {nameSuffix}
+        </Button>
       </div>
       {hasSynced && connectorId === 'slack' && (
-        <div style={{ fontSize: 10, color: 'var(--color-text-tertiary)', marginTop: 4 }}>
-          Tip: invite the bot to channels with /invite @ALP, then re-sync
-        </div>
+        <p className="mt-1 text-footnote text-fg-3">
+          Tip: invite the bot to channels with /invite @ALP, then sync again.
+        </p>
       )}
       {syncError && (
-        <div style={{ fontSize: 11, color: 'var(--color-error)', marginTop: 4 }}>
+        <p role="alert" className="mt-1 text-footnote text-danger">
           {syncError}
-        </div>
+        </p>
       )}
     </div>
   );
+}
+
+/** How each Gmail connector signs in. Both index into the one `gmail` source. */
+const GMAIL_SIGN_IN: Record<string, { partner: string; method: string }> = {
+  gmail: { partner: 'gmail_imap', method: 'Google OAuth' },
+  gmail_imap: { partner: 'gmail', method: 'an app password' },
+};
+
+/** What the disconnect confirmation promises. The server clears the saved
+ *  credentials and purges the indexed content, except content that another
+ *  connected connector also owns (connectors_router.py). Gmail OAuth and
+ *  Gmail IMAP share their source, so while the other one is connected the
+ *  mail stays. `connectedIds` lists every connected backend connector,
+ *  including the Gmail one the page folds into a single card. */
+export function disconnectDescription(
+  connectorId: string,
+  name: string,
+  unit: string,
+  connectedIds: readonly string[],
+): string {
+  const gmail = GMAIL_SIGN_IN[connectorId];
+  if (gmail && connectedIds.includes(gmail.partner)) {
+    const kept = GMAIL_SIGN_IN[gmail.partner].method;
+    return `ALP removes the saved ${name} connection that uses ${gmail.method}. ${name} stays connected with ${kept}, so the ${unit} ALP indexed stay. To delete them, disconnect ${name} again. Nothing changes in ${name} itself.`;
+  }
+  return `ALP deletes the ${unit} it indexed from ${name}, and its saved connection details. Nothing changes in ${name} itself. You can connect again later, but indexing starts over.`;
 }
 
 function DataSourcesSection() {
@@ -846,6 +1051,11 @@ function DataSourcesSection() {
   const [disconnectingId, setDisconnectingId] = useState<string | null>(null);
   const [disconnectError, setDisconnectError] = useState<{ id: string; message: string } | null>(null);
   const disconnectAbortRef = useRef<AbortController | null>(null);
+  // The source a disconnect confirmation is open for. Kept after the dialog
+  // closes so its text does not change during the closing animation.
+  const [disconnectTarget, setDisconnectTarget] = useState<{ id: string; name: string; description: string } | null>(null);
+  const [confirmDisconnectOpen, setConfirmDisconnectOpen] = useState(false);
+  const headingId = useId();
 
   const loadConnectors = useCallback(async () => {
     try {
@@ -937,7 +1147,9 @@ function DataSourcesSection() {
       if (!(err instanceof DOMException && err.name === 'AbortError')) {
         setDisconnectError({
           id,
-          message: err instanceof Error ? err.message : 'Disconnect failed',
+          message: err instanceof Error && err.message
+            ? err.message
+            : 'Check that the ALP server is running, then try again.',
         });
       }
     } finally {
@@ -952,7 +1164,7 @@ function DataSourcesSection() {
     if (loading || disconnectAbortRef.current) return;
     setLoading(true);
     setConnectingId(id);
-    setConnectStage('Connecting...');
+    setConnectStage('Connecting…');
     setConnectError('');
     try {
       const resp = req === null ? null : await connectSource(id, req);
@@ -964,11 +1176,11 @@ function DataSourcesSection() {
       // and wait for the callback to flip the connector to connected. Without
       // this the connector would stay "pending" forever — the exact #512 bug.
       if (req === null || resp?.status === 'oauth_required') {
-        setConnectStage('Opening provider sign-in...');
+        setConnectStage('Opening the sign-in page…');
         await startServerOAuth(id, resp?.oauth_start);
       }
 
-      setConnectStage('Connected! Starting sync...');
+      setConnectStage('Connected. Starting the first sync…');
 
       // Wait for connector to show as connected
       for (let i = 0; i < 20; i++) {
@@ -985,11 +1197,11 @@ function DataSourcesSection() {
           })));
           break;
         }
-        setConnectStage(i < 5 ? 'Authenticating...' : 'Waiting for connection...');
+        setConnectStage(i < 5 ? 'Authenticating…' : 'Waiting for the connection…');
       }
 
       // Trigger sync
-      setConnectStage('Syncing data...');
+      setConnectStage('Syncing data…');
       try {
         await triggerSync(id);
       } catch { /* sync may already be running */ }
@@ -1000,9 +1212,9 @@ function DataSourcesSection() {
       loadConnectors();
       loadSyncStatuses();
     } catch (err: any) {
-      let errorMsg = err.message || 'Connection failed';
+      let errorMsg = err.message || 'Couldn’t connect. Check the details you entered, then try again.';
       if (id === 'gmail_imap' && (errorMsg.includes('auth') || errorMsg.includes('credentials') || errorMsg.includes('LOGIN'))) {
-        errorMsg = 'Invalid credentials — make sure you\'re using an App Password (16 characters), not your regular Gmail password.';
+        errorMsg = 'Gmail didn’t accept the sign-in. Use a 16-character app password, not your regular Gmail password.';
       }
       setConnectError(errorMsg);
       setConnectStage('');
@@ -1049,20 +1261,16 @@ function DataSourcesSection() {
   if (isFirstLoad) {
     return (
       <div className="flex flex-col gap-5">
-        <section>
-          <div className="hud-label mb-2" style={{ color: 'var(--color-text-tertiary)' }}>
+        <section aria-busy="true">
+          <p role="status" className="panel-label mb-2">
             Loading sources…
-          </div>
-          <div className="flex flex-col gap-2">
+          </p>
+          <div aria-hidden="true" className="flex flex-col gap-2">
             {[0, 1, 2, 3].map((i) => (
               <div
                 key={i}
-                className="hud-panel data-skeleton"
-                style={{
-                  padding: '14px 18px',
-                  height: 60,
-                  opacity: 0.6 - i * 0.08,
-                }}
+                className="panel data-skeleton h-[60px]"
+                style={{ opacity: 0.6 - i * 0.08 }}
               />
             ))}
           </div>
@@ -1075,156 +1283,131 @@ function DataSourcesSection() {
     <div className="flex flex-col gap-5">
       {/* Connected sources */}
       {connected.length > 0 && (
-        <section>
-          <div className="hud-label mb-2 flex items-center gap-2">
-            <span style={{ display: 'inline-block', width: 6, height: 6, borderRadius: 999, background: 'var(--color-success)' }} />
+        <section aria-labelledby={`${headingId}-connected`}>
+          <h2 id={`${headingId}-connected`} className="panel-label mb-2 flex items-center gap-2">
+            <span aria-hidden="true" className="inline-block size-1.5 rounded-full bg-positive" />
             Connected · {connected.length}
-          </div>
-          <div className="flex flex-col gap-2">
+          </h2>
+          <ul className="flex flex-col gap-2">
           {connected.map((c) => {
             const meta = metaFor(c.connector_id);
+            const name = meta?.display_name ?? c.display_name;
             const unit = meta?.unitLabel || 'items';
             const sync = syncStatuses[c.connector_id];
             const hasError = !!sync?.error;
+            const isStopping = sync?.state === 'stopping';
             return (
-              <div
+              <li
                 key={c.connector_id}
-                className="hud-panel"
-                style={{
-                  borderColor: hasError
-                    ? 'color-mix(in srgb, var(--color-error) 28%, transparent)'
-                    : 'var(--color-border)',
-                }}
+                className={cn('panel flex items-center gap-3.5 px-4 py-3.5', hasError && 'border-danger/30')}
               >
-                <div style={{
-                  padding: '14px 18px',
-                  display: 'flex', alignItems: 'center', gap: 14,
-                }}>
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <div className="font-semibold" style={{ fontSize: 14, fontWeight: 600, color: 'var(--color-text)' }}>
-                      {meta?.display_name ?? c.display_name}
-                    </div>
-                    <SyncStatusDisplay
-                      chunks={c.chunks}
-                      sync={sync}
-                      unitLabel={unit}
-                      connectorId={c.connector_id}
-                      disabled={connectorActionsBusy}
-                      onSyncTriggered={loadConnectors}
-                    />
-                    {disconnectError?.id === c.connector_id && (
-                      <div style={{ fontSize: 11, color: 'var(--color-error)', marginTop: 4 }}>
-                        Disconnect failed: {disconnectError.message}
-                      </div>
-                    )}
-                  </div>
-                  <button
-                    onClick={() => handleDisconnect(c.connector_id)}
+                <SourceIcon id={c.connector_id} />
+                <div className="min-w-0 flex-1">
+                  <h3 className="text-sm font-semibold text-fg">{name}</h3>
+                  <SyncStatusDisplay
+                    chunks={c.chunks}
+                    sync={sync}
+                    unitLabel={unit}
+                    connectorId={c.connector_id}
+                    sourceName={name}
                     disabled={connectorActionsBusy}
-                    className="hud-label"
-                    style={{
-                      padding: '6px 12px',
-                      background: 'transparent',
-                      color: 'var(--color-text-secondary)',
-                      border: '1px solid var(--color-border)',
-                      borderRadius: 4,
-                      cursor: connectorActionsBusy ? 'default' : 'pointer',
-                      letterSpacing: '0.15em',
-                      opacity: connectorActionsBusy ? 0.5 : 1,
-                    }}
-                  >
-                    {disconnectingId === c.connector_id
-                      ? sync?.state === 'stopping' ? 'Cleaning up…' : 'Disconnecting…'
-                      : sync?.state === 'stopping' ? 'Finish disconnect' : 'Disconnect'}
-                  </button>
+                    onSyncTriggered={loadConnectors}
+                  />
+                  {disconnectError?.id === c.connector_id && (
+                    <p role="alert" className="mt-1 text-footnote text-danger">
+                      Couldn’t disconnect {name}. {disconnectError.message}
+                    </p>
+                  )}
                 </div>
-              </div>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={connectorActionsBusy}
+                  onClick={() => {
+                    // A pending disconnect was already confirmed; finishing it
+                    // only retries the cleanup.
+                    if (isStopping) {
+                      void handleDisconnect(c.connector_id);
+                      return;
+                    }
+                    setDisconnectTarget({
+                      id: c.connector_id,
+                      name,
+                      description: disconnectDescription(
+                        c.connector_id,
+                        name,
+                        unit,
+                        connectors.filter((x) => x.connected).map((x) => x.connector_id),
+                      ),
+                    });
+                    setConfirmDisconnectOpen(true);
+                  }}
+                >
+                  {disconnectingId === c.connector_id
+                    ? isStopping ? 'Cleaning Up…' : 'Disconnecting…'
+                    : isStopping ? 'Finish Disconnect' : 'Disconnect'}
+                  <span className="sr-only"> {name}</span>
+                </Button>
+              </li>
             );
           })}
-          </div>
+          </ul>
         </section>
       )}
 
       {/* Not connected list */}
       {notConnected.length > 0 && (
-        <section>
-          <div className="hud-label mb-2 flex items-center gap-2">
-            <span style={{ display: 'inline-block', width: 6, height: 6, borderRadius: 999, background: 'var(--color-text-tertiary)' }} />
+        <section aria-labelledby={`${headingId}-available`}>
+          <h2 id={`${headingId}-available`} className="panel-label mb-2 flex items-center gap-2">
+            <span aria-hidden="true" className="inline-block size-1.5 rounded-full bg-fg-3" />
             Available · {notConnected.length}
-          </div>
-          <div className="grid grid-cols-2 gap-2">
+          </h2>
+          <ul className="grid grid-cols-2 gap-2">
           {notConnected.map((c) => {
             const meta = metaFor(c.connector_id);
+            const name = meta?.display_name ?? c.display_name;
             const isExpanded = expandedId === c.connector_id;
+            const setupPanelId = `${headingId}-setup-${c.connector_id}`;
+            const isConnectingThis = connectingId === c.connector_id;
+            const showConnectError = !!connectError && connectingId === null && expandedId === c.connector_id;
 
             return (
-              <div
+              <li
                 key={c.connector_id}
-                className="hud-panel"
-                style={{
-                  gridColumn: isExpanded ? '1 / -1' : undefined,
-                  opacity: isExpanded ? 1 : 0.85,
-                  borderStyle: isExpanded ? 'solid' : 'dashed',
-                }}
+                className={cn('panel', isExpanded ? 'col-span-full' : 'border-dashed')}
               >
-                <div
-                  style={{
-                    padding: '12px 14px', display: 'flex',
-                    alignItems: 'center', gap: 12,
-                    cursor: 'pointer',
-                  }}
+                <button
+                  type="button"
+                  aria-expanded={isExpanded}
+                  aria-controls={isExpanded ? setupPanelId : undefined}
                   onClick={() => setExpandedId(isExpanded ? null : c.connector_id)}
+                  className={PANEL_HEADER_BUTTON_CLASS}
                 >
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <div className="font-semibold" style={{ fontSize: 14, fontWeight: 600, color: 'var(--color-text)' }}>
-                      {meta?.display_name ?? c.display_name}
-                    </div>
-                    <div style={{ fontSize: 11, color: 'var(--color-text-tertiary)', marginTop: 2 }}>
+                  <SourceIcon id={c.connector_id} />
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-sm font-semibold text-fg">{name}</span>
+                    <span className="mt-0.5 block text-footnote text-fg-3">
                       {meta?.description ?? 'Not connected'}
-                    </div>
-                  </div>
-                  <span style={{ color: 'var(--color-text-secondary)', fontSize: 12, fontWeight: 500 }}>
-                    {isExpanded ? '× Close' : '+ Add'}
+                    </span>
                   </span>
-                </div>
+                  <span aria-hidden="true" className="flex shrink-0 items-center gap-1 text-callout font-medium text-fg-2">
+                    {isExpanded ? <X size={14} /> : <Plus size={14} />}
+                    {isExpanded ? 'Close' : 'Add'}
+                  </span>
+                </button>
 
                 {isExpanded && c.connector_id === 'upload' && (
-                  <div style={{ borderTop: '1px solid var(--color-border)', padding: 12 }}>
-                    <div style={{ fontSize: 12, color: 'var(--color-text-secondary)', marginBottom: 10 }}>
+                  <div id={setupPanelId} className="border-t border-line p-3">
+                    <p className={cn(HINT_CLASS, 'mb-2.5')}>
                       Paste text or upload files (.txt, .md, .pdf, .docx, .csv) to add them to your knowledge base.
-                    </div>
+                    </p>
                     <UploadForm onDone={loadConnectors} />
                   </div>
                 )}
 
                 {isExpanded && c.connector_id !== 'upload' && meta?.steps && (
-                  <div style={{ borderTop: '1px solid var(--color-border)', padding: 12 }}>
-                    {meta.steps.map((step, i) => (
-                      <div
-                        key={i}
-                        style={{
-                          background: 'var(--color-bg)',
-                          border: '1px solid var(--color-border)',
-                          borderRadius: 6, padding: 10,
-                          marginBottom: 8,
-                        }}
-                      >
-                        <div style={{ color: 'var(--color-accent-purple)', fontSize: 10, fontWeight: 600, marginBottom: 3 }}>
-                          STEP {i + 1}
-                        </div>
-                        <div style={{ fontSize: 12, marginBottom: step.url ? 4 : 0 }}>{step.label}</div>
-                        {step.url && (
-                          <a
-                            href={step.url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            style={{ color: 'var(--color-accent)', fontSize: 11, textDecoration: 'underline' }}
-                          >
-                            {step.urlLabel || 'Open'} &rarr;
-                          </a>
-                        )}
-                      </div>
-                    ))}
+                  <div id={setupPanelId} className="border-t border-line p-3">
+                    <SetupSteps steps={meta.steps} />
                     {meta?.inputFields && (
                       <InlineConnectForm
                         fields={meta.inputFields}
@@ -1242,83 +1425,66 @@ function DataSourcesSection() {
                     )}
                     {meta?.troubleshooting && (
                       <details className="mt-2">
-                        <summary className="text-[11px] cursor-pointer" style={{ color: 'var(--color-text-tertiary)' }}>
+                        <summary className="w-fit cursor-pointer rounded text-footnote text-fg-2 hover:text-fg">
                           Having trouble?
                         </summary>
-                        <ul className="mt-1 space-y-1">
+                        <ul className="mt-1 list-disc space-y-1 pl-4">
                           {meta.troubleshooting.map((tip: string, i: number) => (
-                            <li key={i} className="text-[11px]" style={{ color: 'var(--color-text-tertiary)' }}>
+                            <li key={i} className="text-footnote text-fg-2">
                               {tip}
                             </li>
                           ))}
                         </ul>
                       </details>
                     )}
-                    {/* Connection progress */}
-                    {connectingId === c.connector_id && connectStage && (
-                      <div style={{ marginTop: 8 }}>
-                        <div style={{
-                          display: 'flex', alignItems: 'center', gap: 6,
-                          fontSize: 12, color: 'var(--color-warning)',
-                        }}>
-                          <div className="animate-spin" style={{
-                            width: 12, height: 12, borderRadius: '50%',
-                            border: '2px solid var(--color-warning)',
-                            borderTopColor: 'transparent',
-                          }} />
-                          {connectStage}
-                        </div>
-                        <div style={{
-                          height: 3, borderRadius: 2, marginTop: 6,
-                          background: 'var(--color-bg-tertiary)',
-                          overflow: 'hidden',
-                        }}>
-                          <div style={{
-                            height: '100%', borderRadius: 2, background: 'var(--color-warning)',
-                            width: connectStage.includes('Sync') ? '75%' : connectStage.includes('Connected') ? '50%' : '25%',
-                            transition: 'width 0.5s ease',
-                          }} />
-                        </div>
-                      </div>
-                    )}
-                    {/* Connection error */}
-                    {connectError && connectingId === null && expandedId === c.connector_id && (
-                      <div style={{ fontSize: 11, color: 'var(--color-error)', marginTop: 6 }}>
+                    <ConnectProgress stage={isConnectingThis ? connectStage : ''} showBar />
+                    {showConnectError && (
+                      <p role="alert" className="mt-1.5 text-footnote text-danger">
                         {connectError}
-                      </div>
+                      </p>
                     )}
                   </div>
                 )}
 
                 {isExpanded && c.connector_id !== 'upload' && !meta?.steps && (
-                  <div style={{ borderTop: '1px solid var(--color-border)', padding: 12 }}>
+                  <div id={setupPanelId} className="border-t border-line p-3">
                     <GenericConnectPanel
                       connectorId={c.connector_id}
-                      displayName={meta?.display_name ?? c.display_name}
+                      displayName={name}
                       authType={c.auth_type || 'oauth'}
                       loading={loading && connectingId === c.connector_id}
                       disabled={connectorActionsBusy}
                       onConnect={(req) => handleConnect(c.connector_id, req)}
                       onOAuthStart={() => handleConnect(c.connector_id, null)}
                     />
-                    {connectingId === c.connector_id && connectStage && (
-                      <div style={{ marginTop: 8, fontSize: 12, color: 'var(--color-warning)' }}>
-                        {connectStage}
-                      </div>
-                    )}
-                    {connectError && connectingId === null && expandedId === c.connector_id && (
-                      <div style={{ fontSize: 11, color: 'var(--color-error)', marginTop: 6 }}>
+                    <ConnectProgress stage={isConnectingThis ? connectStage : ''} showBar={false} />
+                    {showConnectError && (
+                      <p role="alert" className="mt-1.5 text-footnote text-danger">
                         {connectError}
-                      </div>
+                      </p>
                     )}
                   </div>
                 )}
-              </div>
+              </li>
             );
           })}
-          </div>
+          </ul>
         </section>
       )}
+
+      <ConfirmDialog
+        open={confirmDisconnectOpen}
+        onOpenChange={setConfirmDisconnectOpen}
+        title={`Disconnect ${disconnectTarget?.name ?? 'Source'}?`}
+        description={disconnectTarget?.description}
+        confirmLabel="Disconnect"
+        destructive
+        onConfirm={() => {
+          // Close the dialog at once; the card shows the disconnect's
+          // progress, which can take a while if a sync has to stop first.
+          if (disconnectTarget) void handleDisconnect(disconnectTarget.id);
+        }}
+      />
     </div>
   );
 }
@@ -1338,29 +1504,31 @@ interface ChannelField {
 interface MessagingChannelConfig {
   type: string;
   name: string;
-  icon: string;
+  icon: LucideIcon;
   description: string;
   setupSteps: string[];
   fields: ChannelField[];
   activeLabel: (cfg: Record<string, unknown>) => string;
   howToUse: (cfg: Record<string, unknown>) => string;
+  /** Body of the disconnect confirmation: what is deleted, what is kept. */
+  disconnectDescription: string;
 }
 
 const MESSAGING_CHANNELS: MessagingChannelConfig[] = [
   {
     type: 'slack',
     name: 'Slack',
-    icon: '#',
+    icon: Hash,
     description: 'DM your agent in any Slack workspace',
     setupSteps: [
-      '1. Go to api.slack.com/apps \u2192 click "Create New App" \u2192 choose "From an app manifest"',
-      '2. Select your workspace. When asked for the manifest format, choose JSON. Then paste the manifest below (click "Copy" to copy it):',
+      '1. Go to api.slack.com/apps → click "Create New App" → choose "From an app manifest"',
+      '2. Select your workspace. When asked for the manifest format, choose JSON. Then paste the manifest below (choose Copy to copy it):',
       'COPYABLE:{"display_information":{"name":"ALP"},"features":{"app_home":{"home_tab_enabled":true,"messages_tab_enabled":true,"messages_tab_read_only_enabled":false},"bot_user":{"display_name":"ALP","always_online":true}},"oauth_config":{"scopes":{"bot":["chat:write","im:write","im:read","im:history","mpim:read","mpim:history","users:read","channels:read","channels:history","channels:join","groups:read","groups:history","app_mentions:read"]}},"settings":{"event_subscriptions":{"bot_events":["message.im"]},"socket_mode_enabled":true}}',
-      '3. Click "Next" \u2192 review the summary \u2192 click "Create". Then go to "Install App" in the left sidebar \u2192 click "Install to Workspace" \u2192 click "Allow"',
+      '3. Click "Next" → review the summary → click "Create". Then go to "Install App" in the left sidebar → click "Install to Workspace" → click "Allow"',
       '4. In the left sidebar, click "OAuth & Permissions". Copy the "Bot User OAuth Token" (starts with xoxb-...)',
-      '5. In the left sidebar, click "Basic Information" \u2192 scroll to "App-Level Tokens" \u2192 click "Generate Token and Scopes" \u2192 name it "socket" \u2192 click "Add Scope" \u2192 select "connections:write" \u2192 click "Generate" \u2192 copy the token (starts with xapp-...)',
-      '6. (Optional) Still in "Basic Information", scroll to "Display Information" \u2192 upload the ALP icon as the app icon',
-      '7. Paste both tokens below and click Connect',
+      '5. In the left sidebar, click "Basic Information" → scroll to "App-Level Tokens" → click "Generate Token and Scopes" → name it "socket" → click "Add Scope" → select "connections:write" → click "Generate" → copy the token (starts with xapp-...)',
+      '6. (Optional) Still in "Basic Information", scroll to "Display Information" → upload the ALP icon as the app icon',
+      '7. Paste both tokens below and choose Connect',
     ],
     fields: [
       { key: 'bot_token', label: 'Bot Token', placeholder: 'xoxb-...', type: 'password', required: true },
@@ -1368,8 +1536,14 @@ const MESSAGING_CHANNELS: MessagingChannelConfig[] = [
     ],
     activeLabel: () => 'Connected to Slack',
     howToUse: () => 'Open Slack and DM @ALP to talk to your agent.',
+    disconnectDescription:
+      'Your agent stops answering Slack messages, and ALP deletes the saved bot and app tokens. Your Slack workspace and the ALP Slack app stay as they are. To reconnect, set up Slack again with both tokens.',
   },
 ];
+
+const SENDBLUE_NAME = 'iMessage + SMS';
+const SENDBLUE_DISCONNECT_DESCRIPTION =
+  'Your agent stops answering texts, and ALP deletes the saved SendBlue API key and secret. Your SendBlue account and phone number stay as they are. To reconnect, run the setup again.';
 
 // SendBlue wizard — simplified for standalone page
 function SendBlueSection({
@@ -1392,6 +1566,7 @@ function SendBlueSection({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [health, setHealth] = useState<any>(null);
+  const baseId = useId();
 
   useEffect(() => {
     if (binding) {
@@ -1414,51 +1589,28 @@ function SendBlueSection({
   if (binding) {
     const cfg = (binding.config || {}) as Record<string, unknown>;
     return (
-      <div style={{
-        background: 'var(--color-bg-secondary)',
-        border: '1px solid color-mix(in srgb, var(--color-success) 22%, transparent)',
-        borderRadius: 8, marginBottom: 10,
-        overflow: 'hidden',
-      }}>
-        <div style={{ display: 'flex', alignItems: 'center', padding: '12px 14px' }}>
-          <span style={{ fontSize: 18, marginRight: 10 }}>{'\uD83D\uDCF1'}</span>
-          <div style={{ flex: 1 }}>
-            <div style={{ fontWeight: 600, fontSize: 13 }}>iMessage + SMS</div>
-            <div style={{ fontSize: 11, color: 'var(--color-success)' }}>
-              Active &mdash; text {(cfg.phone_number as string) || 'your number'} to chat
-            </div>
+      <div className="panel mb-2.5 border-positive/25">
+        <div className="flex items-center gap-3 px-3.5 py-3">
+          <IconTile icon={Smartphone} />
+          <div className="min-w-0 flex-1">
+            <h2 className="text-sm font-semibold text-fg">{SENDBLUE_NAME}</h2>
+            <p className="text-footnote text-positive">
+              Active — text {(cfg.phone_number as string) || 'your number'} to chat
+            </p>
           </div>
-          <button
-            onClick={() => onRemove(binding.id)}
-            style={{
-              fontSize: 10, padding: '2px 8px',
-              background: 'transparent',
-              color: 'var(--color-text-secondary)',
-              border: '1px solid var(--color-border)',
-              borderRadius: 4, cursor: 'pointer',
-            }}
-          >Remove</button>
+          <Button variant="outline" size="sm" onClick={() => onRemove(binding.id)}>
+            Disconnect<span className="sr-only"> {SENDBLUE_NAME}</span>
+          </Button>
         </div>
         {health && (
-          <div style={{
-            borderTop: '1px solid var(--color-border)',
-            padding: '8px 14px', fontSize: 11,
-            color: 'var(--color-text-secondary)',
-          }}>
+          <p className="border-t border-line px-3.5 py-2 text-footnote text-fg-2">
             Webhook: {health.webhook_registered ? 'registered' : 'not registered'}
-            {health.phone_number && ` \u2022 ${health.phone_number}`}
-          </div>
+            {health.phone_number && ` • ${health.phone_number}`}
+          </p>
         )}
       </div>
     );
   }
-
-  const inputStyle: React.CSSProperties = {
-    width: '100%', padding: '6px 10px',
-    background: 'var(--color-bg)', border: '1px solid var(--color-border)',
-    borderRadius: 4, color: 'var(--color-text)', fontSize: 12,
-    boxSizing: 'border-box',
-  };
 
   // Not active — setup wizard
   const steps = [
@@ -1466,36 +1618,46 @@ function SendBlueSection({
       title: 'Get SendBlue API keys',
       content: (
         <div>
-          <div style={{ fontSize: 12, marginBottom: 8 }}>
+          <p className="mb-2 text-callout text-fg">
             SendBlue lets your agent send and receive iMessages and SMS. You need an account and API credentials.
+          </p>
+          <ol className="mb-2 flex flex-col gap-1.5 text-callout">
+            <li>
+              <SetupLink href="https://sendblue.co">
+                1. Sign up at sendblue.co <span aria-hidden="true">→</span>
+              </SetupLink>
+            </li>
+            <li>
+              <SetupLink href="https://dashboard.sendblue.co/api-credentials">
+                2. Go to your API Credentials page <span aria-hidden="true">→</span>
+              </SetupLink>
+            </li>
+          </ol>
+          <p className="mb-2 text-footnote text-fg-2">
+            Copy the API key and API secret from the credentials page and paste them below.
+          </p>
+          <div className="flex flex-col gap-2">
+            <div>
+              <label htmlFor={`${baseId}-key`} className={LABEL_CLASS}>API key</label>
+              <Input
+                id={`${baseId}-key`}
+                value={apiKey}
+                onChange={(e) => setApiKey(e.target.value)}
+                autoComplete="off"
+                spellCheck={false}
+              />
+            </div>
+            <div>
+              <label htmlFor={`${baseId}-secret`} className={LABEL_CLASS}>API secret</label>
+              <Input
+                id={`${baseId}-secret`}
+                type="password"
+                value={apiSecret}
+                onChange={(e) => setApiSecret(e.target.value)}
+                autoComplete="off"
+              />
+            </div>
           </div>
-          <div style={{ display: 'flex', gap: 8, marginBottom: 8 }}>
-            <a
-              href="https://sendblue.co"
-              target="_blank"
-              rel="noopener noreferrer"
-              style={{ color: 'var(--color-accent)', fontSize: 12, textDecoration: 'underline' }}
-            >
-              1. Sign up at sendblue.co &rarr;
-            </a>
-          </div>
-          <div style={{ marginBottom: 8 }}>
-            <a
-              href="https://dashboard.sendblue.co/api-credentials"
-              target="_blank"
-              rel="noopener noreferrer"
-              style={{ color: 'var(--color-accent)', fontSize: 12, textDecoration: 'underline' }}
-            >
-              2. Go to your API Credentials page &rarr;
-            </a>
-          </div>
-          <div style={{ fontSize: 11, color: 'var(--color-text-secondary)', marginBottom: 6 }}>
-            Copy the "API Key" and "API Secret" from the credentials page and paste them below.
-          </div>
-          <input value={apiKey} onChange={(e) => setApiKey(e.target.value)}
-            placeholder="API Key" style={{ ...inputStyle, marginTop: 4 }} />
-          <input value={apiSecret} onChange={(e) => setApiSecret(e.target.value)}
-            placeholder="API Secret" type="password" style={{ ...inputStyle, marginTop: 4 }} />
         </div>
       ),
       canAdvance: apiKey.trim() && apiSecret.trim(),
@@ -1504,11 +1666,18 @@ function SendBlueSection({
       title: 'Enter your phone number',
       content: (
         <div>
-          <div style={{ fontSize: 12, marginBottom: 8 }}>
+          <p className="mb-2 text-callout text-fg">
             Which phone number should SendBlue use? This is the number people will text to reach your agent.
-          </div>
-          <input value={phone} onChange={(e) => setPhone(e.target.value)}
-            placeholder="+1XXXXXXXXXX" style={inputStyle} />
+          </p>
+          <label htmlFor={`${baseId}-phone`} className={LABEL_CLASS}>SendBlue phone number</label>
+          <Input
+            id={`${baseId}-phone`}
+            type="tel"
+            value={phone}
+            onChange={(e) => setPhone(e.target.value)}
+            placeholder="+1XXXXXXXXXX"
+            autoComplete="off"
+          />
         </div>
       ),
       canAdvance: phone.trim().length >= 10,
@@ -1517,58 +1686,53 @@ function SendBlueSection({
       title: 'Set up webhook (ngrok tunnel)',
       content: (
         <div>
-          <div style={{ fontSize: 12, marginBottom: 8 }}>
+          <p className="mb-2 text-callout text-fg">
             SendBlue needs a public URL to send incoming messages to your local server. Use ngrok to create a tunnel.
-          </div>
-          <div style={{
-            fontSize: 11, lineHeight: 1.6,
-            color: 'var(--color-text-secondary)',
-            padding: '8px 10px', marginBottom: 10,
-            background: 'var(--color-bg-secondary)',
-            borderRadius: 6,
-            borderLeft: '3px solid var(--color-accent, var(--color-accent-purple))',
-          }}>
-            <div><strong>1.</strong> Open a terminal and run: <code style={{ color: 'var(--color-accent)', background: 'var(--color-bg)', padding: '1px 4px', borderRadius: 3 }}>ngrok http 8000</code></div>
-            <div style={{ marginTop: 4 }}><strong>2.</strong> Copy the <code style={{ color: 'var(--color-accent)', background: 'var(--color-bg)', padding: '1px 4px', borderRadius: 3 }}>https://</code> forwarding URL (e.g. https://abc123.ngrok.io)</div>
-            <div style={{ marginTop: 4 }}><strong>3.</strong> Paste it below and click "Register Webhook"</div>
-          </div>
-          <div style={{ display: 'flex', gap: 6 }}>
-            <input
+          </p>
+          <ol className="mb-2.5 flex flex-col gap-1 rounded-lg border-l-[3px] border-line-strong bg-fill-1 px-2.5 py-2 text-footnote leading-relaxed text-fg-2">
+            <li><strong>1.</strong> Open a terminal and run: <code className={CODE_CLASS}>ngrok http 8000</code></li>
+            <li><strong>2.</strong> Copy the <code className={CODE_CLASS}>https://</code> forwarding URL (e.g. https://abc123.ngrok.io)</li>
+            <li><strong>3.</strong> Paste it below and choose Register Webhook</li>
+          </ol>
+          <label htmlFor={`${baseId}-webhook`} className={LABEL_CLASS}>Public forwarding URL</label>
+          <div className="flex gap-1.5">
+            <Input
+              id={`${baseId}-webhook`}
+              type="url"
               value={webhookUrl}
               onChange={(e) => { setWebhookUrl(e.target.value); setWebhookStatus('idle'); }}
               placeholder="https://abc123.ngrok-free.app"
-              style={{ ...inputStyle, flex: 1 }}
+              autoComplete="off"
+              spellCheck={false}
+              className="flex-1"
             />
-            <button
+            <Button
+              variant={webhookStatus === 'done' ? 'outline' : 'default'}
               onClick={registerWebhook}
               disabled={!webhookUrl.trim() || webhookStatus === 'registering'}
-              style={{
-                fontSize: 11, padding: '6px 12px', whiteSpace: 'nowrap',
-                background: webhookStatus === 'done' ? 'var(--color-success)' : 'var(--color-accent-purple)',
-                color: 'var(--color-on-accent)', border: 'none', borderRadius: 4,
-                cursor: 'pointer', fontWeight: 600,
-                opacity: !webhookUrl.trim() || webhookStatus === 'registering' ? 0.5 : 1,
-              }}
             >
-              {webhookStatus === 'registering' ? 'Registering...'
-                : webhookStatus === 'done' ? 'Registered!'
-                : webhookStatus === 'error' ? 'Retry'
+              {webhookStatus === 'done' && <Check aria-hidden="true" />}
+              {webhookStatus === 'registering' ? 'Registering…'
+                : webhookStatus === 'done' ? 'Registered'
+                : webhookStatus === 'error' ? 'Try Again'
                 : 'Register Webhook'}
-            </button>
+            </Button>
           </div>
-          {webhookStatus === 'done' && (
-            <div style={{ fontSize: 11, color: 'var(--color-success)', marginTop: 6 }}>
-              Webhook registered! Incoming texts will be forwarded to your agent.
-            </div>
-          )}
+          <div role="status">
+            {webhookStatus === 'done' && (
+              <p className="mt-1.5 text-footnote text-positive">
+                Webhook registered. Incoming texts now go to your agent.
+              </p>
+            )}
+          </div>
           {webhookStatus === 'error' && (
-            <div style={{ fontSize: 11, color: 'var(--color-error)', marginTop: 6 }}>
-              Failed to register webhook. Check your ngrok URL and SendBlue credentials.
-            </div>
+            <p role="alert" className="mt-1.5 text-footnote text-danger">
+              Couldn’t register the webhook. Check the forwarding URL and your SendBlue API key and secret, then try again.
+            </p>
           )}
-          <div style={{ fontSize: 10, color: 'var(--color-text-tertiary)', marginTop: 8 }}>
-            Don't have ngrok? <a href="https://ngrok.com/download" target="_blank" rel="noopener noreferrer" style={{ color: 'var(--color-accent)', textDecoration: 'underline' }}>Download it free</a>. You can also skip this step and register the webhook later.
-          </div>
+          <p className="mt-2 text-footnote text-fg-3">
+            Don’t have ngrok? <SetupLink href="https://ngrok.com/download">Download it free</SetupLink>. You can also skip this step and register the webhook later.
+          </p>
         </div>
       ),
       canAdvance: true, // webhook is optional — user can skip
@@ -1600,99 +1764,77 @@ function SendBlueSection({
       setWebhookUrl('');
       setWebhookStatus('idle');
     } catch (err: any) {
-      setError(err.message || 'Failed to connect');
+      setError(
+        err.message
+          ? `Couldn’t connect SendBlue: ${err.message}`
+          : 'Couldn’t connect SendBlue. Check your API key, secret and phone number, then try again.',
+      );
     } finally {
       setLoading(false);
     }
   };
 
-  return (
-    <div style={{
-      background: 'var(--color-bg-secondary)',
-      border: '1px dashed var(--color-border)',
-      borderRadius: 8, marginBottom: 10,
-      overflow: 'hidden',
-    }}>
-      <div
-        style={{
-          display: 'flex', alignItems: 'center',
-          padding: '12px 14px', cursor: 'pointer',
-        }}
-        onClick={() => setStep(step === 0 && !apiKey ? -1 : 0)}
-      >
-        <span style={{ fontSize: 18, marginRight: 10 }}>{'\uD83D\uDCF1'}</span>
-        <div style={{ flex: 1 }}>
-          <div style={{ fontWeight: 600, fontSize: 13 }}>iMessage + SMS (SendBlue)</div>
-          <div style={{ fontSize: 11, color: 'var(--color-text-secondary)' }}>
-            Let people text your agent from any phone
-          </div>
-        </div>
-        <span style={{ color: 'var(--color-accent-purple)', fontSize: 11, fontWeight: 500 }}>
-          {step >= 0 ? 'Set Up' : '+ Add'}
-        </span>
-      </div>
+  const expanded = step >= 0;
+  const regionId = `${baseId}-setup`;
 
-      {step >= 0 && (
-        <div style={{ borderTop: '1px solid var(--color-border)', padding: 14 }}>
-          {/* Step indicator */}
-          <div style={{ display: 'flex', gap: 4, marginBottom: 12 }}>
+  return (
+    <div className="panel mb-2.5 border-dashed">
+      <button
+        type="button"
+        aria-expanded={expanded}
+        aria-controls={expanded ? regionId : undefined}
+        onClick={() => setStep(step === 0 && !apiKey ? -1 : 0)}
+        className={PANEL_HEADER_BUTTON_CLASS}
+      >
+        <IconTile icon={Smartphone} />
+        <span className="min-w-0 flex-1">
+          <span className="block text-sm font-semibold text-fg">{SENDBLUE_NAME} (SendBlue)</span>
+          <span className="block text-footnote text-fg-2">
+            Let people text your agent from any phone
+          </span>
+        </span>
+        <ChevronDown
+          aria-hidden="true"
+          size={16}
+          className={cn('shrink-0 text-fg-3 transition-transform', expanded && 'rotate-180')}
+        />
+      </button>
+
+      {expanded && (
+        <div id={regionId} className="border-t border-line p-3.5">
+          <p className="mb-1 text-footnote font-medium text-fg-3">
+            Step {step + 1} of {steps.length}
+          </p>
+          <div aria-hidden="true" className="mb-3 flex gap-1">
             {steps.map((_, i) => (
               <div
                 key={i}
-                style={{
-                  flex: 1, height: 3, borderRadius: 2,
-                  background: i <= step ? 'var(--color-accent-purple)' : 'var(--color-border)',
-                }}
+                className={cn('h-[3px] flex-1 rounded-full', i <= step ? 'bg-tint' : 'bg-line')}
               />
             ))}
           </div>
 
-          <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 8 }}>
+          <h3 className="mb-2 text-callout font-semibold text-fg">
             {steps[step]?.title}
-          </div>
+          </h3>
           {steps[step]?.content}
 
           {error && (
-            <div style={{ fontSize: 11, color: 'var(--color-error)', marginTop: 6 }}>{error}</div>
+            <p role="alert" className="mt-1.5 text-footnote text-danger">{error}</p>
           )}
 
-          <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
+          <div className="mt-3 flex gap-2">
             {step > 0 && (
-              <button
-                onClick={() => setStep(step - 1)}
-                style={{
-                  fontSize: 12, padding: '6px 16px',
-                  background: 'var(--color-bg)',
-                  color: 'var(--color-text-secondary)',
-                  border: '1px solid var(--color-border)',
-                  borderRadius: 5, cursor: 'pointer',
-                }}
-              >Back</button>
+              <Button variant="outline" onClick={() => setStep(step - 1)}>Back</Button>
             )}
             {step < steps.length - 1 ? (
-              <button
-                onClick={() => setStep(step + 1)}
-                disabled={!steps[step]?.canAdvance}
-                style={{
-                  fontSize: 12, padding: '6px 16px',
-                  background: 'var(--color-accent-purple)', color: 'var(--color-on-accent)',
-                  border: 'none', borderRadius: 5,
-                  cursor: 'pointer', fontWeight: 600,
-                  opacity: steps[step]?.canAdvance ? 1 : 0.5,
-                }}
-              >Next</button>
+              <Button onClick={() => setStep(step + 1)} disabled={!steps[step]?.canAdvance}>
+                Next
+              </Button>
             ) : (
-              <button
-                onClick={handleFinish}
-                disabled={loading || !steps[step]?.canAdvance}
-                style={{
-                  fontSize: 12, padding: '6px 16px',
-                  background: 'var(--color-accent-purple)', color: 'var(--color-on-accent)',
-                  border: 'none', borderRadius: 5,
-                  cursor: 'pointer', fontWeight: 600,
-                  opacity: loading || !steps[step]?.canAdvance ? 0.5 : 1,
-                }}
-              >{loading ? 'Connecting...' : 'Connect'}</button>
+              <Button onClick={handleFinish} disabled={loading || !steps[step]?.canAdvance}>
+                {loading ? 'Connecting…' : 'Connect'}
+              </Button>
             )}
           </div>
         </div>
@@ -1706,6 +1848,13 @@ function MessagingSection({ agentId }: { agentId: string }) {
   const [setupType, setSetupType] = useState<string | null>(null);
   const [formValues, setFormValues] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(false);
+  const [setupError, setSetupError] = useState('');
+  const [removeError, setRemoveError] = useState('');
+  // The channel a disconnect confirmation is open for. Kept after the dialog
+  // closes so its title does not change during the closing animation.
+  const [removeTarget, setRemoveTarget] = useState<{ bindingId: string; name: string; description: string } | null>(null);
+  const [confirmRemoveOpen, setConfirmRemoveOpen] = useState(false);
+  const baseId = useId();
 
   const loadBindings = useCallback(() => {
     fetchAgentChannels(agentId).then(setBindings).catch(() => setBindings([]));
@@ -1720,6 +1869,7 @@ function MessagingSection({ agentId }: { agentId: string }) {
     const missing = ch.fields.filter((f) => f.required && !formValues[f.key]?.trim());
     if (missing.length > 0) return;
     setLoading(true);
+    setSetupError('');
     try {
       const config: Record<string, string> = {};
       for (const f of ch.fields) {
@@ -1730,32 +1880,38 @@ function MessagingSection({ agentId }: { agentId: string }) {
       setSetupType(null);
       setFormValues({});
       loadBindings();
-    } catch { /* */ } finally { setLoading(false); }
+    } catch {
+      setSetupError(`Couldn’t connect ${ch.name}. Check both tokens, then try again.`);
+    } finally { setLoading(false); }
   };
 
-  const handleRemove = async (bindingId: string) => {
+  const handleRemove = async (bindingId: string, name: string) => {
+    setRemoveError('');
     try {
       await unbindAgentChannel(agentId, bindingId);
       loadBindings();
-    } catch { /* */ }
+    } catch {
+      setRemoveError(`Couldn’t disconnect ${name}. Check that the ALP server is running, then try again.`);
+    }
   };
 
-  const inputStyle: React.CSSProperties = {
-    width: '100%', padding: '6px 10px',
-    background: 'var(--color-bg-secondary)',
-    border: '1px solid var(--color-border)',
-    borderRadius: 4, color: 'var(--color-text)',
-    fontSize: 12, boxSizing: 'border-box',
+  const requestRemove = (bindingId: string, name: string, description: string) => {
+    setRemoveTarget({ bindingId, name, description });
+    setConfirmRemoveOpen(true);
   };
 
   return (
     <div>
+      {removeError && (
+        <p role="alert" className="mb-2.5 text-callout text-danger">{removeError}</p>
+      )}
+
       {/* SendBlue */}
       <SendBlueSection
         agentId={agentId}
         binding={bindings.find((b) => b.channel_type === 'sendblue')}
         onDone={loadBindings}
-        onRemove={(id) => { unbindAgentChannel(agentId, id).then(loadBindings).catch(() => {}); }}
+        onRemove={(id) => requestRemove(id, SENDBLUE_NAME, SENDBLUE_DISCONNECT_DESCRIPTION)}
       />
 
       {/* Other messaging channels */}
@@ -1764,148 +1920,131 @@ function MessagingSection({ agentId }: { agentId: string }) {
         const cfg = (binding?.config || {}) as Record<string, unknown>;
         const isSetup = setupType === ch.type;
         const canConnect = ch.fields.every((f) => !f.required || formValues[f.key]?.trim());
+        const setupId = `${baseId}-${ch.type}-setup`;
 
         return (
           <div
             key={ch.type}
-            style={{
-              background: 'var(--color-bg-secondary)',
-              border: binding ? '1px solid color-mix(in srgb, var(--color-success) 22%, transparent)' : '1px dashed var(--color-border)',
-              borderRadius: 8, marginBottom: 10, overflow: 'hidden',
-            }}
+            className={cn('panel mb-2.5', binding ? 'border-positive/25' : 'border-dashed')}
           >
-            <div style={{ display: 'flex', alignItems: 'center', padding: '12px 14px' }}>
-              <span style={{ fontSize: 18, marginRight: 10 }}>{ch.icon}</span>
-              <div style={{ flex: 1 }}>
-                <div style={{ fontWeight: 600, fontSize: 13 }}>{ch.name}</div>
-                <div style={{
-                  fontSize: 11,
-                  color: binding ? 'var(--color-success)' : 'var(--color-text-secondary)',
-                }}>
+            <div className="flex items-center gap-3 px-3.5 py-3">
+              <IconTile icon={ch.icon} />
+              <div className="min-w-0 flex-1">
+                <h2 className="text-sm font-semibold text-fg">{ch.name}</h2>
+                <p className={cn('text-footnote', binding ? 'text-positive' : 'text-fg-2')}>
                   {binding ? ch.activeLabel(cfg) : ch.description}
-                </div>
+                </p>
               </div>
               {binding ? (
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <span style={{
-                    background: 'color-mix(in srgb, var(--color-success) 22%, transparent)', color: 'var(--color-success)',
-                    padding: '2px 8px', borderRadius: 10,
-                    fontSize: 10, fontWeight: 600,
-                  }}>Active</span>
-                  <button
-                    onClick={() => handleRemove(binding.id)}
-                    style={{
-                      fontSize: 10, padding: '2px 8px', background: 'transparent',
-                      color: 'var(--color-text-secondary)',
-                      border: '1px solid var(--color-border)',
-                      borderRadius: 4, cursor: 'pointer',
-                    }}
-                  >Remove</button>
+                <div className="flex items-center gap-2">
+                  <span className="rounded-full bg-positive/15 px-2 py-0.5 text-footnote font-semibold text-positive">
+                    Active
+                  </span>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => requestRemove(binding.id, ch.name, ch.disconnectDescription)}
+                  >
+                    Disconnect<span className="sr-only"> {ch.name}</span>
+                  </Button>
                 </div>
               ) : (
-                <button
-                  onClick={() => { setSetupType(isSetup ? null : ch.type); setFormValues({}); }}
-                  style={{
-                    fontSize: 10, padding: '3px 12px', background: 'var(--color-accent-purple)',
-                    color: 'var(--color-on-accent)', border: 'none', borderRadius: 5,
-                    cursor: 'pointer', fontWeight: 600,
-                  }}
-                >{isSetup ? 'Cancel' : 'Set Up'}</button>
+                <Button
+                  size="sm"
+                  variant={isSetup ? 'outline' : 'default'}
+                  aria-expanded={isSetup}
+                  aria-controls={isSetup ? setupId : undefined}
+                  onClick={() => { setSetupType(isSetup ? null : ch.type); setFormValues({}); setSetupError(''); }}
+                >
+                  {isSetup ? 'Cancel' : 'Set Up'}
+                  <span className="sr-only">{isSetup ? ` ${ch.name} setup` : ` ${ch.name}`}</span>
+                </Button>
               )}
             </div>
 
             {binding && (
-              <div style={{
-                borderTop: '1px solid var(--color-border)',
-                padding: '10px 14px', background: 'var(--color-bg)',
-              }}>
-                <div style={{ fontSize: 11, color: 'var(--color-text-secondary)', display: 'flex', alignItems: 'flex-start', gap: 6 }}>
-                  <span style={{ flexShrink: 0 }}>{'\u2192'}</span>
-                  <span>{ch.howToUse(cfg)}</span>
-                </div>
-              </div>
+              <p className="flex items-start gap-1.5 border-t border-line bg-canvas px-3.5 py-2.5 text-footnote text-fg-2">
+                <span aria-hidden="true" className="shrink-0">{'→'}</span>
+                <span>{ch.howToUse(cfg)}</span>
+              </p>
             )}
 
             {isSetup && (
-              <div style={{
-                borderTop: '1px solid var(--color-border)',
-                padding: 14, background: 'var(--color-bg)',
-              }}>
-                <div style={{
-                  fontSize: 11, lineHeight: 1.5,
-                  color: 'var(--color-text-secondary)',
-                  marginBottom: 12, padding: '8px 10px',
-                  background: 'var(--color-bg-secondary)',
-                  borderRadius: 6,
-                  borderLeft: '3px solid var(--color-accent, var(--color-accent-purple))',
-                }}>
+              <form
+                id={setupId}
+                className="border-t border-line bg-canvas p-3.5"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  if (!loading && canConnect) void handleSetup(ch);
+                }}
+              >
+                <ol className="mb-3 flex flex-col gap-1 rounded-lg border-l-[3px] border-line-strong bg-fill-1 px-2.5 py-2 text-footnote leading-normal text-fg-2">
                   {ch.setupSteps.map((s, i) => {
                     if (s.startsWith('COPYABLE:')) {
                       const text = s.slice(9);
                       return (
-                        <div key={i} style={{ marginBottom: 6, marginTop: 4 }}>
-                          <div style={{
-                            position: 'relative',
-                            background: 'var(--color-bg)',
-                            border: '1px solid var(--color-border)',
-                            borderRadius: 4, padding: '8px 10px',
-                            fontSize: 10, fontFamily: 'monospace',
-                            wordBreak: 'break-all', lineHeight: 1.4,
-                            maxHeight: 80, overflowY: 'auto',
-                          }}>
+                        <li key={i} className="my-1">
+                          <div
+                            role="region"
+                            aria-label="Slack app manifest"
+                            tabIndex={0}
+                            className="max-h-20 overflow-y-auto rounded-md border border-line bg-canvas px-2.5 py-2 font-mono text-footnote leading-snug break-all text-fg"
+                          >
+                            <CopyButton text={text} what="Slack app manifest" className="sticky top-0 float-right ml-2" />
                             {text}
-                            <button
-                              onClick={() => { navigator.clipboard.writeText(text); }}
-                              style={{
-                                position: 'sticky', float: 'right', top: 0,
-                                fontSize: 10, padding: '2px 8px',
-                                background: 'var(--color-accent-purple)', color: 'var(--color-on-accent)',
-                                border: 'none', borderRadius: 3,
-                                cursor: 'pointer', fontWeight: 600,
-                              }}
-                            >Copy</button>
                           </div>
-                        </div>
+                        </li>
                       );
                     }
+                    return <li key={i}>{s}</li>;
+                  })}
+                </ol>
+                <div className="flex flex-col gap-2">
+                  {ch.fields.map((field) => {
+                    const fieldId = `${setupId}-${field.key}`;
                     return (
-                      <div key={i} style={{ marginBottom: i < ch.setupSteps.length - 1 ? 4 : 0 }}>{s}</div>
+                      <div key={field.key}>
+                        <label htmlFor={fieldId} className={LABEL_CLASS}>
+                          {field.label}
+                          {field.required && <span aria-hidden="true"> *</span>}
+                        </label>
+                        <Input
+                          id={fieldId}
+                          type={field.type || 'text'}
+                          value={formValues[field.key] || ''}
+                          onChange={(e) => setField(field.key, e.target.value)}
+                          placeholder={field.placeholder}
+                          required={field.required}
+                          autoComplete="off"
+                          spellCheck={false}
+                        />
+                      </div>
                     );
                   })}
                 </div>
-                {ch.fields.map((field) => (
-                  <div key={field.key} style={{ marginBottom: 8 }}>
-                    <label style={{
-                      display: 'block', fontSize: 11,
-                      color: 'var(--color-text-secondary)',
-                      marginBottom: 3, fontWeight: 500,
-                    }}>
-                      {field.label}{field.required ? ' *' : ''}
-                    </label>
-                    <input
-                      type={field.type || 'text'}
-                      value={formValues[field.key] || ''}
-                      onChange={(e) => setField(field.key, e.target.value)}
-                      placeholder={field.placeholder}
-                      style={inputStyle}
-                    />
-                  </div>
-                ))}
-                <button
-                  onClick={() => handleSetup(ch)}
-                  disabled={loading || !canConnect}
-                  style={{
-                    fontSize: 12, padding: '7px 20px', background: 'var(--color-accent-purple)',
-                    color: 'var(--color-on-accent)', border: 'none', borderRadius: 5,
-                    cursor: 'pointer', fontWeight: 600,
-                    opacity: loading || !canConnect ? 0.5 : 1, marginTop: 4,
-                  }}
-                >{loading ? 'Connecting...' : 'Connect'}</button>
-              </div>
+                {setupError && (
+                  <p role="alert" className="mt-2 text-footnote text-danger">{setupError}</p>
+                )}
+                <Button type="submit" size="lg" className="mt-3 px-5" disabled={loading || !canConnect}>
+                  {loading ? 'Connecting…' : 'Connect'}
+                </Button>
+              </form>
             )}
           </div>
         );
       })}
+
+      <ConfirmDialog
+        open={confirmRemoveOpen}
+        onOpenChange={setConfirmRemoveOpen}
+        title={`Disconnect ${removeTarget?.name ?? 'Channel'}?`}
+        description={removeTarget?.description}
+        confirmLabel="Disconnect"
+        destructive
+        onConfirm={async () => {
+          if (removeTarget) await handleRemove(removeTarget.bindingId, removeTarget.name);
+        }}
+      />
     </div>
   );
 }
@@ -1937,13 +2076,18 @@ function MemorySection() {
   const [storeError, setStoreError] = useState('');
 
   const statsInterval = useRef<ReturnType<typeof setInterval> | null>(null);
+  const baseId = useId();
 
   const loadStats = useCallback(() => {
     getMemoryStats()
       .then((s) => { setStats(s); setStatsError(''); })
       .catch((error: unknown) => {
         setStats(null);
-        setStatsError(error instanceof Error && error.message ? error.message : 'Could not reach memory backend');
+        setStatsError(
+          error instanceof Error && error.message
+            ? error.message
+            : 'Couldn’t reach the memory backend. Check that the ALP server is running.',
+        );
       });
   }, []);
 
@@ -2001,11 +2145,11 @@ function MemorySection() {
     setIndexError('');
     try {
       const res = await indexMemoryPath(indexPath.trim());
-      setIndexResult(`Indexed ${res.chunks_indexed} chunk${res.chunks_indexed !== 1 ? 's' : ''}`);
+      setIndexResult(`Indexed ${res.chunks_indexed} chunk${res.chunks_indexed !== 1 ? 's' : ''}.`);
       setIndexPath('');
       loadStats();
     } catch (err: any) {
-      setIndexError(err.message || 'Indexing failed');
+      setIndexError(err.message || 'Couldn’t index the folder. Check the path, then try again.');
     } finally {
       setIndexing(false);
     }
@@ -2018,272 +2162,219 @@ function MemorySection() {
     setStoreError('');
     try {
       await storeMemory(storeContent.trim());
-      setStoreResult('Stored successfully');
+      setStoreResult('Saved to memory.');
       setStoreContent('');
       loadStats();
     } catch (err: any) {
-      setStoreError(err.message || 'Failed to store');
+      setStoreError(err.message || 'Couldn’t store the text. Check that the memory backend is running, then try again.');
     } finally {
       setStoring(false);
     }
   };
 
+  const searchHeadingId = `${baseId}-search`;
+  const resultCount = searchResults.length;
+
   return (
     <div className="space-y-4">
       {/* Stats overview */}
-      <div
-        className="rounded-xl p-5 relative overflow-hidden"
-        style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}
-      >
-        {/* Subtle gradient accent along top edge */}
-        <div className="absolute top-0 left-0 right-0 h-[2px]" style={{
-          background: 'linear-gradient(90deg, var(--color-accent-purple), var(--color-accent), transparent)',
-        }} />
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-lg flex items-center justify-center" style={{
-              background: 'var(--color-accent-purple-subtle)',
-            }}>
-              <Brain size={18} style={{ color: 'var(--color-accent-purple)' }} />
-            </div>
+      <section aria-labelledby={`${baseId}-stats`} className={CARD_CLASS}>
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex min-w-0 items-center gap-3">
+            <span aria-hidden="true" className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-fill-1 text-fg-2">
+              <Brain size={18} />
+            </span>
             <div className="min-w-0">
-              <h3 className="text-sm font-semibold" style={{ color: 'var(--color-text)' }}>Memory Backend</h3>
+              <h2 id={`${baseId}-stats`} className="text-sm font-semibold text-fg">Memory Backend</h2>
               {statsError ? (
                 <div className="mt-0.5">
-                  <p role="alert" className="text-xs break-words" style={{ color: 'var(--color-error)' }}>{statsError}</p>
-                  <button
-                    type="button"
-                    onClick={loadStats}
-                    aria-label="Retry memory backend status"
-                    className="text-xs underline cursor-pointer mt-1"
-                    style={{ color: 'var(--color-accent)' }}
-                  >
-                    Retry
-                  </button>
+                  <p role="alert" className="text-xs break-words text-danger">{statsError}</p>
+                  <Button variant="link" size="xs" onClick={loadStats} className="mt-1 h-auto px-0">
+                    Try Again
+                  </Button>
                 </div>
               ) : stats ? (
-                <div className="flex items-center gap-2 mt-0.5">
-                  <span className="w-1.5 h-1.5 rounded-full" style={{
-                    background: stats.entries > 0 ? 'var(--color-success)' : 'var(--color-text-tertiary)',
-                  }} />
-                  <span className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
+                <div className="mt-0.5 flex items-center gap-2">
+                  <span
+                    aria-hidden="true"
+                    className={cn('size-1.5 rounded-full', stats.entries > 0 ? 'bg-positive' : 'bg-fg-3')}
+                  />
+                  <span className="text-xs text-fg-2">
                     {stats.backend} &middot; {stats.entries.toLocaleString()} {stats.entries === 1 ? 'chunk' : 'chunks'}
                   </span>
                 </div>
               ) : (
-                <p className="text-xs mt-0.5" style={{ color: 'var(--color-text-tertiary)' }}>Connecting...</p>
+                <p role="status" className="mt-0.5 text-xs text-fg-3">Connecting…</p>
               )}
             </div>
           </div>
           {stats && stats.entries > 0 && (
-            <div className="text-right">
-              <div className="text-lg font-bold tabular-nums" style={{ color: 'var(--color-text)' }}>
+            <div className="shrink-0 text-right">
+              <div className="text-lg font-bold text-fg tabular-nums">
                 {stats.entries.toLocaleString()}
               </div>
-              <div className="text-[10px] uppercase tracking-wider" style={{ color: 'var(--color-text-tertiary)' }}>
-                indexed
-              </div>
+              <div className="text-footnote text-fg-3">indexed</div>
             </div>
           )}
         </div>
-      </div>
+      </section>
 
       {/* Search */}
-      <div
-        className="rounded-xl p-5"
-        style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}
-      >
-        <div className="flex items-center gap-2 mb-3">
-          <Search size={14} style={{ color: 'var(--color-accent-purple)' }} />
-          <h3 className="text-sm font-semibold" style={{ color: 'var(--color-text)' }}>Search Memory</h3>
+      <section aria-labelledby={searchHeadingId} className={CARD_CLASS}>
+        <div className="mb-3 flex items-center gap-2">
+          <Search aria-hidden="true" size={14} className="text-fg-3" />
+          <h2 id={searchHeadingId} className="text-sm font-semibold text-fg">Search Memory</h2>
         </div>
-        <div className="flex gap-2">
-          <div className="flex-1 relative">
-            <input
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              onKeyDown={(e) => { if (e.key === 'Enter') handleSearch(); }}
-              placeholder="What are you looking for?"
-              className="w-full text-sm px-3 py-2 rounded-lg outline-none transition-colors"
-              style={{
-                background: 'var(--color-bg)',
-                border: '1px solid var(--color-border)',
-                color: 'var(--color-text)',
-              }}
-            />
-          </div>
-          <button
-            onClick={handleSearch}
-            disabled={searching || !searchQuery.trim()}
-            className="flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-medium transition-all cursor-pointer whitespace-nowrap"
-            style={{
-              background: searching || !searchQuery.trim() ? 'var(--color-bg-tertiary)' : 'var(--color-accent-purple)',
-              color: searching || !searchQuery.trim() ? 'var(--color-text-tertiary)' : 'var(--color-on-accent)',
-              opacity: searching || !searchQuery.trim() ? 0.6 : 1,
-            }}
-          >
-            {searching ? <Loader2 size={13} className="animate-spin" /> : <Search size={13} />}
-            {searching ? 'Searching' : 'Search'}
-          </button>
-        </div>
+        <form
+          role="search"
+          aria-labelledby={searchHeadingId}
+          className="flex gap-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void handleSearch();
+          }}
+        >
+          <Input
+            type="search"
+            aria-labelledby={searchHeadingId}
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="What are you looking for?"
+            className="h-9 flex-1"
+          />
+          <Button type="submit" size="lg" className="px-4" disabled={searching || !searchQuery.trim()}>
+            {searching
+              ? <Loader2 aria-hidden="true" className="animate-spin" />
+              : <Search aria-hidden="true" />}
+            {searching ? 'Searching…' : 'Search'}
+          </Button>
+        </form>
+
+        <p role="status" className="sr-only">
+          {searchDone && !searching
+            ? resultCount === 0
+              ? 'No memories match that search.'
+              : `${resultCount} ${resultCount === 1 ? 'memory matches' : 'memories match'} that search.`
+            : ''}
+        </p>
 
         {/* Results */}
-        {searchDone && searchResults.length === 0 && (
-          <div className="flex flex-col items-center py-6 gap-2">
-            <Search size={20} style={{ color: 'var(--color-text-tertiary)', opacity: 0.4 }} />
-            <p className="text-xs" style={{ color: 'var(--color-text-tertiary)' }}>No matching memories found</p>
+        {searchDone && resultCount === 0 && (
+          <div className="flex flex-col items-center gap-1.5 py-6 text-center">
+            <Search aria-hidden="true" size={20} className="text-fg-3" />
+            <p className="text-callout text-fg-2">No memories match that search.</p>
+            <p className="text-footnote text-fg-3">
+              Try other words, or add content with Index Folder or Store Text below.
+            </p>
           </div>
         )}
-        {searchResults.length > 0 && (
-          <div className="mt-3 space-y-2">
+        {resultCount > 0 && (
+          <ul className="mt-3 space-y-2">
             {searchResults.map((r, i) => (
-              <div
-                key={i}
-                className="rounded-lg p-3 transition-colors"
-                style={{
-                  background: 'var(--color-bg)',
-                  border: '1px solid var(--color-border)',
-                }}
-              >
-                <p className="text-xs leading-relaxed" style={{ color: 'var(--color-text)' }}>
-                  {r.content.length > 250 ? r.content.slice(0, 250) + '...' : r.content}
+              <li key={i} className="rounded-lg border border-line bg-canvas p-3">
+                <p className="text-xs leading-relaxed text-fg">
+                  {r.content.length > 250 ? r.content.slice(0, 250) + '…' : r.content}
                 </p>
-                <div className="flex items-center gap-3 mt-2">
-                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium" style={{
-                    background: r.score > 0.5
-                      ? 'rgba(74, 222, 128, 0.1)'
-                      : r.score > 0.2
-                        ? 'var(--color-accent-amber-subtle)'
-                        : 'var(--color-bg-tertiary)',
-                    color: r.score > 0.5
-                      ? 'var(--color-success)'
-                      : r.score > 0.2
-                        ? 'var(--color-warning)'
-                        : 'var(--color-text-tertiary)',
-                  }}>
+                <div className="mt-2 flex items-center gap-3">
+                  <span
+                    className={cn(
+                      'inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-footnote font-medium',
+                      r.score > 0.5
+                        ? 'bg-positive/10 text-positive'
+                        : r.score > 0.2
+                          ? 'bg-caution/10 text-caution'
+                          : 'bg-fill-2 text-fg-3',
+                    )}
+                  >
                     {(r.score * 100).toFixed(0)}% match
                   </span>
                   {r.metadata?.source != null && (
-                    <span className="text-[10px]" style={{ color: 'var(--color-text-tertiary)' }}>
+                    <span className="text-footnote text-fg-3">
                       {String(r.metadata.source)}
                     </span>
                   )}
                 </div>
-              </div>
+              </li>
             ))}
-          </div>
+          </ul>
         )}
-      </div>
+      </section>
 
       {/* Add to Memory — two-column grid */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
         {/* Index folder */}
-        <div
-          className="rounded-xl p-5"
-          style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}
-        >
-          <div className="flex items-center gap-2 mb-3">
-            <FolderOpen size={14} style={{ color: 'var(--color-accent-purple)' }} />
-            <h3 className="text-sm font-semibold" style={{ color: 'var(--color-text)' }}>Index Folder</h3>
+        <section aria-labelledby={`${baseId}-index`} className={CARD_CLASS}>
+          <div className="mb-3 flex items-center gap-2">
+            <FolderOpen aria-hidden="true" size={14} className="text-fg-3" />
+            <h2 id={`${baseId}-index`} className="text-sm font-semibold text-fg">Index Folder</h2>
           </div>
-          <p className="text-xs mb-3" style={{ color: 'var(--color-text-tertiary)' }}>
+          <p id={`${baseId}-index-hint`} className="mb-3 text-xs text-fg-2">
             Scan a folder and index all supported files into memory.
           </p>
-          <div className="flex gap-2 mb-2">
-            <input
+          <label htmlFor={`${baseId}-index-path`} className="sr-only">Folder path</label>
+          <div className="mb-2 flex gap-2">
+            <Input
+              id={`${baseId}-index-path`}
+              aria-describedby={`${baseId}-index-hint`}
               value={indexPath}
               onChange={(e) => setIndexPath(e.target.value)}
               placeholder="~/Documents/notes"
-              className="flex-1 text-sm px-3 py-2 rounded-lg outline-none"
-              style={{
-                background: 'var(--color-bg)',
-                border: '1px solid var(--color-border)',
-                color: 'var(--color-text)',
-              }}
+              spellCheck={false}
+              className="h-9 flex-1"
             />
             {isTauri() && (
-              <button
-                onClick={handleBrowse}
-                className="flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium cursor-pointer transition-colors whitespace-nowrap"
-                style={{
-                  background: 'var(--color-bg)',
-                  border: '1px solid var(--color-border)',
-                  color: 'var(--color-text-secondary)',
-                }}
-              >
-                <FolderOpen size={12} />
-                Browse
-              </button>
+              <Button variant="outline" size="lg" onClick={handleBrowse}>
+                <FolderOpen aria-hidden="true" />
+                Browse…
+              </Button>
             )}
           </div>
-          <button
-            onClick={handleIndex}
-            disabled={indexing || !indexPath.trim()}
-            className="w-full flex items-center justify-center gap-1.5 py-2 rounded-lg text-sm font-medium cursor-pointer transition-all"
-            style={{
-              background: indexing || !indexPath.trim() ? 'var(--color-bg-tertiary)' : 'var(--color-accent-purple)',
-              color: indexing || !indexPath.trim() ? 'var(--color-text-tertiary)' : 'var(--color-on-accent)',
-              opacity: indexing || !indexPath.trim() ? 0.6 : 1,
-            }}
-          >
-            {indexing && <Loader2 size={13} className="animate-spin" />}
-            {indexing ? 'Indexing files...' : 'Index'}
-          </button>
-          {indexResult && (
-            <p className="text-xs mt-2 font-medium" style={{ color: 'var(--color-success)' }}>{indexResult}</p>
-          )}
+          <Button size="lg" className="w-full" onClick={handleIndex} disabled={indexing || !indexPath.trim()}>
+            {indexing && <Loader2 aria-hidden="true" className="animate-spin" />}
+            {indexing ? 'Indexing…' : 'Index Folder'}
+          </Button>
+          <div role="status">
+            {indexResult && (
+              <p className="mt-2 text-xs font-medium text-positive">{indexResult}</p>
+            )}
+          </div>
           {indexError && (
-            <p className="text-xs mt-2 font-medium" style={{ color: 'var(--color-error)' }}>{indexError}</p>
+            <p role="alert" className="mt-2 text-xs font-medium text-danger">{indexError}</p>
           )}
-        </div>
+        </section>
 
         {/* Paste content */}
-        <div
-          className="rounded-xl p-5"
-          style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}
-        >
-          <div className="flex items-center gap-2 mb-3">
-            <FileText size={14} style={{ color: 'var(--color-accent-purple)' }} />
-            <h3 className="text-sm font-semibold" style={{ color: 'var(--color-text)' }}>Store Text</h3>
+        <section aria-labelledby={`${baseId}-store`} className={CARD_CLASS}>
+          <div className="mb-3 flex items-center gap-2">
+            <FileText aria-hidden="true" size={14} className="text-fg-3" />
+            <h2 id={`${baseId}-store`} className="text-sm font-semibold text-fg">Store Text</h2>
           </div>
-          <p className="text-xs mb-3" style={{ color: 'var(--color-text-tertiary)' }}>
+          <p id={`${baseId}-store-hint`} className="mb-3 text-xs text-fg-2">
             Paste any text to add directly to your memory store.
           </p>
+          <label htmlFor={`${baseId}-store-text`} className="sr-only">Text to store</label>
           <textarea
+            id={`${baseId}-store-text`}
+            aria-describedby={`${baseId}-store-hint`}
             value={storeContent}
             onChange={(e) => setStoreContent(e.target.value)}
-            placeholder="Paste or type content here..."
+            placeholder="Paste or type content here…"
             rows={4}
-            className="w-full text-sm px-3 py-2 rounded-lg outline-none resize-y"
-            style={{
-              background: 'var(--color-bg)',
-              border: '1px solid var(--color-border)',
-              color: 'var(--color-text)',
-              fontFamily: 'inherit',
-              minHeight: 80,
-              marginBottom: 8,
-            }}
+            className={cn(FIELD_CLASS, 'mb-2 min-h-20 resize-y')}
           />
-          <button
-            onClick={handleStore}
-            disabled={storing || !storeContent.trim()}
-            className="w-full flex items-center justify-center gap-1.5 py-2 rounded-lg text-sm font-medium cursor-pointer transition-all"
-            style={{
-              background: storing || !storeContent.trim() ? 'var(--color-bg-tertiary)' : 'var(--color-accent-purple)',
-              color: storing || !storeContent.trim() ? 'var(--color-text-tertiary)' : 'var(--color-on-accent)',
-              opacity: storing || !storeContent.trim() ? 0.6 : 1,
-            }}
-          >
-            {storing && <Loader2 size={13} className="animate-spin" />}
-            {storing ? 'Storing...' : 'Store'}
-          </button>
-          {storeResult && (
-            <p className="text-xs mt-2 font-medium" style={{ color: 'var(--color-success)' }}>{storeResult}</p>
-          )}
+          <Button size="lg" className="w-full" onClick={handleStore} disabled={storing || !storeContent.trim()}>
+            {storing && <Loader2 aria-hidden="true" className="animate-spin" />}
+            {storing ? 'Storing…' : 'Store Text'}
+          </Button>
+          <div role="status">
+            {storeResult && (
+              <p className="mt-2 text-xs font-medium text-positive">{storeResult}</p>
+            )}
+          </div>
           {storeError && (
-            <p className="text-xs mt-2 font-medium" style={{ color: 'var(--color-error)' }}>{storeError}</p>
+            <p role="alert" className="mt-2 text-xs font-medium text-danger">{storeError}</p>
           )}
-        </div>
+        </section>
       </div>
     </div>
   );
@@ -2293,16 +2384,40 @@ function MemorySection() {
 // Main page
 // ---------------------------------------------------------------------------
 
+const PAGE_TABS: ReadonlyArray<{ id: DataSourcesTab; label: string }> = [
+  { id: 'sources', label: 'Data Sources' },
+  { id: 'messaging', label: 'Messaging Channels' },
+  { id: 'memory', label: 'Memory' },
+];
+const PAGE_TAB_IDS: readonly DataSourcesTab[] = PAGE_TABS.map((t) => t.id);
+
 export function DataSourcesPage() {
   const [agents, setAgents] = useState<ManagedAgent[]>([]);
-  const [activeTab, setActiveTab] = useState<'sources' | 'messaging' | 'memory'>('sources');
+  const [agentsLoaded, setAgentsLoaded] = useState(false);
+  const [activeTab, setActiveTab] = useState<DataSourcesTab>('sources');
   const [creatingAgent, setCreatingAgent] = useState(false);
+  const [agentError, setAgentError] = useState(false);
+  const tabs = useTabs(PAGE_TAB_IDS, activeTab, setActiveTab, 'data-sources');
 
   const loadAgents = useCallback(() => {
-    fetchManagedAgents().then(setAgents).catch(() => {});
+    fetchManagedAgents()
+      .then(setAgents)
+      .catch(() => {})
+      .finally(() => setAgentsLoaded(true));
   }, []);
 
   useEffect(() => { loadAgents(); }, [loadAgents]);
+
+  // ChatArea opens this page on a given tab: it navigates here, then
+  // dispatches `switch-tab` with the tab id as the detail.
+  useEffect(() => {
+    const onSwitchTab = (event: Event) => {
+      const tab = parseDataSourcesTab((event as CustomEvent<unknown>).detail);
+      if (tab) setActiveTab(tab);
+    };
+    window.addEventListener('switch-tab', onSwitchTab);
+    return () => window.removeEventListener('switch-tab', onSwitchTab);
+  }, []);
 
   // Pick the first agent for messaging channel bindings.
   // If none exists and user opens Messaging tab, auto-create a default one.
@@ -2311,6 +2426,7 @@ export function DataSourcesPage() {
   const ensureAgent = useCallback(async (): Promise<string | null> => {
     if (firstAgent) return firstAgent.id;
     setCreatingAgent(true);
+    setAgentError(false);
     try {
       const agent = await createManagedAgent({
         name: "My Assistant",
@@ -2319,59 +2435,61 @@ export function DataSourcesPage() {
       setAgents((prev) => [...prev, agent]);
       return agent.id;
     } catch {
+      setAgentError(true);
       return null;
     } finally {
       setCreatingAgent(false);
     }
   }, [firstAgent]);
 
-  // Auto-create agent when switching to messaging tab
+  // Auto-create agent when switching to messaging tab, once the agent list
+  // has loaded (so an existing agent is never duplicated) and not again
+  // after a failure (the person retries).
   useEffect(() => {
-    if (activeTab === 'messaging' && !firstAgent && !creatingAgent) {
+    if (agentsLoaded && shouldAutoCreateAgent({
+      tab: activeTab,
+      hasAgent: !!firstAgent,
+      creating: creatingAgent,
+      failed: agentError,
+    })) {
       ensureAgent();
     }
-  }, [activeTab, firstAgent, creatingAgent, ensureAgent]);
-
-  const tabs = [
-    { id: 'sources' as const, label: 'Data Sources', icon: Database },
-    { id: 'messaging' as const, label: 'Messaging Channels', icon: MessageSquare },
-    { id: 'memory' as const, label: 'Memory', icon: Brain },
-  ];
+  }, [activeTab, agentsLoaded, firstAgent, creatingAgent, agentError, ensureAgent]);
 
   return (
     <div className="flex-1 overflow-y-auto px-6 py-10">
-      <div className="max-w-5xl mx-auto">
+      <div className="mx-auto max-w-5xl">
       <header className="mb-6">
-        <h1 className="text-lg font-semibold" style={{ color: 'var(--color-text)' }}>
+        <h1 className="text-lg font-semibold text-fg">
           Data Sources, Channels &amp; Memory
         </h1>
-        <p className="text-sm mt-2 max-w-2xl" style={{ color: 'var(--color-text-secondary)' }}>
+        <p className="mt-2 max-w-2xl text-sm text-fg-2">
           Connect personal data so the assistant can search across everything, and set up messaging channels to chat from your phone.
         </p>
       </header>
 
       <div
-        className="flex gap-1 mb-6"
-        style={{ borderBottom: '1px solid var(--color-border)' }}
+        role="tablist"
+        aria-label="Data sources, channels and memory"
+        className="mb-6 flex gap-1 border-b border-line"
       >
-        {tabs.map((tab) => {
+        {PAGE_TABS.map((tab, index) => {
           const isActive = activeTab === tab.id;
           return (
             <button
               key={tab.id}
-              onClick={() => setActiveTab(tab.id)}
-              className="relative px-4 py-2.5 text-sm transition-colors cursor-pointer"
-              style={{
-                color: isActive ? 'var(--color-text)' : 'var(--color-text-secondary)',
-                fontWeight: isActive ? 600 : 400,
-              }}
+              {...tabs.tabProps(tab.id, index)}
+              className={cn(
+                'relative rounded-t-md px-4 py-2.5 text-sm font-medium transition-colors hover:text-fg focus-visible:-outline-offset-2',
+                isActive ? 'text-fg' : 'text-fg-2',
+              )}
             >
               {tab.label}
               {isActive && (
                 <motion.span
+                  aria-hidden="true"
                   layoutId="data-sources-tab-indicator"
-                  className="absolute left-0 right-0 -bottom-px h-[2px]"
-                  style={{ background: 'var(--color-text)' }}
+                  className="absolute right-0 -bottom-px left-0 h-0.5 bg-tint"
                   transition={{ type: 'spring', stiffness: 380, damping: 30 }}
                 />
               )}
@@ -2380,17 +2498,27 @@ export function DataSourcesPage() {
         })}
       </div>
 
-      <div>
+      <div {...tabs.panelProps(activeTab)} className="rounded-lg focus-visible:outline-offset-4">
         {activeTab === 'sources' && <DataSourcesSection />}
         {activeTab === 'messaging' && (
           firstAgent ? (
             <MessagingSection agentId={firstAgent.id} />
-          ) : creatingAgent ? (
-            <div className="flex items-center gap-3 p-4 text-sm" style={{ color: 'var(--color-text-secondary)' }}>
-              <Loader2 size={16} className="animate-spin" style={{ color: 'var(--color-accent)' }} />
-              Setting up your assistant...
+          ) : agentError && !creatingAgent ? (
+            <div role="alert" className="flex flex-col items-start gap-2 rounded-xl border border-line bg-elevated p-4">
+              <p className="text-sm font-medium text-fg">Couldn’t set up an assistant for messaging channels.</p>
+              <p className="text-callout text-fg-2">
+                Channels deliver messages to an assistant. Check that the ALP server is running, then try again.
+              </p>
+              <Button variant="outline" size="sm" onClick={() => void ensureAgent()}>
+                Try Again
+              </Button>
             </div>
-          ) : null
+          ) : (
+            <div role="status" className="flex items-center gap-3 p-4 text-sm text-fg-2">
+              <Loader2 aria-hidden="true" size={16} className="animate-spin text-tint" />
+              {creatingAgent ? 'Setting up your assistant…' : 'Loading channels…'}
+            </div>
+          )
         )}
         {activeTab === 'memory' && <MemorySection />}
       </div>

@@ -1,232 +1,243 @@
-import { useState } from 'react';
-import { useNavigate, useLocation } from 'react-router';
+import { useRef, useState } from 'react';
+import { NavLink } from 'react-router';
 import {
   MessageSquare,
-  Plus,
   BarChart3,
   Settings,
   Search,
   PanelLeftClose,
   PanelLeft,
-  Cpu,
   Rocket,
   Bot,
-  Sun,
-  Moon,
-  Monitor,
-  Loader2,
   ScrollText,
   Database,
+  SquarePen,
+  Cloud,
+  X,
+  type LucideIcon,
 } from 'lucide-react';
 import { ConversationList } from './ConversationList';
 import { useAppStore } from '../../lib/store';
+import { useNewChat } from '../../hooks/useNewChat';
+import { shortcutLabel } from '../../lib/platform';
+import { hostOfModel } from '../../lib/model-location';
+import { cn } from '../../lib/utils';
+import { AppIcon } from '../AppIcon';
+import { Kbd } from '../ui/kbd';
+
+const PRIMARY_NAV: { path: string; icon: LucideIcon; label: string }[] = [
+  { path: '/', icon: MessageSquare, label: 'Chat' },
+  { path: '/agents', icon: Bot, label: 'Agents' },
+  { path: '/data-sources', icon: Database, label: 'Data Sources' },
+  { path: '/dashboard', icon: BarChart3, label: 'Dashboard' },
+  { path: '/logs', icon: ScrollText, label: 'Logs' },
+];
+
+const FOOTER_NAV: { path: string; icon: LucideIcon; label: string; shortcut?: string }[] = [
+  { path: '/get-started', icon: Rocket, label: 'Get Started' },
+  { path: '/settings', icon: Settings, label: 'Settings', shortcut: ',' },
+];
+
+const iconButton =
+  'inline-flex size-8 shrink-0 items-center justify-center rounded-md text-fg-2 transition-colors hover:bg-fill-2 hover:text-fg';
+
+function NavItem({ path, icon: Icon, label, shortcut }: { path: string; icon: LucideIcon; label: string; shortcut?: string }) {
+  const closeOnNarrow = () => {
+    if (window.innerWidth < 768) useAppStore.getState().setSidebarOpen(false);
+  };
+  return (
+    <NavLink
+      to={path}
+      end={path === '/'}
+      onClick={closeOnNarrow}
+      className={({ isActive }) =>
+        cn(
+          'group/nav flex h-8 items-center gap-2.5 rounded-md px-2.5 text-sm transition-colors',
+          isActive ? 'bg-fill-2 font-medium text-fg' : 'text-fg-2 hover:bg-fill-1 hover:text-fg',
+        )
+      }
+    >
+      {({ isActive }) => (
+        <>
+          <Icon size={16} aria-hidden="true" className={isActive ? 'text-tint' : 'text-fg-3 group-hover/nav:text-fg-2'} />
+          <span className="flex-1 truncate">{label}</span>
+          {shortcut && (
+            <span className="text-footnote text-fg-3" aria-hidden="true">
+              {shortcutLabel(shortcut)}
+            </span>
+          )}
+        </>
+      )}
+    </NavLink>
+  );
+}
 
 export function Sidebar() {
-  const navigate = useNavigate();
-  const location = useLocation();
   const [searchQuery, setSearchQuery] = useState('');
+  const searchRef = useRef<HTMLInputElement>(null);
 
   const sidebarOpen = useAppStore((s) => s.sidebarOpen);
   const toggleSidebar = useAppStore((s) => s.toggleSidebar);
-  const createConversation = useAppStore((s) => s.createConversation);
   const selectedModel = useAppStore((s) => s.selectedModel);
+  const models = useAppStore((s) => s.models);
   const serverInfo = useAppStore((s) => s.serverInfo);
   const setCommandPaletteOpen = useAppStore((s) => s.setCommandPaletteOpen);
   const modelLoading = useAppStore((s) => s.modelLoading);
   const deepResearch = useAppStore((s) => s.deepResearch);
+  const newChat = useNewChat();
 
-  const settings = useAppStore((s) => s.settings);
-  const updateSettings = useAppStore((s) => s.updateSettings);
-
-  const ThemeIcon = settings.theme === 'light' ? Sun : settings.theme === 'dark' ? Moon : Monitor;
-  const nextTheme = settings.theme === 'light' ? 'dark' : settings.theme === 'dark' ? 'system' : 'light';
-
-  const messages = useAppStore((s) => s.messages);
-  const handleNewChat = () => {
-    // Don't create a new chat if the current one is empty
-    if (messages.length === 0) {
-      navigate('/');
-      return;
-    }
-    createConversation(selectedModel);
-    navigate('/');
-  };
-
-  const navItems = [
-    { path: '/', icon: MessageSquare, label: 'Chat' },
-    { path: '/dashboard', icon: BarChart3, label: 'Dashboard' },
-    { path: '/data-sources', icon: Database, label: 'Data Sources' },
-    { path: '/agents', icon: Bot, label: 'Agents' },
-    { path: '/logs', icon: ScrollText, label: 'Logs' },
-    { path: '/settings', icon: Settings, label: 'Settings' },
-    { path: '/get-started', icon: Rocket, label: 'Get Started' },
-  ];
+  const modelName = selectedModel || serverInfo?.model || '';
+  const host = modelName ? hostOfModel(models, modelName) : null;
+  const modelStatus = modelLoading
+    ? 'Loading model…'
+    : deepResearch
+      ? 'Deep Research'
+      : host
+        ? host.label
+        : modelName
+          ? ''
+          : 'No model selected';
 
   return (
     <>
-      {/* Collapse button when sidebar is closed */}
+      {/* Reopen control while the sidebar is hidden. */}
       {!sidebarOpen && (
         <button
+          type="button"
           onClick={toggleSidebar}
-          className="fixed top-3 left-3 z-30 p-2 rounded-lg transition-colors cursor-pointer"
-          style={{ color: 'var(--color-text-secondary)', background: 'var(--color-bg-secondary)' }}
-          onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--color-bg-tertiary)')}
-          onMouseLeave={(e) => (e.currentTarget.style.background = 'var(--color-bg-secondary)')}
+          aria-label="Show sidebar"
+          aria-expanded={false}
+          aria-controls="app-sidebar"
+          title="Show sidebar"
+          className={cn(iconButton, 'fixed top-2.5 left-2.5 z-30 bg-canvas/90 shadow-sm ring-1 ring-line')}
         >
-          <PanelLeft size={18} />
+          <PanelLeft size={18} aria-hidden="true" />
         </button>
       )}
 
       <aside
-        className={`
-          flex flex-col h-full shrink-0 transition-all duration-200 ease-in-out overflow-hidden
-          fixed md:relative z-30
-          ${sidebarOpen ? 'w-[260px]' : 'w-0'}
-        `}
-        style={{
-          background: 'var(--color-sidebar)',
-          backdropFilter: 'blur(20px)',
-          WebkitBackdropFilter: 'blur(20px)',
-          borderRight: sidebarOpen ? '1px solid var(--color-border)' : 'none',
-        }}
+        id="app-sidebar"
+        aria-label="Sidebar"
+        // Hidden content must leave the tab order and the accessibility tree.
+        inert={!sidebarOpen}
+        className={cn(
+          'fixed z-30 flex h-full shrink-0 flex-col overflow-hidden bg-chrome transition-[width] duration-200 ease-out md:relative',
+          sidebarOpen ? 'w-[268px] border-r border-line' : 'w-0',
+        )}
       >
-        <div className="flex flex-col h-full w-[260px]">
-          {/* Header */}
-          <div className="flex items-center justify-between px-3 pt-3 pb-2">
+        <div className="flex h-full w-[268px] flex-col">
+          {/* Title row */}
+          <div className="flex items-center gap-2 px-3 pt-3 pb-2">
+            <AppIcon size={22} />
+            <span className="flex-1 text-[15px] font-semibold tracking-tight">ALP</span>
             <button
-              onClick={toggleSidebar}
-              className="p-2 rounded-lg transition-colors cursor-pointer"
-              style={{ color: 'var(--color-text-secondary)' }}
-              onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--color-bg-tertiary)')}
-              onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
+              type="button"
+              onClick={newChat}
+              aria-label="New chat"
+              title={`New chat (${shortcutLabel('O', { shift: true })})`}
+              className={iconButton}
             >
-              <PanelLeftClose size={18} />
+              <SquarePen size={17} aria-hidden="true" />
             </button>
-            <div className="flex items-center gap-1">
-              <button
-                onClick={() => updateSettings({ theme: nextTheme })}
-                className="p-2 rounded-lg transition-colors cursor-pointer"
-                style={{ color: 'var(--color-text-secondary)' }}
-                onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--color-bg-tertiary)')}
-                onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
-                title={`Theme: ${settings.theme} (click for ${nextTheme})`}
-              >
-                <ThemeIcon size={16} />
-              </button>
-              <button
-                onClick={handleNewChat}
-                className="p-2 rounded-lg transition-colors cursor-pointer"
-                style={{ color: 'var(--color-text-secondary)' }}
-                onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--color-bg-tertiary)')}
-                onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
-                title="New chat"
-              >
-                <Plus size={18} />
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={toggleSidebar}
+              aria-label="Hide sidebar"
+              aria-expanded={true}
+              aria-controls="app-sidebar"
+              title="Hide sidebar"
+              className={iconButton}
+            >
+              <PanelLeftClose size={17} aria-hidden="true" />
+            </button>
           </div>
 
-          {/* Model badge */}
-          <button
-            onClick={() => setCommandPaletteOpen(true)}
-            className="mx-3 mb-2 flex items-center gap-2 px-3 py-2 rounded-lg text-xs transition-colors cursor-pointer"
-            style={{
-              background: 'var(--color-bg-secondary)',
-              color: 'var(--color-text-secondary)',
-              border: '1px solid var(--color-border)',
-            }}
-            onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--color-bg-tertiary)')}
-            onMouseLeave={(e) => (e.currentTarget.style.background = 'var(--color-bg-secondary)')}
-          >
-            {modelLoading ? (
-              <Loader2 size={14} className="animate-spin" style={{ color: 'var(--color-accent)' }} />
-            ) : (
-              <Cpu size={14} />
-            )}
-            <div className="flex-1 min-w-0">
-              <span
-                className="truncate block text-left"
-                style={{ color: deepResearch ? 'var(--color-accent)' : 'var(--color-text)' }}
-              >
-                {deepResearch
-                  ? 'Deep Research'
-                  : selectedModel || serverInfo?.model || 'Select model'}
-              </span>
-              {modelLoading && (
-                <span className="text-[10px] block text-left" style={{ color: 'var(--color-accent)' }}>
-                  Loading model...
-                </span>
-              )}
-            </div>
-            {!modelLoading && (
-              <kbd
-                className="text-[10px] px-1.5 py-0.5 rounded font-mono"
-                style={{ background: 'var(--color-bg-tertiary)', color: 'var(--color-text-tertiary)' }}
-              >
-                ⌘K
-              </kbd>
-            )}
-          </button>
-
-          {/* Search */}
-          <div className="px-3 mb-2">
-            <div
-              className="flex items-center gap-2 px-3 py-1.5 rounded-lg text-sm"
-              style={{ background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)' }}
+          {/* Model: what answers next, and where it runs. */}
+          <div className="px-3 pb-3">
+            <button
+              type="button"
+              onClick={() => setCommandPaletteOpen(true)}
+              aria-label={`Choose a model. Current: ${modelName || 'none'}${modelStatus ? `, ${modelStatus}` : ''}`}
+              className="group/model flex w-full items-center gap-2.5 rounded-lg border border-line bg-elevated px-2.5 py-2 text-left shadow-sm transition-colors hover:bg-fill-1"
             >
-              <Search size={14} style={{ color: 'var(--color-text-tertiary)' }} />
+              <span className="relative flex size-7 shrink-0 items-center justify-center rounded-md bg-tint-soft" aria-hidden="true">
+                {host && host.location !== 'local' ? (
+                  <Cloud size={14} className="text-tint" />
+                ) : (
+                  <span
+                    className={cn(
+                      'size-2 rounded-full bg-tint',
+                      modelLoading && 'animate-pulse',
+                    )}
+                  />
+                )}
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-sm font-medium text-fg">
+                  {modelName || 'Choose a model'}
+                </span>
+                {modelStatus && (
+                  <span className={cn('block truncate text-footnote', modelLoading || deepResearch ? 'text-tint' : 'text-fg-3')}>
+                    {modelStatus}
+                  </span>
+                )}
+              </span>
+              <Kbd className="group-hover/model:bg-elevated" aria-hidden="true">{shortcutLabel('K')}</Kbd>
+            </button>
+          </div>
+
+          <nav aria-label="Main" className="flex flex-col gap-0.5 px-2">
+            {PRIMARY_NAV.map((item) => (
+              <NavItem key={item.path} {...item} />
+            ))}
+          </nav>
+
+          {/* Chats */}
+          <div className="mt-4 flex items-center justify-between px-4 pb-1.5">
+            <h2 className="text-footnote font-semibold text-fg-3">Chats</h2>
+          </div>
+          <div className="px-3 pb-2">
+            <div className="flex h-8 items-center gap-2 rounded-md border border-line bg-canvas/60 px-2.5 focus-within:border-tint focus-within:ring-2 focus-within:ring-ring/25">
+              <Search size={14} className="shrink-0 text-fg-3" aria-hidden="true" />
               <input
-                type="text"
-                placeholder="Search chats..."
+                ref={searchRef}
+                type="search"
+                aria-label="Search chats"
+                placeholder="Search"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                className="flex-1 bg-transparent outline-none text-sm"
-                style={{ color: 'var(--color-text)' }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape' && searchQuery) {
+                    e.stopPropagation();
+                    setSearchQuery('');
+                  }
+                }}
+                className="min-w-0 flex-1 bg-transparent text-sm text-fg outline-none placeholder:text-fg-3 [&::-webkit-search-cancel-button]:hidden"
               />
+              {searchQuery && (
+                <button
+                  type="button"
+                  aria-label="Clear search"
+                  onClick={() => {
+                    setSearchQuery('');
+                    searchRef.current?.focus();
+                  }}
+                  className="inline-flex size-5 items-center justify-center rounded-full text-fg-3 hover:bg-fill-2 hover:text-fg"
+                >
+                  <X size={12} aria-hidden="true" />
+                </button>
+              )}
             </div>
           </div>
 
-          {/* Conversation list */}
-          <div className="flex-1 overflow-y-auto px-2">
+          <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
             <ConversationList searchQuery={searchQuery} />
           </div>
 
-          {/* Bottom nav */}
-          <nav className="px-2 pb-3 pt-2 flex flex-col gap-0.5" style={{ borderTop: '1px solid var(--color-border)' }}>
-            {navItems.map((item) => {
-              const isActive = location.pathname === item.path;
-              return (
-                <button
-                  key={item.path}
-                  onClick={() => navigate(item.path)}
-                  className="relative flex items-center gap-3 px-3 py-2 rounded-lg text-sm transition-colors w-full text-left cursor-pointer"
-                  style={{
-                    background: isActive ? 'var(--color-accent-subtle)' : 'transparent',
-                    color: isActive ? 'var(--color-text)' : 'var(--color-text-secondary)',
-                    fontWeight: isActive ? 500 : 400,
-                  }}
-                  onMouseEnter={(e) => {
-                    if (!isActive) e.currentTarget.style.background = 'var(--color-bg-secondary)';
-                  }}
-                  onMouseLeave={(e) => {
-                    if (!isActive) e.currentTarget.style.background = 'transparent';
-                  }}
-                >
-                  {isActive && (
-                    <span
-                      aria-hidden="true"
-                      className="absolute left-0 top-1.5 bottom-1.5 w-[2px] rounded-full"
-                      style={{
-                        background: 'var(--color-accent)',
-                        boxShadow: '0 0 8px var(--color-accent-glow)',
-                      }}
-                    />
-                  )}
-                  <item.icon size={16} style={isActive ? { color: 'var(--color-accent)' } : undefined} />
-                  {item.label}
-                </button>
-              );
-            })}
+          <nav aria-label="App" className="flex flex-col gap-0.5 border-t border-line px-2 py-2">
+            {FOOTER_NAV.map((item) => (
+              <NavItem key={item.path} {...item} />
+            ))}
           </nav>
         </div>
       </aside>

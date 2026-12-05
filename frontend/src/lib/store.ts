@@ -17,6 +17,7 @@ import type {
 } from '../types';
 import type { ManagedAgent } from './api';
 import { isEmbedOnlyModel } from './model-capabilities';
+import type { TextSize, ThemeMode } from './theme';
 
 export interface CachedConnector {
   connector_id: string;
@@ -156,7 +157,6 @@ function saveConversations(store: ConversationStore): void {
   }
 }
 
-export type ThemeMode = 'light' | 'dark' | 'system';
 
 interface Settings {
   theme: ThemeMode;
@@ -165,7 +165,7 @@ interface Settings {
   // /v1 + /api requests so a key-protected `alp serve` doesn't 401 the
   // frontend (#266). Empty = no auth header (keyless local default).
   apiKey: string;
-  fontSize: 'small' | 'default' | 'large';
+  fontSize: TextSize;
   defaultModel: string;
   defaultAgent: string;
   temperature: number;
@@ -254,6 +254,8 @@ interface AppState {
   createConversation: (model?: string) => string;
   selectConversation: (id: string) => void;
   deleteConversation: (id: string) => void;
+  /** Put back a conversation removed by deleteConversation (Undo). */
+  restoreConversation: (conversation: Conversation, makeActive: boolean) => void;
   loadMessages: (conversationId: string | null) => void;
   addMessage: (conversationId: string, message: ChatMessage) => void;
   updateLastAssistant: (
@@ -306,6 +308,9 @@ interface AppState {
   setSidebarOpen: (open: boolean) => void;
   toggleSystemPanel: () => void;
   setSystemPanelOpen: (open: boolean) => void;
+  /** Bumped to ask the chat composer to take keyboard focus. */
+  composerFocusRequest: number;
+  requestComposerFocus: () => void;
 
   // Data sources (cached between visits to avoid empty-state flicker)
   cachedConnectors: CachedConnector[] | null;
@@ -360,8 +365,11 @@ export const useAppStore = create<AppState>((set, get) => {
     settings: loadSettings(),
 
     commandPaletteOpen: false,
-    sidebarOpen: true,
-    systemPanelOpen: true,
+    // A narrow window starts with the sidebar hidden so it does not cover
+    // the conversation.
+    sidebarOpen: typeof window === 'undefined' || window.innerWidth >= 768,
+    // The system panel opens by default only where the chat keeps room to read.
+    systemPanelOpen: typeof window === 'undefined' || window.innerWidth >= 1200,
 
     // ── Conversations ───────────────────────────────────────────────
 
@@ -468,6 +476,21 @@ export const useAppStore = create<AppState>((set, get) => {
         conversations: convList,
         activeId: store.activeId,
         messages: activeConv ? activeConv.messages : [],
+      });
+    },
+
+    restoreConversation: (conversation: Conversation, makeActive: boolean) => {
+      const store = loadConversations();
+      store.conversations[conversation.id] = conversation;
+      if (makeActive) store.activeId = conversation.id;
+      saveConversations(store);
+      const active = store.activeId ? store.conversations[store.activeId] : undefined;
+      set({
+        conversations: Object.values(store.conversations).sort(
+          (a, b) => b.updatedAt - a.updatedAt,
+        ),
+        activeId: store.activeId,
+        messages: active ? active.messages : [],
       });
     },
 
@@ -637,6 +660,8 @@ export const useAppStore = create<AppState>((set, get) => {
     toggleSidebar: () => set((s) => ({ sidebarOpen: !s.sidebarOpen })),
     setSidebarOpen: (open: boolean) => set({ sidebarOpen: open }),
     toggleSystemPanel: () => set((s) => ({ systemPanelOpen: !s.systemPanelOpen })),
+    composerFocusRequest: 0,
+    requestComposerFocus: () => set((s) => ({ composerFocusRequest: s.composerFocusRequest + 1 })),
     setSystemPanelOpen: (open: boolean) => set({ systemPanelOpen: open }),
 
     // ── Agents ─────────────────────────────────────────────────────

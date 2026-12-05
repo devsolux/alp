@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Outlet, useNavigate } from 'react-router';
+import { CircleAlert } from 'lucide-react';
 import { ApprovalBell } from './ApprovalBell';
 import { Sidebar } from './Sidebar/Sidebar';
 import { SystemPulse } from './SystemPulse';
@@ -8,6 +9,7 @@ import { checkHealth } from '../lib/api';
 
 export function Layout() {
   const sidebarOpen = useAppStore((s) => s.sidebarOpen);
+  const setSidebarOpen = useAppStore((s) => s.setSidebarOpen);
   const [apiReachable, setApiReachable] = useState<boolean | null>(null);
 
   useEffect(() => {
@@ -22,51 +24,53 @@ export function Layout() {
     };
   }, []);
 
+  // A sidebar that overlays the content (narrow windows) closes with Escape.
+  useEffect(() => {
+    if (!sidebarOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && window.innerWidth < 768) setSidebarOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [sidebarOpen, setSidebarOpen]);
+
   const navigate = useNavigate();
 
   return (
-    <div className="flex flex-col h-full w-full overflow-hidden relative" style={{ paddingTop: '3px' }}>
-      <div className="hud-backdrop" aria-hidden="true" />
+    <div className="relative flex h-full w-full flex-col overflow-hidden bg-canvas text-fg">
       <SystemPulse apiReachable={apiReachable} />
       <ApprovalBell />
 
-      {/* Health check banner */}
       {apiReachable === false && (
         <div
-          className="flex items-center gap-3 px-4 py-2 text-sm shrink-0"
-          style={{
-            background: 'color-mix(in srgb, var(--color-error) 8%, transparent)',
-            borderBottom: '1px solid color-mix(in srgb, var(--color-error) 15%, transparent)',
-            color: 'var(--color-text)',
-          }}
+          role="alert"
+          className="flex shrink-0 items-center gap-3 border-b border-danger/20 bg-danger/8 px-4 py-2 text-sm"
         >
-          <span
-            className="w-1.5 h-1.5 rounded-full shrink-0"
-            style={{ background: 'var(--color-error)' }}
-          />
-          <span>Cannot reach ALP backend</span>
+          <CircleAlert size={16} className="shrink-0 text-danger" aria-hidden="true" />
+          <span className="min-w-0 flex-1">
+            Can’t reach the ALP server. Check that it’s running, or change its address in Settings.
+          </span>
           <button
+            type="button"
             onClick={() => navigate('/settings')}
-            className="text-sm underline cursor-pointer ml-auto shrink-0"
-            style={{ color: 'var(--color-accent)' }}
+            className="shrink-0 rounded-md px-2 py-1 text-sm font-medium text-tint hover:bg-tint-soft"
           >
-            Change URL
+            Open Settings
           </button>
         </div>
       )}
 
-      <div className="flex flex-1 min-h-0 relative z-10">
+      <div className="relative flex min-h-0 flex-1">
         <Sidebar />
         {sidebarOpen && (
           <div
-            className="fixed inset-0 z-20 bg-black/40 md:hidden"
-            onClick={() => useAppStore.getState().setSidebarOpen(false)}
+            aria-hidden="true"
+            className="fixed inset-0 z-20 bg-black/30 md:hidden"
+            onClick={() => setSidebarOpen(false)}
           />
         )}
-        <main className="flex-1 flex flex-col min-w-0 h-full relative overflow-hidden" style={{ background: 'transparent' }}>
-          <div className="flex-1 flex flex-col min-w-0 min-h-0 relative z-[2]">
-            <Outlet />
-          </div>
+        <main id="main" className="relative flex h-full min-w-0 flex-1 flex-col overflow-hidden">
+          <Outlet />
         </main>
       </div>
     </div>

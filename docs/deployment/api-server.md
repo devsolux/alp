@@ -163,17 +163,52 @@ Lists all models available on the configured inference engine.
       "id": "qwen3:8b",
       "object": "model",
       "created": 1740100800,
-      "owned_by": "alp"
+      "owned_by": "alp",
+      "location": "local"
     },
     {
-      "id": "llama3.1:8b",
+      "id": "meta/llama-3.1-70b-instruct",
       "object": "model",
       "created": 1740100800,
-      "owned_by": "alp"
+      "owned_by": "nim",
+      "location": "cloud"
     }
   ]
 }
 ```
+
+`owned_by` is `litellm` or `nim` for models from those engines and `alp` for the rest.
+
+`location` is an ALP addition to the OpenAI model object and is always `local` or `cloud`:
+
+- `local`: the engine serving the model runs on this machine or the local network, such as
+  Ollama or a self-hosted NIM.
+- `cloud`: requests for the model go to a hosted provider, such as LiteLLM or NVIDIA's hosted
+  NIM.
+
+A NIM model is `local` when `NIM_HOST` is a loopback or private-network address, or a `.local`
+name, and `cloud` otherwise. The default host, `https://integrate.api.nvidia.com`, is `cloud`.
+
+### `POST /v1/models/load`
+
+Loads a model into memory before the first message, so the first answer doesn't wait for it.
+The web UI calls this when you choose a model.
+
+```json
+{ "model": "qwen3:8b" }
+```
+
+The server finds the engine that serves the model, the same way a chat request does:
+
+- An Ollama engine loads the model on its own host and keeps it for 5 minutes. The response
+  is `{"status": "loaded", "model": "qwen3:8b"}`.
+- Any other engine, such as LiteLLM, NVIDIA NIM or LM Studio, and any model sent straight to a
+  cloud provider, has nothing to load. The response is `{"status": "skipped", "model": "..."}`,
+  and the server makes no network call.
+
+Errors: `400` without a `model`, `502` when Ollama is unreachable, `504` when loading takes
+longer than 120 seconds, and Ollama's own status (such as `404` for a model it doesn't have)
+with its message in `detail`.
 
 ### `GET /health`
 

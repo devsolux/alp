@@ -1,5 +1,5 @@
 import { useState, useRef, useCallback, useEffect } from 'react';
-import { Send, Square, Paperclip, Search } from 'lucide-react';
+import { ArrowUp, Square, Telescope } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAppStore, generateId } from '../../lib/store';
 import { streamChat, streamResearch } from '../../lib/sse';
@@ -13,6 +13,8 @@ import {
 } from '../../lib/chat-telemetry';
 import { MicButton } from './MicButton';
 import { useSpeech } from '../../hooks/useSpeech';
+import { isMacPlatform, shortcutLabel } from '../../lib/platform';
+import { cn } from '../../lib/utils';
 import type {
   ChatMessage,
   MessageTelemetry,
@@ -151,6 +153,12 @@ export function InputArea() {
     }
   }, [speechState, startRecording, stopRecording]);
 
+  // Focus the composer when a chat opens or a new chat starts.
+  const composerFocusRequest = useAppStore((s) => s.composerFocusRequest);
+  useEffect(() => {
+    textareaRef.current?.focus();
+  }, [activeId, composerFocusRequest]);
+
   useEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
@@ -168,7 +176,7 @@ export function InputArea() {
     const content = input.trim();
     if (!content || streamState.isStreaming) return;
     if (!selectedModel) {
-      toast.error('Pick a model first (⌘K)');
+      toast.error(`Choose a model first (${shortcutLabel('K')}).`);
       return;
     }
 
@@ -536,103 +544,113 @@ export function InputArea() {
   ]);
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    // Never send while an input method is composing (Japanese, Chinese…).
+    if (e.nativeEvent.isComposing) return;
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       sendMessage();
+    } else if (e.key === 'Escape' && isCurrentChatStreaming) {
+      e.preventDefault();
+      stopStreaming();
     }
   };
 
+  const canSend = !!input.trim() && !streamState.isStreaming && !modelLoading && !!selectedModel;
+  const enterKey = isMacPlatform() ? 'Return' : 'Enter';
+  const placeholder = modelLoading
+    ? 'Loading model…'
+    : selectedModel
+      ? deepResearch
+        ? 'Ask a question to research across your data'
+        : 'Message ALP'
+      : `Choose a model to start (${shortcutLabel('K')})`;
+
   return (
-    <div className="px-4 pb-4 pt-2" style={{ maxWidth: 'var(--chat-max-width)', margin: '0 auto', width: '100%' }}>
-      <div className="mb-2 flex flex-col gap-1">
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setDeepResearch(!deepResearch)}
-            disabled={streamState.isStreaming}
-            aria-pressed={deepResearch}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs transition-colors cursor-pointer disabled:cursor-default disabled:opacity-50"
-            style={{
-              background: deepResearch ? 'var(--color-accent-subtle)' : 'transparent',
-              border: `1px solid ${deepResearch ? 'var(--color-accent)' : 'var(--color-border)'}`,
-              color: deepResearch ? 'var(--color-accent)' : 'var(--color-text-tertiary)',
-            }}
-            title={deepResearch ? 'Deep Research: on' : 'Deep Research: off'}
-          >
-            <Search size={12} />
-            Deep Research
-          </button>
-        </div>
-        {deepResearch && corpusSync.syncing && corpusSync.itemsSynced > 0 && (
-          <div
-            className="text-[11px] leading-snug"
-            style={{ color: 'var(--color-text-tertiary)' }}
-          >
-            Searching over{' '}
-            <span key={corpusSync.itemsSynced} className="sync-bump" style={{ color: 'var(--color-text-secondary)' }}>
-              {corpusSync.itemsSynced.toLocaleString()}
-            </span>{' '}
-            items — sync in progress, results will improve as more data is indexed.
-          </div>
-        )}
-      </div>
+    <div className="mx-auto w-full max-w-[var(--chat-max-width)] px-4 pt-2 pb-3">
       <div
-        className="flex items-center gap-2 rounded-2xl px-4 py-3 transition-shadow"
-        style={{
-          background: 'var(--color-input-bg)',
-          border: '1px solid var(--color-input-border)',
-          boxShadow: 'var(--shadow-sm)',
-        }}
+        className={cn(
+          'rounded-2xl border bg-field shadow-sm transition-[border-color,box-shadow]',
+          'focus-within:border-tint focus-within:ring-3 focus-within:ring-ring/20',
+          deepResearch ? 'border-tint/60' : 'border-line',
+        )}
       >
         <textarea
           ref={textareaRef}
           value={input}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={handleKeyDown}
-          placeholder={selectedModel ? 'Message ALP...' : 'Pick a model first (⌘K)...'}
+          aria-label="Message ALP"
+          placeholder={placeholder}
           rows={1}
-          className="flex-1 bg-transparent outline-none resize-none text-sm leading-relaxed"
-          style={{ color: 'var(--color-text)', maxHeight: '200px' }}
-          disabled={streamState.isStreaming || modelLoading}
+          className="block max-h-[200px] w-full resize-none bg-transparent px-4 pt-3.5 pb-1 text-[0.9375rem] leading-relaxed text-fg outline-none placeholder:text-fg-3 disabled:cursor-not-allowed"
+          // Typing stays possible while an answer streams; only sending waits.
+          disabled={modelLoading}
         />
-        {isCurrentChatStreaming ? (
+        <div className="flex items-center gap-1 px-2.5 pb-2.5">
           <button
-            onClick={stopStreaming}
-            className="p-2 rounded-xl transition-colors shrink-0 cursor-pointer"
-            style={{ background: 'var(--color-error)', color: 'var(--color-on-accent)' }}
-            title="Stop generating"
+            type="button"
+            onClick={() => setDeepResearch(!deepResearch)}
+            disabled={streamState.isStreaming}
+            aria-pressed={deepResearch}
+            title="Search your connected data in several steps and cite the sources"
+            className={cn(
+              'inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-callout transition-colors disabled:cursor-not-allowed disabled:opacity-50',
+              deepResearch
+                ? 'border-tint/40 bg-tint-soft font-medium text-tint'
+                : 'border-transparent text-fg-2 hover:bg-fill-1 hover:text-fg',
+            )}
           >
-            <Square size={16} />
+            <Telescope size={15} aria-hidden="true" />
+            Deep Research
           </button>
-        ) : (
-          <div className="flex items-center gap-1">
+          <div className="flex-1" />
+          {!isCurrentChatStreaming && (
             <MicButton
               state={speechState}
               onClick={handleMicClick}
               disabled={micDisabled}
               reason={micReason}
             />
+          )}
+          {isCurrentChatStreaming ? (
             <button
-              onClick={sendMessage}
-              disabled={streamState.isStreaming || !input.trim() || modelLoading || !selectedModel}
-              title={selectedModel ? 'Send message' : 'Pick a model first (⌘K)'}
-              className="p-2 rounded-xl transition-colors shrink-0 cursor-pointer disabled:opacity-30 disabled:cursor-default"
-              style={{
-                background: input.trim() ? 'var(--color-accent)' : 'var(--color-bg-tertiary)',
-                color: input.trim() ? 'white' : 'var(--color-text-tertiary)',
-              }}
+              type="button"
+              onClick={stopStreaming}
+              aria-label="Stop generating"
+              title={`Stop generating (Esc or ${shortcutLabel('.')})`}
+              className="inline-flex size-8 shrink-0 items-center justify-center rounded-full bg-fg text-canvas transition-opacity hover:opacity-85"
             >
-              <Send size={16} />
+              <Square size={12} fill="currentColor" aria-hidden="true" />
             </button>
-          </div>
+          ) : (
+            <button
+              type="button"
+              onClick={sendMessage}
+              disabled={!canSend}
+              aria-label="Send message"
+              title={selectedModel ? `Send (${enterKey})` : `Choose a model first (${shortcutLabel('K')})`}
+              className="inline-flex size-8 shrink-0 items-center justify-center rounded-full bg-tint text-on-tint transition-colors hover:bg-tint-hover disabled:cursor-not-allowed disabled:bg-fill-2 disabled:text-fg-3"
+            >
+              <ArrowUp size={17} strokeWidth={2.25} aria-hidden="true" />
+            </button>
+          )}
+        </div>
+      </div>
+      <p className="mt-1.5 text-center text-footnote text-fg-3">
+        {deepResearch && corpusSync.syncing && corpusSync.itemsSynced > 0 ? (
+          <>
+            Searching{' '}
+            <span key={corpusSync.itemsSynced} className="sync-bump text-fg-2 tabular-nums">
+              {corpusSync.itemsSynced.toLocaleString()}
+            </span>{' '}
+            items so far. Results improve as syncing continues.
+          </>
+        ) : (
+          <>
+            {enterKey} to send · Shift-{enterKey} for a new line · ALP can make mistakes, so check important facts.
+          </>
         )}
-      </div>
-      <div className="flex items-center justify-center mt-2 text-[11px]" style={{ color: 'var(--color-text-tertiary)' }}>
-        <span>
-          <kbd className="font-mono">Enter</kbd> to send &middot;{' '}
-          <kbd className="font-mono">Shift+Enter</kbd> for new line
-        </span>
-      </div>
+      </p>
     </div>
   );
 }

@@ -7,20 +7,26 @@ const CLOUD_PRICING = [
   { name: 'Gemini 3.1 Pro', input: 2.00, output: 12.00 },
 ];
 
+function PanelHeading() {
+  return (
+    <h2 id="cost-comparison-heading" className="panel-label mb-4 flex items-center gap-2">
+      <DollarSign size={12} aria-hidden="true" className="text-fg-2" />
+      Cost Comparison
+    </h2>
+  );
+}
+
 export function CostComparison() {
   const savings = useAppStore((s) => s.savings);
 
   if (!savings || savings.total_tokens === 0) {
     return (
-      <div className="hud-panel p-6">
-        <h3 className="hud-label flex items-center gap-2 mb-4">
-          <DollarSign size={12} style={{ color: 'var(--color-success)' }} />
-          Cost Comparison
-        </h3>
-        <div className="h-48 flex items-center justify-center text-sm" style={{ color: 'var(--color-text-tertiary)' }}>
-          <span className="hud-mono">awaiting first inference…</span>
+      <section aria-labelledby="cost-comparison-heading" className="panel p-6">
+        <PanelHeading />
+        <div className="flex h-48 items-center justify-center text-center text-sm text-fg-2">
+          No requests yet. Costs appear after your first chat.
         </div>
-      </div>
+      </section>
     );
   }
 
@@ -28,74 +34,54 @@ export function CostComparison() {
   const completionK = savings.total_completion_tokens / 1000;
 
   return (
-    <div className="hud-panel p-6">
-      <h3 className="hud-label flex items-center gap-2 mb-4">
-        <DollarSign size={12} style={{ color: 'var(--color-success)' }} />
-        Cost Comparison*
-      </h3>
+    <section aria-labelledby="cost-comparison-heading" className="panel p-6">
+      <PanelHeading />
 
       {/* Local stats */}
-      <div
-        className="flex items-center gap-3 p-3 rounded-lg mb-3"
-        style={{ background: 'var(--color-accent-subtle)', border: '1px solid var(--color-accent)' }}
-      >
-        <HardDrive size={18} style={{ color: 'var(--color-accent)' }} />
+      <div className="mb-3 flex items-center gap-3 rounded-lg border border-line bg-fill-1 p-3">
+        <HardDrive size={18} aria-hidden="true" className="text-fg-2" />
         <div className="flex-1">
-          <div className="text-sm font-medium" style={{ color: 'var(--color-text)' }}>
-            Local (your hardware)
-          </div>
-          <div className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
+          <div className="text-sm font-medium text-fg">Local (your hardware)</div>
+          <div className="text-xs text-fg-2 tabular-nums">
             {savings.total_calls} requests &middot; {savings.total_tokens.toLocaleString()} tokens
           </div>
         </div>
         <div className="text-right">
-          <div className="text-lg font-semibold" style={{ color: 'var(--color-success)' }}>
+          <div className="text-lg font-semibold text-positive tabular-nums">
             ${savings.local_cost.toFixed(4)}
           </div>
-          <div className="text-[10px]" style={{ color: 'var(--color-text-tertiary)' }}>
-            electricity only
-          </div>
+          <div className="text-xs text-fg-2">electricity only</div>
         </div>
       </div>
 
       {/* Cloud comparisons */}
-      <div className="flex flex-col gap-2">
+      <ul aria-label="The same requests on cloud models" className="flex flex-col gap-2">
         {CLOUD_PRICING.map((provider) => {
           const cost = (promptK * provider.input / 1000) + (completionK * provider.output / 1000);
           const saved = cost - savings.local_cost;
           return (
-            <div
-              key={provider.name}
-              className="flex items-center gap-3 p-3 rounded-lg"
-              style={{ background: 'var(--color-bg-secondary)' }}
-            >
-              <Cloud size={16} style={{ color: 'var(--color-text-tertiary)' }} />
-              <div className="flex-1">
-                <div className="text-sm" style={{ color: 'var(--color-text-secondary)' }}>
-                  {provider.name}
-                </div>
-              </div>
+            <li key={provider.name} className="flex items-center gap-3 rounded-lg bg-fill-1 p-3">
+              <Cloud size={16} aria-hidden="true" className="text-fg-3" />
+              <div className="flex-1 text-sm text-fg-2">{provider.name}</div>
               <div className="text-right">
-                <div className="text-sm font-mono" style={{ color: 'var(--color-text)' }}>
-                  ${cost.toFixed(4)}
-                </div>
+                <div className="text-sm text-fg tabular-nums">${cost.toFixed(4)}</div>
                 {saved > 0 && (
-                  <div className="text-[10px] flex items-center gap-0.5 justify-end" style={{ color: 'var(--color-success)' }}>
-                    <TrendingDown size={10} />
+                  <div className="flex items-center justify-end gap-0.5 text-xs text-positive tabular-nums">
+                    <TrendingDown size={10} aria-hidden="true" />
                     ${saved.toFixed(4)} saved
                   </div>
                 )}
               </div>
-            </div>
+            </li>
           );
         })}
-      </div>
+      </ul>
 
-      <div className="mt-3 pt-3" style={{ borderTop: '1px solid var(--color-border)' }}>
-        <p className="text-[10px] leading-relaxed" style={{ color: 'var(--color-text-tertiary)' }}>
-          *Savings estimates assume local models (e.g. Qwen, Nemotron, Kimi) produce roughly the same number of tokens per request, on average, as closed-source cloud models.
+      <div className="mt-3 border-t border-line pt-3">
+        <p className="text-xs leading-relaxed text-fg-2">
+          Costs are in US dollars. Savings estimates assume local models (e.g. Qwen, Nemotron, Kimi) produce roughly the same number of tokens per request, on average, as closed-source cloud models.
         </p>
       </div>
-    </div>
+    </section>
   );
 }

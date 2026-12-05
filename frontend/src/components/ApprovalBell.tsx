@@ -1,13 +1,16 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { Bell, CheckCircle, ChevronDown, ChevronUp, Clock, XCircle } from 'lucide-react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { Bell, Check, ChevronDown, Clock, ShieldCheck, X } from 'lucide-react';
+import { toast } from 'sonner';
 import { approveAction, denyAction, fetchPendingApprovals } from '../lib/api';
 import type { PendingApproval } from '../lib/api';
+import { cn } from '../lib/utils';
 
-const TIER_STYLES: Record<string, { label: string; color: string; bg: string }> = {
-  trivial: { label: 'Trivial', color: 'var(--color-text-secondary)', bg: 'color-mix(in srgb, var(--color-text-secondary) 10%, transparent)' },
-  low:     { label: 'Low',     color: '#3b82f6',                    bg: 'rgba(59,130,246,0.12)' },
-  medium:  { label: 'Medium',  color: 'var(--color-warning)',       bg: 'color-mix(in srgb, var(--color-warning) 12%, transparent)' },
-  high:    { label: 'High',    color: 'var(--color-error)',         bg: 'color-mix(in srgb, var(--color-error) 12%, transparent)' },
+// Risk is spelled out in the label; colour only reinforces it.
+const TIER_STYLES: Record<string, { label: string; className: string }> = {
+  trivial: { label: 'Trivial risk', className: 'bg-fill-2 text-fg-2' },
+  low:     { label: 'Low risk',     className: 'bg-fill-2 text-fg-2' },
+  medium:  { label: 'Medium risk',  className: 'bg-caution/12 text-caution' },
+  high:    { label: 'High risk',    className: 'bg-danger/12 text-danger' },
 };
 
 function timeAgo(iso: string): string {
@@ -26,6 +29,8 @@ export function ApprovalBell() {
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [processing, setProcessing] = useState<Record<string, boolean>>({});
   const containerRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const panelId = useId();
 
   const load = useCallback(async () => {
     try {
@@ -48,25 +53,29 @@ export function ApprovalBell() {
         setOpen(false);
       }
     };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setOpen(false);
+        triggerRef.current?.focus();
+      }
+    };
     document.addEventListener('mousedown', handler);
-    return () => document.removeEventListener('mousedown', handler);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handler);
+      document.removeEventListener('keydown', onKeyDown);
+    };
   }, [open]);
 
-  const handleApprove = async (id: string) => {
+  const decide = async (id: string, approve: boolean) => {
     setProcessing(p => ({ ...p, [id]: true }));
     try {
-      await approveAction(id);
+      await (approve ? approveAction(id) : denyAction(id));
       setApprovals(prev => prev.filter(a => a.id !== id));
-    } finally {
-      setProcessing(p => ({ ...p, [id]: false }));
-    }
-  };
-
-  const handleDeny = async (id: string) => {
-    setProcessing(p => ({ ...p, [id]: true }));
-    try {
-      await denyAction(id);
-      setApprovals(prev => prev.filter(a => a.id !== id));
+    } catch (err) {
+      toast.error(approve ? 'Couldn’t approve the action.' : 'Couldn’t deny the action.', {
+        description: err instanceof Error && err.message ? err.message : 'Check that the ALP server is running, then try again.',
+      });
     } finally {
       setProcessing(p => ({ ...p, [id]: false }));
     }
@@ -76,186 +85,128 @@ export function ApprovalBell() {
 
   return (
     <div ref={containerRef} className="fixed top-2 right-12 z-40">
-      {/* Bell trigger */}
       <button
+        ref={triggerRef}
+        type="button"
         onClick={() => setOpen(o => !o)}
-        className="relative p-2 rounded-lg transition-colors cursor-pointer"
+        aria-label={count > 0 ? `Agent approvals, ${count} waiting` : 'Agent approvals'}
+        aria-expanded={open}
+        aria-controls={open ? panelId : undefined}
+        aria-haspopup="dialog"
         title="Agent approvals"
-        aria-label="Agent approvals"
-        style={{
-          color: count > 0 ? 'var(--color-text)' : 'var(--color-text-secondary)',
-          background: open
-            ? 'var(--color-bg-tertiary)'
-            : count > 0
-            ? 'color-mix(in srgb, var(--color-error) 8%, transparent)'
-            : 'transparent',
-        }}
+        className={cn(
+          'relative inline-flex size-8 items-center justify-center rounded-md transition-colors',
+          open ? 'bg-fill-2 text-fg' : count > 0 ? 'text-fg hover:bg-fill-1' : 'text-fg-2 hover:bg-fill-1 hover:text-fg',
+        )}
       >
-        <Bell size={17} />
+        <Bell size={17} aria-hidden="true" />
         {count > 0 && (
           <span
-            className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 flex items-center justify-center rounded-full text-[10px] font-bold px-1 leading-none"
-            style={{ background: 'var(--color-error)', color: '#fff' }}
+            aria-hidden="true"
+            className="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-danger px-1 text-footnote leading-none font-semibold text-canvas tabular-nums"
           >
             {count > 99 ? '99+' : count}
           </span>
         )}
       </button>
 
-      {/* Dropdown */}
       {open && (
         <div
-          className="absolute right-0 top-full mt-1 rounded-xl shadow-2xl overflow-hidden flex flex-col"
-          style={{
-            width: '340px',
-            maxHeight: '500px',
-            background: 'var(--color-bg-secondary)',
-            border: '1px solid var(--color-border)',
-          }}
+          id={panelId}
+          role="dialog"
+          aria-label="Agent approvals"
+          className="absolute top-full right-0 mt-1.5 flex max-h-[min(500px,75vh)] w-[min(360px,calc(100vw-2rem))] flex-col overflow-hidden rounded-xl bg-elevated shadow-overlay ring-1 ring-line"
         >
-          {/* Header */}
-          <div
-            className="flex items-center justify-between px-4 py-3 shrink-0"
-            style={{ borderBottom: '1px solid var(--color-border)' }}
-          >
-            <div className="flex items-center gap-2">
-              <Bell size={13} style={{ color: 'var(--color-accent)' }} />
-              <span className="text-sm font-semibold" style={{ color: 'var(--color-text)' }}>
-                Agent Approvals
-              </span>
-            </div>
+          <div className="flex shrink-0 items-center justify-between border-b border-line px-4 py-3">
+            <h2 className="text-sm font-semibold text-fg">Agent Approvals</h2>
             {count > 0 && (
-              <span
-                className="text-[11px] font-medium px-2 py-0.5 rounded-full"
-                style={{
-                  background: 'color-mix(in srgb, var(--color-error) 12%, transparent)',
-                  color: 'var(--color-error)',
-                }}
-              >
-                {count} pending
-              </span>
+              <span className="text-footnote font-medium text-fg-2">{count} waiting</span>
             )}
           </div>
 
-          {/* Body */}
-          <div className="overflow-y-auto flex-1">
+          <div className="flex-1 overflow-y-auto">
             {count === 0 ? (
-              <div className="flex flex-col items-center justify-center py-12 gap-2">
-                <CheckCircle size={26} style={{ color: 'var(--color-text-secondary)', opacity: 0.35 }} />
-                <span className="text-sm" style={{ color: 'var(--color-text-secondary)' }}>
-                  No pending approvals
-                </span>
+              <div className="flex flex-col items-center justify-center gap-2 px-6 py-10 text-center">
+                <ShieldCheck size={26} className="text-fg-3" aria-hidden="true" />
+                <p className="text-sm font-medium text-fg">Nothing to approve</p>
+                <p className="text-xs text-fg-2">When an agent wants to do something that needs your OK, it waits here.</p>
               </div>
             ) : (
-              approvals.map((action, idx) => {
-                const tier = TIER_STYLES[action.tier] ?? TIER_STYLES.medium;
-                const isExpanded = !!expanded[action.id];
-                const isLoading = !!processing[action.id];
-                const hasPayload = Object.keys(action.payload ?? {}).length > 0;
+              <ul>
+                {approvals.map((action) => {
+                  const tier = TIER_STYLES[action.tier] ?? TIER_STYLES.medium;
+                  const isExpanded = !!expanded[action.id];
+                  const isLoading = !!processing[action.id];
+                  const hasPayload = Object.keys(action.payload ?? {}).length > 0;
+                  const detailsId = `${panelId}-${action.id}`;
 
-                return (
-                  <div
-                    key={action.id}
-                    className="px-4 py-3"
-                    style={{
-                      borderBottom: idx < count - 1 ? '1px solid var(--color-border)' : 'none',
-                    }}
-                  >
-                    {/* Row 1: action type + tier + time */}
-                    <div className="flex items-center justify-between mb-1.5">
-                      <span
-                        className="text-[11px] font-mono font-semibold"
-                        style={{ color: 'var(--color-accent)' }}
-                      >
-                        {action.action_type}
-                      </span>
-                      <div className="flex items-center gap-2">
-                        <span
-                          className="text-[10px] font-semibold uppercase tracking-wider px-1.5 py-0.5 rounded"
-                          style={{ background: tier.bg, color: tier.color }}
-                        >
-                          {tier.label}
+                  return (
+                    <li key={action.id} className="border-b border-line-subtle px-4 py-3 last:border-b-0">
+                      <div className="mb-1.5 flex items-center justify-between gap-2">
+                        <span className="truncate font-mono text-footnote font-semibold text-fg">
+                          {action.action_type}
                         </span>
-                        <span
-                          className="text-[10px] flex items-center gap-0.5"
-                          style={{ color: 'var(--color-text-secondary)' }}
-                        >
-                          <Clock size={9} />
-                          {timeAgo(action.created_at)}
-                        </span>
+                        <div className="flex shrink-0 items-center gap-2">
+                          <span className={cn('rounded px-1.5 py-0.5 text-footnote font-medium', tier.className)}>
+                            {tier.label}
+                          </span>
+                          <span className="flex items-center gap-1 text-footnote text-fg-3">
+                            <Clock size={11} aria-hidden="true" />
+                            {timeAgo(action.created_at)}
+                          </span>
+                        </div>
                       </div>
-                    </div>
 
-                    {/* Description */}
-                    <p
-                      className="text-[13px] mb-2.5 leading-snug"
-                      style={{ color: 'var(--color-text)' }}
-                    >
-                      {action.description}
-                    </p>
+                      <p className="mb-2.5 text-callout leading-snug text-fg">{action.description}</p>
 
-                    {/* Expandable payload */}
-                    {hasPayload && (
-                      <button
-                        className="flex items-center gap-1 text-[11px] mb-2 cursor-pointer"
-                        style={{ color: 'var(--color-text-secondary)' }}
-                        onClick={() =>
-                          setExpanded(e => ({ ...e, [action.id]: !e[action.id] }))
-                        }
-                      >
-                        {isExpanded ? <ChevronUp size={11} /> : <ChevronDown size={11} />}
-                        {isExpanded ? 'Hide details' : 'View details'}
-                      </button>
-                    )}
+                      {hasPayload && (
+                        <button
+                          type="button"
+                          aria-expanded={isExpanded}
+                          aria-controls={detailsId}
+                          className="mb-2 flex items-center gap-1 rounded text-footnote font-medium text-fg-2 hover:text-fg"
+                          onClick={() => setExpanded(e => ({ ...e, [action.id]: !e[action.id] }))}
+                        >
+                          <ChevronDown size={12} aria-hidden="true" className={cn('transition-transform', isExpanded && 'rotate-180')} />
+                          {isExpanded ? 'Hide Details' : 'Show Details'}
+                        </button>
+                      )}
 
-                    {isExpanded && (
-                      <pre
-                        className="text-[10px] rounded-lg p-2.5 mb-2.5 overflow-x-auto"
-                        style={{
-                          background: 'var(--color-bg-tertiary)',
-                          color: 'var(--color-text-secondary)',
-                          fontFamily: 'monospace',
-                          whiteSpace: 'pre-wrap',
-                          wordBreak: 'break-all',
-                          lineHeight: '1.5',
-                        }}
-                      >
-                        {JSON.stringify(action.payload, null, 2)}
-                      </pre>
-                    )}
+                      {isExpanded && (
+                        <pre
+                          id={detailsId}
+                          className="mb-2.5 overflow-x-auto rounded-lg bg-fill-1 p-2.5 font-mono text-footnote leading-normal break-all whitespace-pre-wrap text-fg-2"
+                        >
+                          {JSON.stringify(action.payload, null, 2)}
+                        </pre>
+                      )}
 
-                    {/* Approve / Deny */}
-                    <div className="flex gap-2">
-                      <button
-                        onClick={() => handleApprove(action.id)}
-                        disabled={isLoading}
-                        className="flex-1 flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-xs font-semibold transition-opacity cursor-pointer disabled:opacity-40"
-                        style={{
-                          background: 'color-mix(in srgb, var(--color-success) 12%, transparent)',
-                          color: 'var(--color-success)',
-                          border: '1px solid color-mix(in srgb, var(--color-success) 22%, transparent)',
-                        }}
-                      >
-                        <CheckCircle size={12} />
-                        Approve
-                      </button>
-                      <button
-                        onClick={() => handleDeny(action.id)}
-                        disabled={isLoading}
-                        className="flex-1 flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-xs font-semibold transition-opacity cursor-pointer disabled:opacity-40"
-                        style={{
-                          background: 'color-mix(in srgb, var(--color-error) 12%, transparent)',
-                          color: 'var(--color-error)',
-                          border: '1px solid color-mix(in srgb, var(--color-error) 22%, transparent)',
-                        }}
-                      >
-                        <XCircle size={12} />
-                        Deny
-                      </button>
-                    </div>
-                  </div>
-                );
-              })
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={() => decide(action.id, false)}
+                          disabled={isLoading}
+                          aria-label={`Deny ${action.action_type}`}
+                          className="flex h-8 flex-1 items-center justify-center gap-1.5 rounded-md border border-line text-xs font-semibold text-fg transition-colors hover:bg-fill-1 disabled:opacity-50"
+                        >
+                          <X size={13} aria-hidden="true" />
+                          Deny
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => decide(action.id, true)}
+                          disabled={isLoading}
+                          aria-label={`Approve ${action.action_type}`}
+                          className="flex h-8 flex-1 items-center justify-center gap-1.5 rounded-md bg-tint text-xs font-semibold text-on-tint transition-colors hover:bg-tint-hover disabled:opacity-50"
+                        >
+                          <Check size={13} aria-hidden="true" />
+                          Approve
+                        </button>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
             )}
           </div>
         </div>

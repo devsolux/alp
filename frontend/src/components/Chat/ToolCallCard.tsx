@@ -1,5 +1,6 @@
-import { useState } from 'react';
-import { ChevronDown, ChevronRight, Loader2, CheckCircle2, XCircle } from 'lucide-react';
+import { useId, useState } from 'react';
+import { ChevronRight, Loader2, CheckCircle2, XCircle } from 'lucide-react';
+import { cn } from '../../lib/utils';
 import type { ToolCallInfo } from '../../types';
 import { serializeToolCallArguments } from '../../lib/tool-call';
 
@@ -8,9 +9,9 @@ interface Props {
 }
 
 const statusConfig = {
-  running: { icon: Loader2, color: 'var(--color-accent)' },
-  success: { icon: CheckCircle2, color: 'var(--color-success)' },
-  error: { icon: XCircle, color: 'var(--color-error)' },
+  running: { icon: Loader2, className: 'text-tint animate-spin', label: 'Running' },
+  success: { icon: CheckCircle2, className: 'text-positive', label: 'Succeeded' },
+  error: { icon: XCircle, className: 'text-danger', label: 'Failed' },
 };
 
 function previewArgs(raw: string): string {
@@ -34,6 +35,7 @@ function previewArgs(raw: string): string {
 
 export function ToolCallCard({ toolCall }: Props) {
   const [expanded, setExpanded] = useState(false);
+  const detailsId = useId();
   const config = statusConfig[toolCall.status];
   const StatusIcon = config.icon;
   // Persisted conversations may contain the pre-fix object payload despite
@@ -42,52 +44,32 @@ export function ToolCallCard({ toolCall }: Props) {
   const preview = previewArgs(argumentsText);
 
   return (
-    <div
-      className="rounded-md text-xs overflow-hidden"
-      style={{
-        border: '1px solid var(--color-border-subtle, var(--color-border))',
-        background: 'var(--color-bg-tertiary, var(--color-bg-secondary))',
-        fontFamily:
-          'ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace',
-      }}
-    >
+    <div className="overflow-hidden rounded-lg border border-line-subtle bg-fill-1 text-xs">
       <button
+        type="button"
         onClick={() => setExpanded(!expanded)}
-        className="flex items-center gap-2 w-full px-2.5 py-1.5 cursor-pointer text-left"
-        style={{ background: 'transparent' }}
+        aria-expanded={expanded}
+        aria-controls={detailsId}
+        className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left transition-colors hover:bg-fill-2"
       >
-        {expanded ? (
-          <ChevronDown size={11} style={{ color: 'var(--color-text-tertiary)', flexShrink: 0 }} />
-        ) : (
-          <ChevronRight size={11} style={{ color: 'var(--color-text-tertiary)', flexShrink: 0 }} />
-        )}
-        <StatusIcon
-          size={11}
-          style={{ color: config.color, flexShrink: 0 }}
-          className={toolCall.status === 'running' ? 'animate-spin' : ''}
+        <ChevronRight
+          size={12}
+          aria-hidden="true"
+          className={cn('shrink-0 text-fg-3 transition-transform', expanded && 'rotate-90')}
         />
-        <span
-          style={{ color: 'var(--color-text)', fontWeight: 500, flexShrink: 0 }}
-        >
-          {toolCall.tool}
-        </span>
+        <StatusIcon size={13} aria-hidden="true" className={cn('shrink-0', config.className)} />
+        <span className="sr-only">{`${config.label}: `}</span>
+        <span className="shrink-0 font-mono font-medium text-fg">{toolCall.tool}</span>
         {preview && !expanded && (
-          <span
-            className="truncate"
-            style={{ color: 'var(--color-text-tertiary)', fontSize: 10.5 }}
-          >
+          <span className="truncate font-mono text-footnote text-fg-3">
+            <span className="sr-only">, </span>
             {preview}
           </span>
         )}
         <div className="flex-1" />
         {toolCall.latency != null && (
-          <span
-            style={{
-              color: 'var(--color-text-tertiary)',
-              fontSize: 10,
-              flexShrink: 0,
-            }}
-          >
+          <span className="shrink-0 text-footnote text-fg-3 tabular-nums">
+            <span className="sr-only">, </span>
             {toolCall.latency < 1000
               ? `${Math.round(toolCall.latency)}ms`
               : `${(toolCall.latency / 1000).toFixed(1)}s`}
@@ -95,64 +77,19 @@ export function ToolCallCard({ toolCall }: Props) {
         )}
       </button>
       {expanded && (
-        <div
-          className="px-2.5 pb-2 pt-0.5"
-          style={{ borderTop: '1px solid var(--color-border-subtle, var(--color-border))' }}
-        >
+        <div id={detailsId} className="border-t border-line-subtle px-2.5 pt-0.5 pb-2">
           {argumentsText && (
             <div className="mt-1.5">
-              <div
-                style={{
-                  color: 'var(--color-text-tertiary)',
-                  fontSize: 9.5,
-                  textTransform: 'uppercase',
-                  letterSpacing: '0.05em',
-                  marginBottom: 3,
-                }}
-              >
-                args
-              </div>
-              <pre
-                className="p-1.5 rounded overflow-auto"
-                style={{
-                  background: 'var(--color-code-bg, rgba(0,0,0,0.2))',
-                  color: 'var(--color-text-secondary)',
-                  fontSize: 11,
-                  lineHeight: 1.4,
-                  maxHeight: 120,
-                  whiteSpace: 'pre-wrap',
-                  wordBreak: 'break-all',
-                }}
-              >
+              <div className="mb-1 text-footnote font-medium text-fg-3">Arguments</div>
+              <pre className="max-h-[120px] overflow-auto rounded-md bg-code p-2 font-mono text-footnote whitespace-pre-wrap break-all text-fg-2">
                 {formatJson(argumentsText)}
               </pre>
             </div>
           )}
           {toolCall.result && (
             <div className="mt-1.5">
-              <div
-                style={{
-                  color: 'var(--color-text-tertiary)',
-                  fontSize: 9.5,
-                  textTransform: 'uppercase',
-                  letterSpacing: '0.05em',
-                  marginBottom: 3,
-                }}
-              >
-                result
-              </div>
-              <pre
-                className="p-1.5 rounded overflow-auto"
-                style={{
-                  background: 'var(--color-code-bg, rgba(0,0,0,0.2))',
-                  color: 'var(--color-text-secondary)',
-                  fontSize: 11,
-                  lineHeight: 1.4,
-                  maxHeight: 180,
-                  whiteSpace: 'pre-wrap',
-                  wordBreak: 'break-word',
-                }}
-              >
+              <div className="mb-1 text-footnote font-medium text-fg-3">Result</div>
+              <pre className="max-h-[180px] overflow-auto rounded-md bg-code p-2 font-mono text-footnote whitespace-pre-wrap break-words text-fg-2">
                 {toolCall.result}
               </pre>
             </div>

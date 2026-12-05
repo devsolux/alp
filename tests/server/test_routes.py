@@ -1668,6 +1668,164 @@ class TestModelsEndpoint:
         assert [item["id"] for item in resp.json()["data"]] == [model]
         assert resp.json()["data"][0]["owned_by"] == "nim"
 
+    # -- location: where each listed model runs -----------------------------
+
+    @staticmethod
+    def _list(engine, model, *, engine_name="ollama"):
+        app = create_app(engine, model, engine_name=engine_name, config=_test_config())
+        with patch(
+            "alp.server.cloud_router.list_local_models",
+            new_callable=AsyncMock,
+            return_value=[],
+        ):
+            resp = TestClient(app).get("/v1/models")
+        assert resp.status_code == 200
+        return {item["id"]: item for item in resp.json()["data"]}
+
+    def test_every_model_reports_a_location(self, client):
+        data = client.get("/v1/models").json()["data"]
+        assert data
+        assert all(item["location"] in ("local", "cloud") for item in data)
+
+    def test_local_engine_models_are_local(self):
+        engine = _make_engine(models=["qwen3:8b"])
+        engine.engine_id = "ollama"
+        engine.is_cloud = False
+
+        listed = self._list(engine, "qwen3:8b")
+
+        assert listed["qwen3:8b"]["owned_by"] == "alp"
+        assert listed["qwen3:8b"]["location"] == "local"
+
+    @pytest.mark.parametrize("multi", [False, True])
+    def test_litellm_models_are_cloud(self, multi):
+        from alp.engine.multi import MultiEngine
+
+        model = "groq/llama-3.3-70b-versatile"
+        engine = _make_engine(models=[model])
+        engine.engine_id = "litellm"
+        engine.is_cloud = True
+        if multi:
+            engine = MultiEngine([("litellm", engine)])
+
+        listed = self._list(engine, model, engine_name="litellm")
+
+        assert listed[model]["owned_by"] == "litellm"
+        assert listed[model]["location"] == "cloud"
+
+    @pytest.mark.parametrize("multi", [False, True])
+    @pytest.mark.parametrize(
+        ("host", "location"),
+        [
+            # NVIDIA's hosted endpoint, NIM's default.
+            ("https://integrate.api.nvidia.com", "cloud"),
+            ("https://nim.example.com:8443", "cloud"),
+            # Self-hosted on this machine or the local network.
+            ("http://localhost:8000", "local"),
+            ("http://127.0.0.1:8000", "local"),
+            ("http://[::1]:8000", "local"),
+            ("http://192.168.1.20:8000", "local"),
+            ("http://10.0.0.7:8000", "local"),
+            ("http://nim.local:8000", "local"),
+        ],
+    )
+    def test_nim_location_follows_its_base_url(self, host, location, multi):
+        from alp.engine.multi import MultiEngine
+        from alp.engine.nim import NIMEngine
+
+        model = "meta/llama-3.1-70b-instruct"
+        nim = NIMEngine(host=host)
+        try:
+            with patch.object(nim, "list_models", return_value=[model]):
+                engine = MultiEngine([("nim", nim)]) if multi else nim
+                listed = self._list(engine, model, engine_name="nim")
+        finally:
+            nim.close()
+
+        assert listed[model]["owned_by"] == "nim"
+        assert listed[model]["location"] == location
+
+    def test_default_nim_host_is_cloud(self, monkeypatch):
+        # An unconfigured NIM talks to NVIDIA's hosted API, so its models must
+        # never be shown as running locally.
+        from alp.engine.nim import NIMEngine
+
+        monkeypatch.delenv("NIM_HOST", raising=False)
+        model = "meta/llama-3.1-70b-instruct"
+        nim = NIMEngine()
+        try:
+            with patch.object(nim, "list_models", return_value=[model]):
+                listed = self._list(nim, model, engine_name="nim")
+        finally:
+            nim.close()
+
+        assert listed[model]["location"] == "cloud"
+
+    def test_multi_engine_reports_each_models_own_location(self):
+        from alp.engine.multi import MultiEngine
+        from alp.engine.nim import NIMEngine
+
+        ollama = _make_engine(models=["qwen3:8b"])
+        ollama.engine_id = "ollama"
+        ollama.is_cloud = False
+        litellm = _make_engine(models=["groq/llama-3.3-70b-versatile"])
+        litellm.engine_id = "litellm"
+        litellm.is_cloud = True
+        nim = NIMEngine(host="https://integrate.api.nvidia.com")
+        try:
+            with patch.object(
+                nim, "list_models", return_value=["meta/llama-3.1-70b-instruct"]
+            ):
+                engine = MultiEngine(
+                    [("ollama", ollama), ("litellm", litellm), ("nim", nim)]
+                )
+                listed = self._list(engine, "qwen3:8b")
+        finally:
+            nim.close()
+
+        assert {mid: item["location"] for mid, item in listed.items()} == {
+            "qwen3:8b": "local",
+            "groq/llama-3.3-70b-versatile": "cloud",
+            "meta/llama-3.1-70b-instruct": "cloud",
+        }
+
+    def test_wrapped_engine_reports_the_inner_engines_location(self):
+        from alp.security.guardrails import GuardrailsEngine
+        from alp.server.routes import _model_location
+
+        model = "meta/llama-3.1-70b-instruct"
+        inner = _make_engine(models=[model])
+        inner.engine_id = "nim"
+        inner.is_cloud = True
+
+        assert _model_location(GuardrailsEngine(inner), model) == "cloud"
+
+    def test_ollama_fallback_models_are_local(self):
+        # When the engine lists nothing the route asks Ollama directly.
+        engine = _make_engine(models=[])
+        engine.list_models.return_value = []
+        engine.engine_id = "ollama"
+        engine.is_cloud = False
+        app = create_app(engine, "qwen3:8b", config=_test_config())
+
+        with patch(
+            "alp.server.cloud_router.list_local_models",
+            new_callable=AsyncMock,
+            return_value=["qwen3:8b"],
+        ):
+            resp = TestClient(app).get("/v1/models")
+
+        assert resp.status_code == 200
+        assert resp.json()["data"] == [
+            {
+                "id": "qwen3:8b",
+                "object": "model",
+                "created": resp.json()["data"][0]["created"],
+                "owned_by": "alp",
+                "location": "local",
+            }
+        ]
+
     @pytest.mark.parametrize("multi", [False, True])
     def test_nim_provider_model_streams_through_active_engine(self, multi):
         """A NIM ``org/model`` ID must not bypass its engine to OpenRouter."""

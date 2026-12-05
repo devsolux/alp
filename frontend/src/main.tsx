@@ -4,24 +4,26 @@ import { BrowserRouter } from 'react-router';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import App from './App';
 import { initApiBase } from './lib/api';
+import { applyTextSize, applyTheme, type TextSize, type ThemeMode } from './lib/theme';
+import { MotionConfig } from 'motion/react';
 import './index.css';
 
-function applyTheme() {
+// Resolve the appearance before the first render so the window never
+// flashes the wrong theme or text size.
+function applyInitialAppearance() {
+  let theme: ThemeMode = 'system';
+  let textSize: TextSize = 'default';
   try {
     const raw = localStorage.getItem('alp-settings');
     const settings = raw ? JSON.parse(raw) : {};
-    const theme = settings.theme || 'system';
-    if (theme === 'dark') {
-      document.documentElement.classList.add('dark');
-      document.documentElement.classList.remove('light');
-    } else if (theme === 'light') {
-      document.documentElement.classList.add('light');
-      document.documentElement.classList.remove('dark');
-    }
-  } catch { /* use system default */ }
+    if (settings.theme === 'light' || settings.theme === 'dark') theme = settings.theme;
+    if (settings.fontSize === 'small' || settings.fontSize === 'large') textSize = settings.fontSize;
+  } catch { /* use the system appearance */ }
+  applyTheme(theme);
+  applyTextSize(textSize);
 }
 
-applyTheme();
+applyInitialAppearance();
 
 // Fetch the API base URL from the Tauri backend before rendering.
 // This ensures ALP_PORT is defined in one place (the Rust backend).
@@ -30,9 +32,11 @@ initApiBase().finally(() => {
   createRoot(document.getElementById('root')!).render(
     <StrictMode>
       <ErrorBoundary>
-        <BrowserRouter>
-          <App />
-        </BrowserRouter>
+        <MotionConfig reducedMotion="user">
+          <BrowserRouter>
+            <App />
+          </BrowserRouter>
+        </MotionConfig>
       </ErrorBoundary>
     </StrictMode>,
   );

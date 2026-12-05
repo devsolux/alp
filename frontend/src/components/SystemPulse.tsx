@@ -2,23 +2,13 @@ import { useEffect, useState } from 'react';
 import { useAppStore } from '../lib/store';
 import { fetchManagedAgents } from '../lib/api';
 
-type PulseState = 'idle' | 'inferencing' | 'agent-active' | 'hidden';
+type PulseState = 'idle' | 'inferencing' | 'agent-active';
 
-const PULSE_CONFIG: Record<Exclude<PulseState, 'hidden'>, { color: string; animation: string }> = {
-  idle: {
-    color: 'color-mix(in srgb, var(--color-accent) 22%, transparent)',
-    animation: 'none',
-  },
-  inferencing: {
-    color: 'var(--color-accent)',
-    animation: 'pulse-glow 2s ease-in-out infinite',
-  },
-  'agent-active': {
-    color: 'var(--color-accent-purple)',
-    animation: 'pulse-travel 3s linear infinite',
-  },
-};
-
+/**
+ * A 2px activity line along the top edge of the window: cyan while a reply
+ * streams, purple while an agent runs, absent when idle. It is decorative;
+ * the chat announces streaming to assistive technology itself.
+ */
 export function SystemPulse({ apiReachable }: { apiReachable: boolean | null }) {
   const isStreaming = useAppStore((s) => s.streamState.isStreaming);
   const [hasRunningAgent, setHasRunningAgent] = useState(false);
@@ -35,25 +25,25 @@ export function SystemPulse({ apiReachable }: { apiReachable: boolean | null }) 
     return () => clearInterval(interval);
   }, [apiReachable]);
 
-  if (apiReachable === false) return null;
-
-  // Priority: agent-active > inferencing > idle
   let state: PulseState = 'idle';
   if (isStreaming) state = 'inferencing';
   if (hasRunningAgent) state = 'agent-active';
 
-  const config = PULSE_CONFIG[state];
-  const isTravel = state === 'agent-active';
+  if (apiReachable === false || state === 'idle') return null;
+
+  const travel = state === 'agent-active';
+  const color = travel ? 'var(--color-accent-purple)' : 'var(--color-accent)';
 
   return (
     <div
-      className="fixed top-0 left-0 right-0 h-[3px] z-50"
+      aria-hidden="true"
+      className="pointer-events-none fixed inset-x-0 top-0 z-50 h-[2px]"
       style={{
-        backgroundImage: isTravel
-          ? `linear-gradient(90deg, transparent, ${config.color}, transparent)`
-          : `linear-gradient(90deg, transparent 5%, ${config.color} 30%, ${config.color} 70%, transparent 95%)`,
-        backgroundSize: isTravel ? '200% 100%' : '100% 100%',
-        animation: config.animation,
+        backgroundImage: travel
+          ? `linear-gradient(90deg, transparent, ${color}, transparent)`
+          : `linear-gradient(90deg, transparent 5%, ${color} 30%, ${color} 70%, transparent 95%)`,
+        backgroundSize: travel ? '200% 100%' : '100% 100%',
+        animation: travel ? 'pulse-travel 3s linear infinite' : 'pulse-glow 2s ease-in-out infinite',
       }}
     />
   );

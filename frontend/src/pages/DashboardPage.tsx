@@ -8,22 +8,20 @@ export function DashboardPage() {
 
   return (
     <div className="flex-1 overflow-y-auto px-6 py-10">
-      <div className="max-w-5xl mx-auto">
+      <div className="mx-auto max-w-5xl">
         <header className="mb-6">
-          <div className="flex items-center justify-between">
-            <h1 className="text-lg font-semibold" style={{ color: 'var(--color-text)' }}>
-              System Overview
-            </h1>
-            <div className="text-xs" style={{ color: 'var(--color-text-tertiary)' }}>
+          <div className="flex items-center justify-between gap-3">
+            <h1 className="text-lg font-semibold text-fg">System Overview</h1>
+            <time dateTime={now.toISOString()} className="text-xs text-fg-2 tabular-nums">
               {stamp}
-            </div>
+            </time>
           </div>
-          <p className="text-sm mt-2 max-w-2xl" style={{ color: 'var(--color-text-secondary)' }}>
+          <p className="mt-2 max-w-2xl text-sm text-fg-2">
             Live telemetry for the on-device inference engine — power draw, token throughput, and cost savings versus cloud APIs.
           </p>
         </header>
 
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-4">
+        <div className="mb-4 grid grid-cols-1 gap-4 lg:grid-cols-2">
           <EnergyDashboard />
           <CostComparison />
         </div>

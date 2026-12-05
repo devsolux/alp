@@ -92,85 +92,62 @@ export function AudioPlayer({ src }: AudioPlayerProps) {
     };
   }, [audioUrl]);
 
-  const progress = duration > 0 ? (currentTime / duration) * 100 : 0;
-
-  const seek = (e: React.MouseEvent<HTMLDivElement>) => {
+  const seek = (seconds: number) => {
     const el = audioRef.current;
     if (!el || !duration) return;
-    const rect = e.currentTarget.getBoundingClientRect();
-    const pct = (e.clientX - rect.left) / rect.width;
-    el.currentTime = pct * duration;
+    el.currentTime = seconds;
+    setCurrentTime(seconds);
   };
 
+  const playLabel = loading ? 'Loading audio…' : error ? 'Audio unavailable' : playing ? 'Pause' : 'Play';
+
   return (
-    <div
-      className="flex items-center gap-3 px-4 py-3 rounded-xl mb-3"
-      style={{
-        background: 'var(--color-surface)',
-        border: '1px solid var(--color-border)',
-      }}
-    >
+    <div className="mb-3 flex items-center gap-3 rounded-xl border border-line bg-fill-1 px-4 py-3">
       {audioUrl && <audio ref={audioRef} src={audioUrl} preload="metadata" />}
 
       <button
+        type="button"
         onClick={toggle}
         disabled={loading || !!error}
-        aria-label={playing ? 'Pause' : 'Play'}
-        className="flex items-center justify-center w-9 h-9 rounded-full transition-colors shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
-        style={{
-          background: 'var(--color-accent)',
-          color: 'var(--color-on-accent)',
-          cursor: loading || !!error ? 'not-allowed' : 'pointer',
-        }}
+        aria-label={playLabel}
+        className="flex size-9 shrink-0 items-center justify-center rounded-full bg-tint text-on-tint transition-colors hover:bg-tint-hover disabled:cursor-not-allowed disabled:opacity-50"
       >
         {loading ? (
-          <Loader2 size={16} className="animate-spin" />
+          <Loader2 size={16} className="animate-spin" aria-hidden="true" />
         ) : error ? (
-          <AlertCircle size={16} />
+          <AlertCircle size={16} aria-hidden="true" />
         ) : playing ? (
-          <Pause size={16} />
+          <Pause size={16} aria-hidden="true" />
         ) : (
-          <Play size={16} className="ml-0.5" />
+          <Play size={16} className="ml-0.5" aria-hidden="true" />
         )}
       </button>
 
-      <div className="flex flex-col gap-1.5 flex-1 min-w-0">
+      <div className="flex min-w-0 flex-1 flex-col gap-1.5">
         <div className="flex items-center gap-2">
-          <Volume2 size={14} style={{ color: 'var(--color-text-tertiary)' }} />
-          <span
-            className="text-xs font-medium"
-            style={{ color: 'var(--color-text-secondary)' }}
-          >
-            Morning Digest
-          </span>
+          <Volume2 size={14} className="text-fg-3" aria-hidden="true" />
+          <span className="text-xs font-medium text-fg-2">Morning Digest</span>
           {error && (
-            <span
-              className="text-xs text-red-500 truncate"
-              title={error}
-            >
-              (Playback unavailable)
+            <span role="alert" className="truncate text-xs text-danger" title={error}>
+              Can’t play this audio.
             </span>
           )}
         </div>
 
-        <div
-          className="h-1.5 rounded-full cursor-pointer"
-          style={{ background: 'var(--color-bg-tertiary)' }}
-          onClick={seek}
-        >
-          <div
-            className="h-full rounded-full transition-all"
-            style={{
-              width: `${progress}%`,
-              background: 'var(--color-accent)',
-            }}
-          />
-        </div>
+        <input
+          type="range"
+          min={0}
+          max={duration > 0 ? duration : 0}
+          step={0.1}
+          value={currentTime}
+          disabled={!duration}
+          onChange={(e) => seek(Number(e.target.value))}
+          aria-label="Playback position"
+          aria-valuetext={`${formatTime(currentTime)} of ${duration > 0 ? formatTime(duration) : 'unknown length'}`}
+          className="h-1.5 w-full cursor-pointer accent-tint disabled:cursor-default"
+        />
 
-        <div
-          className="flex justify-between text-xs"
-          style={{ color: 'var(--color-text-tertiary)' }}
-        >
+        <div className="flex justify-between text-xs tabular-nums text-fg-3" aria-hidden="true">
           <span>{formatTime(currentTime)}</span>
           <span>{duration > 0 ? formatTime(duration) : '--:--'}</span>
         </div>

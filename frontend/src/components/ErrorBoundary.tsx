@@ -1,6 +1,7 @@
 import { Component } from 'react';
 import type { ReactNode, ErrorInfo } from 'react';
-import { AlertTriangle, RotateCcw } from 'lucide-react';
+import { AlertTriangle, RefreshCw, RotateCcw } from 'lucide-react';
+import { Button } from '@/components/ui/button';
 
 interface Props {
   children: ReactNode;
@@ -9,6 +10,62 @@ interface Props {
 interface State {
   hasError: boolean;
   error: Error | null;
+}
+
+/**
+ * What the boundary shows instead of a crashed tree. "Try Again" re-renders
+ * the children; "Reload ALP" starts the app over. The error text is
+ * selectable so it can be copied into a bug report.
+ */
+export function ErrorFallback({
+  error,
+  onRetry,
+  onReload = () => window.location.reload(),
+}: {
+  error: Error | null;
+  onRetry: () => void;
+  onReload?: () => void;
+}) {
+  const message = error?.message || 'No error message was provided.';
+  return (
+    <div className="flex h-full items-center justify-center overflow-y-auto bg-canvas p-8">
+      <div className="w-full max-w-md text-center">
+        <div
+          aria-hidden="true"
+          className="mx-auto mb-4 flex size-12 items-center justify-center rounded-2xl bg-danger/10 text-danger"
+        >
+          <AlertTriangle size={24} />
+        </div>
+        <div role="alert">
+          <h1 className="mb-2 text-lg font-semibold text-fg">ALP Ran Into a Problem</h1>
+          <p className="mb-4 text-sm text-fg-2">
+            This view stopped working. Try again, or reload ALP if the problem comes back.
+          </p>
+        </div>
+        <p id="error-boundary-details" className="mb-1 text-left text-xs font-medium text-fg-2">
+          Error details
+        </p>
+        <pre
+          role="region"
+          aria-labelledby="error-boundary-details"
+          tabIndex={0}
+          className="mb-5 max-h-40 overflow-auto rounded-lg border border-line bg-fill-1 p-3 text-left font-mono text-xs break-words whitespace-pre-wrap text-fg select-text"
+        >
+          {message}
+        </pre>
+        <div className="flex justify-center gap-2">
+          <Button size="lg" className="px-4" onClick={onRetry}>
+            <RotateCcw aria-hidden="true" />
+            Try Again
+          </Button>
+          <Button variant="outline" size="lg" className="px-4" onClick={onReload}>
+            <RefreshCw aria-hidden="true" />
+            Reload ALP
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 export class ErrorBoundary extends Component<Props, State> {
@@ -28,30 +85,10 @@ export class ErrorBoundary extends Component<Props, State> {
   render() {
     if (this.state.hasError) {
       return (
-        <div className="flex items-center justify-center h-full p-8" style={{ background: 'var(--color-bg)' }}>
-          <div className="text-center max-w-sm">
-            <div
-              className="w-12 h-12 rounded-2xl flex items-center justify-center mx-auto mb-4"
-              style={{ background: 'rgba(220,38,38,0.1)', color: 'var(--color-error)' }}
-            >
-              <AlertTriangle size={24} />
-            </div>
-            <h2 className="text-lg font-semibold mb-2" style={{ color: 'var(--color-text)' }}>
-              Something went wrong
-            </h2>
-            <p className="text-sm mb-4" style={{ color: 'var(--color-text-secondary)' }}>
-              {this.state.error?.message || 'An unexpected error occurred.'}
-            </p>
-            <button
-              onClick={() => this.setState({ hasError: false, error: null })}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer"
-              style={{ background: 'var(--color-accent)', color: 'var(--color-on-accent)' }}
-            >
-              <RotateCcw size={14} />
-              Try again
-            </button>
-          </div>
-        </div>
+        <ErrorFallback
+          error={this.state.error}
+          onRetry={() => this.setState({ hasError: false, error: null })}
+        />
       );
     }
 

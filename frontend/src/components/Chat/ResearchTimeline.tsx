@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp } from 'lucide-react';
 import type { ResearchSearchTrace, TimeRange } from '../../types';
+import { cn } from '@/lib/utils';
 
 interface Props {
   traces: ResearchSearchTrace[];
@@ -40,12 +41,22 @@ function summarizeTraces(traces: ResearchSearchTrace[]): string {
 
 function StatusLine({ text }: { text: string }) {
   return (
-    <div
-      className="text-xs leading-relaxed animate-pulse"
-      style={{ color: 'var(--color-text-tertiary)' }}
-    >
+    <div role="status" className="animate-pulse text-xs leading-relaxed text-fg-3 motion-reduce:animate-none">
       {text}…
     </div>
+  );
+}
+
+/** The step marker that sits on the vertical rail. */
+function StepDot({ active }: { active: boolean }) {
+  return (
+    <div
+      aria-hidden="true"
+      className={cn(
+        'absolute left-0 top-[7px] size-1.5 -translate-x-[3px] rounded-full transition-colors',
+        active ? 'bg-tint ring-3 ring-tint-soft' : 'bg-fg-3/60',
+      )}
+    />
   );
 }
 
@@ -66,74 +77,32 @@ function TimelineStep({
   if (formattedTime) meta.push(`time: ${formattedTime}`);
 
   return (
-    <div className="relative pl-4">
-      {/* Step indicator dot, sitting on the vertical rail */}
-      <div
-        className="absolute left-0 top-[7px] w-1.5 h-1.5 rounded-full"
-        style={{
-          background: active
-            ? 'var(--color-accent)'
-            : 'var(--color-text-tertiary)',
-          opacity: active ? 1 : 0.6,
-          transform: 'translateX(-3px)',
-          boxShadow: active ? '0 0 0 3px var(--color-accent-subtle)' : 'none',
-          transition: 'background 200ms, box-shadow 200ms',
-        }}
-      />
+    <li className="relative pl-4">
+      <StepDot active={active} />
 
-      <div
-        className="text-[10px] uppercase tracking-[0.08em] mb-0.5"
-        style={{
-          color: active ? 'var(--color-accent)' : 'var(--color-text-tertiary)',
-        }}
-      >
+      <div className={cn('mb-0.5 text-footnote font-medium', active ? 'text-tint' : 'text-fg-3')}>
         Search {index}
+        {active && <span className="sr-only"> (searching)</span>}
       </div>
 
-      <div
-        className="text-sm"
-        style={{ color: 'var(--color-text)', fontWeight: 450 }}
-      >
-        “{trace.query}”
-      </div>
+      <div className="text-sm font-medium text-fg">“{trace.query}”</div>
 
-      {meta.length > 0 && (
-        <div
-          className="text-[11px] mt-0.5"
-          style={{ color: 'var(--color-text-tertiary)' }}
-        >
-          {meta.join(' · ')}
-        </div>
-      )}
+      {meta.length > 0 && <div className="mt-0.5 text-footnote text-fg-3">{meta.join(' · ')}</div>}
 
       {active ? (
-        <div
-          className="mt-2 h-px overflow-hidden relative"
-          style={{ background: 'var(--color-border)' }}
-        >
-          <div
-            className="research-shimmer absolute inset-y-0 w-1/4"
-            style={{ background: 'var(--color-accent)' }}
-          />
+        <div aria-hidden="true" className="relative mt-2 h-px overflow-hidden bg-line">
+          <div className="research-shimmer absolute inset-y-0 w-1/4 bg-tint" />
         </div>
       ) : trace.numHits != null ? (
-        <div
-          className="text-[11px] mt-1"
-          style={{ color: 'var(--color-text-tertiary)' }}
-        >
+        <div className="mt-1 text-footnote text-fg-3">
           {trace.numHits} {trace.numHits === 1 ? 'result' : 'results'}
         </div>
       ) : null}
 
       {trace.topTitles && trace.topTitles.length > 0 && (
-        <div
-          className="text-[11px] mt-0.5 truncate"
-          style={{ color: 'var(--color-text-tertiary)', opacity: 0.75 }}
-        >
-          {trace.topTitles.slice(0, 2).join(' · ')}
-        </div>
+        <div className="mt-0.5 truncate text-footnote text-fg-3">{trace.topTitles.slice(0, 2).join(' · ')}</div>
       )}
-    </div>
+    </li>
   );
 }
 
@@ -147,6 +116,7 @@ export function ResearchTimeline({ traces, isLive, hasContent }: Props) {
   // Subsequent user toggles win — we only fire the auto-collapse once per
   // false→true transition of hasContent.
   const [expanded, setExpanded] = useState(true);
+  const listId = useId();
   const prevHasContent = useRef(false);
   useEffect(() => {
     if (hasContent && !prevHasContent.current) {
@@ -163,14 +133,7 @@ export function ResearchTimeline({ traces, isLive, hasContent }: Props) {
     return (
       <div className="mb-4">
         <div className="relative pl-4">
-          <div
-            className="absolute left-0 top-[7px] w-1.5 h-1.5 rounded-full"
-            style={{
-              background: 'var(--color-accent)',
-              transform: 'translateX(-3px)',
-              boxShadow: '0 0 0 3px var(--color-accent-subtle)',
-            }}
-          />
+          <StepDot active />
           <StatusLine text="Analyzing query" />
         </div>
       </div>
@@ -185,27 +148,18 @@ export function ResearchTimeline({ traces, isLive, hasContent }: Props) {
       <button
         type="button"
         onClick={() => setExpanded((e) => !e)}
-        className="flex items-center gap-2 text-[11px] mb-2 cursor-pointer transition-colors"
-        style={{
-          color: 'var(--color-text-tertiary)',
-          background: 'transparent',
-          border: 'none',
-          padding: 0,
-        }}
-        title={expanded ? 'Collapse search trace' : 'Expand search trace'}
+        aria-expanded={expanded}
+        aria-controls={listId}
+        className="mb-2 flex items-center gap-2 rounded text-footnote text-fg-3 transition-colors hover:text-fg-2"
       >
         <span>{summary}</span>
-        <Chevron size={12} />
+        <Chevron size={12} aria-hidden="true" />
       </button>
 
       {expanded && (
-        <div className="relative">
-          <div
-            aria-hidden
-            className="absolute top-1 bottom-1 left-0 w-px"
-            style={{ background: 'var(--color-border)' }}
-          />
-          <div className="flex flex-col gap-3">
+        <div className="relative" id={listId}>
+          <div aria-hidden="true" className="absolute inset-y-1 left-0 w-px bg-line" />
+          <ol className="flex flex-col gap-3" aria-label="Searches">
             {traces.map((t, i) => (
               <TimelineStep
                 key={t.id}
@@ -216,19 +170,12 @@ export function ResearchTimeline({ traces, isLive, hasContent }: Props) {
             ))}
 
             {showSynthesizing && (
-              <div className="relative pl-4">
-                <div
-                  className="absolute left-0 top-[7px] w-1.5 h-1.5 rounded-full"
-                  style={{
-                    background: 'var(--color-accent)',
-                    transform: 'translateX(-3px)',
-                    boxShadow: '0 0 0 3px var(--color-accent-subtle)',
-                  }}
-                />
+              <li className="relative pl-4">
+                <StepDot active />
                 <StatusLine text="Synthesizing findings" />
-              </div>
+              </li>
             )}
-          </div>
+          </ol>
         </div>
       )}
     </div>

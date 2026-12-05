@@ -1,5 +1,12 @@
 import { clsx, type ClassValue } from "clsx"
-import { twMerge } from "tailwind-merge"
+import { extendTailwindMerge } from "tailwind-merge"
+
+// index.css adds the `footnote` and `callout` sizes to the type scale. Without
+// this, tailwind-merge reads `text-footnote` as a colour and drops it whenever a
+// `text-fg*` class follows.
+const twMerge = extendTailwindMerge({
+  extend: { theme: { text: ["footnote", "callout"] } },
+})
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs))
