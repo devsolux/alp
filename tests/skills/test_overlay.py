@@ -1,4 +1,4 @@
-"""Tests for the skills overlay loader/writer (Plan 2A)."""
+"""Tests for the skills overlay loader/writer."""
 
 from __future__ import annotations
 

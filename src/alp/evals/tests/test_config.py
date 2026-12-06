@@ -49,7 +49,7 @@ class TestDataclassDefaults:
 
     def test_judge_config_defaults(self):
         j = JudgeConfig()
-        assert j.model == "gpt-5-mini-2025-08-07"
+        assert j.model == "gpt-6.1-terra"
         assert j.provider is None
         assert j.temperature == 0.0
         assert j.max_tokens == 1024
@@ -87,7 +87,7 @@ class TestDataclassDefaults:
         s = EvalSuiteConfig()
         assert s.meta.name == ""
         assert s.defaults.temperature == 0.0
-        assert s.judge.model == "gpt-5-mini-2025-08-07"
+        assert s.judge.model == "gpt-6.1-terra"
         assert s.run.max_workers == 4
         assert s.models == []
         assert s.benchmarks == []
@@ -104,7 +104,7 @@ class TestLoadEvalConfig:
             tmp_path,
             """\
             [[models]]
-            name = "qwen3:8b"
+            name = "qwen3.5:9b"
 
             [[benchmarks]]
             name = "supergpqa"
@@ -112,12 +112,12 @@ class TestLoadEvalConfig:
         )
         suite = load_eval_config(p)
         assert len(suite.models) == 1
-        assert suite.models[0].name == "qwen3:8b"
+        assert suite.models[0].name == "qwen3.5:9b"
         assert len(suite.benchmarks) == 1
         assert suite.benchmarks[0].name == "supergpqa"
         # Defaults should be applied
         assert suite.defaults.temperature == 0.0
-        assert suite.judge.model == "gpt-5-mini-2025-08-07"
+        assert suite.judge.model == "gpt-6.1-terra"
 
     def test_full_config(self, tmp_path):
         p = _write_toml(
@@ -161,7 +161,7 @@ class TestLoadEvalConfig:
             backend = "alp-agent"
             agent = "orchestrator"
             tools = ["calc", "think"]
-            judge_model = "gpt-4o"
+            judge_model = "gpt-6-luna"
         """,
         )
         suite = load_eval_config(p)
@@ -187,7 +187,7 @@ class TestLoadEvalConfig:
         assert suite.benchmarks[0].split == "test"
         assert suite.benchmarks[1].agent == "orchestrator"
         assert suite.benchmarks[1].tools == ["calc", "think"]
-        assert suite.benchmarks[1].judge_model == "gpt-4o"
+        assert suite.benchmarks[1].judge_model == "gpt-6-luna"
 
     def test_missing_models_raises(self, tmp_path):
         p = _write_toml(
@@ -205,7 +205,7 @@ class TestLoadEvalConfig:
             tmp_path,
             """\
             [[models]]
-            name = "qwen3:8b"
+            name = "qwen3.5:9b"
         """,
         )
         with pytest.raises(
@@ -233,7 +233,7 @@ class TestLoadEvalConfig:
             tmp_path,
             """\
             [[models]]
-            name = "qwen3:8b"
+            name = "qwen3.5:9b"
 
             [[benchmarks]]
             backend = "alp-direct"
@@ -247,7 +247,7 @@ class TestLoadEvalConfig:
             tmp_path,
             """\
             [[models]]
-            name = "qwen3:8b"
+            name = "qwen3.5:9b"
 
             [[benchmarks]]
             name = "supergpqa"
@@ -262,7 +262,7 @@ class TestLoadEvalConfig:
             tmp_path,
             """\
             [[models]]
-            name = "qwen3:8b"
+            name = "qwen3.5:9b"
 
             [[benchmarks]]
             name = "custom-bench"
@@ -303,7 +303,7 @@ class TestLoadEvalConfig:
             tmp_path,
             """\
             [[models]]
-            name = "qwen3:8b"
+            name = "qwen3.5:9b"
 
             benchmarks = []
         """,
@@ -344,7 +344,7 @@ class TestLoadEvalConfig:
             tmp_path,
             """\
             [[models]]
-            name = "qwen3:8b"
+            name = "qwen3.5:9b"
 
             [[benchmarks]]
             name = "supergpqa"
@@ -367,7 +367,7 @@ class TestLoadEvalConfig:
             gpu_metrics = true
 
             [[models]]
-            name = "qwen3:8b"
+            name = "qwen3.5:9b"
 
             [[benchmarks]]
             name = "supergpqa"
@@ -503,11 +503,11 @@ class TestExpandSuite:
     def test_output_path_auto_generated(self):
         suite = EvalSuiteConfig(
             run=ExecutionConfig(output_dir="out/"),
-            models=[ModelConfig(name="qwen3:8b")],
+            models=[ModelConfig(name="qwen3.5:9b")],
             benchmarks=[BenchmarkConfig(name="supergpqa")],
         )
         configs = expand_suite(suite)
-        assert configs[0].output_path == "out/supergpqa_qwen3-8b.jsonl"
+        assert configs[0].output_path == "out/supergpqa_qwen3.5-9b.jsonl"
 
     def test_output_path_model_slug(self):
         suite = EvalSuiteConfig(
@@ -661,7 +661,7 @@ class TestCLIConfig:
         from alp.evals.cli import main
 
         runner = CliRunner()
-        result = runner.invoke(main, ["run", "-m", "qwen3:8b"])
+        result = runner.invoke(main, ["run", "-m", "qwen3.5:9b"])
         assert result.exit_code != 0
         assert "--benchmark" in result.output or "benchmark" in result.output.lower()
 
@@ -703,7 +703,7 @@ class TestCLIConfig:
             name = "test-suite"
 
             [[models]]
-            name = "qwen3:8b"
+            name = "qwen3.5:9b"
 
             [[benchmarks]]
             name = "supergpqa"

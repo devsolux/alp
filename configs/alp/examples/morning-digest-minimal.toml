@@ -20,7 +20,7 @@ enabled = ["digest_collect", "text_to_speech"]
 enabled = true
 persona = "alp"
 honorific = "sir"
-tts_backend = "openai"
+tts_backend = "openai_tts"
 voice_id = "onyx"
 sections = ["messages", "calendar"]
 

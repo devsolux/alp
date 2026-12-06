@@ -1,4 +1,4 @@
-"""Tests for SkillBenchmarkRunner (Plan 2B)."""
+"""Tests for SkillBenchmarkRunner."""
 
 from __future__ import annotations
 

@@ -79,9 +79,9 @@ def test_retrieve_no_results(tmp_path: Path):
 
 
 def test_retrieve_query_with_apostrophe(tmp_path: Path):
-    """Regression: an internal apostrophe (e.g. "user's") previously produced
-    an unescaped quote in the FTS5 MATCH string, which silently returned zero
-    rows instead of matching or raising an error.
+    """An internal apostrophe (e.g. "user's") must be escaped in the FTS5
+    MATCH string; unescaped, it silently returns zero rows instead of
+    matching or raising an error.
     """
     backend = _make_backend(tmp_path)
     backend.store("The user's name is Trev.", source="identity.md")

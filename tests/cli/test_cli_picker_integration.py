@@ -163,7 +163,7 @@ class TestChatPickerIntegration:
         engine = MagicMock()
         engine.generate.return_value = {"content": "ok"}
         cfg = ALPConfig()
-        cfg.intelligence.default_model = "gpt-4o-mini"
+        cfg.intelligence.default_model = "gpt-6-luna"
         with (
             patch("alp.cli.chat_cmd.load_config", return_value=cfg),
             patch("alp.engine.get_engine", return_value=("cloud", engine)),
@@ -187,7 +187,7 @@ class TestChatPickerIntegration:
         wants_panel.assert_not_called()
         engine.generate.assert_called_once()
         kwargs = engine.generate.call_args.kwargs
-        assert kwargs["model"] == "gpt-4o-mini"
+        assert kwargs["model"] == "gpt-6-luna"
         # Security engine wrappers may make their generic inference defaults
         # explicit; cloud calls must still never inherit Ollama-only knobs.
         assert "num_ctx" not in kwargs
@@ -196,7 +196,7 @@ class TestChatPickerIntegration:
     def test_cloud_chat_rejects_ollama_runtime_flags(self) -> None:
         engine = MagicMock()
         cfg = ALPConfig()
-        cfg.intelligence.default_model = "gpt-4o-mini"
+        cfg.intelligence.default_model = "gpt-6-luna"
         with (
             patch("alp.cli.chat_cmd.load_config", return_value=cfg),
             patch("alp.engine.get_engine", return_value=("cloud", engine)),

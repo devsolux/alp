@@ -277,8 +277,8 @@ class TestRunTerminalbenchNativeWiring:
     def test_summary_counts_real_trials(self, fake_tb_backend, tmp_path):
         """Regression: results field is ``results``, not ``trial_results``.
 
-        The old conversion read the nonexistent ``trial_results`` attribute
-        and hardcoded errors=0, rendering every run as 0 samples / 0.0.
+        Reading a nonexistent ``trial_results`` attribute with errors fixed at
+        0 would render every run as 0 samples / 0.0.
         """
         trials = [
             make_trial("t-ok", is_resolved=True, input_tokens=10, output_tokens=10),

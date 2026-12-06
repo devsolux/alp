@@ -440,7 +440,7 @@ mod tests {
     #[test]
     fn test_cron_invalid_expression() {
         assert!(parse_cron_next("bad", 0.0).is_none());
-        // Out-of-range `after` values used to overflow `(after / 60 + 1) * 60`.
+        // Out-of-range `after` values must not overflow `(after / 60 + 1) * 60`.
         for after in [f64::MAX, -f64::MAX, f64::INFINITY, f64::NAN, 9.2e18] {
             assert!(parse_cron_next("* * * * *", after).is_none(), "{after}");
         }

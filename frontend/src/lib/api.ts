@@ -1,4 +1,4 @@
-import type { ModelInfo, SavingsData, ServerInfo } from '../types';
+import type { ModelInfo, ServerInfo, UsageData } from '../types';
 import { serializeToolCallArguments } from './tool-call';
 import { timeZoneHeaders } from './timezone';
 import { readSseStream } from '@/lib/sse-parser';
@@ -147,8 +147,8 @@ export const authHeaders = (
 
 // Centralized fetch for the local server: prepends getBase() and injects the
 // Bearer auth header (when a key is set) on every call. Using this everywhere
-// guarantees no /v1 or /api request is sent without auth — the bug in #266 was
-// that direct fetch() calls omitted the header and 401'd. `path` can be a
+// guarantees no /v1 or /api request is sent without auth: a direct fetch()
+// omits the header and gets a 401 (#266). `path` can be a
 // server-relative path or an absolute URL on the configured API server.
 // Never forward that server's credentials to another origin or app prefix.
 const resolveApiUrl = (path: string): string => {
@@ -201,13 +201,23 @@ async function tauriInvoke<T>(command: string, args: Record<string, unknown> = {
 
 export interface SetupStatus {
   phase: string;
+  /** English progress text; the UI shows a translation of `detail_code` instead. */
   detail: string;
   ollama_ready: boolean;
   server_ready: boolean;
   model_ready: boolean;
+  /** English error text, shown as is when `error_code` is null. */
   error: string | null;
-  source: 'unconfigured' | 'ollama' | 'custom';
+  source: 'unconfigured' | InferenceSource['kind'];
   requires_source: boolean;
+  /** Stable code for the current step, such as `downloading_model`. */
+  detail_code: string;
+  /** The model, host or provider the current step names. */
+  detail_value: string | null;
+  /** Stable code for an error the UI can explain, such as `ollama_unavailable`. */
+  error_code: string | null;
+  /** The host or provider an `error_code` names. */
+  error_value: string | null;
 }
 
 export async function getSetupStatus(): Promise<SetupStatus | null> {
@@ -314,6 +324,27 @@ export async function fetchModels(): Promise<ModelInfo[]> {
   return data.data || [];
 }
 
+/** One cloud provider's models, from `GET /v1/cloud/models`. */
+export interface CloudProviderModels {
+  id: string;
+  name: string;
+  key_configured: boolean;
+  /** `live` when the provider listed them with the configured key, `builtin` otherwise. */
+  source: 'live' | 'builtin';
+  models: string[];
+}
+
+/**
+ * Each cloud provider's models: live from the provider when the server has
+ * its key, the built-in list otherwise. `refresh` asks the providers again.
+ */
+export async function fetchCloudModels(refresh = false): Promise<CloudProviderModels[]> {
+  const res = await apiFetch(`/v1/cloud/models${refresh ? '?refresh=true' : ''}`);
+  if (!res.ok) throw new Error(`Failed to fetch cloud models: ${res.status}`);
+  const data = await res.json();
+  return Array.isArray(data?.providers) ? data.providers : [];
+}
+
 export async function fetchRecommendedModel(): Promise<{ model: string; reason: string }> {
   const res = await apiFetch(`/v1/recommended-model`);
   if (!res.ok) return { model: '', reason: 'Failed to fetch' };
@@ -383,9 +414,10 @@ export async function preloadModel(modelName: string): Promise<'loaded' | 'skipp
   return data.status === 'loaded' ? 'loaded' : 'skipped';
 }
 
-export async function fetchSavings(): Promise<SavingsData> {
-  const res = await apiFetch(`/v1/savings`);
-  if (!res.ok) throw new Error(`Failed to fetch savings: ${res.status}`);
+/** The session's local token usage, with the energy and FLOPs comparison. */
+export async function fetchUsage(): Promise<UsageData> {
+  const res = await apiFetch(`/v1/usage`);
+  if (!res.ok) throw new Error(`Failed to fetch usage: ${res.status}`);
   return res.json();
 }
 
@@ -597,6 +629,8 @@ export async function fetchSpeechHealth(): Promise<SpeechHealth> {
 export interface ManagedAgentConfig extends Record<string, unknown> {
   schedule_type?: string;
   schedule_value?: string | number;
+  /** Lifetime token budget; 0 or absent means no budget. */
+  max_total_tokens?: number;
 }
 
 export interface ManagedAgent {
@@ -610,13 +644,10 @@ export interface ManagedAgent {
   updated_at: number;
   // Runtime stats
   total_runs?: number;
-  total_cost?: number;
   total_tokens?: number;
   input_tokens?: number;
   output_tokens?: number;
   last_run_at?: number | null;
-  // Budget
-  budget?: number;
   // Learning
   learning_enabled?: boolean;
   // Live progress
@@ -1318,10 +1349,14 @@ export async function denyAction(actionId: string): Promise<void> {
 // ---------------------------------------------------------------------------
 
 export type InferenceSource = {
-  kind: 'ollama' | 'custom';
+  kind: 'ollama' | 'custom' | 'cloud';
   model?: string;
+  /** Server URL, custom only. */
   host?: string;
+  /** OpenAI-compatible server type such as `lmstudio`, custom only. */
   engine?: string;
+  /** Cloud provider id such as `anthropic`, cloud only. */
+  provider?: string;
 };
 
 export async function getInferenceSource(): Promise<InferenceSource> {
@@ -1348,6 +1383,7 @@ export async function setInferenceSource(
       model: src.model ?? null,
       host: src.host ?? null,
       engine: src.engine ?? null,
+      provider: src.provider ?? null,
       apiKey: src.apiKey ?? null,
       pending: options.pending ?? null,
     });
@@ -1362,3 +1398,78 @@ export async function setInferenceSource(
 export const stageInferenceSource = (
   src: InferenceSource & { apiKey?: string },
 ): Promise<void> => setInferenceSource(src, { pending: true });
+
+// ---------------------------------------------------------------------------
+// Checks before an inference source is saved (desktop only)
+// ---------------------------------------------------------------------------
+
+/** Whether the desktop app can start Ollama, or finds it already running, and its models. */
+export interface OllamaPresence {
+  installed: boolean;
+  running: boolean;
+  /** Chat models this Ollama has downloaded; empty when it is not running. */
+  models: string[];
+  /** The Qwen model the desktop app downloads for this computer's memory. */
+  recommended_model: string;
+}
+
+/** Looks for Ollama without starting it. Resolves to null outside the desktop app. */
+export async function detectOllama(): Promise<OllamaPresence | null> {
+  if (!isTauri()) return null;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    return await invoke<OllamaPresence>('detect_ollama');
+  } catch {
+    return null;
+  }
+}
+
+/** What an OpenAI-compatible server answered to `GET /v1/models`. */
+export type EndpointCheck =
+  | { status: 'ready'; models: string[] }
+  | { status: 'model_missing'; models: string[] }
+  | { status: 'unauthorized' }
+  | { status: 'unreachable' }
+  | { status: 'incompatible'; http_status: number };
+
+/**
+ * Asks a custom server for its models. Without `model`, only lists them;
+ * with it, also says whether the server has that model. Saves and starts nothing.
+ */
+export async function checkInferenceEndpoint(
+  host: string,
+  model: string | null,
+  apiKey?: string,
+): Promise<EndpointCheck> {
+  if (!isTauri()) throw new Error('Inference source is configurable in the desktop app only.');
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    return await invoke<EndpointCheck>('check_inference_endpoint', { host, model: model || null, apiKey: apiKey ?? null });
+  } catch (e: any) {
+    throw new Error(e?.message ?? e ?? 'Could not check the server');
+  }
+}
+
+/**
+ * What a cloud provider said about an API key. A valid key carries the
+ * provider's current chat models, or none when it could not list them.
+ */
+export type CloudKeyCheck =
+  | { status: 'valid'; models: string[] }
+  | { status: 'invalid' }
+  | { status: 'unverified'; http_status: number }
+  | { status: 'unreachable' };
+
+/**
+ * Checks an API key with its provider and lists its models. Without `apiKey`,
+ * checks the key already saved for that provider. Saves nothing.
+ */
+export async function checkCloudKey(provider: string, apiKey?: string): Promise<CloudKeyCheck> {
+  if (!isTauri()) throw new Error('Inference source is configurable in the desktop app only.');
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    return await invoke<CloudKeyCheck>('check_cloud_key', { provider, apiKey: apiKey ?? null });
+  } catch (e: any) {
+    throw new Error(e?.message ?? e ?? 'Could not check the API key');
+  }
+}

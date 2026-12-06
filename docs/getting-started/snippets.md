@@ -73,7 +73,7 @@ Run with: `alp compose run research_assistant "quantum computing advances"`
 ## API Server (1 command)
 
 ```bash
-alp serve --port 8000 --engine ollama --model qwen3:8b
+alp serve --port 8000 --engine ollama --model qwen3.5:9b
 ```
 
 Any OpenAI-compatible client works against this endpoint.
@@ -112,7 +112,7 @@ from alp import ALP
 
 j = ALP()
 # Router automatically selects the best model per query
-simple = j.ask("What is 2+2?")            # routes to fast/cheap model
+simple = j.ask("What is 2+2?")            # routes to a small, fast model
 complex = j.ask("Analyze this research paper...")  # routes to capable model
 j.close()
 ```

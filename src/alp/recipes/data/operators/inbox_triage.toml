@@ -5,7 +5,7 @@ description = "Monitors Slack and Gmail for important messages, classifies by ur
 version = "0.1.0"
 
 [intelligence]
-model = "qwen3:8b"
+model = "qwen3.5:9b"
 
 [engine]
 key = "ollama"

@@ -16,7 +16,6 @@ from fastapi.staticfiles import StaticFiles
 
 from alp import __version__
 from alp.server.api_routes import include_all_routes
-from alp.server.comparison import comparison_router
 from alp.server.connectors_router import create_connectors_router
 from alp.server.dashboard import dashboard_router
 from alp.server.digest_routes import create_digest_router
@@ -77,11 +76,11 @@ def _restore_sendblue_bindings(app: FastAPI) -> None:
                     engine = getattr(app.state, "engine", None)
                     dr_agent = None
                     if engine:
-                        from alp.server.agent_manager_routes import (
-                            _build_deep_research_tools,
+                        from alp.agents.tool_resolver import (
+                            build_deep_research_tools,
                         )
 
-                        tools = _build_deep_research_tools(engine=engine, model="")
+                        tools = build_deep_research_tools(engine=engine, model="")
                         if tools:
                             from alp.agents.deep_research import (
                                 DeepResearchAgent,
@@ -307,9 +306,8 @@ def create_app(
     app.state.agent_manager = agent_manager
     app.state.agent_scheduler = agent_scheduler
     # Security primitives for the managed-agent HTTP/SSE routes
-    # (agent_manager_routes.py). Previously never passed here at all, so
-    # every managed agent reached over the network ran with no RBAC gate,
-    # no rate limiting, and no audit trail regardless of config.
+    # (agent_manager_routes.py). Without them every managed agent reached over
+    # the network would run with no RBAC gate, rate limit or audit trail.
     app.state.capability_policy = capability_policy
     app.state.rate_limiter = rate_limiter
     app.state.audit_logger = audit_logger
@@ -387,8 +385,8 @@ def create_app(
 
         # Transport closure interrupts blocked MCP reads. Drain the workers a
         # second time so shutdown does not return while they still own runtime
-        # state. Any stragglers can no longer issue transport requests because
-        # MCPClient marks itself closed before closing its transport.
+        # state. Stragglers cannot issue transport requests because MCPClient
+        # marks itself closed before closing its transport.
         if scheduler_wait is not None:
             try:
                 scheduler_drained = bool(
@@ -466,7 +464,6 @@ def create_app(
 
     app.include_router(router)
     app.include_router(dashboard_router)
-    app.include_router(comparison_router)
     app.include_router(create_connectors_router())
     app.include_router(create_digest_router())
     app.include_router(upload_router)

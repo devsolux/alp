@@ -1,8 +1,8 @@
 """Daemon address bookkeeping.
 
-`status` and `restart` used to read `config.server.{host,port}` rather than the
-address the daemon actually bound to, so `alp start --port N` was reported
-(and restarted) on the config default instead of N.
+`status` and `restart` read the address the daemon actually bound to, not
+`config.server.{host,port}`, so `alp start --port N` is reported (and
+restarted) on N rather than on the config default.
 """
 
 from __future__ import annotations

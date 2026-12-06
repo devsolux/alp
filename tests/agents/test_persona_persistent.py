@@ -2,9 +2,8 @@
 
 SOUL.md / MEMORY.md / USER.md are loaded by `alp ask` via SystemPromptBuilder.
 Persistent agents (monitor_operative, operative) assemble their own system
-prompt and previously ignored these files entirely. These tests verify the
-persona is now appended to their prompt without replacing their specialized
-instructions.
+prompt. These tests verify the persona is appended to it without replacing
+their specialized instructions.
 """
 
 from __future__ import annotations

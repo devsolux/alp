@@ -41,13 +41,13 @@ Local telemetry is off. See [Privacy](../telemetry.md).
 | Foreground | `uv pip install -e .` (editable install) | venv |
 | Foreground | Install Ollama | system default |
 | Foreground | Start `ollama serve` | systemd-user / launchd / nohup |
-| Foreground | Pull `qwen3.5:2b` (~1.5 GB) | Ollama's model store |
+| Foreground | Pull `qwen3.5:2b` (~2.7 GB) | Ollama's model store |
 | Foreground | Write `config.toml` (auto-detected hardware + engine + model) | `~/.alp/config.toml` |
 | Foreground | Symlink `alp` and `alp-uninstall` | `~/.local/bin/` |
 | Foreground | Add `~/.local/bin` to PATH if missing (with on-screen notice) | `~/.bashrc` or `~/.zshrc` |
 | Background | Install Rust toolchain via rustup | `~/.cargo/` |
 | Background | Build the maturin extension (memory + security features) | venv |
-| Background | Pull hardware-tier and tier+1 models | Ollama's model store |
+| Background | Pull the model for your hardware, and the next size up when it fits in RAM | Ollama's model store |
 
 ## What the installer does NOT touch
 
@@ -102,8 +102,8 @@ alp self-update
 
 Fetches release-tag history, pulls the latest source with a fast-forward-only
 update, and rebuilds ALP in the Python environment that launched ALP.
-Previously installed extras are preserved. Older shallow installs are repaired
-automatically so `alp --version` reports a version derived from release tags.
+It keeps the extras you installed, and it fetches the full history of a shallow
+checkout so `alp --version` reports a version derived from release tags.
 
 Use `alp self-update --check` to preview the update plan, or `--yes` to skip
 the confirmation prompt. If Git reports a conflict or diverged branch, resolve

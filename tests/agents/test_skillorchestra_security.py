@@ -116,7 +116,7 @@ def test_custom_retriever_rate_limit_prevents_http_post(monkeypatch):
     monkeypatch.setattr(
         tools_module,
         "call_alias",
-        MagicMock(return_value=("<query>long enough query</query>", 1, 1, 0.0)),
+        MagicMock(return_value=("<query>long enough query</query>", 1, 1)),
     )
     post = MagicMock()
     monkeypatch.setattr(requests, "post", post)
@@ -151,7 +151,7 @@ def test_default_provider_search_denial_prevents_provider_call(monkeypatch):
     monkeypatch.setattr(
         tools_module,
         "call_alias",
-        MagicMock(return_value=("<query>long enough query</query>", 1, 1, 0.0)),
+        MagicMock(return_value=("<query>long enough query</query>", 1, 1)),
     )
     provider_search = MagicMock()
     monkeypatch.setattr(agent, "_call_anthropic_agent", provider_search)
@@ -189,7 +189,7 @@ def test_tavily_search_denial_prevents_fetch(monkeypatch):
     monkeypatch.setattr(
         tools_module,
         "call_alias",
-        MagicMock(return_value=("<query>long enough query</query>", 1, 1, 0.0)),
+        MagicMock(return_value=("<query>long enough query</query>", 1, 1)),
     )
     tavily = MagicMock()
     monkeypatch.setattr(tools_module, "tavily_search_context", tavily)
@@ -223,7 +223,7 @@ def test_provider_search_executes_with_positive_network_grant(monkeypatch):
     monkeypatch.setattr(
         tools_module,
         "call_alias",
-        MagicMock(return_value=("<query>long enough query</query>", 1, 1, 0.0)),
+        MagicMock(return_value=("<query>long enough query</query>", 1, 1)),
     )
     provider_search = MagicMock(return_value=("provider findings", 2, 3, 1, 1))
     monkeypatch.setattr(agent, "_call_anthropic_agent", provider_search)
@@ -238,6 +238,11 @@ def test_provider_search_executes_with_positive_network_grant(monkeypatch):
     provider_search.assert_called_once()
     assert result["search_results_data"] == ["provider findings"]
     assert result["web_search_uses"] == 1
+    # The query-writing call stays with the alias; the web search ran on
+    # the cloud model, so its tokens come back as cloud tokens.
+    assert (result["tokens_in"], result["tokens_out"]) == (1, 1)
+    assert result["search_cloud_prompt_tokens"] == 2
+    assert result["search_cloud_completion_tokens"] == 3
     assert limiter.keys == ["skill-runtime:skillorchestra_provider_search"]
     assert any(
         event.event_type == EventType.TOOL_CALL_START
@@ -257,11 +262,9 @@ def test_tavily_search_executes_with_positive_network_grant(monkeypatch):
     monkeypatch.setattr(
         tools_module,
         "call_alias",
-        MagicMock(return_value=("<query>long enough query</query>", 1, 1, 0.0)),
+        MagicMock(return_value=("<query>long enough query</query>", 1, 1)),
     )
-    tavily = MagicMock(
-        return_value={"text": "tavily findings", "n_searches": 1, "cost_usd": 0.01}
-    )
+    tavily = MagicMock(return_value={"text": "tavily findings", "n_searches": 1})
     monkeypatch.setattr(tools_module, "tavily_search_context", tavily)
 
     result = run_search(

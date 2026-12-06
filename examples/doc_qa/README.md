@@ -15,7 +15,7 @@ with context-augmented retrieval and citations.
 python examples/doc_qa/doc_qa.py --help
 python examples/doc_qa/doc_qa.py --docs-path ./docs --query "How does authentication work?"
 python examples/doc_qa/doc_qa.py --docs-path ./papers --query "What are the main findings?" \
-    --model gpt-4o --engine cloud --chunk-size 256 --top-k 10
+    --model gpt-6-luna --engine cloud --chunk-size 256 --top-k 10
 ```
 
 ## How It Works

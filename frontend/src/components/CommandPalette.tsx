@@ -8,100 +8,89 @@ import { isMacPlatform } from '../lib/platform';
 import { cn } from '../lib/utils';
 import { describeModelHost } from '../lib/model-location';
 import { ConfirmDialog } from './ui/confirm-dialog';
+import { formatDownloadSize } from '@/lib/format';
+import {
+  CLOUD_PROVIDER_OPTIONS,
+  DEFAULT_OLLAMA_MODEL,
+  QWEN_OLLAMA_MODELS,
+  cloudModelChoices,
+  cloudModelLabel,
+  type CloudProviderOption,
+} from '@/lib/inference-sources';
 import {
   pullModel,
   deleteModel,
+  fetchCloudModels,
   fetchModels,
   preloadModel,
   isTauri,
   getCloudKeyStatus,
   saveCloudKey,
+  type CloudProviderModels,
 } from '../lib/api';
 
 /** Model names stay as they are; `desc` adds the translated note. */
 type ModelDescription = (t: Translate) => string;
 
-/** Popular models that users can download from the catalogue. */
+/** What the catalogue says about each Qwen model the desktop app can download. */
+function qwenDescription(id: string, name: string, index: number, count: number): ModelDescription {
+  if (id === DEFAULT_OLLAMA_MODEL) return (t) => t('{1} — recommended default', { 1: name });
+  if (index === 0) return (t) => t('{1} — fast, lightweight', { 1: name });
+  if (index === count - 1) return (t) => t('{1} — largest', { 1: name });
+  return () => name;
+}
+
+/**
+ * Models people can download from the Ollama registry: the Qwen models the
+ * desktop app picks from, then a few other families. Sizes are the registry's
+ * download sizes.
+ */
 export const CATALOGUE_MODELS: Array<{ id: string; sizeGb: number; desc: ModelDescription }> = [
-  { id: 'qwen3.5:0.8b', sizeGb: 1, desc: (t) => t('{1} — fast, lightweight', { 1: 'Qwen 3.5 0.8B' }) },
-  { id: 'qwen3.5:2b', sizeGb: 2.7, desc: () => 'Qwen 3.5 2B' },
-  { id: 'qwen3.5:4b', sizeGb: 3.4, desc: (t) => t('{1} — recommended default', { 1: 'Qwen 3.5 4B' }) },
-  { id: 'qwen3.5:9b', sizeGb: 6.6, desc: () => 'Qwen 3.5 9B' },
-  { id: 'qwen3.5:27b', sizeGb: 17, desc: () => 'Qwen 3.5 27B' },
-  { id: 'qwen3.5:35b', sizeGb: 24, desc: () => 'Qwen 3.5 35B' },
-  { id: 'qwen3.5:122b', sizeGb: 81, desc: (t) => t('{1} — largest', { 1: 'Qwen 3.5 122B' }) },
-  { id: 'llama3.3:latest', sizeGb: 4.9, desc: () => 'Llama 3.3 8B' },
-  { id: 'mistral:latest', sizeGb: 4.1, desc: () => 'Mistral 7B' },
-  { id: 'gemma3:latest', sizeGb: 3.3, desc: () => 'Gemma 3 4B' },
+  ...QWEN_OLLAMA_MODELS.map((model, index, all) => ({
+    id: model.id,
+    sizeGb: model.sizeGb,
+    desc: qwenDescription(model.id, model.name, index, all.length),
+  })),
+  { id: 'llama3.3:70b', sizeGb: 43, desc: () => 'Llama 3.3 70B' },
+  { id: 'mistral:7b', sizeGb: 4.1, desc: () => 'Mistral 7B' },
+  { id: 'gemma3:4b', sizeGb: 3.3, desc: () => 'Gemma 3 4B' },
   { id: 'deepseek-r1:7b', sizeGb: 4.7, desc: () => 'DeepSeek R1 7B' },
-  { id: 'phi4:latest', sizeGb: 9.1, desc: () => 'Phi-4 14B' },
+  { id: 'phi4:14b', sizeGb: 9.1, desc: () => 'Phi-4 14B' },
 ];
 
-/** An approximate download size, such as "~2.7 GB", in the reader's number format. */
-export function formatDownloadSize(sizeGb: number, locale: Locale, t: Translate): string {
-  const size = new Intl.NumberFormat(locale, {
-    style: 'unit',
-    unit: 'gigabyte',
-    unitDisplay: 'short',
-    maximumFractionDigits: 1,
-  }).format(sizeGb);
-  return t('~{1}', { 1: size });
+/** Notes for ALP's own picks; other models show only their id. */
+export const CLOUD_MODEL_NOTES: Record<string, ModelDescription> = {
+  'claude-sonnet-5-5': (t) => t('{1} — balanced', { 1: 'Claude Sonnet 5.5' }),
+  'claude-opus-5-5': (t) => t('{1} — most capable', { 1: 'Claude Opus 5.5' }),
+  'claude-haiku-5-5': (t) => t('{1} — fastest', { 1: 'Claude Haiku 5.5' }),
+  'gpt-6.2-sol': (t) => t('{1} — balanced', { 1: 'GPT-6.2 Sol' }),
+  'gpt-6.2-astra': (t) => t('{1} — most capable', { 1: 'GPT-6.2 Astra' }),
+  'gpt-6-luna': (t) => t('{1} — fastest', { 1: 'GPT-6 Luna' }),
+  'gemini-3.8-flash': (t) => t('{1} — fast', { 1: 'Gemini 3.8 Flash' }),
+  'gemini-3.5-flash-lite': (t) => t('{1} — lightweight', { 1: 'Gemini 3.5 Flash Lite' }),
+  'openrouter/auto': (t) => t('Auto — best model for the task'),
+};
+
+/** The second line under a cloud model: its note, or the aggregator that serves it. */
+export function cloudModelNote(t: Translate, providerName: string, id: string): string {
+  const note = CLOUD_MODEL_NOTES[id];
+  if (note) return note(t);
+  return cloudModelLabel(id) !== id ? t('{1} via {2}', { 1: cloudModelLabel(id), 2: providerName }) : '';
 }
 
-/** Cloud provider definitions */
-interface CloudProvider {
-  name: string;
-  envKey: string;
-  models: Array<{ id: string; desc: ModelDescription }>;
-}
+/** How many of a provider's models show before a search narrows the list. */
+export const CLOUD_PREVIEW_COUNT = 8;
 
-export const CLOUD_PROVIDERS: CloudProvider[] = [
-  {
-    name: 'OpenAI',
-    envKey: 'OPENAI_API_KEY',
-    models: [
-      { id: 'gpt-4o', desc: (t) => t('{1} — fast, multimodal', { 1: 'GPT-4o' }) },
-      { id: 'gpt-4o-mini', desc: (t) => t('{1} — cheap, fast', { 1: 'GPT-4o Mini' }) },
-      { id: 'o3-mini', desc: (t) => t('{1} — reasoning', { 1: 'o3-mini' }) },
-    ],
-  },
-  {
-    name: 'Anthropic',
-    envKey: 'ANTHROPIC_API_KEY',
-    models: [
-      { id: 'claude-sonnet-4-6', desc: (t) => t('{1} — balanced', { 1: 'Claude Sonnet 4.6' }) },
-      { id: 'claude-opus-4-6', desc: (t) => t('{1} — most capable', { 1: 'Claude Opus 4.6' }) },
-      { id: 'claude-haiku-4-5', desc: (t) => t('{1} — fastest', { 1: 'Claude Haiku 4.5' }) },
-    ],
-  },
-  {
-    name: 'Google',
-    envKey: 'GEMINI_API_KEY',
-    models: [
-      { id: 'gemini-3.8-flash', desc: (t) => t('{1} — fast', { 1: 'Gemini 3.8 Flash' }) },
-      { id: 'gemini-3.1-pro-preview', desc: (t) => t('{1} — reasoning', { 1: 'Gemini 3.1 Pro Preview' }) },
-      { id: 'gemini-3.1-flash-lite', desc: (t) => t('{1} — lightweight', { 1: 'Gemini 3.1 Flash Lite' }) },
-    ],
-  },
-  {
-    name: 'OpenRouter',
-    envKey: 'OPENROUTER_API_KEY',
-    models: [
-      { id: 'openrouter/auto', desc: (t) => t('Auto — best model for the task') },
-      { id: 'openrouter/anthropic/claude-sonnet-4.5', desc: (t) => t('{1} via {2}', { 1: 'Claude Sonnet 4.5', 2: 'OpenRouter' }) },
-      { id: 'openrouter/deepseek/deepseek-r1-0528', desc: (t) => t('{1} via {2}', { 1: 'DeepSeek R1', 2: 'OpenRouter' }) },
-    ],
-  },
-  {
-    name: 'Atlas Cloud',
-    envKey: 'ATLASCLOUD_API_KEY',
-    models: [
-      { id: 'atlascloud/openai/gpt-4.1-mini', desc: (t) => t('{1} via {2}', { 1: 'GPT-4.1 Mini', 2: 'Atlas Cloud' }) },
-      { id: 'atlascloud/deepseek-ai/deepseek-v3.2', desc: (t) => t('{1} via {2}', { 1: 'DeepSeek V3.2', 2: 'Atlas Cloud' }) },
-      { id: 'atlascloud/Qwen/Qwen3-235B-A22B-Instruct-2507', desc: (t) => t('{1} via {2}', { 1: 'Qwen3 235B', 2: 'Atlas Cloud' }) },
-    ],
-  },
-];
+/**
+ * The cloud models to show for one provider: the first few, or with a search
+ * every match. ALP's picks come first because the lists keep them first.
+ */
+export function visibleCloudModels(models: readonly string[], query: string, locale: Locale): string[] {
+  const needle = query.trim().toLocaleLowerCase(locale);
+  return needle
+    ? models.filter((id) => id.toLocaleLowerCase(locale).includes(needle))
+    : models.slice(0, CLOUD_PREVIEW_COUNT);
+}
 
 type Tab = 'installed' | 'catalogue' | 'cloud';
 
@@ -123,6 +112,9 @@ export function CommandPalette() {
   const [cloudKeyError, setCloudKeyError] = useState<string | null>(null);
   const [savingKey, setSavingKey] = useState<string | null>(null);
   const [pendingDelete, setPendingDelete] = useState<string | null>(null);
+  /** What the server reports per provider: its key, and the live or built-in list. */
+  const [cloudLists, setCloudLists] = useState<Record<string, CloudProviderModels>>({});
+  const [customCloudModel, setCustomCloudModel] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLUListElement>(null);
   const baseId = useId();
@@ -163,6 +155,20 @@ export function CommandPalette() {
   useEffect(() => {
     void refreshCloudKeyStatus();
   }, [refreshCloudKeyStatus]);
+
+  // The providers' own model lists, through the server, which caches them.
+  const refreshCloudLists = useCallback(async () => {
+    try {
+      const providers = await fetchCloudModels();
+      setCloudLists(Object.fromEntries(providers.map((provider) => [provider.id, provider])));
+    } catch {
+      // The built-in lists still work.
+    }
+  }, []);
+
+  useEffect(() => {
+    if (tab === 'cloud') void refreshCloudLists();
+  }, [tab, refreshCloudLists]);
 
   useEffect(() => {
     setSelectedIdx(0);
@@ -259,14 +265,14 @@ export function CommandPalette() {
     setCustomModel('');
   };
 
-  const handleSaveKey = async (provider: CloudProvider, value: string) => {
+  const handleSaveKey = async (provider: CloudProviderOption, value: string) => {
     const keyValue = value.trim();
-    setSavingKey(provider.envKey);
+    setSavingKey(provider.keyName);
     setCloudKeyError(null);
 
     try {
-      await saveCloudKey(provider.envKey, keyValue);
-      setApiKeys((prev) => ({ ...prev, [provider.envKey]: '' }));
+      await saveCloudKey(provider.keyName, keyValue);
+      setApiKeys((prev) => ({ ...prev, [provider.keyName]: '' }));
       await refreshCloudKeyStatus();
       useAppStore.getState().addLogEntry({
         timestamp: Date.now(), level: 'info', category: 'model',
@@ -274,7 +280,7 @@ export function CommandPalette() {
           ? t('{1} API key saved. Refreshing the model list…', { 1: provider.name })
           : t('{1} API key removed. Refreshing the model list…', { 1: provider.name }),
       });
-      await refreshModels();
+      await Promise.all([refreshModels(), refreshCloudLists()]);
     } catch (e: any) {
       setCloudKeyError(e?.message || t('Failed to save {1} API key', { 1: provider.name }));
     } finally {
@@ -282,8 +288,8 @@ export function CommandPalette() {
     }
   };
 
-  const handleKeyBlur = (provider: CloudProvider) => {
-    const draft = apiKeys[provider.envKey] || '';
+  const handleKeyBlur = (provider: CloudProviderOption) => {
+    const draft = apiKeys[provider.keyName] || '';
     if (draft.trim()) void handleSaveKey(provider, draft);
   };
 
@@ -352,9 +358,8 @@ export function CommandPalette() {
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={handleKeyDown}
-              aria-label={tab === 'catalogue' ? t('Search models to download') : t('Search installed models')}
-              placeholder={tab === 'catalogue' ? t('Search models to download') : tab === 'cloud' ? t('Search is for local models') : t('Search models')}
-              disabled={tab === 'cloud'}
+              aria-label={tab === 'catalogue' ? t('Search models to download') : tab === 'cloud' ? t('Search cloud models') : t('Search installed models')}
+              placeholder={tab === 'catalogue' ? t('Search models to download') : tab === 'cloud' ? t('Search cloud models') : t('Search models')}
               className="min-w-0 flex-1 bg-transparent text-[0.9375rem] text-fg outline-none placeholder:text-fg-3 disabled:cursor-default [&::-webkit-search-cancel-button]:hidden"
             />
             <DialogPrimitive.Close
@@ -548,16 +553,21 @@ export function CommandPalette() {
                     : t('Cloud provider keys are set in the server environment. Restart the server after you change them.')}
                 </p>
 
-                {CLOUD_PROVIDERS.map((provider) => {
-                  const key = apiKeys[provider.envKey] || '';
-                  const hasSavedKey = !!cloudKeyStatus[provider.envKey];
-                  const hasKey = hasSavedKey || !!key.trim();
-                  const isVisible = showKeys[provider.envKey];
-                  const isSaving = savingKey === provider.envKey;
-                  const inputId = `${baseId}-key-${provider.envKey}`;
+                {CLOUD_PROVIDER_OPTIONS.map((provider) => {
+                  const key = apiKeys[provider.keyName] || '';
+                  const listed = cloudLists[provider.id];
+                  const hasSavedKey = !!cloudKeyStatus[provider.keyName];
+                  // The browser can't read the keychain; the server says which keys it has.
+                  const hasKey = hasSavedKey || !!listed?.key_configured || !!key.trim();
+                  const isVisible = showKeys[provider.keyName];
+                  const isSaving = savingKey === provider.keyName;
+                  const inputId = `${baseId}-key-${provider.keyName}`;
+                  const choices = cloudModelChoices(provider, listed?.source === 'live' ? listed.models : null);
+                  const shown = visibleCloudModels(choices.models, query, locale);
+                  const hidden = query.trim() ? 0 : choices.models.length - shown.length;
 
                   return (
-                    <section key={provider.name} className="mb-4" aria-labelledby={`${inputId}-label`}>
+                    <section key={provider.id} className="mb-4" aria-labelledby={`${inputId}-label`}>
                       <div className="mb-2 flex items-center gap-2">
                         <Cloud size={14} aria-hidden="true" className={hasKey ? 'text-positive' : 'text-fg-3'} />
                         <h3 id={`${inputId}-label`} className="text-xs font-semibold text-fg">{provider.name}</h3>
@@ -573,10 +583,10 @@ export function CommandPalette() {
                             id={inputId}
                             type={isVisible ? 'text' : 'password'}
                             value={key}
-                            onChange={(e) => setApiKeys((prev) => ({ ...prev, [provider.envKey]: e.target.value }))}
+                            onChange={(e) => setApiKeys((prev) => ({ ...prev, [provider.keyName]: e.target.value }))}
                             onBlur={() => handleKeyBlur(provider)}
                             aria-label={t('{1} API key', { 1: provider.name })}
-                            placeholder={hasSavedKey ? t('Saved in secure storage') : provider.envKey}
+                            placeholder={hasSavedKey ? t('Saved in secure storage') : provider.keyName}
                             disabled={!desktopKeyStorage || isSaving}
                             autoComplete="off"
                             spellCheck={false}
@@ -584,7 +594,7 @@ export function CommandPalette() {
                           />
                           <button
                             type="button"
-                            onClick={() => setShowKeys((prev) => ({ ...prev, [provider.envKey]: !prev[provider.envKey] }))}
+                            onClick={() => setShowKeys((prev) => ({ ...prev, [provider.keyName]: !prev[provider.keyName] }))}
                             aria-label={isVisible ? t('Hide {1} key', { 1: provider.name }) : t('Show {1} key', { 1: provider.name })}
                             aria-pressed={isVisible}
                             className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-fg-3 hover:text-fg"
@@ -605,39 +615,90 @@ export function CommandPalette() {
                       </div>
 
                       {hasKey && (
-                        <ul className="ms-5 flex flex-col gap-0.5" aria-label={t('{1} models', { 1: provider.name })}>
-                          {provider.models.map((model) => {
-                            const isActive = model.id === selectedModel;
-                            return (
-                              <li key={model.id}>
-                                <button
-                                  type="button"
-                                  onClick={() => handleSelect(model.id)}
-                                  aria-current={isActive ? 'true' : undefined}
-                                  className={cn(
-                                    'flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-start transition-colors',
-                                    isActive ? 'bg-tint-soft' : 'hover:bg-fill-1',
-                                  )}
-                                >
-                                  <Cloud size={12} aria-hidden="true" className={isActive ? 'text-tint' : 'text-fg-3'} />
-                                  <span className="min-w-0 flex-1">
-                                    <span className={cn('block truncate text-xs', isActive ? 'font-medium text-tint' : 'text-fg')}>
-                                      {model.id}
-                                    </span>
-                                    <span className="block truncate text-footnote text-fg-3">{model.desc(t)}</span>
-                                  </span>
-                                  {isActive && (
-                                    <span className={cn(pill, 'bg-tint-soft text-tint')}>{t('In Use')}</span>
-                                  )}
-                                </button>
-                              </li>
-                            );
-                          })}
-                        </ul>
+                        <>
+                          <p className="ms-5 mb-1 text-footnote text-fg-3">
+                            {choices.source === 'live'
+                              ? t('The models {1} offers with this key.', { 1: provider.name })
+                              : t('{1} didn’t list its models, so these are ALP’s suggestions.', { 1: provider.name })}
+                          </p>
+                          {shown.length === 0 ? (
+                            <p className="ms-5 px-2.5 py-1.5 text-xs text-fg-3">{t('No models match your search.')}</p>
+                          ) : (
+                            <ul className="ms-5 flex flex-col gap-0.5" aria-label={t('{1} models', { 1: provider.name })}>
+                              {shown.map((id) => {
+                                const isActive = id === selectedModel;
+                                const note = cloudModelNote(t, provider.name, id);
+                                return (
+                                  <li key={id}>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleSelect(id)}
+                                      aria-current={isActive ? 'true' : undefined}
+                                      className={cn(
+                                        'flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-start transition-colors',
+                                        isActive ? 'bg-tint-soft' : 'hover:bg-fill-1',
+                                      )}
+                                    >
+                                      <Cloud size={12} aria-hidden="true" className={isActive ? 'text-tint' : 'text-fg-3'} />
+                                      <span className="min-w-0 flex-1">
+                                        <span className={cn('block truncate text-xs', isActive ? 'font-medium text-tint' : 'text-fg')}>
+                                          {id}
+                                        </span>
+                                        {note && <span className="block truncate text-footnote text-fg-3">{note}</span>}
+                                      </span>
+                                      {isActive && (
+                                        <span className={cn(pill, 'bg-tint-soft text-tint')}>{t('In Use')}</span>
+                                      )}
+                                    </button>
+                                  </li>
+                                );
+                              })}
+                            </ul>
+                          )}
+                          {hidden > 0 && (
+                            <p className="ms-5 px-2.5 pt-1 text-footnote text-fg-3">
+                              {t.plural(hidden, '{1} more model. Search to find it.', '{1} more models. Search to find them.')}
+                            </p>
+                          )}
+                        </>
                       )}
                     </section>
                   );
                 })}
+
+                <div className="mt-2 border-t border-line pt-3 pb-1">
+                  <label htmlFor={`${baseId}-cloud-custom`} className="mb-2 block text-footnote text-fg-2">
+                    {t('Or enter any cloud model ID')}
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      id={`${baseId}-cloud-custom`}
+                      type="text"
+                      dir="ltr"
+                      value={customCloudModel}
+                      onChange={(e) => setCustomCloudModel(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && customCloudModel.trim()) {
+                          e.preventDefault();
+                          void handleSelect(customCloudModel.trim());
+                        }
+                      }}
+                      placeholder={t('e.g. {1}', { 1: 'openrouter/qwen/qwen3.6-plus' })}
+                      autoCapitalize="off"
+                      autoComplete="off"
+                      spellCheck={false}
+                      className="h-8 min-w-0 flex-1 rounded-md border border-line-strong bg-field px-2.5 text-sm text-fg outline-none placeholder:text-fg-3 focus-visible:border-tint focus-visible:ring-2 focus-visible:ring-ring/30"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handleSelect(customCloudModel.trim())}
+                      disabled={!customCloudModel.trim()}
+                      className="inline-flex h-8 items-center gap-1.5 rounded-md bg-tint px-3 text-xs font-medium text-on-tint transition-colors hover:bg-tint-hover disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {t('Use Model')}
+                    </button>
+                  </div>
+                </div>
               </div>
             )}
           </div>

@@ -62,7 +62,7 @@ default = "ollama"
 
 [intelligence]
 default_model = "qwen3.5:9b"
-# default_model = "qwen3.5:35b"    # Better for complex code tasks
+# default_model = "qwen3.6:35b"    # Better for complex code tasks
 
 [agent]
 default_agent = "orchestrator"      # Multi-turn with tool selection
@@ -76,7 +76,7 @@ enabled = ["code_interpreter", "file_read", "file_write", "shell_exec", "web_sea
 
 | Setting | Default | Description |
 |---------|---------|-------------|
-| `intelligence.default_model` | `qwen3.5:9b` | The model for code generation. Use `qwen3.5:35b` for complex tasks like refactoring or multi-file changes. |
+| `intelligence.default_model` | `qwen3.5:9b` | The model for code generation. Use `qwen3.6:35b` for complex tasks like refactoring or multi-file changes. |
 | `agent.default_agent` | `orchestrator` | Multi-turn agent that picks tools iteratively until it has an answer. |
 | `agent.max_turns` | `10` | Maximum tool-calling iterations. Increase for multi-step tasks. |
 | `tools.enabled` | 7 tools | `code_interpreter` (execute Python), `file_read`, `file_write`, `shell_exec` (run shell commands), `web_search`, `think`, `calculator`. |
@@ -128,7 +128,7 @@ The `shell_exec` and `code_interpreter` tools execute real commands on your mach
 
 **"Tool not found: code_interpreter"** -- Make sure your `config.toml` includes `code_interpreter` in the `tools.enabled` list.
 
-**Agent loops without progress** -- Increase `max_turns` if the task is complex, or use a larger model (`qwen3.5:35b`). The 9b model handles most single-file tasks; multi-file refactoring benefits from more parameters.
+**Agent loops without progress** -- Increase `max_turns` if the task is complex, or use a larger model (`qwen3.6:35b`). The 9b model handles most single-file tasks; multi-file refactoring benefits from more parameters.
 
 **Shell command fails** -- The `shell_exec` tool runs commands relative to where you launched `alp`. Use `cd /path && command` in your prompt if needed, or run `alp` from the project directory.
 

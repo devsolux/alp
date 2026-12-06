@@ -147,7 +147,7 @@ alp init --force
 
 ## 5. Telemetry-Native
 
-Every inference call automatically records timing, token counts, energy usage, and cost to a local SQLite database. Telemetry is a **first-class concern**, not an afterthought.
+Every inference call automatically records timing, token counts and energy usage to a local SQLite database. ALP counts tokens and never estimates prices. Telemetry is a **first-class concern**, not an afterthought.
 
 ```python
 @dataclass(slots=True)
@@ -159,7 +159,6 @@ class TelemetryRecord:
     total_tokens: int
     latency_seconds: float
     ttft: float              # Time to first token
-    cost_usd: float
     energy_joules: float
     power_watts: float
     engine: str
@@ -201,7 +200,7 @@ response = j.ask("Hello")
 # Full control
 result = j.ask_full(
     "Explain quantum computing",
-    model="qwen3:8b",
+    model="qwen3.5:9b",
     agent="orchestrator",
     tools=["think"],
     temperature=0.5,
@@ -244,7 +243,7 @@ Request and response formats match the OpenAI API specification:
 curl http://localhost:8000/v1/chat/completions \
   -H "Content-Type: application/json" \
   -d '{
-    "model": "qwen3:8b",
+    "model": "qwen3.5:9b",
     "messages": [{"role": "user", "content": "Hello"}],
     "temperature": 0.7,
     "max_tokens": 1024,
@@ -261,7 +260,7 @@ from openai import OpenAI
 
 client = OpenAI(base_url="http://localhost:8000/v1", api_key="not-needed")
 response = client.chat.completions.create(
-    model="qwen3:8b",
+    model="qwen3.5:9b",
     messages=[{"role": "user", "content": "Hello"}],
 )
 ```

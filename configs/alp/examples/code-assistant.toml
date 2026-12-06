@@ -11,7 +11,7 @@ default = "ollama"
 
 [intelligence]
 default_model = "qwen3.5:9b"
-# default_model = "qwen3.5:35b"    # Better for complex code tasks
+# default_model = "qwen3.6:35b"    # Better for complex code tasks
 
 [agent]
 default_agent = "orchestrator"      # Multi-turn with tool selection

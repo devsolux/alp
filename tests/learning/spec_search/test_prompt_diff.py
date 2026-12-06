@@ -100,7 +100,7 @@ class TestMaybeDowngradeToReplace:
             pillar=EditPillar.INTELLIGENCE,
             op=EditOp.SET_MODEL_FOR_QUERY_CLASS,
             target="routing.math",
-            payload={"model": "qwen2.5-coder:14b"},
+            payload={"model": "qwen3.8:27b"},
             rationale="test",
             expected_improvement="cluster-001",
             risk_tier=EditRiskTier.AUTO,

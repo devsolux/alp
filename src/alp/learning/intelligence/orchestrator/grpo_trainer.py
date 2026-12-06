@@ -57,7 +57,7 @@ class OrchestratorGRPOConfig:
     """Configuration for orchestrator GRPO training."""
 
     # Model
-    model_name: str = "Qwen/Qwen3-1.7B"
+    model_name: str = "Qwen/Qwen3.5-2B"
     max_prompt_length: int = 24000
     max_response_length: int = 8768
 

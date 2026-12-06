@@ -108,7 +108,6 @@ def summarize_benchmark_results(
             accuracy=correct / scored if scored else 0.0,
             errors=len(harness_failures),
             mean_latency_seconds=0.0,
-            total_cost_usd=0.0,
         ),
         harness_failures,
     )

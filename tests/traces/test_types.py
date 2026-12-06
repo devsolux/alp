@@ -13,7 +13,7 @@ class TestTraceStep:
             step_type=StepType.GENERATE,
             timestamp=time.time(),
             duration_seconds=0.5,
-            input={"model": "qwen3:8b"},
+            input={"model": "qwen3.5:9b"},
             output={"tokens": 100},
         )
         assert step.step_type == StepType.GENERATE
@@ -35,7 +35,7 @@ class TestTraceStep:
 
 class TestTrace:
     def test_create_trace(self) -> None:
-        trace = Trace(query="What is 2+2?", agent="orchestrator", model="qwen3:8b")
+        trace = Trace(query="What is 2+2?", agent="orchestrator", model="qwen3.5:9b")
         assert trace.query == "What is 2+2?"
         assert trace.agent == "orchestrator"
         assert len(trace.trace_id) == 16  # hex uuid

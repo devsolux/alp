@@ -19,15 +19,15 @@ def _make_ctx(tmp_path: Path) -> ApplyContext:
         'policy = "learned"\n'
         "\n"
         "[learning.routing.policy_map]\n"
-        'math = "qwen2.5-coder:3b"\n'
-        'code = "qwen2.5-coder:7b"\n'
+        'math = "qwen3.5:4b"\n'
+        'code = "qwen3.5:9b"\n'
     )
     return ApplyContext(alp_home=tmp_path, session_id="s1")
 
 
 def _make_routing_edit(
     query_class: str = "math",
-    model: str = "qwen2.5-coder:14b",
+    model: str = "qwen3.8:27b",
 ) -> Edit:
     return Edit(
         id="edit-001",
@@ -42,7 +42,7 @@ def _make_routing_edit(
 
 
 def _make_param_edit(
-    model: str = "qwen2.5-coder:7b",
+    model: str = "qwen3.5:9b",
     param: str = "temperature",
     value: float = 0.3,
 ) -> Edit:
@@ -80,7 +80,7 @@ class TestSetModelForQueryClassApplier:
         ctx = _make_ctx(tmp_path)
         applier.apply(_make_routing_edit(), ctx)
         content = ctx.config_path.read_text()
-        assert "qwen2.5-coder:14b" in content
+        assert "qwen3.8:27b" in content
 
     def test_apply_adds_new_query_class(self, tmp_path: Path) -> None:
         from alp.learning.spec_search.execute.appliers.intelligence import (
@@ -89,11 +89,11 @@ class TestSetModelForQueryClassApplier:
 
         applier = SetModelForQueryClassApplier()
         ctx = _make_ctx(tmp_path)
-        edit = _make_routing_edit(query_class="science", model="qwen2.5-coder:14b")
+        edit = _make_routing_edit(query_class="science", model="qwen3.8:27b")
         applier.apply(edit, ctx)
         content = ctx.config_path.read_text()
         assert "science" in content
-        assert "qwen2.5-coder:14b" in content
+        assert "qwen3.8:27b" in content
 
 
 class TestSetModelParamApplier:

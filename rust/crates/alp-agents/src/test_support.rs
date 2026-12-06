@@ -65,7 +65,6 @@ fn reply(content: &str) -> GenerateResult {
         finish_reason: "stop".into(),
         tool_calls: None,
         ttft: 0.0,
-        cost_usd: 0.0,
         metadata: HashMap::new(),
     }
 }

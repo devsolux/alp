@@ -34,7 +34,7 @@ import click
 @click.option(
     "--model",
     default=None,
-    help="Model to use for generation (e.g. qwen3:8b).",
+    help="Model to use for generation (e.g. qwen3.5:9b).",
 )
 @click.option(
     "--engine",

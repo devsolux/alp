@@ -22,7 +22,7 @@ Workers come from ``cfg["worker_pool"]`` or the default pool built by
 ``_default_pool`` (see its docstring for the providers it includes).
 
 Hybrid harness result: ``conductor-swebenchverified-opusplan-30`` = 0.367
-acc / $0.22 per task — +10pp vs baseline-cloud at ~15× cheaper.
+acc — +10pp vs baseline-cloud.
 
 Ported from ``hybrid-local-cloud-compute/adapters/conductor_adapter.py``.
 """
@@ -40,17 +40,14 @@ from typing import Any
 
 from alp.agents._stubs import AgentContext
 from alp.agents.hybrid._base import (
-    GEMINI_SEARCH_COST_PER_CALL,
-    OPENAI_WEB_SEARCH_COST_PER_CALL,
-    WEB_SEARCH_COST_PER_CALL,
     LocalCloudAgent,
+    TokenUsage,
     build_web_search_tool,
     tavily_search_context,
     web_search_cfg,
 )
-from alp.agents.hybrid._prices import (
-    PRICES,
-    is_gpt5_family,
+from alp.agents.hybrid._model_quirks import (
+    is_openai_reasoning_model,
     supports_temperature,
 )
 from alp.agents.hybrid.mini_swe_agent import (
@@ -173,16 +170,16 @@ def _parse_plan(text: str, n_workers: int):
 # ---------- Worker pool ----------
 
 
-def _default_pool(
-    local_model: str | None, local_endpoint: str | None
-) -> list[dict[str, Any]]:
-    """Default worker pool — faithful to the Sakana Conductor paper (arXiv 2512.04388).
+def _default_pool() -> list[dict[str, Any]]:
+    """Default worker pool — the shape of the Sakana Conductor paper's pool (arXiv 2512.04388).
 
-    The paper composes a heterogeneous 7-worker pool spanning three frontier
-    cloud models (Gemini-2.5-Pro, Claude Sonnet-4, GPT-5) and four open-weights
-    workers routed via OpenRouter (DeepSeek-R1-Distill-Qwen-32B, Gemma3-27B-it,
-    Qwen3-32B with reasoning off, Qwen3-32B with reasoning on). No local vLLM
-    worker is in the paper's default — cells that want one should supply it
+    The paper composes a heterogeneous 7-worker pool: three frontier cloud
+    models and four workers routed via OpenRouter, one of them twice (with
+    reasoning off and on). This default keeps that shape with current models:
+    Gemini 3.8 Flash, Claude Sonnet 4.6 and GPT-6.2 Sol, plus
+    DeepSeek-R1-Distill-Qwen-32B and Gemma-3-27B-it (the paper's open-weights
+    checkpoints) and Qwen4-Max with reasoning off and on. No local vLLM worker
+    is in the paper's default — cells that want one should supply it
     explicitly via ``cfg["worker_pool"]``.
 
     Each provider is gated by an ``ALP_CONDUCTOR_DISABLE_*`` env var so a cell
@@ -190,24 +187,22 @@ def _default_pool(
     every provider is disabled the result is the empty list — the caller's
     "empty worker pool" check will surface it.
 
-    ``local_model`` / ``local_endpoint`` are accepted for signature stability
-    (callers still pass them) but no longer consulted here; the local vLLM is
-    only included when the user opts in via ``cfg["worker_pool"]``.
+    The local vLLM is only included when the user opts in via
+    ``cfg["worker_pool"]``.
     """
-    del local_model, local_endpoint  # paper default carries no local worker
     pool: list[dict[str, Any]] = []
     if not os.environ.get("ALP_CONDUCTOR_DISABLE_GEMINI"):
         pool.append(
             {
                 "id": len(pool),
-                "name": "gemini-pro",
+                "name": "gemini-3.8-flash",
                 "endpoint": "gemini",
-                "model": "gemini-2.5-pro",
+                "model": "gemini-3.8-flash",
                 "description": (
-                    "Google Gemini 2.5 Pro. Frontier multimodal reasoner with a "
-                    "very large context window. Strong at long-document synthesis, "
+                    "Google Gemini 3.8 Flash. Multimodal reasoner with a very "
+                    "large context window. Strong at long-document synthesis, "
                     "multi-hop factual reasoning, and tasks that benefit from "
-                    "wide retrieval. Slower and pricier than mid-tier workers."
+                    "wide retrieval. Medium cost tier."
                 ),
             }
         )
@@ -215,11 +210,11 @@ def _default_pool(
         pool.append(
             {
                 "id": len(pool),
-                "name": "claude-sonnet-4",
+                "name": "claude-sonnet-4-6",
                 "endpoint": "anthropic",
                 "model": "claude-sonnet-4-6",
                 "description": (
-                    "Anthropic Claude Sonnet 4. Strong general-purpose reasoner "
+                    "Anthropic Claude Sonnet 4.6. Strong general-purpose reasoner "
                     "with careful instruction following and reliable formatting. "
                     "Good default for code, structured writing, and decisive "
                     "steps where accuracy matters more than raw throughput."
@@ -230,14 +225,15 @@ def _default_pool(
         pool.append(
             {
                 "id": len(pool),
-                "name": "gpt-5",
+                "name": "gpt-6.2-sol",
                 "endpoint": "openai",
-                "model": "gpt-5",
+                "model": "gpt-6.2-sol",
                 "description": (
-                    "OpenAI GPT-5. Frontier-tier broad-knowledge model. Best for "
-                    "open-domain factual recall, creative generation, and "
-                    "ambiguous questions where coverage matters. Expensive; use "
-                    "for steps where breadth of world knowledge is the bottleneck."
+                    "OpenAI GPT-6.2 Sol. Frontier-tier broad-knowledge model. Best "
+                    "for open-domain factual recall, creative generation, and "
+                    "ambiguous questions where coverage matters. Premium cost "
+                    "tier; use for steps where breadth of world knowledge is the "
+                    "bottleneck."
                 ),
             }
         )
@@ -264,21 +260,21 @@ def _default_pool(
                 "model": "google/gemma-3-27b-it",
                 "description": (
                     "Google Gemma 3 27B Instruct (open weights via OpenRouter). "
-                    "Mid-size instruction-tuned model. Cheap and fast; solid at "
-                    "concise summarization, extraction, and short-form Q&A on "
-                    "given context. Weaker than the frontier workers on multi-step "
-                    "reasoning."
+                    "Mid-size instruction-tuned model. Cheap cost tier, fast, and "
+                    "solid at concise summarization, extraction, and short-form "
+                    "Q&A on given context. Weaker than the frontier workers on "
+                    "multi-step reasoning."
                 ),
             }
         )
         pool.append(
             {
                 "id": len(pool),
-                "name": "qwen3-32b",
+                "name": "qwen4-max",
                 "endpoint": "openrouter",
-                "model": "qwen/qwen3-32b",
+                "model": "qwen/qwen4-max",
                 "description": (
-                    "Qwen3-32B in non-thinking mode (open weights via OpenRouter). "
+                    "Qwen4-Max with reasoning off (via OpenRouter). "
                     "Fast general-purpose dialogue and instruction following. "
                     "Use when the step is straightforward generation, "
                     "summarization, or formatting — does NOT spend tokens on "
@@ -289,13 +285,13 @@ def _default_pool(
         pool.append(
             {
                 "id": len(pool),
-                "name": "qwen3-32b-thinking",
+                "name": "qwen4-max-thinking",
                 "endpoint": "openrouter",
-                "model": "qwen/qwen3-32b",
+                "model": "qwen/qwen4-max",
                 "extra_body": {"reasoning": {"effort": "medium"}},
                 "description": (
-                    "Qwen3-32B with reasoning enabled (open weights via "
-                    "OpenRouter). Same backbone as 'qwen3-32b' but spends tokens "
+                    "Qwen4-Max with reasoning enabled (via OpenRouter). Same "
+                    "backbone as 'qwen4-max' but spends tokens "
                     "on an internal chain of thought before answering. Stronger "
                     "on math, code, and multi-step logic; slower and consumes "
                     "more completion tokens. Prefer this for hard reasoning "
@@ -346,7 +342,7 @@ def _resolve_worker_pool(
     """
     override = cfg.get("worker_pool")
     if override is None:
-        return _default_pool(local_model, local_endpoint)
+        return _default_pool()
     if not isinstance(override, list) or not override:
         raise ValueError(
             "Invalid worker_pool entry [-]: worker_pool must be a non-empty list"
@@ -417,17 +413,8 @@ def _resolve_worker_pool(
             # "must have at least one solver" check.
             has_non_search = True
         else:
-            # Cloud workers: model must be priced (any unknown model would
-            # silently cost $0, which masks billing mistakes downstream).
-            # OpenRouter is exempt — its model space is huge and varies
-            # per-provider; cost reporting for openrouter workers is 0
-            # (same as vllm). Cells that need accurate billing for an
-            # openrouter worker should add it to PRICES themselves.
-            if endpoint != "openrouter" and model not in PRICES:
-                raise ValueError(
-                    f"Invalid worker_pool entry [{wid}]: model {model!r} is "
-                    f"not in PRICES (known: {sorted(PRICES)})"
-                )
+            # Cloud workers: any non-empty model id (checked above). Their
+            # tokens are reported as cloud prompt / completion tokens.
             has_non_search = True
         entry.setdefault(
             "description",
@@ -554,15 +541,6 @@ def _build_step_prompt(
 _SEARCH_CAPABLE_WORKER_ENDPOINTS = ("anthropic", "openai", "gemini")
 
 
-def _worker_search_cost_per_call(endpoint: str) -> float:
-    """Per-search-call USD cost for a worker's cloud endpoint."""
-    if endpoint == "openai":
-        return OPENAI_WEB_SEARCH_COST_PER_CALL
-    if endpoint == "gemini":
-        return GEMINI_SEARCH_COST_PER_CALL
-    return WEB_SEARCH_COST_PER_CALL
-
-
 def _call_worker(
     worker: dict[str, Any],
     prompt: str,
@@ -570,8 +548,8 @@ def _call_worker(
     *,
     web_search_tool: dict[str, Any] | None = None,
     web_search_max_uses: int = 8,
-) -> tuple[str, int, int, bool, int, float]:
-    """Returns (text, p_tok, c_tok, is_local, n_web_searches, extra_cost).
+) -> tuple[str, int, int, bool, int]:
+    """Returns (text, p_tok, c_tok, is_local, n_web_searches).
 
     ``web_search_tool``: a truthy marker that web_search is enabled for
     this run. When set AND the worker endpoint is search-capable
@@ -586,7 +564,6 @@ def _call_worker(
     temp = float(cfg.get("worker_temperature", 0.2))
     use_ws = web_search_tool is not None
     search_backend = str(cfg.get("search_backend", "provider")).lower()
-    extra_cost = 0.0
     if use_ws and search_backend == "tavily":
         res = tavily_search_context(
             prompt,
@@ -596,7 +573,6 @@ def _call_worker(
             f"Web search results:\n{res['text']}\n\n"
             f"Using the search results above, answer this request:\n{prompt}"
         )
-        extra_cost = float(res["cost_usd"])
         use_ws = False
         tavily_searches = int(res["n_searches"])
     else:
@@ -611,30 +587,32 @@ def _call_worker(
             temperature=temp,
             enable_thinking=False,
         )
-        return text, p, c, True, tavily_searches, extra_cost
+        return text, p, c, True, tavily_searches
     if ep == "openai":
         if use_ws:
             text, p, c, n_searches, _ = LocalCloudAgent._call_openai_agent(
                 worker["model"],
                 user=prompt,
                 max_tokens=max_tok,
-                temperature=(1.0 if is_gpt5_family(worker["model"]) else temp),
+                temperature=(
+                    1.0 if is_openai_reasoning_model(worker["model"]) else temp
+                ),
             )
-            return text, p, c, False, n_searches, 0.0
+            return text, p, c, False, n_searches
         text, p, c = LocalCloudAgent._call_openai(
             worker["model"],
             user=prompt,
             max_tokens=max_tok,
-            temperature=(1.0 if is_gpt5_family(worker["model"]) else temp),
+            temperature=(1.0 if is_openai_reasoning_model(worker["model"]) else temp),
         )
-        return text, p, c, False, tavily_searches, extra_cost
+        return text, p, c, False, tavily_searches
     if ep == "openrouter":
         # OpenRouter is OpenAI-compatible; the helper handles the
         # base_url + OPENROUTER_API_KEY plumbing. No server-side web
         # search wired here. is_local=False so tokens count as cloud.
         # ``worker["extra_body"]`` (e.g. {"reasoning": {"effort": "medium"}})
         # is forwarded to the SDK so paper-faithful workers like
-        # "qwen3-32b-thinking" can toggle reasoning per-call.
+        # "qwen4-max-thinking" can toggle reasoning per-call.
         extra_body = worker.get("extra_body")
         text, p, c = LocalCloudAgent._call_openrouter(
             worker["model"],
@@ -643,7 +621,7 @@ def _call_worker(
             temperature=temp,
             extra_body=extra_body if isinstance(extra_body, dict) else None,
         )
-        return text, p, c, False, tavily_searches, extra_cost
+        return text, p, c, False, tavily_searches
     if ep == "anthropic":
         eff_temp = temp if supports_temperature(worker["model"]) else 0.0
         anthropic_kwargs: dict[str, Any] = dict(
@@ -656,7 +634,7 @@ def _call_worker(
         text, p, c, n_searches = LocalCloudAgent._call_anthropic(
             worker["model"], **anthropic_kwargs
         )
-        return text, p, c, False, n_searches or tavily_searches, extra_cost
+        return text, p, c, False, n_searches or tavily_searches
     if ep == "gemini":
         # Gemini Developer API via google-genai. With web_search on, route
         # through the Google-Search-grounded agent loop; otherwise plain
@@ -668,14 +646,14 @@ def _call_worker(
                 max_tokens=max_tok,
                 temperature=temp,
             )
-            return text, p, c, False, n_searches, 0.0
+            return text, p, c, False, n_searches
         text, p, c = LocalCloudAgent._call_gemini(
             worker["model"],
             user=prompt,
             max_tokens=max_tok,
             temperature=temp,
         )
-        return text, p, c, False, tavily_searches, extra_cost
+        return text, p, c, False, tavily_searches
     raise ValueError(f"unsupported worker endpoint: {ep!r}")
 
 
@@ -710,11 +688,11 @@ def _swe_worker_step(
         )
         cloud_endpoint = "anthropic"
     else:
-        # OpenAI workers (gpt-5-mini etc.) aren't supported as agent-loop
+        # OpenAI workers (gpt-6.1-terra etc.) aren't supported as agent-loop
         # backbones today (the loop's tool-call format is Anthropic- or
         # OpenAI-via-vllm-shaped only). Fall back to one-shot for those —
         # SWE-bench-wise they were already weak; this preserves behavior.
-        text, p, c, is_local, n_searches, _extra = _call_worker(worker, prompt, cfg)
+        text, p, c, is_local, n_searches = _call_worker(worker, prompt, cfg)
         return text, p, c, is_local, n_searches, 0
     out = run_swe_agent_loop(
         task,
@@ -767,7 +745,7 @@ class ConductorAgent(LocalCloudAgent):
         *,
         web_search_tool: dict[str, Any] | None = None,
         web_search_max_uses: int = 8,
-    ) -> tuple[str, int, int, bool, int, float]:
+    ) -> tuple[str, int, int, bool, int]:
         """Gate the selected worker immediately before external search."""
         if web_search_tool is not None:
             search_backend = str(cfg.get("search_backend", "provider")).lower()
@@ -786,7 +764,7 @@ class ConductorAgent(LocalCloudAgent):
                     operation=operation,
                 )
                 if not authorization.success:
-                    return authorization.content, 0, 0, False, 0, 0.0
+                    return authorization.content, 0, 0, False, 0
         return _call_worker(
             worker,
             prompt,
@@ -817,7 +795,7 @@ class ConductorAgent(LocalCloudAgent):
             raise RuntimeError("conductor: empty worker pool")
 
         # Determine swe_mode up front — needed so the planner prompt can
-        # carry the GAIA web-search routing constraint (Task 3). SWE tasks
+        # carry the GAIA web-search routing constraint. SWE tasks
         # use the bash tool, not web_search, so the constraint is GAIA-only.
         task_meta_early = (
             context.metadata.get("task") if context is not None else {}
@@ -894,9 +872,7 @@ class ConductorAgent(LocalCloudAgent):
         task_meta = task_meta_early
         swe_mode = swe_mode_early
         steps: list[dict[str, Any]] = []
-        tokens_local = 0
-        tokens_cloud = 0
-        cost = 0.0
+        usage = TokenUsage()
         final_answer = ""
         shared_workdir: Path | None = None
         n_web_searches_total = 0
@@ -1001,7 +977,6 @@ class ConductorAgent(LocalCloudAgent):
                         }
                     )
 
-                extra_cost = 0.0
                 if swe_mode:
                     text, w_in, w_out, is_local, n_searches, bash_turns = (
                         _swe_worker_step(
@@ -1015,7 +990,7 @@ class ConductorAgent(LocalCloudAgent):
                     )
                     tool_calls += bash_turns
                 else:
-                    (text, w_in, w_out, is_local, n_searches, extra_cost) = (
+                    (text, w_in, w_out, is_local, n_searches) = (
                         self._call_worker_secured(
                             worker,
                             prompt,
@@ -1025,15 +1000,7 @@ class ConductorAgent(LocalCloudAgent):
                         )
                     )
 
-                if is_local:
-                    tokens_local += w_in + w_out
-                else:
-                    tokens_cloud += w_in + w_out
-                    cost += self.cost_usd(worker["model"], w_in, w_out)
-                    if search_backend != "tavily":
-                        cost += n_searches * _worker_search_cost_per_call(worker_ep)
-                if search_backend == "tavily":
-                    cost += extra_cost
+                usage.add(w_in, w_out, is_local=is_local)
                 n_web_searches_total += n_searches
                 tool_calls += n_searches
                 steps.append(
@@ -1066,18 +1033,15 @@ class ConductorAgent(LocalCloudAgent):
             if shared_workdir is not None:
                 shutil.rmtree(shared_workdir, ignore_errors=True)
 
-        # Conductor (planner) cost goes into cloud bucket
-        cost += self.cost_usd(self._cloud_model, conductor_p_in, conductor_p_out)
-        tokens_cloud += conductor_p_in + conductor_p_out
+        # Conductor (planner) tokens go into the cloud bucket.
+        usage.add_cloud(conductor_p_in, conductor_p_out)
 
         traces = [
             (s["step_idx"], s["model_id"], s["subtask"], s["output"]) for s in steps
         ]
 
         meta = {
-            "tokens_local": tokens_local,
-            "tokens_cloud": tokens_cloud,
-            "cost_usd": cost,
+            **usage.as_metadata(),
             "turns": len(steps) + 1,  # planner + N execution steps
             "web_search_uses": n_web_searches_total,
             "tool_calls": int(tool_calls),

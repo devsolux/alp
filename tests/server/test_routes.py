@@ -468,8 +468,8 @@ class TestChatCompletions:
 
     def test_without_tools_still_uses_agent(self, client_with_agent):
         """Counterpart to test_with_tools_bypasses_agent: when no tools
-        are requested, the agent path is still used (preserves existing
-        behavior for plain chat through an agent)."""
+        are requested, the agent path is used for plain chat through an
+        agent."""
         resp = client_with_agent.post(
             "/v1/chat/completions",
             json={
@@ -528,17 +528,14 @@ class TestChatCompletions:
             f"the per-request counts."
         )
 
-        # And the surviving record must be the InstrumentedEngine's
-        # FULL record, with token_counting_version stamped. A bare record
-        # from `instrumented_generate` would carry no version, and the
-        # savings summary's `current_methodology_only` filter would drop it.
-        from alp.core.types import TOKEN_COUNTING_VERSION
-
+        # And the surviving record must be the InstrumentedEngine's FULL
+        # record. A bare record from `instrumented_generate` leaves
+        # prompt_tokens_evaluated at 0, so the FLOPs and energy estimates
+        # would count only completion tokens.
         rec = received_records[0].data["record"]
-        assert rec.token_counting_version == TOKEN_COUNTING_VERSION, (
-            "InstrumentedEngine path must stamp the methodology version "
-            "so the savings summary's methodology filter accepts the "
-            "record."
+        assert rec.prompt_tokens_evaluated == 5, (
+            "InstrumentedEngine path must publish the full record, "
+            "with the evaluated prompt tokens."
         )
 
     def test_agent_with_conversation(self, client_with_agent):
@@ -605,14 +602,14 @@ class TestChatCompletions:
 
         routed_cloud = MagicMock()
         routed_cloud.is_cloud = True
-        routed_cloud.list_models.return_value = ["qwen3:8b"]
+        routed_cloud.list_models.return_value = ["qwen3.5:9b"]
         routed_cloud.health.return_value = True
         engine = MultiEngine([("cloud", routed_cloud)])
 
         async def local_stream(model, messages, temperature, max_tokens):
             yield "actual-local"
 
-        app = create_app(engine, "qwen3:8b", config=_test_config())
+        app = create_app(engine, "qwen3.5:9b", config=_test_config())
         with patch(
             "alp.server.cloud_router.stream_local",
             side_effect=local_stream,
@@ -620,7 +617,7 @@ class TestChatCompletions:
             resp = TestClient(app).post(
                 "/v1/chat/completions",
                 json={
-                    "model": "qwen3:8b",
+                    "model": "qwen3.5:9b",
                     "messages": [{"role": "user", "content": "Hello"}],
                     "stream": True,
                 },
@@ -774,7 +771,7 @@ class TestChatCompletions:
 
         engine.stream_full = mock_stream_full
         # bus present + agent registered == the exact live condition under
-        # which the pre-fix code routed to the (broken) agent stream bridge.
+        # which the request must still bypass the agent stream bridge.
         agent = _make_agent(content="GENERIC AGENT FILLER")
         app = create_app(
             engine,
@@ -903,10 +900,10 @@ class TestIdentityPromptInjection:
     """Regression for #540.
 
     The desktop UI posts only user/assistant turns to the
-    OpenAI-compatible ``/v1/chat/completions`` endpoint, so the engine never
-    saw ALP's identity system prompt and the model answered from its
-    training identity ("I'm Claude", "I am Qwen", ...). The engine-direct
-    server handlers must now inject ``agent.default_system_prompt`` whenever
+    OpenAI-compatible ``/v1/chat/completions`` endpoint; without ALP's
+    identity system prompt the model answers from its training identity
+    ("I'm Claude", "I am Qwen", ...). The engine-direct server handlers must
+    inject ``agent.default_system_prompt`` whenever
     the client omits a system message — and must NOT inject a second one when
     the client already supplies their own.
     """
@@ -1338,12 +1335,10 @@ class TestIdentityPromptInjection:
         assert "favorite color is blue" in system_messages[0].content
 
     def test_direct_injects_soul_persona_when_present(self, tmp_path):
-        """Regression: /v1/chat/completions previously injected only the bare
-        ``default_system_prompt`` blurb via a hand-rolled lookup, bypassing
-        ``SystemPromptBuilder`` entirely — so SOUL.md/MEMORY.md/USER.md
-        persona files never applied to this path, unlike ``alp ask`` and
-        the managed-agent routes. It must now build the full persona-aware
-        prompt so persona files apply everywhere identity grounding does.
+        """/v1/chat/completions builds its prompt through
+        ``SystemPromptBuilder``, not a bare ``default_system_prompt`` blurb,
+        so SOUL.md/MEMORY.md/USER.md persona files apply here as they do in
+        ``alp ask`` and the managed-agent routes.
         """
         from alp.core.config import MemoryFilesConfig
 
@@ -1516,7 +1511,7 @@ class TestIdentityPromptInjection:
 class TestModelsEndpoint:
     def test_local_gpt_oss_is_listed_alongside_other_local_models(self):
         """Do not filter GPT-OSS out of the installed-model picker (#1187)."""
-        models = ["gpt-oss:20b", "qwen3:8b"]
+        models = ["gpt-oss:20b", "qwen3.5:9b"]
         engine = _make_engine(models=models)
         engine.engine_id = "ollama"
         app = create_app(engine, models[0], config=_test_config())
@@ -1688,14 +1683,14 @@ class TestModelsEndpoint:
         assert all(item["location"] in ("local", "cloud") for item in data)
 
     def test_local_engine_models_are_local(self):
-        engine = _make_engine(models=["qwen3:8b"])
+        engine = _make_engine(models=["qwen3.5:9b"])
         engine.engine_id = "ollama"
         engine.is_cloud = False
 
-        listed = self._list(engine, "qwen3:8b")
+        listed = self._list(engine, "qwen3.5:9b")
 
-        assert listed["qwen3:8b"]["owned_by"] == "alp"
-        assert listed["qwen3:8b"]["location"] == "local"
+        assert listed["qwen3.5:9b"]["owned_by"] == "alp"
+        assert listed["qwen3.5:9b"]["location"] == "local"
 
     @pytest.mark.parametrize("multi", [False, True])
     def test_litellm_models_are_cloud(self, multi):
@@ -1765,7 +1760,7 @@ class TestModelsEndpoint:
         from alp.engine.multi import MultiEngine
         from alp.engine.nim import NIMEngine
 
-        ollama = _make_engine(models=["qwen3:8b"])
+        ollama = _make_engine(models=["qwen3.5:9b"])
         ollama.engine_id = "ollama"
         ollama.is_cloud = False
         litellm = _make_engine(models=["groq/llama-3.3-70b-versatile"])
@@ -1779,12 +1774,12 @@ class TestModelsEndpoint:
                 engine = MultiEngine(
                     [("ollama", ollama), ("litellm", litellm), ("nim", nim)]
                 )
-                listed = self._list(engine, "qwen3:8b")
+                listed = self._list(engine, "qwen3.5:9b")
         finally:
             nim.close()
 
         assert {mid: item["location"] for mid, item in listed.items()} == {
-            "qwen3:8b": "local",
+            "qwen3.5:9b": "local",
             "groq/llama-3.3-70b-versatile": "cloud",
             "meta/llama-3.1-70b-instruct": "cloud",
         }
@@ -1806,19 +1801,19 @@ class TestModelsEndpoint:
         engine.list_models.return_value = []
         engine.engine_id = "ollama"
         engine.is_cloud = False
-        app = create_app(engine, "qwen3:8b", config=_test_config())
+        app = create_app(engine, "qwen3.5:9b", config=_test_config())
 
         with patch(
             "alp.server.cloud_router.list_local_models",
             new_callable=AsyncMock,
-            return_value=["qwen3:8b"],
+            return_value=["qwen3.5:9b"],
         ):
             resp = TestClient(app).get("/v1/models")
 
         assert resp.status_code == 200
         assert resp.json()["data"] == [
             {
-                "id": "qwen3:8b",
+                "id": "qwen3.5:9b",
                 "object": "model",
                 "created": resp.json()["data"][0]["created"],
                 "owned_by": "alp",
@@ -1878,9 +1873,9 @@ class TestModelsEndpoint:
             engine = MultiEngine([("nim", engine)])
 
         assert _uses_direct_cloud_router(engine, "openrouter/auto") is True
-        assert _uses_direct_cloud_router(engine, "gpt-4o") is True
+        assert _uses_direct_cloud_router(engine, "gpt-6.2-sol") is True
         assert (
-            _uses_direct_cloud_router(engine, "atlascloud/openai/gpt-4.1-mini") is True
+            _uses_direct_cloud_router(engine, "atlascloud/openai/gpt-5.4-mini") is True
         )
 
     def test_nim_routing_does_not_query_models_on_each_chat_turn(self):
@@ -1940,8 +1935,8 @@ class TestCreateApp:
 
 
 # ---------------------------------------------------------------------------
-# Trace recording — regression coverage for the empty-traces.db bug
-# (TraceCollector was never wired into the server chat endpoints).
+# Trace recording — TraceCollector must be wired into the server chat
+# endpoints, or traces.db stays empty.
 # ---------------------------------------------------------------------------
 
 
@@ -2183,7 +2178,7 @@ def test_discovery_failure_preserves_explicit_cloud_choices():
     engine.is_cloud = False
     engine.list_models.side_effect = RuntimeError("discovery unavailable")
 
-    for model in ("gpt-4o", "openrouter/auto", "atlascloud/openai/gpt-4.1-mini"):
+    for model in ("gpt-6.2-sol", "openrouter/auto", "atlascloud/openai/gpt-5.4-mini"):
         assert _uses_direct_cloud_router(engine, model) is True
 
 
@@ -2255,26 +2250,26 @@ class TestConfiguredModelOrdering:
     """/v1/models must lead with the model the server is configured to use.
 
     The web UI auto-selects chatModels[0] when it has no stored preference,
-    so the picker landed on whatever the engine happened to list first --
-    often a small model -- while [intelligence] default_model was ignored.
-    The chat then answered from a different model than the one configured,
-    without saying so.
+    so listing in engine order would land the picker on whatever the engine
+    lists first -- often a small model -- and ignore [intelligence]
+    default_model: the chat would answer from a different model than the one
+    configured, without saying so.
     """
 
-    _MODELS = ["tiny-1b", "qwen2.5:14b", "another-model"]
+    _MODELS = ["tiny-1b", "qwen3.8:27b", "another-model"]
 
     def test_the_configured_model_is_listed_first(self):
         engine = _make_engine(models=list(self._MODELS))
-        app = create_app(engine, "qwen2.5:14b", config=_test_config())
+        app = create_app(engine, "qwen3.8:27b", config=_test_config())
 
         resp = TestClient(app).get("/v1/models")
 
         assert resp.status_code == 200
-        assert [m["id"] for m in resp.json()["data"]][0] == "qwen2.5:14b"
+        assert [m["id"] for m in resp.json()["data"]][0] == "qwen3.8:27b"
 
     def test_reordering_keeps_every_model_exactly_once(self):
         engine = _make_engine(models=list(self._MODELS))
-        app = create_app(engine, "qwen2.5:14b", config=_test_config())
+        app = create_app(engine, "qwen3.8:27b", config=_test_config())
 
         resp = TestClient(app).get("/v1/models")
 
@@ -2292,3 +2287,20 @@ class TestConfiguredModelOrdering:
         returned = [m["id"] for m in resp.json()["data"]]
         assert "not-installed" not in returned
         assert returned == self._MODELS
+
+    def test_the_cloud_model_the_server_runs_is_listed_but_no_other(self):
+        # The desktop's cloud setup starts `alp serve --engine cloud --model
+        # claude-sonnet-4-6`. The picker hides direct cloud models, but without
+        # the one being served the UI would drop its selection and have none.
+        engine = _make_engine(
+            models=["claude-sonnet-4-6", "claude-opus-4-6", "qwen3.5:4b"]
+        )
+        engine.engine_id = "cloud"
+        engine.is_cloud = True
+        app = create_app(engine, "claude-sonnet-4-6", config=_test_config())
+
+        resp = TestClient(app).get("/v1/models")
+
+        returned = [m["id"] for m in resp.json()["data"]]
+        assert returned[0] == "claude-sonnet-4-6"
+        assert "claude-opus-4-6" not in returned

@@ -231,7 +231,7 @@ class NativeReActAgent(ToolUsingAgent):
 
         # Build system prompt with rich tool descriptions
         tool_desc = build_tool_descriptions(self._tools)
-        # Plan 2B I3: render optimized few-shot skill examples as a section
+        # Render optimized few-shot skill examples as a section
         # before the tool descriptions. Empty string when not present.
         if self._skill_few_shot_examples:
             skill_examples_block = (

@@ -180,7 +180,7 @@ before restarting so it inherits the updated environment.
 To stop all services, press ++ctrl+c++ in the terminal.
 
 !!! tip "Environment variable"
-    Set `ALP_MODEL` to change the default model: `ALP_MODEL=deepseek-r1:14b ./scripts/quickstart.sh`
+    Set `ALP_MODEL` to change the default model: `ALP_MODEL=qwen3.5:9b ./scripts/quickstart.sh`
 
 ## Initialize Configuration
 
@@ -226,7 +226,7 @@ ALP will auto-detect a running engine, select a model using the configured route
 
 | Option | Description | Example |
 |--------|-------------|---------|
-| `-m`, `--model` | Override model selection | `alp ask -m qwen3:8b "Hello"` |
+| `-m`, `--model` | Override model selection | `alp ask -m qwen3.5:9b "Hello"` |
 | `-e`, `--engine` | Force a specific engine | `alp ask -e ollama "Hello"` |
 | `-t`, `--temperature` | Sampling temperature (default: 0.7) | `alp ask -t 0.2 "Hello"` |
 | `--max-tokens` | Max tokens to generate (default: 1024) | `alp ask --max-tokens 2048 "Hello"` |
@@ -267,7 +267,7 @@ print(result["usage"])    # Token usage statistics
 j = ALP()
 
 # Override the model
-j = ALP(model="qwen3:8b")
+j = ALP(model="qwen3.5:9b")
 
 # Override the engine
 j = ALP(engine_key="ollama")
@@ -424,13 +424,13 @@ This produces a table showing each model, its engine, parameter count, context l
 ### Get Model Details
 
 ```bash
-alp model info qwen3:8b
+alp model info qwen3.5:9b
 ```
 
 ### Pull a Model (Ollama)
 
 ```bash
-alp model pull qwen3:8b
+alp model pull qwen3.5:9b
 ```
 
 ### SDK Model Listing
@@ -470,13 +470,13 @@ The benchmarking framework measures inference latency and throughput against you
     alp bench run -n 20 --json
 
     # Specific model and engine, write to file
-    alp bench run -m qwen3:8b -e ollama -o results.jsonl
+    alp bench run -m qwen3.5:9b -e ollama -o results.jsonl
     ```
 
 Example output:
 
 ```
-Running 2 benchmark(s) on ollama/qwen3:8b (10 samples)...
+Running 2 benchmark(s) on ollama/qwen3.5:9b (10 samples)...
 
 latency (10 samples, 0 errors)
   mean_ms: 245.3200
@@ -509,7 +509,7 @@ alp serve --port 8000
 With custom options:
 
 ```bash
-alp serve --host 0.0.0.0 --port 8000 --engine ollama --model qwen3:8b --agent orchestrator
+alp serve --host 0.0.0.0 --port 8000 --engine ollama --model qwen3.5:9b --agent orchestrator
 ```
 
 ### API Endpoints
@@ -529,7 +529,7 @@ from openai import OpenAI
 
 client = OpenAI(base_url="http://localhost:8000/v1", api_key="not-needed")
 response = client.chat.completions.create(
-    model="qwen3:8b",
+    model="qwen3.5:9b",
     messages=[{"role": "user", "content": "Hello!"}],
 )
 print(response.choices[0].message.content)
@@ -541,14 +541,14 @@ Or with `curl`:
 curl http://localhost:8000/v1/chat/completions \
   -H "Content-Type: application/json" \
   -d '{
-    "model": "qwen3:8b",
+    "model": "qwen3.5:9b",
     "messages": [{"role": "user", "content": "Hello!"}]
   }'
 ```
 
 ## Telemetry
 
-ALP can record telemetry for every inference call: timing, tokens, cost and
+ALP can record telemetry for every inference call: timing, tokens and
 energy. It is off by default and stays on your machine. Turn it on, then
 restart `alp serve` or the app:
 

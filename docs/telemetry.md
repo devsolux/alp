@@ -1,6 +1,6 @@
 # Privacy
 
-ALP is local-first. It has no usage analytics: no event, installation ID, savings figure or
+ALP is local-first. It has no usage analytics: no event, installation ID, usage figure or
 crash report about how you use it is sent anywhere, by the installer, the CLI, the server, the
 web UI or the desktop app.
 
@@ -8,12 +8,12 @@ web UI or the desktop app.
 
 | Data | Where it lives | Default |
 |---|---|---|
-| Local telemetry: latency, tokens, cost and energy per inference (`[telemetry]`) | `~/.alp/telemetry.db` | **Off**. Turn it on with `alp config set telemetry.enabled true` |
+| Local telemetry: latency, tokens and energy per inference (`[telemetry]`) | `~/.alp/telemetry.db` | **Off**. Turn it on with `alp config set telemetry.enabled true` |
 | Traces, memory, sessions, schedules and the other stores | SQLite files under `~/.alp/` | Created when you use the feature |
 | Configuration and secrets | `~/.alp/config.toml`; cloud keys in the environment or the OS keychain (desktop app) | |
 
 Local telemetry is documented in [Telemetry & Traces](user-guide/telemetry.md). It feeds the
-savings dashboard, and none of it leaves the machine. `alp scan --data-boundaries` reports what
+usage and energy dashboards, and none of it leaves the machine. `alp scan --data-boundaries` reports what
 a configuration could expose.
 
 ## What connects to the network, and when
@@ -25,6 +25,9 @@ ALP only opens a connection for something you set up or asked for:
 | Installer downloads: uv, the ALP source from GitHub, Ollama, the default model | While `install.sh` runs | Install from source instead |
 | Model downloads | When you pull a model, or when a configured engine serves one you do not have | Pull models yourself; `--minimal` skips the installer's pull |
 | Cloud model providers | Only when you configure a cloud provider or key, and route a request to it | Remove the key or the provider |
+| Desktop setup checks: your server's `/v1/models`, or the chosen cloud provider's model-list or key endpoint with the key you entered | Only when you choose **Find Models**, **Check and Connect** or **Verify Key** during first-run setup | Nothing runs unless you choose the button; Local Ollama asks only Ollama on this computer |
+| Desktop Settings model lists: your server's `/v1/models`, or your cloud provider's model-list endpoint with the key saved for it | When you choose **Load Models** for an OpenAI-compatible server; for a cloud provider, when you pick it as the inference source and its key is saved | Choose another source, or remove the key |
+| Server cloud model list (`GET /v1/cloud/models`, used by the model picker's Cloud tab): each provider's model-list endpoint | Only for providers whose key the server has, when you open the Cloud tab; answers are cached for 10 minutes. OpenRouter's list is public, so ALP sends no key with it | Remove the key; without one the picker shows ALP's built-in list and connects nowhere |
 | Tools, connectors and channels (web search, Gmail, Slack, Telegram and the rest) | Only once you enable and configure them | Disable the tool, connector or channel |
 | CLI update notice: `https://pypi.org/pypi/alp/json` | After some commands, at most once a day | `ALP_NO_UPDATE_CHECK=1`, `CI=true`, or `[updates] auto_update = false` |
 | Desktop update check: the `desktop-latest` manifest on GitHub | At launch and every 30 minutes | Settings → Updates → Auto-update ([Desktop Auto-Update](desktop-auto-update.md)) |
@@ -33,7 +36,10 @@ The update checks send an ordinary HTTPS request with no identifier, and they do
 until you choose to install.
 
 The desktop app's webview can only reach the ALP server and Ollama on this machine: its content
-security policy allows `localhost` and `127.0.0.1`, and no remote host.
+security policy allows `localhost` and `127.0.0.1`, and no remote host. Setup's connection
+checks and the Settings model lists run in the desktop shell, not the webview. They send the API
+key only to the server you entered or to the provider's own fixed HTTPS host, and they follow no
+redirects.
 
 ## For contributors
 

@@ -236,7 +236,7 @@ class TestFilterSensitivePaths:
 
 
 class TestCaseInsensitiveAndExtraNames:
-    """Regression: matching was case-sensitive and missed common secret files.
+    """Regression: matching is case-insensitive and covers common secret files.
 
     Runs against both the default backend and the pure-Python fallback.
     """

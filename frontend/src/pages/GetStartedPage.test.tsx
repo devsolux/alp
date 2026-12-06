@@ -14,7 +14,7 @@ describe('Get Started on a self-hosted server', () => {
     return renderToStaticMarkup(<GetStartedPage />);
   }
 
-  // Regression: the badge read "Version1.0.0", with no space after the label.
+  // The badge keeps a space between the label and the version.
   it('shows the version as one phrase', () => {
     expect(render()).toContain(`>Version ${packageJson.version}</span>`);
   });

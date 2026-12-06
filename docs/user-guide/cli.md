@@ -103,7 +103,7 @@ To make direct mode the default, set `default_agent = ""` in the `[agent]` secti
 alp ask "What is machine learning?"
 
 # Specify a model
-alp ask -m qwen3:8b "Summarize this concept"
+alp ask -m qwen3.5:9b "Summarize this concept"
 
 # Use the orchestrator agent with tools
 alp ask --agent orchestrator --tools calculator "What is 15% of 340?"
@@ -201,13 +201,13 @@ alp model list
 **Example output:**
 
 ```
-           Available Models
-┌─────────┬────────────────┬────────┬─────────┬──────┐
-│ Engine  │ Model          │ Params │ Context │ VRAM │
-├─────────┼────────────────┼────────┼─────────┼──────┤
-│ ollama  │ qwen3:8b       │ 8B     │ 32,768  │ 6GB  │
-│ ollama  │ llama3.2:3b    │ 3B     │ 8,192   │ 3GB  │
-└─────────┴────────────────┴────────┴─────────┴──────┘
+                       Available Models
+┌────────┬─────────────┬────────┬────────┬─────────┬──────┬───────┐
+│ Engine │ Model       │ Params │ Active │ Context │ VRAM │ Arch  │
+├────────┼─────────────┼────────┼────────┼─────────┼──────┼───────┤
+│ ollama │ qwen3.5:9b  │ 9.0B   │ -      │ 262,144 │ -    │ dense │
+│ ollama │ llama3.2:3b │ 3.0B   │ -      │ 131,072 │ -    │ dense │
+└────────┴─────────────┴────────┴────────┴─────────┴──────┴───────┘
 ```
 
 ### `alp model info <model>`
@@ -215,23 +215,30 @@ alp model list
 Show detailed information about a specific model.
 
 ```bash
-alp model info qwen3:8b
+alp model info qwen3.5:9b
 ```
 
 **Example output:**
 
 ```
-┌─ Qwen 3 8B ──────────────────────────────┐
-│ Model ID:     qwen3:8b                    │
-│ Name:         Qwen 3 8B                   │
-│ Parameters:   8B                          │
-│ Context:      32,768                      │
-│ Quantization: none                        │
-│ Min VRAM:     6GB                         │
-│ Engines:      ollama, vllm                │
-│ Provider:     Alibaba                     │
-│ API Key:      not required                │
-└───────────────────────────────────────────┘
+╭─────────────────────── Qwen3.5 9B ───────────────────────╮
+│ Model ID:       qwen3.5:9b                               │
+│ Name:           Qwen3.5 9B                               │
+│ Parameters:     9.0B                                     │
+│ Active Params:  -                                        │
+│ Context:        262,144                                  │
+│ Quantization:   none                                     │
+│ Min VRAM:       -                                        │
+│ Engines:        ollama, vllm, llamacpp, sglang, mlx      │
+│ Provider:       alibaba                                  │
+│ API Key:        not required                             │
+│ Architecture:  dense                                     │
+│ HuggingFace:   https://huggingface.co/Qwen/Qwen3.5-9B    │
+│ Download:      6.6 GB                                    │
+│ Capabilities:  vision, tools, thinking                   │
+│ gguf_file:     qwen3.5-9b-q4_k_m.gguf                    │
+│ mlx_repo:      mlx-community/Qwen3.5-9B-MLX-4bit         │
+╰──────────────────────────────────────────────────────────╯
 ```
 
 ### `alp model pull <model>`
@@ -239,7 +246,7 @@ alp model info qwen3:8b
 Download a model via Ollama. Shows a progress bar during download.
 
 ```bash
-alp model pull qwen3:8b
+alp model pull qwen3.5:9b
 ```
 
 !!! note
@@ -339,7 +346,7 @@ by default; turn it on with `alp config set telemetry.enabled true` and restart
 
 ### `alp telemetry stats`
 
-Show aggregated telemetry statistics including total calls, tokens, cost, and latency, broken down by model and engine.
+Show aggregated telemetry statistics including total calls, tokens and latency, broken down by model and engine.
 
 ```bash
 alp telemetry stats
@@ -398,7 +405,7 @@ alp bench run -n 20                         # 20 samples per benchmark
 alp bench run -b latency                    # Only the latency benchmark
 alp bench run -b throughput -n 50 --json    # Throughput, 50 samples, JSON output
 alp bench run -o results.jsonl              # Write JSONL results to file
-alp bench run -m qwen3:8b -e ollama         # Specific model and engine
+alp bench run -m qwen3.5:9b -e ollama         # Specific model and engine
 ```
 
 | Option                     | Type   | Default | Description                              |
@@ -464,7 +471,7 @@ Start an OpenAI-compatible API server.
 alp serve                                 # Default host/port from config
 alp serve --port 8000                     # Custom port
 alp serve --host 0.0.0.0 --port 9000      # Bind to all interfaces
-alp serve --model qwen3:8b                # Specify default model
+alp serve --model qwen3.5:9b                # Specify default model
 alp serve --agent orchestrator            # Route requests through an agent
 ```
 
@@ -504,7 +511,7 @@ The server exposes the following OpenAI-compatible endpoints:
 curl http://localhost:8000/v1/chat/completions \
   -H "Content-Type: application/json" \
   -d '{
-    "model": "qwen3:8b",
+    "model": "qwen3.5:9b",
     "messages": [{"role": "user", "content": "Hello!"}]
   }'
 ```

@@ -314,10 +314,10 @@ def test_end_to_end_ingest_and_search(
     connector,
     tmp_path: Path,
 ) -> None:
-    """Synced Granola notes are searchable via HybridSearch with v1 fields.
+    """Synced Granola notes are searchable via HybridSearch with provenance.
 
     Lexical-only path (no embedder) so this stays a pure unit test — no
-    Ollama daemon needed. Confirms the v1 contract end-to-end: source,
+    Ollama daemon needed. Confirms the provenance contract end-to-end: source,
     namespaced thread_id, channel, participants, and that the research-loop
     URL builder reconstructs the Granola web deep-link from the doc_id.
     """

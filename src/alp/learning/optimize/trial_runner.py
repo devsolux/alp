@@ -39,7 +39,7 @@ class TrialRunner:
         self,
         benchmark: str,
         max_samples: int = 50,
-        judge_model: str = "gpt-5-mini-2025-08-07",
+        judge_model: str = "gpt-6.1-terra",
         output_dir: str = "results/optimize/",
     ) -> None:
         self.benchmark = benchmark
@@ -160,7 +160,6 @@ class TrialRunner:
                         latency_seconds=er.latency_seconds,
                         prompt_tokens=er.prompt_tokens,
                         completion_tokens=er.completion_tokens,
-                        cost_usd=er.cost_usd,
                         error=er.error,
                         ttft=er.ttft,
                         energy_joules=er.energy_joules,
@@ -182,7 +181,6 @@ class TrialRunner:
             config=trial,
             accuracy=summary.accuracy,
             mean_latency_seconds=summary.mean_latency_seconds,
-            total_cost_usd=summary.total_cost_usd,
             total_energy_joules=summary.total_energy_joules,
             total_tokens=total_tokens,
             samples_evaluated=summary.total_samples,
@@ -203,7 +201,7 @@ class MultiBenchTrialRunner:
     def __init__(
         self,
         benchmark_specs: list[BenchmarkSpec],
-        judge_model: str = "gpt-5-mini-2025-08-07",
+        judge_model: str = "gpt-6.1-terra",
         output_dir: str = "results/optimize/",
     ) -> None:
         self.benchmark_specs = benchmark_specs
@@ -229,7 +227,6 @@ class MultiBenchTrialRunner:
                     benchmark=spec.benchmark,
                     accuracy=result.accuracy,
                     mean_latency_seconds=result.mean_latency_seconds,
-                    total_cost_usd=result.total_cost_usd,
                     total_energy_joules=result.total_energy_joules,
                     total_tokens=result.total_tokens,
                     samples_evaluated=result.samples_evaluated,
@@ -371,7 +368,6 @@ class MultiBenchTrialRunner:
         )
 
         # Sums across benchmarks
-        total_cost = sum(b.total_cost_usd for b in per_benchmark)
         total_energy = sum(b.total_energy_joules for b in per_benchmark)
         total_tokens = sum(b.total_tokens for b in per_benchmark)
 
@@ -388,7 +384,6 @@ class MultiBenchTrialRunner:
             config=trial,
             accuracy=accuracy,
             mean_latency_seconds=mean_latency,
-            total_cost_usd=total_cost,
             total_energy_joules=total_energy,
             total_tokens=total_tokens,
             samples_evaluated=total_samples,

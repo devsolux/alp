@@ -1,9 +1,8 @@
 """Regression tests for alp.mcp.loader.load_mcp_tools_from_config.
 
-Closes the gap that #461 surfaced — MCP tools were silently dropped on
-`alp ask` and `alp serve` because neither path read
-`config.tools.mcp.servers`. The loader is the shared helper they now
-both call.
+`alp ask` and `alp serve` both call this shared loader, so
+`config.tools.mcp.servers` reaches both paths and MCP tools are not silently
+dropped (#461).
 """
 
 from __future__ import annotations
@@ -231,10 +230,9 @@ class TestLoaderFailureIsolation:
         """Regression for #753: a client whose initialize() fails must
         still be closed.
 
-        ``client.initialize()`` was called before ``clients.append(client)``,
-        so a failed handshake left the client out of the returned list --
-        nothing the caller holds ever calls ``close()`` on it, leaking the
-        underlying StdioTransport subprocess or StreamableHTTPTransport
+        A failed handshake leaves the client out of the returned list, so
+        nothing the caller holds would ever call ``close()`` on it, leaking
+        the underlying StdioTransport subprocess or StreamableHTTPTransport
         connection pool.
         """
         from alp.mcp.loader import load_mcp_tools_from_config

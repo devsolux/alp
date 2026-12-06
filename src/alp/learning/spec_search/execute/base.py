@@ -2,8 +2,6 @@
 
 Each concrete applier implements validate/apply/rollback for a single EditOp.
 Appliers are registered in an EditApplierRegistry keyed by EditOp.
-
-See spec §7.1.
 """
 
 from __future__ import annotations

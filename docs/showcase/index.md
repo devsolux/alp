@@ -34,13 +34,13 @@ worth an afternoon, start here.
 
     [:octicons-arrow-right-24: See it](persistent-memory.md)
 
-- :material-piggy-bank-outline:{ .lg .middle } **Track Your Savings**
+- :material-counter:{ .lg .middle } **Track Your Token Usage**
 
     ---
 
-    See what running locally saves you, measured and kept on your own machine.
+    See how many tokens your local models process, counted and kept on your own machine.
 
-    [:octicons-arrow-right-24: See it](cost-savings.md)
+    [:octicons-arrow-right-24: See it](token-usage.md)
 
 - :material-message-text:{ .lg .middle } **Discord Companion**
 
@@ -69,7 +69,7 @@ If you have built something on ALP, add it here. An entry needs:
 
 1. **A one-sentence hook**: what does it *do for you*?
 2. **A screenshot**: the visible result.
-3. **Two or three short paragraphs**: when you use it and why (cost, privacy, speed, calm).
+3. **Two or three short paragraphs**: when you use it and why (privacy, speed, calm).
 4. **How to set it up**: a link to the relevant [Tutorial](../tutorials/index.md),
    [User Guide](../user-guide/cli.md) page or
    [recipe](https://github.com/devsolux/alp/tree/main/src/alp/recipes/data).

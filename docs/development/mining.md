@@ -4,14 +4,44 @@ The `alp.mining` subsystem follows the same registry pattern as engines,
 agents, tools, memory, and channels. New mining paths should be provider
 modules, not special cases in the CLI or engine layer.
 
+## Architecture
+
+| Module | Role |
+|---|---|
+| `_stubs.py` | `MiningProvider` ABC and the `MiningCapabilities`, `MiningConfig`, `MiningStats` and `Sidecar` types |
+| `_discovery.py` | The capability checks behind `alp mine doctor`: Docker, disk space, `pearld`, the wallet address and model support |
+| `_docker.py` | `PearlDockerLauncher`: image acquisition and container lifecycle for `vllm-pearl` |
+| `_pearl_subprocess.py` | `PearlSubprocessLauncher`: the gateway and miner-loop subprocesses for the CPU and MPS providers |
+| `_miner_loop_main.py`, `_mps_miner_loop_main.py` | Miner-loop entry points: get work from the gateway (`getMiningInfo`), mine, submit (`submitPlainProof`) |
+| `_metrics.py`, `_collector.py` | Parse the Pearl gateway's Prometheus metrics into `MiningStats`; `MiningTelemetryCollector` polls them |
+| `_constants.py` | The Pearl repository and pinned ref, the image tag, default ports and paths |
+
+ALP ships three providers:
+
+| Provider | Hardware | How it mines |
+|---|---|---|
+| `vllm-pearl` | NVIDIA H100/H200 on Linux | Runs Pearl's vLLM miner in Docker. Inference through that vLLM is the mining work. |
+| `cpu-pearl` | Any host where Pearl's Rust miner builds, including Apple Silicon | Starts Pearl's `pearl-gateway` and a miner loop as subprocesses, separate from inference |
+| `apple-mps-pearl` | Apple Silicon (experimental) | The `cpu-pearl` design, with the NoisyGEMM matmuls on PyTorch MPS |
+
+`alp mine init --provider auto` picks `apple-mps-pearl` on a Mac with an Apple GPU,
+`vllm-pearl` on Linux with an NVIDIA GPU, and `cpu-pearl` everywhere else.
+
+For `vllm-pearl`, `PearlDockerLauncher.ensure_image()` uses a local image when one exists,
+then tries to pull it. For ALP's default tag (`PEARL_IMAGE_TAG`) it falls back to cloning Pearl
+at `PEARL_PINNED_REF` into `~/.alp/cache/pearl` and building with `docker buildx build`.
+
+Mining is solo only: providers submit to the user's own `pearld` through the Pearl gateway.
+ALP does not hold or route funds, generate wallet keys, sign transactions, run pools or manage
+`pearld`. The user supplies a payout address.
+
 ## Provider Contract
 
 Every provider implements `alp.mining.MiningProvider`:
 
 - `detect(hw, engine_id, model)` is pure capability detection. It must not
   start subprocesses, hit the network, or mutate state.
-- `start(config)` owns provider lifecycle setup and writes the mining sidecar
-  when it changes inference routing.
+- `start(config)` owns provider lifecycle setup and writes the mining sidecar.
 - `stop()` tears down provider-owned processes or containers.
 - `is_running()` answers from provider-owned state.
 - `stats()` returns `MiningStats` using the provider's most stable telemetry
@@ -37,28 +67,35 @@ entry points should call `ensure_registered()` before relying on a provider.
 Provider dependencies belong in scoped extras:
 
 - `mining-pearl-vllm` for the NVIDIA/vLLM Docker provider
-- Future Apple work should use a separate extra such as `mining-pearl-metal`
-  or `mining-pearl-cpu`
+- `mining-pearl-cpu` for the CPU and MPS providers. Pearl's Python packages
+  (`py-pearl-mining`, `miner-base`, `pearl-gateway`) are not on PyPI, so this
+  extra installs nothing; build them from a Pearl checkout as
+  [Mining on Apple Silicon](../user-guide/mining-apple-silicon.md#install) describes.
 
-Avoid a generic `mining-pearl` extra until there is a shared dependency set
-that every provider actually needs.
+A new provider with its own dependencies gets its own extra. Avoid a generic
+`mining-pearl` extra until there is a shared dependency set that every provider
+actually needs.
 
 ## Sidecar Contract
 
-The runtime sidecar lives at `~/.alp/runtime/mining.json`. Engine
-handoff is data-driven:
+The runtime sidecar lives at `~/.alp/runtime/mining.json`. `vllm-pearl` writes
+`vllm_endpoint`, `model`, `gateway_url`, `gateway_metrics_url` and `container_id`;
+`cpu-pearl` and `apple-mps-pearl` write `gateway_url`, `metrics_url`, `gateway_pid` and
+`miner_loop_pid`. Both record `provider`, `wallet_address` and `started_at`.
+
+Engine handoff is data-driven:
 
 - If the sidecar has `vllm_endpoint`, engine discovery registers
   `vllm-pearl-mining`.
-- If a future provider mines alongside the user's normal engine, it should omit
-  `vllm_endpoint`; engine discovery will ignore it.
+- A provider that mines alongside the user's normal engine omits
+  `vllm_endpoint`, and engine discovery ignores it.
 
 Do not branch on `provider == "vllm-pearl"` in generic code. Branch on sidecar
 shape or provider capability.
 
-## Apple Silicon Handoff
+## Adding a Provider
 
-The Apple Silicon effort should add its own provider module and reuse:
+A new provider adds its own module and reuses:
 
 - `MiningProvider`
 - `MinerRegistry`
@@ -67,13 +104,13 @@ The Apple Silicon effort should add its own provider module and reuse:
 - `Sidecar`
 - `alp mine doctor` capability iteration
 
-That work should not need to rewrite the NVIDIA provider, CLI group, telemetry
-collector, or engine sidecar handoff.
+It should not need changes to the other providers, the CLI group, the telemetry
+collector or the engine sidecar handoff.
 
 ## NVIDIA Release Gate
 
-The NVIDIA provider is not considered economically proven until the H100/H200
-runbook passes on real hardware. See
+The NVIDIA provider counts as proven only after the H100/H200 runbook passes on
+real hardware. See
 [`mining-nvidia-validation.md`](./mining-nvidia-validation.md) for the required
 commands, artifacts, and pass criteria.
 

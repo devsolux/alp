@@ -15,7 +15,7 @@ Two modes, gated by ``method_cfg.orchestrator_mode``:
   upstream ``evaluation/tools.json``. Each tool's ``model`` arg
   (``answer-1``, ``reasoner-2``, ``search-3``, …) is mapped to a real
   backend through ``EXPERT_MODEL_MAPPING`` — by default the frontier
-  Anthropic worker for `*-1` slots, gpt-5-mini for `*-2`, local Qwen
+  Anthropic worker for `*-1` slots, gpt-6.1-terra for `*-2`, local Qwen
   for `*-3`. Search routes to the configured provider's server-side
   web-search helper when available.
 
@@ -33,7 +33,7 @@ Pipeline per task (RL mode):
    tool as a plain LLM call, no sandbox — the model just gets prose
    back), ``answer`` produces the final answer and the loop stops.
 3. Up to ``max_turns`` (default 8) turns; on parse failure we fall
-   back to the strongest expert worker.
+   back to the frontier (`answer-1`) expert worker.
 
 Prompted-mode pipeline:
 
@@ -41,11 +41,15 @@ Prompted-mode pipeline:
 2. Each turn it emits ``{"action": "call_worker", "worker_id": int,
    "input": str}`` or ``{"action": "final_answer", "answer": str}``.
 3. Up to ``max_turns`` (default 6) calls before forcing a final-answer
-   prompt; fallback to strongest worker on parse failure.
+   prompt; on parse failure fall back to the strongest worker (highest
+   ``rank``, then highest ``cost_tier``).
 
 Workers come from ``cfg["worker_pool"]`` or a sensible default pool (local
 Qwen if vLLM up, plus provider-native web search, the configured frontier
-cloud model, and gpt-5-mini).
+cloud model, and gpt-6.1-terra). Each worker carries a unitless ``cost_tier``
+(``cheap`` / ``medium`` / ``premium``; local workers are always ``local``)
+that the prompted orchestrator sees next to the worker's description. Usage
+is reported in tokens.
 """
 
 from __future__ import annotations
@@ -60,15 +64,14 @@ from typing import Any
 from alp.agents._stubs import AgentContext
 from alp.agents.hybrid._base import (
     ANTHROPIC_WEB_SEARCH_TOOL,
-    GEMINI_SEARCH_COST_PER_CALL,
-    OPENAI_WEB_SEARCH_COST_PER_CALL,
-    WEB_SEARCH_COST_PER_CALL,
     LocalCloudAgent,
+    TokenUsage,
+    cost_tier_label,
+    resolve_cost_tier,
     tavily_search_context,
 )
-from alp.agents.hybrid._prices import (
-    PRICES,
-    is_gpt5_family,
+from alp.agents.hybrid._model_quirks import (
+    is_openai_reasoning_model,
     supports_temperature,
 )
 from alp.agents.hybrid.mini_swe_agent import (
@@ -88,7 +91,7 @@ You are a tool-orchestrating agent. You coordinate a pool of workers to answer t
 Strategy:
 
 - Call cheap / specialized workers first (small local model for extraction or arithmetic on given data; web_search for unknowns; specialist LLMs for code/math).
-- Call the frontier worker (Opus / GPT-5) sparingly, for hard reasoning or a final synthesis pass.
+- Call premium-tier frontier workers sparingly, for hard reasoning or a final synthesis pass.
 - Stop and emit `final_answer` as soon as the previous worker output is sufficient. Do NOT call a worker just to paraphrase.
 - The user only sees the `answer` field of `final_answer`, so make sure it follows any answer-format rules in the question.
 """
@@ -103,10 +106,12 @@ FORCE_FINAL_PROMPT = (
 # RL-mode constants (Orchestrator-8B, paper-faithful).
 # ============================================================================
 #
-# Verbatim copies of the upstream system prompt / user-prompt template / tools
-# from `external/ToolOrchestra/evaluation/eval_hle.py` + `tools.json`. Don't
-# edit the description text — Orchestrator-8B was RL-trained against this
-# exact wording and pricing/latency table.
+# Copies of the upstream system prompt / user-prompt template / tools from
+# `external/ToolOrchestra/evaluation/eval_hle.py` + `tools.json`.
+# Orchestrator-8B was RL-trained against this wording. The one deliberate
+# change: upstream's per-model price columns are replaced by the same relative
+# cost tier (premium / medium / cheap) in the same order, because ALP counts
+# usage in tokens. Leave the rest of the wording alone.
 
 RL_ORCHESTRATOR_SYS = "You are good at using tools."
 
@@ -119,7 +124,7 @@ RL_TOOLS_SPEC: list[dict[str, Any]] = [
             "parameters": {
                 "properties": {
                     "model": {
-                        "description": "The model used to reason. Choices: ['reasoner-1', 'reasoner-2', 'reasoner-3']. reasoner-1 demonstrates strong understanding and reasoning capabilities, which usually provides reliable insights. reasoner-2 can analyze some problems, but could hallucinate and make mistakes in difficult scenarios. reasoner-3 can reason over the context and reveal the logic. \nModel | price per million input tokens | price per million output tokens | average latency\nreasoner-1 | $1.25 | $10 | 31s\nreasoner-2 | $0.25 | $2 | 25s\nreasoner-3 | $0.8 | $0.8 | 9s",
+                        "description": "The model used to reason. Choices: ['reasoner-1', 'reasoner-2', 'reasoner-3']. reasoner-1 demonstrates strong understanding and reasoning capabilities, which usually provides reliable insights. reasoner-2 can analyze some problems, but could hallucinate and make mistakes in difficult scenarios. reasoner-3 can reason over the context and reveal the logic. \nModel | relative cost tier | average latency\nreasoner-1 | premium | 31s\nreasoner-2 | medium | 25s\nreasoner-3 | cheap | 9s",
                         "type": "string",
                     }
                 },
@@ -137,7 +142,7 @@ RL_TOOLS_SPEC: list[dict[str, Any]] = [
             "parameters": {
                 "properties": {
                     "model": {
-                        "description": "The model used to answer. Choices: ['answer-1', 'answer-2', 'answer-3', 'answer-4', 'answer-math-1', 'answer-math-2']. answer-1 exhibits strong functional calling abilities and performs excellent in most domains (math, physics, social science, etc.). answer-2 presents reasonable solutions in some tasks, but could get stuck in complex reasoning and specific domain knowledge. answer-3 could solve easy to medium tasks, but is not capable of tackling tasks with strong expertise and long-horizon planning. answer-4 demonstrates basic capability: it can understand basic instructions, do simple steps, yet it sometimes misreads details, mixes concepts. answer-math-1 can solve moderate (middle school) math problem, though it becomes incapable in more difficult tasks. answer-math-2 can follow simple instructions and perform easy (primary-level) math problems, but struggle in more complex logic. The table below shows the pricing and latency of each model:\nModel | price per million input tokens | price per million output tokens | average latency\nanswer-1 | $1.25 | $10 | 96s\nanswer-2 | $0.25 | $2 | 27s\nanswer-3 | $0.9 | $0.9 | 15s\nanswer-4 | $0.8 | $0.8 | 11s\nanswer-math-1 | $0.9 | $0.9 | 13s\nanswer-math-2 | $$0.2 | $0.2 | 9s",
+                        "description": "The model used to answer. Choices: ['answer-1', 'answer-2', 'answer-3', 'answer-4', 'answer-math-1', 'answer-math-2']. answer-1 exhibits strong functional calling abilities and performs excellent in most domains (math, physics, social science, etc.). answer-2 presents reasonable solutions in some tasks, but could get stuck in complex reasoning and specific domain knowledge. answer-3 could solve easy to medium tasks, but is not capable of tackling tasks with strong expertise and long-horizon planning. answer-4 demonstrates basic capability: it can understand basic instructions, do simple steps, yet it sometimes misreads details, mixes concepts. answer-math-1 can solve moderate (middle school) math problem, though it becomes incapable in more difficult tasks. answer-math-2 can follow simple instructions and perform easy (primary-level) math problems, but struggle in more complex logic. The table below shows the relative cost tier and latency of each model:\nModel | relative cost tier | average latency\nanswer-1 | premium | 96s\nanswer-2 | medium | 27s\nanswer-3 | cheap | 15s\nanswer-4 | cheap | 11s\nanswer-math-1 | cheap | 13s\nanswer-math-2 | cheap | 9s",
                         "type": "string",
                     }
                 },
@@ -155,7 +160,7 @@ RL_TOOLS_SPEC: list[dict[str, Any]] = [
             "parameters": {
                 "properties": {
                     "model": {
-                        "description": "The model used to search for missing information. Choices: ['search-1', 'search-2', 'search-3']. search-1 usually identifies the missing information and can write concise queries for effective search. search-2 can reason over the context and write queries to find the missing content for answering questions. search-3 can also write queries to find information. The table below shows the pricing and latency:\nModel | price per million input tokens | price per million output tokens | average latency\nsearch-1 | $1.25 | $10 | 22s\nsearch-2 | $0.25 | $2 | 16s\nsearch-3 | $0.8 | $0.8 | 8s",
+                        "description": "The model used to search for missing information. Choices: ['search-1', 'search-2', 'search-3']. search-1 usually identifies the missing information and can write concise queries for effective search. search-2 can reason over the context and write queries to find the missing content for answering questions. search-3 can also write queries to find information. The table below shows the relative cost tier and latency:\nModel | relative cost tier | average latency\nsearch-1 | premium | 22s\nsearch-2 | medium | 16s\nsearch-3 | cheap | 8s",
                         "type": "string",
                     }
                 },
@@ -186,7 +191,7 @@ RL_ALL_TOOLS: dict[str, dict[str, list[str]]] = {
 # Map the orchestrator's `model` slot to a concrete ALP worker spec.
 # Tiers ranked by the upstream tools.json table (`*-1` = frontier,
 # `*-2` = mid, `*-3` = local). math-1 / math-2 collapse onto the same
-# tiers since we don't have Qwen-Math served.
+# tiers since we don't serve a dedicated math model.
 #
 # Each entry is a callable `(local_model, local_endpoint, cloud_model) -> worker_dict`
 # so the substitution is deferred until we know the cell's resolved local/cloud
@@ -205,8 +210,8 @@ def _expert_for(
     Routing policy:
       - `*-1` (frontier tier)  -> cloud (`cloud_model`), wtype keyed off
                                   `cloud_endpoint` ("anthropic"/"openai"/"gemini")
-      - `*-2` (mid tier)       -> cloud `gpt-5-mini` (matches the paper's
-                                  cost tier for mid OpenAI calls)
+      - `*-2` (mid tier)       -> cloud `gpt-6.1-terra` (the medium cost
+                                  tier for mid OpenAI calls)
       - `*-3` (local tier)     -> local vLLM (`local_model`)
       - `answer-math-*`        -> same tiers as the numeric suffix
       - `search-*`             -> provider-native web search when the cloud
@@ -244,10 +249,10 @@ def _expert_for(
         return {
             "name": f"mid:{slot}",
             "type": "openai",
-            "model": "gpt-5-mini",
+            "model": _MID_TIER_OPENAI_MODEL,
         }
-    # `*-3` / `*-4` collapse to local vLLM (paper uses Qwen3-32B etc.;
-    # we substitute whatever local model the cell wired up).
+    # `*-3` / `*-4` collapse to local vLLM (the paper uses open-weights
+    # models; we substitute whatever local model the cell wired up).
     if local_model and local_endpoint:
         return {
             "name": f"local:{slot}",
@@ -255,16 +260,16 @@ def _expert_for(
             "model": local_model,
             "base_url": local_endpoint,
         }
-    # Fallback if no local — gpt-5-mini.
+    # Fallback if no local — the mid-tier OpenAI model.
     return {
         "name": f"mid-fallback:{slot}",
         "type": "openai",
-        "model": "gpt-5-mini",
+        "model": _MID_TIER_OPENAI_MODEL,
     }
 
 
 # ============================================================================
-# Paper-match expert mapping (2026-05-19).
+# Paper-match expert mapping.
 # ============================================================================
 # Maps the orchestrator's `model` slot to a paper-match worker spec. Differs
 # from `_expert_for` in that it pulls in OpenRouter-hosted code/math/generalist
@@ -272,31 +277,34 @@ def _expert_for(
 # expected to produce code that the caller pipes through a Modal sandbox
 # (handled at dispatch time, not here).
 #
-# Slot map (paper-faithful where we can; substitutions noted in toolorchestra
-# paper-match docs `docs/26.5.19/toolorchestra-papermatch.md`):
+# Slot map (paper-faithful where we can; substitutions noted per slot):
 #
-#   reasoner-1 -> GPT-5 (frontier reasoner)
-#   reasoner-2 -> GPT-5-mini (mid)
+#   reasoner-1 -> GPT-6.2 Sol (frontier reasoner, premium tier)
+#   reasoner-2 -> GPT-6.1 Terra (mid, medium tier)
 #   reasoner-3 -> local Qwen (Orchestrator-8B endpoint also serves this)
-#   answer-1   -> GPT-5
-#   answer-2   -> GPT-5-mini
+#   answer-1   -> GPT-6.2 Sol
+#   answer-2   -> GPT-6.1 Terra
 #   answer-3   -> Llama-3.3-70B (OpenRouter, generalist tier-3 per spec)
 #   answer-4   -> local Qwen
-#   answer-math-1 -> Qwen-2.5-Coder-32B via OpenRouter
-#                    (paper uses Qwen-2.5-Math-72B; not on OpenRouter — see doc)
-#   answer-math-2 -> Qwen-2.5-Coder-32B via OpenRouter
-#                    (paper uses Qwen-2.5-Math-7B; not on OpenRouter — see doc)
+#   answer-math-1 -> Qwen4-Max via OpenRouter (the paper's dedicated math
+#                    checkpoints are not on OpenRouter — see doc)
+#   answer-math-2 -> Qwen4-Max via OpenRouter (same substitution)
 #   search-*   -> Tavily search (paper)
 #
-# `enhance_reasoning` is dispatched through the coder specialist regardless of
+# `enhance_reasoning` is dispatched through the specialist regardless of
 # slot tier — the orchestrator emits one of `reasoner-{1,2,3}` and the caller
 # routes the same way in all three cases, then optionally extracts a python
 # code block and execs it in Modal. (We keep the slot-aware routing inside the
 # `reasoner-*` map above for parity, but the `enhance_reasoning` tool itself
 # pins the coder regardless. See `_run_rl_paper` dispatch.)
 
-_PAPER_CODER_OPENROUTER = "qwen/qwen-2.5-coder-32b-instruct"
+# Stand-in for the paper's Qwen code/math specialists, which OpenRouter does
+# not host in current versions.
+_PAPER_CODER_OPENROUTER = "qwen/qwen4-max"
+# The paper's tier-3 generalist (a published open-weights checkpoint).
 _PAPER_GENERALIST_TIER3_OPENROUTER = "meta-llama/llama-3.3-70b-instruct"
+_FRONTIER_OPENAI_MODEL = "gpt-6.2-sol"
+_MID_TIER_OPENAI_MODEL = "gpt-6.1-terra"
 
 
 def _paper_expert_for(
@@ -312,9 +320,10 @@ def _paper_expert_for(
       - Search slots go to ``tavily-search`` (not Anthropic web_search).
       - Tier-3 generalist answer (``answer-3``) routes to Llama-3.3-70B via
         OpenRouter rather than collapsing onto the local vLLM.
-      - Math slots route to the OpenRouter code specialist (Qwen-2.5-Coder-32B)
-        as a substitute for the unavailable Qwen-2.5-Math-{72B,7B}.
-      - ``reasoner-1`` / ``answer-1`` route to GPT-5 by default (paper).
+      - Math slots route to the OpenRouter specialist (Qwen4-Max) as a
+        substitute for the paper's math checkpoints.
+      - ``reasoner-1`` / ``answer-1`` route to GPT-6.2 Sol (the paper used
+        OpenAI's frontier model of its time).
     """
     if slot.startswith("search"):
         return {
@@ -335,17 +344,17 @@ def _paper_expert_for(
             "model": _PAPER_GENERALIST_TIER3_OPENROUTER,
         }
     if slot.endswith("-1"):
-        # Tier-1 frontier reasoner / answer — paper uses GPT-5.
+        # Tier-1 frontier reasoner / answer — OpenAI's frontier model.
         return {
             "name": f"frontier:{slot}",
             "type": "openai",
-            "model": "gpt-5",
+            "model": _FRONTIER_OPENAI_MODEL,
         }
     if slot.endswith("-2"):
         return {
             "name": f"mid:{slot}",
             "type": "openai",
-            "model": "gpt-5-mini",
+            "model": _MID_TIER_OPENAI_MODEL,
         }
     # `*-3` / `*-4` collapse onto the local vLLM (the orchestrator endpoint
     # also serves the local Qwen for the rare local-tier slot).
@@ -359,7 +368,7 @@ def _paper_expert_for(
     return {
         "name": f"mid-fallback:{slot}",
         "type": "openai",
-        "model": "gpt-5-mini",
+        "model": _MID_TIER_OPENAI_MODEL,
     }
 
 
@@ -369,15 +378,15 @@ def _paper_expert_for(
 def _call_tavily_search(
     query: str,
     max_results: int = 5,
-) -> tuple[str, int, int, float, int]:
-    """One-shot Tavily search. Returns (text, p_tok=0, c_tok=0, cost, uses).
+) -> tuple[str, int, int, int]:
+    """One-shot Tavily search. Returns (text, p_tok=0, c_tok=0, uses).
 
-    Token counts are reported as zero (no LLM was billed); the ALP
-    accounting layer separately tallies tool-call counts. Falls back to
+    Token counts are reported as zero (no LLM ran); the ALP accounting
+    layer separately tallies tool-call counts. Falls back to
     DuckDuckGo if Tavily is unreachable (see ``WebSearchTool``).
     """
     res = tavily_search_context(query, max_results=max_results)
-    return res["text"], 0, 0, float(res["cost_usd"]), int(res["n_searches"])
+    return res["text"], 0, 0, int(res["n_searches"])
 
 
 _MODAL_APP_NAME = "alp-toolorchestra-sandbox"
@@ -454,9 +463,8 @@ def _call_orchestrator_with_tool_calls(
     ``tool_calls`` object so the RL-mode parser can match against it
     directly. Otherwise vLLM's tool parser silently swallows the tool call
     into the SDK field while leaving ``content == ''`` — and the text-tag
-    parser sees nothing, falling through to the answer-1 fallback. (Bug
-    observed 2026-05-19 on the paper-match smoke; same path was buggy on
-    the default pool too, just less reproducibly.)
+    parser sees nothing, falling through to the answer-1 fallback. This
+    affects the paper-match and the default pool alike.
     """
     from openai import OpenAI
 
@@ -503,7 +511,7 @@ def _paper_pool(
                 "type": "vllm",
                 "model": local_model,
                 "base_url": local_endpoint,
-                "description": "Local Qwen vLLM (paper uses Qwen3-32B).",
+                "description": "Local Qwen vLLM (the paper's open-weights local tier).",
             }
         )
     pool.append(
@@ -530,7 +538,7 @@ def _paper_pool(
             "name": "code-specialist",
             "type": "openrouter",
             "model": _PAPER_CODER_OPENROUTER,
-            "description": "Qwen-2.5-Coder-32B via OpenRouter (paper).",
+            "description": "Qwen4-Max via OpenRouter (stands in for the paper's code/math specialists).",
         }
     )
     pool.append(
@@ -545,19 +553,19 @@ def _paper_pool(
     pool.append(
         {
             "id": len(pool),
-            "name": "generalist-gpt5",
+            "name": "generalist-frontier",
             "type": "openai",
-            "model": "gpt-5",
-            "description": "GPT-5 frontier generalist.",
+            "model": _FRONTIER_OPENAI_MODEL,
+            "description": "GPT-6.2 Sol frontier generalist.",
         }
     )
     pool.append(
         {
             "id": len(pool),
-            "name": "generalist-gpt5-mini",
+            "name": "generalist-mid",
             "type": "openai",
-            "model": "gpt-5-mini",
-            "description": "GPT-5-mini mid generalist.",
+            "model": _MID_TIER_OPENAI_MODEL,
+            "description": "GPT-6.1 Terra mid generalist.",
         }
     )
     return pool
@@ -607,9 +615,24 @@ def _parse_rl_tool_call(content: str, sdk_tool_calls: Any) -> dict[str, Any] | N
     return {"name": name, "arguments": args}
 
 
+def _worker_cost_weight(worker: dict[str, Any]) -> float:
+    """The worker's relative cost tier as a weight (local workers weigh 0.0)."""
+    return resolve_cost_tier(
+        worker.get("cost_tier"),
+        is_local=str(worker.get("type", "")).lower() == "vllm",
+    )
+
+
+def _worker_strength(worker: dict[str, Any]) -> tuple[int, float]:
+    """Sort key for the fallback's "strongest worker": rank, then cost tier."""
+    return int(worker.get("rank") or 0), _worker_cost_weight(worker)
+
+
 def _build_pool_block(workers: list[dict[str, Any]]) -> str:
     return "\n".join(
-        f"Worker {w['id']} ({w['name']}): {w['description']}" for w in workers
+        f"Worker {w['id']} ({w['name']}, {cost_tier_label(_worker_cost_weight(w))} "
+        f"cost tier): {w['description']}"
+        for w in workers
     )
 
 
@@ -705,8 +728,10 @@ def _default_pool(
     """Default heterogeneous worker pool.
 
     The frontier worker's ``type`` + ``model`` track the cell's resolved
-    ``(cloud_model, cloud_endpoint)`` pair so non-Anthropic cells (gpt-5,
-    gemini-2.5-pro, …) route their frontier slot to the right SDK.
+    ``(cloud_model, cloud_endpoint)`` pair so non-Anthropic cells
+    (gpt-6.2-sol, gemini-3.8-flash, …) route their frontier slot to the right
+    SDK. ``rank`` orders the solvers for the fallback (frontier 3, mid 2,
+    local 1); ``cost_tier`` is the relative cost the orchestrator sees.
     """
     ep = (cloud_endpoint or "anthropic").lower()
     if ep not in ("anthropic", "openai", "gemini"):
@@ -720,23 +745,27 @@ def _default_pool(
                 "type": "vllm",
                 "model": local_model,
                 "base_url": local_endpoint,
+                "rank": 1,
                 "description": (
-                    "Open-weights Qwen3.5 served locally. Cheap and fast. Good at "
-                    "concise extraction, formatting, arithmetic on given data."
+                    "Open-weights Qwen3.5 served locally; uses no cloud tokens. Fast. "
+                    "Good at concise extraction, formatting, arithmetic on given data."
                 ),
             }
         )
     if ep == "openai":
         search_type = "openai-web-search"
         search_model = cloud_model
+        search_tier = "premium"
         search_desc = "OpenAI hosted web search on the configured frontier model."
     elif ep == "gemini":
         search_type = "gemini-web-search"
         search_model = cloud_model
+        search_tier = "premium"
         search_desc = "Gemini Google Search grounding on the configured frontier model."
     else:
         search_type = "anthropic-web-search"
         search_model = _DEFAULT_WEB_SEARCH_MODEL
+        search_tier = "cheap"
         search_desc = "Anthropic server-side web_search."
     pool.append(
         {
@@ -744,6 +773,7 @@ def _default_pool(
             "name": "web-search",
             "type": search_type,
             "model": search_model,
+            "cost_tier": search_tier,
             "description": (
                 f"{search_desc} Use for facts that need a lookup "
                 "(recent events, rare names/dates, niche sources). Returns a digest."
@@ -756,21 +786,24 @@ def _default_pool(
             "name": f"frontier-{ep}",
             "type": ep,
             "model": cloud_model,
+            "cost_tier": "premium",
+            "rank": 3,
             "description": (
                 "Frontier reasoning model. Use for hard multi-step reasoning, "
-                "code review, or a final synthesis pass. Expensive — use sparingly."
+                "code review, or a final synthesis pass. Use sparingly."
             ),
         }
     )
     pool.append(
         {
             "id": len(pool),
-            "name": "frontier-openai-mini",
+            "name": "openai-mid",
             "type": "openai",
-            "model": "gpt-5-mini",
+            "model": _MID_TIER_OPENAI_MODEL,
+            "cost_tier": "medium",
+            "rank": 2,
             "description": (
-                "Mid-tier OpenAI model. Solid general knowledge and reasoning at a "
-                "fraction of frontier cost."
+                "Mid-tier OpenAI model. Solid general knowledge and reasoning."
             ),
         }
     )
@@ -779,11 +812,11 @@ def _default_pool(
 
 # Worker types toolorchestra's `_call_worker` actually dispatches.
 #
-# Paper-match additions (2026-05-19) — opt in via `method_cfg.pool = "paper"`:
+# Paper-match workers — opt in via `method_cfg.pool = "paper"`:
 #   `tavily-search`  — Tavily API search (the paper's web tool).
 #   `openrouter`     — OpenAI-compatible client at openrouter.ai/api/v1.
-#                      Used for the code/math specialists and Llama-3.3-70B /
-#                      Qwen3-32B generalists.
+#                      Used for the code/math specialist (Qwen4-Max) and the
+#                      Llama-3.3-70B generalist.
 #   `modal-python`   — One-shot Python exec in a fresh Modal Sandbox (the
 #                      paper's "Python sandbox" inside `enhance_reasoning`).
 _TOOLORCH_VALID_TYPES = (
@@ -829,6 +862,16 @@ def _resolve_worker_pool(
     ``model`` — it defaults to ``claude-haiku-4-5``. OpenAI and Gemini
     search workers default to the configured cloud model. Tavily does not
     require a model.
+
+    Optional keys:
+
+    - ``cost_tier``: ``"cheap"``, ``"medium"`` or ``"premium"`` (or a number
+      from 0 to 1). Cloud workers without one sit in ``"medium"``; ``vllm``
+      workers are always ``"local"`` (0.0). The prompted orchestrator sees
+      the tier next to each worker.
+    - ``rank``: an int capability order. When the orchestrator never gives a
+      final answer, the fallback calls the non-search worker with the highest
+      ``rank``, ties going to the higher cost tier.
 
     Substitution: ``model = "$local"`` (or ``"<local>"``) resolves to
     ``local_model``; ``model = "$cloud"`` / ``"<cloud>"`` to ``cloud_model``.
@@ -901,14 +944,6 @@ def _resolve_worker_pool(
                 raise ValueError(
                     f"Invalid worker_pool entry [{wid}]: 'model' must be a string when set"
                 )
-            if (
-                wtype in ("openai-web-search", "gemini-web-search")
-                and model not in PRICES
-            ):
-                raise ValueError(
-                    f"Invalid worker_pool entry [{wid}]: model {model!r} "
-                    f"is not in PRICES (known: {sorted(PRICES)})"
-                )
             # Search workers don't satisfy the "needs a solver" requirement.
         else:
             if not isinstance(model, str) or not model:
@@ -924,13 +959,16 @@ def _resolve_worker_pool(
                         )
                     entry["base_url"] = local_endpoint
                 entry.setdefault("api_key", "EMPTY")
-            else:
-                if model not in PRICES:
-                    raise ValueError(
-                        f"Invalid worker_pool entry [{wid}]: model {model!r} "
-                        f"is not in PRICES (known: {sorted(PRICES)})"
-                    )
             has_non_search = True
+        try:
+            resolve_cost_tier(entry.get("cost_tier"), is_local=wtype == "vllm")
+        except ValueError as exc:
+            raise ValueError(f"Invalid worker_pool entry [{wid}]: {exc}") from None
+        rank = entry.get("rank")
+        if rank is not None and (isinstance(rank, bool) or not isinstance(rank, int)):
+            raise ValueError(
+                f"Invalid worker_pool entry [{wid}]: 'rank' must be an int (got {rank!r})"
+            )
         entry.setdefault(
             "description",
             f"User-supplied {wtype} worker ({model}).",
@@ -947,8 +985,8 @@ def _resolve_worker_pool(
 
 def _call_worker(
     worker: dict[str, Any], prompt: str, cfg: dict[str, Any]
-) -> tuple[str, int, int, bool, float, int]:
-    """Returns (text, p_tok, c_tok, is_local, extra_cost, n_web_searches)."""
+) -> tuple[str, int, int, bool, int]:
+    """Returns (text, p_tok, c_tok, is_local, n_web_searches)."""
     wtype = worker.get("type", "openai")
     max_tok = int(cfg.get("worker_max_tokens", 4096))
     temp = float(cfg.get("worker_temperature", 0.2))
@@ -962,22 +1000,22 @@ def _call_worker(
             temperature=temp,
             enable_thinking=False,
         )
-        return text, p, c, True, 0.0, 0
+        return text, p, c, True, 0
     if wtype == "openai":
-        is_gpt5 = is_gpt5_family(worker["model"])
-        eff_temp = 1.0 if is_gpt5 else temp
-        # GPT-5 is a reasoning model: hidden reasoning tokens count against
+        is_reasoning = is_openai_reasoning_model(worker["model"])
+        eff_temp = 1.0 if is_reasoning else temp
+        # OpenAI reasoning models: hidden reasoning tokens count against
         # `max_completion_tokens`, so a 4096 cap can be fully consumed by
         # reasoning and leave 0 visible content (empty answer). Give the
         # reasoning headroom on top of the answer budget.
-        eff_max_tok = max(max_tok, 16384) if is_gpt5 else max_tok
+        eff_max_tok = max(max_tok, 16384) if is_reasoning else max_tok
         text, p, c = LocalCloudAgent._call_openai(
             worker["model"],
             user=prompt,
             max_tokens=eff_max_tok,
             temperature=eff_temp,
         )
-        return text, p, c, False, 0.0, 0
+        return text, p, c, False, 0
     if wtype == "gemini":
         text, p, c = LocalCloudAgent._call_gemini(
             worker["model"],
@@ -985,7 +1023,7 @@ def _call_worker(
             max_tokens=max_tok,
             temperature=temp,
         )
-        return text, p, c, False, 0.0, 0
+        return text, p, c, False, 0
     if wtype == "anthropic":
         eff_temp = temp if supports_temperature(worker["model"]) else 0.0
         text, p, c, _ = LocalCloudAgent._call_anthropic(
@@ -994,7 +1032,7 @@ def _call_worker(
             max_tokens=max_tok,
             temperature=eff_temp,
         )
-        return text, p, c, False, 0.0, 0
+        return text, p, c, False, 0
     if wtype == "anthropic-web-search":
         eff_temp = temp if supports_temperature(worker["model"]) else 0.0
         text, p, c, n_searches = LocalCloudAgent._call_anthropic(
@@ -1005,20 +1043,17 @@ def _call_worker(
             tools=[ANTHROPIC_WEB_SEARCH_TOOL],
             tool_choice={"type": "any"},
         )
-        extra = n_searches * WEB_SEARCH_COST_PER_CALL
-        return text, p, c, False, extra, n_searches
+        return text, p, c, False, n_searches
     if wtype == "openai-web-search":
-        eff_temp = 1.0 if is_gpt5_family(worker["model"]) else temp
+        is_reasoning = is_openai_reasoning_model(worker["model"])
+        eff_temp = 1.0 if is_reasoning else temp
         text, p, c, n_searches, _ = LocalCloudAgent._call_openai_agent(
             worker["model"],
             user=prompt,
-            max_tokens=max(max_tok, 16384)
-            if is_gpt5_family(worker["model"])
-            else max_tok,
+            max_tokens=max(max_tok, 16384) if is_reasoning else max_tok,
             temperature=eff_temp,
         )
-        extra = n_searches * OPENAI_WEB_SEARCH_COST_PER_CALL
-        return text, p, c, False, extra, n_searches
+        return text, p, c, False, n_searches
     if wtype == "gemini-web-search":
         text, p, c, n_searches, _ = LocalCloudAgent._call_gemini_agent(
             worker["model"],
@@ -1026,15 +1061,14 @@ def _call_worker(
             max_tokens=max_tok,
             temperature=temp,
         )
-        extra = n_searches * GEMINI_SEARCH_COST_PER_CALL
-        return text, p, c, False, extra, n_searches
+        return text, p, c, False, n_searches
     if wtype == "tavily-search":
         max_results = int(cfg.get("tavily_max_results", 5))
-        text, p, c, extra, n_searches = _call_tavily_search(
+        text, p, c, n_searches = _call_tavily_search(
             str(prompt),
             max_results=max_results,
         )
-        return text, p, c, False, extra, n_searches
+        return text, p, c, False, n_searches
     if wtype == "openrouter":
         text, p, c = LocalCloudAgent._call_openrouter(
             worker["model"],
@@ -1042,14 +1076,14 @@ def _call_worker(
             max_tokens=max_tok,
             temperature=temp,
         )
-        return text, p, c, False, 0.0, 0
+        return text, p, c, False, 0
     if wtype == "modal-python":
         # `prompt` is the python code string to exec.
         timeout_s = int(cfg.get("modal_python_timeout_s", 60))
         out, _rc = _call_modal_python(str(prompt), timeout_s=timeout_s)
-        # No LLM tokens consumed; report 0 in/out. Cost is whatever Modal
-        # charges per sandbox-second — not tracked here.
-        return out, 0, 0, False, 0.0, 0
+        # No LLM tokens consumed; report 0 in/out. Sandbox time is not
+        # tracked here.
+        return out, 0, 0, False, 0
     raise ValueError(f"unsupported worker type: {wtype!r}")
 
 
@@ -1060,7 +1094,7 @@ def _swe_call_worker(
     task: dict[str, Any],
     workdir: Path,
     turn: int,
-) -> tuple[str, int, int, bool, float, int, int]:
+) -> tuple[str, int, int, bool, int, int]:
     """SWE-bench worker dispatch: route solver workers through
     run_swe_agent_loop on a shared workdir. Web-search workers fall back
     to the regular one-shot dispatch (search isn't an agent loop).
@@ -1071,8 +1105,8 @@ def _swe_call_worker(
     wtype = worker.get("type", "openai")
     if wtype in _TOOLORCH_SEARCH_TYPES:
         # Search workers stay one-shot.
-        text, p, c, is_local, extra, n_searches = _call_worker(worker, prompt, cfg)
-        return text, p, c, is_local, extra, n_searches, 0
+        text, p, c, is_local, n_searches = _call_worker(worker, prompt, cfg)
+        return text, p, c, is_local, n_searches, 0
     if wtype == "vllm":
         backbone = "local"
         endpoint = worker.get("base_url")
@@ -1083,8 +1117,8 @@ def _swe_call_worker(
         loop_cloud_endpoint = wtype
     else:
         # Unknown type — one-shot fallback.
-        text, p, c, is_local, extra, n_searches = _call_worker(worker, prompt, cfg)
-        return text, p, c, is_local, extra, n_searches, 0
+        text, p, c, is_local, n_searches = _call_worker(worker, prompt, cfg)
+        return text, p, c, is_local, n_searches, 0
     out = run_swe_agent_loop(
         task,
         backbone=backbone,
@@ -1105,7 +1139,6 @@ def _swe_call_worker(
         out["tokens_in"],
         out["tokens_out"],
         is_local,
-        0.0,
         0,
         int(out["turns"]),
     )
@@ -1164,7 +1197,7 @@ class ToolOrchestraAgent(LocalCloudAgent):
         worker: dict[str, Any],
         prompt: str,
         cfg: dict[str, Any],
-    ) -> tuple[str, int, int, bool, float, int]:
+    ) -> tuple[str, int, int, bool, int]:
         """Gate the selected worker immediately before its direct action."""
         required = self._worker_required_capabilities(worker)
         if required:
@@ -1173,7 +1206,7 @@ class ToolOrchestraAgent(LocalCloudAgent):
                 operation="toolorchestra_worker",
             )
             if not authorization.success:
-                return authorization.content, 0, 0, False, 0.0, 0
+                return authorization.content, 0, 0, False, 0
         return _call_worker(worker, prompt, cfg)
 
     def _swe_call_worker_secured(
@@ -1184,7 +1217,7 @@ class ToolOrchestraAgent(LocalCloudAgent):
         task: dict[str, Any],
         workdir: Path,
         turn: int,
-    ) -> tuple[str, int, int, bool, float, int, int]:
+    ) -> tuple[str, int, int, bool, int, int]:
         """Gate a selected SWE/search worker immediately before dispatch."""
         worker_type = str(worker.get("type", "openai")).lower()
         required = self._worker_required_capabilities(
@@ -1197,7 +1230,7 @@ class ToolOrchestraAgent(LocalCloudAgent):
                 operation="toolorchestra_swe_worker",
             )
             if not authorization.success:
-                return authorization.content, 0, 0, False, 0.0, 0, 0
+                return authorization.content, 0, 0, False, 0, 0
         return _swe_call_worker(worker, prompt, cfg, task, workdir, turn)
 
     def _call_modal_python_secured(
@@ -1323,9 +1356,7 @@ class ToolOrchestraAgent(LocalCloudAgent):
         # exception leaves hundreds of MB of cloned repos in tempdir.
         try:
             history: list[dict[str, Any]] = []
-            tokens_local = 0
-            tokens_cloud = 0
-            cost = 0.0
+            usage = TokenUsage()
             n_web_searches_total = 0
             # tool_calls: bash turns from SWE subloops + web_search uses
             # from GAIA. Orchestrator dispatch turns are NOT counted (they
@@ -1349,8 +1380,7 @@ class ToolOrchestraAgent(LocalCloudAgent):
                     max_tokens=orch_max_tokens,
                     temperature=0.0,
                 )
-                tokens_cloud += o_in + o_out
-                cost += self.cost_usd(self._cloud_model, o_in, o_out)
+                usage.add_cloud(o_in, o_out)
 
                 action = _parse_action(text)
                 history.append(
@@ -1397,7 +1427,6 @@ class ToolOrchestraAgent(LocalCloudAgent):
                             w_in,
                             w_out,
                             is_local,
-                            extra_cost,
                             n_searches,
                             bash_turns,
                         ) = self._swe_call_worker_secured(
@@ -1410,14 +1439,10 @@ class ToolOrchestraAgent(LocalCloudAgent):
                         )
                         tool_calls += bash_turns
                     else:
-                        w_text, w_in, w_out, is_local, extra_cost, n_searches = (
+                        w_text, w_in, w_out, is_local, n_searches = (
                             self._call_worker_secured(worker, str(w_input), cfg)
                         )
-                    if is_local:
-                        tokens_local += w_in + w_out
-                    else:
-                        tokens_cloud += w_in + w_out
-                        cost += self.cost_usd(worker["model"], w_in, w_out) + extra_cost
+                    usage.add(w_in, w_out, is_local=is_local)
                     n_web_searches_total += n_searches
                     tool_calls += n_searches
                     history.append(
@@ -1439,19 +1464,16 @@ class ToolOrchestraAgent(LocalCloudAgent):
 
             if final_answer is None:
                 # Hard fallback: call the strongest non-search worker directly.
-                # "Strongest" = highest output-token price in `_prices.PRICES`,
-                # which tracks model capability tier closely enough for this.
-                # Search workers are excluded — they answer fact-lookup
-                # questions, not synthesis.
+                # "Strongest" = highest explicit ``rank``, ties going to the
+                # higher ``cost_tier`` (see ``_worker_strength``). Search
+                # workers are excluded — they answer fact-lookup questions,
+                # not synthesis.
                 non_search = [
                     w for w in workers if w.get("type") not in _TOOLORCH_SEARCH_TYPES
                 ] or workers
-                worker = max(
-                    non_search,
-                    key=lambda w: PRICES.get(w.get("model", ""), (0.0, 0.0))[1],
-                )
+                worker = max(non_search, key=_worker_strength)
                 if swe_mode and shared_workdir is not None:
-                    (ans, w_in, w_out, is_local, extra_cost, _, bash_turns) = (
+                    (ans, w_in, w_out, is_local, _, bash_turns) = (
                         self._swe_call_worker_secured(
                             worker,
                             question,
@@ -1463,14 +1485,10 @@ class ToolOrchestraAgent(LocalCloudAgent):
                     )
                     tool_calls += bash_turns
                 else:
-                    ans, w_in, w_out, is_local, extra_cost, _ = (
-                        self._call_worker_secured(worker, question, cfg)
+                    ans, w_in, w_out, is_local, _ = self._call_worker_secured(
+                        worker, question, cfg
                     )
-                if is_local:
-                    tokens_local += w_in + w_out
-                else:
-                    tokens_cloud += w_in + w_out
-                    cost += self.cost_usd(worker["model"], w_in, w_out) + extra_cost
+                usage.add(w_in, w_out, is_local=is_local)
                 history.append(
                     {
                         "role": "worker",
@@ -1498,9 +1516,7 @@ class ToolOrchestraAgent(LocalCloudAgent):
                     )
 
             meta = {
-                "tokens_local": tokens_local,
-                "tokens_cloud": tokens_cloud,
-                "cost_usd": cost,
+                **usage.as_metadata(),
                 "turns": len([h for h in history if h["role"] == "orchestrator"]),
                 "web_search_uses": n_web_searches_total,
                 "tool_calls": int(tool_calls),
@@ -1542,10 +1558,9 @@ class ToolOrchestraAgent(LocalCloudAgent):
         orch_max_tokens = int(cfg.get("orchestrator_max_tokens", 4096))
         orch_temp = float(cfg.get("orchestrator_temperature", 1.0))
 
-        # Paper-match pool toggle (2026-05-19). When set, `_paper_expert_for`
-        # replaces `_expert_for` and `enhance_reasoning` is post-processed
-        # through a Modal Python sandbox. See module docstring + paper-match
-        # doc at `docs/26.5.19/toolorchestra-papermatch.md`.
+        # Paper-match pool toggle. When set, `_paper_expert_for` replaces
+        # `_expert_for` and `enhance_reasoning` is post-processed through a
+        # Modal Python sandbox. See the module docstring.
         paper_mode = str(cfg.get("pool", "")).lower() == "paper"
 
         # SWE-bench detection: same gate as the prompted path. Requires
@@ -1590,9 +1605,7 @@ class ToolOrchestraAgent(LocalCloudAgent):
         context_str = ""
         doc_list: list[str] = []
         history: list[dict[str, Any]] = []
-        tokens_local = 0
-        tokens_cloud = 0
-        cost = 0.0
+        usage = TokenUsage()
         n_web_searches_total = 0
         tool_calls = 0
         final_answer: str | None = None
@@ -1609,18 +1622,14 @@ class ToolOrchestraAgent(LocalCloudAgent):
                 )
 
                 # Orchestrator-8B served on local vLLM. We pass the three NVlabs
-                # tools verbatim. In paper-mode we use the local helper so we
-                # get the SDK-level ``tool_calls`` object back — `_call_vllm`
-                # returns just text and loses the call when vLLM's parser
-                # caught it. Orchestrator-8B emits its routing decision in the
-                # OpenAI-native ``tool_calls`` array with an empty text body,
-                # so a plain-text `_call_vllm` call saw nothing and silently fell
-                # through to the answer-1 fallback (parse_failures: 2 on every
-                # non-opus-gaia cell — see docs/reports/toolorchestra.md). Both
-                # modes now use `_call_orchestrator_with_tool_calls` so the
+                # tools verbatim. Orchestrator-8B emits its routing decision in
+                # the OpenAI-native ``tool_calls`` array with an empty text
+                # body, which a plain-text `_call_vllm` call would lose,
+                # silently falling through to the answer-1 fallback. Both modes
+                # therefore use `_call_orchestrator_with_tool_calls` so the
                 # parser can read structured tool calls; the text-tag path in
-                # `_parse_rl_tool_call` is still the fallback when `tool_calls`
-                # is empty.
+                # `_parse_rl_tool_call` is the fallback when `tool_calls` is
+                # empty.
                 text, o_in, o_out, sdk_tool_calls = _call_orchestrator_with_tool_calls(
                     orch_model,
                     orch_endpoint,
@@ -1658,7 +1667,7 @@ class ToolOrchestraAgent(LocalCloudAgent):
                         "tokens_out": o_out,
                     }
                 )
-                tokens_local += o_in + o_out
+                usage.add_local(o_in, o_out)
 
                 action = _parse_rl_tool_call(text, sdk_tool_calls)
                 history.append(
@@ -1719,10 +1728,10 @@ class ToolOrchestraAgent(LocalCloudAgent):
                         self._cloud_model,
                         self._cloud_endpoint,
                     )
-                    # In paper mode, `enhance_reasoning` is always the coder
+                    # In paper mode, `enhance_reasoning` is always the
                     # specialist regardless of the orchestrator's chosen tier.
-                    # The coder is then expected to emit a python block which
-                    # we exec in Modal (below).
+                    # The specialist is then expected to emit a python block
+                    # which we exec in Modal (below).
                     if name == "enhance_reasoning":
                         worker = {
                             "name": f"coder:{slot}",
@@ -1795,7 +1804,6 @@ class ToolOrchestraAgent(LocalCloudAgent):
                         w_in,
                         w_out,
                         is_local,
-                        extra_cost,
                         n_searches,
                         bash_turns,
                     ) = self._swe_call_worker_secured(
@@ -1807,14 +1815,10 @@ class ToolOrchestraAgent(LocalCloudAgent):
                         turn,
                     )
                 else:
-                    w_text, w_in, w_out, is_local, extra_cost, n_searches = (
+                    w_text, w_in, w_out, is_local, n_searches = (
                         self._call_worker_secured(worker, w_input, cfg)
                     )
-                if is_local:
-                    tokens_local += w_in + w_out
-                else:
-                    tokens_cloud += w_in + w_out
-                    cost += self.cost_usd(worker["model"], w_in, w_out) + extra_cost
+                usage.add(w_in, w_out, is_local=is_local)
                 n_web_searches_total += n_searches
                 # SWE bash turns count as tool calls (each one is a $BASH block
                 # the agent executed). On non-SWE turns fall back to the
@@ -1890,7 +1894,7 @@ class ToolOrchestraAgent(LocalCloudAgent):
                 )
                 fb_bash_turns = 0
                 if swe_mode and shared_workdir is not None:
-                    (ans, w_in, w_out, is_local, extra_cost, _, fb_bash_turns) = (
+                    (ans, w_in, w_out, is_local, _, fb_bash_turns) = (
                         self._swe_call_worker_secured(
                             worker,
                             question,
@@ -1902,14 +1906,10 @@ class ToolOrchestraAgent(LocalCloudAgent):
                     )
                     tool_calls += fb_bash_turns
                 else:
-                    ans, w_in, w_out, is_local, extra_cost, _ = (
-                        self._call_worker_secured(worker, question, cfg)
+                    ans, w_in, w_out, is_local, _ = self._call_worker_secured(
+                        worker, question, cfg
                     )
-                if is_local:
-                    tokens_local += w_in + w_out
-                else:
-                    tokens_cloud += w_in + w_out
-                    cost += self.cost_usd(worker["model"], w_in, w_out) + extra_cost
+                usage.add(w_in, w_out, is_local=is_local)
                 history.append(
                     {
                         "role": "worker",
@@ -1939,9 +1939,7 @@ class ToolOrchestraAgent(LocalCloudAgent):
                     )
 
             meta = {
-                "tokens_local": tokens_local,
-                "tokens_cloud": tokens_cloud,
-                "cost_usd": cost,
+                **usage.as_metadata(),
                 "turns": len([h for h in history if h["role"] == "orchestrator"]),
                 "web_search_uses": n_web_searches_total,
                 "tool_calls": int(tool_calls),
@@ -1955,7 +1953,7 @@ class ToolOrchestraAgent(LocalCloudAgent):
                     "swe_mode": swe_mode,
                     "note": (
                         "RL-trained nvidia/Orchestrator-8B as orchestrator. "
-                        "Expert pool collapses Tavily/FAISS/Qwen-Math/Coder onto "
+                        "Expert pool collapses Tavily/FAISS/math/code experts onto "
                         "our hybrid worker types — see toolorchestra.py docstring."
                     ),
                 },

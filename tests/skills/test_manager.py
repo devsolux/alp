@@ -127,11 +127,10 @@ class TestSkillManagerDiscovery:
 
 class TestSkillManagerDependencyCycles:
     """Regression for #781: a dependency cycle between two skills must not
-    crash discovery for every skill. validate_dependencies(self._skills)
-    ran unguarded, so an uncaught DependencyCycleError propagated out of
-    discover() -- in SystemBuilder this was caught by a broad exception
-    handler that silently discarded ALL discovered skills, not just the
-    cyclic pair."""
+    crash discovery for every skill. An uncaught DependencyCycleError out of
+    discover() would be caught in SystemBuilder by a broad exception handler
+    that silently discards ALL discovered skills, not just the cyclic
+    pair."""
 
     def test_discover_does_not_raise_on_cycle(self, tmp_path: Path) -> None:
         _write_toml_skill(tmp_path, "alpha", depends=["beta"])
@@ -540,7 +539,7 @@ class TestSkillManagerOverlayLoading:
     def test_overlay_dir_read_from_config_when_not_explicit(
         self, tmp_path: Path
     ) -> None:
-        """Plan 2A I1 fix: SkillManager picks up overlay_dir from
+        """SkillManager picks up overlay_dir from
         cfg.learning.skills.overlay_dir when no explicit value is passed."""
         from unittest.mock import patch
 
@@ -565,7 +564,7 @@ class TestSkillManagerOverlayLoading:
     def test_discover_with_empty_paths_still_loads_overlays(
         self, tmp_path: Path
     ) -> None:
-        """Plan 2A I2 fix: discover() with no paths still applies overlays
+        """discover() with no paths still applies overlays
         to skills that were seeded by other means."""
         from alp.core.events import EventBus
         from alp.skills.manager import SkillManager

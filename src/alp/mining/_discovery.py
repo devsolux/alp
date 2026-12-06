@@ -18,7 +18,7 @@ from alp.mining._models import get_pearl_model_spec, pearl_variant_for_base_mode
 from alp.mining._stubs import MiningCapabilities
 
 # ---------------------------------------------------------------------------
-# Constants for the v1 vllm-pearl provider
+# Constants for the vllm-pearl provider
 # ---------------------------------------------------------------------------
 
 REQUIRED_COMPUTE_CAPABILITY = "9.0"  # sm_90a — Hopper
@@ -45,7 +45,7 @@ def detect_for_engine_model(
     if engine_id not in SUPPORTED_VLLM_ENGINE_IDS:
         return MiningCapabilities(
             False,
-            reason=f"engine '{engine_id}' has no Pearl plugin in v1; use vllm",
+            reason=f"engine '{engine_id}' has no Pearl plugin; use vllm",
         )
 
     # Hardware
@@ -55,7 +55,7 @@ def detect_for_engine_model(
         return MiningCapabilities(
             False,
             reason=f"vllm-pearl requires NVIDIA Hopper; detected {hw.gpu.vendor!r}. "
-            f"Apple Silicon support tracked in Spec B.",
+            f"On Apple Silicon use the cpu-pearl provider.",
         )
     if not hw.gpu.compute_capability.startswith("9.0"):
         return MiningCapabilities(

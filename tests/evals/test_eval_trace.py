@@ -14,7 +14,6 @@ class TestTurnTrace:
         assert t.output_tokens == 0
         assert t.tools_called == []
         assert t.gpu_energy_joules is None
-        assert t.cost_usd is None
 
     def test_to_dict_roundtrip(self):
         t = TurnTrace(
@@ -25,7 +24,6 @@ class TestTurnTrace:
             tool_latencies_s={"calculator": 0.5},
             wall_clock_s=1.2,
             gpu_energy_joules=10.0,
-            cost_usd=0.001,
         )
         d = t.to_dict()
         t2 = TurnTrace.from_dict(d)
@@ -36,7 +34,6 @@ class TestTurnTrace:
         assert t2.tool_latencies_s == {"calculator": 0.5}
         assert t2.wall_clock_s == pytest.approx(1.2)
         assert t2.gpu_energy_joules == pytest.approx(10.0)
-        assert t2.cost_usd == pytest.approx(0.001)
 
     def test_from_dict_missing_keys(self):
         d = {"turn_index": 0}
@@ -60,7 +57,6 @@ class TestQueryTrace:
                     output_tokens=50,
                     wall_clock_s=1.0,
                     gpu_energy_joules=5.0,
-                    cost_usd=0.01,
                 ),
                 TurnTrace(
                     turn_index=1,
@@ -68,7 +64,6 @@ class TestQueryTrace:
                     output_tokens=75,
                     wall_clock_s=1.5,
                     gpu_energy_joules=7.5,
-                    cost_usd=0.015,
                 ),
             ],
             "total_wall_clock_s": 2.5,
@@ -98,13 +93,9 @@ class TestQueryTrace:
         )
         assert t.total_gpu_energy_joules == pytest.approx(20.0)
 
-    def test_total_cost(self):
-        t = self._make_trace()
-        assert t.total_cost_usd == pytest.approx(0.025)
-
-    def test_total_cost_none(self):
+    def test_total_tokens_empty_turn(self):
         t = self._make_trace(turns=[TurnTrace(turn_index=0)])
-        assert t.total_cost_usd is None
+        assert t.total_tokens == 0
 
     def test_throughput(self):
         t = self._make_trace()

@@ -69,7 +69,7 @@ class ALPAgentBackend(InferenceBackend):
         # GAIA tasks before this was configurable per-eval).
         if max_turns is not None:
             builder._config.agent.max_turns = max_turns
-        # Plan 2B: per-condition skill switches.  Mutate the builder's
+        # Per-condition skill switches.  Mutate the builder's
         # config directly so SystemBuilder picks them up at build time.
         builder._config.skills.enabled = skills_enabled
         if overlay_dir is not None:
@@ -153,7 +153,7 @@ class ALPAgentBackend(InferenceBackend):
         usage = result.get("usage", {})
         telemetry_data = result.get("_telemetry", {})
 
-        # Spec §6.2 extended fields for cross-framework comparison.
+        # Extended fields for cross-framework comparison.
         tool_calls_count = 0
         turn_count = 0
         if trace_data is not None:
@@ -172,7 +172,7 @@ class ALPAgentBackend(InferenceBackend):
             tool_results = result.get("tool_results", []) or []
             tool_calls_count = len(tool_results)
 
-        # Route real telemetry into the spec field names where present;
+        # Route real telemetry into these field names where present;
         # ``None`` signals "not measured" to downstream consumers.
         energy_joules = telemetry_data.get("energy_joules")
         peak_power_w = telemetry_data.get("peak_power_w")
@@ -186,7 +186,6 @@ class ALPAgentBackend(InferenceBackend):
             "usage": usage,
             "model": result.get("model", model),
             "latency_seconds": elapsed,
-            "cost_usd": result.get("cost_usd", 0.0),
             "turns": result.get("turns", 1),
             "tool_results": result.get("tool_results", []),
             "ttft": result.get("ttft", telemetry_data.get("ttft", 0.0)),

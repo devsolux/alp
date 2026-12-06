@@ -61,7 +61,7 @@ _CREATIVE_PAIRS = (
 
 # Models known to use internal chain-of-thought that consumes output tokens.
 _THINKING_MODEL_PATTERNS = re.compile(
-    r"qwen3\.5|qwq|deepseek-r1|o1-|o3-|o4-", re.IGNORECASE
+    r"qwen3\.[5-9]|qwen4|qwq|deepseek-r1", re.IGNORECASE
 )
 
 # ---------------------------------------------------------------------------

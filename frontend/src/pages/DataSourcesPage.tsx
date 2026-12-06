@@ -1099,7 +1099,7 @@ function DataSourcesSection() {
       // returns `oauth_required` with the path to the in-process consent flow,
       // which is the only path that actually mints an access token. Open it now
       // and wait for the callback to flip the connector to connected. Without
-      // this the connector would stay "pending" forever — the exact #512 bug.
+      // this the connector would stay "pending" forever (#512).
       if (req === null || resp?.status === 'oauth_required') {
         setConnectStage('signing-in');
         await startServerOAuth(id, resp?.oauth_start);

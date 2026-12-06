@@ -8,7 +8,7 @@ from collections.abc import AsyncIterator, Sequence
 from typing import Any
 
 from alp.core.events import EventBus, EventType
-from alp.core.types import TOKEN_COUNTING_VERSION, Message, TelemetryRecord
+from alp.core.types import Message, TelemetryRecord
 from alp.engine._stubs import InferenceEngine, StreamChunk
 from alp.telemetry.energy_monitor import BASIS_GPU
 from alp.telemetry.gpu_monitor import GpuSample
@@ -227,7 +227,6 @@ class InstrumentedEngine(InferenceEngine):
             completion_tokens=completion_tokens,
             total_tokens=prompt_tok + completion_tokens,
             latency_seconds=latency,
-            cost_usd=result.get("cost_usd", 0.0),
             ttft=ttft,
             throughput_tok_per_sec=throughput,
             energy_per_output_token_joules=energy_per_output_token,
@@ -252,10 +251,6 @@ class InstrumentedEngine(InferenceEngine):
             soc_energy_joules=soc_energy_joules,
             energy_basis=energy_basis,
             tokens_per_joule=tokens_per_joule,
-            # Stamp every new record with the current counting method so
-            # the savings summary can leave out rows counted another way
-            # (or with no recorded method). Defined in `alp.core.types`.
-            token_counting_version=TOKEN_COUNTING_VERSION,
         )
 
         event_data = {
@@ -467,7 +462,6 @@ class InstrumentedEngine(InferenceEngine):
             soc_energy_joules=soc_energy_joules,
             energy_basis=energy_basis,
             tokens_per_joule=tokens_per_joule,
-            token_counting_version=TOKEN_COUNTING_VERSION,
         )
 
         event_data = {

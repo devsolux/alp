@@ -40,7 +40,6 @@ class MockAgent:
         return {
             "content": f"Response to: {query}",
             "usage": {"prompt_tokens": 50, "completion_tokens": 25},
-            "cost_usd": 0.001,
         }
 
 

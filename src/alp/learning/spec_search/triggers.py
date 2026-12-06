@@ -3,8 +3,6 @@
 A trigger is what kicks off a learning session. Four trigger types exist,
 all funneling into ``SpecSearchOrchestrator.run(trigger)``. The trigger
 object is stored on the ``LearningSession`` for queryability.
-
-See spec §3.3.
 """
 
 from __future__ import annotations

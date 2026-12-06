@@ -3,12 +3,13 @@
 Importing this package registers the ``skillorchestra`` agent. Layout
 mirrors the upstream repo (``external/SkillOrchestra``):
 
-* :mod:`.prompts`       — verbatim ``eval_orchestrator`` / ``model_routing``
-                          / ``learning`` prompt templates.
+* :mod:`.prompts`       — ``eval_orchestrator`` / ``learning`` prompt
+                          templates (verbatim apart from relative cost tiers
+                          in place of per-token prices).
 * :mod:`.stage_router`  — verbatim ``StageSkillHandbook``,
                           ``parse_skill_analysis``, the 5 routing strategies.
-* :mod:`.types`         — verbatim learning-time data types (BetaCompetence,
-                          Skill, AgentProfile, ...).
+* :mod:`.types`         — learning-time data types (BetaCompetence, Skill,
+                          AgentProfile, UsageStats, ...).
 * :mod:`.pool`          — model-alias -> local/cloud resolution.
 * :mod:`.tools`         — search / enhance_reasoning / answer executors.
 * :mod:`.orchestrator`  — the multi-round search->code->answer loop.

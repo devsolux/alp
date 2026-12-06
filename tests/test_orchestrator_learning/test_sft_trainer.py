@@ -15,7 +15,7 @@ from alp.learning.intelligence.orchestrator.sft_trainer import (
 class TestOrchestratorSFTConfig:
     def test_defaults(self):
         cfg = OrchestratorSFTConfig()
-        assert cfg.model_name == "Qwen/Qwen3-1.7B"
+        assert cfg.model_name == "Qwen/Qwen3.5-2B"
         assert cfg.num_epochs == 3
         assert cfg.batch_size == 8
         assert cfg.learning_rate == 2e-5
@@ -133,7 +133,7 @@ class TestSFTLabelMasking:
     the bulk of every example, diluting the gradient on real content and
     understating the reported loss. ``labels`` must be ``-100`` wherever
     ``attention_mask == 0`` and equal to ``input_ids`` elsewhere — without
-    mutating ``input_ids`` (the pre-fix code aliased the two).
+    mutating ``input_ids`` (the two must not alias).
     """
 
     def test_getitem_masks_padding_positions(self, tmp_path):

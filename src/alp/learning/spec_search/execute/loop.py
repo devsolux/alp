@@ -1,9 +1,7 @@
 """Per-edit execution loop for the spec-search execute phase.
 
 Iterates over a plan's edits, handles tier routing, validates, and applies.
-Does NOT include the benchmark gate — that's wired in M5.
-
-See spec §7.2.
+Does NOT include the benchmark gate — the orchestrator runs it.
 """
 
 from __future__ import annotations
@@ -71,7 +69,7 @@ def execute_edits(
     """Execute a list of edits, returning outcomes for each.
 
     This loop handles tier routing and validation but does NOT include
-    the benchmark gate (wired in M5).
+    the benchmark gate (the orchestrator runs it).
 
     Parameters
     ----------
@@ -143,7 +141,7 @@ def execute_edits(
                     status="skipped",
                     benchmark_delta=None,
                     cluster_deltas={},
-                    error=f"op {edit.op.value} not implemented in v1",
+                    error=f"op {edit.op.value} has no applier",
                     applied_at=None,
                 )
             )

@@ -197,7 +197,7 @@ Run a quick benchmark to see if skills + optimization actually help:
 alp bench skills --max-samples 5 --seeds 42
 ```
 
-This runs the PinchBench benchmark in four conditions (no skills, skills on, DSPy-optimized, GEPA-optimized) and produces a markdown report at `docs/superpowers/results/`.
+This runs the PinchBench benchmark in four conditions (no skills, skills on, DSPy-optimized, GEPA-optimized) and produces a markdown report in `~/.alp/results/skill-benchmark/`.
 
 ## Step 9: Configure Auto-Import and Auto-Optimization
 
@@ -219,7 +219,7 @@ optimizer = "dspy"
 min_traces_per_skill = 20
 ```
 
-Now skills are automatically synced from Hermes on session start, and the optimizer runs after each learning cycle when enough traces accumulate.
+With this configuration, skills sync from Hermes on session start, and the optimizer runs after each learning cycle when enough traces accumulate.
 
 ## What You Learned
 

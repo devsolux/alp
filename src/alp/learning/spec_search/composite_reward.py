@@ -2,11 +2,12 @@
 
 R(q, y) = alpha * R_acc(q, y) - beta * E_hat(q, y)
                               - gamma * L_hat(q, y)
-                              - delta * C_hat(q, y)
+                              - delta * T_hat(q, y)
 
-The efficiency quantities (E, L, C) are normalised within the evaluated
-benchmark before weighting (z-score), so the reward trades dimensionless
-deviations rather than raw joules / seconds / dollars (paper Appendix C.6).
+The efficiency quantities (E energy, L latency, T tokens) are normalised
+within the evaluated benchmark before weighting (z-score), so the reward
+trades dimensionless deviations rather than raw joules / seconds / tokens
+(paper Appendix C.6).
 
 Default weights (alpha, beta, gamma, delta) = (0.5, 0.1, 0.1, 0.3).
 
@@ -43,7 +44,7 @@ class TrainingSample:
     accuracy: float  # 0..1; for binary tasks, 0 or 1
     energy_joules: float
     latency_seconds: float
-    cost_usd: float
+    tokens: int  # prompt + completion tokens
 
 
 def _zscore(values: Sequence[float]) -> list[float]:
@@ -69,7 +70,7 @@ def score_batch(
 ) -> list[float]:
     """Score a batch of candidates with the paper's composite reward.
 
-    Energy / latency / cost are z-scored within the batch before being
+    Energy / latency / tokens are z-scored within the batch before being
     weighted, so the reward magnitudes are comparable across benchmarks
     and hardware platforms.
 
@@ -86,11 +87,11 @@ def score_batch(
 
     e_norm = _zscore([s.energy_joules for s in samples])
     l_norm = _zscore([s.latency_seconds for s in samples])
-    c_norm = _zscore([s.cost_usd for s in samples])
+    t_norm = _zscore([float(s.tokens) for s in samples])
 
     return [
-        w.alpha * s.accuracy - w.beta * e - w.gamma * lat - w.delta * cost
-        for s, e, lat, cost in zip(samples, e_norm, l_norm, c_norm)
+        w.alpha * s.accuracy - w.beta * e - w.gamma * lat - w.delta * tok
+        for s, e, lat, tok in zip(samples, e_norm, l_norm, t_norm)
     ]
 
 

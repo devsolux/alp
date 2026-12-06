@@ -27,7 +27,7 @@ HARD RULE: Every reply MUST be ≤280 characters. Count before sending.
 - Engines: Ollama, vLLM, SGLang, llama.cpp, cloud APIs (OpenAI, Anthropic, Google)
 - Agent types: orchestrator, native_react, router, operative
 - Memory/RAG: SQLite, FAISS, ColBERT, BM25
-- Evals: 30+ benchmarks, measures energy, FLOPs, latency, cost alongside accuracy
+- Evals: 30+ benchmarks, measures energy, FLOPs, latency and tokens alongside accuracy
 - Examples: deep_research, code_companion, messaging_hub, scheduled_ops, browser_assistant, security_scanner, daily_digest, doc_qa, multi_model_router
 - Runs on Apple Silicon, NVIDIA GPUs, AMD GPUs, CPU-only
 - Apache 2.0 open source

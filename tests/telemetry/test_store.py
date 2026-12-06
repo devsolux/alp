@@ -51,18 +51,19 @@ class TestTelemetryStore:
         store = TelemetryStore(tmp_path / "test.db")
         rec = TelemetryRecord(
             timestamp=time.time(),
-            model_id="qwen3:8b",
+            model_id="qwen3.5:9b",
             engine="ollama",
             prompt_tokens=10,
             completion_tokens=5,
             total_tokens=15,
             latency_seconds=0.5,
-            cost_usd=0.001,
         )
         store.record(rec)
         rows = store._fetchall()
         assert len(rows) == 1
-        assert rows[0][2] == "qwen3:8b"  # model_id column
+        assert rows[0][2] == "qwen3.5:9b"  # model_id column
+        (row,) = store.list_recent(1)
+        assert row["total_tokens"] == 15
         store.close()
 
     def test_bus_subscription(self, tmp_path: Path) -> None:
@@ -163,7 +164,6 @@ class TestTelemetryStore:
         store.record(rec)
         import json
 
-        # By name: upgraded databases add later columns after `metadata`.
         (row,) = store.list_recent(limit=1)
         meta = json.loads(row["metadata"])
         assert meta["key"] == "value"

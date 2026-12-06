@@ -58,12 +58,12 @@ def test_gdrive_handle_callback_persists_creds_no_background_flow(
 ) -> None:
     """A pasted client pair persists creds ONLY — no silent browser thread.
 
-    Regression for issue #512: the previous implementation spawned a daemon
-    thread that popped a browser and ran its own localhost:8789 callback
-    server. That thread failed silently in the bundled desktop context, so the
-    connector never gained an access token. ``handle_callback`` must now only
-    save the client_id/secret; the in-process server flow owns the consent
-    round-trip. We assert ``open_browser`` is never invoked.
+    Regression for issue #512: a daemon thread that pops a browser and runs
+    its own localhost:8789 callback server fails silently in the bundled
+    desktop context, so the connector never gains an access token.
+    ``handle_callback`` must only save the client_id/secret; the in-process
+    server flow owns the consent round-trip. We assert ``open_browser`` is
+    never invoked.
     """
     from alp.connectors.gdrive import GDriveConnector
     from alp.connectors.oauth import load_tokens
@@ -103,7 +103,7 @@ def test_gdrive_is_connected_requires_access_token(tmp_path: Path) -> None:
 def test_gcalendar_handle_callback_persists_creds_no_background_flow(
     tmp_path: Path,
 ) -> None:
-    """Sibling connector shares the fix: creds saved, no browser thread (#512)."""
+    """Sibling connector: creds saved, no browser thread (#512)."""
     from alp.connectors.gcalendar import GCalendarConnector
     from alp.connectors.oauth import load_tokens
 
@@ -124,7 +124,7 @@ def test_gcalendar_handle_callback_persists_creds_no_background_flow(
 def test_gcontacts_handle_callback_persists_creds_no_background_flow(
     tmp_path: Path,
 ) -> None:
-    """Sibling connector shares the fix: creds saved, no browser thread (#512)."""
+    """Sibling connector: creds saved, no browser thread (#512)."""
     from alp.connectors.gcontacts import GContactsConnector
     from alp.connectors.oauth import load_tokens
 

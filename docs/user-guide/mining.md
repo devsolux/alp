@@ -1,14 +1,14 @@
 # Pearl Mining
 
 ALP can mine the Pearl Proof-of-Useful-Work chain through local LLM
-inference. The primary v1 path supports NVIDIA H100/H200 hosts running vLLM
-with Pearl's Docker miner. The consolidated Pearl integration also includes
-experimental Apple Silicon and CPU providers through the same `MiningProvider`
-registry.
+inference. The main path supports NVIDIA H100/H200 hosts running vLLM
+with Pearl's Docker miner. CPU and experimental Apple Silicon providers use the
+same `MiningProvider` registry; see
+[Pearl Mining on Apple Silicon](mining-apple-silicon.md).
 
 ## Prerequisites
 
-| Requirement | v1 expectation |
+| Requirement | Expectation |
 |---|---|
 | GPU | NVIDIA H100 or H200, sm_90a class, at least 70 GB VRAM |
 | OS | Linux with `nvidia-container-toolkit` configured |
@@ -109,18 +109,17 @@ alp mine validate-model \
 Attach the JSON artifact to the validation issue when promoting additional
 models.
 
-## v1 Scope
+## Scope
 
-v1 is solo mining only. ALP does not take fees, custody funds, generate
-wallet keys, run pools, or operate `pearld`. Users provide their own Pearl node
+Mining is solo only. ALP does not hold funds, generate wallet keys, sign
+transactions, run pools, or operate `pearld`. You provide your own Pearl node
 and payout address.
 
-Unsupported in this PR:
+Not supported:
 
-- Pool mining and the future 20% ALP fee model
+- Pool mining
 - AMD GPU mining and non-Pearl backends
 - RTX 4090 or other non-Hopper NVIDIA GPUs
-- Wallet generation or transaction signing inside ALP
 
 ## Troubleshooting
 
@@ -131,11 +130,11 @@ uv run alp mine doctor
 ```
 
 Read the rows top-down. Fix the first failing dependency before retrying
-`mine start`. A Mac or AMD machine should fail honestly at provider capability;
-those paths are expected to land as separate providers.
+`mine start`. On a Mac or AMD machine the `vllm-pearl` provider reports itself as
+unsupported; use `cpu-pearl` or `apple-mps-pearl` there.
 
 ## Production Readiness
 
-The NVIDIA path requires one real H100/H200 validation run before it should be
-marketed as a proven earning path. The developer runbook is
+The NVIDIA path counts as proven only after a validation run on real H100/H200
+hardware. The developer runbook is
 [`../development/mining-nvidia-validation.md`](../development/mining-nvidia-validation.md).

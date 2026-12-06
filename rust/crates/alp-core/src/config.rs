@@ -416,8 +416,8 @@ pub struct MetricsConfig {
     pub accuracy_weight: f64,
     #[serde(default = "default_latency_weight")]
     pub latency_weight: f64,
-    #[serde(default = "default_cost_weight")]
-    pub cost_weight: f64,
+    #[serde(default = "default_token_weight")]
+    pub token_weight: f64,
     #[serde(default = "default_efficiency_weight")]
     pub efficiency_weight: f64,
 }
@@ -428,7 +428,7 @@ fn default_accuracy_weight() -> f64 {
 fn default_latency_weight() -> f64 {
     0.2
 }
-fn default_cost_weight() -> f64 {
+fn default_token_weight() -> f64 {
     0.1
 }
 fn default_efficiency_weight() -> f64 {
@@ -440,7 +440,7 @@ impl Default for MetricsConfig {
         Self {
             accuracy_weight: default_accuracy_weight(),
             latency_weight: default_latency_weight(),
-            cost_weight: default_cost_weight(),
+            token_weight: default_token_weight(),
             efficiency_weight: default_efficiency_weight(),
         }
     }
@@ -1185,7 +1185,7 @@ latency_weight = 0.1
         assert_eq!(cfg.learning.metrics.accuracy_weight, 0.8);
         assert_eq!(cfg.learning.metrics.latency_weight, 0.1);
         // Defaults preserved for unset fields
-        assert_eq!(cfg.learning.metrics.cost_weight, 0.1);
+        assert_eq!(cfg.learning.metrics.token_weight, 0.1);
     }
 
     #[test]

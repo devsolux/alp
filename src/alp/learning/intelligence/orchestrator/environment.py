@@ -104,7 +104,6 @@ class OrchestratorEnvironment:
         observation = OrchestratorObservation(
             content=result.content,
             latency_seconds=latency,
-            cost_usd=result.cost_usd,
             energy_joules=0.0,
             power_watts=0.0,
             tokens=result.usage.get("total_tokens", 0),

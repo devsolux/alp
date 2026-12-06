@@ -153,7 +153,7 @@ def test_slack_daemon_wires_security(monkeypatch, tmp_path):
     monkeypatch.setattr("alp.security.setup_security", setup)
     monkeypatch.setattr("alp.agents.deep_research.DeepResearchAgent", _Agent)
     monkeypatch.setattr(
-        "alp.server.agent_manager_routes._build_deep_research_tools",
+        "alp.agents.tool_resolver.build_deep_research_tools",
         lambda **kwargs: [],
     )
 

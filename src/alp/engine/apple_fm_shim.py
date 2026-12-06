@@ -228,7 +228,7 @@ async def chat_completions(
                         "finish_reason": "stop",
                     }
                 ],
-                # Streaming clients that track cost/throughput read usage off
+                # Streaming clients that track tokens/throughput read usage off
                 # the final chunk; omitting it left them with nothing.
                 "usage": _usage(
                     prompt_tokens,

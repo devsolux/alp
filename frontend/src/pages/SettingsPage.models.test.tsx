@@ -26,21 +26,21 @@ afterEach(() => {
 describe('Settings local model list', () => {
   it('asks the ALP server for the models instead of calling Ollama', async () => {
     api.fetchModels.mockResolvedValue([
-      { id: 'qwen3:8b', object: 'model', created: 0, owned_by: 'alp', location: 'local' },
+      { id: 'qwen3.5:9b', object: 'model', created: 0, owned_by: 'alp', location: 'local' },
       { id: 'llama3.2:3b', object: 'model', created: 0, owned_by: 'alp', location: 'local' },
     ]);
 
-    await expect(loadLocalModels()).resolves.toEqual({ kind: 'ready', models: ['qwen3:8b', 'llama3.2:3b'] });
+    await expect(loadLocalModels()).resolves.toEqual({ kind: 'ready', models: ['qwen3.5:9b', 'llama3.2:3b'] });
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('leaves out models the server runs in the cloud', async () => {
     api.fetchModels.mockResolvedValue([
-      { id: 'qwen3:8b', object: 'model', created: 0, owned_by: 'alp', location: 'local' },
+      { id: 'qwen3.5:9b', object: 'model', created: 0, owned_by: 'alp', location: 'local' },
       { id: 'google/gemma-3-4b-it', object: 'model', created: 0, owned_by: 'nim', location: 'cloud' },
     ]);
 
-    await expect(loadLocalModels()).resolves.toEqual({ kind: 'ready', models: ['qwen3:8b'] });
+    await expect(loadLocalModels()).resolves.toEqual({ kind: 'ready', models: ['qwen3.5:9b'] });
   });
 
   it('reports a failure instead of an empty list', async () => {
@@ -50,13 +50,13 @@ describe('Settings local model list', () => {
   });
 
   it('shows each model, the empty state, loading and the failure', () => {
-    const ready = renderToStaticMarkup(<LocalModelList state={{ kind: 'ready', models: ['qwen3:8b'] }} />);
+    const ready = renderToStaticMarkup(<LocalModelList state={{ kind: 'ready', models: ['qwen3.5:9b'] }} />);
     const empty = renderToStaticMarkup(<LocalModelList state={{ kind: 'ready', models: [] }} />);
     const loading = renderToStaticMarkup(<LocalModelList state={{ kind: 'loading' }} />);
     const failed = renderToStaticMarkup(<LocalModelList state={{ kind: 'error' }} />);
 
     expect(ready).toContain('aria-label="Local models"');
-    expect(ready).toContain('qwen3:8b');
+    expect(ready).toContain('qwen3.5:9b');
     expect(empty).toContain('No models found');
     expect(loading).toContain('Loading models…');
     expect(failed).toContain('role="alert"');

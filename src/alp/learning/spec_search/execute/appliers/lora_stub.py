@@ -1,10 +1,8 @@
-"""LoRA fine-tuning stub — deferred to v2.
+"""LoRA fine-tuning edits are proposed only, never applied.
 
 The planner can emit LORA_FINETUNE edits so the diagnosis surfaces
-"this should be a weight update" pressure to the user, but the executor
-refuses them in v1.
-
-See spec §4.1.
+"this should be a weight update" pressure to the user; the executor
+refuses to apply them.
 """
 
 from __future__ import annotations
@@ -19,20 +17,20 @@ from alp.learning.spec_search.models import Edit, EditOp
 
 
 class LoraStubApplier(EditApplier):
-    """Refuses LORA_FINETUNE with a clear v2 message."""
+    """Refuses LORA_FINETUNE: the edit is a proposal the executor does not apply."""
 
     op = EditOp.LORA_FINETUNE
 
     def validate(self, edit: Edit, ctx: ApplyContext) -> ValidationResult:
         return ValidationResult(
             ok=False,
-            reason="LORA_FINETUNE is deferred to v2. "
+            reason="LORA_FINETUNE edits are proposed only, not applied. "
             "The planner emitted this edit to signal that weight updates "
-            "would help, but the executor cannot apply them yet.",
+            "would help; the executor does not apply them.",
         )
 
     def apply(self, edit: Edit, ctx: ApplyContext) -> ApplyResult:
-        raise NotImplementedError("LORA_FINETUNE deferred to v2")
+        raise NotImplementedError("LORA_FINETUNE edits are proposed only, not applied")
 
     def rollback(self, edit: Edit, ctx: ApplyContext) -> None:
         pass

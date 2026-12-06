@@ -14,11 +14,9 @@ from alp.engine.cloud import (
     _ANTHROPIC_MODELS,
     _GOOGLE_MODELS,
     _OPENAI_MODELS,
-    PRICING,
     CloudEngine,
     _is_anthropic_model,
     _is_google_model,
-    estimate_cost,
 )
 from tests.engine.conftest import CLOUD_KEY_ENV_VARS
 
@@ -34,7 +32,7 @@ def _make_cloud_engine(monkeypatch: pytest.MonkeyPatch) -> CloudEngine:
 
 def _fake_openai_response(
     content: str = "Hello!",
-    model: str = "gpt-5-mini",
+    model: str = "gpt-6-luna",
     prompt_tokens: int = 10,
     completion_tokens: int = 5,
     tool_calls: list | None = None,
@@ -80,34 +78,29 @@ def _fake_gemini_response(
 
 
 class TestCloudOpenAI:
-    def test_gpt_5_mini_generate(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_gpt_6_luna_generate(self, monkeypatch: pytest.MonkeyPatch) -> None:
         engine = _make_cloud_engine(monkeypatch)
         fake_client = mock.MagicMock()
         fake_client.chat.completions.create.return_value = _fake_openai_response(
-            content="I am GPT-5 Mini", model="gpt-5-mini"
+            content="I am GPT-6 Luna", model="gpt-6-luna"
         )
         engine._openai_client = fake_client
 
         result = engine.generate(
-            [Message(role=Role.USER, content="Hi")], model="gpt-5-mini"
+            [Message(role=Role.USER, content="Hi")], model="gpt-6-luna"
         )
-        assert result["content"] == "I am GPT-5 Mini"
-        assert result["model"] == "gpt-5-mini"
+        assert result["content"] == "I am GPT-6 Luna"
+        assert result["model"] == "gpt-6-luna"
         assert result["usage"]["prompt_tokens"] == 10
 
-    def test_gpt_5_mini_cost_estimate(self) -> None:
-        cost = estimate_cost("gpt-5-mini", 1_000_000, 1_000_000)
-        # $0.25/M input + $2.00/M output = $2.25
-        assert cost == pytest.approx(2.25)
-
-    def test_gpt_5_mini_tool_calls(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_gpt_6_luna_tool_calls(self, monkeypatch: pytest.MonkeyPatch) -> None:
         engine = _make_cloud_engine(monkeypatch)
         fake_tool_call = SimpleNamespace(
             id="call_xyz",
             type="function",
             function=SimpleNamespace(name="calc", arguments='{"x":1}'),
         )
-        fake_resp = _fake_openai_response(content="", model="gpt-5-mini")
+        fake_resp = _fake_openai_response(content="", model="gpt-6-luna")
         fake_resp.choices[0].message.tool_calls = [fake_tool_call]
         fake_resp.choices[0].finish_reason = "tool_calls"
 
@@ -116,7 +109,7 @@ class TestCloudOpenAI:
         engine._openai_client = fake_client
 
         result = engine.generate(
-            [Message(role=Role.USER, content="Calculate")], model="gpt-5-mini"
+            [Message(role=Role.USER, content="Calculate")], model="gpt-6-luna"
         )
         assert result["content"] == ""
         # Verify flat tool_calls format
@@ -131,12 +124,12 @@ class TestCloudOpenAI:
         engine = _make_cloud_engine(monkeypatch)
         fake_client = mock.MagicMock()
         fake_client.chat.completions.create.return_value = _fake_openai_response(
-            content="Just text", model="gpt-5-mini"
+            content="Just text", model="gpt-6-luna"
         )
         engine._openai_client = fake_client
 
         result = engine.generate(
-            [Message(role=Role.USER, content="Hi")], model="gpt-5-mini"
+            [Message(role=Role.USER, content="Hi")], model="gpt-6-luna"
         )
         assert "tool_calls" not in result
 
@@ -187,25 +180,12 @@ class TestCloudAnthropic:
         )
         assert result["content"] == "I am Haiku 4.5"
 
-    def test_claude_cost_estimate(self) -> None:
-        # claude-opus-4-6: $5.00/M in, $25.00/M out
-        cost = estimate_cost("claude-opus-4-6", 1_000_000, 1_000_000)
-        assert cost == pytest.approx(30.00)
-
-        # claude-sonnet-4-6: $3.00/M in, $15.00/M out
-        cost = estimate_cost("claude-sonnet-4-6", 1_000_000, 1_000_000)
-        assert cost == pytest.approx(18.00)
-
-        # claude-haiku-4-5: $1.00/M in, $5.00/M out
-        cost = estimate_cost("claude-haiku-4-5", 1_000_000, 1_000_000)
-        assert cost == pytest.approx(6.00)
-
     def test_anthropic_routing(self) -> None:
         assert _is_anthropic_model("claude-opus-4-6") is True
         assert _is_anthropic_model("claude-sonnet-4-6") is True
         assert _is_anthropic_model("claude-haiku-4-5") is True
-        assert _is_anthropic_model("gpt-5-mini") is False
-        assert _is_anthropic_model("gemini-3-pro") is False
+        assert _is_anthropic_model("gpt-6-luna") is False
+        assert _is_anthropic_model("gemini-4-carbon") is False
 
     def test_anthropic_tool_use_extraction(
         self, monkeypatch: pytest.MonkeyPatch
@@ -373,10 +353,10 @@ class TestCloudGemini:
             },
         ):
             result = engine.generate(
-                [Message(role=Role.USER, content="Hi")], model="gemini-2.5-pro"
+                [Message(role=Role.USER, content="Hi")], model="gemini-3.8-flash"
             )
         assert result["content"] == "I am Gemini 2.5 Pro"
-        assert result["model"] == "gemini-2.5-pro"
+        assert result["model"] == "gemini-3.8-flash"
         assert result["usage"]["prompt_tokens"] == 15
         assert result["usage"]["completion_tokens"] == 10
 
@@ -399,7 +379,7 @@ class TestCloudGemini:
             },
         ):
             result = engine.generate(
-                [Message(role=Role.USER, content="Hi")], model="gemini-2.5-flash"
+                [Message(role=Role.USER, content="Hi")], model="gemini-3.5-flash-lite"
             )
         assert result["content"] == "I am Gemini 2.5 Flash"
 
@@ -422,7 +402,7 @@ class TestCloudGemini:
             },
         ):
             result = engine.generate(
-                [Message(role=Role.USER, content="Hi")], model="gemini-3-pro"
+                [Message(role=Role.USER, content="Hi")], model="gemini-4-carbon"
             )
         assert result["content"] == "I am Gemini 3 Pro"
 
@@ -445,7 +425,7 @@ class TestCloudGemini:
             },
         ):
             result = engine.generate(
-                [Message(role=Role.USER, content="Hi")], model="gemini-3-flash"
+                [Message(role=Role.USER, content="Hi")], model="gemini-3.6-flash"
             )
         assert result["content"] == "I am Gemini 3 Flash"
 
@@ -484,7 +464,7 @@ class TestCloudGemini:
         ):
             result = engine.generate(
                 [Message(role=Role.USER, content="What is 2+2?")],
-                model="gemini-3-pro",
+                model="gemini-4-carbon",
                 tools=[
                     {
                         "type": "function",
@@ -525,33 +505,16 @@ class TestCloudGemini:
             },
         ):
             result = engine.generate(
-                [Message(role=Role.USER, content="Hi")], model="gemini-3-pro"
+                [Message(role=Role.USER, content="Hi")], model="gemini-4-carbon"
             )
         assert "tool_calls" not in result
 
-    def test_gemini_cost_estimate(self) -> None:
-        # gemini-2.5-pro: $1.25/M in, $10.00/M out
-        cost = estimate_cost("gemini-2.5-pro", 1_000_000, 1_000_000)
-        assert cost == pytest.approx(11.25)
-
-        # gemini-2.5-flash: $0.30/M in, $2.50/M out
-        cost = estimate_cost("gemini-2.5-flash", 1_000_000, 1_000_000)
-        assert cost == pytest.approx(2.80)
-
-        # gemini-3-pro: $2.00/M in, $12.00/M out
-        cost = estimate_cost("gemini-3-pro", 1_000_000, 1_000_000)
-        assert cost == pytest.approx(14.00)
-
-        # gemini-3-flash: $0.50/M in, $3.00/M out
-        cost = estimate_cost("gemini-3-flash", 1_000_000, 1_000_000)
-        assert cost == pytest.approx(3.50)
-
     def test_gemini_routing(self) -> None:
-        assert _is_google_model("gemini-2.5-pro") is True
-        assert _is_google_model("gemini-2.5-flash") is True
-        assert _is_google_model("gemini-3-pro") is True
-        assert _is_google_model("gemini-3-flash") is True
-        assert _is_google_model("gpt-5-mini") is False
+        assert _is_google_model("gemini-3.8-flash") is True
+        assert _is_google_model("gemini-3.5-flash-lite") is True
+        assert _is_google_model("gemini-4-carbon") is True
+        assert _is_google_model("gemini-3.6-flash") is True
+        assert _is_google_model("gpt-6-luna") is False
         assert _is_google_model("claude-opus-4-6") is False
 
     def test_gemini_no_client_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -573,7 +536,7 @@ class TestCloudGemini:
                 match="Google client not available",
             ):
                 engine.generate(
-                    [Message(role=Role.USER, content="Hi")], model="gemini-3-pro"
+                    [Message(role=Role.USER, content="Hi")], model="gemini-4-carbon"
                 )
 
 
@@ -625,27 +588,3 @@ class TestCloudModelDiscovery:
 # ---------------------------------------------------------------------------
 # Pricing completeness
 # ---------------------------------------------------------------------------
-
-
-class TestPricingTable:
-    def test_all_new_models_in_pricing(self) -> None:
-        expected = [
-            "gpt-5-mini",
-            "claude-opus-4-6",
-            "claude-sonnet-4-6",
-            "claude-haiku-4-5",
-            "gemini-2.5-pro",
-            "gemini-2.5-flash",
-            "gemini-3-pro",
-            "gemini-3-flash",
-        ]
-        for model_id in expected:
-            assert model_id in PRICING, f"{model_id} missing from PRICING dict"
-
-    def test_pricing_values_positive(self) -> None:
-        for model_id, (inp, out) in PRICING.items():
-            assert inp >= 0, f"{model_id} has negative input price"
-            assert out >= 0, f"{model_id} has negative output price"
-
-    def test_zero_tokens_zero_cost(self) -> None:
-        assert estimate_cost("gpt-5-mini", 0, 0) == 0.0

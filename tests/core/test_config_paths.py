@@ -123,12 +123,12 @@ class TestSourceTreeRejection:
 class TestDefaultConstantsHonorEnv:
     """The DEFAULT_CONFIG_* constants route through the env-aware resolver.
 
-    This is the exact split-brain bug from #462: the constant used to ignore
-    ALP_HOME entirely. The constant is resolved once at import (the
+    Guards the split-brain bug from #462, where the constant ignored
+    ALP_HOME. The constant is resolved once at import (the
     install-script model, where the env is set before the process starts), and
     every instance-level default goes through ``get_config_dir()`` so it honors
-    the override. ``DEFAULT_CONFIG_DIR`` stays a real attribute so existing
-    tests can ``monkeypatch.setattr`` it.
+    the override. ``DEFAULT_CONFIG_DIR`` is a real attribute so tests can
+    ``monkeypatch.setattr`` it.
     """
 
     def test_constant_matches_resolver_at_import(self) -> None:
@@ -165,7 +165,7 @@ class TestDefaultConstantsHonorEnv:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         # End-to-end: a non-config subsystem (credentials) resolves under the
-        # custom root, proving the override is no longer split-brain.
+        # custom root, proving the override is not split-brain.
         _clear_env(monkeypatch)
         from alp.core import credentials
 

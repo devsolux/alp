@@ -9,7 +9,6 @@ import sys
 import click
 from rich.console import Console
 
-from alp.cli._banner import print_banner
 from alp.core.config import load_config
 from alp.core.credentials import inject_credentials
 from alp.core.events import EventBus
@@ -214,7 +213,6 @@ def serve(
     agent_name: str | None,
 ) -> None:
     """Start the OpenAI-compatible API server."""
-    print_banner(quiet=(ctx.obj or {}).get("quiet", False))
     console = Console(stderr=True)
 
     # Check for server dependencies
@@ -285,14 +283,9 @@ def serve(
     # MultiEngine after local discovery so healthy local fallbacks such as
     # Ollama stay visible even when the configured preferred engine is MLX.
     cloud_engine = None
-    _has_cloud = (
-        os.environ.get("OPENAI_API_KEY")
-        or os.environ.get("ANTHROPIC_API_KEY")
-        or os.environ.get("GEMINI_API_KEY")
-        or os.environ.get("GOOGLE_API_KEY")
-        or os.environ.get("OPENROUTER_API_KEY")
-    )
-    if _has_cloud and engine_name != "cloud":
+    from alp.engine.cloud import provider_key_present
+
+    if provider_key_present() and engine_name != "cloud":
         try:
             from alp.engine.cloud import CloudEngine
 

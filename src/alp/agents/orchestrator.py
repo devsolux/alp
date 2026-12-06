@@ -381,7 +381,7 @@ class OrchestratorAgent(ToolUsingAgent):
 
         # Field markers only count at the start of a line. Unanchored, prose
         # inside THOUGHT such as "I need a tool: search" or "before the final
-        # answer: ..." was parsed as a real TOOL / FINAL_ANSWER field.
+        # answer: ..." would parse as a real TOOL / FINAL_ANSWER field.
         final_match = re.search(
             r"^[ \t]*FINAL[_ ]?ANSWER:[ \t]*(.*)",
             markers,

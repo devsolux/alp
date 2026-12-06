@@ -1,6 +1,6 @@
 """Intelligence-pillar appliers: model routing and parameters.
 
-See spec §4.1 op semantics for SET_MODEL_FOR_QUERY_CLASS and SET_MODEL_PARAM.
+Covers the SET_MODEL_FOR_QUERY_CLASS and SET_MODEL_PARAM ops.
 """
 
 from __future__ import annotations

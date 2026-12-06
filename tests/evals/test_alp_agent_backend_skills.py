@@ -1,4 +1,4 @@
-"""Tests for ALPAgentBackend skills_enabled / overlay_dir kwargs (Plan 2B)."""
+"""Tests for ALPAgentBackend skills_enabled / overlay_dir kwargs."""
 
 from __future__ import annotations
 

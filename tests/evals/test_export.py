@@ -30,7 +30,6 @@ def _make_traces(n=3):
                         output_tokens=50 + i * 5,
                         wall_clock_s=1.0 + i * 0.5,
                         gpu_energy_joules=5.0 + i,
-                        cost_usd=0.01,
                     ),
                 ],
                 total_wall_clock_s=1.0 + i * 0.5,
@@ -81,6 +80,10 @@ class TestExportSummaryJson:
         assert summary["totals"]["resolved"] == 2
         assert summary["totals"]["input_tokens"] > 0
         assert summary["totals"]["output_tokens"] > 0
+        assert summary["totals"]["total_tokens"] == (
+            summary["totals"]["input_tokens"] + summary["totals"]["output_tokens"]
+        )
+        assert "cost_usd" not in summary["totals"]
         assert summary["config"]["model"] == "test"
         assert "statistics" in summary
 
@@ -101,7 +104,6 @@ class TestExportSummaryJson:
             "total_tokens",
             "throughput_tokens_per_sec",
             "energy_per_token_joules",
-            "cost_usd",
             "turns",
             "tool_calls",
             "mbu_avg_pct",

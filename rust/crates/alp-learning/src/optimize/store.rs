@@ -42,7 +42,6 @@ CREATE TABLE IF NOT EXISTS trial_results (
     reasoning TEXT NOT NULL DEFAULT '',
     accuracy REAL NOT NULL DEFAULT 0.0,
     mean_latency_seconds REAL NOT NULL DEFAULT 0.0,
-    total_cost_usd REAL NOT NULL DEFAULT 0.0,
     total_energy_joules REAL NOT NULL DEFAULT 0.0,
     total_tokens INTEGER NOT NULL DEFAULT 0,
     samples_evaluated INTEGER NOT NULL DEFAULT 0,
@@ -65,10 +64,10 @@ INSERT OR REPLACE INTO optimization_runs (
 const INSERT_TRIAL: &str = "\
 INSERT OR REPLACE INTO trial_results (
     trial_id, run_id, config, reasoning, accuracy,
-    mean_latency_seconds, total_cost_usd, total_energy_joules,
+    mean_latency_seconds, total_energy_joules,
     total_tokens, samples_evaluated, analysis, failure_modes,
     created_at, sample_scores, structured_feedback, per_benchmark
-) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)";
+) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)";
 
 // ---------------------------------------------------------------------------
 // OptimizationStore
@@ -84,19 +83,18 @@ impl OptimizationStore {
     pub fn open(db_path: impl AsRef<Path>) -> Result<Self, OptimizeStoreError> {
         let conn = Connection::open(db_path.as_ref())
             .map_err(|e| OptimizeStoreError::Sqlite(e.to_string()))?;
-        conn.execute_batch("PRAGMA journal_mode=WAL;")
-            .map_err(|e| OptimizeStoreError::Sqlite(e.to_string()))?;
-        conn.execute_batch(CREATE_RUNS)
-            .map_err(|e| OptimizeStoreError::Sqlite(e.to_string()))?;
-        conn.execute_batch(CREATE_TRIALS)
-            .map_err(|e| OptimizeStoreError::Sqlite(e.to_string()))?;
-        Ok(Self { conn })
+        Self::with_connection(conn)
     }
 
     /// Create an in-memory store (useful for testing).
     pub fn in_memory() -> Result<Self, OptimizeStoreError> {
         let conn =
             Connection::open_in_memory().map_err(|e| OptimizeStoreError::Sqlite(e.to_string()))?;
+        Self::with_connection(conn)
+    }
+
+    /// Switch `conn` to WAL mode and create the tables it lacks.
+    fn with_connection(conn: Connection) -> Result<Self, OptimizeStoreError> {
         conn.execute_batch("PRAGMA journal_mode=WAL;")
             .map_err(|e| OptimizeStoreError::Sqlite(e.to_string()))?;
         conn.execute_batch(CREATE_RUNS)
@@ -253,7 +251,6 @@ impl OptimizationStore {
                     trial.config.reasoning,
                     trial.accuracy,
                     trial.mean_latency_seconds,
-                    trial.total_cost_usd,
                     trial.total_energy_joules,
                     trial.total_tokens,
                     trial.samples_evaluated,
@@ -275,7 +272,7 @@ impl OptimizationStore {
             .conn
             .prepare(
                 "SELECT trial_id, run_id, config, reasoning, accuracy, \
-                 mean_latency_seconds, total_cost_usd, total_energy_joules, \
+                 mean_latency_seconds, total_energy_joules, \
                  total_tokens, samples_evaluated, analysis, failure_modes, \
                  created_at, sample_scores, structured_feedback, per_benchmark \
                  FROM trial_results WHERE run_id = ?1 ORDER BY id",
@@ -370,16 +367,15 @@ fn row_to_trial(row: &rusqlite::Row<'_>) -> SqlResult<TrialResult> {
     let reasoning: String = row.get(3)?;
     let accuracy: f64 = row.get(4)?;
     let mean_latency: f64 = row.get(5)?;
-    let cost: f64 = row.get(6)?;
-    let energy: f64 = row.get(7)?;
-    let tokens: i64 = row.get(8)?;
-    let samples: i64 = row.get(9)?;
-    let analysis: String = row.get(10)?;
-    let failure_modes_raw: String = row.get(11)?;
-    // row index 12 = created_at
-    let sample_scores_raw: String = row.get(13)?;
-    let feedback_raw: String = row.get(14)?;
-    let per_benchmark_raw: String = row.get(15)?;
+    let energy: f64 = row.get(6)?;
+    let tokens: i64 = row.get(7)?;
+    let samples: i64 = row.get(8)?;
+    let analysis: String = row.get(9)?;
+    let failure_modes_raw: String = row.get(10)?;
+    // row index 11 = created_at
+    let sample_scores_raw: String = row.get(12)?;
+    let feedback_raw: String = row.get(13)?;
+    let per_benchmark_raw: String = row.get(14)?;
 
     let params: HashMap<String, serde_json::Value> =
         serde_json::from_str(&config_raw).unwrap_or_default();
@@ -405,7 +401,6 @@ fn row_to_trial(row: &rusqlite::Row<'_>) -> SqlResult<TrialResult> {
         config,
         accuracy,
         mean_latency_seconds: mean_latency,
-        total_cost_usd: cost,
         total_energy_joules: energy,
         total_tokens: tokens,
         samples_evaluated: samples,
@@ -478,14 +473,13 @@ mod tests {
                 trial_id: id.into(),
                 params: {
                     let mut m = HashMap::new();
-                    m.insert("intelligence.model".into(), serde_json::json!("qwen3:8b"));
+                    m.insert("intelligence.model".into(), serde_json::json!("qwen3.5:9b"));
                     m
                 },
                 reasoning: "test".into(),
             },
             accuracy,
             mean_latency_seconds: 1.0,
-            total_cost_usd: 0.01,
             total_energy_joules: 10.0,
             total_tokens: 100,
             samples_evaluated: 10,
@@ -640,7 +634,6 @@ mod tests {
             benchmark: "supergpqa".into(),
             accuracy: 0.7,
             mean_latency_seconds: 1.5,
-            total_cost_usd: 0.02,
             total_energy_joules: 20.0,
             total_tokens: 200,
             samples_evaluated: 20,
@@ -659,5 +652,42 @@ mod tests {
         assert_eq!(fb.target_primitive, "intelligence");
         assert_eq!(lt.per_benchmark.len(), 1);
         assert_eq!(lt.per_benchmark[0].benchmark, "supergpqa");
+    }
+
+    fn trial_columns(store: &OptimizationStore) -> Vec<String> {
+        let mut stmt = store
+            .conn
+            .prepare("PRAGMA table_info(trial_results)")
+            .unwrap();
+        stmt.query_map([], |row| row.get::<_, String>(1))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    #[test]
+    fn test_new_store_trial_columns() {
+        let store = OptimizationStore::in_memory().unwrap();
+        assert_eq!(
+            trial_columns(&store),
+            [
+                "id",
+                "trial_id",
+                "run_id",
+                "config",
+                "reasoning",
+                "accuracy",
+                "mean_latency_seconds",
+                "total_energy_joules",
+                "total_tokens",
+                "samples_evaluated",
+                "analysis",
+                "failure_modes",
+                "created_at",
+                "sample_scores",
+                "structured_feedback",
+                "per_benchmark",
+            ]
+        );
     }
 }

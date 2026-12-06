@@ -50,9 +50,9 @@ describe('disconnect confirmation', () => {
     expect(text).toContain('ALP deletes the messages it indexed from Slack');
   });
 
-  // Regression: Gmail OAuth and Gmail IMAP share the `gmail` source, and the
-  // server keeps it while the other one is connected. The dialog said the
-  // mail would be deleted.
+  // Gmail OAuth and Gmail IMAP share the `gmail` source, and the server keeps
+  // it while the other one is connected, so the dialog must not say the mail
+  // will be deleted.
   it.each([
     ['gmail_imap', 'an app password', 'Google OAuth'],
     ['gmail', 'Google OAuth', 'an app password'],

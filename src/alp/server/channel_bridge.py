@@ -353,7 +353,7 @@ class ChannelBridge:
             error = data.get("error", "unknown error")
             return f"Agent '{name}' error: {error}"
         if event.event_type == EventType.AGENT_BUDGET_EXCEEDED:
-            return f"Agent '{name}' hit budget limit."
+            return f"Agent '{name}' used up its token budget."
         if event.event_type == EventType.SCHEDULER_TASK_END:
             if data.get("success", True):
                 return f"Scheduled task '{name}' completed."

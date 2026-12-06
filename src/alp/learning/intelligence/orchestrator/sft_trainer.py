@@ -53,7 +53,7 @@ class OrchestratorSFTConfig:
     """Configuration for orchestrator SFT training."""
 
     # Model
-    model_name: str = "Qwen/Qwen3-1.7B"
+    model_name: str = "Qwen/Qwen3.5-2B"
     max_seq_length: int = 4096
 
     # Training

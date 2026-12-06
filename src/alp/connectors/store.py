@@ -21,19 +21,13 @@ from typing import Any
 
 from alp.core.events import EventType, get_event_bus
 from alp.core.registry import MemoryRegistry
-from alp.core.sqlite_migrations import (
-    Migration,
-    add_columns,
-    execute_all,
-    migrate,
-)
+from alp.core.sqlite_migrations import Migration, execute_all, migrate
 from alp.tools.storage._stubs import MemoryBackend, RetrievalResult
 
 # ---------------------------------------------------------------------------
 # DDL
 # ---------------------------------------------------------------------------
 
-# The original table. Later columns arrive through ``MIGRATIONS``.
 _CREATE_MAIN_TABLE = """
 CREATE TABLE IF NOT EXISTS knowledge_chunks (
     id            TEXT PRIMARY KEY,
@@ -49,7 +43,15 @@ CREATE TABLE IF NOT EXISTS knowledge_chunks (
     url           TEXT NOT NULL DEFAULT '',
     metadata      TEXT NOT NULL DEFAULT '{}',
     chunk_index   INTEGER NOT NULL DEFAULT 0,
-    created_at    REAL NOT NULL
+    created_at    REAL NOT NULL,
+    source_id     TEXT NOT NULL DEFAULT '',
+    participants_raw TEXT NOT NULL DEFAULT '[]',
+    channel       TEXT NOT NULL DEFAULT '',
+    embedding     BLOB,
+    embedding_model_version TEXT NOT NULL DEFAULT '',
+    content_hash  TEXT NOT NULL DEFAULT '',
+    deleted_at    REAL,
+    last_synced   REAL NOT NULL DEFAULT 0
 )
 """
 
@@ -95,48 +97,21 @@ _CREATE_INDEXES = (
     "CREATE INDEX IF NOT EXISTS idx_kc_timestamp ON knowledge_chunks(timestamp)",
     "CREATE INDEX IF NOT EXISTS idx_kc_thread_id ON knowledge_chunks(thread_id)",
     "CREATE INDEX IF NOT EXISTS idx_kc_doc_id ON knowledge_chunks(doc_id)",
-)
-
-# Provenance, sync and embedding columns (the "v1 schema" fields of
-# ``store()``), plus the indexes that need them.
-_V1_COLUMNS = (
-    ("source_id", "TEXT NOT NULL DEFAULT ''"),
-    ("participants_raw", "TEXT NOT NULL DEFAULT '[]'"),
-    ("channel", "TEXT NOT NULL DEFAULT ''"),
-    ("embedding", "BLOB"),
-    ("embedding_model_version", "TEXT NOT NULL DEFAULT ''"),
-    ("content_hash", "TEXT NOT NULL DEFAULT ''"),
-    ("deleted_at", "REAL"),
-    ("last_synced", "REAL NOT NULL DEFAULT 0"),
-)
-
-_CREATE_V1_INDEXES = (
     "CREATE INDEX IF NOT EXISTS idx_kc_source_id ON knowledge_chunks(source_id)",
     "CREATE INDEX IF NOT EXISTS idx_kc_content_hash ON knowledge_chunks(content_hash)",
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_kc_natural_key "
     "ON knowledge_chunks(source, source_id, chunk_index) WHERE source_id != ''",
 )
 
-
-def _add_v1_columns(conn: sqlite3.Connection) -> None:
-    add_columns("knowledge_chunks", _V1_COLUMNS)(conn)
-    execute_all(*_CREATE_V1_INDEXES)(conn)
-
-
 # Schema history, oldest first. Append new steps; never edit released ones
 # (see alp.core.sqlite_migrations).
 MIGRATIONS = (
     Migration(
         1,
-        "knowledge_chunks table, FTS5 index, sync triggers and filter indexes",
+        "knowledge_chunks table, FTS5 index, sync triggers and indexes",
         execute_all(
             _CREATE_MAIN_TABLE, _CREATE_FTS_TABLE, *_CREATE_TRIGGERS, *_CREATE_INDEXES
         ),
-    ),
-    Migration(
-        2,
-        "provenance, sync and embedding columns with their indexes",
-        _add_v1_columns,
     ),
 )
 
@@ -237,7 +212,7 @@ class KnowledgeStore(MemoryBackend):
         url: str | None = None,
         metadata: dict[str, Any] | None = None,
         chunk_index: int = 0,
-        # v1 schema additions
+        # Provenance, sync and embedding fields
         source_id: str = "",
         participants_raw: list[str] | None = None,
         channel: str | None = None,
@@ -452,10 +427,6 @@ class KnowledgeStore(MemoryBackend):
         results: list[RetrievalResult] = []
         for row in rows:
             meta = json.loads(row["metadata"]) if row["metadata"] else {}
-            # Ensure chunk_id is always present in metadata (backfill for
-            # rows stored before this field was added to combined_meta).
-            if "chunk_id" not in meta:
-                meta["chunk_id"] = row["id"]
             results.append(
                 RetrievalResult(
                     content=row["content"],

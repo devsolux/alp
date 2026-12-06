@@ -8,8 +8,6 @@ not config state).
 
 The wrapper shells out to ``git`` via ``subprocess`` rather than depending
 on a third-party library — keeps the dependency surface zero.
-
-See spec §7.4 and §7.6.
 """
 
 from __future__ import annotations
@@ -19,10 +17,8 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from alp.learning.spec_search.storage.paths import (
-    ConfigurationError,
-    _find_source_root,
-)
+from alp.core.paths import ConfigurationError
+from alp.learning.spec_search.storage.paths import _find_source_root
 
 logger = logging.getLogger(__name__)
 

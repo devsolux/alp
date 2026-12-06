@@ -79,8 +79,6 @@ class TextToSpeechTool(BaseTool):
             except Exception:
                 pass
         backend_key = backend_key or "cartesia"
-        _ALIASES = {"openai": "openai_tts"}
-        backend_key = _ALIASES.get(backend_key, backend_key)
         output_dir = params.get("output_dir", "")
         # Read speed without a falsy default so "the caller did not set speed"
         # stays distinct from a real value. Note 0 is a legitimate value and

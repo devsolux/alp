@@ -15,7 +15,7 @@ class TestTraceMeta:
             trace_id="trace-001",
             query="What is 2+2?",
             agent="simple",
-            model="qwen2.5-coder:7b",
+            model="qwen3.5:9b",
             outcome="success",
             feedback=0.8,
             started_at=1712534400.0,
@@ -30,7 +30,7 @@ class TestTraceMeta:
             trace_id="trace-002",
             query="test",
             agent="simple",
-            model="qwen2.5-coder:7b",
+            model="qwen3.5:9b",
             outcome=None,
             feedback=None,
             started_at=1712534400.0,
@@ -82,10 +82,9 @@ class TestTeacherRun:
             task_id="task-001",
             output="Quantum computing is...",
             reasoning="I approached this by...",
-            cost_usd=0.05,
             tokens_used=500,
         )
-        assert run.cost_usd == 0.05
+        assert run.tokens_used == 500
 
 
 class TestComparisonResult:
@@ -151,7 +150,6 @@ class TestToolCallRecord:
             args={"limit": 10},
             result="[...]",
             latency_ms=42.5,
-            cost_usd=0.0,
         )
         assert record.tool == "list_traces"
         assert record.latency_ms == 42.5
@@ -165,9 +163,7 @@ class TestToolCallRecord:
             args={"trace_id": "t1"},
             result="trace data",
             latency_ms=10.0,
-            cost_usd=0.01,
         )
         d = record.to_jsonl_dict()
         assert d["tool"] == "get_trace"
         assert d["timestamp"] == "2026-04-09T03:00:00+00:00"
-        assert d["cost_usd"] == 0.01

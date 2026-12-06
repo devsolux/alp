@@ -1,9 +1,5 @@
 # src/alp/mining/_docker.py
-"""Pearl Docker container orchestration.
-
-See spec ``docs/design/2026-05-05-vllm-pearl-mining-integration-design.md``
-section 7 for the design.
-"""
+"""Pearl Docker container orchestration."""
 
 from __future__ import annotations
 
@@ -80,7 +76,7 @@ class PearlDockerLauncher:
     def ensure_image(self, tag: str) -> str:
         """Resolve ``tag`` to a usable local image, building if necessary.
 
-        Selection order (see spec §7.2):
+        Selection order:
         1. Image present locally → use it.
         2. Image pullable from a registry → pull and use.
         3. ``tag`` matches ALP's default → clone Pearl + ``docker build``.
@@ -151,7 +147,7 @@ class PearlDockerLauncher:
         else:
             # Fresh clone. Note: --branch accepts both branches and tags but
             # not arbitrary SHAs; for a SHA-pinned ref we'd need to clone +
-            # then check out. For v1's ``main`` default, --branch is fine.
+            # then check out. For a branch or tag ref, --branch is fine.
             self._git(
                 "clone",
                 "--branch",

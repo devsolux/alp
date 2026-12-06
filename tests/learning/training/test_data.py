@@ -17,7 +17,7 @@ def _make_trace(
     *,
     query: str = "Hello world",
     agent: str = "simple",
-    model: str = "qwen3:8b",
+    model: str = "qwen3.5:9b",
     engine: str = "ollama",
     result: str = "Hi there!",
     feedback: float | None = 0.9,
@@ -107,7 +107,7 @@ class TestExtractSFTPairs:
         assert p0["input"] == "Write a hello world in Python"
         assert p0["output"] == "print('hello')"
         assert "query_class" in p0
-        assert p0["model"] == "qwen3:8b"
+        assert p0["model"] == "qwen3.5:9b"
         assert p0["feedback"] == 0.9
 
     def test_deduplication(self) -> None:
@@ -147,7 +147,7 @@ class TestExtractRoutingPairs:
                 model="codellama:7b",
                 feedback=0.85,
             ),
-            _make_trace(query="def bar(): return 1", model="qwen3:8b", feedback=0.7),
+            _make_trace(query="def bar(): return 1", model="qwen3.5:9b", feedback=0.7),
         ]
         store = FakeTraceStore(traces)
         miner = TrainingDataMiner(store, min_quality=0.7)
@@ -158,7 +158,7 @@ class TestExtractRoutingPairs:
         assert code_entry["best_model"] == "codellama:7b"
         assert code_entry["sample_count"] == 3
         assert "codellama:7b" in code_entry["all_models"]
-        assert "qwen3:8b" in code_entry["all_models"]
+        assert "qwen3.5:9b" in code_entry["all_models"]
 
 
 class TestExtractAgentConfigPairs:

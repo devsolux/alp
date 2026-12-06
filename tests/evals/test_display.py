@@ -8,7 +8,6 @@ from pathlib import Path
 from rich.console import Console
 
 from alp.evals.core.display import (
-    print_banner,
     print_completion,
     print_metrics_table,
     print_run_header,
@@ -30,14 +29,15 @@ def _make_summary(**overrides) -> RunSummary:
         benchmark="supergpqa",
         category="reasoning",
         backend="alp-direct",
-        model="qwen3:8b",
+        model="qwen3.5:9b",
         total_samples=50,
         scored_samples=48,
         correct=36,
         accuracy=0.75,
         errors=2,
         mean_latency_seconds=1.23,
-        total_cost_usd=0.05,
+        total_input_tokens=12_000,
+        total_output_tokens=3_400,
     )
     defaults.update(overrides)
     return RunSummary(**defaults)
@@ -58,20 +58,6 @@ def _make_metric_stats(**kw) -> MetricStats:
     return MetricStats(**defaults)
 
 
-class TestPrintBanner:
-    def test_produces_output(self):
-        console, buf = _make_console()
-        print_banner(console)
-        output = buf.getvalue()
-        assert "ALP" in output or "___" in output
-
-    def test_contains_version(self):
-        console, buf = _make_console()
-        print_banner(console)
-        output = buf.getvalue()
-        assert "v1.8" in output
-
-
 class TestPrintSection:
     def test_produces_rule(self):
         console, buf = _make_console()
@@ -86,14 +72,14 @@ class TestPrintRunHeader:
         print_run_header(
             console,
             benchmark="supergpqa",
-            model="qwen3:8b",
+            model="qwen3.5:9b",
             backend="alp-direct",
             samples=50,
             workers=4,
         )
         output = buf.getvalue()
         assert "supergpqa" in output
-        assert "qwen3:8b" in output
+        assert "qwen3.5:9b" in output
         assert "50" in output
 
     def test_shows_warmup_when_nonzero(self):
@@ -101,7 +87,7 @@ class TestPrintRunHeader:
         print_run_header(
             console,
             benchmark="supergpqa",
-            model="qwen3:8b",
+            model="qwen3.5:9b",
             backend="alp-direct",
             samples=50,
             workers=4,
@@ -160,6 +146,9 @@ class TestPrintMetricsTable:
         output = buf.getvalue()
         # Should still show headline stats
         assert "0.75" in output
+        assert "Tokens" in output
+        assert "Cost" not in output
+        assert "$" not in output
 
 
 class TestPrintSubjectTable:
@@ -179,8 +168,8 @@ class TestPrintSubjectTable:
 class TestPrintSuiteSummary:
     def test_multiple_summaries(self):
         summaries = [
-            _make_summary(benchmark="supergpqa", model="qwen3:8b"),
-            _make_summary(benchmark="gaia", model="qwen3:8b", accuracy=0.60),
+            _make_summary(benchmark="supergpqa", model="qwen3.5:9b"),
+            _make_summary(benchmark="gaia", model="qwen3.5:9b", accuracy=0.60),
         ]
         console, buf = _make_console()
         print_suite_summary(console, summaries, suite_name="test-suite")
@@ -188,6 +177,8 @@ class TestPrintSuiteSummary:
         assert "test-suite" in output
         assert "supergpqa" in output
         assert "gaia" in output
+        assert "Tokens" in output
+        assert "Cost" not in output
 
 
 class TestPrintCompletion:
@@ -198,7 +189,7 @@ class TestPrintCompletion:
             console,
             summary,
             output_path=Path("results/test.jsonl"),
-            traces_dir=Path("results/traces/supergpqa_qwen3-8b"),
+            traces_dir=Path("results/traces/supergpqa_qwen3.5-9b"),
         )
         output = buf.getvalue()
         # Path renders with the platform separator (``\`` on Windows).

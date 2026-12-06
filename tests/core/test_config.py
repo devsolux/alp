@@ -6,6 +6,8 @@ import logging
 import tomllib
 from pathlib import Path
 
+import pytest
+
 from alp.core.config import (
     AgentConfig,
     ALPConfig,
@@ -542,35 +544,31 @@ def test_mining_config_solo_parsed(tmp_path):
     assert cfg.mining.wallet_address == "prl1qexampleaddress"
     assert isinstance(cfg.mining.submit_target, SoloTarget)
     assert cfg.mining.submit_target.pearld_rpc_url == "http://localhost:44107"
-    assert cfg.mining.fee_bps == 0
     assert cfg.mining.extra["model"] == "pearl-ai/Llama-3.3-70B-Instruct-pearl"
 
 
-def test_mining_config_pool_parsed_as_pool_target(tmp_path):
-    from pathlib import Path
-
+def test_mining_config_rejects_a_target_other_than_solo(tmp_path):
     from alp.core.config import load_config
-    from alp.mining._stubs import PoolTarget
 
-    src = Path(__file__).parent.parent / "mining" / "fixtures" / "config_pool_v2.toml"
     target = tmp_path / "config.toml"
-    target.write_text(src.read_text())
-    cfg = load_config(target)
-    assert isinstance(cfg.mining.submit_target, PoolTarget)
-    assert cfg.mining.submit_target.url == "https://pool.alp.ai/submit"
+    target.write_text(
+        '[mining]\nprovider = "vllm-pearl"\nwallet_address = "prl1qexample"\n'
+        'submit_target = "pool:https://pool.example/submit"\n'
+    )
+    with pytest.raises(ValueError, match="submit_target must be 'solo'"):
+        load_config(target)
 
 
 class TestUnknownConfigKeys:
-    def test_removed_keys_are_reported(self, tmp_path: Path, caplog) -> None:
+    def test_unknown_keys_are_reported(self, tmp_path: Path, caplog) -> None:
         toml_file = tmp_path / "config.toml"
         toml_file.write_text(
-            '[memory]\nenabled = true\n\n[engine]\nollama_host = "http://old:11434"\n'
+            '[no_such_section]\nenabled = true\n\n[engine]\nno_such_key = "x"\n'
         )
         with caplog.at_level(logging.WARNING, logger="alp.core.config"):
-            cfg = load_config(toml_file)
-        assert "'memory'" in caplog.text
-        assert "'engine.ollama_host'" in caplog.text
-        assert cfg.tools.storage.enabled is False
+            load_config(toml_file)
+        assert "'no_such_section'" in caplog.text
+        assert "'engine.no_such_key'" in caplog.text
 
     def test_raw_read_keys_are_not_reported(self, tmp_path: Path, caplog) -> None:
         toml_file = tmp_path / "config.toml"

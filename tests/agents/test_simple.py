@@ -84,7 +84,7 @@ class TestSimpleAgent:
         event_types = [e.event_type for e in bus.history]
         assert EventType.AGENT_TURN_START in event_types
         assert EventType.AGENT_TURN_END in event_types
-        # INFERENCE_START/END are now published by InstrumentedEngine,
+        # INFERENCE_START/END are published by InstrumentedEngine,
         # not by agents directly
 
     def test_turn_start_event_data(self):
@@ -134,7 +134,7 @@ class TestSimpleAgent:
 
     def test_model_passthrough(self):
         engine = _make_mock_engine()
-        agent = SimpleAgent(engine, "qwen3:8b")
+        agent = SimpleAgent(engine, "qwen3.5:9b")
         agent.run("Hello")
         call_kwargs = engine.generate.call_args[1]
-        assert call_kwargs["model"] == "qwen3:8b"
+        assert call_kwargs["model"] == "qwen3.5:9b"

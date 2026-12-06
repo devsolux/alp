@@ -1,4 +1,4 @@
-"""SkillOverlay — sidecar storage for optimization output (Plan 2A).
+"""SkillOverlay — sidecar storage for optimization output.
 
 Optimization results from DSPy/GEPA are written to
 ``~/.alp/learning/skills/<skill-name>/optimized.toml``.  This module

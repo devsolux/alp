@@ -51,13 +51,13 @@ def run_slack_daemon(
     from slack_bolt.adapter.socket_mode import SocketModeHandler
 
     from alp.agents.deep_research import DeepResearchAgent
+    from alp.agents.tool_resolver import (
+        build_deep_research_tools,
+    )
     from alp.core.config import load_config
     from alp.core.events import EventBus
     from alp.engine.ollama import OllamaEngine
     from alp.security import setup_security
-    from alp.server.agent_manager_routes import (
-        _build_deep_research_tools,
-    )
 
     # Write PID
     pid_path = Path(_PID_FILE)
@@ -69,7 +69,7 @@ def run_slack_daemon(
     bus = EventBus(record_history=False)
     security = setup_security(config, OllamaEngine(), bus)
     engine = security.engine
-    tools = _build_deep_research_tools(engine=engine, model=model)
+    tools = build_deep_research_tools(engine=engine, model=model)
     agent = DeepResearchAgent(
         engine=engine,
         model=model,

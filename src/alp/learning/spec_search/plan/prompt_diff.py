@@ -4,8 +4,6 @@ Handles the PATCH_SYSTEM_PROMPT → REPLACE_SYSTEM_PROMPT downgrade logic.
 When the teacher proposes a PATCH edit, the planner checks if the diff
 would change more than 50% of lines. If so, it downgrades to a full
 REPLACE so the user sees the complete new prompt in the review queue.
-
-See spec §6.3.
 """
 
 from __future__ import annotations

@@ -190,7 +190,7 @@ mod tests {
             trace_id: "test123".into(),
             query: "What is 2+2?".into(),
             agent: "simple".into(),
-            model: "qwen3:8b".into(),
+            model: "qwen3.5:9b".into(),
             result: "4".into(),
             ..Default::default()
         };

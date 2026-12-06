@@ -1,4 +1,4 @@
-"""End-to-end integration test for skill trace tagging (Plan 2A C1 fix).
+"""End-to-end integration test for skill trace tagging.
 
 Verifies the full flow:
     SkillTool.execute()
@@ -137,13 +137,12 @@ class _TaintingTool(BaseTool):
 
 
 class TestEventMetadataIsJsonSafe:
-    """Plan 2B regression: TOOL_CALL_END payload metadata must be JSON
-    serializable so the trace store can persist it without crashing.
+    """TOOL_CALL_END payload metadata must be JSON serializable so the
+    trace store can persist it without crashing.
 
-    Bug surfaced by Plan 2B Task 11 smoke test, where every PinchBench
-    task failed with `Object of type TaintSet is not JSON serializable`
-    because ToolExecutor was passing through the internal `_taint` key
-    that the security auto-detect adds.
+    ToolExecutor must not pass through the internal `_taint` key that the
+    security auto-detect adds: a `TaintSet` there fails every PinchBench
+    task with `Object of type TaintSet is not JSON serializable`.
     """
 
     def test_event_metadata_excludes_non_json_objects(self):

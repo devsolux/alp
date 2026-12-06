@@ -2,7 +2,7 @@
 
 The repository's `render.yaml` is a minimal Render Blueprint for the
 ALP API server. It builds `deploy/docker/Dockerfile`, binds the server to
-Render's default web-service port (`10000`), and uses OpenAI's `gpt-4o-mini`
+Render's default web-service port (`10000`), and uses OpenAI's `gpt-6-luna`
 through the cloud engine.
 
 ## Create the service

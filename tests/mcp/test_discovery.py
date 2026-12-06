@@ -54,7 +54,7 @@ class TestDiscoverHTTPServer:
         cfg = {"name": "ha-mcp", "url": "http://172.16.3.1:9583/mcp"}
         result = builder._discover_external_mcp(cfg)
 
-        # token=None is now forwarded explicitly (#461) so authenticated
+        # token=None is forwarded explicitly (#461) so authenticated
         # MCP servers can use it; missing config field → None → no header.
         mock_transport_cls.assert_called_once_with(
             url="http://172.16.3.1:9583/mcp", token=None

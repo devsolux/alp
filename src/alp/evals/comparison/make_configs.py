@@ -97,7 +97,7 @@ BENCHMARKS: dict[str, dict[str, object]] = {
     },
 }
 
-DEFAULT_JUDGE_MODEL = "gpt-5-mini-2025-08-07"
+DEFAULT_JUDGE_MODEL = "gpt-6.1-terra"
 
 
 def _template_path() -> Path:

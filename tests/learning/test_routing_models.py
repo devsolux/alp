@@ -14,19 +14,19 @@ from alp.learning.routing.router import (
 # New local model keys for testing
 NEW_LOCAL_MODELS = [
     "gpt-oss:120b",  # 117B total, 5.1B active, MoE
-    "qwen3:8b",  # 8.2B, dense
+    "qwen3.5:9b",  # 9B, dense
     "glm-4.7-flash",  # 30B total, 3.0B active, MoE
     "trinity-mini",  # 26B total, 3.0B active, MoE
 ]
 
 # Cloud model keys
 CLOUD_MODELS = [
-    "gpt-5-mini",
+    "gpt-6.1-terra",
     "claude-opus-4-6",
     "claude-sonnet-4-6",
     "claude-haiku-4-5",
-    "gemini-2.5-pro",
-    "gemini-3-flash",
+    "gemini-4-carbon",
+    "gemini-3.8-flash",
 ]
 
 
@@ -45,7 +45,7 @@ class TestRouterWithNewModels:
         )
         ctx = RoutingContext(query="hi", query_length=2)
         selected = router.select_model(ctx)
-        assert selected == "qwen3:8b"
+        assert selected == "qwen3.5:9b"
 
     def test_code_query_routes_to_largest(self) -> None:
         _setup_models()
@@ -85,7 +85,7 @@ class TestRouterWithNewModels:
 
     def test_unknown_cloud_model_escalates_over_known_local(self) -> None:
         _setup_models()
-        router = HeuristicRouter(available_models=["qwen3:8b", "gpt-5-mini"])
+        router = HeuristicRouter(available_models=["qwen3.5:9b", "gpt-6.1-terra"])
         ctx = RoutingContext(
             query="prove this carefully",
             query_length=20,
@@ -93,7 +93,7 @@ class TestRouterWithNewModels:
             complexity_score=0.4,
         )
 
-        assert router.select_model(ctx) == "gpt-5-mini"
+        assert router.select_model(ctx) == "gpt-6.1-terra"
 
     def test_high_complexity_routes_to_largest(self) -> None:
         _setup_models()
@@ -116,7 +116,7 @@ class TestRouterWithNewModels:
             urgency=0.9,
         )
         selected = router.select_model(ctx)
-        assert selected == "qwen3:8b"
+        assert selected == "qwen3.5:9b"
 
     def test_reasoning_query_routes_to_largest(self) -> None:
         _setup_models()
@@ -168,10 +168,10 @@ class TestRouterCloudFallback:
     def test_empty_models_returns_fallback(self) -> None:
         router = HeuristicRouter(
             available_models=[],
-            fallback_model="gpt-5-mini",
+            fallback_model="gpt-6.1-terra",
         )
         ctx = RoutingContext(query="hello", query_length=5)
-        assert router.select_model(ctx) == "gpt-5-mini"
+        assert router.select_model(ctx) == "gpt-6.1-terra"
 
 
 class TestRouterParameterized:
@@ -204,7 +204,7 @@ class TestRouterParameterized:
         if expected_is_largest:
             assert selected == "gpt-oss:120b"
         else:
-            assert selected == "qwen3:8b"
+            assert selected == "qwen3.5:9b"
 
     @pytest.mark.parametrize("model_id", NEW_LOCAL_MODELS)
     def test_single_model_always_returns_it(
@@ -234,4 +234,4 @@ class TestRouterParameterized:
             has_math=True,
             urgency=urgency,
         )
-        assert router.select_model(ctx) == "qwen3:8b"
+        assert router.select_model(ctx) == "qwen3.5:9b"

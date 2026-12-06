@@ -21,14 +21,19 @@ pub const GPU_PEAK_TFLOPS: &[(&str, f64)] = &[
 
 /// Approximate parameter counts (billions) for common models.
 pub const MODEL_PARAMS: &[(&str, f64)] = &[
-    ("qwen3:8b", 8.0),
+    ("qwen3.5:9b", 9.0),
+    ("qwen3.5:0.8b", 0.8),
+    ("qwen3.5:2b", 2.0),
+    ("qwen3.5:4b", 4.0),
+    ("qwen3.8:27b", 27.0),
+    // Mixture-of-experts models count their active parameters (35B-A3B).
+    ("qwen3.6:35b", 3.0),
+    ("qwen4:35b-a3b", 3.0),
     ("llama-3.1-70b", 70.0),
     ("llama-3.1-8b", 8.0),
     ("mistral-7b", 7.0),
     ("mixtral-8x7b", 47.0),
-    ("gpt-4o", 200.0),
     ("claude-opus", 137.0),
-    ("gemini-pro", 137.0),
 ];
 
 /// Look up a value in a `&[(&str, f64)]` table using case-insensitive substring matching.
@@ -130,11 +135,11 @@ mod tests {
 
     #[test]
     fn estimate_flops_known_model() {
-        let (total, per_token) = estimate_flops("qwen3:8b", 100, 50);
-        // 2 * 8e9 * 150 = 2.4e12
-        assert!((total - 2.4e12).abs() < 1e3);
-        // 2 * 8e9 = 16e9
-        assert!((per_token - 16e9).abs() < 1e3);
+        let (total, per_token) = estimate_flops("qwen3.5:9b", 100, 50);
+        // 2 * 9e9 * 150 = 2.7e12
+        assert!((total - 2.7e12).abs() < 1e3);
+        // 2 * 9e9 = 18e9
+        assert!((per_token - 18e9).abs() < 1e3);
     }
 
     #[test]
@@ -146,7 +151,7 @@ mod tests {
 
     #[test]
     fn estimate_flops_zero_tokens() {
-        let (total, per_token) = estimate_flops("qwen3:8b", 0, 0);
+        let (total, per_token) = estimate_flops("qwen3.5:9b", 0, 0);
         assert_eq!(total, 0.0);
         assert_eq!(per_token, 0.0);
     }

@@ -53,8 +53,8 @@ class TestInitDigestEncoding:
             mock.patch("alp.cli.init_cmd.DEFAULT_CONFIG_PATH", config_path),
             mock.patch("alp.cli.init_cmd.PrivacyScanner"),
             # Emulate Windows' non-UTF default locale on every platform. Any
-            # init-path read/write that omits encoding now uses cp1252 and the
-            # box-drawing rule raises exactly the original Unicode error.
+            # init-path read/write that omits encoding uses cp1252 and the
+            # box-drawing rule raises a UnicodeError.
             mock.patch.object(Path, "read_text", _cp1252_read_text),
             mock.patch.object(Path, "write_text", _cp1252_write_text),
         ):

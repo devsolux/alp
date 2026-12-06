@@ -16,7 +16,6 @@ def _make_engine_response(content: str, tool_calls: list | None = None) -> dict:
         "content": content,
         "finish_reason": "stop" if not tool_calls else "tool_calls",
         "usage": {"prompt_tokens": 100, "completion_tokens": 200, "total_tokens": 300},
-        "cost_usd": 0.02,
     }
     if tool_calls:
         resp["tool_calls"] = tool_calls
@@ -173,7 +172,7 @@ class TestDiagnosisRunner:
         record = json.loads(lines[0])
         assert "tool" in record
 
-    def test_returns_cost(self, tmp_path: Path) -> None:
+    def test_returns_teacher_tokens(self, tmp_path: Path) -> None:
         from alp.learning.spec_search.diagnose.runner import (
             DiagnosisRunner,
         )
@@ -200,7 +199,7 @@ class TestDiagnosisRunner:
         (tmp_path / "config.toml").write_text("[learning]\n")
 
         result = runner.run()
-        assert result.cost_usd >= 0.0
+        assert result.tokens == 300
 
     def test_handles_no_clusters_in_output(self, tmp_path: Path) -> None:
         from alp.learning.spec_search.diagnose.runner import (

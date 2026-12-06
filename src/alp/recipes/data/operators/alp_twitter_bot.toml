@@ -5,7 +5,7 @@ description = "Reactive Twitter bot for @ALPAI — answers questions, creates Gi
 version = "0.1.0"
 
 [intelligence]
-model = "qwen3:32b"
+model = "qwen3.6:35b"
 
 [engine]
 key = "ollama"

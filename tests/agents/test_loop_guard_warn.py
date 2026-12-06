@@ -71,8 +71,8 @@ def test_default_behavior_unchanged():
 
 def test_python_identical_calls_warn_once_then_block():
     """Regression: reasons embed a running counter, so keying the warning on
-    the raw reason made every repeat look like a new cycle and the guard never
-    blocked. One warning per loop, then block."""
+    the raw reason would make every repeat look like a new cycle and the guard
+    would never block. One warning per loop, then block."""
     config = LoopGuardConfig(
         enabled=True,
         max_identical_calls=3,

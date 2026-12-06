@@ -68,8 +68,8 @@ mod tests {
 
     #[test]
     fn test_heuristic_default() {
-        let router = HeuristicRouter::new("qwen3:8b".into(), None, None, None);
+        let router = HeuristicRouter::new("qwen3.5:9b".into(), None, None, None);
         let ctx = RoutingContext::default();
-        assert_eq!(router.select_model(&ctx), "qwen3:8b");
+        assert_eq!(router.select_model(&ctx), "qwen3.5:9b");
     }
 }

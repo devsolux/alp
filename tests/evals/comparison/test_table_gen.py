@@ -183,7 +183,7 @@ class TestT2Builder:
                 ("energy_joules_per_query", 100.0),
                 ("input_tokens_per_query", 1000),
                 ("output_tokens_per_query", 200),
-                ("cost_usd_per_query", 0.001),
+                ("total_tokens_per_query", 1200),
             ]:
                 rows.append(
                     {
@@ -203,6 +203,8 @@ class TestT2Builder:
         assert "\\begin{tabular}" in fragment
         assert "Latency" in fragment or "latency" in fragment
         assert "Energy" in fragment or "energy" in fragment
+        assert "Total tok" in fragment
+        assert "\\$" not in fragment
 
 
 class TestT3to7Builders:
@@ -225,7 +227,7 @@ class TestT3to7Builders:
                     "energy_joules_per_query",
                     "input_tokens_per_query",
                     "output_tokens_per_query",
-                    "cost_usd_per_query",
+                    "total_tokens_per_query",
                 ]:
                     rows.append(
                         {

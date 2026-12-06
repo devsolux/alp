@@ -2,8 +2,6 @@
 
 Runs the personal benchmark via a provided scorer callable, compares
 before/after snapshots, and decides accept/reject based on thresholds.
-
-See spec §7.3.
 """
 
 from __future__ import annotations

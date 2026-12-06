@@ -423,7 +423,7 @@ def test_available_sources_override_appears_in_prompt(
     sys_content = engine.calls[0]["messages"][0].content
     # The connected-sources blurb is interpolated verbatim.
     assert "gmail, slack, granola" in sys_content
-    # And the prompt no longer hard-codes a static "Valid IDs include..."
+    # And the prompt does not hard-code a static "Valid IDs include..."
     # enumeration of unconnected sources — those that aren't in the
     # available_sources list shouldn't appear in any *listing*. (Rule 4a
     # still uses Notion as a *narrative example* of how to handle an

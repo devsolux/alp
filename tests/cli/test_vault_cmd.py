@@ -84,9 +84,9 @@ class TestVaultIntegrity:
         )
 
     def test_set_with_missing_key_keeps_existing_vault(self, tmp_path: Path) -> None:
-        # _load_vault() used to swallow the decryption failure and return {},
-        # and _get_or_create_key() minted a fresh key, so the next ``set``
-        # replaced every stored secret with the single new entry.
+        # A swallowed decryption failure plus a freshly minted key would let
+        # the next ``set`` replace every stored secret with the single new
+        # entry.
         pytest.importorskip("cryptography")
         vault_patch, key_patch, dir_patch = self._patched(tmp_path)
         runner = CliRunner()

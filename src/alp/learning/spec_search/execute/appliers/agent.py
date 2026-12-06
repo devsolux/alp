@@ -1,7 +1,4 @@
-"""Agent-pillar appliers: prompts, class, params, few-shot.
-
-See spec §4.1 op semantics for agent ops.
-"""
+"""Agent-pillar appliers: prompts, class, params, few-shot."""
 
 from __future__ import annotations
 

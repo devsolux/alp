@@ -67,10 +67,9 @@ describe('chat engine telemetry', () => {
 });
 
 describe('audioFromCompletionChunk', () => {
-  // Regression: the desktop UI used to ask /api/digest after every reply and
-  // attach the digest player whenever one existed. That is a question about
-  // the server, not about this answer, so once the morning digest had written
-  // a .wav every ordinary chat reply grew an audio player for it.
+  // Audio comes from the completion that produced it. Asking /api/digest
+  // after every reply is a question about the server, not about this answer,
+  // and would give every ordinary reply the digest's audio player.
   it('reads audio from the completion that produced it', () => {
     expect(
       audioFromCompletionChunk({ audio: { url: '/api/digest/audio' } }),

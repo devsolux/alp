@@ -13,10 +13,10 @@ import pytest
 
 pytest.importorskip("fastapi")  # agent_manager_routes imports FastAPI at module load
 
+from alp.agents.tool_resolver import instantiate_registered_tool  # noqa: E402
 from alp.core.types import Role  # noqa: E402
 from alp.server.agent_manager_routes import (  # noqa: E402
     _build_managed_system_prompt,
-    _instantiate_managed_tool,
     _replay_history_messages,
     _sampler_kwargs,
 )
@@ -136,40 +136,36 @@ class TestInstantiateManagedTool:
 
     def test_memory_tool_gets_backend(self):
         backend = object()
-        app_state = SimpleNamespace(
-            memory_backend=backend, config=None, channel_bridge=None
-        )
-        tool = _instantiate_managed_tool(
-            _FakeTool, "memory_store", engine=object(), model="m", app_state=app_state
+        tool = instantiate_registered_tool(
+            _FakeTool,
+            "memory_store",
+            engine=object(),
+            model="m",
+            memory_backend=backend,
         )
         assert tool.kwargs == {"backend": backend}
 
     def test_llm_tool_gets_engine_and_model(self):
         engine = object()
-        app_state = SimpleNamespace(
-            memory_backend=None, config=None, channel_bridge=None
-        )
-        tool = _instantiate_managed_tool(
-            _FakeTool, "llm", engine=engine, model="qwen", app_state=app_state
+        tool = instantiate_registered_tool(
+            _FakeTool, "llm", engine=engine, model="qwen"
         )
         assert tool.kwargs == {"engine": engine, "model": "qwen"}
 
     def test_channel_tool_gets_channel(self):
         bridge = object()
-        app_state = SimpleNamespace(
-            memory_backend=None, config=None, channel_bridge=bridge
-        )
-        tool = _instantiate_managed_tool(
-            _FakeTool, "channel_send", engine=object(), model="m", app_state=app_state
+        tool = instantiate_registered_tool(
+            _FakeTool,
+            "channel_send",
+            engine=object(),
+            model="m",
+            channel_backend=bridge,
         )
         assert tool.kwargs == {"channel": bridge}
 
     def test_plain_tool_gets_no_injection(self):
-        app_state = SimpleNamespace(
-            memory_backend=None, config=None, channel_bridge=None
-        )
-        tool = _instantiate_managed_tool(
-            _FakeTool, "calculator", engine=object(), model="m", app_state=app_state
+        tool = instantiate_registered_tool(
+            _FakeTool, "calculator", engine=object(), model="m"
         )
         assert tool.kwargs == {}
 

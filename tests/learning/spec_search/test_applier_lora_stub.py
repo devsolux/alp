@@ -20,8 +20,8 @@ def _make_lora_edit() -> Edit:
         id="edit-lora",
         pillar=EditPillar.INTELLIGENCE,
         op=EditOp.LORA_FINETUNE,
-        target="models.qwen2.5-coder:7b",
-        payload={"target_model": "qwen2.5-coder:7b", "data_source": "trace_filter:*"},
+        target="models.qwen3.5:9b",
+        payload={"target_model": "qwen3.5:9b", "data_source": "trace_filter:*"},
         rationale="Fine-tune for math",
         expected_improvement="cluster-001",
         risk_tier=EditRiskTier.MANUAL,
@@ -40,7 +40,7 @@ class TestLoraStubApplier:
         ctx = ApplyContext(alp_home=tmp_path, session_id="s1")
         result = applier.validate(_make_lora_edit(), ctx)
         assert not result.ok
-        assert "v2" in result.reason.lower() or "deferred" in result.reason.lower()
+        assert "proposed only" in result.reason.lower()
 
     def test_apply_raises_not_implemented(self, tmp_path: Path) -> None:
         from alp.learning.spec_search.execute.appliers.lora_stub import (
@@ -49,5 +49,5 @@ class TestLoraStubApplier:
 
         applier = LoraStubApplier()
         ctx = ApplyContext(alp_home=tmp_path, session_id="s1")
-        with pytest.raises(NotImplementedError, match="deferred to v2"):
+        with pytest.raises(NotImplementedError, match="proposed only"):
             applier.apply(_make_lora_edit(), ctx)

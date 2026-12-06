@@ -25,7 +25,7 @@ ephemeral.
 The server reads defaults from `~/.alp/config.toml` and auto-detects available engines and models. Override any option via CLI flags:
 
 ```bash
-alp serve --host 0.0.0.0 --port 8000 --engine ollama --model qwen3:8b --agent orchestrator
+alp serve --host 0.0.0.0 --port 8000 --engine ollama --model qwen3.5:9b --agent orchestrator
 ```
 
 ### CLI Options
@@ -43,7 +43,7 @@ On startup, the server prints a summary:
 ```
 Starting ALP API server
   Engine: ollama
-  Model:  qwen3:8b
+  Model:  qwen3.5:9b
   Agent:  orchestrator
   URL:    http://0.0.0.0:8000
 ```
@@ -61,7 +61,7 @@ The primary endpoint for generating chat completions. Accepts the same request f
 
 ```json
 {
-  "model": "qwen3:8b",
+  "model": "qwen3.5:9b",
   "messages": [
     {"role": "system", "content": "You are a helpful assistant."},
     {"role": "user", "content": "What is the capital of France?"}
@@ -99,7 +99,7 @@ Each message object:
   "id": "chatcmpl-abc123def456",
   "object": "chat.completion",
   "created": 1740100800,
-  "model": "qwen3:8b",
+  "model": "qwen3.5:9b",
   "choices": [
     {
       "index": 0,
@@ -160,7 +160,7 @@ Lists all models available on the configured inference engine.
   "object": "list",
   "data": [
     {
-      "id": "qwen3:8b",
+      "id": "qwen3.5:9b",
       "object": "model",
       "created": 1740100800,
       "owned_by": "alp",
@@ -189,19 +189,62 @@ Lists all models available on the configured inference engine.
 A NIM model is `local` when `NIM_HOST` is a loopback or private-network address, or a `.local`
 name, and `cloud` otherwise. The default host, `https://integrate.api.nvidia.com`, is `cloud`.
 
+### `GET /v1/cloud/models`
+
+Lists each cloud provider's chat models, for a model picker. The model picker's Cloud tab and
+the desktop overlay use it.
+
+```json
+{
+  "providers": [
+    {
+      "id": "anthropic",
+      "name": "Anthropic",
+      "key_configured": true,
+      "source": "live",
+      "models": ["claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5", "claude-fable-5-2"]
+    },
+    {
+      "id": "deepseek",
+      "name": "DeepSeek",
+      "key_configured": false,
+      "source": "builtin",
+      "models": ["deepseek-flash", "deepseek-v4-pro"]
+    }
+  ]
+}
+```
+
+The list has one entry per provider: Anthropic, OpenAI, Google Gemini, OpenRouter, DeepSeek,
+MiniMax and Atlas Cloud.
+
+- With the provider's key in the server's environment, the server asks the provider's own
+  model-list endpoint, on its fixed HTTPS host and without following redirects. `source` is
+  `live`, and `models` puts ALP's suggestions that the provider still lists first, then the
+  provider's other chat models. Embedding, image, audio, speech and moderation models, and
+  models the cloud engine would not route to that provider, are left out. At most 1,000 models
+  are kept, and at most 4 MiB of the answer is read. OpenRouter's list is public, so the server
+  sends no key with it.
+- Without a key, or when the provider can't be asked or lists nothing, `source` is `builtin`
+  and `models` is ALP's own list. The server makes no request for a provider without a key.
+
+Answers are cached per provider and key for 10 minutes; a failed request keeps the last good
+list. `?refresh=true` asks the providers again once the cached list is 30 seconds old. The
+response never contains a key.
+
 ### `POST /v1/models/load`
 
 Loads a model into memory before the first message, so the first answer doesn't wait for it.
 The web UI calls this when you choose a model.
 
 ```json
-{ "model": "qwen3:8b" }
+{ "model": "qwen3.5:9b" }
 ```
 
 The server finds the engine that serves the model, the same way a chat request does:
 
 - An Ollama engine loads the model on its own host and keeps it for 5 minutes. The response
-  is `{"status": "loaded", "model": "qwen3:8b"}`.
+  is `{"status": "loaded", "model": "qwen3.5:9b"}`.
 - Any other engine, such as LiteLLM, NVIDIA NIM or LM Studio, and any model sent straight to a
   cloud provider, has nothing to load. The response is `{"status": "skipped", "model": "..."}`,
   and the server makes no network call.
@@ -230,9 +273,45 @@ HTTP 503:
 {"detail": "Engine unhealthy"}
 ```
 
+### `GET /v1/usage`
+
+Returns the token usage of the current server session: local inference only, counted from
+local telemetry (`[telemetry] enabled = true`). ALP counts tokens and never estimates prices.
+`per_provider` estimates the energy and compute the same tokens would take on a few cloud
+reference models.
+
+#### Response
+
+```json
+{
+  "total_calls": 12,
+  "total_prompt_tokens": 9840,
+  "total_completion_tokens": 2410,
+  "total_tokens": 12250,
+  "session_start_ts": 1796544000.0,
+  "session_duration_hours": 0.75,
+  "per_provider": [
+    {
+      "provider": "gpt-6.2-sol",
+      "label": "GPT-6.2 Sol",
+      "energy_wh": 0.653,
+      "energy_joules": 2352.0,
+      "flops": 4.9e15
+    }
+  ]
+}
+```
+
+`per_provider` has one entry for each reference model: `gpt-6.2-sol`, `claude-fable-5-2` and
+`gemini-3.1-pro-preview` (the example shows the first). FLOPs are `2 × parameters × tokens
+evaluated`, where tokens evaluated leaves out prompt tokens served from the KV cache; energy is
+derived from the same FLOPs. Without a telemetry database every count is `0`.
+
 ### `GET /dashboard`
 
-Serves the built-in Savings Dashboard, an HTML page that displays real-time statistics on inference calls served locally and estimated cost savings compared to cloud API providers. The dashboard auto-refreshes every 5 seconds by polling the `/v1/savings` endpoint.
+Serves the built-in Usage Dashboard, an HTML page that shows the session's requests and token
+counts, and the estimated energy and compute of the same tokens on cloud models. It refreshes
+every 5 seconds from `GET /v1/usage`.
 
 ### `POST /v1/speech/transcribe`
 
@@ -353,15 +432,15 @@ When `"stream": true` is set in the request, the server returns a `text/event-st
 Each event is a `data:` line containing a JSON chunk, followed by a blank line:
 
 ```
-data: {"id":"chatcmpl-abc123","object":"chat.completion.chunk","created":1740100800,"model":"qwen3:8b","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}
+data: {"id":"chatcmpl-abc123","object":"chat.completion.chunk","created":1740100800,"model":"qwen3.5:9b","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}
 
-data: {"id":"chatcmpl-abc123","object":"chat.completion.chunk","created":1740100800,"model":"qwen3:8b","choices":[{"index":0,"delta":{"content":"The"},"finish_reason":null}]}
+data: {"id":"chatcmpl-abc123","object":"chat.completion.chunk","created":1740100800,"model":"qwen3.5:9b","choices":[{"index":0,"delta":{"content":"The"},"finish_reason":null}]}
 
-data: {"id":"chatcmpl-abc123","object":"chat.completion.chunk","created":1740100800,"model":"qwen3:8b","choices":[{"index":0,"delta":{"content":" capital"},"finish_reason":null}]}
+data: {"id":"chatcmpl-abc123","object":"chat.completion.chunk","created":1740100800,"model":"qwen3.5:9b","choices":[{"index":0,"delta":{"content":" capital"},"finish_reason":null}]}
 
 ...
 
-data: {"id":"chatcmpl-abc123","object":"chat.completion.chunk","created":1740100800,"model":"qwen3:8b","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+data: {"id":"chatcmpl-abc123","object":"chat.completion.chunk","created":1740100800,"model":"qwen3.5:9b","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
 
 data: [DONE]
 ```
@@ -385,7 +464,7 @@ Response headers include `Cache-Control: no-cache` and `Connection: keep-alive` 
     curl http://localhost:8000/v1/chat/completions \
       -H "Content-Type: application/json" \
       -d '{
-        "model": "qwen3:8b",
+        "model": "qwen3.5:9b",
         "messages": [
           {"role": "user", "content": "Explain quantum computing in one paragraph."}
         ],
@@ -401,7 +480,7 @@ Response headers include `Cache-Control: no-cache` and `Connection: keep-alive` 
       -H "Content-Type: application/json" \
       -N \
       -d '{
-        "model": "qwen3:8b",
+        "model": "qwen3.5:9b",
         "messages": [
           {"role": "user", "content": "Write a haiku about programming."}
         ],
@@ -435,7 +514,7 @@ Response headers include `Cache-Control: no-cache` and `Connection: keep-alive` 
 
     # Non-streaming
     response = client.chat.completions.create(
-        model="qwen3:8b",
+        model="qwen3.5:9b",
         messages=[
             {"role": "user", "content": "What is the capital of France?"}
         ],
@@ -446,7 +525,7 @@ Response headers include `Cache-Control: no-cache` and `Connection: keep-alive` 
 
     # Streaming
     stream = client.chat.completions.create(
-        model="qwen3:8b",
+        model="qwen3.5:9b",
         messages=[
             {"role": "user", "content": "Write a short poem about AI."}
         ],
@@ -477,7 +556,7 @@ Response headers include `Cache-Control: no-cache` and `Connection: keep-alive` 
     response = httpx.post(
         f"{BASE_URL}/v1/chat/completions",
         json={
-            "model": "qwen3:8b",
+            "model": "qwen3.5:9b",
             "messages": [
                 {"role": "user", "content": "What is the capital of France?"}
             ],
@@ -493,7 +572,7 @@ Response headers include `Cache-Control: no-cache` and `Connection: keep-alive` 
         "POST",
         f"{BASE_URL}/v1/chat/completions",
         json={
-            "model": "qwen3:8b",
+            "model": "qwen3.5:9b",
             "messages": [
                 {"role": "user", "content": "Write a haiku about code."}
             ],

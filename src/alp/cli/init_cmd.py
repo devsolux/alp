@@ -10,7 +10,6 @@ from rich.console import Console
 from rich.markup import escape
 from rich.panel import Panel
 
-from alp.cli._banner import print_banner
 from alp.cli._bootstrap import detect_cloud_keys
 from alp.cli._presets import preset_search_paths, resolve_preset
 from alp.cli.model import find_model_spec, hf_download, ollama_pull
@@ -89,7 +88,7 @@ def _next_steps_text(engine: str, model: str = "") -> str:
             "\n"
             "  1. Install and start vLLM:\n"
             "     pip install vllm\n"
-            "     vllm serve Qwen/Qwen3-4B\n"
+            "     vllm serve Qwen/Qwen3.5-4B\n"
             "\n"
             "  2. Try it out:\n"
             '     alp ask "Hello"\n'
@@ -113,7 +112,7 @@ def _next_steps_text(engine: str, model: str = "") -> str:
             "\n"
             "  1. Install and start SGLang:\n"
             "     pip install sglang[all]\n"
-            "     python -m sglang.launch_server --model-path Qwen/Qwen3-8B\n"
+            "     python -m sglang.launch_server --model-path Qwen/Qwen3.5-9B\n"
             "\n"
             "  2. Try it out:\n"
             '     alp ask "Hello"\n'
@@ -125,7 +124,7 @@ def _next_steps_text(engine: str, model: str = "") -> str:
             "\n"
             "  1. Install and start MLX:\n"
             "     pip install mlx-lm\n"
-            "     mlx_lm.server --model mlx-community/Qwen2.5-7B-4bit\n"
+            "     mlx_lm.server --model mlx-community/Qwen3.5-9B-MLX-4bit\n"
             "\n"
             "  2. Try it out:\n"
             '     alp ask "Hello"\n'
@@ -306,7 +305,6 @@ def init(
     from_bare_alp: bool = False,
 ) -> None:
     """Detect hardware and generate ~/.alp/config.toml."""
-    print_banner(quiet=(ctx.obj or {}).get("quiet", False))
     console = Console()
 
     # Cloud auto-detect — inform user if a key is in env.

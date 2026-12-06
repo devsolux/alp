@@ -14,7 +14,7 @@ chosen topics and produces a concise, structured summary.
 python examples/daily_digest/daily_digest.py --help
 python examples/daily_digest/daily_digest.py --topics "AI,robotics,space"
 python examples/daily_digest/daily_digest.py --topics "finance,crypto" \
-    --model gpt-4o --engine cloud --output digest.md
+    --model gpt-6-luna --engine cloud --output digest.md
 ```
 
 ## How It Works

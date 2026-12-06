@@ -234,8 +234,6 @@ pub struct ToolResult {
     #[serde(default)]
     pub usage: HashMap<String, serde_json::Value>,
     #[serde(default)]
-    pub cost_usd: f64,
-    #[serde(default)]
     pub latency_seconds: f64,
     #[serde(default)]
     pub metadata: HashMap<String, serde_json::Value>,
@@ -252,7 +250,6 @@ impl ToolResult {
             content: content.into(),
             success: true,
             usage: HashMap::new(),
-            cost_usd: 0.0,
             latency_seconds: 0.0,
             metadata: HashMap::new(),
         }
@@ -264,7 +261,6 @@ impl ToolResult {
             content: error.into(),
             success: false,
             usage: HashMap::new(),
-            cost_usd: 0.0,
             latency_seconds: 0.0,
             metadata: HashMap::new(),
         }
@@ -287,8 +283,6 @@ pub struct TelemetryRecord {
     /// Time to first token.
     #[serde(default)]
     pub ttft: f64,
-    #[serde(default)]
-    pub cost_usd: f64,
     #[serde(default)]
     pub energy_joules: f64,
     #[serde(default)]
@@ -535,8 +529,6 @@ pub struct GenerateResult {
     #[serde(default)]
     pub ttft: f64,
     #[serde(default)]
-    pub cost_usd: f64,
-    #[serde(default)]
     pub metadata: HashMap<String, serde_json::Value>,
 }
 
@@ -553,7 +545,6 @@ impl Default for GenerateResult {
             finish_reason: default_finish_reason(),
             tool_calls: None,
             ttft: 0.0,
-            cost_usd: 0.0,
             metadata: HashMap::new(),
         }
     }
@@ -573,8 +564,6 @@ pub struct ToolSpec {
     pub parameters: serde_json::Value,
     #[serde(default)]
     pub category: String,
-    #[serde(default)]
-    pub cost_estimate: f64,
     #[serde(default)]
     pub latency_estimate: f64,
     #[serde(default)]
@@ -695,13 +684,13 @@ mod tests {
     #[test]
     fn test_model_spec_serde() {
         let spec = ModelSpec {
-            model_id: "qwen3:8b".into(),
-            name: "Qwen 3 8B".into(),
-            parameter_count_b: 8.0,
-            context_length: 32768,
+            model_id: "qwen3.5:9b".into(),
+            name: "Qwen3.5 9B".into(),
+            parameter_count_b: 9.0,
+            context_length: 262144,
             active_parameter_count_b: None,
             quantization: Quantization::GgufQ4,
-            min_vram_gb: 5.0,
+            min_vram_gb: 7.0,
             supported_engines: vec!["ollama".into()],
             provider: "".into(),
             requires_api_key: false,
@@ -709,7 +698,7 @@ mod tests {
         };
         let json = serde_json::to_string(&spec).unwrap();
         let parsed: ModelSpec = serde_json::from_str(&json).unwrap();
-        assert_eq!(parsed.model_id, "qwen3:8b");
+        assert_eq!(parsed.model_id, "qwen3.5:9b");
         assert_eq!(parsed.quantization, Quantization::GgufQ4);
     }
 

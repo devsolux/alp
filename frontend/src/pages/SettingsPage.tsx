@@ -26,17 +26,45 @@ import {
   setInferenceSource,
   getCloudKeyStatus,
   saveCloudKey,
+  checkCloudKey,
+  checkInferenceEndpoint,
+  detectOllama,
   fetchToolCredentialStatus,
   saveToolCredentials,
   deleteToolCredential,
   isTauri,
+  type CloudKeyStatus,
   type InferenceSource,
   type MemoryConfig,
+  type OllamaPresence,
   type MemoryStats,
 } from '../lib/api';
 import { isAutoUpdateDisabled, setAutoUpdateDisabled, useDesktopUpdate } from '../lib/desktop-update';
 import { cn } from '@/lib/utils';
 import { describeModelHost } from '@/lib/model-location';
+import {
+  CLOUD_PROVIDER_OPTIONS,
+  LOCAL_SERVERS,
+  cloudModelChoices,
+  cloudModelLabel,
+  cloudProviderOption,
+  localServer,
+  ollamaModelChoices,
+  serverUrlProblem,
+  type CloudProviderOption,
+  type LocalServer,
+} from '@/lib/inference-sources';
+import type { Translate } from '@/lib/locale';
+import {
+  cloudKeyCheckMessage,
+  endpointCheckMessage,
+  modelAfterListing,
+  ollamaAvailable,
+  ollamaChoiceLabel,
+  ollamaDownloadNote,
+  serverUrlMessage,
+} from '@/components/InferenceSourceSetup';
+import { ModelPicker } from '@/components/ModelPicker';
 import { AboutCard, openAboutLink } from '@/components/AboutCard';
 import { KeyboardShortcutList } from '@/components/KeyboardShortcutList';
 import { LanguageSelect } from '@/components/LanguageSelect';
@@ -240,6 +268,61 @@ function ApiKeyInput({
       />
     </div>
   );
+}
+
+/** A model list the Models section asks a source for. */
+export type ModelListState =
+  | { kind: 'idle' }
+  | { kind: 'loading' }
+  | { kind: 'ready'; models: string[]; live: boolean }
+  | { kind: 'error'; message: string };
+
+const failureText = (err: unknown) => (err instanceof Error ? err.message : String(err));
+
+/**
+ * A cloud provider's models, asked with the key saved for it. A rejected key
+ * is an error; a provider that lists nothing, or can't be asked, leaves ALP's
+ * own suggestions so a model can still be chosen.
+ */
+export async function loadCloudModelList(
+  t: Translate,
+  provider: CloudProviderOption,
+  check: typeof checkCloudKey = checkCloudKey,
+): Promise<ModelListState> {
+  let live: string[] | null = null;
+  try {
+    const result = await check(provider.id);
+    if (result.status === 'invalid') {
+      return { kind: 'error', message: cloudKeyCheckMessage(t, result, provider.name)?.text ?? '' };
+    }
+    if (result.status === 'valid') live = result.models;
+  } catch {
+    // The shell couldn't ask; the built-in list still works.
+  }
+  const choices = cloudModelChoices(provider, live);
+  return { kind: 'ready', models: choices.models, live: choices.source === 'live' };
+}
+
+/** The models an OpenAI-compatible server lists at `host`, or why it can't say. */
+export async function loadServerModelList(
+  t: Translate,
+  server: LocalServer,
+  host: string,
+  apiKey: string,
+  check: typeof checkInferenceEndpoint = checkInferenceEndpoint,
+): Promise<ModelListState> {
+  const problem = serverUrlProblem(host);
+  if (problem) return { kind: 'error', message: serverUrlMessage(t, problem, server) };
+  try {
+    const result = await check(host.trim(), null, apiKey.trim() || undefined);
+    if ((result.status === 'ready' || result.status === 'model_missing') && result.models.length) {
+      return { kind: 'ready', models: result.models, live: true };
+    }
+    const message = endpointCheckMessage(t, result, { url: host.trim(), name: server.name, model: '' });
+    return { kind: 'error', message: message?.text ?? '' };
+  } catch (err) {
+    return { kind: 'error', message: failureText(err) };
+  }
 }
 
 function CloudProviderStatus({ label, keyName }: { label: string; keyName: string }) {
@@ -709,14 +792,86 @@ export function SettingsPage() {
   const [customModel, setCustomModel] = useState('');
   const [customEngine, setCustomEngine] = useState('lmstudio');
   const [customKey, setCustomKey] = useState('');
+  const [cloudProvider, setCloudProvider] = useState(CLOUD_PROVIDER_OPTIONS[0].id as string);
+  const [cloudModel, setCloudModel] = useState(CLOUD_PROVIDER_OPTIONS[0].models[0]);
   const [srcStatus, setSrcStatus] = useState<SourceStatus>(null);
+  const cloudOption = cloudProviderOption(cloudProvider) ?? CLOUD_PROVIDER_OPTIONS[0];
+  const locale = useLocale();
+  // null follows the model the desktop app picks for this computer's memory.
+  const [ollamaModel, setOllamaModel] = useState<string | null>(null);
+  const [ollamaPresence, setOllamaPresence] = useState<OllamaPresence | null | undefined>(undefined);
+  const ollamaChoices = ollamaModelChoices(ollamaPresence);
+  const shownOllamaModel = ollamaModel ?? ollamaPresence?.recommended_model ?? '';
+  const [serverModels, setServerModels] = useState<ModelListState>({ kind: 'idle' });
+  const [cloudModels, setCloudModels] = useState<ModelListState>({ kind: 'idle' });
+  const [savedKeys, setSavedKeys] = useState<CloudKeyStatus>({});
+  const cloudKeySaved = !!savedKeys[cloudOption.keyName];
+  const cloudRequest = useRef(0);
+  const serverRequest = useRef(0);
+
+  useEffect(() => {
+    if (!desktop) return;
+    const refresh = () => { getCloudKeyStatus().then(setSavedKeys).catch(() => {}); };
+    refresh();
+    window.addEventListener(CLOUD_KEY_STATUS_CHANGED, refresh);
+    return () => window.removeEventListener(CLOUD_KEY_STATUS_CHANGED, refresh);
+  }, [desktop]);
+
+  // Ollama's downloaded models, each time its source is shown.
+  useEffect(() => {
+    if (!desktop || srcKind !== 'ollama') return;
+    let current = true;
+    detectOllama().then((presence) => { if (current) setOllamaPresence(presence); }).catch(() => {});
+    return () => { current = false; };
+  }, [desktop, srcKind]);
+
+  // The provider's own list once its key is saved, again when the key changes.
+  useEffect(() => {
+    const request = ++cloudRequest.current;
+    if (!desktop || srcKind !== 'cloud' || !cloudKeySaved) {
+      setCloudModels({ kind: 'idle' });
+      return;
+    }
+    setCloudModels({ kind: 'loading' });
+    void loadCloudModelList(t, cloudOption).then((state) => {
+      if (request !== cloudRequest.current) return;
+      setCloudModels(state);
+      // A provider default the provider no longer lists gives way to its first model.
+      if (state.kind === 'ready' && state.live) {
+        setCloudModel((current) => current === cloudOption.models[0] ? modelAfterListing(current, state.models) : current);
+      }
+    });
+  }, [desktop, srcKind, cloudOption, cloudKeySaved, savedKeys, t]);
+
+  const loadServerModels = useCallback(async () => {
+    const request = ++serverRequest.current;
+    setServerModels({ kind: 'loading' });
+    const state = await loadServerModelList(t, localServer(customEngine), customHost, customKey);
+    if (request !== serverRequest.current) return;
+    setServerModels(state);
+    if (state.kind === 'ready') setCustomModel((current) => current.trim() ? current : state.models[0]);
+  }, [t, customEngine, customHost, customKey]);
+
+  /** A different server, server type or key: its old list no longer applies. */
+  const serverEdited = () => {
+    serverRequest.current++;
+    setServerModels({ kind: 'idle' });
+    setSrcStatus(null);
+  };
 
   useEffect(() => {
     getInferenceSource().then((s) => {
       setSrcKind(s.kind);
-      if (s.host) setCustomHost(s.host);
-      if (s.model) setCustomModel(s.model);
-      if (s.engine) setCustomEngine(s.engine);
+      if (s.kind === 'ollama' && s.model) setOllamaModel(s.model);
+      if (s.kind === 'custom') {
+        if (s.host) setCustomHost(s.host);
+        if (s.model) setCustomModel(s.model);
+        if (s.engine) setCustomEngine(s.engine);
+      }
+      if (s.kind === 'cloud' && cloudProviderOption(s.provider)) {
+        setCloudProvider(s.provider!);
+        if (s.model) setCloudModel(s.model);
+      }
     }).catch(() => {});
   }, []);
 
@@ -724,14 +879,17 @@ export function SettingsPage() {
     try {
       if (srcKind === 'custom') {
         await setInferenceSource({ kind: 'custom', host: customHost, model: customModel, engine: customEngine, apiKey: customKey || undefined });
+      } else if (srcKind === 'cloud') {
+        await setInferenceSource({ kind: 'cloud', provider: cloudProvider, model: cloudModel.trim() });
       } else {
-        await setInferenceSource({ kind: 'ollama' });
+        // No model saved means the desktop app picks one for this computer.
+        await setInferenceSource({ kind: 'ollama', model: ollamaModel?.trim() || undefined });
       }
       setSrcStatus({ kind: 'saved' });
     } catch (e: any) {
       setSrcStatus({ kind: 'error', message: e?.message || undefined });
     }
-  }, [srcKind, customHost, customModel, customEngine, customKey]);
+  }, [srcKind, customHost, customModel, customEngine, customKey, cloudProvider, cloudModel, ollamaModel]);
 
   const refreshMemoryStatus = useCallback(async () => {
     const requestId = ++memoryRequestId.current;
@@ -983,8 +1141,86 @@ export function SettingsPage() {
                   >
                     <option value="ollama">{t('Bundled Ollama (default)')}</option>
                     <option value="custom">{t('Custom OpenAI-compatible server')}</option>
+                    <option value="cloud">{t('Cloud provider')}</option>
                   </select>
                 </SettingRow>
+                {srcKind === 'ollama' && ollamaAvailable(ollamaPresence) && (
+                  <SettingRow
+                    label={t('Model')}
+                    description={ollamaDownloadNote(t, locale, shownOllamaModel, ollamaChoices)}
+                    controlId="settings-source-ollama-model"
+                  >
+                    <div className="flex w-56 flex-col gap-1.5">
+                      <ModelPicker
+                        id="settings-source-ollama-model"
+                        label={t('Model')}
+                        options={ollamaChoices.map((choice) => ({ id: choice.id, label: ollamaChoiceLabel(t, locale, choice) }))}
+                        value={shownOllamaModel}
+                        onChange={(next) => { setOllamaModel(next); setSrcStatus(null); }}
+                        placeholder="qwen3.5:9b"
+                        describedBy="settings-source-ollama-model-description"
+                        selectClassName={SELECT_CLASS}
+                        inputClassName={FIELD_CLASS}
+                      />
+                    </div>
+                  </SettingRow>
+                )}
+                {srcKind === 'cloud' && (
+                  <>
+                    <SettingRow
+                      label={t('Provider')}
+                      description={t('Save its API key under API Keys below.')}
+                      controlId="settings-source-provider"
+                    >
+                      <select
+                        id="settings-source-provider"
+                        aria-describedby="settings-source-provider-description"
+                        value={cloudProvider}
+                        onChange={(e) => {
+                          const next = cloudProviderOption(e.target.value) ?? CLOUD_PROVIDER_OPTIONS[0];
+                          setCloudProvider(next.id);
+                          setCloudModel(next.models[0]);
+                          setSrcStatus(null);
+                        }}
+                        className={`w-56 ${SELECT_CLASS}`}
+                      >
+                        {CLOUD_PROVIDER_OPTIONS.map((option) => (
+                          <option key={option.id} value={option.id}>{option.name}</option>
+                        ))}
+                      </select>
+                    </SettingRow>
+                    <SettingRow
+                      label={t('Model')}
+                      description={
+                        cloudModels.kind === 'loading'
+                          ? t('Loading models…')
+                          : cloudModels.kind === 'error'
+                            ? cloudModels.message
+                            : cloudModels.kind === 'ready'
+                              ? cloudModels.live
+                                ? t('The models {1} offers with this key.', { 1: cloudOption.name })
+                                : t('{1} didn’t list its models, so these are ALP’s suggestions.', { 1: cloudOption.name })
+                              : t('The model ALP starts with')
+                      }
+                      controlId="settings-source-cloud-model"
+                    >
+                      <div className="flex w-56 flex-col gap-1.5">
+                        <ModelPicker
+                          id="settings-source-cloud-model"
+                          label={t('Model')}
+                          options={(cloudModels.kind === 'ready' ? cloudModels.models : cloudOption.models)
+                            .map((id) => ({ id, label: cloudModelLabel(id) }))}
+                          value={cloudModel}
+                          onChange={(next) => { setCloudModel(next); setSrcStatus(null); }}
+                          placeholder={cloudOption.models[0]}
+                          describedBy="settings-source-cloud-model-description"
+                          selectClassName={SELECT_CLASS}
+                          inputClassName={FIELD_CLASS}
+                        />
+                      </div>
+                    </SettingRow>
+                  </>
+                )}
                 {srcKind === 'custom' && (
                   <>
                     <SettingRow
@@ -1000,37 +1236,58 @@ export function SettingsPage() {
                         autoCapitalize="off"
                         spellCheck={false}
                         value={customHost}
-                        onChange={(e) => { setCustomHost(e.target.value); setSrcStatus(null); }}
+                        onChange={(e) => { setCustomHost(e.target.value); serverEdited(); }}
                         placeholder="http://localhost:1234/v1"
                         className={`w-56 ${FIELD_CLASS}`}
                       />
                     </SettingRow>
-                    <SettingRow label={t('Model')} description={t('The model ID your server serves')} controlId="settings-source-model">
-                      <input
-                        id="settings-source-model"
-                        aria-describedby="settings-source-model-description"
-                        type="text"
-                        autoCapitalize="off"
-                        spellCheck={false}
-                        value={customModel}
-                        onChange={(e) => { setCustomModel(e.target.value); setSrcStatus(null); }}
-                        placeholder="qwen2.5-7b-instruct"
-                        className={`w-56 ${FIELD_CLASS}`}
-                      />
+                    <SettingRow
+                      label={t('Model')}
+                      description={
+                        serverModels.kind === 'loading'
+                          ? t('Loading models…')
+                          : serverModels.kind === 'error'
+                            ? serverModels.message
+                            : serverModels.kind === 'ready'
+                              ? t.plural(serverModels.models.length, 'The server offers {1} model.', 'The server offers {1} models.')
+                              : t('The model ID your server serves')
+                      }
+                      controlId="settings-source-model"
+                    >
+                      <div className="flex w-56 flex-col gap-1.5">
+                        <ModelPicker
+                          id="settings-source-model"
+                          label={t('Model')}
+                          options={(serverModels.kind === 'ready' ? serverModels.models : []).map((id) => ({ id, label: id }))}
+                          value={customModel}
+                          onChange={(next) => { setCustomModel(next); setSrcStatus(null); }}
+                          placeholder="qwen3.5-9b"
+                          describedBy="settings-source-model-description"
+                          selectClassName={SELECT_CLASS}
+                          inputClassName={FIELD_CLASS}
+                        />
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => void loadServerModels()}
+                          disabled={serverModels.kind === 'loading'}
+                        >
+                          <RefreshCw aria-hidden="true" className={cn(serverModels.kind === 'loading' && 'animate-spin motion-reduce:animate-none')} />
+                          {t('Load Models')}
+                        </Button>
+                      </div>
                     </SettingRow>
                     <SettingRow label={t('Server type')} description={t('The OpenAI-compatible engine')} controlId="settings-source-engine">
                       <select
                         id="settings-source-engine"
                         aria-describedby="settings-source-engine-description"
                         value={customEngine}
-                        onChange={(e) => { setCustomEngine(e.target.value); setSrcStatus(null); }}
+                        onChange={(e) => { setCustomEngine(e.target.value); serverEdited(); }}
                         className={`w-56 ${SELECT_CLASS}`}
                       >
-                        <option value="lmstudio">LM Studio</option>
-                        <option value="vllm">vLLM</option>
-                        <option value="sglang">SGLang</option>
-                        <option value="llamacpp">llama.cpp</option>
-                        <option value="mlx">MLX</option>
+                        {LOCAL_SERVERS.map((server) => (
+                          <option key={server.id} value={server.id}>{server.name}</option>
+                        ))}
                       </select>
                     </SettingRow>
                     <SettingRow
@@ -1044,7 +1301,7 @@ export function SettingsPage() {
                         type="password"
                         autoComplete="off"
                         value={customKey}
-                        onChange={(e) => { setCustomKey(e.target.value); setSrcStatus(null); }}
+                        onChange={(e) => { setCustomKey(e.target.value); serverEdited(); }}
                         placeholder={t('Leave blank if none')}
                         className={`w-56 ${FIELD_CLASS}`}
                       />
@@ -1084,6 +1341,8 @@ export function SettingsPage() {
                 <CloudProviderStatus label="Anthropic" keyName="ANTHROPIC_API_KEY" />
                 <CloudProviderStatus label="Google" keyName="GEMINI_API_KEY" />
                 <CloudProviderStatus label="OpenRouter" keyName="OPENROUTER_API_KEY" />
+                <CloudProviderStatus label="DeepSeek" keyName="DEEPSEEK_API_KEY" />
+                <CloudProviderStatus label="MiniMax" keyName="MINIMAX_API_KEY" />
                 <CloudProviderStatus label="Atlas Cloud" keyName="ATLASCLOUD_API_KEY" />
               </ul>
             </SettingRow>
@@ -1138,6 +1397,12 @@ export function SettingsPage() {
             </SettingRow>
             <SettingRow label="OpenRouter" description={t('Multi-provider routing')} controlId="settings-key-openrouter">
               <ApiKeyInput id="settings-key-openrouter" label="OpenRouter" keyName="OPENROUTER_API_KEY" placeholder="sk-or-..." />
+            </SettingRow>
+            <SettingRow label="DeepSeek" description={t('DeepSeek models')} controlId="settings-key-deepseek">
+              <ApiKeyInput id="settings-key-deepseek" label="DeepSeek" keyName="DEEPSEEK_API_KEY" placeholder="sk-..." />
+            </SettingRow>
+            <SettingRow label="MiniMax" description={t('MiniMax models')} controlId="settings-key-minimax">
+              <ApiKeyInput id="settings-key-minimax" label="MiniMax" keyName="MINIMAX_API_KEY" placeholder={t('MiniMax API key')} />
             </SettingRow>
             <SettingRow label="Atlas Cloud" description={t('Models routed through Atlas Cloud')} controlId="settings-key-atlascloud">
               <ApiKeyInput id="settings-key-atlascloud" label="Atlas Cloud" keyName="ATLASCLOUD_API_KEY" placeholder={t('Atlas Cloud API key')} />

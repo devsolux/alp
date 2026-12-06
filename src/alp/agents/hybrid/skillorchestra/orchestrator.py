@@ -23,7 +23,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from .._prices import is_gpt5_family, supports_temperature
+from .._base import TokenUsage
+from .._model_quirks import is_openai_reasoning_model, supports_temperature
 from .pool import ModelSpec, build_pool
 from .prompts import build_skill_orchestrator_prompt
 from .stage_router import (
@@ -66,8 +67,8 @@ def _orchestrate_step(
     model: str,
     endpoint: str,
     max_tokens: int,
-) -> tuple[str, list[dict[str, Any]], int, int, float]:
-    """One orchestrator turn. Returns (text, tool_calls, p_tok, c_tok, cost).
+) -> tuple[str, list[dict[str, Any]], int, int]:
+    """One orchestrator turn. Returns (text, tool_calls, p_tok, c_tok).
 
     ``tool_calls`` is a list of ``{"name", "input"}`` dicts.
     """
@@ -104,7 +105,7 @@ def _orchestrate_step(
             tools=openai_tools(),
             tool_choice="auto",
         )
-        if is_gpt5_family(model):
+        if is_openai_reasoning_model(model):
             kwargs["max_completion_tokens"] = max_tokens
             kwargs["temperature"] = 1.0
         else:
@@ -167,7 +168,6 @@ def _orchestrate_step(
             "orchestrator_endpoint)."
         )
 
-    cost = agent.cost_usd(model, p, c)
     agent.record_trace_event(
         {
             "kind": "skillorchestra_orchestrate",
@@ -180,7 +180,7 @@ def _orchestrate_step(
             "tokens_out": c,
         }
     )
-    return text, tool_calls, p, c, cost
+    return text, tool_calls, p, c
 
 
 # ---------------------------------------------------------------------------
@@ -266,9 +266,7 @@ def run_orchestrator(
     attempt_list: list[tuple[str, str]] = []
     route_log: list[dict[str, Any]] = []
 
-    tokens_local = 0
-    tokens_cloud = 0
-    cost_usd = 0.0
+    usage = TokenUsage()
     tool_calls_n = 0
     web_uses = 0
     final_pred = ""
@@ -306,15 +304,14 @@ def run_orchestrator(
         else:
             user = f"Problem: {problem}\n\n{context_str}\n\nChoose an appropriate tool."
 
-        text, tcalls, p, c, ocost = _orchestrate_step(
+        text, tcalls, p, c = _orchestrate_step(
             agent,
             user=user,
             model=orch_model,
             endpoint=orch_endpoint,
             max_tokens=orch_max_tokens,
         )
-        tokens_cloud += p + c
-        cost_usd += ocost
+        usage.add_cloud(p, c)
 
         # The orchestrator may answer directly in <answer> tags.
         if not tcalls and "<answer>" in text and "</answer>" in text:
@@ -391,11 +388,11 @@ def run_orchestrator(
                 attempt_list.append((res["alias"], final_pred))
                 finish = True
 
-            if res["is_local"]:
-                tokens_local += res["tokens_in"] + res["tokens_out"]
-            else:
-                tokens_cloud += res["tokens_in"] + res["tokens_out"]
-            cost_usd += res["cost_usd"]
+            usage.add(res["tokens_in"], res["tokens_out"], is_local=res["is_local"])
+            usage.add_cloud(
+                res.get("search_cloud_prompt_tokens", 0),
+                res.get("search_cloud_completion_tokens", 0),
+            )
 
         if finish:
             break
@@ -410,9 +407,7 @@ def run_orchestrator(
     )
 
     meta = {
-        "tokens_local": tokens_local,
-        "tokens_cloud": tokens_cloud,
-        "cost_usd": cost_usd,
+        **usage.as_metadata(),
         "turns": used_rounds,
         "tool_calls": tool_calls_n,
         "web_search_uses": web_uses,

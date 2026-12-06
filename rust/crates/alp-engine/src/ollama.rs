@@ -134,7 +134,6 @@ impl InferenceEngine for OllamaEngine {
             finish_reason: "stop".into(),
             tool_calls,
             ttft,
-            cost_usd: 0.0,
             metadata: std::collections::HashMap::new(),
         })
     }

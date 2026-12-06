@@ -81,7 +81,7 @@ Static Deep Research targeting uses configuration only (no request overrides):
 `deep_research.engine` or `engine.default`, and `deep_research.model` or
 `server.model` or `intelligence.default_model`.
 
-Model identifiers that contain vendor names (for example `deepseek-r1` or
+Model identifiers that contain vendor names (for example `deepseek-coder-v2` or
 `openai/gpt-oss`) are not treated as cloud-bound when their effective engine is
 explicitly local, such as Ollama.
 

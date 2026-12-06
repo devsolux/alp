@@ -1,4 +1,4 @@
-"""Regression tests for #758: CORS preflight broken when an API key is set.
+"""Regression tests for #758: CORS preflight must work when an API key is set.
 
 CORSMiddleware is the outermost layer so it can both answer real preflights
 and decorate AuthMiddleware's 401 responses. Without that ordering, browsers

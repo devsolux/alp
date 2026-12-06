@@ -85,7 +85,6 @@ pub struct OrchestratorAction {
 pub struct OrchestratorObservation {
     pub content: String,
     pub latency_seconds: f64,
-    pub cost_usd: f64,
     pub energy_joules: f64,
     pub power_watts: f64,
     pub tokens: u64,
@@ -107,7 +106,6 @@ pub struct Episode {
     pub ground_truth: String,
     pub correct: bool,
     pub total_energy_joules: f64,
-    pub total_cost_usd: f64,
     pub total_latency_seconds: f64,
     pub total_tokens: u64,
     pub max_power_watts: f64,
@@ -124,7 +122,6 @@ impl Episode {
             ground_truth: String::new(),
             correct: false,
             total_energy_joules: 0.0,
-            total_cost_usd: 0.0,
             total_latency_seconds: 0.0,
             total_tokens: 0,
             max_power_watts: 0.0,
@@ -141,7 +138,6 @@ impl Episode {
 
         self.total_energy_joules += step.observation.energy_joules;
         self.total_latency_seconds += step.observation.latency_seconds;
-        self.total_cost_usd += step.observation.cost_usd;
         self.total_tokens += step.observation.tokens;
         if step.observation.power_watts > self.max_power_watts {
             self.max_power_watts = step.observation.power_watts;
@@ -303,7 +299,6 @@ mod tests {
         let obs = OrchestratorObservation {
             content: "4".into(),
             latency_seconds: 0.5,
-            cost_usd: 0.001,
             energy_joules: 10.0,
             power_watts: 20.0,
             tokens: 50,
@@ -329,7 +324,6 @@ mod tests {
         let obs = OrchestratorObservation {
             content: "the answer".into(),
             latency_seconds: 0.1,
-            cost_usd: 0.0,
             energy_joules: 1.0,
             power_watts: 5.0,
             tokens: 10,
@@ -350,7 +344,6 @@ mod tests {
         let obs = OrchestratorObservation {
             content: "result".into(),
             latency_seconds: 1.0,
-            cost_usd: 0.01,
             energy_joules: 5.0,
             power_watts: 10.0,
             tokens: 100,

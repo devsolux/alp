@@ -35,7 +35,6 @@ class _CalcTool(BaseTool):
                 "required": ["expression"],
             },
             category="math",
-            cost_estimate=0.0,
             latency_estimate=0.0,
         )
 
@@ -66,7 +65,6 @@ class _WebSearchTool(BaseTool):
                 "required": ["query"],
             },
             category="utility",
-            cost_estimate=0.001,
             latency_estimate=2.0,
         )
 
@@ -142,19 +140,18 @@ class TestBuildToolDescriptions:
         result = build_tool_descriptions([_NoCategoryTool()])
         assert "Category:" not in result
 
-    def test_cost_hidden_by_default(self):
+    def test_latency_hidden_by_default(self):
         result = build_tool_descriptions([_WebSearchTool()])
-        assert "Cost estimate:" not in result
+        assert "Latency estimate:" not in result
 
-    def test_cost_shown_when_enabled(self):
-        result = build_tool_descriptions([_WebSearchTool()], include_cost=True)
-        assert "Cost estimate:" in result
-        assert "Latency estimate:" in result
+    def test_latency_shown_when_enabled(self):
+        result = build_tool_descriptions([_WebSearchTool()], include_latency=True)
+        assert "Latency estimate: 2.0s" in result
 
-    def test_zero_cost_not_shown(self):
-        result = build_tool_descriptions([_CalcTool()], include_cost=True)
-        # cost_estimate is 0.0, so should not show
-        assert "Cost estimate:" not in result
+    def test_zero_latency_not_shown(self):
+        result = build_tool_descriptions([_CalcTool()], include_latency=True)
+        # latency_estimate is 0.0, so should not show
+        assert "Latency estimate:" not in result
 
     def test_multiple_tools(self):
         result = build_tool_descriptions([_CalcTool(), _WebSearchTool()])

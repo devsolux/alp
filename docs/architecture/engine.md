@@ -60,7 +60,7 @@ The `generate()` method returns a dictionary with the following structure:
         "completion_tokens": 128,
         "total_tokens": 170,
     },
-    "model": "qwen3:8b",
+    "model": "qwen3.5:9b",
     "finish_reason": "stop",
     "tool_calls": [...]  # Optional, present if model requested tool calls
 }
@@ -261,7 +261,7 @@ There is no Private Cloud Compute path in the Python SDK — inference is always
 The LiteLLM backend connects to a LiteLLM proxy server, which provides a unified OpenAI-compatible interface to 100+ LLM providers (OpenAI, Anthropic, Google, Azure, AWS Bedrock, Groq, Together, and more).
 
 - **Registry key:** `litellm`
-- **Best for:** Teams that need a single endpoint to route across multiple cloud providers with unified logging and cost tracking
+- **Best for:** Teams that need a single endpoint to route across multiple cloud providers with unified logging
 
 ---
 
@@ -332,7 +332,7 @@ from alp.engine import discover_engines, discover_models
 
 engines = discover_engines(config)
 models = discover_models(engines)
-# {"ollama": ["qwen3:8b", "llama3.2:3b"], "vllm": ["mistral:7b"]}
+# {"ollama": ["qwen3.5:9b", "llama3.2:3b"], "vllm": ["mistral:7b"]}
 ```
 
 ---
@@ -423,7 +423,7 @@ A custom exception raised when an engine is unreachable. All engine backends cat
 from alp.engine import EngineConnectionError
 
 try:
-    result = engine.generate(messages, model="qwen3:8b")
+    result = engine.generate(messages, model="qwen3.5:9b")
 except EngineConnectionError as exc:
     print(f"Engine unavailable: {exc}")
 ```

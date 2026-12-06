@@ -112,13 +112,13 @@ class TestConfigBuilding:
     def test_includes_provider_when_base_url(self, tmp_path):
         cfg = OpenCodeAgent(
             SimpleNamespace(_host="http://localhost:11434"),
-            "qwen3:8b",
+            "qwen3.5:9b",
             workspace=str(tmp_path),
         )._build_config()
         prov = cfg["provider"]["alp"]
         assert prov["npm"] == "@ai-sdk/openai-compatible"
         assert prov["options"]["baseURL"] == "http://localhost:11434/v1"
-        assert "qwen3:8b" in prov["models"]
+        assert "qwen3.5:9b" in prov["models"]
 
     def test_no_provider_when_no_base_url(self, tmp_path):
         # Pass-through model -> rely on opencode's own provider; no provider block.
@@ -180,7 +180,7 @@ class TestRunGracefulDegradation:
     def test_unresolvable_provider_fails_clearly(self, tmp_path):
         # No derivable base URL + bare model name -> clear error, not a 500
         # (and we fail before spawning a server).
-        agent = OpenCodeAgent(SimpleNamespace(), "qwen3:8b", workspace=str(tmp_path))
+        agent = OpenCodeAgent(SimpleNamespace(), "qwen3.5:9b", workspace=str(tmp_path))
         res = agent.run("do something")
         assert res.metadata.get("error") is True
         assert "could not determine" in res.content.lower()

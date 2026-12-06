@@ -147,7 +147,7 @@ def test_apple_signing_is_skipped_without_a_certificate(tmp_path):
             "GITHUB_ENV": str(github_env),
         },
     )
-    # A release build without Apple secrets is no longer an error: cosign signs it.
+    # A release build without Apple secrets is not an error: cosign signs it.
     assert result.returncode == 0, result.stdout + result.stderr
     assert "cosign" in result.stdout
     assert not github_env.exists() or github_env.read_text() == ""

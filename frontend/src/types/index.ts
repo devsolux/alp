@@ -168,25 +168,24 @@ export interface ModelInfo {
   location: ModelLocation;
 }
 
-export interface ProviderSavings {
+/** Estimated energy and compute of one cloud reference model for the same tokens. */
+export interface ProviderComparison {
   provider: string;
   label: string;
-  input_cost: number;
-  output_cost: number;
-  total_cost: number;
   energy_wh: number;
   energy_joules: number;
   flops: number;
 }
 
-export interface SavingsData {
+/** `GET /v1/usage`: the session's local token usage. Token counts only, never prices. */
+export interface UsageData {
   total_calls: number;
   total_prompt_tokens: number;
   total_completion_tokens: number;
   total_tokens: number;
-  local_cost: number;
-  per_provider: ProviderSavings[];
-  token_counting_version?: number;
+  session_start_ts: number;
+  session_duration_hours: number;
+  per_provider: ProviderComparison[];
 }
 
 export interface ServerInfo {

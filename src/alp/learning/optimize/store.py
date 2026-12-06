@@ -9,12 +9,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from alp.core.sqlite_migrations import (
-    Migration,
-    add_columns,
-    execute_all,
-    migrate,
-)
+from alp.core.sqlite_migrations import Migration, execute_all, migrate
 from alp.learning.optimize.types import (
     BenchmarkScore,
     OptimizationRun,
@@ -38,7 +33,9 @@ CREATE TABLE IF NOT EXISTS optimization_runs (
     best_trial_id TEXT,
     best_recipe_path TEXT,
     created_at REAL NOT NULL DEFAULT 0.0,
-    updated_at REAL NOT NULL DEFAULT 0.0
+    updated_at REAL NOT NULL DEFAULT 0.0,
+    pareto_frontier_ids TEXT NOT NULL DEFAULT '[]',
+    benchmarks TEXT NOT NULL DEFAULT '[]'
 );
 """
 
@@ -51,13 +48,15 @@ CREATE TABLE IF NOT EXISTS trial_results (
     reasoning TEXT NOT NULL DEFAULT '',
     accuracy REAL NOT NULL DEFAULT 0.0,
     mean_latency_seconds REAL NOT NULL DEFAULT 0.0,
-    total_cost_usd REAL NOT NULL DEFAULT 0.0,
     total_energy_joules REAL NOT NULL DEFAULT 0.0,
     total_tokens INTEGER NOT NULL DEFAULT 0,
     samples_evaluated INTEGER NOT NULL DEFAULT 0,
     analysis TEXT NOT NULL DEFAULT '',
     failure_modes TEXT NOT NULL DEFAULT '[]',
     created_at REAL NOT NULL DEFAULT 0.0,
+    sample_scores TEXT NOT NULL DEFAULT '[]',
+    structured_feedback TEXT NOT NULL DEFAULT '{}',
+    per_benchmark TEXT NOT NULL DEFAULT '[]',
     FOREIGN KEY (run_id) REFERENCES optimization_runs(run_id)
 );
 """
@@ -65,32 +64,28 @@ CREATE TABLE IF NOT EXISTS trial_results (
 _INSERT_RUN = """\
 INSERT OR REPLACE INTO optimization_runs (
     run_id, search_space, status, optimizer_model, benchmark,
-    best_trial_id, best_recipe_path, created_at, updated_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    best_trial_id, best_recipe_path, created_at, updated_at,
+    pareto_frontier_ids, benchmarks
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 """
 
 _INSERT_TRIAL = """\
 INSERT OR REPLACE INTO trial_results (
     trial_id, run_id, config, reasoning, accuracy,
-    mean_latency_seconds, total_cost_usd, total_energy_joules,
+    mean_latency_seconds, total_energy_joules,
     total_tokens, samples_evaluated, analysis, failure_modes,
-    created_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    created_at, sample_scores, structured_feedback, per_benchmark
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 """
 
+# ``_row_to_trial`` unpacks the columns in this order.
+_SELECT_TRIALS = """\
+SELECT trial_id, config, reasoning, accuracy, mean_latency_seconds,
+    total_energy_joules, total_tokens, samples_evaluated, analysis,
+    failure_modes, sample_scores, structured_feedback, per_benchmark
+FROM trial_results WHERE run_id = ? ORDER BY id
+"""
 
-# ``_row_to_trial`` and ``_row_to_run`` read the columns below by position
-# (trials 14-16, runs 10-11), so they must stay at the end of their tables.
-_TRIAL_DETAIL_COLUMNS = (
-    ("sample_scores", "TEXT NOT NULL DEFAULT '[]'"),
-    ("structured_feedback", "TEXT NOT NULL DEFAULT '{}'"),
-    ("per_benchmark", "TEXT NOT NULL DEFAULT '[]'"),
-)
-
-_RUN_FRONTIER_COLUMNS = (
-    ("pareto_frontier_ids", "TEXT NOT NULL DEFAULT '[]'"),
-    ("benchmarks", "TEXT NOT NULL DEFAULT '[]'"),
-)
 
 # Schema history, oldest first. Append new steps; never edit released ones
 # (see alp.core.sqlite_migrations).
@@ -99,16 +94,6 @@ MIGRATIONS = (
         1,
         "optimization_runs and trial_results tables",
         execute_all(_CREATE_RUNS, _CREATE_TRIALS),
-    ),
-    Migration(
-        2,
-        "per-sample scores, structured feedback and per-benchmark results",
-        add_columns("trial_results", _TRIAL_DETAIL_COLUMNS),
-    ),
-    Migration(
-        3,
-        "Pareto frontier and benchmark list on runs",
-        add_columns("optimization_runs", _RUN_FRONTIER_COLUMNS),
     ),
 )
 
@@ -144,14 +129,9 @@ class OptimizationStore:
                 run.best_recipe_path,
                 now,
                 now,
+                pareto_ids,
+                json.dumps(run.benchmarks),
             ),
-        )
-        benchmarks_json = json.dumps(run.benchmarks)
-        # Update pareto_frontier_ids and benchmarks separately
-        self._conn.execute(
-            "UPDATE optimization_runs SET pareto_frontier_ids = ?, "
-            "benchmarks = ? WHERE run_id = ?",
-            (pareto_ids, benchmarks_json, run.run_id),
         )
         self._conn.commit()
 
@@ -204,7 +184,6 @@ class OptimizationStore:
                     "latency_seconds": s.latency_seconds,
                     "prompt_tokens": s.prompt_tokens,
                     "completion_tokens": s.completion_tokens,
-                    "cost_usd": s.cost_usd,
                     "error": s.error,
                     "ttft": s.ttft,
                     "energy_joules": s.energy_joules,
@@ -238,24 +217,6 @@ class OptimizationStore:
             else "{}"
         )
 
-        self._conn.execute(
-            _INSERT_TRIAL,
-            (
-                trial.trial_id,
-                run_id,
-                json.dumps(trial.config.params),
-                trial.config.reasoning,
-                trial.accuracy,
-                trial.mean_latency_seconds,
-                trial.total_cost_usd,
-                trial.total_energy_joules,
-                trial.total_tokens,
-                trial.samples_evaluated,
-                trial.analysis,
-                json.dumps(trial.failure_modes),
-                now,
-            ),
-        )
         # Serialize per_benchmark
         pb_json = json.dumps(
             [
@@ -263,7 +224,6 @@ class OptimizationStore:
                     "benchmark": b.benchmark,
                     "accuracy": b.accuracy,
                     "mean_latency_seconds": b.mean_latency_seconds,
-                    "total_cost_usd": b.total_cost_usd,
                     "total_energy_joules": b.total_energy_joules,
                     "total_tokens": b.total_tokens,
                     "samples_evaluated": b.samples_evaluated,
@@ -274,21 +234,31 @@ class OptimizationStore:
             ]
         )
 
-        # Update new columns separately
         self._conn.execute(
-            "UPDATE trial_results SET sample_scores = ?, "
-            "structured_feedback = ?, per_benchmark = ? "
-            "WHERE trial_id = ? AND run_id = ?",
-            (scores_json, fb_json, pb_json, trial.trial_id, run_id),
+            _INSERT_TRIAL,
+            (
+                trial.trial_id,
+                run_id,
+                json.dumps(trial.config.params),
+                trial.config.reasoning,
+                trial.accuracy,
+                trial.mean_latency_seconds,
+                trial.total_energy_joules,
+                trial.total_tokens,
+                trial.samples_evaluated,
+                trial.analysis,
+                json.dumps(trial.failure_modes),
+                now,
+                scores_json,
+                fb_json,
+                pb_json,
+            ),
         )
         self._conn.commit()
 
     def get_trials(self, run_id: str) -> list[TrialResult]:
         """Retrieve all trial results for a given run."""
-        rows = self._conn.execute(
-            "SELECT * FROM trial_results WHERE run_id = ? ORDER BY id",
-            (run_id,),
-        ).fetchall()
+        rows = self._conn.execute(_SELECT_TRIALS, (run_id,)).fetchall()
         return [self._row_to_trial(r) for r in rows]
 
     # ------------------------------------------------------------------
@@ -375,23 +345,21 @@ class OptimizationStore:
 
         # Reconstruct benchmarks list
         benchmarks: list[str] = []
-        if len(row) > 11:
-            try:
-                benchmarks = json.loads(row[11]) if row[11] else []
-            except (json.JSONDecodeError, TypeError) as exc:
-                logger.debug("Failed to parse stored JSON: %s", exc)
+        try:
+            benchmarks = json.loads(row[11]) if row[11] else []
+        except (json.JSONDecodeError, TypeError) as exc:
+            logger.debug("Failed to parse stored JSON: %s", exc)
 
         # Reconstruct pareto frontier from IDs
         pareto_frontier: list[TrialResult] = []
-        if len(row) > 10:
-            try:
-                frontier_ids = json.loads(row[10]) if row[10] else []
-                trial_map = {t.trial_id: t for t in trials}
-                pareto_frontier = [
-                    trial_map[tid] for tid in frontier_ids if tid in trial_map
-                ]
-            except (json.JSONDecodeError, TypeError) as exc:
-                logger.debug("Failed to parse stored JSON: %s", exc)
+        try:
+            frontier_ids = json.loads(row[10]) if row[10] else []
+            trial_map = {t.trial_id: t for t in trials}
+            pareto_frontier = [
+                trial_map[tid] for tid in frontier_ids if tid in trial_map
+            ]
+        except (json.JSONDecodeError, TypeError) as exc:
+            logger.debug("Failed to parse stored JSON: %s", exc)
 
         return OptimizationRun(
             run_id=run_id,
@@ -408,98 +376,92 @@ class OptimizationStore:
 
     @staticmethod
     def _row_to_trial(row: tuple) -> TrialResult:
-        """Convert a database row to a TrialResult."""
-        trial_id = row[1]
-        # row[2] = run_id (not stored on TrialResult)
-        params = json.loads(row[3])
-        reasoning = row[4]
-        accuracy = row[5]
-        mean_latency = row[6]
-        cost = row[7]
-        energy = row[8]
-        tokens = row[9]
-        samples = row[10]
-        analysis = row[11]
-        failure_modes = json.loads(row[12])
-        # row[13] = created_at
+        """Convert a row selected by ``_SELECT_TRIALS`` to a TrialResult."""
+        (
+            trial_id,
+            params_raw,
+            reasoning,
+            accuracy,
+            mean_latency,
+            energy,
+            tokens,
+            samples,
+            analysis,
+            failure_modes_raw,
+            scores_raw,
+            feedback_raw,
+            benchmarks_raw,
+        ) = row
 
-        # New columns (may be absent in old DBs)
         sample_scores: list[SampleScore] = []
+        try:
+            raw_scores = json.loads(scores_raw) if scores_raw else []
+            sample_scores = [
+                SampleScore(
+                    record_id=s.get("record_id", ""),
+                    is_correct=s.get("is_correct"),
+                    score=s.get("score"),
+                    latency_seconds=s.get("latency_seconds", 0.0),
+                    prompt_tokens=s.get("prompt_tokens", 0),
+                    completion_tokens=s.get("completion_tokens", 0),
+                    error=s.get("error"),
+                    ttft=s.get("ttft", 0.0),
+                    energy_joules=s.get("energy_joules", 0.0),
+                    power_watts=s.get("power_watts", 0.0),
+                    gpu_utilization_pct=s.get("gpu_utilization_pct", 0.0),
+                    throughput_tok_per_sec=s.get("throughput_tok_per_sec", 0.0),
+                    mfu_pct=s.get("mfu_pct", 0.0),
+                    mbu_pct=s.get("mbu_pct", 0.0),
+                    ipw=s.get("ipw", 0.0),
+                    ipj=s.get("ipj", 0.0),
+                    energy_per_output_token_joules=s.get(
+                        "energy_per_output_token_joules",
+                        0.0,
+                    ),
+                    throughput_per_watt=s.get("throughput_per_watt", 0.0),
+                    mean_itl_ms=s.get("mean_itl_ms", 0.0),
+                )
+                for s in raw_scores
+            ]
+        except (json.JSONDecodeError, TypeError) as exc:
+            logger.debug("Failed to parse stored JSON: %s", exc)
+
         structured_feedback: TrialFeedback | None = None
+        try:
+            raw_fb = json.loads(feedback_raw) if feedback_raw else {}
+            if raw_fb and raw_fb.get("summary_text", "") != "":
+                structured_feedback = TrialFeedback(
+                    summary_text=raw_fb.get("summary_text", ""),
+                    failure_patterns=raw_fb.get("failure_patterns", []),
+                    primitive_ratings=raw_fb.get("primitive_ratings", {}),
+                    suggested_changes=raw_fb.get("suggested_changes", []),
+                    target_primitive=raw_fb.get("target_primitive", ""),
+                )
+        except (json.JSONDecodeError, TypeError) as exc:
+            logger.debug("Failed to parse stored JSON: %s", exc)
 
-        if len(row) > 14:
-            try:
-                raw_scores = json.loads(row[14]) if row[14] else []
-                sample_scores = [
-                    SampleScore(
-                        record_id=s.get("record_id", ""),
-                        is_correct=s.get("is_correct"),
-                        score=s.get("score"),
-                        latency_seconds=s.get("latency_seconds", 0.0),
-                        prompt_tokens=s.get("prompt_tokens", 0),
-                        completion_tokens=s.get("completion_tokens", 0),
-                        cost_usd=s.get("cost_usd", 0.0),
-                        error=s.get("error"),
-                        ttft=s.get("ttft", 0.0),
-                        energy_joules=s.get("energy_joules", 0.0),
-                        power_watts=s.get("power_watts", 0.0),
-                        gpu_utilization_pct=s.get("gpu_utilization_pct", 0.0),
-                        throughput_tok_per_sec=s.get("throughput_tok_per_sec", 0.0),
-                        mfu_pct=s.get("mfu_pct", 0.0),
-                        mbu_pct=s.get("mbu_pct", 0.0),
-                        ipw=s.get("ipw", 0.0),
-                        ipj=s.get("ipj", 0.0),
-                        energy_per_output_token_joules=s.get(
-                            "energy_per_output_token_joules",
-                            0.0,
-                        ),
-                        throughput_per_watt=s.get("throughput_per_watt", 0.0),
-                        mean_itl_ms=s.get("mean_itl_ms", 0.0),
-                    )
-                    for s in raw_scores
-                ]
-            except (json.JSONDecodeError, TypeError) as exc:
-                logger.debug("Failed to parse stored JSON: %s", exc)
-
-        if len(row) > 15:
-            try:
-                raw_fb = json.loads(row[15]) if row[15] else {}
-                if raw_fb and raw_fb.get("summary_text", "") != "":
-                    structured_feedback = TrialFeedback(
-                        summary_text=raw_fb.get("summary_text", ""),
-                        failure_patterns=raw_fb.get("failure_patterns", []),
-                        primitive_ratings=raw_fb.get("primitive_ratings", {}),
-                        suggested_changes=raw_fb.get("suggested_changes", []),
-                        target_primitive=raw_fb.get("target_primitive", ""),
-                    )
-            except (json.JSONDecodeError, TypeError) as exc:
-                logger.debug("Failed to parse stored JSON: %s", exc)
-
-        # per_benchmark column
         per_benchmark: list[BenchmarkScore] = []
-        if len(row) > 16:
-            try:
-                raw_pb = json.loads(row[16]) if row[16] else []
-                per_benchmark = [
-                    BenchmarkScore(
-                        benchmark=b.get("benchmark", ""),
-                        accuracy=b.get("accuracy", 0.0),
-                        mean_latency_seconds=b.get("mean_latency_seconds", 0.0),
-                        total_cost_usd=b.get("total_cost_usd", 0.0),
-                        total_energy_joules=b.get("total_energy_joules", 0.0),
-                        total_tokens=b.get("total_tokens", 0),
-                        samples_evaluated=b.get("samples_evaluated", 0),
-                        errors=b.get("errors", 0),
-                        weight=b.get("weight", 1.0),
-                    )
-                    for b in raw_pb
-                ]
-            except (json.JSONDecodeError, TypeError) as exc:
-                logger.debug("Failed to parse stored JSON: %s", exc)
+        try:
+            raw_pb = json.loads(benchmarks_raw) if benchmarks_raw else []
+            per_benchmark = [
+                BenchmarkScore(
+                    benchmark=b.get("benchmark", ""),
+                    accuracy=b.get("accuracy", 0.0),
+                    mean_latency_seconds=b.get("mean_latency_seconds", 0.0),
+                    total_energy_joules=b.get("total_energy_joules", 0.0),
+                    total_tokens=b.get("total_tokens", 0),
+                    samples_evaluated=b.get("samples_evaluated", 0),
+                    errors=b.get("errors", 0),
+                    weight=b.get("weight", 1.0),
+                )
+                for b in raw_pb
+            ]
+        except (json.JSONDecodeError, TypeError) as exc:
+            logger.debug("Failed to parse stored JSON: %s", exc)
 
         config = TrialConfig(
             trial_id=trial_id,
-            params=params,
+            params=json.loads(params_raw),
             reasoning=reasoning,
         )
         return TrialResult(
@@ -507,12 +469,11 @@ class OptimizationStore:
             config=config,
             accuracy=accuracy,
             mean_latency_seconds=mean_latency,
-            total_cost_usd=cost,
             total_energy_joules=energy,
             total_tokens=tokens,
             samples_evaluated=samples,
             analysis=analysis,
-            failure_modes=failure_modes,
+            failure_modes=json.loads(failure_modes_raw),
             sample_scores=sample_scores,
             structured_feedback=structured_feedback,
             per_benchmark=per_benchmark,

@@ -1,9 +1,8 @@
 # src/alp/mining/_collector.py
 """Background poller for mining telemetry.
 
-Shipped in v1 but not wired into the gateway daemon. v1's status command
-reads on demand; v1.x can register this collector as a periodic daemon task
-without changing the collector contract.
+Not wired into the gateway daemon: ``alp mine status`` reads stats on
+demand. A daemon can register this collector as a periodic task.
 """
 
 from __future__ import annotations

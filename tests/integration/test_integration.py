@@ -77,7 +77,7 @@ class TestSimpleAgentPipeline:
         assert result.turns == 1
 
         # Verify event chain — INFERENCE_START/END and TELEMETRY_RECORD
-        # are now published by InstrumentedEngine, not by agents directly
+        # are published by InstrumentedEngine, not by agents directly
         event_types = [e.event_type for e in bus.history]
         assert EventType.AGENT_TURN_START in event_types
         assert EventType.AGENT_TURN_END in event_types
@@ -206,7 +206,7 @@ class TestEventBusFullFlow:
 
     def test_all_events_recorded(self):
         """Agent-level events are recorded; INFERENCE_START/END and
-        TELEMETRY_RECORD are now published by InstrumentedEngine."""
+        TELEMETRY_RECORD are published by InstrumentedEngine."""
         _register_agents()
         bus = EventBus(record_history=True)
         engine = _make_engine()
@@ -239,7 +239,7 @@ class TestTelemetryThroughAgent:
     """Verify telemetry records are created through InstrumentedEngine."""
 
     def test_telemetry_record_created(self):
-        """Telemetry records are now produced by InstrumentedEngine,
+        """Telemetry records are produced by InstrumentedEngine,
         not by agents directly."""
         from alp.telemetry.instrumented_engine import InstrumentedEngine
 
@@ -311,7 +311,6 @@ class TestHeuristicRewardWithTelemetry:
             completion_tokens=50,
             total_tokens=150,
             latency_seconds=2.0,
-            cost_usd=0.002,
         )
         rf = HeuristicRewardFunction()
         score = rf.compute(
@@ -319,7 +318,6 @@ class TestHeuristicRewardWithTelemetry:
             rec.model_id,
             "response",
             latency_seconds=rec.latency_seconds,
-            cost_usd=rec.cost_usd,
             prompt_tokens=rec.prompt_tokens,
             completion_tokens=rec.completion_tokens,
         )
@@ -357,7 +355,6 @@ class TestTelemetryPipeline:
                 completion_tokens=5,
                 total_tokens=15,
                 latency_seconds=1.0,
-                cost_usd=0.001,
             )
         )
         store.record(
@@ -369,7 +366,6 @@ class TestTelemetryPipeline:
                 completion_tokens=10,
                 total_tokens=30,
                 latency_seconds=0.5,
-                cost_usd=0.002,
             )
         )
         store.close()
@@ -458,7 +454,6 @@ class TestRewardTelemetryIntegration:
                 completion_tokens=25,
                 total_tokens=75,
                 latency_seconds=3.0,
-                cost_usd=0.003,
             )
         )
         store.close()
@@ -473,7 +468,6 @@ class TestRewardTelemetryIntegration:
             ms.model_id,
             "response",
             latency_seconds=ms.avg_latency,
-            cost_usd=ms.total_cost,
             prompt_tokens=ms.prompt_tokens,
             completion_tokens=ms.completion_tokens,
         )

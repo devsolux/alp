@@ -37,7 +37,7 @@ class _FakeAgent(BaseAgent):
             self._bus.publish(
                 EventType.INFERENCE_START,
                 {
-                    "model": "qwen3:8b",
+                    "model": "qwen3.5:9b",
                     "engine": "ollama",
                 },
             )
@@ -65,7 +65,7 @@ class _ToolAgent(BaseAgent):
         **kwargs: Any,
     ) -> AgentResult:
         # Simulate inference + tool call + inference
-        inf = {"model": "qwen3:8b", "engine": "ollama"}
+        inf = {"model": "qwen3.5:9b", "engine": "ollama"}
         self._bus.publish(EventType.INFERENCE_START, inf)
         self._bus.publish(EventType.INFERENCE_END, {"total_tokens": 30})
         self._bus.publish(
@@ -104,7 +104,7 @@ class TestTraceCollector:
         trace = traces[0]
         assert trace.query == "say hello"
         assert trace.agent == "fake"
-        assert trace.model == "qwen3:8b"
+        assert trace.model == "qwen3.5:9b"
         assert trace.engine == "ollama"
         assert trace.result == "hello"
         store.close()

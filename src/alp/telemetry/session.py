@@ -103,10 +103,8 @@ class TelemetrySession:
             try:
                 if self._monitor is not None:
                     es = self._monitor.snapshot()
-                    # `cpu_power_w` was previously hardcoded to 0.0, so every
-                    # eval trace reported zero CPU power regardless of vendor.
-                    # Monitors that attribute power per rail now fill it in;
-                    # those that don't still report 0.0.
+                    # Monitors that attribute power per rail fill in
+                    # `cpu_power_w`; those that don't report 0.0.
                     sample = TelemetrySample(
                         timestamp_ns=time.time_ns(),
                         gpu_power_w=es.gpu_power_watts or es.mean_power_watts,

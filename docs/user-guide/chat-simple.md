@@ -77,19 +77,19 @@ port = 8000
 |-------|-----------|-------|---------|----------|
 | `qwen3.5:4b` | 4B | Fast | Good | Quick answers, lightweight hardware |
 | `qwen3.5:9b` | 9B | Balanced | Better | General-purpose chat, explanations |
-| `qwen3.5:35b` | 35B | Slower | Best | Complex reasoning, detailed analysis |
+| `qwen3.6:35b` | 35B | Slower | Best | Complex reasoning, detailed analysis |
 | `llama3.1:8b` | 8B | Balanced | Good | Alternative if you prefer Meta models |
 
 To switch models, either edit `~/.alp/config.toml` or override per-query:
 
 ```bash
-alp ask -m qwen3.5:35b "Write a detailed comparison of REST and GraphQL"
+alp ask -m qwen3.6:35b "Write a detailed comparison of REST and GraphQL"
 ```
 
 To pull a new model:
 
 ```bash
-ollama pull qwen3.5:35b
+ollama pull qwen3.6:35b
 ```
 
 ## Using the Browser App
@@ -131,8 +131,8 @@ ${EDITOR:-nano} ~/.alp/config.toml
 **Pull and switch in one step:**
 
 ```bash
-ollama pull deepseek-r1:14b
-alp ask -m deepseek-r1:14b "Hello"
+ollama pull qwen3.8:27b
+alp ask -m qwen3.8:27b "Hello"
 ```
 
 **Use an environment variable:**

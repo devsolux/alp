@@ -28,9 +28,9 @@ afterEach(() => {
 
 const IMAP_FIELDS = SOURCE_CATALOG.find((entry) => entry.connector_id === 'imap')!.inputFields!;
 
-// Regression: the Agents page form required the optional IMAP host and port,
-// showed the security choice as a text box and never sent the three settings.
-// Both pages now share one form built on these helpers.
+// Both pages share one form built on these helpers: the optional IMAP host and
+// port stay optional, security is a choice rather than a text box, and all
+// three settings are sent.
 describe('connector form values', () => {
   it('lets the optional IMAP server settings stay empty', () => {
     expect(requiredFieldsFilled(IMAP_FIELDS, { email: 'me@example.com', password: 'app-pass' })).toBe(true);
@@ -154,8 +154,8 @@ describe('shouldAutoCreateAgent', () => {
     expect(shouldAutoCreateAgent(base)).toBe(true);
   });
 
-  // Regression: a failed create flipped `creating` back to false, which
-  // re-ran the effect and retried in a tight loop against a down server.
+  // A failed create must not re-run the effect, or it retries in a tight loop
+  // against a down server.
   it('does not retry on its own after a failure', () => {
     expect(shouldAutoCreateAgent({ ...base, failed: true })).toBe(false);
   });

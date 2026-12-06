@@ -285,12 +285,12 @@ class TestGetEngine:
         """#335: a present-but-dummy OPENAI_API_KEY + a down local engine must
         NOT cause a local Ollama model to be routed to the cloud engine.
 
-        Before the fix, CloudEngine.can_serve('qwen3.5:0.8b') returned True
-        whenever any OpenAI client existed (even a junk key), so get_engine
-        picked 'cloud' and the request later died with "OpenAI client not
-        available". With the strict _client_for_model fall-through it returns
-        None for unrecognized names, so get_engine declines cloud and (with the
-        local engine down) returns None — surfacing a "start your local engine"
+        CloudEngine.can_serve('qwen3.5:0.8b') must not return True just because
+        an OpenAI client exists (even a junk key); otherwise get_engine picks
+        'cloud' and the request later dies with "OpenAI client not available".
+        The strict _client_for_model fall-through returns None for
+        unrecognized names, so get_engine declines cloud and (with the local
+        engine down) returns None — surfacing a "start your local engine"
         failure instead.
         """
         from alp.engine.cloud import CloudEngine

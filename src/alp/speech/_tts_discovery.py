@@ -1,8 +1,7 @@
 """Auto-discover available text-to-speech backends.
 
 Mirrors ``speech/_discovery.py``, which does the same for speech-to-text. The
-selection rules used to live in ``cli/_voice_chat.py``; they moved here so the
-API server can reuse them instead of importing from the CLI package.
+CLI voice chat and the API server share these selection rules.
 """
 
 from __future__ import annotations

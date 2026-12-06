@@ -129,6 +129,5 @@ class HermesBackend(InferenceBackend):
             "turn_count": result.parsed_json.get("turn_count", 0),
             "framework": "hermes",
             "framework_commit": self._entry.pinned_commit,
-            "cost_usd": 0.0,
             "error": result.error or result.parsed_json.get("error"),
         }

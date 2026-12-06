@@ -1,20 +1,27 @@
 """Shared checks for the per-store schema migration tests.
 
-Every store must pass these checks: a fresh file reaches the latest version,
-a file at any earlier version upgrades to exactly the schema of a fresh one,
-and a second run changes nothing. A file at ``user_version = 0`` is a new
-database, so the upgrade check starts from version 1.
+Every store must pass these checks: a fresh file gets the store's schema at
+the latest version, a second run changes nothing, and a file written by a
+newer release (a higher ``user_version``) is refused. Once a store appends a
+second step, its tests also cover an upgrade from every earlier version.
 """
 
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import closing
 from pathlib import Path
 from typing import Any, Protocol
 
-from alp.core.sqlite_migrations import Migration, migrate, schema_version
+import pytest
+
+from alp.core.sqlite_migrations import (
+    Migration,
+    SchemaVersionError,
+    migrate,
+    schema_version,
+)
 
 
 class _Closeable(Protocol):
@@ -27,6 +34,26 @@ OpenStore = Callable[[Path], _Closeable]
 def version_of(db: Path) -> int:
     with closing(sqlite3.connect(db)) as conn:
         return schema_version(conn)
+
+
+def table_columns(db: Path) -> dict[str, list[str]]:
+    """Column names, in order, of every ordinary and virtual table.
+
+    FTS5 shadow tables and SQLite's own tables are left out.
+    """
+    with closing(sqlite3.connect(db)) as conn:
+        names = [
+            row[0]
+            for row in conn.execute(
+                "SELECT name FROM pragma_table_list "
+                "WHERE schema = 'main' AND type IN ('table', 'virtual') "
+                "AND name NOT LIKE 'sqlite_%' ORDER BY name"
+            )
+        ]
+        return {
+            name: [row[1] for row in conn.execute(f"PRAGMA table_info({name})")]
+            for name in names
+        }
 
 
 def schema_shape(db: Path) -> dict[str, Any]:
@@ -79,40 +106,17 @@ def traced_migrate(
     return version, statements
 
 
-def assert_fresh_database_is_current(
-    db: Path, open_store: OpenStore, migrations: Sequence[Migration]
+def assert_fresh_schema(
+    db: Path,
+    open_store: OpenStore,
+    migrations: Sequence[Migration],
+    tables: Mapping[str, Sequence[str]],
 ) -> None:
+    """A new file gets exactly *tables* (name -> columns in order)."""
     assert not db.exists()
     open_store(db).close()
     assert version_of(db) == len(migrations)
-
-
-def assert_upgrades_from_every_version(
-    tmp_path: Path,
-    open_store: OpenStore,
-    migrations: Sequence[Migration],
-    store: str,
-) -> None:
-    """A file at each version 1 .. latest-1 upgrades to a fresh file's schema.
-
-    Each file is built with the first k steps only, then opened with the real
-    store, which must run the remaining steps.
-    """
-    latest = len(migrations)
-    assert latest > 1, f"{store} has a single schema version; nothing to upgrade"
-    fresh = tmp_path / "fresh.db"
-    open_store(fresh).close()
-    expected = schema_shape(fresh)
-
-    for k in range(1, latest):
-        db = tmp_path / f"from-v{k}.db"
-        with closing(sqlite3.connect(db)) as conn:
-            assert migrate(conn, migrations[:k], store=store) == k
-
-        open_store(db).close()
-
-        assert version_of(db) == latest, f"upgrade from version {k}"
-        assert schema_shape(db) == expected, f"upgrade from version {k}"
+    assert table_columns(db) == {name: list(cols) for name, cols in tables.items()}
 
 
 def assert_second_run_is_a_no_op(
@@ -126,4 +130,20 @@ def assert_second_run_is_a_no_op(
     assert statements == ["PRAGMA user_version"]
 
     open_store(db).close()
+    assert snapshot(db) == before
+
+
+def assert_newer_version_is_refused(
+    db: Path, open_store: OpenStore, migrations: Sequence[Migration]
+) -> None:
+    """A file a newer release migrated past the known steps does not open."""
+    open_store(db).close()
+    newer = len(migrations) + 1
+    with closing(sqlite3.connect(db)) as conn:
+        conn.execute(f"PRAGMA user_version = {newer:d}")
+    before = snapshot(db)
+
+    with pytest.raises(SchemaVersionError, match=f"schema version {newer}"):
+        open_store(db)
+
     assert snapshot(db) == before

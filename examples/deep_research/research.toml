@@ -4,7 +4,7 @@ description = "Multi-source deep research with memory-augmented orchestrator"
 version = "0.1.0"
 
 [intelligence]
-model = "qwen3:8b"
+model = "qwen3.5:9b"
 
 [engine]
 key = "ollama"

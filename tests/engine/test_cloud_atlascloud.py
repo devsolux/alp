@@ -21,14 +21,12 @@ from alp.core.types import Message, Role
 from alp.engine._base import EngineConnectionError
 from alp.engine.cloud import (
     _ATLASCLOUD_POPULAR,
-    PRICING,
     CloudEngine,
     _is_anthropic_model,
     _is_atlascloud_model,
     _is_google_model,
     _is_minimax_model,
     _is_openai_model,
-    estimate_cost,
 )
 from alp.intelligence.model_catalog import BUILTIN_MODELS
 from alp.server import cloud_router
@@ -36,7 +34,7 @@ from tests.engine.conftest import CLOUD_KEY_ENV_VARS
 
 _ALL_CLOUD_KEYS = CLOUD_KEY_ENV_VARS
 
-_DEFAULT_MODEL = "atlascloud/openai/gpt-4.1-mini"
+_DEFAULT_MODEL = "atlascloud/deepseek-ai/deepseek-v4-pro"
 
 
 def _make_cloud_engine(monkeypatch: pytest.MonkeyPatch) -> CloudEngine:
@@ -50,7 +48,7 @@ def _make_cloud_engine(monkeypatch: pytest.MonkeyPatch) -> CloudEngine:
 
 def _fake_response(
     content: str = "Hello from Atlas Cloud!",
-    model: str = "openai/gpt-4.1-mini",
+    model: str = "deepseek-ai/deepseek-v4-pro",
     prompt_tokens: int = 10,
     completion_tokens: int = 5,
     tool_calls: list | None = None,
@@ -74,9 +72,9 @@ class TestAtlasCloudRouting:
     def test_is_atlascloud_model(self) -> None:
         assert _is_atlascloud_model(_DEFAULT_MODEL) is True
         assert _is_atlascloud_model("atlascloud/zai-org/GLM-4.6") is True
-        assert _is_atlascloud_model("openai/gpt-4.1-mini") is False
-        assert _is_atlascloud_model("gpt-4o") is False
-        assert _is_atlascloud_model("openrouter/openai/gpt-4o") is False
+        assert _is_atlascloud_model("openai/gpt-5.4-mini") is False
+        assert _is_atlascloud_model("gpt-6.2-sol") is False
+        assert _is_atlascloud_model("openrouter/openai/gpt-6.2-sol") is False
 
     def test_prefixed_claude_does_not_route_to_anthropic(self) -> None:
         """``"claude" in model`` would otherwise swallow the aggregator ID."""
@@ -84,16 +82,16 @@ class TestAtlasCloudRouting:
         assert _is_anthropic_model("atlascloud/anthropic/claude-sonnet-4-6") is False
 
     def test_prefixed_gemini_does_not_route_to_google(self) -> None:
-        assert _is_google_model("gemini-3-pro") is True
-        assert _is_google_model("atlascloud/google/gemini-3-pro") is False
+        assert _is_google_model("gemini-4-carbon") is True
+        assert _is_google_model("atlascloud/google/gemini-4-carbon") is False
 
     def test_prefixed_minimax_does_not_route_to_minimax_direct(self) -> None:
         """Atlas serves a MiniMax model; direct-MiniMax must not claim it."""
-        assert _is_minimax_model("MiniMax-M2.5") is True
+        assert _is_minimax_model("MiniMax-M4") is True
         assert _is_minimax_model("atlascloud/minimaxai/minimax-m2.5") is False
 
     def test_prefixed_gpt_does_not_route_to_openai_direct(self) -> None:
-        assert _is_openai_model("gpt-4o") is True
+        assert _is_openai_model("gpt-6.2-sol") is True
         assert _is_openai_model(_DEFAULT_MODEL) is False
 
     def test_popular_models_all_carry_the_prefix(self) -> None:
@@ -166,8 +164,8 @@ class TestAtlasCloudInit:
     def test_close_also_releases_the_deepseek_client(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Regression: close() used to leave _deepseek_client (and its httpx
-        connection pool) alive while dropping every other provider client."""
+        """close() releases _deepseek_client (and its httpx connection pool)
+        along with every other provider client."""
         engine = _make_cloud_engine(monkeypatch)
         client = mock.MagicMock()
         engine._deepseek_client = client
@@ -195,7 +193,7 @@ class TestAtlasCloudGenerate:
         )
 
         sent = client.chat.completions.create.call_args.kwargs
-        assert sent["model"] == "openai/gpt-4.1-mini"
+        assert sent["model"] == "deepseek-ai/deepseek-v4-pro"
         assert result["content"] == "Hello from Atlas Cloud!"
         assert result["usage"]["prompt_tokens"] == 10
         assert result["usage"]["completion_tokens"] == 5
@@ -210,7 +208,7 @@ class TestAtlasCloudGenerate:
             choices=None,
             error={"message": "Upstream error: Service temporarily overloaded"},
             usage=None,
-            model="openai/gpt-4.1-mini",
+            model="deepseek-ai/deepseek-v4-pro",
         )
         client.chat.completions.create.return_value = fake_resp
         engine._atlascloud_client = client
@@ -366,7 +364,7 @@ class TestAtlasCloudStream:
 
         assert tokens == ["Hel", "lo"]
         sent = client.chat.completions.create.call_args.kwargs
-        assert sent["model"] == "openai/gpt-4.1-mini"
+        assert sent["model"] == "deepseek-ai/deepseek-v4-pro"
         assert sent["stream"] is True
 
     @pytest.mark.asyncio
@@ -455,25 +453,12 @@ class TestAtlasCloudStream:
 
 
 # ---------------------------------------------------------------------------
-# Pricing / catalog
+# Usage / catalog
 # ---------------------------------------------------------------------------
 
 
-class TestAtlasCloudPricing:
-    @pytest.mark.parametrize("model", _ATLASCLOUD_POPULAR)
-    def test_every_listed_model_has_a_rate(self, model: str) -> None:
-        assert model in PRICING, f"{model} would silently cost $0"
-        assert estimate_cost(model, 1_000_000, 1_000_000) > 0.0
-
-    def test_cost_uses_the_atlas_rate_not_the_direct_vendor_rate(self) -> None:
-        """``atlascloud/minimaxai/minimax-m2.5`` and ``MiniMax-M2.5`` are
-        different line items — a prefix collision here would misprice."""
-        atlas = estimate_cost("atlascloud/minimaxai/minimax-m2.5", 1_000_000, 0)
-        direct = estimate_cost("MiniMax-M2.5", 1_000_000, 0)
-        assert atlas == pytest.approx(0.295)
-        assert direct == pytest.approx(0.30)
-
-    def test_generate_reports_cost(self, monkeypatch: pytest.MonkeyPatch) -> None:
+class TestAtlasCloudUsage:
+    def test_generate_reports_tokens(self, monkeypatch: pytest.MonkeyPatch) -> None:
         engine = _make_cloud_engine(monkeypatch)
         client = mock.MagicMock()
         client.chat.completions.create.return_value = _fake_response(
@@ -485,17 +470,15 @@ class TestAtlasCloudPricing:
             [Message(role=Role.USER, content="Hi")], model=_DEFAULT_MODEL
         )
 
-        assert result["cost_usd"] == pytest.approx(0.40 + 1.60)
+        assert result["usage"]["prompt_tokens"] == 1_000_000
+        assert result["usage"]["completion_tokens"] == 1_000_000
 
-    def test_catalog_entries_match_the_pricing_table(self) -> None:
+    def test_catalog_entries_match_the_model_list(self) -> None:
         specs = {s.model_id: s for s in BUILTIN_MODELS if s.provider == "atlascloud"}
         assert set(specs) == set(_ATLASCLOUD_POPULAR)
-        for model_id, spec in specs.items():
+        for spec in specs.values():
             assert spec.requires_api_key is True
             assert spec.supported_engines == ("cloud",)
-            rate_in, rate_out = PRICING[model_id]
-            assert spec.metadata["pricing_input"] == pytest.approx(rate_in)
-            assert spec.metadata["pricing_output"] == pytest.approx(rate_out)
 
 
 # ---------------------------------------------------------------------------
@@ -521,4 +504,4 @@ class TestAtlasCloudServerRouting:
         assert cloud_router.is_cloud_model(_DEFAULT_MODEL) is True
 
     def test_local_hf_orgs_still_win(self) -> None:
-        assert cloud_router.get_provider("unsloth/MiniMax-M2.5-GGUF") is None
+        assert cloud_router.get_provider("unsloth/MiniMax-M4-GGUF") is None

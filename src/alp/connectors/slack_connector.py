@@ -551,7 +551,7 @@ class SlackConnector(BaseConnector):
                     timestamp = _ts_to_datetime(ts)
                     url = _slack_archive_url(team_domain, chan_id, ts)
 
-                    # v1 schema participants: lowercase email when we have
+                    # Participants: lowercase email when we have
                     # one, else the display name — matches the Gmail
                     # connector's contract (one identity per participant)
                     # so cross-source queries work.

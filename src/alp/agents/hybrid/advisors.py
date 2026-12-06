@@ -15,8 +15,8 @@ Pipeline (mirrors ``advisor_models/math/env.py``):
    response + advisor feedback. This final answer is what we score.
 
 Results from the hybrid harness (n=30 GAIA):
-``advisors-gaia-qwen9b-opus-30`` = 0.533, $0.02/task — within 3pp of
-baseline-cloud at 30× cheaper. The RL-trained variant would land higher.
+``advisors-gaia-qwen9b-opus-30`` = 0.533 — within 3pp of baseline-cloud.
+The RL-trained variant would land higher.
 
 Ported from ``hybrid-local-cloud-compute/adapters/advisors_adapter.py``.
 """
@@ -30,10 +30,8 @@ from typing import Any
 
 from alp.agents._stubs import AgentContext
 from alp.agents.hybrid._base import (
-    GEMINI_SEARCH_COST_PER_CALL,
-    OPENAI_WEB_SEARCH_COST_PER_CALL,
-    WEB_SEARCH_COST_PER_CALL,
     LocalCloudAgent,
+    TokenUsage,
     build_web_search_tool,
     tavily_search_context,
     web_search_cfg,
@@ -101,16 +99,6 @@ def _resolve_local_model(endpoint: str, registry_model: str) -> str:
 _SEARCH_CAPABLE_ENDPOINTS = ("anthropic", "openai", "gemini")
 
 
-def _search_cost_per_call(endpoint: str) -> float:
-    """Per-search-call USD cost for the configured cloud endpoint."""
-    if endpoint == "openai":
-        return OPENAI_WEB_SEARCH_COST_PER_CALL
-    if endpoint == "gemini":
-        return GEMINI_SEARCH_COST_PER_CALL
-    # anthropic (and any caller that already validated the endpoint).
-    return WEB_SEARCH_COST_PER_CALL
-
-
 @AgentRegistry.register("advisors")
 class AdvisorsAgent(LocalCloudAgent):
     """Three-step executor ↔ advisor ↔ executor loop. See module docstring."""
@@ -156,24 +144,20 @@ class AdvisorsAgent(LocalCloudAgent):
         use_ws = ws_enabled
         gaia_max_turns = int(cfg.get("gaia_max_turns", 8))
         n_searches_total = 0
-        search_cost_total = 0.0
 
         # 1. Initial executor pass — advisor (Qwen) doesn't get tools;
         # only the cloud executor passes do. With web_search on, dispatch
         # to the search-capable agent loop for the configured provider.
         if use_ws:
-            (initial_resp, e1_in, e1_out, n_s1, e1_turns, e1_search_cost) = (
-                self._executor_search(
-                    user=f"Question:\n{question}",
-                    system=EXECUTOR_INITIAL_SYS,
-                    max_tokens=executor_max_tokens,
-                    ws_max_uses=ws_max_uses,
-                    max_turns=gaia_max_turns,
-                    query=question,
-                )
+            (initial_resp, e1_in, e1_out, n_s1, e1_turns) = self._executor_search(
+                user=f"Question:\n{question}",
+                system=EXECUTOR_INITIAL_SYS,
+                max_tokens=executor_max_tokens,
+                ws_max_uses=ws_max_uses,
+                max_turns=gaia_max_turns,
+                query=question,
             )
             n_searches_total += n_s1
-            search_cost_total += e1_search_cost
         else:
             initial_resp, e1_in, e1_out = self._call_cloud(
                 user=f"Question:\n{question}",
@@ -212,18 +196,15 @@ class AdvisorsAgent(LocalCloudAgent):
             f"answer-format rules."
         )
         if use_ws:
-            (final_answer, e2_in, e2_out, n_s2, e2_turns, e2_search_cost) = (
-                self._executor_search(
-                    user=final_user,
-                    system=EXECUTOR_FINAL_SYS,
-                    max_tokens=executor_max_tokens,
-                    ws_max_uses=ws_max_uses,
-                    max_turns=gaia_max_turns,
-                    query=question,
-                )
+            (final_answer, e2_in, e2_out, n_s2, e2_turns) = self._executor_search(
+                user=final_user,
+                system=EXECUTOR_FINAL_SYS,
+                max_tokens=executor_max_tokens,
+                ws_max_uses=ws_max_uses,
+                max_turns=gaia_max_turns,
+                query=question,
             )
             n_searches_total += n_s2
-            search_cost_total += e2_search_cost
         else:
             final_answer, e2_in, e2_out = self._call_cloud(
                 user=final_user,
@@ -233,18 +214,12 @@ class AdvisorsAgent(LocalCloudAgent):
             )
             e2_turns = 1
 
-        tokens_local = adv_in + adv_out
-        tokens_cloud = e1_in + e1_out + e2_in + e2_out
-        cost = self.cost_usd(self._cloud_model, e1_in + e2_in, e1_out + e2_out)
-        if search_backend == "tavily":
-            cost += search_cost_total
-        else:
-            cost += n_searches_total * _search_cost_per_call(self._cloud_endpoint)
+        usage = TokenUsage()
+        usage.add_local(adv_in, adv_out)
+        usage.add_cloud(e1_in + e2_in, e1_out + e2_out)
 
         meta: dict[str, Any] = {
-            "tokens_local": tokens_local,
-            "tokens_cloud": tokens_cloud,
-            "cost_usd": cost,
+            **usage.as_metadata(),
             # executor pass 1 + advisor pass (1) + executor pass 2. With
             # web_search on, each executor pass is a multi-turn loop, so
             # this is > 3; one-shot (no search) it's exactly 3.
@@ -258,7 +233,6 @@ class AdvisorsAgent(LocalCloudAgent):
                 "web_search_enabled": use_ws,
                 "search_backend": search_backend,
                 "n_web_searches": n_searches_total,
-                "search_cost_usd": search_cost_total,
                 "note": "inference-only advisor (untrained); lower bound on the technique.",
             },
         }
@@ -277,13 +251,12 @@ class AdvisorsAgent(LocalCloudAgent):
         ws_max_uses: int,
         max_turns: int,
         query: str | None = None,
-    ) -> tuple[str, int, int, int, int, float]:
+    ) -> tuple[str, int, int, int, int]:
         """Run a search-capable executor pass for the configured cloud.
 
         Dispatches by ``self._cloud_endpoint`` to the matching ``_base``
         agent loop, or through Tavily when ``method_cfg.search_backend`` is
-        ``"tavily"``. Returns ``(text, p_tok, c_tok, n_searches, turns,
-        search_cost_usd)``.
+        ``"tavily"``. Returns ``(text, p_tok, c_tok, n_searches, turns)``.
         """
         search_backend = str(self._cfg.get("search_backend", "provider")).lower()
         operation = (
@@ -296,7 +269,7 @@ class AdvisorsAgent(LocalCloudAgent):
             operation=operation,
         )
         if not authorization.success:
-            return authorization.content, 0, 0, 0, 1, 0.0
+            return authorization.content, 0, 0, 0, 1
 
         if search_backend == "tavily":
             res = tavily_search_context(
@@ -313,14 +286,7 @@ class AdvisorsAgent(LocalCloudAgent):
                 max_tokens=max_tokens,
                 temperature=0.0,
             )
-            return (
-                text,
-                p,
-                c,
-                int(res["n_searches"]),
-                1,
-                float(res["cost_usd"]),
-            )
+            return text, p, c, int(res["n_searches"]), 1
         if self._cloud_endpoint == "anthropic":
             text, p, c, n_searches, turns = self._call_anthropic_agent(
                 self._cloud_model,
@@ -331,7 +297,7 @@ class AdvisorsAgent(LocalCloudAgent):
                 tools=[build_web_search_tool(ws_max_uses)],
                 max_turns=max_turns,
             )
-            return text, p, c, n_searches, turns, 0.0
+            return text, p, c, n_searches, turns
         if self._cloud_endpoint == "openai":
             text, p, c, n_searches, turns = self._call_openai_agent(
                 self._cloud_model,
@@ -341,7 +307,7 @@ class AdvisorsAgent(LocalCloudAgent):
                 temperature=0.0,
                 max_turns=max_turns,
             )
-            return text, p, c, n_searches, turns, 0.0
+            return text, p, c, n_searches, turns
         if self._cloud_endpoint == "gemini":
             text, p, c, n_searches, turns = self._call_gemini_agent(
                 self._cloud_model,
@@ -351,7 +317,7 @@ class AdvisorsAgent(LocalCloudAgent):
                 temperature=0.0,
                 max_turns=max_turns,
             )
-            return text, p, c, n_searches, turns, 0.0
+            return text, p, c, n_searches, turns
         # Genuinely unsupported (openrouter / vllm / unknown). The caller
         # guard should have caught this; raise defensively.
         raise ValueError(
@@ -442,18 +408,12 @@ class AdvisorsAgent(LocalCloudAgent):
             trace_prefix="advisors_executor2",
         )
 
-        tokens_local = adv_in + adv_out
-        tokens_cloud = (
-            initial_out["tokens_in"]
-            + initial_out["tokens_out"]
-            + final_out["tokens_in"]
-            + final_out["tokens_out"]
-        )
-        cost = initial_out["cost_usd"] + final_out["cost_usd"]
+        usage = TokenUsage()
+        usage.add_local(adv_in, adv_out)
+        usage.add_cloud(initial_out["tokens_in"], initial_out["tokens_out"])
+        usage.add_cloud(final_out["tokens_in"], final_out["tokens_out"])
         meta: dict[str, Any] = {
-            "tokens_local": tokens_local,
-            "tokens_cloud": tokens_cloud,
-            "cost_usd": cost,
+            **usage.as_metadata(),
             "turns": initial_out["turns"] + 1 + final_out["turns"],
             # SWE: sum bash turns from both executor passes; advisor pass
             # is a local-model critique with no tools.

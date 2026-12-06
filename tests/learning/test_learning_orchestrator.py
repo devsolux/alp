@@ -18,7 +18,7 @@ def _make_trace(
     *,
     query: str = "hello",
     agent: str = "orchestrator",
-    model: str = "qwen3:8b",
+    model: str = "qwen3.5:9b",
     tools: list[str] | None = None,
     outcome: str = "success",
     feedback: float = 0.9,
@@ -65,7 +65,7 @@ def _populate_store(store: TraceStore, count: int = 10) -> None:
         t = _make_trace(
             query=f"calculate {i + 1} + {i + 2}",
             agent="orchestrator",
-            model="qwen3:8b",
+            model="qwen3.5:9b",
             tools=["calculator", "think"],
             outcome="success",
             feedback=0.9,

@@ -19,7 +19,6 @@ static SPEC: LazyLock<ToolSpec> = LazyLock::new(|| ToolSpec {
         "required": ["command"]
     }),
     category: "system".into(),
-    cost_estimate: 0.0,
     latency_estimate: 0.0,
     requires_confirmation: true,
     timeout_seconds: 30.0,

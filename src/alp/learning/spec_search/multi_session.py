@@ -4,7 +4,7 @@ The single-session ``SpecSearchOrchestrator.run(trigger)`` does one
 diagnose / plan / execute / record pass. Algorithm 1 in the paper
 specifies a *multi-session* loop that repeats this pass until either
 gate-score stagnation (default *k* = 5 sessions with no improvement)
-or budget exhaustion.
+or token-budget exhaustion.
 
 ``SpecSearchLoop`` wraps an existing ``SpecSearchOrchestrator`` and
 implements that stopping logic without modifying the orchestrator
@@ -17,6 +17,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any
 
+from alp.core.formatting import format_tokens
 from alp.learning.spec_search.models import (
     LearningSession,
     SessionStatus,
@@ -34,14 +35,14 @@ class LoopResult:
 
     - ``"stagnation"`` — gate score did not improve for ``stagnation_k``
       consecutive sessions.
-    - ``"budget"`` — cumulative teacher cost reached ``max_total_cost_usd``.
+    - ``"budget"`` — cumulative teacher tokens reached ``max_total_tokens``.
     - ``"failed"`` — a session returned ``SessionStatus.FAILED``; the loop
       exits rather than burning more budget on a broken state.
     """
 
     sessions: list[LearningSession] = field(default_factory=list)
     stop_reason: str = "stagnation"
-    total_cost_usd: float = 0.0
+    total_tokens: int = 0  # teacher tokens across all sessions
     best_overall_score: float = 0.0
 
 
@@ -55,8 +56,9 @@ class SpecSearchLoop:
             gate-score improvement (paper default: 5).
         stagnation_eps: gate-score delta below this counts as "no
             improvement" — guards against floating-point noise.
-        max_total_cost_usd: cumulative teacher-cost budget across all
-            sessions. The loop stops as soon as this is exceeded.
+        max_total_tokens: cumulative teacher-token budget (prompt +
+            completion) across all sessions. The loop stops as soon as this
+            is reached.
     """
 
     def __init__(
@@ -65,16 +67,16 @@ class SpecSearchLoop:
         *,
         stagnation_k: int = 5,
         stagnation_eps: float = 0.001,
-        max_total_cost_usd: float = 50.0,
+        max_total_tokens: int = 10_000_000,
     ) -> None:
         if stagnation_k < 1:
             raise ValueError("stagnation_k must be >= 1")
-        if max_total_cost_usd <= 0:
-            raise ValueError("max_total_cost_usd must be > 0")
+        if max_total_tokens <= 0:
+            raise ValueError("max_total_tokens must be > 0")
         self._orch = orchestrator
         self._k = stagnation_k
         self._eps = stagnation_eps
-        self._budget = max_total_cost_usd
+        self._budget = max_total_tokens
 
     def run(self, trigger: Any | None = None) -> LoopResult:
         """Run sessions until stagnation, budget, or failure."""
@@ -85,7 +87,7 @@ class SpecSearchLoop:
             session_trigger = trigger if trigger is not None else OnDemandTrigger()
             session = self._orch.run(session_trigger)
             result.sessions.append(session)
-            result.total_cost_usd += session.teacher_cost_usd or 0.0
+            result.total_tokens += session.teacher_tokens or 0
 
             if session.status == SessionStatus.FAILED:
                 result.stop_reason = "failed"
@@ -114,12 +116,12 @@ class SpecSearchLoop:
                 )
                 break
 
-            if result.total_cost_usd >= self._budget:
+            if result.total_tokens >= self._budget:
                 result.stop_reason = "budget"
                 logger.info(
-                    "spec-search loop stopping: cumulative cost $%.2f >= budget $%.2f",
-                    result.total_cost_usd,
-                    self._budget,
+                    "spec-search loop stopping: %s teacher tokens >= budget %s",
+                    format_tokens(result.total_tokens),
+                    format_tokens(self._budget),
                 )
                 break
 

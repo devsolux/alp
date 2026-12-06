@@ -6,7 +6,7 @@ Core data types for SkillOrchestra.
 - BetaCompetence
 - ModeMetadata
 - RoutingInsight
-- CostStats
+- UsageStats
 """
 
 from __future__ import annotations
@@ -78,26 +78,22 @@ class BetaCompetence:
 
 
 # ---------------------------------------------------------------------------
-# CostStats
+# UsageStats
 # ---------------------------------------------------------------------------
 
 
 @dataclass
-class CostStats:
-    """Execution cost statistics for an agent under a specific mode.
+class UsageStats:
+    """Execution usage statistics for an agent under a specific mode.
 
-    Tracks both total cost (prompt + completion) and completion-only cost
-    separately, since completion cost is the variable component that
-    differs most between models (prompt cost is roughly constant for the
-    same query).
+    Running averages of prompt and completion tokens, kept apart because the
+    completion side is what differs most between models (the prompt is
+    roughly constant for the same query).
     """
 
     avg_prompt_tokens: float = 0.0
     avg_completion_tokens: float = 0.0
     avg_latency_s: float = 0.0
-    avg_cost_usd: float = 0.0
-    avg_completion_cost_usd: float = 0.0
-    avg_prompt_cost_usd: float = 0.0
     total_executions: int = 0
 
     def update(
@@ -105,9 +101,6 @@ class CostStats:
         prompt_tokens: float,
         completion_tokens: float,
         latency_s: float,
-        cost_usd: float,
-        completion_cost_usd: float = 0.0,
-        prompt_cost_usd: float = 0.0,
     ) -> None:
         """Incremental running-average update."""
         n = self.total_executions
@@ -116,13 +109,6 @@ class CostStats:
             self.avg_completion_tokens * n + completion_tokens
         ) / (n + 1)
         self.avg_latency_s = (self.avg_latency_s * n + latency_s) / (n + 1)
-        self.avg_cost_usd = (self.avg_cost_usd * n + cost_usd) / (n + 1)
-        self.avg_completion_cost_usd = (
-            self.avg_completion_cost_usd * n + completion_cost_usd
-        ) / (n + 1)
-        self.avg_prompt_cost_usd = (self.avg_prompt_cost_usd * n + prompt_cost_usd) / (
-            n + 1
-        )
         self.total_executions = n + 1
 
     def to_dict(self) -> dict[str, Any]:
@@ -130,14 +116,11 @@ class CostStats:
             "avg_prompt_tokens": self.avg_prompt_tokens,
             "avg_completion_tokens": self.avg_completion_tokens,
             "avg_latency_s": self.avg_latency_s,
-            "avg_cost_usd": self.avg_cost_usd,
-            "avg_completion_cost_usd": self.avg_completion_cost_usd,
-            "avg_prompt_cost_usd": self.avg_prompt_cost_usd,
             "total_executions": self.total_executions,
         }
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> CostStats:
+    def from_dict(cls, d: dict[str, Any]) -> UsageStats:
         return cls(**{k: d[k] for k in cls.__dataclass_fields__ if k in d})
 
 
@@ -299,7 +282,7 @@ class AgentProfile:
     total_attempts: int = 0
     total_successes: int = 0
 
-    cost_stats: CostStats = field(default_factory=CostStats)
+    usage_stats: UsageStats = field(default_factory=UsageStats)
 
     routing_signals: list[str] = field(default_factory=list)
     strengths: list[str] = field(default_factory=list)
@@ -406,7 +389,7 @@ class AgentProfile:
             "total_successes": self.total_successes
             if self.total_attempts > 0
             else skill_total_successes,
-            "cost_stats": self.cost_stats.to_dict(),
+            "usage_stats": self.usage_stats.to_dict(),
             "routing_signals": self.routing_signals,
             "strengths": self.strengths,
             "weaknesses": self.weaknesses,
@@ -418,7 +401,7 @@ class AgentProfile:
             sid: BetaCompetence.from_dict(bc)
             for sid, bc in d.get("skill_competence", {}).items()
         }
-        cost_stats = CostStats.from_dict(d.get("cost_stats", {}))
+        usage_stats = UsageStats.from_dict(d.get("usage_stats", {}))
         return cls(
             agent_id=d.get("agent_id", ""),
             mode=d.get("mode", ""),
@@ -427,7 +410,7 @@ class AgentProfile:
             skill_competence=skill_competence,
             total_attempts=d.get("total_attempts", 0),
             total_successes=d.get("total_successes", 0),
-            cost_stats=cost_stats,
+            usage_stats=usage_stats,
             routing_signals=d.get("routing_signals", []),
             strengths=d.get("strengths", []),
             weaknesses=d.get("weaknesses", []),

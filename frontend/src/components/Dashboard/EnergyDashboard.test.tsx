@@ -6,11 +6,11 @@ vi.mock('@/lib/store', () => ({ useAppStore: vi.fn() }));
 
 import { LanguageProvider } from '@/lib/i18n';
 import { useAppStore } from '@/lib/store';
-import { formatCompact, PowerChart, powerChartPoints, powerChartSummary, serverUnreachable, type EnergySample } from './EnergyDashboard';
+import { formatCompact } from '@/lib/format';
+import { PowerChart, powerChartPoints, powerChartSummary, serverUnreachable, type EnergySample } from './EnergyDashboard';
 
 describe('server reachability', () => {
-  // Regression: each request swallowed its own error, so a stopped server showed
-  // "No energy readings yet" instead of saying the server can't be reached.
+  // A stopped server is reported as unreachable, not as "No energy readings yet".
   it('reports an unreachable server only when no request got a response', () => {
     const network = { status: 'rejected', reason: new TypeError('Failed to fetch') } as const;
     const http = { status: 'rejected', reason: new Error('Failed: 404') } as const;
@@ -69,8 +69,7 @@ describe('power chart', () => {
     { timestamp: '2026-12-05T14:03:14Z', power_w: 30.5, energy_j: 0 },
   ];
 
-  // Regression: the panel formatted reading times once, in the poll callback, so they stayed
-  // in the first language after a language change. They are now formatted while rendering.
+  // Reading times are formatted while rendering, so a language change reformats them.
   it('formats the same samples in whichever language is active when it renders', () => {
     const summary = (html: string) => html.match(/<p id="energy-chart-summary"[^>]*>([^<]*)<\/p>/)?.[1] ?? '';
     const english = summary(renderInLanguage('en', samples));

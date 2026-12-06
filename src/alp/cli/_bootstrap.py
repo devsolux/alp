@@ -29,13 +29,16 @@ _REDACTED_PLACEHOLDER = "***redacted***"
 # Precedence order matters: first match wins.
 # OpenRouter first because one key unlocks the most models; Anthropic
 # next because it's the highest-quality single-provider option; then
-# OpenAI; then Google (with GEMINI_API_KEY as an alias).
+# OpenAI; then Google (with GEMINI_API_KEY as an alias); then DeepSeek
+# and MiniMax.
 _KEY_TO_PROVIDER: tuple[tuple[str, str], ...] = (
     ("OPENROUTER_API_KEY", "openrouter"),
     ("ANTHROPIC_API_KEY", "anthropic"),
     ("OPENAI_API_KEY", "openai"),
     ("GOOGLE_API_KEY", "google"),
     ("GEMINI_API_KEY", "google"),
+    ("DEEPSEEK_API_KEY", "deepseek"),
+    ("MINIMAX_API_KEY", "minimax"),
 )
 
 
@@ -183,13 +186,16 @@ def _seed_memory_files() -> None:
 # ---------------------------------------------------------------------------
 
 # Default model picked at install time when a cloud key is detected via
-# --prefer-cloud-when-available.  These IDs will rot as new model versions
-# ship; bump them when sub-project A's release notes track new defaults.
+# --prefer-cloud-when-available. The same defaults as the desktop app's
+# setup; each one is in the cloud engine's model list for its provider.
+# OpenRouter IDs carry the "openrouter/" prefix the cloud engine routes on.
 _CLOUD_PROVIDER_DEFAULT_MODELS: dict[str, str] = {
-    "openrouter": "anthropic/claude-opus-4-6",
-    "anthropic": "claude-opus-4-6",
-    "openai": "gpt-5",
-    "google": "gemini-3-pro",
+    "openrouter": "openrouter/anthropic/claude-sonnet-5.5",
+    "anthropic": "claude-sonnet-5-5",
+    "openai": "gpt-6.2-sol",
+    "google": "gemini-4-hydrogen",
+    "deepseek": "deepseek-flash",
+    "minimax": "MiniMax-M4",
 }
 
 

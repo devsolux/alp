@@ -295,7 +295,7 @@ def test_ingest_chunk_count_return_value(
 
 
 # ---------------------------------------------------------------------------
-# v1 schema tests — pipeline-side derivation
+# Provenance field tests — pipeline-side derivation
 # ---------------------------------------------------------------------------
 
 
@@ -467,9 +467,8 @@ def test_reingest_edited_document_replaces_stale_chunks(
 ) -> None:
     """An edited file re-synced under the same doc_id must replace its chunks.
 
-    Regression: previously the pipeline preloaded every stored doc_id and
-    skipped them unconditionally, so a vault note edited after the first
-    ingest kept its stale text forever.
+    Guards against skipping every stored doc_id unconditionally, which would
+    leave a vault note edited after the first ingest with its stale text.
     """
     doc_id = "obsidian:notes/setup.md"
     IngestionPipeline(store).ingest(

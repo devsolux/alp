@@ -93,7 +93,7 @@ class TestToolResult:
     def test_success_defaults(self) -> None:
         tr = ToolResult(tool_name="calc", content="42")
         assert tr.success is True
-        assert tr.cost_usd == 0.0
+        assert tr.usage == {}
 
 
 class TestTelemetryRecord:

@@ -1,6 +1,6 @@
 # NVIDIA Pearl Mining Validation Runbook
 
-This runbook is the release gate for the v1 `vllm-pearl` provider. Unit tests
+This runbook is the release gate for the `vllm-pearl` provider. Unit tests
 prove ALP wiring; this validates that a real H100/H200 host can mine
 through Pearl and serve inference through ALP.
 
@@ -232,8 +232,8 @@ Expected:
 - `blocks` and `headers` are present.
 - Node is synced or close enough for mining validation.
 
-Proof of actual earning requires a successful accepted share/block and wallet
-credit. Depending on Pearl network difficulty, this may take longer than the
+End-to-end proof requires an accepted share or block credited to the
+wallet. Depending on Pearl network difficulty, this may take longer than the
 smoke test window. Record:
 
 - Runtime duration
@@ -254,7 +254,7 @@ Expected:
 
 - Container stops.
 - Sidecar is removed.
-- `alp ask` no longer routes through `vllm-pearl-mining` unless another
+- `alp ask` does not route through `vllm-pearl-mining` unless another
   mining sidecar is attached.
 
 ## Pass Criteria

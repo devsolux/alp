@@ -4,7 +4,7 @@ description = "Code generation, review, and debugging with ReAct agent"
 version = "0.1.0"
 
 [intelligence]
-model = "qwen3:8b"
+model = "qwen3.5:9b"
 quantization = "q4_K_M"
 
 [engine]

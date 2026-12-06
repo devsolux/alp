@@ -193,9 +193,9 @@ class TestSend:
 
     def test_send_empty_content_returns_false_without_request(self):
         """Regression for #783: textwrap.wrap("") returns an empty list,
-        so the send loop never runs any HTTP request -- but the method
-        still fell through to publish CHANNEL_MESSAGE_SENT and return
-        True, falsely reporting success for a message that was never
+        so the send loop never runs any HTTP request -- the method must not
+        fall through to publish CHANNEL_MESSAGE_SENT and return True,
+        falsely reporting success for a message that was never
         transmitted."""
         bus = EventBus(record_history=True)
         ch = TelegramChannel(bot_token="123:ABC", bus=bus)
@@ -211,9 +211,8 @@ class TestSend:
     def test_send_retries_without_markdown_on_parse_error(self):
         """Regression for #783: Telegram returns 400 with a "can't parse
         entities" body for unparseable Markdown (lone asterisks, unclosed
-        code fences, snake_case identifiers). The old code treated this
-        the same as any other failure and dropped the message outright
-        instead of retrying as plain text."""
+        code fences, snake_case identifiers). That must be retried as plain
+        text, not treated like any other failure that drops the message."""
         ch = TelegramChannel(bot_token="123:ABC")
 
         markdown_failure = MagicMock()
@@ -273,8 +272,8 @@ class TestStatus:
 
 class TestDisconnectStopsRealListener:
     """Regression for #784: disconnect() must actually interrupt the
-    running `Application.run_polling()` call (which nothing previously
-    observed `_stop_event`), and must not report DISCONNECTED unless the
+    running `Application.run_polling()` call by observing `_stop_event`,
+    and must not report DISCONNECTED unless the
     listener thread actually terminated -- otherwise a subsequent
     connect() spawns a second poller against the same bot token, and
     Telegram's getUpdates API returns 409 Conflict."""
@@ -324,8 +323,8 @@ class TestDisconnectStopsRealListener:
     def test_disconnect_without_app_or_loop_still_works(self):
         """Send-only mode (python-telegram-bot not installed, or connect()
         never actually started a listener): _app/_loop are None, so
-        disconnect() must fall back to the old join-only behavior instead
-        of raising."""
+        disconnect() must fall back to a plain thread join instead of
+        raising."""
         ch = TelegramChannel(bot_token="123:ABC")
         ch._status = ChannelStatus.CONNECTED
 

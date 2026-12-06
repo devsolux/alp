@@ -70,7 +70,7 @@ class Message:
     tool_call_id: str | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
     # Base64-encoded image data for vision-capable models (e.g. gemma3,
-    # qwen2.5-vl). Forwarded to Ollama's /api/chat "images" field; None or
+    # qwen3.5). Forwarded to Ollama's /api/chat "images" field; None or
     # empty for text-only messages (the common case).
     images: list[str] | None = None
 
@@ -130,18 +130,8 @@ class ToolResult:
     content: str
     success: bool = True
     usage: dict[str, Any] = field(default_factory=dict)
-    cost_usd: float = 0.0
     latency_seconds: float = 0.0
     metadata: dict[str, Any] = field(default_factory=dict)
-
-
-# The token-counting method stamped on every telemetry record: the full
-# prompt token count, with no KV-cache assumption and the system prompt
-# always counted. Bump it when the method changes, so per-token metrics
-# never mix records counted different ways.
-# Lives here (not in server/savings) so the telemetry layer can read it
-# without crossing the server → telemetry layering.
-TOKEN_COUNTING_VERSION: int = 1
 
 
 @dataclass(slots=True)
@@ -156,7 +146,6 @@ class TelemetryRecord:
     total_tokens: int = 0
     latency_seconds: float = 0.0
     ttft: float = 0.0  # time to first token
-    cost_usd: float = 0.0
     energy_joules: float = 0.0
     power_watts: float = 0.0
     gpu_utilization_pct: float = 0.0
@@ -195,15 +184,9 @@ class TelemetryRecord:
     # and per-watt figures come from this rather than from GPU alone.
     soc_energy_joules: float = 0.0
     # Which rail set the derived figures were computed from: "soc" on Apple
-    # Silicon, "gpu" elsewhere. Empty on records written before this existed.
+    # Silicon, "gpu" elsewhere. Empty when no energy was measured.
     energy_basis: str = ""
     tokens_per_joule: float = 0.0
-    # Version tag for the token-counting method used when this record was
-    # produced. `None` means the record carries no version; the savings
-    # summary filters those out so records counted different ways never mix
-    # in the same per-token efficiency metric. New records always write
-    # `TOKEN_COUNTING_VERSION` (defined above).
-    token_counting_version: int | None = None
     mining_session_id: str | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
 

@@ -1,4 +1,4 @@
-"""Tests for SkillTool metadata tagging (Plan 2A trace tagging)."""
+"""Tests for SkillTool metadata tagging (trace tagging)."""
 
 from __future__ import annotations
 

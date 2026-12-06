@@ -147,7 +147,7 @@ src/alp/
         heuristic_policy.py Wires HeuristicRouter into RouterPolicyRegistry
         trace_policy.py     TraceDrivenPolicy (learns from trace outcomes)
         grpo_policy.py      GRPORouterPolicy (stub for future RL)
-        heuristic_reward.py HeuristicRewardFunction (latency/cost/efficiency)
+        heuristic_reward.py HeuristicRewardFunction (latency/tokens/efficiency)
 
     traces/             Trace system -- interaction recording
         store.py            TraceStore (SQLite persistence)

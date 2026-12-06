@@ -228,7 +228,7 @@ impl LLMOptimizer {
         trial: &TrialConfig,
         accuracy: f64,
         mean_latency_seconds: f64,
-        total_cost_usd: f64,
+        total_tokens: i64,
     ) -> TrialFeedback {
         if let Some(ref backend) = self.backend {
             let prompt = format!(
@@ -236,7 +236,7 @@ impl LLMOptimizer {
                  ## Configuration\n{}\n\n\
                  ## Results\n- accuracy: {accuracy:.4}\n\
                  - mean_latency_seconds: {mean_latency_seconds:.4}\n\
-                 - total_cost_usd: {total_cost_usd:.4}\n\n\
+                 - total_tokens: {total_tokens}\n\n\
                  Provide your analysis as a JSON object inside a ```json code block with:\n\
                  1. \"summary_text\": string with detailed analysis\n\
                  2. \"failure_patterns\": list of identified failure patterns\n\
@@ -258,7 +258,7 @@ impl LLMOptimizer {
         // Fallback
         TrialFeedback {
             summary_text: format!(
-                "Trial {}: accuracy={accuracy:.4}, latency={mean_latency_seconds:.4}s, cost=${total_cost_usd:.4}",
+                "Trial {}: accuracy={accuracy:.4}, latency={mean_latency_seconds:.4}s, tokens={total_tokens}",
                 trial.trial_id,
             ),
             ..Default::default()
@@ -276,13 +276,13 @@ impl LLMOptimizer {
         lines.push(String::new());
         lines.push(self.search_space.to_prompt_description());
         lines.push("## Objective".into());
-        lines.push("Maximize accuracy while minimizing latency and cost.".into());
+        lines.push("Maximize accuracy while minimizing latency and token usage.".into());
         lines.push(String::new());
         lines.push("## Your Task".into());
         lines.push(
             "Propose an initial configuration that is a reasonable starting \
              point for optimization. Choose sensible defaults that balance \
-             accuracy, latency, and cost."
+             accuracy, latency, and token usage."
                 .into(),
         );
         lines.push(String::new());
@@ -316,7 +316,7 @@ impl LLMOptimizer {
         lines.push(String::new());
 
         lines.push("## Objective".into());
-        lines.push("Maximize accuracy while minimizing latency and cost.".into());
+        lines.push("Maximize accuracy while minimizing latency and token usage.".into());
         lines.push(String::new());
         lines.push("## Your Task".into());
         lines.push(
@@ -394,7 +394,7 @@ impl LLMOptimizer {
             ));
             lines.push(format!("Accuracy: {:.4}", cand.accuracy));
             lines.push(format!("Latency: {:.4}s", cand.mean_latency_seconds));
-            lines.push(format!("Cost: ${:.4}", cand.total_cost_usd));
+            lines.push(format!("Tokens: {}", cand.total_tokens));
             lines.push(format!("Energy: {:.4}J", cand.total_energy_joules));
             lines.push(String::new());
         }
@@ -563,7 +563,7 @@ fn format_history(history: &[TrialResult], frontier_ids: Option<&HashSet<String>
         ));
         lines.push(format!("Accuracy: {:.4}", result.accuracy));
         lines.push(format!("Latency: {:.4}s", result.mean_latency_seconds));
-        lines.push(format!("Cost: ${:.4}", result.total_cost_usd));
+        lines.push(format!("Tokens: {}", result.total_tokens));
         lines.push(format!("Energy: {:.4}J", result.total_energy_joules));
 
         if let Some(ref fb) = result.structured_feedback {
@@ -627,7 +627,7 @@ mod tests {
         let space = SearchSpace {
             fixed: {
                 let mut m = HashMap::new();
-                m.insert("intelligence.model".into(), serde_json::json!("qwen3:8b"));
+                m.insert("intelligence.model".into(), serde_json::json!("qwen3.5:9b"));
                 m
             },
             ..Default::default()
@@ -637,7 +637,7 @@ mod tests {
         assert!(!config.trial_id.is_empty());
         assert_eq!(
             config.params.get("intelligence.model"),
-            Some(&serde_json::json!("qwen3:8b"))
+            Some(&serde_json::json!("qwen3.5:9b"))
         );
     }
 
@@ -648,7 +648,7 @@ mod tests {
 ```json
 {
   "params": {
-    "intelligence.model": "qwen3:8b",
+    "intelligence.model": "qwen3.5:9b",
     "intelligence.temperature": 0.7,
     "agent.type": "orchestrator"
   },
@@ -668,7 +668,7 @@ mod tests {
         let config = opt.propose_initial();
         assert_eq!(
             config.params.get("intelligence.model"),
-            Some(&serde_json::json!("qwen3:8b"))
+            Some(&serde_json::json!("qwen3.5:9b"))
         );
         assert_eq!(
             config.params.get("agent.type"),
@@ -740,14 +740,13 @@ mod tests {
                 trial_id: "t1".into(),
                 params: {
                     let mut m = HashMap::new();
-                    m.insert("intelligence.model".into(), serde_json::json!("qwen3:8b"));
+                    m.insert("intelligence.model".into(), serde_json::json!("qwen3.5:9b"));
                     m
                 },
                 reasoning: String::new(),
             },
             accuracy: 0.85,
             mean_latency_seconds: 1.0,
-            total_cost_usd: 0.05,
             total_energy_joules: 10.0,
             total_tokens: 100,
             samples_evaluated: 10,
@@ -764,6 +763,8 @@ mod tests {
         let text = format_history(&[trial], Some(&frontier));
         assert!(text.contains("[FRONTIER]"));
         assert!(text.contains("0.8500"));
+        assert!(text.contains("Tokens: 100"));
+        assert!(!text.contains('$'));
     }
 
     #[test]
@@ -774,8 +775,10 @@ mod tests {
             params: HashMap::new(),
             reasoning: String::new(),
         };
-        let fb = opt.analyze_trial(&config, 0.85, 1.0, 0.05);
+        let fb = opt.analyze_trial(&config, 0.85, 1.0, 1_234);
         assert!(fb.summary_text.contains("0.85"));
+        assert!(fb.summary_text.contains("tokens=1234"));
+        assert!(!fb.summary_text.contains('$'));
     }
 
     #[test]
@@ -785,7 +788,7 @@ mod tests {
             trial_id: "t1".into(),
             params: {
                 let mut m = HashMap::new();
-                m.insert("intelligence.model".into(), serde_json::json!("qwen3:8b"));
+                m.insert("intelligence.model".into(), serde_json::json!("qwen3.5:9b"));
                 m.insert("agent.type".into(), serde_json::json!("orchestrator"));
                 m
             },
@@ -808,14 +811,13 @@ mod tests {
                 trial_id: "t1".into(),
                 params: {
                     let mut m = HashMap::new();
-                    m.insert("intelligence.model".into(), serde_json::json!("qwen3:8b"));
+                    m.insert("intelligence.model".into(), serde_json::json!("qwen3.5:9b"));
                     m
                 },
                 reasoning: String::new(),
             },
             accuracy: 0.9,
             mean_latency_seconds: 1.0,
-            total_cost_usd: 0.05,
             total_energy_joules: 10.0,
             total_tokens: 100,
             samples_evaluated: 10,

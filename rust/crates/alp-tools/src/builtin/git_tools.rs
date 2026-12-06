@@ -37,7 +37,6 @@ macro_rules! git_tool {
                 }
             }),
             category: "git".into(),
-            cost_estimate: 0.0,
             latency_estimate: 0.0,
             requires_confirmation: false,
             timeout_seconds: 10.0,
@@ -61,7 +60,6 @@ static GIT_LOG_SPEC: LazyLock<ToolSpec> = LazyLock::new(|| ToolSpec {
         }
     }),
     category: "git".into(),
-    cost_estimate: 0.0,
     latency_estimate: 0.0,
     requires_confirmation: false,
     timeout_seconds: 10.0,

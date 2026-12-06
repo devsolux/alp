@@ -1,9 +1,8 @@
 """`--host` must reach the generated config, for every engine.
 
-The host used to be patched in with one regex requiring `host = "..."` to sit
-immediately after `[engine.<name>]`. That made the template's layout
-load-bearing, and when it did not match the requested host was dropped
-silently.
+The template's layout must not be load-bearing: a comment between the
+header and the host line, or a missing section, must not drop the requested
+host silently.
 """
 
 from __future__ import annotations
@@ -93,7 +92,7 @@ class TestSetTomlHost:
         assert _host_of(out, "ollama") == "new"
 
     def test_tolerates_comments_between_header_and_key(self):
-        """The regex required strict adjacency; a comment broke it silently."""
+        """A comment between the header and the key must not drop the host."""
         src = '[engine.ollama]\n# a note\n\nhost = "old"\n'
         assert _host_of(self._set_host(src, "ollama", "new"), "ollama") == "new"
 

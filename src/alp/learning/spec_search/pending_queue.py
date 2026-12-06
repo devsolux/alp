@@ -4,8 +4,6 @@ Edits in the ``review`` tier (when autonomy mode is ``tiered``) are
 written here as JSON files. Callers consume the queue via
 ``PendingQueue.list()`` / ``approve()`` / ``reject()`` to advance edits
 out of the review tier.
-
-See spec §7.5.
 """
 
 from __future__ import annotations

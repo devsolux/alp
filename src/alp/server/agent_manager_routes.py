@@ -15,9 +15,7 @@ from alp.agents.tool_resolver import (
 )
 from alp.agents.tool_resolver import (
     build_deep_research_tools,
-    instantiate_registered_tool,
     resolve_agent_tools,
-    resolve_tool_specs,
 )
 from alp.agents.tool_resolver import (
     ensure_registries_populated as _ensure_registries_populated,
@@ -27,7 +25,7 @@ from alp.server.model_capabilities import is_embed_only_model
 try:
     from fastapi import APIRouter, HTTPException, Request
     from fastapi.responses import StreamingResponse
-    from pydantic import BaseModel
+    from pydantic import BaseModel, field_validator
 except ImportError:
     raise ImportError("fastapi and pydantic are required for server routes")
 
@@ -82,17 +80,38 @@ def _start_managed_worker(app_state: Any, target: Any, *, name: str) -> Any:
     return thread
 
 
+def _check_token_budget(config: dict[str, Any] | None) -> dict[str, Any] | None:
+    """An agent's budget is ``config.max_total_tokens``: whole tokens, 0 = none."""
+    if config and "max_total_tokens" in config:
+        value = config["max_total_tokens"]
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise ValueError(
+                "config.max_total_tokens must be a whole number of tokens, 0 or more"
+            )
+    return config
+
+
 class CreateAgentRequest(BaseModel):
     name: str
     agent_type: str = "monitor_operative"
     config: dict[str, Any] | None = None
     template_id: str | None = None
 
+    @field_validator("config")
+    @classmethod
+    def _token_budget(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+        return _check_token_budget(value)
+
 
 class UpdateAgentRequest(BaseModel):
     name: str | None = None
     agent_type: str | None = None
     config: dict[str, Any] | None = None
+
+    @field_validator("config")
+    @classmethod
+    def _token_budget(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+        return _check_token_budget(value)
 
 
 class CreateTaskRequest(BaseModel):
@@ -245,9 +264,9 @@ class _LightweightSystem:
         self.rate_limiter = getattr(runtime, "rate_limiter", None)
         # Wire the configured memory backend so an agent's memory_store /
         # memory_retrieve tools work when the tick runs through the server.
-        # The executor injects system.memory_backend into those tools; this
-        # facade previously left it None, so they reported "No memory backend
-        # configured" even though the backend was configured and active.
+        # The executor injects system.memory_backend into those tools; left
+        # None, they report "No memory backend configured" even though the
+        # backend is configured and active.
         self.memory_backend = _get_or_create_memory_backend(runtime, config)
         self.channel_backend = None
         self.mcp_tools: list[Any] = []
@@ -313,7 +332,7 @@ def _make_lightweight_system(
             plain_engine = OllamaEngine(host=host) if host else OllamaEngine()
 
         # Wrap with InstrumentedEngine so agent ticks are recorded
-        # in telemetry (FLOPs, energy, cost savings).
+        # in telemetry (tokens, FLOPs, energy).
         try:
             from alp.telemetry.instrumented_engine import (
                 InstrumentedEngine,
@@ -481,12 +500,6 @@ def build_tools_list() -> list[dict[str, Any]]:
     return items
 
 
-def _resolve_tool_specs(tool_config: Any) -> list[dict[str, Any]]:
-    """Compatibility wrapper for callers of the former route-local helper."""
-
-    return resolve_tool_specs(tool_config)
-
-
 # Per-agent sampler params forwarded to the engine when present in config.
 # The OpenAI-compat engine passes **kwargs straight through to the upstream
 # payload, so these reach local servers (vLLM / mlx_lm / etc.) that support
@@ -588,46 +601,6 @@ def _replay_history_messages(
                     Message(role=Role.ASSISTANT, content=m.get("content") or "")
                 )
     return messages
-
-
-def _instantiate_managed_tool(
-    tool_cls: Any,
-    name: str,
-    *,
-    engine: Any,
-    model: str,
-    app_state: Any,
-) -> Any:
-    """Compatibility adapter for tests and non-managed route callers."""
-
-    memory_backend = _get_or_create_memory_backend(
-        app_state,
-        getattr(app_state, "config", None) if app_state is not None else None,
-    )
-    channel_backend = None
-    if app_state is not None:
-        channel_backend = getattr(app_state, "channel_backend", None) or getattr(
-            app_state, "channel_bridge", None
-        )
-    return instantiate_registered_tool(
-        tool_cls,
-        name,
-        engine=engine,
-        model=model,
-        memory_backend=memory_backend,
-        channel_backend=channel_backend,
-        app_config=getattr(app_state, "config", None),
-    )
-
-
-def _build_deep_research_tools(
-    engine: Any,
-    model: str,
-    knowledge_db_path: str = "",
-) -> list[Any]:
-    """Compatibility wrapper for existing channel and server integrations."""
-
-    return build_deep_research_tools(engine, model, knowledge_db_path)
 
 
 def _merge_tool_call_fragments(
@@ -1316,10 +1289,9 @@ async def _stream_managed_agent(
     from alp.tools._stubs import ToolExecutor
 
     resolved_by_name = resolved_toolkit.by_name
-    # Previously constructed with no capability_policy/rate_limiter/agent_id
-    # at all — this is the live SSE chat path for managed agents (what
-    # Tailscale/remote exposure actually hits), so tool calls made here ran
-    # with zero RBAC gating and zero rate limiting regardless of config.
+    # This is the live SSE chat path for managed agents (what Tailscale/remote
+    # exposure hits), so the executor carries the capability policy, rate
+    # limiter and agent id: tool calls made here are RBAC-gated and limited.
     stream_tool_executor = ToolExecutor(
         tools=resolved_toolkit.instances,
         bus=bus,
@@ -1874,7 +1846,7 @@ def create_agent_manager_router(
 
                         engine = getattr(request.app.state, "engine", None)
                         if engine:
-                            tools = _build_deep_research_tools(engine=engine, model="")
+                            tools = build_deep_research_tools(engine=engine, model="")
                             if tools:
                                 from alp.agents.deep_research import (
                                     DeepResearchAgent,
@@ -1952,7 +1924,7 @@ def create_agent_manager_router(
                         engine = getattr(request.app.state, "engine", None)
                         dr_agent = None
                         if engine:
-                            tools = _build_deep_research_tools(engine=engine, model="")
+                            tools = build_deep_research_tools(engine=engine, model="")
                             if tools:
                                 from alp.agents.deep_research import (
                                     DeepResearchAgent,

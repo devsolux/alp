@@ -14,8 +14,8 @@ so the model gets to run bash and read the repo — same wiring as the
 
 Construction args mirror :class:`LocalCloudAgent`. The ``local`` block in
 the cell registry determines the local model + endpoint; ``cloud`` is
-accepted for schema compatibility but unused (and ``cost_usd`` is always
-0 — local inference is free).
+accepted for schema compatibility but unused, so the cloud token counts are
+always 0.
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ from __future__ import annotations
 from typing import Any
 
 from alp.agents._stubs import AgentContext
-from alp.agents.hybrid._base import LocalCloudAgent
+from alp.agents.hybrid._base import LocalCloudAgent, TokenUsage
 from alp.agents.hybrid.mini_swe_agent import run_swe_agent_loop
 from alp.core.registry import AgentRegistry
 
@@ -93,10 +93,10 @@ class BaselineLocalAgent(LocalCloudAgent):
                     ),
                     trace_prefix="baseline_local",
                 )
+                usage = TokenUsage()
+                usage.add_local(out["tokens_in"], out["tokens_out"])
                 meta = {
-                    "tokens_local": out["tokens_in"] + out["tokens_out"],
-                    "tokens_cloud": 0,
-                    "cost_usd": 0.0,
+                    **usage.as_metadata(),
                     "turns": out["turns"],
                     # SWE-bench: one bash invocation per agent turn.
                     "tool_calls": int(out["turns"]),
@@ -117,10 +117,10 @@ class BaselineLocalAgent(LocalCloudAgent):
                 max_tokens=local_max_tokens,
                 temperature=local_temperature,
             )
+            usage = TokenUsage()
+            usage.add_local(p_tok, c_tok)
             meta = {
-                "tokens_local": p_tok + c_tok,
-                "tokens_cloud": 0,
-                "cost_usd": 0.0,
+                **usage.as_metadata(),
                 "turns": 1,
                 "tool_calls": 0,
                 "traces": {
@@ -140,10 +140,10 @@ class BaselineLocalAgent(LocalCloudAgent):
             max_tokens=local_max_tokens,
             temperature=local_temperature,
         )
+        usage = TokenUsage()
+        usage.add_local(p_tok, c_tok)
         meta = {
-            "tokens_local": p_tok + c_tok,
-            "tokens_cloud": 0,
-            "cost_usd": 0.0,
+            **usage.as_metadata(),
             "turns": 1,
             "web_search_uses": 0,
             "tool_calls": 0,

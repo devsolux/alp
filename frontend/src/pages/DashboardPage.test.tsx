@@ -12,7 +12,7 @@ afterEach(() => {
 });
 
 describe('dashboard timestamp', () => {
-  // Regression: the stamp was an ISO string with " UTC" appended, the same in every language.
+  // The stamp is formatted in the interface language, not as an ISO string with " UTC".
   it('writes the date, time and zone in the interface language, always in UTC', () => {
     expect(plain(dashboardTimestamp(moment, 'en'))).toBe('Dec 5, 2026, 2:03:09 PM UTC');
     expect(plain(dashboardTimestamp(moment, 'de'))).toBe('5. Dez. 2026, 14:03:09 UTC');

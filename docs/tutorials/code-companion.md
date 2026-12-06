@@ -46,7 +46,7 @@ All three scripts follow the same structure. Understanding this pattern lets you
 ```python title="Core SDK pattern" hl_lines="4 5 6"
 from alp import ALP
 
-j = ALP(model="qwen3:8b", engine_key="ollama")  # (1)!
+j = ALP(model="qwen3.5:9b", engine_key="ollama")  # (1)!
 try:
     response = j.ask(
         prompt,                      # (2)!
@@ -77,7 +77,7 @@ python examples/code_companion/reviewer.py --branch HEAD --base develop
 
 # Use a cloud model for larger diffs
 python examples/code_companion/reviewer.py \
-    --branch feature-x --model gpt-4o --engine cloud
+    --branch feature-x --model gpt-6-luna --engine cloud
 ```
 
 The agent follows a four-step process:
@@ -93,7 +93,7 @@ The final output is structured with four sections: **Summary**, **Issues Found**
 |---|---|---|
 | `--branch` | `HEAD` | Branch or commit to review |
 | `--base` | `main` | Base branch to diff against |
-| `--model` | `qwen3:8b` | Model identifier |
+| `--model` | `qwen3.5:9b` | Model identifier |
 | `--engine` | `ollama` | Engine backend |
 
 ## Debug Assistant
@@ -113,7 +113,7 @@ python examples/code_companion/debugger.py \
 # Use a cloud model for complex stack traces
 python examples/code_companion/debugger.py \
     --error "Segfault in libfoo.so" \
-    --model gpt-4o --engine cloud
+    --model gpt-6-luna --engine cloud
 ```
 
 The agent uses `file_read` to examine the relevant source, `shell_exec` to run diagnostic commands (grep for symbols, check imports, inspect directory contents), and `think` to reason about root causes before proposing a fix.
@@ -127,7 +127,7 @@ The output has three sections: **Root Cause**, **Proposed Fix** (concrete code c
 |---|---|---|
 | `--error` | (required) | Error message or stack trace |
 | `--file` | (none) | Optional file path where the error occurred |
-| `--model` | `qwen3:8b` | Model identifier |
+| `--model` | `qwen3.5:9b` | Model identifier |
 | `--engine` | `ollama` | Engine backend |
 
 ## Test Generator
@@ -164,7 +164,7 @@ The generated tests follow these guidelines (enforced via the prompt):
 | `--module` | (required) | Path to the Python module |
 | `--framework` | `pytest` | Test framework (`pytest` or `unittest`) |
 | `--output` | `test_<name>.py` | Output file path |
-| `--model` | `qwen3:8b` | Model identifier |
+| `--model` | `qwen3.5:9b` | Model identifier |
 | `--engine` | `ollama` | Engine backend |
 
 ## Engine Selection
@@ -173,7 +173,7 @@ The generated tests follow these guidelines (enforced via the prompt):
 
     ```bash title="Terminal"
     ollama serve
-    ollama pull qwen3:8b
+    ollama pull qwen3.5:9b
     python examples/code_companion/reviewer.py --branch feature-x
     ```
 
@@ -183,7 +183,7 @@ The generated tests follow these guidelines (enforced via the prompt):
     source .env  # load OPENAI_API_KEY or similar
     python examples/code_companion/reviewer.py \
         --branch feature-x \
-        --model gpt-4o \
+        --model gpt-6-luna \
         --engine cloud
     ```
 

@@ -1,6 +1,6 @@
 """Filesystem path resolution for the spec-search subsystem.
 
-The keystone of artifact isolation (spec §11): the resolved spec-search root
+The keystone of artifact isolation: the resolved spec-search root
 must NEVER be inside the ALP source tree. ``resolve_spec_search_root``
 walks up from this module's ``__file__`` looking for a ``pyproject.toml`` that
 identifies the ALP source root, then refuses to operate if the resolved
@@ -16,13 +16,7 @@ from pathlib import Path
 from alp.core.paths import ConfigurationError, get_config_dir
 from alp.security.file_utils import secure_mkdir
 
-# ``ConfigurationError`` is re-exported from ``alp.core.paths`` (it used
-# to be defined here). Spec search now resolves the home dir through the unified
-# core resolver, which raises the same exception type on a source-tree path, so
-# we alias rather than redefine to keep ``except ConfigurationError`` callers and
-# existing tests working.
 __all__ = [
-    "ConfigurationError",
     "ensure_spec_search_dirs",
     "resolve_spec_search_root",
 ]

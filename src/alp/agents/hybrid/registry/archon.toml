@@ -17,8 +17,8 @@ local  = { model = "Qwen/Qwen3.5-27B-FP8", endpoint = "http://localhost:8001/v1"
 cloud  = { model = "claude-opus-4-7", endpoint = "anthropic" }
 method_cfg = { architecture = "ensemble_rank_fuse", n_samples = 3, max_tokens = 1024, temperature = 0.7 }
 
-# Cheap sanity smoke: local-only generator, zero cloud spend. Use to verify
-# vLLM + Archon plumbing without paying for Opus.
+# Quick sanity smoke: local-only generator, zero cloud tokens. Use to verify
+# vLLM + Archon plumbing without spending Opus tokens.
 [cells.archon-gaia-qwen27b-singlelocal-3]
 method = "archon"
 bench  = "gaia"

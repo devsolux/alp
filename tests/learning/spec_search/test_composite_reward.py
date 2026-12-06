@@ -19,29 +19,29 @@ class TestScoreBatch:
         # With one sample the within-batch z-score collapses to 0, so the
         # reward reduces to alpha * accuracy.
         sample = TrainingSample(
-            accuracy=1.0, energy_joules=999.0, latency_seconds=42.0, cost_usd=0.05
+            accuracy=1.0, energy_joules=999.0, latency_seconds=42.0, tokens=5_000
         )
         [r] = score_batch([sample], weights=RewardWeights())
         assert r == pytest.approx(0.5)  # alpha = 0.5
 
     def test_higher_accuracy_ranks_above_lower_at_equal_efficiency(self) -> None:
         a = TrainingSample(
-            accuracy=1.0, energy_joules=200, latency_seconds=5, cost_usd=0.0
+            accuracy=1.0, energy_joules=200, latency_seconds=5, tokens=1_000
         )
         b = TrainingSample(
-            accuracy=0.0, energy_joules=200, latency_seconds=5, cost_usd=0.0
+            accuracy=0.0, energy_joules=200, latency_seconds=5, tokens=1_000
         )
         ra, rb = score_batch([a, b])
         assert ra > rb
 
-    def test_lower_efficiency_costs_lower_reward_at_equal_accuracy(self) -> None:
+    def test_lower_efficiency_scores_lower_reward_at_equal_accuracy(self) -> None:
         # Two equally-accurate samples; the slower / more energy-hungry one
         # gets penalized.
         fast = TrainingSample(
-            accuracy=1.0, energy_joules=100, latency_seconds=2, cost_usd=0.0
+            accuracy=1.0, energy_joules=100, latency_seconds=2, tokens=1_000
         )
         slow = TrainingSample(
-            accuracy=1.0, energy_joules=400, latency_seconds=8, cost_usd=0.0
+            accuracy=1.0, energy_joules=400, latency_seconds=8, tokens=1_000
         )
         r_fast, r_slow = score_batch([fast, slow])
         assert r_fast > r_slow
@@ -54,9 +54,9 @@ class TestScoreBatch:
         # An accuracy-only weighting (alpha=1, others=0) collapses to raw
         # accuracy and ignores efficiency entirely.
         a = TrainingSample(
-            accuracy=1.0, energy_joules=999, latency_seconds=99, cost_usd=99
+            accuracy=1.0, energy_joules=999, latency_seconds=99, tokens=99_000
         )
-        b = TrainingSample(accuracy=1.0, energy_joules=1, latency_seconds=1, cost_usd=0)
+        b = TrainingSample(accuracy=1.0, energy_joules=1, latency_seconds=1, tokens=10)
         rewards = score_batch(
             [a, b], weights=RewardWeights(alpha=1.0, beta=0.0, gamma=0.0, delta=0.0)
         )
@@ -64,16 +64,29 @@ class TestScoreBatch:
         assert rewards[0] == pytest.approx(1.0)
 
     def test_zero_variance_batch_drops_efficiency_terms(self) -> None:
-        # If all samples share the same energy/latency/cost, z-score is 0
+        # If all samples share the same energy/latency/tokens, z-score is 0
         # for every term, so the reward is just alpha * accuracy.
         samples = [
             TrainingSample(
-                accuracy=1.0, energy_joules=100, latency_seconds=2, cost_usd=0.0
+                accuracy=1.0, energy_joules=100, latency_seconds=2, tokens=1_000
             ),
             TrainingSample(
-                accuracy=0.5, energy_joules=100, latency_seconds=2, cost_usd=0.0
+                accuracy=0.5, energy_joules=100, latency_seconds=2, tokens=1_000
             ),
         ]
         rewards = score_batch(samples)
         assert rewards[0] == pytest.approx(0.5)
         assert rewards[1] == pytest.approx(0.25)
+
+    def test_more_tokens_lower_reward_at_equal_accuracy(self) -> None:
+        # Same accuracy, energy and latency; only the token count differs.
+        lean = TrainingSample(
+            accuracy=1.0, energy_joules=100, latency_seconds=2, tokens=800
+        )
+        heavy = TrainingSample(
+            accuracy=1.0, energy_joules=100, latency_seconds=2, tokens=8_000
+        )
+        r_lean, r_heavy = score_batch([lean, heavy])
+        # z-scores are -1 and +1, weighted by delta = 0.3
+        assert r_lean == pytest.approx(0.5 + 0.3)
+        assert r_heavy == pytest.approx(0.5 - 0.3)

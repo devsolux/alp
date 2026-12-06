@@ -151,7 +151,6 @@ impl InferenceEngine for LlamaCppEngine {
             finish_reason,
             tool_calls: None,
             ttft: 0.0,
-            cost_usd: 0.0,
             metadata: std::collections::HashMap::new(),
         })
     }

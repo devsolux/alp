@@ -104,9 +104,9 @@ def estimate_prompt_tokens(messages: Sequence[Message]) -> int:
     Ollama's ``prompt_eval_count`` may report only *newly evaluated*
     tokens when KV-cache hits occur, under-counting the system prompt
     and earlier conversation turns.  This helper provides a
-    cache-agnostic estimate so that downstream cost / FLOPs / energy
+    cache-agnostic estimate so that downstream token / FLOPs / energy
     calculations reflect the true prompt size — matching what a cloud
-    provider would charge.
+    provider would count.
 
     Uses ~4 characters per token (standard BPE average for English) plus
     a small per-message overhead for role markers and separators. Counts

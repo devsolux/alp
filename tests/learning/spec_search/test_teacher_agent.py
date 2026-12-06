@@ -26,14 +26,18 @@ def _make_tool(
 def _make_engine_response(
     content: str = "",
     tool_calls: list | None = None,
-    cost_usd: float = 0.01,
+    prompt_tokens: int = 100,
+    completion_tokens: int = 50,
 ) -> dict:
     """Create a mock engine.generate() response."""
     resp = {
         "content": content,
         "finish_reason": "stop" if not tool_calls else "tool_calls",
-        "usage": {"prompt_tokens": 100, "completion_tokens": 50, "total_tokens": 150},
-        "cost_usd": cost_usd,
+        "usage": {
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "total_tokens": prompt_tokens + completion_tokens,
+        },
     }
     if tool_calls:
         resp["tool_calls"] = tool_calls
@@ -58,22 +62,22 @@ class TestTeacherAgentNoTools:
             model="claude-opus-4-6",
             tools=[],
             max_turns=5,
-            max_cost_usd=5.0,
+            token_budget=1_000_000,
         )
         result = agent.run("Analyze student failures.")
 
         assert "math routing" in result.content
         assert result.turns == 1
-        assert result.total_cost_usd > 0
+        assert result.total_tokens == 150
 
-    def test_tracks_cost(self) -> None:
+    def test_tracks_tokens(self) -> None:
         from alp.learning.spec_search.diagnose.teacher_agent import (
             TeacherAgent,
         )
 
         engine = MagicMock()
         engine.generate.return_value = _make_engine_response(
-            content="Done", cost_usd=0.05
+            content="Done", prompt_tokens=400, completion_tokens=100
         )
 
         agent = TeacherAgent(
@@ -81,10 +85,10 @@ class TestTeacherAgentNoTools:
             model="claude-opus-4-6",
             tools=[],
             max_turns=5,
-            max_cost_usd=5.0,
+            token_budget=1_000_000,
         )
         result = agent.run("Analyze.")
-        assert result.total_cost_usd == 0.05
+        assert result.total_tokens == 500
 
 
 class TestTeacherAgentWithTools:
@@ -119,7 +123,7 @@ class TestTeacherAgentWithTools:
             model="claude-opus-4-6",
             tools=[tool],
             max_turns=5,
-            max_cost_usd=5.0,
+            token_budget=1_000_000,
         )
         result = agent.run("Diagnose failures.")
 
@@ -152,29 +156,30 @@ class TestTeacherAgentWithTools:
             model="claude-opus-4-6",
             tools=[tool],
             max_turns=3,
-            max_cost_usd=5.0,
+            token_budget=1_000_000,
         )
         result = agent.run("Diagnose.")
 
         assert result.turns == 3
 
-    def test_stops_at_max_cost(self) -> None:
+    def test_stops_at_token_budget(self) -> None:
         from alp.learning.spec_search.diagnose.teacher_agent import (
             TeacherAgent,
         )
 
         engine = MagicMock()
-        # Each call costs 2.0 — should stop after exceeding max_cost
+        # Each call uses 2,000 tokens; the 3,000-token budget runs out on turn 2
         engine.generate.return_value = _make_engine_response(
             content="",
             tool_calls=[
                 {
-                    "id": "call_cost",
+                    "id": "call_tokens",
                     "name": "test_tool",
                     "arguments": "{}",
                 }
             ],
-            cost_usd=2.0,
+            prompt_tokens=1_500,
+            completion_tokens=500,
         )
 
         tool = _make_tool("test_tool")
@@ -183,13 +188,12 @@ class TestTeacherAgentWithTools:
             model="claude-opus-4-6",
             tools=[tool],
             max_turns=100,
-            max_cost_usd=3.0,
+            token_budget=3_000,
         )
         result = agent.run("Diagnose.")
 
-        assert result.total_cost_usd >= 2.0
-        # Should have stopped before exhausting all 100 turns
-        assert result.turns < 100
+        assert result.total_tokens == 4_000
+        assert result.turns == 2
 
     def test_multiple_tool_calls_in_one_turn(self) -> None:
         from alp.learning.spec_search.diagnose.teacher_agent import (
@@ -215,7 +219,7 @@ class TestTeacherAgentWithTools:
             model="claude-opus-4-6",
             tools=[tool_a, tool_b],
             max_turns=5,
-            max_cost_usd=5.0,
+            token_budget=1_000_000,
         )
         result = agent.run("Diagnose.")
 
@@ -232,21 +236,18 @@ class TestTeacherAgentResult:
         )
 
         engine = MagicMock()
-        engine.generate.return_value = _make_engine_response(
-            content="Diagnosis here.", cost_usd=0.1
-        )
+        engine.generate.return_value = _make_engine_response(content="Diagnosis here.")
 
         agent = TeacherAgent(
             engine=engine,
             model="claude-opus-4-6",
             tools=[],
             max_turns=5,
-            max_cost_usd=5.0,
+            token_budget=1_000_000,
         )
         result = agent.run("Go.", system_prompt="You are a meta-engineer.")
 
         assert hasattr(result, "content")
         assert hasattr(result, "turns")
-        assert hasattr(result, "total_cost_usd")
         assert hasattr(result, "tool_call_records")
         assert hasattr(result, "total_tokens")

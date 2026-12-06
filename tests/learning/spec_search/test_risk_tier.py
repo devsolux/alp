@@ -111,7 +111,7 @@ class TestAssignTiers:
             pillar=EditPillar.INTELLIGENCE,
             op=EditOp.SET_MODEL_FOR_QUERY_CLASS,
             target="learning.routing.policy_map.math",
-            payload={"query_class": "math", "model": "qwen2.5-coder:14b"},
+            payload={"query_class": "math", "model": "qwen3.8:27b"},
             rationale="Route math to bigger model",
             expected_improvement="cluster-001",
             risk_tier=EditRiskTier.AUTO,  # Correct

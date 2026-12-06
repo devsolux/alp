@@ -157,7 +157,7 @@ class TestAskModelResolution:
         """When routing is enabled, a code query routes to coder model."""
         engine = _mock_engine()
         patches = _patch_engine(engine)
-        models = ["llama3.2:3b", "qwen2.5-coder:7b"]
+        models = ["llama3.2:3b", "deepseek-coder-v2:16b"]
         with (
             patches[0],
             patches[1],
@@ -186,7 +186,7 @@ class TestAskModelResolution:
                 ["ask", "Write a Python function to parse JSON: def parse(): pass"],
             )
         assert result.exit_code == 0, result.output
-        assert engine.generate.call_args.kwargs["model"] == "qwen2.5-coder:7b"
+        assert engine.generate.call_args.kwargs["model"] == "deepseek-coder-v2:16b"
 
     @pytest.mark.parametrize("unavailable_setting", ["default", "fallback"])
     def test_router_excludes_models_missing_from_active_engine(
@@ -196,7 +196,7 @@ class TestAskModelResolution:
         engine = _mock_engine()
         patches = _patch_engine(engine)
         available_model = "llama3.2:3b"
-        unavailable_model = "qwen2.5-coder:7b"
+        unavailable_model = "deepseek-coder-v2:16b"
         with (
             patches[0],
             patches[1],
@@ -243,7 +243,7 @@ class TestAskModelResolution:
         register_builtin_models()
         engine = _mock_engine()
         patches = _patch_engine(engine)
-        models = ["llama3.2:3b", "qwen2.5-coder:7b"]
+        models = ["llama3.2:3b", "deepseek-coder-v2:16b"]
         with (
             patches[0],
             patches[1],
@@ -265,7 +265,7 @@ class TestAskModelResolution:
             cfg.telemetry.enabled = False
             cfg.learning.enabled = True
             cfg.learning.routing.policy = "heuristic"
-            cfg.intelligence.default_model = "qwen2.5-coder:7b"
+            cfg.intelligence.default_model = "deepseek-coder-v2:16b"
             cfg.agent.default_agent = ""
             result = CliRunner().invoke(cli, ["ask", "hi"])
         assert result.exit_code == 0, result.output
@@ -275,7 +275,7 @@ class TestAskModelResolution:
         """The --route flag enables router even when learning is disabled in config."""
         engine = _mock_engine()
         patches = _patch_engine(engine)
-        models = ["llama3.2:3b", "qwen2.5-coder:7b"]
+        models = ["llama3.2:3b", "deepseek-coder-v2:16b"]
         with (
             patches[0],
             patches[1],
@@ -308,13 +308,13 @@ class TestAskModelResolution:
                 ],
             )
         assert result.exit_code == 0, result.output
-        assert engine.generate.call_args.kwargs["model"] == "qwen2.5-coder:7b"
+        assert engine.generate.call_args.kwargs["model"] == "deepseek-coder-v2:16b"
 
     def test_explicit_model_flag_bypasses_router(self) -> None:
         """The -m flag overrides router policy completely."""
         engine = _mock_engine()
         patches = _patch_engine(engine)
-        models = ["llama3.2:3b", "qwen2.5-coder:7b"]
+        models = ["llama3.2:3b", "deepseek-coder-v2:16b"]
         with (
             patches[0],
             patches[1],

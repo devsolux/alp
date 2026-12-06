@@ -20,7 +20,7 @@ class TurnTrace:
     tool_latencies_s: dict[str, float] = field(default_factory=dict)
     wall_clock_s: float = 0.0
     error: str | None = None
-    # Energy and cost fields
+    # Energy fields
     gpu_energy_joules: float | None = None
     cpu_energy_joules: float | None = None
     # Apple Neural Engine, populated on Apple Silicon only. Without it an
@@ -34,7 +34,6 @@ class TurnTrace:
     cpu_power_avg_watts: float | None = None
     ane_power_avg_watts: float | None = None
     soc_power_avg_watts: float | None = None
-    cost_usd: float | None = None
     # Per-action energy breakdown (lm_inference vs tool_call granularity)
     action_energy_breakdown: list[dict[str, Any]] | None = None
     # Detailed tool call data: [{"name": str, "arguments": dict, "result": str}]
@@ -58,7 +57,6 @@ class TurnTrace:
             "cpu_power_avg_watts": self.cpu_power_avg_watts,
             "ane_power_avg_watts": self.ane_power_avg_watts,
             "soc_power_avg_watts": self.soc_power_avg_watts,
-            "cost_usd": self.cost_usd,
             "action_energy_breakdown": self.action_energy_breakdown,
             "tool_calls": [dict(tc) for tc in self.tool_calls],
         }
@@ -82,7 +80,6 @@ class TurnTrace:
             soc_power_avg_watts=d.get("soc_power_avg_watts"),
             gpu_power_avg_watts=d.get("gpu_power_avg_watts"),
             cpu_power_avg_watts=d.get("cpu_power_avg_watts"),
-            cost_usd=d.get("cost_usd"),
             action_energy_breakdown=d.get("action_energy_breakdown"),
             tool_calls=d.get("tool_calls", []),
         )
@@ -191,11 +188,6 @@ class QueryTrace:
         if self.energy_basis == "soc":
             return self.total_soc_energy_joules
         return self.total_gpu_energy_joules
-
-    @property
-    def total_cost_usd(self) -> float | None:
-        values = [t.cost_usd for t in self.turns if t.cost_usd is not None]
-        return sum(values) if values else None
 
     @property
     def total_tokens(self) -> int:
@@ -336,7 +328,6 @@ class QueryTrace:
                     "total_gpu_energy_joules": trace.total_gpu_energy_joules,
                     "total_cpu_energy_joules": trace.total_cpu_energy_joules,
                     "total_tokens": trace.total_tokens,
-                    "total_cost_usd": trace.total_cost_usd,
                     "avg_gpu_power_watts": trace.avg_gpu_power_watts,
                     "avg_cpu_power_watts": trace.avg_cpu_power_watts,
                     "throughput_tokens_per_sec": trace.throughput_tokens_per_sec,

@@ -49,7 +49,7 @@ class TestGEPAOptimizerOptimize:
             Trace(
                 query="test",
                 agent="native_react",
-                model="qwen3:8b",
+                model="qwen3.5:9b",
                 result="result",
                 outcome="success",
                 feedback=0.9,

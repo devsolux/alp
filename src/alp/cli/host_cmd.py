@@ -340,9 +340,9 @@ def host(
     Examples:
 
     \b
-      alp host mlx-community/Qwen2.5-7B-4bit --backend mlx
-      alp host Qwen/Qwen3-8B --backend vllm
-      alp host qwen3:8b --backend ollama
+      alp host mlx-community/Qwen3.5-9B-MLX-4bit --backend mlx
+      alp host Qwen/Qwen3.5-9B --backend vllm
+      alp host qwen3.5:9b --backend ollama
       alp host meta-llama/Llama-3-8B -b sglang
     """
     console = Console()

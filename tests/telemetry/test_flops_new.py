@@ -15,11 +15,16 @@ from alp.telemetry.flops import (
 
 class TestEstimateFlops:
     def test_known_model(self):
-        total, per_tok = estimate_flops("qwen3:8b", 100, 50)
-        # 2 * 8e9 * 150 = 2.4e12
-        assert total == pytest.approx(2.4e12)
-        # 2 * 8e9 = 16e9
-        assert per_tok == pytest.approx(16e9)
+        total, per_tok = estimate_flops("qwen3.5:9b", 100, 50)
+        # 2 * 9e9 * 150 = 2.7e12
+        assert total == pytest.approx(2.7e12)
+        # 2 * 9e9 = 18e9
+        assert per_tok == pytest.approx(18e9)
+
+    def test_moe_model_counts_active_parameters(self):
+        total, _ = estimate_flops("qwen3.6:35b", 100, 50)
+        # 2 * 3e9 (35B-A3B) * 150 = 9e11
+        assert total == pytest.approx(9e11)
 
     def test_unknown_model_zero(self):
         total, per_tok = estimate_flops("totally-unknown-model", 100, 50)
@@ -34,25 +39,25 @@ class TestEstimateFlops:
         assert total == pytest.approx(3.2e11)
 
     def test_zero_tokens(self):
-        total, per_tok = estimate_flops("qwen3:8b", 0, 0)
+        total, per_tok = estimate_flops("qwen3.5:9b", 0, 0)
         assert total == 0.0
         assert per_tok == 0.0
 
     def test_flops_proportional_to_tokens(self):
-        total_100, _ = estimate_flops("qwen3:8b", 50, 50)
-        total_200, _ = estimate_flops("qwen3:8b", 100, 100)
+        total_100, _ = estimate_flops("qwen3.5:9b", 50, 50)
+        total_200, _ = estimate_flops("qwen3.5:9b", 100, 100)
         assert total_200 == pytest.approx(total_100 * 2.0)
 
 
 class TestEstimateFlopsNoKvCache:
     def test_known_model(self):
-        total, per_tok = estimate_flops_no_kv_cache("qwen3:8b", 100, 50)
-        # P * N * (N+1) = 8e9 * 150 * 151 = 1.812e14
-        assert total == pytest.approx(8e9 * 150 * 151)
+        total, per_tok = estimate_flops_no_kv_cache("qwen3.5:9b", 100, 50)
+        # P * N * (N+1) = 9e9 * 150 * 151
+        assert total == pytest.approx(9e9 * 150 * 151)
         assert per_tok == pytest.approx(total / 150)
 
     def test_zero_tokens(self):
-        total, per_tok = estimate_flops_no_kv_cache("qwen3:8b", 0, 0)
+        total, per_tok = estimate_flops_no_kv_cache("qwen3.5:9b", 0, 0)
         assert total == 0.0
         assert per_tok == 0.0
 

@@ -52,13 +52,13 @@ autonomy_mode  = "tiered"              # auto | tiered | manual
 
 # Per-session bounds (one diagnose / plan / execute / record pass)
 min_traces                   = 20
-max_cost_per_session_usd     = 5.0
+max_tokens_per_session       = 1_000_000
 max_tool_calls_per_diagnosis = 30
 
 # Multi-session loop (paper Algorithm 1 stopping)
 stagnation_k        = 5      # stop after this many sessions with no gate-score gain
 stagnation_eps      = 0.001  # delta below this counts as no improvement
-max_total_cost_usd  = 50.0   # cumulative teacher-cost budget across all sessions
+max_total_tokens    = 10_000_000  # cumulative teacher-token budget across all sessions
 
 # GateOK predicate — accept iff target cluster improves AND every other cluster
 # regresses by at most max_regression (epsilon in the paper).
@@ -73,4 +73,4 @@ benchmark_version        = "personal_v1"
 alpha = 0.5     # accuracy weight
 beta  = 0.1     # energy penalty
 gamma = 0.1     # latency penalty
-delta = 0.3     # cost penalty
+delta = 0.3     # token penalty

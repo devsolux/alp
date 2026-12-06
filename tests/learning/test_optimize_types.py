@@ -196,12 +196,12 @@ class TestSearchSpace:
     def test_to_prompt_description_fixed_params(self) -> None:
         space = SearchSpace(
             dimensions=[],
-            fixed={"engine": "ollama", "model": "qwen3:8b"},
+            fixed={"engine": "ollama", "model": "qwen3.5:9b"},
         )
         desc = space.to_prompt_description()
         assert "## Fixed Parameters" in desc
         assert "engine = ollama" in desc
-        assert "model = qwen3:8b" in desc
+        assert "model = qwen3.5:9b" in desc
 
     def test_to_prompt_description_constraints(self) -> None:
         space = SearchSpace(
@@ -289,7 +289,7 @@ class TestTrialConfig:
         tc = TrialConfig(
             trial_id="abc",
             params={
-                "intelligence.model": "qwen3:8b",
+                "intelligence.model": "qwen3.5:9b",
                 "intelligence.temperature": 0.5,
                 "engine.backend": "ollama",
                 "agent.type": "native_react",
@@ -301,7 +301,7 @@ class TestTrialConfig:
         recipe = tc.to_recipe()
         assert isinstance(recipe, Recipe)
         assert recipe.name == "trial-abc"
-        assert recipe.model == "qwen3:8b"
+        assert recipe.model == "qwen3.5:9b"
         assert recipe.temperature == 0.5
         assert recipe.engine_key == "ollama"
         assert recipe.agent_type == "native_react"
@@ -376,7 +376,6 @@ class TestTrialResult:
         assert result.trial_id == "t1"
         assert result.accuracy == 0.0
         assert result.mean_latency_seconds == 0.0
-        assert result.total_cost_usd == 0.0
         assert result.total_energy_joules == 0.0
         assert result.total_tokens == 0
         assert result.samples_evaluated == 0
@@ -397,7 +396,6 @@ class TestTrialResult:
             config=config,
             accuracy=0.85,
             mean_latency_seconds=1.2,
-            total_cost_usd=0.05,
             total_energy_joules=150.0,
             total_tokens=5000,
             samples_evaluated=100,
@@ -409,7 +407,6 @@ class TestTrialResult:
         )
         assert result.accuracy == 0.85
         assert result.mean_latency_seconds == 1.2
-        assert result.total_cost_usd == 0.05
         assert result.total_energy_joules == 150.0
         assert result.total_tokens == 5000
         assert result.samples_evaluated == 100
@@ -471,14 +468,14 @@ class TestOptimizationRun:
             best_trial=result,
             best_recipe_path="/tmp/best.toml",
             status="completed",
-            optimizer_model="gpt-5-mini",
+            optimizer_model="gpt-6.1-terra",
             benchmark="supergpqa",
         )
         assert len(run.trials) == 1
         assert run.best_trial is result
         assert run.best_recipe_path == "/tmp/best.toml"
         assert run.status == "completed"
-        assert run.optimizer_model == "gpt-5-mini"
+        assert run.optimizer_model == "gpt-6.1-terra"
         assert run.benchmark == "supergpqa"
 
     def test_mutable_default_isolation(self) -> None:
@@ -522,7 +519,6 @@ class TestSampleScore:
         assert ss.latency_seconds == 0.0
         assert ss.prompt_tokens == 0
         assert ss.completion_tokens == 0
-        assert ss.cost_usd == 0.0
         assert ss.error is None
         assert ss.ttft == 0.0
         assert ss.energy_joules == 0.0

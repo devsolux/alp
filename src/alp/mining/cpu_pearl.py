@@ -1,8 +1,5 @@
 """CPU-based Pearl mining provider (decoupled from inference).
 
-See spec ``docs/design/2026-05-05-apple-silicon-pearl-mining-design.md`` §13
-for the full v1 design.
-
 The provider runs Pearl's pure-Rust ``mine()`` function via py-pearl-mining
 and runs Pearl's pearl-gateway as a sibling subprocess. Engine-independent:
 this provider does not plug into the user's inference stack. The user keeps
@@ -93,7 +90,7 @@ def _parse_gateway_metrics(text: str, *, provider_id: str) -> MiningStats:
 
 
 class CpuPearlProvider(MiningProvider):
-    """v1 cpu-pearl: decoupled CPU mining via py-pearl-mining + pearl-gateway."""
+    """cpu-pearl: decoupled CPU mining via py-pearl-mining + pearl-gateway."""
 
     provider_id = "cpu-pearl"
 
@@ -108,7 +105,7 @@ class CpuPearlProvider(MiningProvider):
             return MiningCapabilities(
                 supported=False,
                 reason=(
-                    f"v1 cpu-pearl supports darwin/linux only; this host is "
+                    f"cpu-pearl supports darwin/linux only; this host is "
                     f"'{hw.platform}'"
                 ),
             )

@@ -10,7 +10,7 @@ class TestSFTTrainerConfig:
         from alp.core.config import SFTConfig
 
         cfg = SFTConfig()
-        assert cfg.model_name == "Qwen/Qwen3-1.7B"
+        assert cfg.model_name == "Qwen/Qwen3.5-2B"
         assert cfg.use_lora is True
         assert cfg.lora_rank == 16
         assert cfg.min_pairs == 10

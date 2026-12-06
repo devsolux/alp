@@ -11,6 +11,8 @@ import click
 from rich.console import Console
 from rich.table import Table
 
+from alp.core.formatting import format_token_usage
+
 # Known benchmarks and backends — mirrored from the evals framework so the
 # CLI can display them even when the (optional) evals package is not installed.
 KNOWN_BENCHMARKS = {
@@ -411,9 +413,9 @@ def eval_run(
         sheets_worksheet=sheets_worksheet,
         sheets_credentials_path=sheets_credentials_path,
         # OpenAI-compatible endpoint for the model under eval. Required for
-        # hermes/openclaw (Spec §6.2); honored by first-party backends too on
-        # this CLI path. Falls back to env vars so users can also set
-        # ALP_BACKEND_BASE_URL/alp_BACKEND_API_KEY.
+        # hermes/openclaw; honored by first-party backends too on this CLI
+        # path. Falls back to env vars so users can also set
+        # ALP_BACKEND_BASE_URL/ALP_BACKEND_API_KEY.
         base_url=base_url or os.environ.get("ALP_BACKEND_BASE_URL"),
         api_key=api_key or os.environ.get("ALP_BACKEND_API_KEY"),
     )
@@ -558,7 +560,10 @@ def eval_report(result_file: str) -> None:
             f"{data.get('mean_latency_seconds', 0.0):.4f}s (mean)"
         )
         console.print(
-            f"  [cyan]Cost:[/cyan]      ${data.get('total_cost_usd', 0.0):.6f}"
+            "  [cyan]Tokens:[/cyan]    "
+            + format_token_usage(
+                data.get("total_input_tokens", 0), data.get("total_output_tokens", 0)
+            )
         )
 
         # Per-subject breakdown

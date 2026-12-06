@@ -4,7 +4,7 @@ Why this exists
 ---------------
 
 When we run the hybrid paradigms (Minions, Advisors, Conductor, …) at
-n=100 against ``gpt-5`` / ``gpt-5-mini`` over the prepaid OpenAI quota,
+n=100 against OpenAI models over a prepaid OpenAI quota,
 sustained concurrency walls the org-level rate limit and the OpenAI SDK
 raises :class:`openai.RateLimitError`. The SDK's own retry path is short
 (default ``max_retries=2`` on a small backoff) — under sustained pressure

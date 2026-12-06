@@ -77,8 +77,8 @@ describe('stored conversation history', () => {
   });
 
   it('starts with an empty history when the stored blob has no conversations', async () => {
-    // An imported `{"version":1}` used to crash the store module at import, so
-    // the app never rendered again until site data was cleared by hand.
+    // A stored `{"version":1}` must not crash the store module at import:
+    // the app would never render again until site data was cleared by hand.
     localStorage.setItem(CONVERSATIONS_KEY, JSON.stringify({ version: 1 }));
 
     const { useAppStore } = await freshStoreModule();
@@ -279,9 +279,9 @@ describe('when storage is full', () => {
     app().addMessage(id, { id: 'a1', role: 'assistant', content: 'first answer', timestamp: 2 });
 
     storage.full = true;
-    // Used to throw, which lost the typed message or left the chat stuck in
-    // "Generating"; the next read then returned the old history, so the new
-    // reply overwrote the previous answer.
+    // A full storage must not throw here: that would lose the typed message or
+    // leave the chat stuck in "Generating", and the next read would return the
+    // old history, so the new reply would overwrite the previous answer.
     expect(() => {
       app().addMessage(id, { id: 'u2', role: 'user', content: 'second', timestamp: 3 });
       app().addMessage(id, { id: 'a2', role: 'assistant', content: '', timestamp: 4 });

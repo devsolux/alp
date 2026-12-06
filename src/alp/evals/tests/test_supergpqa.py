@@ -29,7 +29,7 @@ class TestSuperGPQAScorer:
 
         backend = MockBackend(responses={})
         backend._default_response = "B"
-        scorer = SuperGPQAScorer(backend, "gpt-4o")
+        scorer = SuperGPQAScorer(backend, "gpt-6-luna")
 
         record = self._make_record(answer="B")
         is_correct, meta = scorer.score(record, "The answer is B")
@@ -43,7 +43,7 @@ class TestSuperGPQAScorer:
 
         backend = MockBackend()
         backend._default_response = "A"
-        scorer = SuperGPQAScorer(backend, "gpt-4o")
+        scorer = SuperGPQAScorer(backend, "gpt-6-luna")
 
         record = self._make_record(answer="B")
         is_correct, meta = scorer.score(record, "I think A")
@@ -55,7 +55,7 @@ class TestSuperGPQAScorer:
         from alp.evals.scorers.supergpqa_mcq import SuperGPQAScorer
 
         backend = MockBackend()
-        scorer = SuperGPQAScorer(backend, "gpt-4o")
+        scorer = SuperGPQAScorer(backend, "gpt-6-luna")
 
         record = self._make_record(answer="")
         is_correct, meta = scorer.score(record, "B")
@@ -68,7 +68,7 @@ class TestSuperGPQAScorer:
 
         backend = MockBackend()
         backend._default_response = "NONE"
-        scorer = SuperGPQAScorer(backend, "gpt-4o")
+        scorer = SuperGPQAScorer(backend, "gpt-6-luna")
 
         record = self._make_record(answer="B")
         is_correct, meta = scorer.score(record, "I don't know")
@@ -80,7 +80,7 @@ class TestSuperGPQAScorer:
         from alp.evals.scorers.supergpqa_mcq import SuperGPQAScorer
 
         backend = MockBackend()
-        scorer = SuperGPQAScorer(backend, "gpt-4o")
+        scorer = SuperGPQAScorer(backend, "gpt-6-luna")
 
         # 5 options
         metadata = {"options": ["A", "B", "C", "D", "E"]}
@@ -96,7 +96,7 @@ class TestSuperGPQAScorer:
 
         backend = MockBackend()
         backend._default_response = "THE ANSWER IS: C"
-        scorer = SuperGPQAScorer(backend, "gpt-4o")
+        scorer = SuperGPQAScorer(backend, "gpt-6-luna")
 
         record = self._make_record(answer="C")
         is_correct, meta = scorer.score(record, "After analysis, C is correct")

@@ -273,10 +273,10 @@ mod tests {
         );
 
         let mut data = HashMap::new();
-        data.insert("model".into(), serde_json::json!("qwen3:8b"));
+        data.insert("model".into(), serde_json::json!("qwen3.5:9b"));
         bus.publish(EventType::InferenceStart, data);
 
-        assert_eq!(*received_model.lock(), "qwen3:8b");
+        assert_eq!(*received_model.lock(), "qwen3.5:9b");
     }
 
     #[test]

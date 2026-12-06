@@ -1,4 +1,4 @@
-"""Tests for SystemPromptBuilder skill few-shot injection (Plan 2A)."""
+"""Tests for SystemPromptBuilder skill few-shot injection."""
 
 from __future__ import annotations
 

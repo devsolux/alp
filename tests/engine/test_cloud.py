@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import inspect
+import re
 from types import SimpleNamespace
 from unittest import mock
 
@@ -11,27 +13,40 @@ from alp.core.registry import EngineRegistry
 from alp.core.types import Message, Role
 from alp.engine._base import EngineConnectionError
 from alp.engine.cloud import (
+    PROVIDER_KEY_ENV_VARS,
     CloudEngine,
     _is_codex_model,
     _is_deepseek_model,
     _is_openai_model,
     _is_openrouter_model,
-    estimate_cost,
+    _openrouter_model_id,
+    provider_key_present,
 )
 from tests.engine.conftest import CLOUD_KEY_ENV_VARS
 
 
-class TestEstimateCost:
-    def test_known_model(self) -> None:
-        cost = estimate_cost("gpt-4o", 1_000_000, 1_000_000)
-        assert cost == pytest.approx(12.50)  # 2.50 + 10.00
+class TestProviderKeyPresent:
+    def test_no_key_means_no_cloud_models(self) -> None:
+        assert provider_key_present() is False
 
-    def test_unknown_model(self) -> None:
-        assert estimate_cost("unknown-model", 100, 100) == 0.0
+    # Regression: every provider key counts, so a DeepSeek, MiniMax or Atlas
+    # Cloud key alone adds cloud models next to a local engine.
+    @pytest.mark.parametrize("var", CLOUD_KEY_ENV_VARS)
+    def test_any_provider_key_enables_cloud_models(
+        self, monkeypatch: pytest.MonkeyPatch, var: str
+    ) -> None:
+        monkeypatch.setenv(var, "test-key")
+        assert provider_key_present() is True
 
-    def test_prefix_match(self) -> None:
-        cost = estimate_cost("gpt-4o-2024-01-01", 1_000_000, 0)
-        assert cost == pytest.approx(2.50)
+    def test_an_empty_key_does_not_count(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("DEEPSEEK_API_KEY", "")
+        assert provider_key_present() is False
+
+    def test_lists_every_key_the_engine_reads(self) -> None:
+        source = inspect.getsource(CloudEngine._init_clients)
+        read = set(re.findall(r'os\.environ\.get\(\s*"([A-Z_]+_API_KEY)"', source))
+        assert read == set(PROVIDER_KEY_ENV_VARS)
+        assert set(CLOUD_KEY_ENV_VARS) == set(PROVIDER_KEY_ENV_VARS)
 
 
 class TestCloudEngineHealth:
@@ -84,7 +99,7 @@ class TestCloudEngineGenerate:
             finish_reason="stop",
         )
         fake_resp = SimpleNamespace(
-            choices=[fake_choice], usage=fake_usage, model="gpt-4o"
+            choices=[fake_choice], usage=fake_usage, model="gpt-6.2-sol"
         )
 
         fake_client = mock.MagicMock()
@@ -95,7 +110,7 @@ class TestCloudEngineGenerate:
         engine._openai_client = fake_client
 
         result = engine.generate(
-            [Message(role=Role.USER, content="Hi")], model="gpt-4o"
+            [Message(role=Role.USER, content="Hi")], model="gpt-6.2-sol"
         )
         assert result["content"] == "Hello!"
         assert result["usage"]["prompt_tokens"] == 10
@@ -109,7 +124,7 @@ class TestCloudEngineGenerate:
         fake_resp = SimpleNamespace(
             content=[fake_content],
             usage=fake_usage,
-            model="claude-sonnet-4-20250514",
+            model="claude-sonnet-5-5",
             stop_reason="end_turn",
         )
 
@@ -122,7 +137,7 @@ class TestCloudEngineGenerate:
 
         result = engine.generate(
             [Message(role=Role.USER, content="Hi")],
-            model="claude-sonnet-4-20250514",
+            model="claude-sonnet-5-5",
         )
         assert result["content"] == "Greetings!"
         assert result["usage"]["prompt_tokens"] == 12
@@ -133,11 +148,11 @@ class TestCloudEngineEmptyChoices:
     @pytest.mark.parametrize(
         ("model", "client_attr", "provider"),
         [
-            ("gpt-4o", "_openai_client", "OpenAI"),
+            ("gpt-6.2-sol", "_openai_client", "OpenAI"),
             ("openrouter/test-model", "_openrouter_client", "OpenRouter"),
-            ("atlascloud/openai/gpt-4.1-mini", "_atlascloud_client", "Atlas Cloud"),
+            ("atlascloud/openai/gpt-5.4-mini", "_atlascloud_client", "Atlas Cloud"),
             ("MiniMax-M3", "_minimax_client", "MiniMax"),
-            ("deepseek-v4-flash", "_deepseek_client", "DeepSeek"),
+            ("deepseek-flash", "_deepseek_client", "DeepSeek"),
         ],
     )
     def test_empty_choices_surfaces_provider_error(
@@ -191,7 +206,7 @@ class TestOpenAIUnsupportedTemperatureRetry:
                 )
             ],
             usage=SimpleNamespace(prompt_tokens=1, completion_tokens=1, total_tokens=2),
-            model="gpt-5",
+            model="gpt-6.2-astra",
         )
 
     def _fake_stream_resp(self):
@@ -236,7 +251,7 @@ class TestOpenAIUnsupportedTemperatureRetry:
 
         result = engine.generate(
             [Message(role=Role.USER, content="Hi")],
-            model="gpt-5",
+            model="gpt-6.2-astra",
             temperature=0.7,
         )
         # The call succeeded via the retry.
@@ -336,7 +351,7 @@ class TestOpenAIUnsupportedTemperatureRetry:
         with pytest.raises(Exception):  # noqa: B017 - re-raised unchanged
             engine.generate(
                 [Message(role=Role.USER, content="Hi")],
-                model="gpt-4o",
+                model="gpt-6.2-sol",
                 temperature=0.7,
             )
         # No temperature-retry for an unrelated 400 — exactly one attempt.
@@ -371,7 +386,7 @@ class TestOpenAIUnsupportedTemperatureRetry:
             t
             async for t in engine.stream(
                 [Message(role=Role.USER, content="Hi")],
-                model="gpt-5",
+                model="gpt-6.2-astra",
                 temperature=0.7,
             )
         ]
@@ -409,7 +424,7 @@ class TestOpenAIUnsupportedTemperatureRetry:
             c
             async for c in engine.stream_full(
                 [Message(role=Role.USER, content="Hi")],
-                model="gpt-5",
+                model="gpt-6.2-astra",
                 temperature=0.7,
             )
         ]
@@ -448,7 +463,7 @@ class TestOpenAIUnsupportedTemperatureRetry:
 
         result = engine.generate(
             [Message(role=Role.USER, content="Hi")],
-            model="openrouter/openai/o3-mini",
+            model="openrouter/openai/gpt-6.2-sol",
             temperature=0.7,
         )
         assert result["content"] == "ok"
@@ -487,7 +502,7 @@ class TestOpenAIUnsupportedTemperatureRetry:
             t
             async for t in engine.stream(
                 [Message(role=Role.USER, content="Hi")],
-                model="openrouter/openai/o3-mini",
+                model="openrouter/openai/gpt-6.2-sol",
                 temperature=0.7,
             )
         ]
@@ -504,13 +519,13 @@ class TestOpenAIUnsupportedTemperatureRetry:
 
 class TestCodexModelDetection:
     def test_is_codex_model(self) -> None:
-        assert _is_codex_model("codex/gpt-4o") is True
-        assert _is_codex_model("codex/gpt-5-mini") is True
-        assert _is_codex_model("codex/gpt-5-mini-2025-08-07") is True
+        assert _is_codex_model("codex/gpt-6.2-sol") is True
+        assert _is_codex_model("codex/gpt-6.1-terra") is True
+        assert _is_codex_model("codex/gpt-6-luna") is True
 
     def test_not_codex_model(self) -> None:
-        assert _is_codex_model("gpt-4o") is False
-        assert _is_codex_model("openrouter/openai/gpt-4o") is False
+        assert _is_codex_model("gpt-6.2-sol") is False
+        assert _is_codex_model("openrouter/openai/gpt-6.2-sol") is False
 
 
 class TestCodexClientInit:
@@ -538,9 +553,9 @@ class TestCodexClientInit:
         monkeypatch.setenv("OPENAI_CODEX_API_KEY", "test-token")
         engine = CloudEngine()
         models = engine.list_models()
-        assert "codex/gpt-4o" in models
-        assert "codex/gpt-5-mini" in models
-        assert "codex/gpt-5-mini-2025-08-07" in models
+        assert "codex/gpt-6.2-sol" in models
+        assert "codex/gpt-6.1-terra" in models
+        assert "codex/gpt-6-luna" in models
 
     def test_no_codex_key_means_no_codex(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv("OPENAI_API_KEY", raising=False)
@@ -548,7 +563,7 @@ class TestCodexClientInit:
         monkeypatch.delenv("OPENAI_CODEX_API_KEY", raising=False)
         engine = CloudEngine()
         assert engine._codex_client is None
-        assert "codex/gpt-4o" not in engine.list_models()
+        assert "codex/gpt-6.2-sol" not in engine.list_models()
 
 
 class TestCodexGenerate:
@@ -578,18 +593,18 @@ class TestCodexGenerate:
         ) as mock_post:
             result = engine.generate(
                 [Message(role=Role.USER, content="Hi")],
-                model="codex/gpt-5-mini-2025-08-07",
+                model="codex/gpt-6-luna",
             )
 
         assert result["content"] == "Codex response!"
-        assert result["model"] == "gpt-5-mini-2025-08-07"
+        assert result["model"] == "gpt-6-luna"
         assert result["usage"]["prompt_tokens"] == 10
         assert result["usage"]["completion_tokens"] == 5
 
         # Verify correct Responses API request format
         call_kwargs = mock_post.call_args
         sent_body = call_kwargs.kwargs["json"]
-        assert sent_body["model"] == "gpt-5-mini-2025-08-07"
+        assert sent_body["model"] == "gpt-6-luna"
         assert sent_body["stream"] is False
         assert "input" in sent_body  # Responses API format
         assert "messages" not in sent_body  # NOT chat completions
@@ -625,7 +640,7 @@ class TestCodexGenerate:
         ):
             result = engine.generate(
                 [Message(role=Role.USER, content="Hi")],
-                model="codex/gpt-4o",
+                model="codex/gpt-6.2-sol",
             )
         assert result["content"] == "From blocks!"
 
@@ -657,7 +672,7 @@ class TestCodexGenerate:
                     Message(role=Role.SYSTEM, content="Be helpful"),
                     Message(role=Role.USER, content="Hi"),
                 ],
-                model="codex/gpt-4o",
+                model="codex/gpt-6.2-sol",
             )
 
         sent_body = mock_post.call_args.kwargs["json"]
@@ -675,10 +690,28 @@ class TestCodexGenerate:
         assert engine._codex_client is None
 
 
+class TestOpenRouterModelId:
+    # Regression: "openrouter/auto" must keep its prefix; OpenRouter does not
+    # know a bare "auto".
+    @pytest.mark.parametrize(
+        ("model", "sent"),
+        [
+            ("openrouter/auto", "openrouter/auto"),
+            ("openrouter/openrouter/auto", "openrouter/auto"),
+            ("openrouter/anthropic/claude-sonnet-5.5", "anthropic/claude-sonnet-5.5"),
+            ("openrouter/qwen/qwen4-max", "qwen/qwen4-max"),
+        ],
+    )
+    def test_routing_prefix_comes_off_only_before_a_vendor_id(
+        self, model: str, sent: str
+    ) -> None:
+        assert _openrouter_model_id(model) == sent
+
+
 class TestOpenRouterToolForwarding:
     """Regression for #511: the OpenRouter engine must forward tools/tool_choice
     to the (OpenAI-compatible) API and parse tool_calls back out of the response.
-    Pre-fix, both were dropped, silently breaking function-calling via OpenRouter.
+    Dropping either silently breaks function-calling via OpenRouter.
     """
 
     def test_generate_forwards_tools_and_parses_tool_calls(
@@ -698,7 +731,7 @@ class TestOpenRouterToolForwarding:
         fake_resp = SimpleNamespace(
             choices=[fake_choice],
             usage=SimpleNamespace(prompt_tokens=3, completion_tokens=2, total_tokens=5),
-            model="openai/gpt-4o",
+            model="openai/gpt-6.2-sol",
         )
         fake_client = mock.MagicMock()
         fake_client.chat.completions.create.return_value = fake_resp
@@ -715,7 +748,7 @@ class TestOpenRouterToolForwarding:
         ]
         result = engine.generate(
             [Message(role=Role.USER, content="weather in NYC?")],
-            model="openrouter/openai/gpt-4o",
+            model="openrouter/openai/gpt-6.2-sol",
             tools=tools,
             tool_choice="auto",
         )
@@ -745,7 +778,7 @@ class TestOpenAICompatGatewayToolCallShape:
         ("model", "client_attr"),
         [
             ("openrouter/nvidia/nemotron-3-ultra-550b-a55b:free", "_openrouter_client"),
-            ("atlascloud/openai/gpt-4.1-mini", "_atlascloud_client"),
+            ("atlascloud/openai/gpt-5.4-mini", "_atlascloud_client"),
         ],
     )
     @pytest.mark.parametrize("n_calls", [0, 1, 2])
@@ -892,10 +925,10 @@ class TestCloudEngineCanServe:
 
     def test_openai_only_serves_openai_models(self) -> None:
         eng = self._engine(_openai_client=object())
-        assert eng.can_serve("gpt-4o") is True
+        assert eng.can_serve("gpt-6.2-sol") is True
         assert eng.can_serve("claude-sonnet-4") is False
-        assert eng.can_serve("gemini-2.5-pro") is False
-        assert eng.can_serve("openrouter/openai/gpt-4o") is False
+        assert eng.can_serve("gemini-3.8-flash") is False
+        assert eng.can_serve("openrouter/openai/gpt-6.2-sol") is False
 
     def test_openai_key_does_not_claim_local_models(self) -> None:
         """#335: with only the OpenAI client set (e.g. a present-but-dummy
@@ -912,9 +945,9 @@ class TestCloudEngineCanServe:
         assert eng.can_serve("phi3:mini") is False
         assert eng.can_serve("some-unknown-model") is False
         # Genuine OpenAI families still served.
-        assert eng.can_serve("gpt-4o") is True
+        assert eng.can_serve("gpt-6.2-sol") is True
         assert eng.can_serve("gpt-5.4") is True
-        assert eng.can_serve("o3-mini") is True
+        assert eng.can_serve("o3") is True
 
     def test_unknown_model_not_served_even_with_all_clients(self) -> None:
         """#335: an unrecognized model is declined regardless of how many
@@ -932,40 +965,32 @@ class TestCloudEngineCanServe:
     def test_anthropic_only_serves_anthropic_models(self) -> None:
         eng = self._engine(_anthropic_client=object())
         assert eng.can_serve("claude-sonnet-4") is True
-        assert eng.can_serve("gpt-4o") is False
+        assert eng.can_serve("gpt-6.2-sol") is False
 
     def test_deepseek_only_serves_deepseek_models(self) -> None:
         """The DeepSeek client serves deepseek-* models (and only those)."""
         eng = self._engine(_deepseek_client=object())
-        assert eng.can_serve("deepseek-v4-flash") is True
+        assert eng.can_serve("deepseek-flash") is True
         assert eng.can_serve("deepseek-v4-pro") is True
         assert eng.can_serve("DeepSeek-V4-Pro") is True  # case-insensitive
-        assert eng.can_serve("gpt-4o") is False
+        assert eng.can_serve("gpt-6.2-sol") is False
         # OpenRouter-prefixed deepseek is NOT the direct DeepSeek provider.
-        assert eng.can_serve("openrouter/deepseek/deepseek-r1") is False
+        assert eng.can_serve("openrouter/deepseek/deepseek-v4-pro") is False
 
 
 class TestCloudEngineDeepSeek:
     """PR #504: DeepSeek as a first-class cloud provider (OpenAI-compatible)."""
 
     def test_is_deepseek_model_predicate(self) -> None:
-        assert _is_deepseek_model("deepseek-v4-flash") is True
+        assert _is_deepseek_model("deepseek-flash") is True
         assert _is_deepseek_model("deepseek-v4-pro") is True
         assert _is_deepseek_model("DeepSeek-V4-Pro") is True  # case-insensitive
-        assert _is_deepseek_model("gpt-4o") is False
+        assert _is_deepseek_model("gpt-6.2-sol") is False
         # No predicate collision: openrouter/deepseek/* belongs to OpenRouter.
-        assert _is_deepseek_model("openrouter/deepseek/deepseek-r1") is False
-        assert _is_openrouter_model("openrouter/deepseek/deepseek-r1") is True
+        assert _is_deepseek_model("openrouter/deepseek/deepseek-v4-pro") is False
+        assert _is_openrouter_model("openrouter/deepseek/deepseek-v4-pro") is True
         # And a deepseek name is not mistaken for an OpenAI model.
         assert _is_openai_model("deepseek-v4-pro") is False
-
-    def test_pricing_entries_present(self) -> None:
-        assert estimate_cost("deepseek-v4-flash", 1_000_000, 1_000_000) == (
-            pytest.approx(1.37)  # 0.27 + 1.10
-        )
-        assert estimate_cost("deepseek-v4-pro", 1_000_000, 1_000_000) == (
-            pytest.approx(2.74)  # 0.55 + 2.19
-        )
 
     def test_init_wires_deepseek_client(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """DEEPSEEK_API_KEY builds an openai client pointed at api.deepseek.com."""
@@ -998,12 +1023,12 @@ class TestCloudEngineDeepSeek:
 
         assert engine.health() is True
         models = engine.list_models()
-        assert "deepseek-v4-flash" in models
+        assert "deepseek-flash" in models
         assert "deepseek-v4-pro" in models
         # can_serve must agree with list_models (regression for the missing
         # _client_for_model deepseek branch flagged by the #504 verifier).
         assert engine.can_serve("deepseek-v4-pro") is True
-        assert engine.can_serve("deepseek-v4-flash") is True
+        assert engine.can_serve("deepseek-flash") is True
 
     def test_generate_routes_to_deepseek_client(
         self, monkeypatch: pytest.MonkeyPatch

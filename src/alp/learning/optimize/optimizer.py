@@ -50,11 +50,11 @@ def _get_objective_value(trial: TrialResult, obj: ObjectiveSpec) -> float:
     direct = {
         "accuracy",
         "mean_latency_seconds",
-        "total_cost_usd",
+        "total_tokens",
         "total_energy_joules",
     }
     if obj.metric in direct:
-        return getattr(trial, obj.metric, 0.0)
+        return float(getattr(trial, obj.metric, 0.0))
 
     # avg_power_watts is a direct attr on RunSummary
     if obj.metric == "avg_power_watts" and trial.summary:
@@ -223,7 +223,6 @@ class OptimizationEngine:
                     model=result.config.params.get("intelligence.model", ""),
                     accuracy=result.accuracy,
                     mean_latency_seconds=result.mean_latency_seconds,
-                    total_cost_usd=result.total_cost_usd,
                     total_energy_joules=result.total_energy_joules,
                     total_samples=result.samples_evaluated,
                     scored_samples=result.samples_evaluated,

@@ -183,7 +183,7 @@ fn default_weight() -> f64 {
     1.0
 }
 
-/// Default objectives: accuracy up, latency and cost down.
+/// Default objectives: accuracy up, latency and token use down.
 pub fn default_objectives() -> Vec<ObjectiveSpec> {
     vec![
         ObjectiveSpec {
@@ -197,7 +197,7 @@ pub fn default_objectives() -> Vec<ObjectiveSpec> {
             weight: 1.0,
         },
         ObjectiveSpec {
-            metric: "total_cost_usd".into(),
+            metric: "total_tokens".into(),
             direction: Direction::Minimize,
             weight: 1.0,
         },
@@ -218,7 +218,7 @@ pub fn all_objectives() -> Vec<ObjectiveSpec> {
             weight: 1.0,
         },
         ObjectiveSpec {
-            metric: "total_cost_usd".into(),
+            metric: "total_tokens".into(),
             direction: Direction::Minimize,
             weight: 1.0,
         },
@@ -298,8 +298,6 @@ pub struct SampleScore {
     pub prompt_tokens: i64,
     #[serde(default)]
     pub completion_tokens: i64,
-    #[serde(default)]
-    pub cost_usd: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     #[serde(default)]
@@ -336,8 +334,6 @@ pub struct BenchmarkScore {
     pub accuracy: f64,
     #[serde(default)]
     pub mean_latency_seconds: f64,
-    #[serde(default)]
-    pub total_cost_usd: f64,
     #[serde(default)]
     pub total_energy_joules: f64,
     #[serde(default)]
@@ -393,8 +389,6 @@ pub struct TrialResult {
     pub accuracy: f64,
     #[serde(default)]
     pub mean_latency_seconds: f64,
-    #[serde(default)]
-    pub total_cost_usd: f64,
     #[serde(default)]
     pub total_energy_joules: f64,
     #[serde(default)]
@@ -593,7 +587,6 @@ mod tests {
             },
             accuracy: 0.85,
             mean_latency_seconds: 1.2,
-            total_cost_usd: 0.05,
             total_energy_joules: 100.0,
             total_tokens: 500,
             samples_evaluated: 50,
@@ -623,6 +616,8 @@ mod tests {
         assert_eq!(objs.len(), 3);
         assert_eq!(objs[0].metric, "accuracy");
         assert_eq!(objs[0].direction, Direction::Maximize);
+        assert_eq!(objs[2].metric, "total_tokens");
+        assert_eq!(objs[2].direction, Direction::Minimize);
     }
 
     #[test]
@@ -652,7 +647,6 @@ mod tests {
             benchmark: "supergpqa".into(),
             accuracy: 0.72,
             mean_latency_seconds: 2.5,
-            total_cost_usd: 0.1,
             total_energy_joules: 50.0,
             total_tokens: 1000,
             samples_evaluated: 100,

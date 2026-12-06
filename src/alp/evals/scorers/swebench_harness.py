@@ -526,8 +526,8 @@ class SWEBenchHarnessScorer(Scorer):
         *,
         timeout_s: int = 1800,
         cell_name: str | None = None,
-        judge_backend: object = None,  # noqa: ARG002 — CLI factory compat
-        judge_model: str = "",  # noqa: ARG002 — CLI factory compat
+        judge_backend: object = None,  # noqa: ARG002 — passed by the CLI factory
+        judge_model: str = "",  # noqa: ARG002 — passed by the CLI factory
     ) -> None:
         self._timeout_s = int(timeout_s)
         # ``cell_name`` namespaces the ``run_id`` so concurrent cells scoring

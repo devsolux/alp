@@ -15,7 +15,7 @@ from alp.engine.openai_compat_engines import LlamaCppEngine
 
 LLAMACPP_HOST = "http://testhost:8080"
 # Only models with llamacpp in supported_engines
-COMPATIBLE_MODELS = ["qwen3:8b", "trinity-mini"]
+COMPATIBLE_MODELS = ["qwen3.5:9b", "trinity-mini"]
 
 
 def _make_engine() -> LlamaCppEngine:
@@ -26,7 +26,7 @@ def _make_engine() -> LlamaCppEngine:
 
 def _openai_response(
     content: str = "Hello!",
-    model: str = "qwen3:8b",
+    model: str = "qwen3.5:9b",
     prompt_tokens: int = 10,
     completion_tokens: int = 5,
     tool_calls: list | None = None,
@@ -195,7 +195,7 @@ class TestLlamaCppErrors:
             )
             with pytest.raises(EngineConnectionError):
                 engine.generate(
-                    [Message(role=Role.USER, content="Hi")], model="qwen3:8b"
+                    [Message(role=Role.USER, content="Hi")], model="qwen3.5:9b"
                 )
 
     def test_default_host_is_8080(self) -> None:

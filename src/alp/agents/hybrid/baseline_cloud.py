@@ -1,7 +1,7 @@
 """BaselineCloudAgent — cloud-only reference for the hybrid ablation.
 
 Used as the "what does the cloud do alone?" row in the n=100 ablation
-matrix (see ``.alp/experiments/hybrid/docs/results-table.md``).
+matrix.
 No local model is involved — ``local_*`` settings are ignored.
 
 On GAIA the agent makes one cloud call with the formatted prompt (which
@@ -9,11 +9,9 @@ already carries the ``FINAL ANSWER:`` format reminder from
 ``_prompts.format_gaia``) and returns the text. On SWE-bench-Verified
 the agent delegates to :func:`run_swe_agent_loop` with ``backbone="cloud"``
 so the model gets to run bash and read the repo — same wiring as the
-``mini-swe-agent-swebenchverified-opus-*`` cells. As of 2026-05-15
-``_loop_cloud`` dispatches to per-endpoint loops for Anthropic, OpenAI,
-and Gemini so all three cloud backbones get the proper bash-agent loop
-on SWE (previously OpenAI / Gemini SWE cells silently fell back to a
-one-shot blind patch — fixed).
+``mini-swe-agent-swebenchverified-opus-*`` cells. ``_loop_cloud``
+dispatches to per-endpoint loops for Anthropic, OpenAI and Gemini, so all
+three cloud backbones get the full bash-agent loop on SWE.
 
 Construction args mirror :class:`LocalCloudAgent`. The ``cloud`` block
 in the cell registry determines the cloud model + endpoint; ``local``
@@ -26,13 +24,12 @@ from typing import Any
 
 from alp.agents._stubs import AgentContext
 from alp.agents.hybrid._base import (
-    WEB_SEARCH_COST_PER_CALL,
     LocalCloudAgent,
+    TokenUsage,
     build_web_search_tool,
     web_search_cfg,
 )
-from alp.agents.hybrid._prices import cost as estimate_cost
-from alp.agents.hybrid._prices import default_max_output_tokens
+from alp.agents.hybrid._model_quirks import default_max_output_tokens
 from alp.agents.hybrid.mini_swe_agent import run_swe_agent_loop
 from alp.core.registry import AgentRegistry
 
@@ -45,10 +42,11 @@ class BaselineCloudAgent(LocalCloudAgent):
 
     - ``cloud_max_tokens`` (int, default 4096 / 16384 for reasoning models):
       max_tokens per GAIA call and per turn of the SWE agent loop. Default
-      jumps to 16384 for GPT-5 family and Gemini 2.5 Pro because those models
-      burn the budget on hidden chain-of-thought before emitting visible
-      answer text; at 4096 they silently truncated 18–26% of GAIA cells with
-      empty answers. Override per-cell via ``method_cfg`` to opt out.
+      jumps to 16384 for OpenAI and Gemini reasoning models because those
+      models burn the budget on hidden chain-of-thought before emitting
+      visible answer text; at 4096 they silently truncated 18–26% of GAIA
+      cells with empty answers. Override per-cell via ``method_cfg`` to opt
+      out.
     - ``swe_max_turns`` (int, default 30): SWE-bench loop turn cap.
     - ``swe_bash_timeout_s`` (int, default 120): SWE-bench bash timeout.
     """
@@ -89,10 +87,10 @@ class BaselineCloudAgent(LocalCloudAgent):
                 ),
                 trace_prefix="baseline_cloud",
             )
+            usage = TokenUsage()
+            usage.add_cloud(out["tokens_in"], out["tokens_out"])
             meta = {
-                "tokens_local": 0,
-                "tokens_cloud": out["tokens_in"] + out["tokens_out"],
-                "cost_usd": out["cost_usd"],
+                **usage.as_metadata(),
                 "turns": out["turns"],
                 # SWE-bench: one bash invocation per agent turn.
                 "tool_calls": int(out["turns"]),
@@ -124,14 +122,10 @@ class BaselineCloudAgent(LocalCloudAgent):
                 tools=[build_web_search_tool(ws_max_uses)],
                 max_turns=gaia_max_turns,
             )
-            cost = (
-                estimate_cost(self._cloud_model, p_tok, c_tok)
-                + n_searches * WEB_SEARCH_COST_PER_CALL
-            )
+            usage = TokenUsage()
+            usage.add_cloud(p_tok, c_tok)
             meta = {
-                "tokens_local": 0,
-                "tokens_cloud": p_tok + c_tok,
-                "cost_usd": cost,
+                **usage.as_metadata(),
                 "turns": turns,
                 "web_search_uses": n_searches,
                 # GAIA: the only tool is web_search.
@@ -171,10 +165,10 @@ class BaselineCloudAgent(LocalCloudAgent):
             ),
             temperature=0.0,
         )
+        usage = TokenUsage()
+        usage.add_cloud(p_tok, c_tok)
         meta = {
-            "tokens_local": 0,
-            "tokens_cloud": p_tok + c_tok,
-            "cost_usd": estimate_cost(self._cloud_model, p_tok, c_tok),
+            **usage.as_metadata(),
             "turns": 1,
             "web_search_uses": 0,
             # GAIA one-shot: zero tool calls (no bash, no web_search).

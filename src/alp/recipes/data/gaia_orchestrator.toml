@@ -5,7 +5,7 @@ description = "Orchestrator agent with web search and memory for GAIA agentic be
 version = "0.1.0"
 
 [intelligence]
-model = "qwen3:8b"
+model = "qwen3.5:9b"
 
 [engine]
 key = "ollama"

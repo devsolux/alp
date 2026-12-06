@@ -1,10 +1,8 @@
 # src/alp/mining/__init__.py
 """Pearl mining subsystem.
 
-See spec ``docs/design/2026-05-05-vllm-pearl-mining-integration-design.md``.
-
-Provider modules are soft-imported below — each one fails gracefully if the
-``mining-pearl`` (or future ``mining-pearl-mlx`` etc.) extra isn't installed.
+Provider modules are soft-imported below — each one fails gracefully if its
+optional extra (such as ``mining-pearl``) isn't installed.
 """
 
 from __future__ import annotations
@@ -15,10 +13,8 @@ from alp.mining._stubs import (
     MiningConfig,
     MiningProvider,
     MiningStats,
-    PoolTarget,
     Sidecar,
     SoloTarget,
-    SubmitTarget,
 )
 
 # Soft-import provider implementations to trigger registration at first
@@ -53,8 +49,6 @@ __all__ = [
     "MiningConfig",
     "MiningProvider",
     "MiningStats",
-    "PoolTarget",
     "Sidecar",
     "SoloTarget",
-    "SubmitTarget",
 ]

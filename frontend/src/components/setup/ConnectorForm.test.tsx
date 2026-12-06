@@ -29,8 +29,8 @@ const inputFor = (html: string, label: string) => {
 };
 
 describe('shared connector form', () => {
-  // Regression: the Agents page had its own copy of this form that required
-  // the optional IMAP host and port and showed security as a text box.
+  // Every page uses this form: the optional IMAP host and port stay optional
+  // and security is a choice, not a text box.
   it('marks only the email and app password as required for IMAP', () => {
     const html = renderImapForm('en');
     expect(inputFor(html, 'Email address')).toContain('required=""');

@@ -9,11 +9,11 @@ import type {
   MessageTelemetry,
   ResearchSearchTrace,
   ResearchSource,
-  SavingsData,
   ServerInfo,
   StreamState,
   ToolCallInfo,
   TokenUsage,
+  UsageData,
 } from '../types';
 import type { ManagedAgent } from './api';
 import { isEmbedOnlyModel } from './model-capabilities';
@@ -246,7 +246,8 @@ interface AppState {
   modelsLoading: boolean;
   selectedModel: string;
   serverInfo: ServerInfo | null;
-  savings: SavingsData | null;
+  /** The session's local token usage from `GET /v1/usage`. */
+  usage: UsageData | null;
 
   // Settings
   settings: Settings;
@@ -302,8 +303,8 @@ interface AppState {
   setModelsLoading: (loading: boolean) => void;
   setSelectedModel: (model: string) => void;
   setServerInfo: (info: ServerInfo | null) => void;
-  setSavings: (data: SavingsData | null) => void;
-  incrementSavings: (usage: TokenUsage) => void;
+  setUsage: (data: UsageData | null) => void;
+  incrementUsage: (usage: TokenUsage) => void;
 
   // Live GPU metrics — streamed from /api/research system_metrics events.
   // When non-null, the System panel renders this instead of polled values
@@ -372,7 +373,7 @@ export const useAppStore = create<AppState>((set, get) => {
     modelsLoading: true,
     selectedModel: '',
     serverInfo: null,
-    savings: null,
+    usage: null,
 
     settings: loadSettings(),
 
@@ -634,21 +635,21 @@ export const useAppStore = create<AppState>((set, get) => {
     setModelsLoading: (loading: boolean) => set({ modelsLoading: loading }),
     setSelectedModel: (model: string) => set({ selectedModel: model }),
     setServerInfo: (info: ServerInfo | null) => set({ serverInfo: info }),
-    setSavings: (data: SavingsData | null) => set({ savings: data }),
-    incrementSavings: (usage: TokenUsage) => {
-      const cur = get().savings;
+    setUsage: (data: UsageData | null) => set({ usage: data }),
+    incrementUsage: (usage: TokenUsage) => {
+      const cur = get().usage;
       const prompt = usage.prompt_tokens ?? 0;
       const completion = usage.completion_tokens ?? 0;
       const total = usage.total_tokens ?? prompt + completion;
       set({
-        savings: {
+        usage: {
           total_calls: (cur?.total_calls ?? 0) + 1,
           total_prompt_tokens: (cur?.total_prompt_tokens ?? 0) + prompt,
           total_completion_tokens: (cur?.total_completion_tokens ?? 0) + completion,
           total_tokens: (cur?.total_tokens ?? 0) + total,
-          local_cost: cur?.local_cost ?? 0,
+          session_start_ts: cur?.session_start_ts ?? 0,
+          session_duration_hours: cur?.session_duration_hours ?? 0,
           per_provider: cur?.per_provider ?? [],
-          token_counting_version: cur?.token_counting_version,
         },
       });
     },

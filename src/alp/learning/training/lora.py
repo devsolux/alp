@@ -133,7 +133,7 @@ class LoRATrainer:
         self,
         config: LoRATrainingConfig,
         *,
-        model_name: str = "Qwen/Qwen3-0.6B",
+        model_name: str = "Qwen/Qwen3.5-0.8B",
         device: str | None = None,
     ) -> None:
         if not HAS_TORCH:

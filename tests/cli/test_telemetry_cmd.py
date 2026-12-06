@@ -27,7 +27,6 @@ def _populate_db(db_path: Path, n: int = 3) -> None:
                 completion_tokens=5 * (i + 1),
                 total_tokens=15 * (i + 1),
                 latency_seconds=0.5 * (i + 1),
-                cost_usd=0.001 * (i + 1),
             )
         )
     store.close()
@@ -72,6 +71,29 @@ class TestTelemetryStats:
         assert result.exit_code == 0
         assert "Total Calls" in result.output
         assert "3" in result.output
+        # 10+20+30 prompt and 5+10+15 completion tokens, no prices.
+        assert "60 in · 30 out · 90 total" in result.output
+        assert "Cost" not in result.output
+        assert "$" not in result.output
+
+    def test_stats_shows_large_token_counts_in_short_form(self, tmp_path: Path) -> None:
+        patch, db_path = _patch_config(tmp_path)
+        store = TelemetryStore(db_path)
+        store.record(
+            TelemetryRecord(
+                timestamp=time.time(),
+                model_id="qwen3.5:9b",
+                engine="ollama",
+                prompt_tokens=1_200,
+                completion_tokens=340,
+                total_tokens=1_540,
+            )
+        )
+        store.close()
+        with patch:
+            result = CliRunner().invoke(cli, ["telemetry", "stats"])
+        assert result.exit_code == 0
+        assert "1.2K in · 340 out · 1.5K total" in result.output
 
     def test_top_flag(self, tmp_path: Path) -> None:
         patch, db_path = _patch_config(tmp_path)

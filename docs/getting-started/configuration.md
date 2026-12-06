@@ -30,8 +30,7 @@ The root is resolved in priority order:
    and the Python runtime.
 2. **`$XDG_DATA_HOME/alp`** — used when `$XDG_DATA_HOME` is set (a single
    `alp` directory nested under it, per the XDG Base Directory spec).
-3. **`~/.alp`** — the default. With no environment variables set, the
-   resolved path is exactly this, so existing installs are untouched.
+3. **`~/.alp`** — the default when neither variable is set.
 
 ```bash
 # Relocate the whole install + runtime tree at install time:
@@ -47,14 +46,13 @@ Confirm where your data lives with:
 alp config path
 ```
 
-!!! note "Migration"
-    Because the default is unchanged, **no data migration is required** for
-    existing installs. If you set `ALP_HOME` (or `XDG_DATA_HOME`) on a
-    machine that already has data in `~/.alp`, ALP will look in
-    the new location and not see your old data — move it yourself if you want
-    to keep it: `mv ~/.alp "$ALP_HOME"`.
+!!! note "Moving existing data"
+    ALP does not move data when the root changes. If you set `ALP_HOME` (or
+    `XDG_DATA_HOME`) on a machine that already has data in `~/.alp`, ALP
+    looks only in the new location. Move the folder yourself to keep it:
+    `mv ~/.alp "$ALP_HOME"`.
 
-`$ALP_CONFIG` still points at an explicit `config.toml` file
+`$ALP_CONFIG` points at an explicit `config.toml` file
 independently of the root, if you need to override just the config file path.
 
 ## Generating Configuration
@@ -86,13 +84,13 @@ alp init --force
 
 The config file is organized into TOML sections corresponding to the five primitives. Every field has a default value, so you only need to specify values you want to change.
 
-ALP logs a warning for any section or key it does not recognise and ignores it, so a misspelt or removed setting never changes behaviour silently. Run `alp serve` or `alp doctor` after editing and check the log.
+ALP logs a warning for any section or key it does not recognise and ignores it, so a misspelt or unsupported setting never changes behaviour silently. Run `alp serve` or `alp doctor` after editing and check the log.
 
 ---
 
 ### `[engine]` — Inference Engine
 
-Controls which inference engine is used and how each engine is reached. Engine settings are now **nested** under per-engine sub-sections instead of flat fields.
+Controls which inference engine is used and how each engine is reached. Engine settings are **nested** under per-engine sub-sections.
 
 ```toml
 [engine]
@@ -150,7 +148,7 @@ host = "http://localhost:30000"
 
 ### `[intelligence]` — Model Identity and Generation Defaults
 
-Controls which model is used, its weight paths, quantization, and the default sampling parameters for generation. Generation parameters such as `temperature` and `max_tokens` now live here rather than under `[agent]`.
+Controls which model is used, its weight paths, quantization, and the default sampling parameters for generation. Generation parameters such as `temperature` and `max_tokens` live here.
 
 ```toml
 [intelligence]
@@ -173,9 +171,9 @@ max_tokens = 1024
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `default_model` | string | `""` | Preferred model identifier (e.g., `qwen3:8b`). When empty, the router policy selects the model dynamically. |
+| `default_model` | string | `""` | Preferred model identifier (e.g., `qwen3.5:9b`). When empty, the router policy selects the model dynamically. |
 | `fallback_model` | string | `""` | Model to use if the default is unavailable. |
-| `model_path` | string | `""` | Path or HuggingFace repo ID for local weights (e.g., `"./models/qwen3-8b.gguf"` or `"Qwen/Qwen3-8B"`). |
+| `model_path` | string | `""` | Path or HuggingFace repo ID for local weights (e.g., `"./models/qwen3.5-9b-q4_k_m.gguf"` or `"Qwen/Qwen3.5-9B"`). |
 | `checkpoint_path` | string | `""` | Path to a fine-tuned checkpoint or LoRA adapter directory. |
 | `quantization` | string | `"none"` | Quantization format. Accepted values: `none`, `fp8`, `int8`, `int4`, `gguf_q4`, `gguf_q8`. |
 | `preferred_engine` | string | `""` | Override engine for this model (e.g., `"vllm"`). Takes priority over `engine.default`. |
@@ -295,7 +293,7 @@ policy = "heuristic"
 # [learning.metrics]
 # accuracy_weight = 0.6
 # latency_weight = 0.2
-# cost_weight = 0.1
+# token_weight = 0.1
 # efficiency_weight = 0.1
 ```
 
@@ -334,7 +332,7 @@ policy = "heuristic"
 |-------|------|---------|-------------|
 | `accuracy_weight` | float | `0.6` | Weight for outcome accuracy in the composite reward score. |
 | `latency_weight` | float | `0.2` | Weight for inference latency in the composite reward score. |
-| `cost_weight` | float | `0.1` | Weight for per-call cost in the composite reward score. |
+| `token_weight` | float | `0.1` | Weight for tokens used in the composite reward score. |
 | `efficiency_weight` | float | `0.1` | Weight for token efficiency in the composite reward score. |
 
 **Router policies:**
@@ -481,7 +479,7 @@ workers = 1
 CLI options override config values:
 
 ```bash
-alp serve --host 127.0.0.1 --port 9000 --model qwen3:8b --agent simple
+alp serve --host 127.0.0.1 --port 9000 --model qwen3.5:9b --agent simple
 ```
 
 ---
@@ -504,7 +502,7 @@ db_path = "~/.alp/telemetry.db"
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `enabled` | bool | `false` | Whether to record telemetry for each inference call: timing, token counts, model, engine, cost and energy. |
+| `enabled` | bool | `false` | Whether to record telemetry for each inference call: timing, token counts, model, engine and energy. |
 | `db_path` | string | `~/.alp/telemetry.db` | Path to the SQLite telemetry database. |
 
 !!! info "Telemetry is local-only"
@@ -759,7 +757,7 @@ graph TD
 Start an MLX server with the same model ID used in the configuration:
 
 ```bash
-alp host mlx-community/Qwen2.5-7B-4bit --backend mlx --port 8080
+alp host mlx-community/Qwen3.5-9B-MLX-4bit --backend mlx --port 8080
 ```
 
 ```toml
@@ -773,7 +771,7 @@ default = "mlx"
 host = "http://localhost:8080"
 
 [intelligence]
-default_model = "mlx-community/Qwen2.5-7B-4bit"
+default_model = "mlx-community/Qwen3.5-9B-MLX-4bit"
 fallback_model = ""
 temperature = 0.7
 max_tokens = 1024
@@ -817,8 +815,8 @@ host = "http://localhost:8000"
 host = "http://localhost:11434"
 
 [intelligence]
-default_model = "Qwen/Qwen2.5-72B-Instruct"
-fallback_model = "Qwen/Qwen2.5-7B-Instruct"
+default_model = "Qwen/Qwen3.5-122B-A10B"
+fallback_model = "Qwen/Qwen3.5-9B"
 temperature = 0.5
 max_tokens = 4096
 
@@ -840,7 +838,7 @@ chunk_overlap = 128
 host = "0.0.0.0"
 port = 8000
 agent = "orchestrator"
-model = "Qwen/Qwen2.5-72B-Instruct"
+model = "Qwen/Qwen3.5-122B-A10B"
 workers = 1
 
 [learning]
@@ -910,7 +908,7 @@ default = "ollama"
 host = "http://localhost:11434"
 
 [intelligence]
-default_model = "qwen3:8b"
+default_model = "qwen3.5:9b"
 temperature = 0.7
 max_tokens = 1024
 
@@ -941,7 +939,7 @@ advisor_confidence_threshold = 0.8
 [learning.metrics]
 accuracy_weight = 0.6
 latency_weight = 0.2
-cost_weight = 0.1
+token_weight = 0.1
 efficiency_weight = 0.1
 
 [traces]
@@ -976,7 +974,7 @@ config = ALPConfig(
         ollama=OllamaEngineConfig(host="http://my-server:11434"),
     ),
     intelligence=IntelligenceConfig(
-        default_model="qwen3:8b",
+        default_model="qwen3.5:9b",
         temperature=0.7,
         max_tokens=2048,
     ),
@@ -1018,8 +1016,10 @@ ALP respects the following environment variables:
 | `ELEVENLABS_MODEL` | Optional ElevenLabs model override. Defaults to `eleven_multilingual_v2`. |
 | `ANTHROPIC_API_KEY` | API key for Anthropic cloud inference. Required for the `cloud` engine with Claude models. |
 | `GOOGLE_API_KEY` | API key for Google Gemini inference. Required for the `google` engine. |
-| `MINIMAX_API_KEY` | API key for MiniMax cloud inference. Required for the `cloud` engine with MiniMax models (MiniMax-M3, MiniMax-M2.7, MiniMax-M2.7-highspeed, MiniMax-M2.5, MiniMax-M2.5-highspeed). |
-| `ATLASCLOUD_API_KEY` | API key for [Atlas Cloud](https://www.atlascloud.ai) inference. Required for the `cloud` engine with `atlascloud/`-prefixed models (e.g. `atlascloud/openai/gpt-4.1-mini`, `atlascloud/deepseek-ai/deepseek-v3.2`). Atlas Cloud is an OpenAI-compatible aggregator — `GET https://api.atlascloud.ai/v1/models` lists every routable ID. |
+| `MINIMAX_API_KEY` | API key for MiniMax cloud inference. Required for the `cloud` engine with MiniMax models (MiniMax-M4, MiniMax-M3.1-Flash, MiniMax-M3). |
+| `DEEPSEEK_API_KEY` | API key for DeepSeek cloud inference. Required for the `cloud` engine with DeepSeek models (`deepseek-flash`, `deepseek-v4-pro`). |
+| `OPENROUTER_API_KEY` | API key for OpenRouter. Required for the `cloud` engine with `openrouter/`-prefixed models (e.g. `openrouter/anthropic/claude-sonnet-5.5`). |
+| `ATLASCLOUD_API_KEY` | API key for [Atlas Cloud](https://www.atlascloud.ai) inference. Required for the `cloud` engine with `atlascloud/`-prefixed models (e.g. `atlascloud/openai/gpt-5.4-mini`, `atlascloud/deepseek-ai/deepseek-v4-pro`). Atlas Cloud is an OpenAI-compatible aggregator — `GET https://api.atlascloud.ai/v1/models` lists every routable ID. |
 | `TAVILY_API_KEY` | API key for the Tavily web search engine. Optional — when set, `auto` engine selection prefers Tavily. |
 | `YOUDOTCOM_API_KEY` | API key for the You.com web search engine. Optional — raises the keyless free-tier limits and enables You.com Contents extraction for URL queries. |
 | `SERPLY_API_KEY` | API key for the Serply web search engine, which proxies Google. Optional. When set and no other search key is, `auto` engine selection prefers Serply over the keyless tier. Keys: [serply.io](https://serply.io). |
@@ -1068,7 +1068,8 @@ LLM-guided spec search uses a frontier model to automatically improve your local
 | `enabled` | bool | `true` | Gate the entire spec-search subsystem |
 | `autonomy_mode` | string | `"tiered"` | `auto`, `tiered`, or `manual` |
 | `teacher_model` | string | `"claude-opus-4-6"` | Frontier model for diagnosis and planning |
-| `max_cost_per_session_usd` | float | `5.0` | Per-session teacher API budget |
+| `max_tokens_per_session` | int | `1000000` | Teacher tokens (prompt + completion) per session |
+| `max_total_tokens` | int | `10000000` | Teacher tokens across all sessions |
 | `max_tool_calls_per_diagnosis` | int | `30` | Max teacher tool calls in diagnosis phase |
 
 ### `[learning.spec_search.triggers]`
@@ -1099,7 +1100,6 @@ LLM-guided spec search uses a frontier model to automatically improve your local
 | `synthesis_feedback_threshold` | float | `0.7` | Min feedback for benchmark traces |
 | `max_benchmark_size` | int | `200` | Max tasks in the benchmark |
 | `auto_refresh` | bool | `true` | Auto-mine new high-feedback traces |
-| `max_synthesis_cost_usd_per_refresh` | float | `2.0` | Cost cap per benchmark refresh |
 
 ### `[learning.spec_search.tier_overrides]`
 

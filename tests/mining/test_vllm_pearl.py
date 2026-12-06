@@ -81,28 +81,6 @@ async def test_vllm_pearl_start_writes_sidecar(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_vllm_pearl_start_pool_target_raises_not_implemented(
-    monkeypatch, tmp_path
-):  # noqa: E501
-    from alp.mining._stubs import MiningConfig, PoolTarget
-    from alp.mining.vllm_pearl import VllmPearlProvider
-
-    sidecar_path = tmp_path / "mining.json"
-    monkeypatch.setattr("alp.mining.vllm_pearl.SIDECAR_PATH", sidecar_path)
-
-    cfg = MiningConfig(
-        provider="vllm-pearl",
-        wallet_address="prl1qaaa",
-        submit_target=PoolTarget(url="https://pool.alp.ai/submit"),
-        extra={"docker_image_tag": "alp/pearl-miner:main"},
-    )
-    provider = VllmPearlProvider(docker_client=MagicMock())
-    with pytest.raises(NotImplementedError) as ei:
-        await provider.start(cfg)
-    assert "v2" in str(ei.value).lower() or "pool" in str(ei.value).lower()
-
-
-@pytest.mark.asyncio
 async def test_vllm_pearl_stop_removes_sidecar(tmp_path, monkeypatch, written_sidecar):
     from alp.mining.vllm_pearl import VllmPearlProvider
 

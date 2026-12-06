@@ -1,8 +1,7 @@
 """--base-url/--api-key forwarding through the eval CLI plumbing.
 
-Covers the fix for the eval-CLI endpoint gap: the flags used to be silently
-dropped for alp-direct/alp-agent and ignored by terminalbench-native
-(which hardcoded api_base="http://localhost:8000/v1").
+Guards that the flags reach alp-direct/alp-agent and terminalbench-native
+instead of being dropped or replaced by a fixed localhost api_base.
 """
 
 from __future__ import annotations

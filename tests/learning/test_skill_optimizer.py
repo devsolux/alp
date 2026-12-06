@@ -1,4 +1,4 @@
-"""Tests for SkillOptimizer (Plan 2A) — buckets traces by skill, runs DSPy/GEPA."""
+"""Tests for SkillOptimizer — buckets traces by skill, runs DSPy/GEPA."""
 
 from __future__ import annotations
 

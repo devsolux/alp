@@ -382,8 +382,7 @@ def create_connectors_router():
 
         Records baseline items in ``_sync_state`` so GET /{id}/sync polls
         can compute "new this run" deltas, and translates exceptions into
-        the same compact error strings the POST /sync handler used to do
-        inline. Both POST /connect (auto-ingest) and POST /sync (manual)
+        compact error strings. Both POST /connect (auto-ingest) and POST /sync (manual)
         route through here so they share guard, state, and error handling.
         """
         with _sync_lock:
@@ -591,12 +590,9 @@ def create_connectors_router():
                 # OAuth credential — it is the app registration. Persist it and
                 # hand the UI a directive to run the in-process browser consent
                 # flow (/oauth/start → /oauth/callback), which is the only path
-                # that actually exchanges a code for an access_token. Previously
-                # this routed into the connector's handle_callback, which spawned
-                # a daemon thread that popped a browser + ran its own
-                # localhost:8789 callback server; that thread fails silently in
-                # the bundled desktop context, so the connector never became
-                # connected and never appeared in Data Sources (issue #512).
+                # that exchanges a code for an access_token. A connector-run
+                # browser and callback server cannot complete inside the bundled
+                # desktop app, so the connector would never connect (issue #512).
                 directive = _maybe_oauth_client_pair(connector_id, req)
                 if directive is not None:
                     return directive

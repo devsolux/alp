@@ -15,10 +15,9 @@ from alp.speech.tts import TTSBackend, TTSResult
 
 _CARTESIA_API_BASE = "https://api.cartesia.ai"
 
-# Cartesia retired the original ``sonic`` model id: the API now answers
-# ``400 Model sunsetted`` for it, which surfaced as a silent "Audio not
-# playing" digest. ``sonic-3`` is a supported baseline. ``CARTESIA_MODEL``
-# lets users follow the next rotation without a code change.
+# Cartesia answers ``400 Model sunsetted`` for its original ``sonic`` model
+# id; ``sonic-3`` is a supported baseline. ``CARTESIA_MODEL`` lets users
+# follow the next rotation without a code change.
 _DEFAULT_MODEL = "sonic-3"
 _CARTESIA_VERSION = "2025-04-16"
 

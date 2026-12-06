@@ -62,7 +62,6 @@ class TestRunSummaryTelemetry:
             accuracy=1.0,
             errors=0,
             mean_latency_seconds=1.0,
-            total_cost_usd=0.0,
         )
         assert s.total_estimated_flops == 0.0
         assert s.flops_stats is None
@@ -96,7 +95,6 @@ class TestRunnerFlopsComputation:
             "content": "answer",
             "usage": {"prompt_tokens": 100, "completion_tokens": 50},
             "latency_seconds": 1.0,
-            "cost_usd": 0.0,
         }
 
         mock_scorer = MagicMock()
@@ -136,7 +134,6 @@ class TestRunnerFlopsComputation:
             "content": "answer",
             "usage": {"prompt_tokens": 100, "completion_tokens": 50},
             "latency_seconds": 1.0,
-            "cost_usd": 0.0,
         }
 
         mock_scorer = MagicMock()
@@ -175,7 +172,6 @@ class TestRunnerFlopsComputation:
             "content": "answer",
             "usage": {"prompt_tokens": 200, "completion_tokens": 100},
             "latency_seconds": 1.0,
-            "cost_usd": 0.0,
         }
 
         mock_scorer = MagicMock()
@@ -220,7 +216,6 @@ class TestSummaryToDict:
             accuracy=0.8,
             errors=0,
             mean_latency_seconds=2.0,
-            total_cost_usd=0.1,
             total_energy_joules=50.0,
             avg_power_watts=25.0,
             total_input_tokens=5000,
@@ -248,6 +243,8 @@ class TestSummaryToDict:
         assert ts["total_output_tokens"] == 2000
         assert ts["total_tokens"] == 7000
         assert ts["total_estimated_flops"] == 1.4e13
+        assert d["total_tokens"] == 7000
+        assert "total_tokens_per_query" in d["metrics"]
         assert ts["ipw"] == 0.032
         assert ts["ipj"] == 0.016
 
@@ -265,7 +262,6 @@ class TestSummaryToDict:
             accuracy=1.0,
             errors=0,
             mean_latency_seconds=1.0,
-            total_cost_usd=0.0,
             total_estimated_flops=2.1e12,
         )
 
@@ -552,7 +548,6 @@ class TestTelemetryEndToEnd:
             "content": "answer",
             "usage": {"prompt_tokens": 100, "completion_tokens": 50},
             "latency_seconds": 1.5,
-            "cost_usd": 0.001,
             "energy_joules": 12.5,
             "power_watts": 250.0,
             "gpu_utilization_pct": 85.0,

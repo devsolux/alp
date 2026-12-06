@@ -8,6 +8,7 @@ import remarkGfm from 'remark-gfm';
 import { toast } from 'sonner';
 import { Menu } from '@base-ui/react/menu';
 import { useAppStore } from '@/lib/store';
+import { formatTokenCount, formatTokens } from '@/lib/format';
 import {
   fetchManagedAgents,
   fetchAgentTasks,
@@ -55,7 +56,7 @@ import {
   Zap,
   MoreHorizontal,
   AlertTriangle,
-  DollarSign,
+  Hash,
   Activity,
   MessageSquare,
   Settings,
@@ -163,19 +164,22 @@ function LiveMessage({
   );
 }
 
-/** A US dollar amount in the reader's number format. Costs and budgets are in USD. */
-export function formatUsd(amount: number, locale: Locale, maximumFractionDigits = 4): string {
-  return new Intl.NumberFormat(locale, {
-    style: 'currency',
-    currency: 'USD',
-    minimumFractionDigits: Math.min(2, maximumFractionDigits),
-    maximumFractionDigits,
-  }).format(amount);
+/** The agent's lifetime token budget (`config.max_total_tokens`), or 0 when it has none. */
+export function tokenBudget(agent: Pick<ManagedAgent, 'config'>): number {
+  const value = agent.config?.max_total_tokens;
+  return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : 0;
 }
 
-export function formatCost(cost: number | null | undefined, locale: Locale): string {
-  if (cost === undefined || cost === null) return '—';
-  return formatUsd(cost, locale);
+/**
+ * The token budget typed in the launch form, as whole tokens. Empty or 0 means no budget
+ * (`0`); anything that is not a whole number of tokens is `null`.
+ */
+export function parseTokenBudget(text: string): number | null {
+  const trimmed = text.trim();
+  if (!trimmed) return 0;
+  if (!/^\d+$/.test(trimmed)) return null;
+  const value = Number(trimmed);
+  return Number.isSafeInteger(value) ? value : null;
 }
 
 /** A duration such as "1.5s" or "1,5 sn.", to one decimal place. */
@@ -334,7 +338,7 @@ interface WizardState {
   scheduleType: string;
   scheduleValue: string;
   selectedTools: string[];
-  budget: string;
+  tokenBudget: string;
   routerPolicy: string;
   memoryExtraction: string;
   observationCompression: string;
@@ -805,7 +809,7 @@ function LaunchWizard({
     scheduleType: 'manual',
     scheduleValue: '',
     selectedTools: [],
-    budget: '',
+    tokenBudget: '',
     routerPolicy: '',
     ...UNIVERSAL_DEFAULTS,
   });
@@ -831,7 +835,8 @@ function LaunchWizard({
     decompositionHint: `${fid}-decomposition-hint`,
     maxTurns: `${fid}-max-turns`,
     temperature: `${fid}-temperature`,
-    budget: `${fid}-budget`,
+    tokenBudget: `${fid}-token-budget`,
+    tokenBudgetHint: `${fid}-token-budget-hint`,
     scheduleType: `${fid}-schedule-type`,
   };
 
@@ -892,6 +897,8 @@ function LaunchWizard({
 
   async function handleLaunch() {
     if (!wizard.name.trim()) { toast.error(t('Enter a name for the agent.')); return; }
+    const maxTotalTokens = parseTokenBudget(wizard.tokenBudget);
+    if (maxTotalTokens === null) { toast.error(t('Enter the token budget as a whole number of tokens.')); return; }
     setLaunching(true);
     try {
       const { type: apiScheduleType, value: apiScheduleValue } = normalizeAgentSchedule(
@@ -911,7 +918,7 @@ function LaunchWizard({
         max_turns: wizard.maxTurns,
         temperature: wizard.temperature,
       };
-      if (wizard.budget) config.budget = parseFloat(wizard.budget);
+      if (maxTotalTokens > 0) config.max_total_tokens = maxTotalTokens;
       if (wizard.instruction.trim()) config.instruction = wizard.instruction.trim();
       if (wizard.model) config.model = wizard.model;
       if (wizard.routerPolicy) config.router_policy = wizard.routerPolicy;
@@ -1274,10 +1281,14 @@ function LaunchWizard({
                         className={FIELD_SM} />
                     </div>
                     <div>
-                      <label htmlFor={ids.budget} className={FIELD_LABEL_SM}>{t('Budget ($)')}</label>
-                      <input id={ids.budget} type="number" step="0.01" value={wizard.budget} onChange={(e) => setWizard((w) => ({ ...w, budget: e.target.value }))}
+                      <label htmlFor={ids.tokenBudget} className={FIELD_LABEL_SM}>{t('Token budget')}</label>
+                      <input id={ids.tokenBudget} type="number" inputMode="numeric" step="1000" min="0" value={wizard.tokenBudget}
+                        onChange={(e) => setWizard((w) => ({ ...w, tokenBudget: e.target.value }))}
                         placeholder={t('Unlimited')}
+                        aria-describedby={ids.tokenBudgetHint}
+                        aria-invalid={parseTokenBudget(wizard.tokenBudget) === null || undefined}
                         className={FIELD_SM} />
+                      <FieldHint id={ids.tokenBudgetHint}>{t('The agent stops once it has used this many tokens in total.')}</FieldHint>
                     </div>
                     <div>
                       <label htmlFor={ids.scheduleType} className={FIELD_LABEL_SM}>{t('Schedule Type')}</label>
@@ -1390,8 +1401,9 @@ export function AgentCard({
   const canPause = agent.status === 'running' || agent.status === 'idle';
   const canResume = agent.status === 'paused';
   const canRecover = agent.status === 'error' || agent.status === 'stalled' || agent.status === 'needs_attention';
-  const maxCost = agent.config?.max_cost as number;
-  const spent = (agent.total_cost ?? 0) / maxCost;
+  const budget = tokenBudget(agent);
+  const used = agent.total_tokens ?? 0;
+  const spent = budget > 0 ? used / budget : 0;
   const iconButton = 'text-fg-2 hover:bg-fill-2';
 
   return (
@@ -1430,18 +1442,18 @@ export function AgentCard({
           {t.plural(agent.total_runs ?? 0, '{1} run', '{1} runs')}
         </span>
         <span className="flex items-center gap-1">
-          <DollarSign size={11} aria-hidden="true" />
-          {formatCost(agent.total_cost, locale)}
+          <Hash size={11} aria-hidden="true" />
+          {formatTokens(used, locale, t)}
         </span>
       </div>
 
-      {/* Budget progress bar */}
-      {maxCost > 0 && (
+      {/* Token budget usage bar */}
+      {budget > 0 && (
         <div className="mb-3">
           <div className="mb-1 flex justify-between text-xs text-fg-3">
-            <span>{t('Budget')}</span>
-            <span>
-              {formatCost(agent.total_cost, locale)} / {formatUsd(maxCost, locale, 0)}
+            <span>{t('Token budget')}</span>
+            <span className="tabular-nums">
+              {t('{1} of {2}', { 1: formatTokenCount(used, locale), 2: formatTokenCount(budget, locale) })}
             </span>
           </div>
           <div aria-hidden="true" className="h-1.5 w-full rounded-full bg-canvas">
@@ -1719,7 +1731,7 @@ function AgentConfigGrid({ agent, onAgentUpdated }: { agent: ManagedAgent; onAge
     ['Agent Type', <span key="at">{agent.agent_type}</span>],
     ['Schedule', <span key="sc">{formatAgentSchedule(agent, locale, t)}</span>],
     ['Last Run', <span key="lr">{formatRelativeTime(agent.last_run_at, locale, t)}</span>],
-    ['Budget', <span key="bg">{agent.budget ? formatCost(agent.budget, locale) : t('Unlimited')}</span>],
+    ['Token budget', <span key="bg">{tokenBudget(agent) ? formatTokens(tokenBudget(agent), locale, t) : t('Unlimited')}</span>],
     ['Learning', <span key="le">{agent.learning_enabled ? t('Enabled') : t('Disabled')}</span>],
   ];
 
@@ -3493,7 +3505,6 @@ export function AgentsPage() {
   const setManagedAgents = useAppStore((s) => s.setManagedAgents);
   const selectedAgentId = useAppStore((s) => s.selectedAgentId);
   const setSelectedAgentId = useAppStore((s) => s.setSelectedAgentId);
-  const savings = useAppStore((s) => s.savings);
   const [loading, setLoading] = useState(true);
   const [agentManagerAvailable, setAgentManagerAvailable] = useState<boolean | null>(null);
   const [tasks, setTasks] = useState<AgentTask[]>([]);
@@ -3623,9 +3634,8 @@ export function AgentsPage() {
           prevStatuses.current[agent.id] = agent.status;
         }
         // Keep the agent list — and the derived selectedAgent status badge —
-        // live. This poll previously fetched statuses only to fire error
-        // toasts and threw the result away, so a detail header could stay
-        // stuck on "running" after a tick finished on the backend.
+        // live, so a detail header does not stay on "running" after a tick
+        // finishes on the backend.
         setManagedAgents(agents);
       } catch {}
     }, 5000);
@@ -3760,7 +3770,7 @@ export function AgentsPage() {
               </div>
             )}
 
-            {/* Usage stats + savings — single compact row */}
+            {/* Usage stats — single compact row */}
             {(() => {
               const inTok = selectedAgent.input_tokens ?? 0;
               const outTok = selectedAgent.output_tokens ?? 0;
@@ -3768,18 +3778,13 @@ export function AgentsPage() {
               const paramMatch = modelName.match(/:(\d+(?:\.\d+)?)b/i);
               const paramsB = paramMatch ? parseFloat(paramMatch[1]) : 9;
               const flops = 2 * paramsB * 1e9 * (inTok + outTok);
-              const providers = [
-                { label: 'GPT-5.6 Sol', inPer1M: 5.0, outPer1M: 30.0 },
-                { label: 'Claude Fable 5', inPer1M: 10.0, outPer1M: 50.0 },
-                { label: 'Gemini 3.1 Pro', inPer1M: 2.0, outPer1M: 12.0 },
-              ];
               const energyWh = (inTok + outTok) / 1000 * 0.4;
               const energyKj = energyWh * 3.6;
               const oneDecimal = { minimumFractionDigits: 1, maximumFractionDigits: 1 };
               const fmtFlops = flops >= 1e15
                 ? t('{1} PFLOPs', { 1: (flops / 1e15).toLocaleString(locale, oneDecimal) })
                 : t('{1} TFLOPs', { 1: (flops / 1e12).toLocaleString(locale, oneDecimal) });
-              const hasSavings = inTok + outTok > 0;
+              const hasUsage = inTok + outTok > 0;
               const sectionTitle = 'mb-2 text-footnote font-semibold tracking-wide text-fg-3 uppercase';
               const figure = 'text-xl font-bold leading-none';
               const caption = 'mt-1 text-xs text-fg-3';
@@ -3795,16 +3800,16 @@ export function AgentsPage() {
                           <p className={caption}>{t('Total Queries')}</p>
                         </div>
                         <div>
-                          <p className={`${figure} text-fg`}>{inTok.toLocaleString(locale)}</p>
+                          <p className={`${figure} text-fg tabular-nums`} title={t('{1} tokens', { 1: inTok })}>{formatTokenCount(inTok, locale)}</p>
                           <p className={caption}>{t('Input Tokens')}</p>
                         </div>
                         <div>
-                          <p className={`${figure} text-fg`}>{outTok.toLocaleString(locale)}</p>
+                          <p className={`${figure} text-fg tabular-nums`} title={t('{1} tokens', { 1: outTok })}>{formatTokenCount(outTok, locale)}</p>
                           <p className={caption}>{t('Output Tokens')}</p>
                         </div>
                       </div>
                     </div>
-                    {hasSavings && (<>
+                    {hasUsage && (<>
                       <div aria-hidden="true" className="w-px bg-line" />
                       {/* Local Utilization */}
                       <div className="px-5">
@@ -3822,22 +3827,6 @@ export function AgentsPage() {
                             </p>
                             <p className={caption}>{t('Energy')}</p>
                           </div>
-                        </div>
-                      </div>
-                      <div aria-hidden="true" className="w-px bg-line" />
-                      {/* Dollars Saved */}
-                      <div className="ps-5">
-                        <h3 className={sectionTitle}>{t('Dollars Saved vs.')}</h3>
-                        <div className="flex gap-5">
-                          {providers.map((p) => {
-                            const cost = (inTok / 1e6) * p.inPer1M + (outTok / 1e6) * p.outPer1M;
-                            return (
-                              <div key={p.label}>
-                                <p className={`${figure} text-positive`}>{formatCost(cost, locale)}</p>
-                                <p className={caption}>{p.label}</p>
-                              </div>
-                            );
-                          })}
                         </div>
                       </div>
                     </>)}

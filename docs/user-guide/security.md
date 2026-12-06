@@ -147,7 +147,7 @@ completion, capability denials, and rate-limit denials with that identity.
     guarded = GuardrailsEngine(engine)  # (1)!
 
     messages = [Message(role=Role.USER, content="My API key is sk-abc123xyz")]
-    response = guarded.generate(messages, model="qwen3:8b")
+    response = guarded.generate(messages, model="qwen3.5:9b")
     # The key is logged as a warning but the text is passed unchanged
     print(response["content"])
     ```
@@ -166,7 +166,7 @@ completion, capability denials, and rate-limit denials with that identity.
     guarded = GuardrailsEngine(engine, mode=RedactionMode.REDACT)  # (1)!
 
     messages = [Message(role=Role.USER, content="My key is sk-abc123xyz, help me debug")]
-    response = guarded.generate(messages, model="qwen3:8b")
+    response = guarded.generate(messages, model="qwen3.5:9b")
     # Input sent to engine: "My key is [REDACTED:openai_key], help me debug"
     ```
 
@@ -185,7 +185,7 @@ completion, capability denials, and rate-limit denials with that identity.
 
     try:
         messages = [Message(role=Role.USER, content="AKIA1234567890ABCDEF")]
-        guarded.generate(messages, model="qwen3:8b")
+        guarded.generate(messages, model="qwen3.5:9b")
     except SecurityBlockError as exc:
         print(f"Blocked: {exc}")
         # Blocked: Security scan blocked input: 1 finding(s) detected

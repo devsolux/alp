@@ -9,7 +9,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from alp.core.events import EventBus, EventType
-from alp.core.types import TOKEN_COUNTING_VERSION, Message, Role
+from alp.core.types import Message, Role
 from alp.engine._stubs import StreamChunk
 from alp.telemetry.instrumented_engine import InstrumentedEngine
 
@@ -112,8 +112,7 @@ class TestInstrumentedEngine:
         assert record.prompt_tokens == 10
         assert record.completion_tokens == 5
 
-    def test_generate_records_cost(self, mock_engine, bus):
-        mock_engine.generate.return_value["cost_usd"] = 0.0015
+    def test_generate_records_the_token_total(self, mock_engine, bus):
         ie = InstrumentedEngine(mock_engine, bus)
         messages = [Message(role=Role.USER, content="Hi")]
         ie.generate(messages, model="test")
@@ -121,7 +120,8 @@ class TestInstrumentedEngine:
         event = next(
             e for e in bus.history if e.event_type == EventType.TELEMETRY_RECORD
         )
-        assert event.data["record"].cost_usd == pytest.approx(0.0015)
+        record = event.data["record"]
+        assert record.total_tokens == record.prompt_tokens + record.completion_tokens
 
     def test_list_models_delegates(self, mock_engine, bus):
         ie = InstrumentedEngine(mock_engine, bus)
@@ -218,7 +218,6 @@ class TestInstrumentedEngine:
         assert record.prompt_tokens_evaluated == 5
         assert record.completion_tokens == 3
         assert record.total_tokens == 10
-        assert record.token_counting_version == TOKEN_COUNTING_VERSION
         end_event = bus.history[-2]
         assert end_event.data["usage"]["completion_tokens"] == 3
 

@@ -5,7 +5,7 @@ Usage:
     python examples/daily_digest/daily_digest.py --help
     python examples/daily_digest/daily_digest.py --topics "AI,robotics,space"
     python examples/daily_digest/daily_digest.py --topics "finance,crypto" \
-        --model gpt-4o --engine cloud
+        --model gpt-6-luna --engine cloud
 """
 
 from __future__ import annotations
@@ -31,8 +31,8 @@ def main() -> None:
     parser.add_argument(
         "--model",
         type=str,
-        default="qwen3:8b",
-        help="Model to use for generation (default: qwen3:8b).",
+        default="qwen3.5:9b",
+        help="Model to use for generation (default: qwen3.5:9b).",
     )
     parser.add_argument(
         "--engine",

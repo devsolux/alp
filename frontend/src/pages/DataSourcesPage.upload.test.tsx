@@ -55,8 +55,7 @@ describe('Data Sources file upload', () => {
     expect(form.setResult).not.toHaveBeenCalled();
   });
 
-  // Regression: the counts were pluralised by appending "s" and printed
-  // without locale formatting, so every language read "Added 1234 chunks".
+  // Counts use each language's plural rules and number format.
   it.each([
     ['en', 1, 1, 'Added 1 chunk from 1 file.'],
     ['en', 1, 3, 'Added 1 chunk from 3 files.'],

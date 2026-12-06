@@ -1,4 +1,4 @@
-"""Tests for LearningOrchestrator opt-in skill optimization (Plan 2A)."""
+"""Tests for LearningOrchestrator opt-in skill optimization."""
 
 from __future__ import annotations
 
@@ -55,7 +55,7 @@ class TestOrchestratorSkillAutoOptimize:
 
 class TestOrchestratorRunSkillTrigger:
     """End-to-end: LearningOrchestrator.run() invokes _maybe_optimize_skills
-    when learning.skills.auto_optimize is true (Plan 2A C2 fix)."""
+    when learning.skills.auto_optimize is true."""
 
     def _make_store(self) -> MagicMock:
         store = MagicMock()

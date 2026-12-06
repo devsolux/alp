@@ -29,7 +29,7 @@ intelligence workflow.
 
    ```bash
    ollama serve
-   ollama pull qwen3:8b
+   ollama pull qwen3.5:9b
    ```
 
    Alternatively, set up a cloud engine by sourcing your API keys:
@@ -111,8 +111,8 @@ function before making its assessment.
 All three scripts accept `--model` and `--engine` flags:
 
 ```bash
-python examples/code_companion/reviewer.py --model gpt-4o --engine cloud
-python examples/code_companion/debugger.py --model claude-sonnet-4-20250514 --engine cloud
+python examples/code_companion/reviewer.py --model gpt-6-luna --engine cloud
+python examples/code_companion/debugger.py --model claude-sonnet-5-5 --engine cloud
 ```
 
 ### Tools
@@ -135,7 +135,7 @@ All three scripts follow the same core pattern:
 ```python
 from alp import ALP
 
-j = ALP(model="qwen3:8b", engine_key="ollama")
+j = ALP(model="qwen3.5:9b", engine_key="ollama")
 try:
     response = j.ask(
         "Your task description here...",

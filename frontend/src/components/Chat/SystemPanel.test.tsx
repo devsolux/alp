@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
-import type { SavingsData } from '@/types';
+import type { UsageData } from '@/types';
 import type { Locale } from '@/lib/locale';
 
 const active = vi.hoisted(() => ({ locale: 'en' as Locale }));
@@ -12,18 +12,19 @@ vi.mock('@/lib/i18n', async () => {
   };
 });
 
-const savings: SavingsData = {
+const usage: UsageData = {
   total_calls: 7,
   total_prompt_tokens: 12_000,
   total_completion_tokens: 3_400,
   total_tokens: 15_400,
-  local_cost: 0.0123,
+  session_start_ts: 0,
+  session_duration_hours: 0,
   per_provider: [],
 };
 
 vi.mock('../../lib/store', () => ({
   useAppStore: (selector: (state: unknown) => unknown) =>
-    selector({ savings, liveEnergy: null, toggleSystemPanel: () => {} }),
+    selector({ usage, liveEnergy: null, toggleSystemPanel: () => {} }),
 }));
 vi.mock('../../lib/api', () => ({
   getBase: () => '',
@@ -33,21 +34,27 @@ vi.mock('../../lib/api', () => ({
 import { SystemPanel } from './SystemPanel';
 
 describe('SystemPanel', () => {
-  it('shows the local savings from the ALP server', () => {
+  it('shows the session’s token counts from the ALP server', () => {
     const html = renderToStaticMarkup(<SystemPanel />);
 
-    expect(html).toContain('Cost Comparison');
-    expect(html).toContain('$0.0123');
+    expect(html).toContain('15.4K');
+    expect(html).toContain('12K');
     expect(html).toContain('3.4K');
   });
 
-  it('formats counts, power and costs for the reader’s language', () => {
+  it('shows no prices', () => {
+    const html = renderToStaticMarkup(<SystemPanel />);
+
+    expect(html).not.toContain('Cost');
+    expect(html).not.toMatch(/[$€]/);
+  });
+
+  it('formats counts and power for the reader’s language', () => {
     active.locale = 'de';
     try {
       const html = renderToStaticMarkup(<SystemPanel />);
 
-      expect(html).toContain('0,0123');
-      expect(html).not.toContain('$0.0123');
+      expect(html).toContain('15.400');
       // Power keeps one decimal, with the unit styled apart from the number.
       expect(html).toMatch(/>0,0<span[^>]*>W<\/span>/);
     } finally {
@@ -59,13 +66,5 @@ describe('SystemPanel', () => {
     const html = renderToStaticMarkup(<SystemPanel />);
 
     expect(html).toContain('aria-label="Close system panel"');
-  });
-
-  it('offers no savings sharing or external leaderboard', () => {
-    const html = renderToStaticMarkup(<SystemPanel />);
-
-    expect(html).not.toMatch(/leaderboard/i);
-    expect(html).not.toMatch(/share/i);
-    expect(html).not.toContain('<a ');
   });
 });

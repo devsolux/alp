@@ -183,7 +183,6 @@ impl InferenceEngine for VLLMEngine {
             finish_reason,
             tool_calls,
             ttft: 0.0,
-            cost_usd: 0.0,
             metadata: std::collections::HashMap::new(),
         })
     }

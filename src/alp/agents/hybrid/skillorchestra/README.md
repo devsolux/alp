@@ -1,19 +1,21 @@
 # skillorchestra — faithful port of SkillOrchestra (arXiv:2602.19672)
 
-This package replaces the old single-file `skillorchestra.py` (a 2-agent
-JSON router that shared none of the original's prompts or structure). It
-restructures the agent to **be** the original's eval-orchestrator runtime.
+This package is the original's eval-orchestrator runtime, restructured
+from upstream into ALP's hybrid agent layout.
 
 ## What's faithful
 
-- **Prompts** — `prompts/` is a verbatim copy of the upstream
-  `skillorchestra/prompts/` package (`eval_orchestrator.py`,
-  `model_routing.py`, `learning.py`).
-- **Handbook + routing** — `stage_router.py` and `types.py` are verbatim
-  copies of upstream `adapters/stage_router.py` and `core/types.py`:
+- **Prompts** — `prompts/` copies the upstream `skillorchestra/prompts/`
+  modules the eval orchestrator uses (`eval_orchestrator.py`,
+  `learning.py`). One deliberate change: the baseline tool table names a
+  relative cost tier (premium / medium / cheap) per model alias instead of
+  upstream's per-token prices, because ALP reports usage in tokens only.
+- **Handbook + routing** — `stage_router.py` and `types.py` are copies of
+  upstream `adapters/stage_router.py` and `core/types.py`:
   `StageSkillHandbook`, `parse_skill_analysis`, and all 5 routing
   strategies (`router_decides`, `analyze_model_decide`, `weighted_avg`,
-  `weakest_skill`, `strongest_skill`).
+  `weakest_skill`, `strongest_skill`). Profiles track token usage
+  (`UsageStats`) and carry no cost fields.
 - **Loop** — `orchestrator.py` ports `eval_frames.py:run_single`: the
   multi-round `search -> reasoning -> answer` ReAct loop, the verbatim
   worker prompts, `<skill_analysis>` parsing, alias-based model routing,

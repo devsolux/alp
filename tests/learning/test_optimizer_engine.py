@@ -51,7 +51,6 @@ def _sample_summary(accuracy: float = 0.8) -> RunSummary:
         accuracy=accuracy,
         errors=0,
         mean_latency_seconds=1.0,
-        total_cost_usd=0.01,
     )
 
 
@@ -72,7 +71,7 @@ def _sample_trial_result(
         config=config,
         accuracy=accuracy,
         mean_latency_seconds=1.0,
-        total_cost_usd=0.01,
+        total_tokens=1_000,
         samples_evaluated=50,
         summary=summary,
     )
@@ -427,7 +426,7 @@ class TestExportBestRecipe:
 
         best = _sample_trial_result("best", accuracy=0.95)
         best.config.params = {
-            "intelligence.model": "qwen3:8b",
+            "intelligence.model": "qwen3.5:9b",
             "intelligence.temperature": 0.3,
             "engine.backend": "ollama",
             "agent.type": "native_react",
@@ -456,7 +455,7 @@ class TestExportBestRecipe:
 
         assert data["recipe"]["name"] == "optimized-best"
         assert "0.9500" in data["recipe"]["description"]
-        assert data["intelligence"]["model"] == "qwen3:8b"
+        assert data["intelligence"]["model"] == "qwen3.5:9b"
         assert data["intelligence"]["temperature"] == 0.3
         assert data["engine"]["key"] == "ollama"
         assert data["agent"]["type"] == "native_react"
@@ -760,18 +759,18 @@ class TestTargetedAndMerge:
         # Create diverse results with genuine tradeoffs so
         # frontier has >= 2 members (high acc/high lat vs low acc/low lat)
         tradeoffs = [
-            (0.9, 3.0, 0.05),  # t0: high accuracy, high latency, high cost
-            (0.5, 0.5, 0.01),  # t1: low accuracy, low latency, low cost
-            (0.7, 1.5, 0.03),  # t2: dominated by t0+t1 combo
-            (0.85, 2.5, 0.04),  # t3: close to t0 tradeoff
-            (0.6, 0.8, 0.015),  # t4: close to t1 tradeoff
-            (0.75, 1.0, 0.02),  # t5: merged result
+            (0.9, 3.0, 5000),  # t0: high accuracy, high latency, many tokens
+            (0.5, 0.5, 1000),  # t1: low accuracy, low latency, few tokens
+            (0.7, 1.5, 3000),  # t2: dominated by t0+t1 combo
+            (0.85, 2.5, 4000),  # t3: close to t0 tradeoff
+            (0.6, 0.8, 1500),  # t4: close to t1 tradeoff
+            (0.75, 1.0, 2000),  # t5: merged result
         ]
         results = []
-        for i, (acc, lat, cost) in enumerate(tradeoffs):
+        for i, (acc, lat, tokens) in enumerate(tradeoffs):
             r = _sample_trial_result(f"t{i}", accuracy=acc)
             r.mean_latency_seconds = lat
-            r.total_cost_usd = cost
+            r.total_tokens = tokens
             results.append(r)
         runner.run_trial.side_effect = results
 

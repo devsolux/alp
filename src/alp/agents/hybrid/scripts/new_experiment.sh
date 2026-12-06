@@ -51,10 +51,12 @@ case "$local_model" in
     *)                              local_full="$local_model";               local_ep="${LOCAL_ENDPOINT:-http://localhost:8001/v1}";;
 esac
 
+# Endpoint from the model family; CLOUD_ENDPOINT sets it for any other model.
 case "$cloud_model" in
-    gpt-5|gpt-5-mini|gpt-4o)               cloud_ep="openai";;
-    claude-opus-4-7|claude-sonnet-4-6)     cloud_ep="anthropic";;
-    *)                                     cloud_ep="${CLOUD_ENDPOINT:-anthropic}";;
+    gpt-*)       cloud_ep="openai";;
+    claude-*)    cloud_ep="anthropic";;
+    gemini-*)    cloud_ep="gemini";;
+    *)           cloud_ep="${CLOUD_ENDPOINT:-anthropic}";;
 esac
 
 local_short="$(echo "$local_model" | tr '/' '_')"
@@ -83,7 +85,7 @@ case "$method" in
         cfg_block="method_cfg = { architecture = \"ensemble_rank_fuse\", n_samples = 5, max_tokens = 2048 }"
         ;;
     skillorchestra)
-        cfg_block="method_cfg = { router_max_tokens = 1024, local_max_tokens = 4096, cloud_max_tokens = 4096 }"
+        cfg_block="method_cfg = { routing_strategy = \"weighted_avg\", handbook_path = \"handbook_seed.json\", max_rounds = 6 }"
         ;;
     toolorchestra)
         cfg_block="method_cfg = { max_turns = 6, orchestrator_max_tokens = 1024, worker_max_tokens = 4096 }"

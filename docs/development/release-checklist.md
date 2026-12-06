@@ -19,7 +19,7 @@ For each platform below, start from a fresh user account / VM snapshot. Run the 
 1. **Install completes ≤ 5 min** on typical broadband.
 2. **`alp` (no args)** drops into a chat session within 2 s.
 3. **First chat turn returns a response** from `qwen3.5:2b` via Ollama.
-4. **Banner shows background work** ("Setting up in background: …") while it's still going.
+4. **The chat status line shows background work** ("Background: …") while it's still going.
 5. **Completion notification fires** between turns when the bg work finishes (Rust extension or a model).
 6. **`alp doctor`** exits 0 once all bg work completes; shows the Background tasks table.
 7. **Re-run `curl … | bash`** on the same machine. It completes ≤ 30 s, says `[ok] step already done` for every step.

@@ -105,12 +105,11 @@ def test_disconnect_clears_stale_sync_checkpoint(app) -> None:
     """Disconnecting a connector must reset its sync checkpoint.
 
     Regression: a user disconnects Obsidian from one vault and reconnects
-    it to a different vault. Before this fix, the SyncEngine checkpoint
-    (items_synced, cursor, last_sync) was keyed only by connector_id and
-    survived disconnect, so the next sync resumed from the OLD vault's
-    watermark -- inflating the reported item count with stale data and
-    risking skipped items in the new vault whose timestamps predate the
-    old watermark.
+    it to a different vault. The SyncEngine checkpoint (items_synced,
+    cursor, last_sync) is keyed only by connector_id; if it survived
+    disconnect, the next sync would resume from the OLD vault's watermark --
+    inflating the reported item count with stale data and risking skipped
+    items in the new vault whose timestamps predate the old watermark.
     """
     from alp.connectors.pipeline import IngestionPipeline
     from alp.connectors.store import KnowledgeStore
@@ -133,14 +132,14 @@ def test_disconnect_clears_stale_sync_checkpoint(app) -> None:
 def test_disconnect_purges_previously_ingested_content(app) -> None:
     """Disconnecting a connector must purge its previously-ingested chunks.
 
-    Regression: reconnecting Obsidian to a different vault left the OLD
-    vault's chunks in the KnowledgeStore forever (disconnect only cleared
-    credentials, never indexed content). If the new vault contains a file
-    at the same relative path as one in the old vault (e.g. both have a
-    "Welcome.md"), the resulting doc_id collides with the orphaned old
-    chunk, and the ingestion pipeline's duplicate-doc_id dedup silently
-    discards the new content -- the user's real notes never get indexed,
-    with no error surfaced anywhere.
+    Regression: if disconnect cleared only credentials, reconnecting Obsidian
+    to a different vault would leave the OLD vault's chunks in the
+    KnowledgeStore forever. If the new vault contains a file at the same
+    relative path as one in the old vault (e.g. both have a "Welcome.md"),
+    the resulting doc_id collides with the orphaned old chunk, and the
+    ingestion pipeline's duplicate-doc_id dedup silently discards the new
+    content -- the user's real notes never get indexed, with no error
+    surfaced anywhere.
     """
     from alp.connectors.store import KnowledgeStore
 

@@ -41,7 +41,6 @@ class TestOrchestratorObservation:
         o = OrchestratorObservation(
             content="4",
             latency_seconds=0.1,
-            cost_usd=0.01,
             energy_joules=5.0,
             power_watts=100.0,
             tokens=10,
@@ -53,7 +52,6 @@ class TestOrchestratorObservation:
     def test_defaults(self):
         o = OrchestratorObservation(content="ok")
         assert o.latency_seconds == 0.0
-        assert o.cost_usd == 0.0
         assert o.energy_joules == 0.0
         assert o.power_watts == 0.0
         assert o.tokens == 0
@@ -72,7 +70,6 @@ class TestEpisode:
         obs = OrchestratorObservation(
             content="4",
             latency_seconds=0.5,
-            cost_usd=0.01,
             energy_joules=10.0,
             power_watts=50.0,
             tokens=5,
@@ -84,7 +81,6 @@ class TestEpisode:
         ep = self._make_episode()
         assert ep.num_turns() == 1
         assert ep.total_latency_seconds == 0.5
-        assert ep.total_cost_usd == 0.01
         assert ep.total_energy_joules == 10.0
         assert ep.max_power_watts == 50.0
         assert ep.total_tokens == 5
@@ -137,6 +133,8 @@ class TestEpisode:
         assert d["ipj"] > 0
         assert len(d["steps"]) == 1
         assert d["steps"][0]["tool"] == "calculator"
+        assert d["steps"][0]["tokens"] == 5
+        assert d["total_tokens"] == 5
 
 
 class TestEpisodeState:

@@ -591,7 +591,7 @@ class WebChoreArenaTaskEnv:
             backend = InferenceBackend.create_default()
             return backend.generate(
                 prompt,
-                model=os.environ.get("JUDGE_MODEL", "gpt-4o"),
+                model=os.environ.get("JUDGE_MODEL", "gpt-6-luna"),
                 temperature=0.0,
                 max_tokens=768,
             )

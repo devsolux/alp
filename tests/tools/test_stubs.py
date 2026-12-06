@@ -117,7 +117,7 @@ class TestToolSpec:
         assert s.description == "A test tool."
         assert s.parameters == {}
         assert s.category == ""
-        assert s.cost_estimate == 0.0
+        assert s.latency_estimate == 0.0
         assert s.requires_confirmation is False
 
     def test_full_spec(self):
@@ -126,7 +126,6 @@ class TestToolSpec:
             description="Calculate things.",
             parameters={"type": "object"},
             category="math",
-            cost_estimate=0.01,
             latency_estimate=0.5,
             requires_confirmation=True,
             metadata={"version": "1.0"},

@@ -9,12 +9,7 @@ from datetime import datetime
 from pathlib import Path
 
 from alp.core.paths import get_config_dir
-from alp.core.sqlite_migrations import (
-    Migration,
-    add_columns,
-    execute_all,
-    migrate,
-)
+from alp.core.sqlite_migrations import Migration, execute_all, migrate
 
 _CREATE_DIGESTS = """\
 CREATE TABLE IF NOT EXISTS digests (
@@ -25,14 +20,11 @@ CREATE TABLE IF NOT EXISTS digests (
     sources_used TEXT NOT NULL,
     generated_at TEXT NOT NULL,
     model_used TEXT NOT NULL,
-    voice_used TEXT NOT NULL
+    voice_used TEXT NOT NULL,
+    quality_score REAL NOT NULL DEFAULT 0.0,
+    evaluator_feedback TEXT NOT NULL DEFAULT ''
 )
 """
-
-_EVALUATION_COLUMNS = (
-    ("quality_score", "REAL NOT NULL DEFAULT 0.0"),
-    ("evaluator_feedback", "TEXT NOT NULL DEFAULT ''"),
-)
 
 # Schema history, oldest first. Append new steps; never edit released ones
 # (see alp.core.sqlite_migrations).
@@ -41,11 +33,6 @@ MIGRATIONS = (
         1,
         "digests table",
         execute_all(_CREATE_DIGESTS),
-    ),
-    Migration(
-        2,
-        "evaluator quality score and feedback",
-        add_columns("digests", _EVALUATION_COLUMNS),
     ),
 )
 
@@ -109,8 +96,8 @@ class DigestStore:
             generated_at=datetime.fromisoformat(row[4]),
             model_used=row[5],
             voice_used=row[6],
-            quality_score=row[7] if len(row) > 7 else 0.0,
-            evaluator_feedback=row[8] if len(row) > 8 else "",
+            quality_score=row[7],
+            evaluator_feedback=row[8],
         )
 
     def get_latest(self) -> DigestArtifact | None:

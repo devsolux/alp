@@ -23,7 +23,7 @@ conversation.
 - **The agent can add to them.** With the `memory_manage` and `user_profile_manage` tools
   enabled, the agent records a new fact in `MEMORY.md` or `USER.md` during a conversation.
 - **You stay in charge.** Open the files in any editor. Delete a line and the next conversation
-  no longer knows it. Nothing is hidden in a vector database or an embedding cache.
+  does not know it. Nothing is hidden in a vector database or an embedding cache.
 - **Personas keep contexts apart.** `~/.alp/personas/work/` holds its own three files; choose
   it with `alp ask --persona work`, or use `--persona none` to load no persona at all.
 

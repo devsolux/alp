@@ -16,7 +16,7 @@ from alp.learning.spec_search.models import (
 
 def _make_ctx(tmp_path: Path) -> ApplyContext:
     (tmp_path / "config.toml").write_text(
-        '[learning.routing.policy_map]\nmath = "qwen2.5-coder:3b"\n'
+        '[learning.routing.policy_map]\nmath = "qwen3.5:4b"\n'
     )
     agents_dir = tmp_path / "agents" / "simple"
     agents_dir.mkdir(parents=True)
@@ -35,7 +35,7 @@ def _make_auto_edit(edit_id: str = "edit-001") -> Edit:
         pillar=EditPillar.INTELLIGENCE,
         op=EditOp.SET_MODEL_FOR_QUERY_CLASS,
         target="routing.math",
-        payload={"query_class": "math", "model": "qwen2.5-coder:14b"},
+        payload={"query_class": "math", "model": "qwen3.8:27b"},
         rationale="Route math to bigger model",
         expected_improvement="cluster-001",
         risk_tier=EditRiskTier.AUTO,

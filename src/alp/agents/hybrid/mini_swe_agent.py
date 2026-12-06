@@ -12,7 +12,7 @@ Two ways to use this module:
    ``mini_swe_agent``. Use it directly as the agent for a cell.
 2. **As a worker subroutine inside another paradigm** — call
    :func:`run_swe_agent_loop(task, ...)`. Returns a dict with the final
-   patch, token totals, cost, etc. This is how Minions / Conductor /
+   patch, token totals, etc. This is how Minions / Conductor /
    Advisors / SkillOrchestra / ToolOrchestra / Archon swap their
    one-shot worker call for a real agent loop when running SWE-bench.
 
@@ -48,15 +48,13 @@ from typing import Any
 from alp.agents._stubs import AgentContext
 from alp.agents.hybrid._base import (
     LocalCloudAgent,
+    TokenUsage,
     _bump_cloud_calls,
     _bump_local_calls,
     _record_event,
 )
-from alp.agents.hybrid._prices import (
-    cost as estimate_cost,
-)
-from alp.agents.hybrid._prices import (
-    is_gpt5_family,
+from alp.agents.hybrid._model_quirks import (
+    is_openai_reasoning_model,
     supports_temperature,
 )
 from alp.core.registry import AgentRegistry
@@ -363,7 +361,6 @@ def run_swe_agent_loop(
           "tokens_out":     int,
           "tokens_local":   int,   # bookkeeping split for paradigms
           "tokens_cloud":   int,
-          "cost_usd":       float,
           "turns":          int,
           "max_turns_hit":  bool,
           "workdir":        str,
@@ -473,11 +470,6 @@ def run_swe_agent_loop(
             "tokens_cloud": result["tokens_in"] + result["tokens_out"]
             if backbone == "cloud"
             else 0,
-            "cost_usd": (
-                estimate_cost(backbone_model, result["tokens_in"], result["tokens_out"])
-                if backbone == "cloud"
-                else 0.0
-            ),
             "turns": result["turns"],
             "max_turns_hit": result["max_turns_hit"],
             "workdir": str(workdir),
@@ -502,10 +494,9 @@ def _loop_cloud(
     turn_max_tokens: int,
     trace_prefix: str,
 ) -> dict[str, Any]:
-    """Route to the right per-endpoint cloud loop. Anthropic path is the
-    original byte-identical implementation (16 cells in the n=100 sweep
-    depend on its exact behavior). OpenAI / Gemini paths added 2026-05-15
-    to unblock the 8 SWE cells that were stuck on Anthropic-only support."""
+    """Route to the right per-endpoint cloud loop: Anthropic, OpenAI or
+    Gemini. Cells in the n=100 sweep depend on the Anthropic path's exact
+    behaviour."""
     if cloud_endpoint == "anthropic":
         return _loop_cloud_anthropic(
             problem,
@@ -697,8 +688,9 @@ def _loop_cloud_openai(
     the patch comes from ``git diff`` on the workdir.
 
     Quirks:
-    - GPT-5 family rejects ``temperature`` and uses ``max_completion_tokens``
-      instead of ``max_tokens``. We branch on ``is_gpt5_family`` for both.
+    - OpenAI reasoning models reject ``temperature`` and use
+      ``max_completion_tokens`` instead of ``max_tokens``. We branch on
+      ``is_openai_reasoning_model`` for both.
     - ``tool_calls`` arguments arrive as JSON-string blobs; we tolerate
       malformed JSON by treating it as an empty arg dict (matches the
       ``_loop_local`` behavior).
@@ -723,7 +715,7 @@ def _loop_cloud_openai(
             "tools": [BASH_TOOL_OPENAI],
             "tool_choice": "auto",
         }
-        if is_gpt5_family(model):
+        if is_openai_reasoning_model(model):
             kwargs["max_completion_tokens"] = turn_max_tokens
         else:
             kwargs["max_tokens"] = turn_max_tokens
@@ -792,8 +784,8 @@ def _loop_cloud_openai(
             # the response was cut mid-generation. If a tool call was
             # forming when the cap hit, ``tool_calls`` is empty AND ``text``
             # is empty/short — treating that as "model done" exits the loop
-            # with a useless empty final_summary (observed on gpt-5-mini SWE
-            # cells, 2026-05-15). Inject a one-shot recovery nudge and let
+            # with a useless empty final_summary (observed on OpenAI
+            # reasoning-model SWE cells, 2026-05-15). Inject a one-shot recovery nudge and let
             # the loop continue; only terminate naturally on ``stop``.
             if (
                 choice.finish_reason == "length"
@@ -1014,8 +1006,7 @@ def _loop_cloud_gemini(
         if not function_calls:
             # Silent-failure recovery for Gemini's quirky finish reasons:
             #   MALFORMED_FUNCTION_CALL — model wanted to call bash but
-            #     produced unparseable args (24/100 of broken n=100 SWE
-            #     cells, 2026-05-15). Empty text + empty function_calls →
+            #     produced unparseable args. Empty text + empty function_calls →
             #     loop would exit with no final summary.
             #   MAX_TOKENS — same shape as OpenAI's ``length``; truncated
             #     mid-generation, no tool call landed.
@@ -1580,10 +1571,10 @@ class MiniSWEAgent(LocalCloudAgent):
             output_cap=int(cfg.get("output_cap", 10_000)),
             turn_max_tokens=int(cfg.get("turn_max_tokens", 4096)),
         )
+        usage = TokenUsage()
+        usage.add(out["tokens_in"], out["tokens_out"], is_local=backbone == "local")
         meta = {
-            "tokens_local": out["tokens_local"],
-            "tokens_cloud": out["tokens_cloud"],
-            "cost_usd": out["cost_usd"],
+            **usage.as_metadata(),
             "turns": out["turns"],
             "traces": {
                 "backbone": backbone,

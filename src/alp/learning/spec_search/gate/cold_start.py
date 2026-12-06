@@ -3,8 +3,6 @@
 Day one: no traces, no benchmark. The system must not crash and must
 give the user a clear message about what's needed. This module provides
 readiness checks and the bootstrap logic.
-
-See spec §13.
 """
 
 from __future__ import annotations

@@ -264,7 +264,7 @@ Available registries:
 
 | Registry | Stores | Key examples |
 |---|---|---|
-| `ModelRegistry` | `ModelSpec` objects | `"qwen3:8b"`, `"llama3.1:70b"` |
+| `ModelRegistry` | `ModelSpec` objects | `"qwen3.5:9b"`, `"llama3.1:70b"` |
 | `EngineRegistry` | `InferenceEngine` classes | `"ollama"`, `"vllm"`, `"llamacpp"` |
 | `MemoryRegistry` | `MemoryBackend` classes | `"sqlite"`, `"faiss"`, `"bm25"` |
 | `AgentRegistry` | `BaseAgent` classes | `"simple"`, `"orchestrator"` |

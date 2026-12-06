@@ -77,8 +77,8 @@ class TestWebSearchTool:
     def test_execute_no_api_key(self, monkeypatch):
         """With no API key at all, queries go to the You.com keyless tier.
 
-        This is the behavior change in #923: the zero-config path used to be
-        the DuckDuckGo HTML scrape, which is unranked and rate limited.
+        The zero-config path must not be the DuckDuckGo HTML scrape, which
+        is unranked and rate limited (#923).
         """
         import httpx
 
@@ -1655,8 +1655,8 @@ class TestFirecrawlCredentialSafety:
 
 class TestFallbackVisibility:
     def test_fallback_is_logged_at_warning(self, monkeypatch, caplog):
-        """Regression for the silent-degradation half of #923: a typo'd key
-        used to look identical to a working install with quieter results."""
+        """A typo'd key must not look identical to a working install with
+        quieter results (#923)."""
         monkeypatch.delenv("YOUDOTCOM_API_KEY", raising=False)
         import httpx
 

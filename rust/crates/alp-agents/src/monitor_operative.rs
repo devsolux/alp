@@ -493,7 +493,7 @@ mod tests {
         };
 
         // Over the threshold but under the limit: the slice at the limit
-        // used to run past the end of the string.
+        // must not run past the end of the string.
         let summarize = agent_with(ObservationCompression::Summarize, 5, 100);
         assert_eq!(summarize.compress_observation("0123456789"), "0123456789");
 

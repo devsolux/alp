@@ -125,12 +125,12 @@ class TestOpenAICompatGenerate:
                             "completion_tokens": 1,
                             "total_tokens": 9,
                         },
-                        "model": "qwen3:8b",
+                        "model": "qwen3.5:9b",
                     },
                 )
             )
             result = engine.generate(
-                [Message(role=Role.USER, content="2+2")], model="qwen3:8b"
+                [Message(role=Role.USER, content="2+2")], model="qwen3.5:9b"
             )
         assert result["content"] == "4"
         assert result["usage"]["total_tokens"] == 9
@@ -168,7 +168,7 @@ class TestOpenAICompatGenerate:
             )
             with pytest.raises(EngineConnectionError):
                 engine.generate(
-                    [Message(role=Role.USER, content="Hi")], model="qwen3:8b"
+                    [Message(role=Role.USER, content="Hi")], model="qwen3.5:9b"
                 )
 
 
@@ -244,8 +244,8 @@ class TestStreamIsAsyncAndBounded:
 
     @pytest.mark.asyncio
     async def test_stream_does_not_use_blocking_sync_client(self) -> None:
-        # PIN: the old code iterated ``self._client`` (a SYNC httpx.Client) inside
-        # this ``async def``, blocking the single uvicorn worker between tokens.
+        # PIN: iterating ``self._client`` (a SYNC httpx.Client) inside this
+        # ``async def`` would block the single uvicorn worker between tokens.
         # The async path must not touch the sync client at all.
         engine = VLLMEngine(host="http://localhost:8000")
         engine._async_transport = _sse_transport(

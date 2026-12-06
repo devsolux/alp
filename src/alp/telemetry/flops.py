@@ -21,9 +21,14 @@ GPU_PEAK_TFLOPS_BF16: dict[str, float] = {
 }
 
 MODEL_PARAMS_B: dict[str, float] = {
-    "qwen3:8b": 8.0,
-    "qwen3:0.6b": 0.6,
-    "qwen3:4b": 4.0,
+    "qwen3.5:9b": 9.0,
+    "qwen3.5:0.8b": 0.8,
+    "qwen3.5:2b": 2.0,
+    "qwen3.5:4b": 4.0,
+    "qwen3.8:27b": 27.0,
+    # Mixture-of-experts models count their active parameters (35B-A3B).
+    "qwen3.6:35b": 3.0,
+    "qwen4:35b-a3b": 3.0,
     "llama-3.1-70b": 70.0,
     "llama-3.1-8b": 8.0,
     "mistral-7b": 7.0,

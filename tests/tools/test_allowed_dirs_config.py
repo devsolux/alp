@@ -179,22 +179,21 @@ def test_invalid_active_policy_cannot_fall_back_to_valid_ambient_config(
 
 
 def test_managed_route_constructor_uses_active_policy(tmp_path, monkeypatch):
-    from alp.server.agent_manager_routes import _instantiate_managed_tool
+    from alp.agents.tool_resolver import instantiate_registered_tool
 
     cfg = ALPConfig()
     cfg.security.allowed_dirs = [str(tmp_path / "allowed")]
-    state = SimpleNamespace(config=cfg, memory_backend=object())
     monkeypatch.setattr("alp.core.config.load_config", lambda: ALPConfig())
     outside = tmp_path / "outside.txt"
     outside.write_text("must stay outside")
-    tool = _instantiate_managed_tool(
-        FileReadTool, "file_read", engine=None, model="", app_state=state
+    tool = instantiate_registered_tool(
+        FileReadTool, "file_read", engine=None, model="", app_config=cfg
     )
     assert not tool.execute(path=str(outside)).success
     cfg.security.allowed_dirs = None
     with pytest.raises(ValueError, match="allowed_dirs"):
-        _instantiate_managed_tool(
-            FileReadTool, "file_read", engine=None, model="", app_state=state
+        instantiate_registered_tool(
+            FileReadTool, "file_read", engine=None, model="", app_config=cfg
         )
 
 

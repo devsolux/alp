@@ -130,7 +130,6 @@ def _make_energy_record(
         completion_tokens=50,
         total_tokens=150,
         latency_seconds=0.5,
-        cost_usd=0.0,
         energy_joules=energy_joules,
         power_watts=power,
         gpu_utilization_pct=gpu_util,
@@ -761,7 +760,6 @@ class TestTelemetryStatsEnergy:
                     completion_tokens=5,
                     total_tokens=15,
                     latency_seconds=0.5,
-                    cost_usd=0.001,
                 )
             )
         store.close()

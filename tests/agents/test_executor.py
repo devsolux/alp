@@ -154,7 +154,7 @@ def test_empty_turn_with_tool_result_is_not_retried() -> None:
 
 
 def test_finalize_tick_reads_agent_result_metadata(tmp_path):
-    """_finalize_tick() accumulates cost/tokens from AgentResult.metadata."""
+    """_finalize_tick() accumulates tokens from AgentResult.metadata."""
     from alp.agents.executor import AgentExecutor
     from alp.agents.manager import AgentManager
 
@@ -167,13 +167,18 @@ def test_finalize_tick_reads_agent_result_metadata(tmp_path):
 
     result = AgentResult(
         content="done",
-        metadata={"tokens_used": 500, "cost": 0.05},
+        metadata={
+            "tokens_used": 500,
+            "prompt_tokens": 380,
+            "completion_tokens": 120,
+        },
     )
     executor._finalize_tick(agent["id"], result, error=None, duration=1.0)
 
     updated = mgr.get_agent(agent["id"])
     assert updated["total_tokens"] == 500
-    assert updated["total_cost"] == 0.05
+    assert updated["input_tokens"] == 380
+    assert updated["output_tokens"] == 120
     assert updated["stall_retries"] == 0
     mgr.close()
 
@@ -181,9 +186,9 @@ def test_finalize_tick_reads_agent_result_metadata(tmp_path):
 def test_tick_model_prefers_system_default_before_builtin_default() -> None:
     from alp.agents.executor import _resolve_tick_model
 
-    system = MagicMock(model="qwen3:8b")
+    system = MagicMock(model="qwen3.5:9b")
 
-    assert _resolve_tick_model({}, system) == "qwen3:8b"
+    assert _resolve_tick_model({}, system) == "qwen3.5:9b"
     assert _resolve_tick_model({"model": "agent-model"}, system) == "agent-model"
 
 
@@ -196,19 +201,19 @@ def test_managed_router_receives_every_actual_engine_model() -> None:
 
     engine = MagicMock()
     engine.list_models.return_value = [
-        "qwen3:8b",
+        "qwen3.5:9b",
         "tiny:1b",
         "code-coder:32b",
-        "qwen3:8b",
+        "qwen3.5:9b",
         "",
     ]
 
-    available = _available_tick_models(engine, "qwen3:8b")
+    available = _available_tick_models(engine, "qwen3.5:9b")
     selected = HeuristicRouter(available_models=available).select_model(
         build_routing_context("Write a Python function with tests")
     )
 
-    assert available == ["qwen3:8b", "tiny:1b", "code-coder:32b"]
+    assert available == ["qwen3.5:9b", "tiny:1b", "code-coder:32b"]
     assert selected == "code-coder:32b"
     engine.list_models.assert_called_once_with()
 

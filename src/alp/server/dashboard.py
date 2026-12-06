@@ -1,4 +1,4 @@
-"""Dashboard route — serves the savings dashboard HTML page."""
+"""Dashboard route — serves the usage dashboard HTML page (tokens, energy, FLOPs)."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ DASHBOARD_HTML = """\
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ALP — Savings Dashboard</title>
+<title>ALP — Usage Dashboard</title>
 <style>
   *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
   :root {
@@ -81,34 +81,19 @@ DASHBOARD_HTML = """\
   }
   .provider-card {
     background: var(--surface); border: 1px solid var(--border);
-    border-radius: 12px; padding: 24px; position: relative; overflow: hidden;
+    border-radius: 12px; padding: 24px; border-top: 3px solid var(--accent);
   }
-  .provider-card::before {
-    content: ''; position: absolute; top: 0; left: 0; right: 0; height: 3px;
-  }
-  .provider-card.openai::before { background: var(--green); }
-  .provider-card.anthropic::before { background: var(--orange); }
-  .provider-card.google::before { background: var(--accent); }
-
   .provider-card .pname {
-    font-size: 14px; font-weight: 600; margin-bottom: 4px;
-  }
-  .provider-card .pmodel {
-    font-size: 12px; color: var(--muted); margin-bottom: 16px;
-  }
-  .provider-card .savings-amount {
-    font-size: 36px; font-weight: 700; color: var(--green);
-    margin-bottom: 8px; font-variant-numeric: tabular-nums;
+    font-size: 14px; font-weight: 600; margin-bottom: 16px;
   }
   .provider-card .breakdown {
     display: grid; grid-template-columns: 1fr 1fr; gap: 12px;
-    margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--border);
   }
-  .breakdown .item .blabel {
+  .breakdown .blabel {
     font-size: 11px; color: var(--muted); text-transform: uppercase;
     letter-spacing: 0.04em;
   }
-  .breakdown .item .bvalue {
+  .breakdown .bvalue {
     font-size: 16px; font-weight: 600; margin-top: 2px;
     font-variant-numeric: tabular-nums;
   }
@@ -146,7 +131,7 @@ DASHBOARD_HTML = """\
 <body>
 
 <div class="header">
-  <h1><span>ALP</span> Savings Dashboard</h1>
+  <h1><span>ALP</span> Usage Dashboard</h1>
   <div class="status">
     <div class="dot"></div>
     <span id="status-text">Live — refreshing every 5s</span>
@@ -179,114 +164,20 @@ DASHBOARD_HTML = """\
     </div>
   </div>
 
-  <!-- Provider savings -->
-  <div class="providers-heading">Dollars Saved vs Cloud Providers</div>
-  <div class="providers">
-    <div class="provider-card openai">
-      <div class="pname">OpenAI</div>
-      <div class="pmodel">GPT-5.6 Sol &mdash; $5.00 / $30.00 per 1M tokens</div>
-      <div class="savings-amount" id="save-openai">$0.00</div>
-      <div class="breakdown">
-        <div class="item">
-          <div class="blabel">Input saved</div>
-          <div class="bvalue" id="save-openai-in">$0.00</div>
-        </div>
-        <div class="item">
-          <div class="blabel">Output saved</div>
-          <div class="bvalue" id="save-openai-out">$0.00</div>
-        </div>
-      </div>
-    </div>
-    <div class="provider-card anthropic">
-      <div class="pname">Anthropic</div>
-      <div class="pmodel">Claude Fable 5 &mdash; $10.00 / $50.00 per 1M tokens</div>
-      <div class="savings-amount" id="save-anthropic">$0.00</div>
-      <div class="breakdown">
-        <div class="item">
-          <div class="blabel">Input saved</div>
-          <div class="bvalue" id="save-anthropic-in">$0.00</div>
-        </div>
-        <div class="item">
-          <div class="blabel">Output saved</div>
-          <div class="bvalue" id="save-anthropic-out">$0.00</div>
-        </div>
-      </div>
-    </div>
-    <div class="provider-card google">
-      <div class="pname">Google</div>
-      <div class="pmodel">Gemini 3.1 Pro &mdash; $2.00 / $12.00 per 1M tokens</div>
-      <div class="savings-amount" id="save-google">$0.00</div>
-      <div class="breakdown">
-        <div class="item">
-          <div class="blabel">Input saved</div>
-          <div class="bvalue" id="save-google-in">$0.00</div>
-        </div>
-        <div class="item">
-          <div class="blabel">Output saved</div>
-          <div class="bvalue" id="save-google-out">$0.00</div>
-        </div>
-      </div>
-    </div>
-  </div>
-
-  <!-- Monthly Projection -->
-  <div class="providers-heading">Monthly Projection</div>
-  <div class="providers">
-    <div class="provider-card openai">
-      <div class="pname">vs OpenAI</div>
-      <div class="pmodel">projected monthly savings</div>
-      <div class="savings-amount green" id="proj-openai">$0.00</div>
-      <div class="sub">per month at current rate</div>
-    </div>
-    <div class="provider-card anthropic">
-      <div class="pname">vs Anthropic</div>
-      <div class="pmodel">projected monthly savings</div>
-      <div class="savings-amount green" id="proj-anthropic">$0.00</div>
-      <div class="sub">per month at current rate</div>
-    </div>
-    <div class="provider-card google">
-      <div class="pname">vs Google</div>
-      <div class="pmodel">projected monthly savings</div>
-      <div class="savings-amount green" id="proj-google">$0.00</div>
-      <div class="sub">per month at current rate</div>
-    </div>
-  </div>
-
-  <!-- Cloud Agent Platforms -->
-  <div class="providers-heading">vs Cloud Agent Platforms</div>
-  <div class="providers" style="grid-template-columns: 1fr;">
-    <div class="provider-card" style="border-top: 3px solid var(--purple);">
-      <div class="pname">Typical Cloud Agent Platform</div>
-      <div class="pmodel">based on published API pricing tiers</div>
-      <div style="display:grid;grid-template-columns:1fr 1fr 1fr;
-        gap:20px;margin-top:16px">
-        <div>
-          <div class="blabel">MODERATE USE</div>
-          <div class="bvalue orange">$15&ndash;60/mo</div>
-        </div>
-        <div>
-          <div class="blabel">HEAVY USE</div>
-          <div class="bvalue" style="color: var(--red);">$100&ndash;400+/mo</div>
-        </div>
-        <div>
-          <div class="blabel">YOUR COST</div>
-          <div class="bvalue green" style="font-size: 24px;">$0.00</div>
-          <div class="sub">local inference</div>
-        </div>
-      </div>
-    </div>
-  </div>
+  <!-- Cloud reference models: energy and compute for the same tokens -->
+  <div class="providers-heading">The Same Tokens on Cloud Models</div>
+  <div class="providers" id="providers"></div>
 
   <!-- Energy and FLOPs -->
   <div class="providers-heading">Energy &amp; Compute Avoided</div>
   <div class="metrics-row">
     <div class="metric-card">
-      <div class="mheading">Energy Saved (vs GPT-5.6 Sol)</div>
+      <div class="mheading" id="energy-heading">Energy Avoided</div>
       <div class="mvalue green" id="energy-joules">0 <span class="munit">J</span></div>
       <div class="msub" id="energy-kwh">0 kWh of cloud datacenter energy avoided</div>
     </div>
     <div class="metric-card">
-      <div class="mheading">FLOPs Avoided (vs GPT-5.6 Sol)</div>
+      <div class="mheading" id="flops-heading">FLOPs Avoided</div>
       <div class="mvalue purple" id="flops-val">0 <span class="munit">FLOP</span></div>
       <div class="msub" id="flops-sub">cloud compute operations not needed</div>
     </div>
@@ -309,18 +200,16 @@ function fmt(n) {
   return n.toFixed(0) + ' FLOP';
 }
 
-function fmtNum(n) {
-  return n.toLocaleString('en-US');
-}
+const tokenFormat = new Intl.NumberFormat(undefined, {
+  notation: 'compact', maximumFractionDigits: 1,
+});
+const countFormat = new Intl.NumberFormat();
 
-function fmtDollar(n) {
-  if (n >= 1000) return '$' + n.toLocaleString(
-    'en-US', {minimumFractionDigits: 2,
-              maximumFractionDigits: 2});
-  if (n >= 1) return '$' + n.toFixed(2);
-  if (n >= 0.01) return '$' + n.toFixed(3);
-  if (n > 0) return '$' + n.toFixed(4);
-  return '$0.00';
+// A token count in short form (1.2K, 4.5M); the exact count is the tooltip.
+function setTokens(id, n) {
+  const el = document.getElementById(id);
+  el.textContent = tokenFormat.format(n || 0);
+  el.title = countFormat.format(n || 0) + ' tokens';
 }
 
 function fmtEnergy(joules) {
@@ -337,80 +226,66 @@ function fmtCO2(grams) {
 
 async function refresh() {
   try {
-    const resp = await fetch('/v1/savings');
+    const resp = await fetch('/v1/usage');
     if (!resp.ok) return;
     const d = await resp.json();
 
-    document.getElementById('total-calls').textContent = fmtNum(d.total_calls);
-    document.getElementById('prompt-tokens')
-      .textContent = fmtNum(d.total_prompt_tokens);
-    document.getElementById('completion-tokens')
-      .textContent = fmtNum(d.total_completion_tokens);
-    document.getElementById('total-tokens')
-      .textContent = fmtNum(d.total_tokens);
+    document.getElementById('total-calls')
+      .textContent = countFormat.format(d.total_calls || 0);
+    setTokens('prompt-tokens', d.total_prompt_tokens);
+    setTokens('completion-tokens', d.total_completion_tokens);
+    setTokens('total-tokens', d.total_tokens);
 
-    const providerMap = {};
-    (d.per_provider || []).forEach(p => {
-      providerMap[p.provider] = p;
-    });
+    const providers = d.per_provider || [];
+    const grid = document.getElementById('providers');
+    grid.replaceChildren(...providers.map(p => {
+      const card = document.createElement('div');
+      card.className = 'provider-card';
+      const name = document.createElement('div');
+      name.className = 'pname';
+      name.textContent = p.label;
+      const breakdown = document.createElement('div');
+      breakdown.className = 'breakdown';
+      for (const [label, value] of [
+        ['Energy', fmtEnergy(p.energy_joules || 0)],
+        ['Compute', fmt(p.flops || 0)],
+      ]) {
+        const item = document.createElement('div');
+        const l = document.createElement('div');
+        l.className = 'blabel';
+        l.textContent = label;
+        const v = document.createElement('div');
+        v.className = 'bvalue';
+        v.textContent = value;
+        item.append(l, v);
+        breakdown.append(item);
+      }
+      card.append(name, breakdown);
+      return card;
+    }));
 
-    // OpenAI / GPT-5.6 Sol
-    const oa = providerMap['gpt-5.6-sol'] || {};
-    document.getElementById('save-openai')
-      .textContent = fmtDollar(oa.total_cost || 0);
-    document.getElementById('save-openai-in')
-      .textContent = fmtDollar(oa.input_cost || 0);
-    document.getElementById('save-openai-out')
-      .textContent = fmtDollar(oa.output_cost || 0);
-
-    // Anthropic / Claude Fable 5
-    const an = providerMap['claude-fable-5'] || {};
-    document.getElementById('save-anthropic')
-      .textContent = fmtDollar(an.total_cost || 0);
-    document.getElementById('save-anthropic-in')
-      .textContent = fmtDollar(an.input_cost || 0);
-    document.getElementById('save-anthropic-out')
-      .textContent = fmtDollar(an.output_cost || 0);
-
-    // Google / Gemini 3.1 Pro
-    const go = providerMap['gemini-3.1-pro'] || {};
-    document.getElementById('save-google')
-      .textContent = fmtDollar(go.total_cost || 0);
-    document.getElementById('save-google-in')
-      .textContent = fmtDollar(go.input_cost || 0);
-    document.getElementById('save-google-out')
-      .textContent = fmtDollar(go.output_cost || 0);
-
-    // Monthly projections
-    const proj = d.monthly_projection || {};
-    document.getElementById('proj-openai')
-      .textContent = fmtDollar(proj['gpt-5.6-sol'] || 0);
-    document.getElementById('proj-anthropic')
-      .textContent = fmtDollar(proj['claude-fable-5'] || 0);
-    document.getElementById('proj-google')
-      .textContent = fmtDollar(proj['gemini-3.1-pro'] || 0);
-
-    // Energy / FLOPs (use GPT-5.6 Sol as reference)
-    const ej = oa.energy_joules || 0;
-    const eWh = oa.energy_wh || 0;
-    const fl = oa.flops || 0;
+    // Energy / FLOPs headline: the first reference model.
+    const ref = providers[0] || {};
+    const ej = ref.energy_joules || 0;
+    const eWh = ref.energy_wh || 0;
+    const fl = ref.flops || 0;
+    if (ref.label) {
+      document.getElementById('energy-heading')
+        .textContent = 'Energy Avoided (vs ' + ref.label + ')';
+      document.getElementById('flops-heading')
+        .textContent = 'FLOPs Avoided (vs ' + ref.label + ')';
+    }
     const co2 = (eWh / 1000) * 390; // grams CO2 (US grid avg 0.39 kg/kWh)
 
-    document.getElementById('energy-joules')
-      .innerHTML = fmtEnergy(ej) +
-      ' <span class="munit"></span>';
+    document.getElementById('energy-joules').textContent = fmtEnergy(ej);
     document.getElementById('energy-kwh')
       .textContent = (eWh / 1000).toFixed(4) +
       ' kWh of cloud datacenter energy avoided';
-    document.getElementById('flops-val')
-      .innerHTML = fmt(fl) +
-      ' <span class="munit"></span>';
+    document.getElementById('flops-val').textContent = fmt(fl);
     document.getElementById('flops-sub')
       .textContent =
       'cloud compute operations not needed';
-    document.getElementById('co2-val')
-      .innerHTML = fmtCO2(co2) +
-      ' <span class="munit"></span>';
+    document.getElementById('co2-val').textContent = fmtCO2(co2);
 
   } catch (e) {
     document.getElementById('status-text')
@@ -428,7 +303,7 @@ setInterval(refresh, 5000);
 
 @dashboard_router.get("/dashboard", response_class=HTMLResponse)
 async def dashboard():
-    """Serve the savings dashboard page."""
+    """Serve the usage dashboard page."""
     return HTMLResponse(content=DASHBOARD_HTML)
 
 

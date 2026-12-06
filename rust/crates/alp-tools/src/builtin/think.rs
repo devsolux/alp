@@ -20,7 +20,6 @@ static SPEC: LazyLock<ToolSpec> = LazyLock::new(|| ToolSpec {
         "required": ["thought"]
     }),
     category: "reasoning".into(),
-    cost_estimate: 0.0,
     latency_estimate: 0.0,
     requires_confirmation: false,
     timeout_seconds: 1.0,

@@ -33,26 +33,24 @@ class TestLiteLLMEngineGenerate:
             finish_reason="stop",
         )
         fake_resp = SimpleNamespace(
-            choices=[fake_choice], usage=fake_usage, model="gpt-4o"
+            choices=[fake_choice], usage=fake_usage, model="gpt-6-luna"
         )
 
         fake_litellm = mock.MagicMock()
         fake_litellm.completion.return_value = fake_resp
-        fake_litellm.completion_cost.return_value = 0.001
 
         with mock.patch.dict("sys.modules", {"litellm": fake_litellm}):
             engine = LiteLLMEngine()
             result = engine.generate(
-                [Message(role=Role.USER, content="Hi")], model="gpt-4o"
+                [Message(role=Role.USER, content="Hi")], model="gpt-6-luna"
             )
 
         assert result["content"] == "Hello!"
         assert result["usage"]["prompt_tokens"] == 10
         assert result["usage"]["completion_tokens"] == 5
         assert result["usage"]["total_tokens"] == 15
-        assert result["model"] == "gpt-4o"
+        assert result["model"] == "gpt-6-luna"
         assert result["finish_reason"] == "stop"
-        assert result["cost_usd"] == 0.001
 
     def test_generate_with_tools(self) -> None:
         fake_tool_call = SimpleNamespace(
@@ -73,12 +71,11 @@ class TestLiteLLMEngineGenerate:
             finish_reason="tool_calls",
         )
         fake_resp = SimpleNamespace(
-            choices=[fake_choice], usage=fake_usage, model="gpt-4o"
+            choices=[fake_choice], usage=fake_usage, model="gpt-6-luna"
         )
 
         fake_litellm = mock.MagicMock()
         fake_litellm.completion.return_value = fake_resp
-        fake_litellm.completion_cost.return_value = 0.002
 
         tools = [
             {
@@ -95,7 +92,7 @@ class TestLiteLLMEngineGenerate:
             engine = LiteLLMEngine()
             result = engine.generate(
                 [Message(role=Role.USER, content="What is 2+2?")],
-                model="gpt-4o",
+                model="gpt-6-luna",
                 tools=tools,
             )
 
@@ -120,7 +117,6 @@ class TestLiteLLMEngineGenerate:
 
         fake_litellm = mock.MagicMock()
         fake_litellm.completion.return_value = fake_resp
-        fake_litellm.completion_cost.return_value = 0.0
 
         with mock.patch.dict("sys.modules", {"litellm": fake_litellm}):
             engine = LiteLLMEngine(api_base="http://localhost:8080")
@@ -131,7 +127,7 @@ class TestLiteLLMEngineGenerate:
         call_kwargs = fake_litellm.completion.call_args
         assert call_kwargs[1]["api_base"] == "http://localhost:8080"
 
-    def test_generate_cost_error_fallback(self) -> None:
+    def test_generate_result_keys(self) -> None:
         fake_usage = SimpleNamespace(
             prompt_tokens=10, completion_tokens=5, total_tokens=15
         )
@@ -145,7 +141,6 @@ class TestLiteLLMEngineGenerate:
 
         fake_litellm = mock.MagicMock()
         fake_litellm.completion.return_value = fake_resp
-        fake_litellm.completion_cost.side_effect = Exception("Unknown model")
 
         with mock.patch.dict("sys.modules", {"litellm": fake_litellm}):
             engine = LiteLLMEngine()
@@ -153,7 +148,8 @@ class TestLiteLLMEngineGenerate:
                 [Message(role=Role.USER, content="Hi")], model="unknown/model"
             )
 
-        assert result["cost_usd"] == 0.0
+        assert set(result) == {"content", "usage", "model", "finish_reason"}
+        assert result["usage"]["total_tokens"] == 15
 
 
 class TestLiteLLMEngineStream:
@@ -185,7 +181,7 @@ class TestLiteLLMEngineStream:
             async def collect() -> list[str]:
                 tokens: list[str] = []
                 async for token in engine.stream(
-                    [Message(role=Role.USER, content="Hi")], model="gpt-4o"
+                    [Message(role=Role.USER, content="Hi")], model="gpt-6-luna"
                 ):
                     tokens.append(token)
                 return tokens
@@ -203,8 +199,8 @@ class TestLiteLLMEngineListModels:
         assert engine.list_models() == []
 
     def test_list_models_with_default_model(self) -> None:
-        engine = LiteLLMEngine(default_model="anthropic/claude-sonnet-4-20250514")
-        assert engine.list_models() == ["anthropic/claude-sonnet-4-20250514"]
+        engine = LiteLLMEngine(default_model="anthropic/claude-sonnet-5-5")
+        assert engine.list_models() == ["anthropic/claude-sonnet-5-5"]
 
 
 class TestLiteLLMEngineRegistry:

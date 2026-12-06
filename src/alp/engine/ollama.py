@@ -27,7 +27,7 @@ from alp.engine._stubs import StreamChunk
 logger = logging.getLogger(__name__)
 
 # Qwen3 treats ``/think`` and ``/no_think`` as soft-switch control tokens that
-# toggle reasoning mode. Small models (e.g. qwen3:14b) fed a multi-line prompt
+# toggle reasoning mode. Small Qwen models fed a multi-line prompt
 # sometimes emit one of these as the sole tool argument, e.g.
 # ``{"command": "/no_think"}`` instead of the real command. Ollama parses that
 # into a fully-formed tool_call via the model's chat template, so we have to
@@ -207,9 +207,9 @@ class OllamaEngine(AsyncHTTPEngineMixin, InferenceEngine):
             ) from exc
         data = resp.json()
         # prompt_eval_count = tokens actually evaluated (KV-cache-aware).
-        # estimate_prompt_tokens = full prompt size (for cost comparison).
+        # estimate_prompt_tokens = full prompt size (for cloud comparisons).
         # We report both so downstream can use the right one:
-        #   prompt_tokens        → full size (what cloud would charge)
+        #   prompt_tokens        → full size (what a cloud provider counts)
         #   prompt_tokens_evaluated → actual compute (with KV cache)
         reported_prompt = data.get("prompt_eval_count", 0)
         estimated_prompt = estimate_prompt_tokens(messages)

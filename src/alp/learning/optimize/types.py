@@ -96,7 +96,6 @@ class BenchmarkScore:
     benchmark: str
     accuracy: float = 0.0
     mean_latency_seconds: float = 0.0
-    total_cost_usd: float = 0.0
     total_energy_joules: float = 0.0
     total_tokens: int = 0
     samples_evaluated: int = 0
@@ -116,7 +115,6 @@ class SampleScore:
     latency_seconds: float = 0.0
     prompt_tokens: int = 0
     completion_tokens: int = 0
-    cost_usd: float = 0.0
     error: str | None = None
     ttft: float = 0.0
     energy_joules: float = 0.0
@@ -155,13 +153,13 @@ class ObjectiveSpec:
 DEFAULT_OBJECTIVES = [
     ObjectiveSpec("accuracy", "maximize"),
     ObjectiveSpec("mean_latency_seconds", "minimize"),
-    ObjectiveSpec("total_cost_usd", "minimize"),
+    ObjectiveSpec("total_tokens", "minimize"),
 ]
 
 ALL_OBJECTIVES = [
     ObjectiveSpec("accuracy", "maximize"),
     ObjectiveSpec("mean_latency_seconds", "minimize"),
-    ObjectiveSpec("total_cost_usd", "minimize"),
+    ObjectiveSpec("total_tokens", "minimize"),
     ObjectiveSpec("total_energy_joules", "minimize"),
     ObjectiveSpec("avg_power_watts", "minimize"),
     ObjectiveSpec("throughput_tok_per_sec", "maximize"),
@@ -206,7 +204,6 @@ class TrialResult:
     config: TrialConfig
     accuracy: float = 0.0
     mean_latency_seconds: float = 0.0
-    total_cost_usd: float = 0.0
     total_energy_joules: float = 0.0
     total_tokens: int = 0
     samples_evaluated: int = 0

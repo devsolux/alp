@@ -34,7 +34,7 @@ def test_loads_deep_research_overrides(
             [
                 "[deep_research]",
                 'engine = "lmstudio"',
-                'model = "qwen/qwen3-14b"',
+                'model = "qwen/qwen3.5-9b"',
             ]
         )
     )
@@ -42,7 +42,7 @@ def test_loads_deep_research_overrides(
     cfg = load_config(config_file)
 
     assert cfg.deep_research.engine == "lmstudio"
-    assert cfg.deep_research.model == "qwen/qwen3-14b"
+    assert cfg.deep_research.model == "qwen/qwen3.5-9b"
 
 
 def test_deep_research_keys_are_settable() -> None:

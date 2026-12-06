@@ -61,7 +61,7 @@ def cli(ctx: click.Context, verbose: bool, quiet: bool, pick_model_bare: bool) -
     ctx.obj["pick_model_bare"] = pick_model_bare
     setup_logging(verbose=verbose, quiet=quiet)
 
-    # Check for updates on interactive commands. The banner is noise in
+    # Check for updates on interactive commands. The notice is noise in
     # demo recordings of ``alp ask --research``, so skip it whenever
     # the research flag is in argv (cheap argv sniff — Click hasn't
     # parsed the subcommand's args yet at this point). Also skip

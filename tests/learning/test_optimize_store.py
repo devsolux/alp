@@ -53,7 +53,6 @@ def _sample_trial(
         config=config,
         accuracy=accuracy,
         mean_latency_seconds=1.5,
-        total_cost_usd=0.02,
         total_energy_joules=100.0,
         total_tokens=3000,
         samples_evaluated=50,
@@ -120,7 +119,6 @@ class TestTrialPersistence:
         assert t.trial_id == "t1"
         assert t.accuracy == 0.8
         assert t.mean_latency_seconds == 1.5
-        assert t.total_cost_usd == 0.02
         assert t.total_energy_joules == 100.0
         assert t.total_tokens == 3000
         assert t.samples_evaluated == 50

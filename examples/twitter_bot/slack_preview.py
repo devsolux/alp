@@ -25,7 +25,7 @@ TOPICS = [
     # Narrative — opinionated takes that happen to be about ALP
     "mainframe personal computer computing shift efficiency",
     "personal data cloud APIs privacy terms of service",
-    "energy consumption NVIDIA Apple Silicon dollar cost constraints",
+    "energy consumption NVIDIA Apple Silicon token budget constraints",
     "learning loop local traces model weights prompts optimization",
     "cloud dependency AI agents thin orchestration layer brain",
     "local inference consumer hardware battery laptop efficiency",
@@ -56,7 +56,7 @@ FACTS = [
     ),
     (
         "ALP includes hardware-agnostic telemetry that profiles energy consumption "
-        "across NVIDIA GPUs, AMD GPUs, and Apple Silicon. Energy and dollar cost are "
+        "across NVIDIA GPUs, AMD GPUs, and Apple Silicon. Energy and tokens are "
         "first-class design constraints alongside accuracy."
     ),
     (
@@ -119,7 +119,7 @@ def main() -> None:
     print(f"Posting to #{SLACK_CHANNEL} every ~{INTERVAL_MINUTES} min")
     print()
 
-    j = ALP(model="qwen3:32b", engine_key="ollama")
+    j = ALP(model="qwen3.6:35b", engine_key="ollama")
     j._config.agent.max_turns = 5
 
     # Clean and index

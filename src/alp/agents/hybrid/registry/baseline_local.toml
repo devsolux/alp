@@ -7,7 +7,7 @@
 #
 # Cell `cloud` is set to a dummy model purely so the hybrid runner doesn't
 # choke on missing fields; `baseline_local` ignores `cloud_*` entirely
-# and cost_usd is always 0.0 (local inference is free).
+# and the cloud token counts are always 0.
 
 # ============================================================
 # :8004 — Gemma-4-31B (TP=4 on GPUs 0-3)

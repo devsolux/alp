@@ -193,11 +193,11 @@ class TestStdioTransport:
         arriving on stdout before the real response must not be mistaken
         for that response.
 
-        The old ``send()`` read exactly one line and handed it straight to
-        ``MCPResponse.from_json()``. A notification has neither ``result``
-        nor ``error``, so it parsed as ``MCPResponse(result=None,
-        error=None)`` -- silently wrong instead of erroring -- and the real
-        response was left unread in the pipe, desyncing every later call.
+        A notification has neither ``result`` nor ``error``, so handing the
+        first line straight to ``MCPResponse.from_json()`` would parse it as
+        ``MCPResponse(result=None, error=None)`` -- silently wrong instead of
+        erroring -- and leave the real response unread in the pipe,
+        desyncing every later call.
         """
         script = tmp_path / "noisy_notify_server.py"
         script.write_text(
@@ -473,10 +473,10 @@ class TestStdioTransport:
         """Regression for #750: a child that fills the stderr pipe buffer
         before responding on stdout must not deadlock the transport.
 
-        ``StdioTransport`` spawns the child with ``stderr=subprocess.PIPE``
-        but nothing drains it. Once the child writes more than the OS pipe
-        buffer to stderr, its write blocks and it never gets to read stdin
-        or answer on stdout, so ``proc.stdout.readline()`` hangs forever.
+        ``StdioTransport`` spawns the child with ``stderr=subprocess.PIPE``,
+        so stderr must be drained: once the child writes more than the OS
+        pipe buffer to stderr, its write blocks and it never gets to read
+        stdin or answer on stdout, so ``proc.stdout.readline()`` hangs.
         """
         import threading
 

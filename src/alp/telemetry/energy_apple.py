@@ -222,8 +222,8 @@ class AppleEnergyMonitor(EnergyMonitor):
         """True only when rails can actually be *measured*.
 
         Deliberately stricter than "is this a Mac": returning True on any
-        Apple Silicon host is what previously let a modelled estimate
-        masquerade as a measurement for every reader downstream.
+        Apple Silicon host would let a modelled estimate masquerade as a
+        measurement for every reader downstream.
         """
         if not AppleEnergyMonitor.estimate_available():
             return False

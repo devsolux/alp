@@ -138,12 +138,9 @@ class TestBrowserNavigateTool:
     def test_execute_ssrf_check_is_not_bypassable(self):
         """The SSRF check must never be silently skipped (#225/#467).
 
-        Previously browser navigation wrapped the SSRF check in
-        ``except ImportError: pass``, so an environment where the check
-        couldn't be imported silently disabled SSRF protection. ``check_ssrf``
-        now has a pure-Python fallback and is always reachable, so the import
-        no longer fails — and the guard must not be bypassed. Here a real
-        blocked URL is rejected even though navigation would otherwise
+        ``check_ssrf`` has a pure-Python implementation and is always
+        reachable, so no import failure can disable SSRF protection. Here a
+        real blocked URL is rejected even though navigation would otherwise
         succeed, proving the check runs unconditionally.
         """
         from alp.tools.browser import BrowserNavigateTool

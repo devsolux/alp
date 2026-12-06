@@ -115,7 +115,6 @@ def _alp_result_to_tau2_msg(result: dict):
         role="assistant",
         content=content or None,
         tool_calls=tool_calls,
-        cost=result.get("cost_usd", 0.0),
     )
 
 
@@ -264,7 +263,7 @@ class TauBenchTaskEnv:
         self._model = model or "claude-opus-4-6"
         self._temperature = temperature
         self._max_tokens = max_tokens
-        self._user_model = user_model or "gpt-5-mini-2025-08-07"
+        self._user_model = user_model or "gpt-6.1-terra"
         self._telemetry = telemetry
         self._gpu_metrics = gpu_metrics
         self._system = None

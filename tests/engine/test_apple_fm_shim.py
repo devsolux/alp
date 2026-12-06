@@ -37,8 +37,8 @@ def _install_stub_sdk(
 
     The stub mirrors the SDK 0.2.1 surface: ``LanguageModelSession`` takes
     ``instructions`` / ``model``, and ``SystemLanguageModel`` exposes the
-    async ``token_count`` plus ``context_size`` that the shim now uses for
-    real usage numbers.
+    async ``token_count`` plus ``context_size`` that the shim uses for real
+    usage numbers.
     """
     rec: dict[str, Any] = {
         "options": [],
@@ -234,11 +234,10 @@ class TestAppleFmShimSdkMigration:
 
 
 class TestAppleFmShimTokenCounts:
-    """SDK 0.2.1 added ``token_count``; the shim used to hardcode zeros.
+    """The shim reports real token counts from the SDK's ``token_count``.
 
-    Zeroed ``completion_tokens`` zeroes throughput, per-token energy and
-    tokens-per-joule for every request served through this shim, so these
-    numbers are the point of the upgrade rather than a nicety.
+    Zeroed ``completion_tokens`` would zero throughput, per-token energy and
+    tokens-per-joule for every request served through this shim.
     """
 
     def test_non_streaming_reports_real_usage(self, shim):

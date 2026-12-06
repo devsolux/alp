@@ -10,7 +10,7 @@ This tutorial walks through `examples/messaging_hub/smart_inbox.py` — a script
 !!! tip "Prerequisites"
     - Python 3.13 or 3.14
     - ALP installed: `uv sync --extra dev` from the repository root
-    - An inference engine running (Ollama with `qwen3:8b` pulled, or cloud API keys)
+    - An inference engine running (Ollama with `qwen3.5:9b` pulled, or cloud API keys)
     - For live channel mode: channel-specific credentials (see [Setting Up Real Channels](#setting-up-real-channels))
 
 ## Quick Start: Demo Mode
@@ -25,7 +25,7 @@ Expected output (abbreviated):
 
 ```
 Smart Inbox — Demo Mode
-Model: qwen3:8b  |  Engine: ollama
+Model: qwen3.5:9b  |  Engine: ollama
 ============================================================
 Processing 5 messages...
 
@@ -54,7 +54,7 @@ Generating end-of-day summary...
 Override the model or engine:
 
 ```bash title="Terminal"
-python examples/messaging_hub/smart_inbox.py --demo --model gpt-4o --engine cloud
+python examples/messaging_hub/smart_inbox.py --demo --model gpt-6-luna --engine cloud
 ```
 
 ## How Message Classification Works

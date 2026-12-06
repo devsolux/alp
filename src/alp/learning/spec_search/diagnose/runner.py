@@ -2,8 +2,6 @@
 
 Builds diagnostic tools, runs the TeacherAgent, parses failure clusters
 from the teacher's output, and persists artifacts.
-
-See spec §5.
 """
 
 from __future__ import annotations
@@ -15,6 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from alp.core.formatting import format_tokens
 from alp.learning.spec_search.diagnose.teacher_agent import (
     TeacherAgent,
 )
@@ -68,7 +67,7 @@ Each cluster object in the final JSON array MUST have these fields:
 - teacher_success_rate (float 0-1)
 - skill_gap (string)
 
-Budget: max ~{max_turns} tool calls, max ${max_cost_usd:.2f} USD.
+Budget: max ~{max_turns} tool calls, max {token_budget} tokens.
 
 Remember: You MUST end your response with the ```json ... ``` block described above.
 """
@@ -80,7 +79,7 @@ class DiagnosisResult:
 
     diagnosis_md: str
     clusters: list[FailureCluster] = field(default_factory=list)
-    cost_usd: float = 0.0
+    tokens: int = 0  # teacher tokens, prompt + completion
     tool_call_records: list[ToolCallRecord] = field(default_factory=list)
 
 
@@ -109,8 +108,8 @@ class DiagnosisRunner:
         Dict with config_path and alp_home.
     max_turns :
         Max teacher tool calls (default 30).
-    max_cost_usd :
-        Max teacher API cost (default 5.0).
+    token_budget :
+        Max teacher tokens, prompt + completion (default 1,000,000).
     """
 
     def __init__(
@@ -126,7 +125,7 @@ class DiagnosisRunner:
         session_id: str,
         config: dict[str, Any],
         max_turns: int = 30,
-        max_cost_usd: float = 5.0,
+        token_budget: int = 1_000_000,
     ) -> None:
         self._teacher_engine = teacher_engine
         self._teacher_model = teacher_model
@@ -138,7 +137,7 @@ class DiagnosisRunner:
         self._session_id = session_id
         self._config = config
         self._max_turns = max_turns
-        self._max_cost_usd = max_cost_usd
+        self._token_budget = token_budget
 
     def run(self) -> DiagnosisResult:
         """Execute the diagnosis phase.
@@ -146,7 +145,7 @@ class DiagnosisRunner:
         Returns
         -------
         DiagnosisResult
-            Contains the diagnosis markdown, parsed clusters, cost, and
+            Contains the diagnosis markdown, parsed clusters, teacher tokens and
             tool call records.
         """
         # Ensure session directory exists
@@ -167,7 +166,7 @@ class DiagnosisRunner:
         # Build system prompt with budget hints
         system_prompt = _SYSTEM_PROMPT.format(
             max_turns=self._max_turns,
-            max_cost_usd=self._max_cost_usd,
+            token_budget=format_tokens(self._token_budget),
         )
 
         # Run the teacher
@@ -176,7 +175,7 @@ class DiagnosisRunner:
             model=self._teacher_model,
             tools=tools,
             max_turns=self._max_turns,
-            max_cost_usd=self._max_cost_usd,
+            token_budget=self._token_budget,
         )
         agent_result = agent.run(
             "Analyze the student's recent trace history, identify failure patterns, "
@@ -212,7 +211,7 @@ class DiagnosisRunner:
         return DiagnosisResult(
             diagnosis_md=agent_result.content,
             clusters=clusters,
-            cost_usd=agent_result.total_cost_usd,
+            tokens=agent_result.total_tokens,
             tool_call_records=agent_result.tool_call_records,
         )
 
@@ -243,7 +242,7 @@ class DiagnosisRunner:
             model=self._teacher_model,
             tools=[],  # no tools — single generation call
             max_turns=1,
-            max_cost_usd=self._max_cost_usd,
+            token_budget=self._token_budget,
         )
         try:
             fallback_result = fallback_agent.run(fallback_prompt)

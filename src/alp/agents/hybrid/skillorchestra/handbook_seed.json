@@ -116,13 +116,12 @@
       "total_successes": 14,
       "avg_prompt_tokens": 1200.0,
       "avg_completion_tokens": 320.0,
-      "avg_cost_usd": 0.014,
       "strengths": [
         "multi-hop reasoning",
         "rare-fact recall"
       ],
       "weaknesses": [
-        "higher cost"
+        "premium cost tier"
       ]
     },
     "search-2": {
@@ -149,13 +148,12 @@
       "total_successes": 14,
       "avg_prompt_tokens": 1200.0,
       "avg_completion_tokens": 320.0,
-      "avg_cost_usd": 0.014,
       "strengths": [
         "multi-hop reasoning",
         "rare-fact recall"
       ],
       "weaknesses": [
-        "higher cost"
+        "premium cost tier"
       ]
     },
     "search-3": {
@@ -182,7 +180,6 @@
       "total_successes": 8,
       "avg_prompt_tokens": 1200.0,
       "avg_completion_tokens": 280.0,
-      "avg_cost_usd": 0.0,
       "strengths": [
         "strict formatting",
         "arithmetic on given values"
@@ -213,13 +210,12 @@
       "total_successes": 14,
       "avg_prompt_tokens": 1200.0,
       "avg_completion_tokens": 320.0,
-      "avg_cost_usd": 0.014,
       "strengths": [
         "multi-hop reasoning",
         "rare-fact recall"
       ],
       "weaknesses": [
-        "higher cost"
+        "premium cost tier"
       ]
     },
     "reasoner-2": {
@@ -243,13 +239,12 @@
       "total_successes": 14,
       "avg_prompt_tokens": 1200.0,
       "avg_completion_tokens": 320.0,
-      "avg_cost_usd": 0.014,
       "strengths": [
         "multi-hop reasoning",
         "rare-fact recall"
       ],
       "weaknesses": [
-        "higher cost"
+        "premium cost tier"
       ]
     },
     "reasoner-3": {
@@ -273,7 +268,6 @@
       "total_successes": 8,
       "avg_prompt_tokens": 1200.0,
       "avg_completion_tokens": 280.0,
-      "avg_cost_usd": 0.0,
       "strengths": [
         "strict formatting",
         "arithmetic on given values"
@@ -307,13 +301,12 @@
       "total_successes": 14,
       "avg_prompt_tokens": 1200.0,
       "avg_completion_tokens": 320.0,
-      "avg_cost_usd": 0.018,
       "strengths": [
         "multi-hop reasoning",
         "rare-fact recall"
       ],
       "weaknesses": [
-        "higher cost"
+        "premium cost tier"
       ]
     },
     "answer-2": {
@@ -340,13 +333,12 @@
       "total_successes": 14,
       "avg_prompt_tokens": 1200.0,
       "avg_completion_tokens": 320.0,
-      "avg_cost_usd": 0.018,
       "strengths": [
         "multi-hop reasoning",
         "rare-fact recall"
       ],
       "weaknesses": [
-        "higher cost"
+        "premium cost tier"
       ]
     },
     "answer-3": {
@@ -373,7 +365,6 @@
       "total_successes": 8,
       "avg_prompt_tokens": 1200.0,
       "avg_completion_tokens": 280.0,
-      "avg_cost_usd": 0.0,
       "strengths": [
         "strict formatting",
         "arithmetic on given values"
@@ -407,7 +398,6 @@
       "total_successes": 8,
       "avg_prompt_tokens": 1200.0,
       "avg_completion_tokens": 280.0,
-      "avg_cost_usd": 0.0,
       "strengths": [
         "strict formatting",
         "arithmetic on given values"
@@ -441,13 +431,12 @@
       "total_successes": 14,
       "avg_prompt_tokens": 1200.0,
       "avg_completion_tokens": 320.0,
-      "avg_cost_usd": 0.018,
       "strengths": [
         "multi-hop reasoning",
         "rare-fact recall"
       ],
       "weaknesses": [
-        "higher cost"
+        "premium cost tier"
       ]
     },
     "answer-math-2": {
@@ -474,7 +463,6 @@
       "total_successes": 8,
       "avg_prompt_tokens": 1200.0,
       "avg_completion_tokens": 280.0,
-      "avg_cost_usd": 0.0,
       "strengths": [
         "strict formatting",
         "arithmetic on given values"
@@ -494,7 +482,7 @@
   "learning_history": [],
   "routing_insights": [
     "Route recent/rare-fact searches to a cloud search model; the local model lacks that knowledge.",
-    "Arithmetic and strict-format answers can go to the cheaper local model without losing accuracy.",
+    "Arithmetic and strict-format answers can go to the local model, which uses no cloud tokens, without losing accuracy.",
     "Switch to the answer stage once retrieved documents cover every sub-fact of the question."
   ]
 }

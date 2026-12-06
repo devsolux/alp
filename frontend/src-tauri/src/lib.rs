@@ -19,17 +19,22 @@ const DESKTOP_UV_SYNC_COMMAND: &str = "uv sync --python cpython-3.13-windows-x86
 const STARTUP_MODEL: &str = "qwen3.5:4b";
 
 /// Tiny fallback model if even the startup model can't be pulled.
-const FALLBACK_MODEL: &str = "qwen3:0.6b";
+const FALLBACK_MODEL: &str = "qwen3.5:0.8b";
 
-/// Qwen3.5 model variants, ordered smallest to largest.
-/// Each entry is (ollama_tag, approximate_download_size_gb, min_ram_gb).
-const QWEN35_MODELS: &[(&str, f64, f64)] = &[
-    ("qwen3.5:0.8b", 1.0, 4.0),
+/// The Qwen models the desktop app picks from, ordered smallest to largest.
+/// Each entry is (ollama_tag, approximate_download_size_gb, min_ram_gb):
+/// the q4 download plus room for the context and the rest of the system.
+/// Qwen 3.5 covers the small sizes; Qwen 3.8, 3.6 and 4 are the newest
+/// releases at 27B and 35B. Keep in step with `CATALOGUE_MODELS` in
+/// `frontend/src/components/CommandPalette.tsx`.
+const QWEN_MODELS: &[(&str, f64, f64)] = &[
+    ("qwen3.5:0.8b", 1.3, 4.0),
     ("qwen3.5:2b", 2.7, 6.0),
     ("qwen3.5:4b", 3.4, 8.0),
     ("qwen3.5:9b", 6.6, 12.0),
-    ("qwen3.5:27b", 17.0, 24.0),
-    ("qwen3.5:35b", 24.0, 32.0),
+    ("qwen3.8:27b", 18.0, 24.0),
+    ("qwen3.6:35b", 23.0, 32.0),
+    ("qwen4:35b-a3b", 36.0, 48.0),
     ("qwen3.5:122b", 81.0, 96.0),
 ];
 
@@ -81,16 +86,16 @@ fn total_ram_gb() -> f64 {
     8.0
 }
 
-/// Return the Qwen3.5 models that fit in `ram_gb`, smallest first.
+/// Return the Qwen models that fit in `ram_gb`, smallest first.
 fn models_that_fit_in(ram_gb: f64) -> Vec<&'static str> {
-    QWEN35_MODELS
+    QWEN_MODELS
         .iter()
         .filter(|(_, _, min_ram)| ram_gb >= *min_ram)
         .map(|(tag, _, _)| *tag)
         .collect()
 }
 
-/// The default local model: the second-largest Qwen3.5 model that fits in
+/// The default local model: the second-largest Qwen model that fits in
 /// `ram_gb`. Falls back to the only fitting model, or FALLBACK_MODEL if none
 /// fit. Deliberately NOT the largest — leaves RAM headroom for the OS/app.
 fn default_local_model(ram_gb: f64) -> &'static str {
@@ -177,6 +182,21 @@ fn boot_plan(cfg: &InferenceConfig, ram_gb: f64) -> BootPlan {
                 ],
             }
         }
+        // A hosted provider: no local engine, no download. `alp serve` picks
+        // the provider from the model id, with the key in its environment.
+        SourceKind::Cloud => BootPlan {
+            launch_ollama: false,
+            model_to_pull: None,
+            engine_host: None,
+            serve_args: vec![
+                "--engine".into(),
+                "cloud".into(),
+                "--model".into(),
+                cfg.model.clone().unwrap_or_default(),
+                "--agent".into(),
+                "orchestrator".into(),
+            ],
+        },
     }
 }
 
@@ -243,6 +263,18 @@ fn resolve_bin(name: &str) -> String {
     for path in &candidates {
         if std::path::Path::new(path).exists() {
             return path.clone();
+        }
+    }
+
+    // The macOS Ollama app keeps its command-line tool inside the bundle and
+    // links it into /usr/local/bin only when the user agrees to that step.
+    #[cfg(target_os = "macos")]
+    if name == "ollama" {
+        for applications in ["/Applications".to_string(), format!("{home}/Applications")] {
+            let bundled = format!("{applications}/Ollama.app/Contents/Resources/ollama");
+            if std::path::Path::new(&bundled).is_file() {
+                return bundled;
+            }
         }
     }
 
@@ -574,12 +606,22 @@ struct SetupStatus {
     server_ready: bool,
     model_ready: bool,
     error: Option<String>,
-    /// "unconfigured" | "ollama" | "custom" — lets the setup UI choose
-    /// between the consent screen and source-aware progress labels.
+    /// "unconfigured" | "ollama" | "custom" | "cloud" — lets the setup UI
+    /// choose between the consent screen and source-aware progress labels.
     source: String,
     /// A fresh desktop install must collect an explicit source choice before
     /// any inference process is allowed to start.
     requires_source: bool,
+    /// Stable code for `detail` (see [`SetupStatus::progress`]). The UI
+    /// translates known codes and keeps `detail` as the English fallback.
+    detail_code: String,
+    /// The model, host or provider a `detail_code` message names.
+    detail_value: Option<String>,
+    /// Stable code for `error` when the UI can explain it and offer a fix,
+    /// such as a download link. Other errors carry only the English text.
+    error_code: Option<String>,
+    /// The host or provider an `error_code` message names.
+    error_value: Option<String>,
 }
 
 impl Default for SetupStatus {
@@ -593,6 +635,10 @@ impl Default for SetupStatus {
             error: None,
             source: "unconfigured".into(),
             requires_source: true,
+            detail_code: "awaiting_source".into(),
+            detail_value: None,
+            error_code: None,
+            error_value: None,
         }
     }
 }
@@ -602,14 +648,25 @@ impl SetupStatus {
         Self {
             phase: "starting".into(),
             detail: "Initializing...".into(),
-            source: match cfg.kind {
-                SourceKind::Ollama => "ollama",
-                SourceKind::Custom => "custom",
-            }
-            .into(),
+            detail_code: "starting".into(),
+            source: cfg.kind.as_str().into(),
             requires_source: false,
             ..Self::default()
         }
+    }
+
+    /// Report a step in progress: `code` for the UI, `detail` in English.
+    fn progress(&mut self, code: &str, value: Option<&str>, detail: impl Into<String>) {
+        self.detail_code = code.into();
+        self.detail_value = value.map(str::to_owned);
+        self.detail = detail.into();
+    }
+
+    /// Report a failure the UI can explain and help fix.
+    fn fail(&mut self, code: &str, value: Option<&str>, message: impl Into<String>) {
+        self.error_code = Some(code.into());
+        self.error_value = value.map(str::to_owned);
+        self.error = Some(message.into());
     }
 }
 
@@ -1143,15 +1200,7 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
     };
     let mut pending_rollback = PendingInferenceRollback::new(&cfg);
     let plan = boot_plan(&cfg, total_ram_gb());
-    {
-        let mut s = status.lock().await;
-        *s = SetupStatus::starting(&cfg);
-        s.source = match cfg.kind {
-            SourceKind::Ollama => "ollama",
-            SourceKind::Custom => "custom",
-        }
-        .into();
-    }
+    *status.lock().await = SetupStatus::starting(&cfg);
 
     // For the Ollama path, model resolution may fall back to FALLBACK_MODEL; we
     // record what is actually available here so the serve command below uses
@@ -1163,7 +1212,7 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
         {
             let mut s = status.lock().await;
             s.phase = "ollama".into();
-            s.detail = "Starting inference engine...".into();
+            s.progress("starting_ollama", None, "Starting Ollama...");
         }
 
         // Try the bundled sidecar first, fall back to system ollama
@@ -1180,21 +1229,32 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
             spawn_backend_child(&mut sidecar_cmd).ok()
         };
 
+        // Without a binary to start, only an Ollama that is already running
+        // (the desktop app, for example) can answer, so don't wait long.
+        let ollama_wait = if ollama_child.is_some() {
+            Duration::from_secs(30)
+        } else {
+            Duration::from_secs(3)
+        };
         if let Some(child) = ollama_child {
             backend.lock().await.ollama = Some(ChildHandle { child });
         }
 
         let ollama_url = format!("http://127.0.0.1:{}/api/tags", OLLAMA_PORT);
-        if !wait_for_url(&ollama_url, Duration::from_secs(30)).await {
+        if !wait_for_url(&ollama_url, ollama_wait).await {
             let mut s = status.lock().await;
-            s.error = Some("Could not start Ollama. Install it from https://ollama.com".into());
+            s.fail(
+                "ollama_unavailable",
+                None,
+                format!("Could not start Ollama. Install it from {OLLAMA_DOWNLOAD_URL}"),
+            );
             return;
         }
 
         {
             let mut s = status.lock().await;
             s.ollama_ready = true;
-            s.detail = "Inference engine ready.".into();
+            s.progress("ollama_ready", None, "Ollama is running.");
         }
 
         // Phase 2: Resolve one model to serve. Prefer an installed model on
@@ -1206,7 +1266,11 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
         {
             let mut s = status.lock().await;
             s.phase = "model".into();
-            s.detail = format!("Checking for {}...", model);
+            s.progress(
+                "checking_model",
+                Some(&model),
+                format!("Checking for {}...", model),
+            );
         }
 
         let installed_models = ollama_model_names().await;
@@ -1217,7 +1281,11 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
         } else {
             {
                 let mut s = status.lock().await;
-                s.detail = format!("Downloading {}... (this may take a minute)", model);
+                s.progress(
+                    "downloading_model",
+                    Some(&model),
+                    format!("Downloading {}... (this may take a minute)", model),
+                );
             }
             match pull_model(&model).await {
                 Ok(()) => model.clone(),
@@ -1234,7 +1302,11 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
                     } else {
                         {
                             let mut s = status.lock().await;
-                            s.detail = format!("Downloading {}...", FALLBACK_MODEL);
+                            s.progress(
+                                "downloading_model",
+                                Some(FALLBACK_MODEL),
+                                format!("Downloading {}...", FALLBACK_MODEL),
+                            );
                         }
                         if let Err(e2) = pull_model(FALLBACK_MODEL).await {
                             if let Some(installed) =
@@ -1243,7 +1315,11 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
                                 installed
                             } else {
                                 let mut s = status.lock().await;
-                                s.error = Some(format!("Failed to download model: {}", e2));
+                                s.fail(
+                                    "model_download_failed",
+                                    Some(FALLBACK_MODEL),
+                                    format!("Failed to download model: {}", e2),
+                                );
                                 return;
                             }
                         } else {
@@ -1256,7 +1332,11 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
 
         if resolved_model != model {
             let mut s = status.lock().await;
-            s.detail = format!("Using installed model {}.", resolved_model);
+            s.progress(
+                "using_installed_model",
+                Some(&resolved_model),
+                format!("Using installed model {}.", resolved_model),
+            );
         }
 
         serve_model_override = Some(resolved_model.clone());
@@ -1275,7 +1355,48 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
         {
             let mut s = status.lock().await;
             s.model_ready = true;
-            s.detail = "Model ready.".into();
+            s.progress("model_ready", None, "Model ready.");
+        }
+    } else if matches!(cfg.kind, SourceKind::Cloud) {
+        // Hosted provider: never start Ollama, never download. The key was
+        // checked when it was entered; here we only make sure one is there.
+        let provider = cfg.provider.clone().unwrap_or_default();
+        let provider_name = cloud_provider(&provider).map_or("the cloud provider", |p| p.name);
+        {
+            let mut s = status.lock().await;
+            s.phase = "model".into();
+            s.progress(
+                "connecting_cloud",
+                Some(&provider),
+                format!("Connecting to {}...", provider_name),
+            );
+        }
+        let has_key = cloud_provider(&provider).is_some_and(|p| {
+            cloud_keys_for_inference(&cfg)
+                .iter()
+                .any(|(name, value)| name == p.key_name && !value.is_empty())
+        });
+        if !has_key {
+            let mut s = status.lock().await;
+            s.fail(
+                "cloud_key_missing",
+                Some(&provider),
+                format!(
+                    "No API key is saved for {}. Add one in Settings → API Keys, or choose Change Inference Source below.",
+                    provider_name
+                ),
+            );
+            return;
+        }
+        {
+            let mut s = status.lock().await;
+            s.ollama_ready = true;
+            s.model_ready = true;
+            s.progress(
+                "cloud_ready",
+                Some(&provider),
+                format!("Using {}.", provider_name),
+            );
         }
     } else {
         // Custom OpenAI-compatible endpoint: never start Ollama, never download.
@@ -1287,19 +1408,27 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
         {
             let mut s = status.lock().await;
             s.phase = "model".into();
-            s.detail = format!("Connecting to {}...", host);
+            s.progress(
+                "connecting_endpoint",
+                Some(&host),
+                format!("Connecting to {}...", host),
+            );
         }
         if host.is_empty() || !endpoint_reachable(&host, Duration::from_secs(15)).await {
             let mut s = status.lock().await;
-            s.error = Some(format!(
-                "Could not reach your custom inference server at {}. \
-                 Start the server (e.g. LM Studio), or choose Change inference source below.",
-                if host.is_empty() {
-                    "(no URL set)"
-                } else {
-                    host.as_str()
-                }
-            ));
+            s.fail(
+                "endpoint_unreachable",
+                Some(&host),
+                format!(
+                    "Could not reach your custom inference server at {}. \
+                     Start the server (e.g. LM Studio), or choose Change inference source below.",
+                    if host.is_empty() {
+                        "(no URL set)"
+                    } else {
+                        host.as_str()
+                    }
+                ),
+            );
             return;
         }
         // Point `alp serve` at the user's endpoint by writing the engine
@@ -1316,7 +1445,11 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
             let mut s = status.lock().await;
             s.ollama_ready = true;
             s.model_ready = true;
-            s.detail = "Connected to custom endpoint.".into();
+            s.progress(
+                "endpoint_ready",
+                Some(&host),
+                "Connected to custom endpoint.",
+            );
         }
     }
 
@@ -1324,15 +1457,14 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
     {
         let mut s = status.lock().await;
         s.phase = "server".into();
-        s.detail = "Starting API server...".into();
+        s.progress("starting_server", None, "Starting API server...");
     }
 
     let uv_bin = resolve_bin("uv");
 
-    // Verify uv is actually installed. Concrete per-OS instructions —
-    // the generic "install it from astral.sh" was the #1 source of
-    // confusion on the Discord support thread; users couldn't tell whether
-    // to use winget, scoop, pip, or the official installer.
+    // Verify uv is actually installed. Concrete per-OS instructions — a
+    // generic "install it from astral.sh" leaves users unsure whether to use
+    // winget, scoop, pip, or the official installer.
     if !std::path::Path::new(&uv_bin).exists() && uv_bin == "uv" {
         let mut s = status.lock().await;
         #[cfg(target_os = "windows")]
@@ -1392,7 +1524,7 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
 
         {
             let mut s = status.lock().await;
-            s.detail = "Downloading ALP (first launch)...".into();
+            s.progress("downloading_alp", None, "Downloading ALP (first launch)...");
         }
 
         let mut clone_cmd = tokio::process::Command::new(&git_bin);
@@ -1448,15 +1580,11 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
     }
 
     // If something is already serving on our port, decide what to do based
-    // on what it actually responds with — don't blindly kill it (#455).
+    // on what it actually responds with — never blindly kill it (#455). A
+    // user may have started `alp serve` in a terminal before launching the
+    // desktop app; killing that server and racing to spawn our own can hang.
     //
-    // The OLD behaviour was: any HTTP response (even 404) → `fuser -k 8000/tcp`
-    // / `taskkill /PID /F`. That broke the legitimate case where a user had
-    // already started `alp serve` in a terminal and then launched the
-    // desktop app — the app killed their server, then raced to spawn its
-    // own, sometimes losing the race and hanging.
-    //
-    // New behaviour, by response shape:
+    // By response shape:
     //   * 2xx /health        — healthy alp serve. Attach to it; skip the
     //                          uv-sync + spawn dance entirely. Done.
     //   * 503                — server is up but engine isn't ready. Surface
@@ -1539,7 +1667,11 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
                     }
                     let mut s = status.lock().await;
                     s.phase = "ready".into();
-                    s.detail = format!("Connected to existing API server on port {}.", ALP_PORT,);
+                    s.progress(
+                        "ready",
+                        None,
+                        format!("Connected to existing API server on port {}.", ALP_PORT),
+                    );
                     s.server_ready = true;
                     s.model_ready = true;
                     s.ollama_ready = true;
@@ -1595,21 +1727,21 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
 
     // Install dependencies automatically (handles fresh clones).
     //
-    // Previously we ran `uv sync` with both stdout AND stderr piped to
-    // /dev/null and discarded the exit code (`let _ = …`). When `uv sync`
-    // failed — Windows path issues, network problems, lockfile conflicts —
-    // the user saw no error, the boot continued, `uv run alp serve`
-    // then ran in an under-provisioned venv, and the user waited the full
-    // 600s health-check window before getting "ALP server did not
-    // become healthy in time" with no actionable detail (issue #331).
-    //
-    // Now: capture stderr, check the exit status, surface a useful error
-    // to the user BEFORE the long server-start wait. The status detail
-    // message also indicates this can take a couple of minutes on first
-    // boot so users don't restart the app thinking it's stuck.
+    // Capture stderr, check the exit status and surface a useful error
+    // BEFORE the long server-start wait. A silent `uv sync` failure (Windows
+    // path issues, network problems, lockfile conflicts) would leave
+    // `uv run alp serve` in an under-provisioned venv and the user waiting
+    // the full 600s health-check window for an error with no actionable
+    // detail (issue #331). The status detail message also says this can take
+    // a couple of minutes on first boot so users don't restart the app
+    // thinking it's stuck.
     {
         let mut s = status.lock().await;
-        s.detail = "Installing dependencies (uv sync — may take 1-2 min on first boot)...".into();
+        s.progress(
+            "installing_dependencies",
+            None,
+            "Installing dependencies (uv sync — may take 1-2 min on first boot)...",
+        );
     }
     let mut sync_cmd = tokio::process::Command::new(&uv_bin);
     sync_cmd
@@ -1659,7 +1791,11 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
 
     {
         let mut s = status.lock().await;
-        s.detail = "Verifying Rust extension (alp_rust)...".into();
+        s.progress(
+            "verifying_extension",
+            None,
+            "Verifying Rust extension (alp_rust)...",
+        );
     }
     if let Err(err) = verify_alp_rust_extension(root, &uv_bin).await {
         let mut s = status.lock().await;
@@ -1669,7 +1805,11 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
 
     {
         let mut s = status.lock().await;
-        s.detail = format!("Starting API server from {}...", root.display());
+        s.progress(
+            "starting_server",
+            None,
+            format!("Starting API server from {}...", root.display()),
+        );
     }
 
     let mut cmd = tokio::process::Command::new(&uv_bin);
@@ -1820,17 +1960,16 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
         let mut s = status.lock().await;
         s.server_ready = true;
         s.phase = "ready".into();
-        s.detail = "All systems ready.".into();
+        s.progress("ready", None, "All systems ready.");
     }
 
     // Phase 4: done. We intentionally do NOT auto-pull the rest of the
-    // Qwen3.5 ladder here. The previous behavior walked every model that
-    // "fit" in RAM (up to qwen3.5:122b ≈ 81 GB) and pulled each one in an
-    // un-cancellable background task — so the app silently consumed tens of
-    // gigabytes with no way to stop short of deleting it. The startup model
-    // pulled in Phase 2 is enough to make the app fully usable; additional
-    // models are now opt-in (Settings → "ollama pull <model>", or the
-    // `pull_model` command invoked from the UI).
+    // Qwen3.5 ladder here. Pulling every model that "fits" in RAM (up to
+    // qwen3.5:122b ≈ 81 GB) in an un-cancellable background task would
+    // silently consume tens of gigabytes. The startup model pulled in Phase 2
+    // is enough to make the app fully usable; additional models are opt-in
+    // (Settings → "ollama pull <model>", or the `pull_model` command invoked
+    // from the UI).
 }
 
 // ---------------------------------------------------------------------------
@@ -2111,6 +2250,7 @@ const MANAGED_CLOUD_KEY_NAMES: &[&str] = &[
     "OPENROUTER_API_KEY",
     "ATLASCLOUD_API_KEY",
     "MINIMAX_API_KEY",
+    "DEEPSEEK_API_KEY",
     "TAVILY_API_KEY",
 ];
 
@@ -2370,21 +2510,33 @@ async fn get_inference_source() -> Result<InferenceConfig, String> {
 }
 
 /// Persist the chosen inference source. `host` is normalized to a bare base
-/// URL. For custom endpoints, an optional API key is stored in secure desktop
-/// storage under `<ENGINE>_API_KEY`. Applies on next app launch.
+/// URL. An optional API key is stored in secure desktop storage: under
+/// `<ENGINE>_API_KEY` for a custom endpoint, under the provider's key (for
+/// example `ANTHROPIC_API_KEY`) for a cloud source. Applies on next app launch.
 #[tauri::command]
 async fn set_inference_source(
     kind: String,
     model: Option<String>,
     host: Option<String>,
     engine: Option<String>,
+    provider: Option<String>,
     api_key: Option<String>,
     pending: Option<bool>,
 ) -> Result<(), String> {
-    let cfg = inference_config_from_webview(&kind, model, host, engine, pending.unwrap_or(false))?;
+    let cfg = inference_config_from_webview(
+        &kind,
+        model,
+        host,
+        engine,
+        provider,
+        pending.unwrap_or(false),
+    )?;
     let api_key = api_key
         .map(|key| key.trim().to_string())
         .filter(|key| !key.is_empty());
+    if let Some(key) = &api_key {
+        validate_inference_api_key(key)?;
+    }
 
     let store = SystemInferenceCredentialStore;
     if cfg.confirmed {
@@ -2392,6 +2544,384 @@ async fn set_inference_source(
     } else {
         stage_pending_inference_config(&cfg, api_key.as_deref(), &store)
     }
+}
+
+// ---------------------------------------------------------------------------
+// Checks the setup screen runs before it saves a source
+// ---------------------------------------------------------------------------
+//
+// Each check runs only when the person submits the setup form, and talks only
+// to the server they entered or to their provider's fixed API host. Neither
+// starts, downloads or saves anything, and no request follows a redirect, so a
+// key never travels to a host other than the one it was entered for.
+
+/// Whether Ollama can be started on this computer, or is already running,
+/// and which models the setup screen can offer for it.
+#[derive(serde::Serialize, Debug, PartialEq, Eq)]
+struct OllamaPresence {
+    installed: bool,
+    running: bool,
+    /// The chat models this Ollama has already downloaded (empty when it is
+    /// not running). Embedding-only models are left out.
+    models: Vec<String>,
+    /// The Qwen model the desktop app downloads for this computer's memory
+    /// when the person picks none.
+    recommended_model: String,
+}
+
+/// The models a running Ollama lists, or `None` when nothing answers.
+async fn ollama_tags(timeout: Duration) -> Option<Vec<String>> {
+    let client = reqwest::Client::builder().timeout(timeout).build().ok()?;
+    let resp = client
+        .get(format!("http://127.0.0.1:{}/api/tags", OLLAMA_PORT))
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let models = read_body_capped(resp, MAX_MODELS_RESPONSE_BYTES)
+        .await
+        .and_then(|body| serde_json::from_slice::<serde_json::Value>(&body).ok())
+        .map(|body| ollama_chat_models(&parse_ollama_model_names(&body)))
+        .unwrap_or_default();
+    Some(models)
+}
+
+/// The installed models worth offering for chat: valid Ollama names that are
+/// not embedding-only, at most [`MAX_LISTED_MODELS`].
+fn ollama_chat_models(names: &[String]) -> Vec<String> {
+    let mut models: Vec<String> = Vec::new();
+    for name in names {
+        if validate_ollama_model_name(name).is_ok()
+            && !model_name_looks_embedding_only(name)
+            && !models.contains(name)
+        {
+            models.push(name.clone());
+        }
+    }
+    models.truncate(MAX_LISTED_MODELS);
+    models
+}
+
+/// Look for an Ollama the boot sequence could use, and the models it has.
+/// Read-only: it starts and downloads nothing, so the chooser can show it
+/// before the person consents.
+#[tauri::command]
+async fn detect_ollama() -> Result<OllamaPresence, String> {
+    let (installed, ram_gb) = tauri::async_runtime::spawn_blocking(|| {
+        let bin = std::path::PathBuf::from(resolve_bin("ollama"));
+        (bin.is_absolute() && bin.is_file(), total_ram_gb())
+    })
+    .await
+    .unwrap_or((false, 8.0));
+    let tags = ollama_tags(Duration::from_millis(1500)).await;
+    Ok(OllamaPresence {
+        installed,
+        running: tags.is_some(),
+        models: tags.unwrap_or_default(),
+        recommended_model: default_local_model(ram_gb).to_owned(),
+    })
+}
+
+/// What an OpenAI-compatible server said about `GET /v1/models`.
+#[derive(serde::Serialize, Debug, PartialEq, Eq)]
+#[serde(tag = "status", rename_all = "snake_case")]
+enum EndpointCheck {
+    /// The server answered, and lists the model if one was named. `models`
+    /// is what it offers for chat.
+    Ready { models: Vec<String> },
+    /// The server answered but does not list the named model; `models` is
+    /// what it offers.
+    ModelMissing { models: Vec<String> },
+    /// The server wants a different API key (401 or 403).
+    Unauthorized,
+    /// Nothing answered at that address.
+    Unreachable,
+    /// Something answered, but not like an OpenAI-compatible server.
+    Incompatible { http_status: u16 },
+}
+
+/// The most models a check returns. OpenRouter lists about 500.
+const MAX_LISTED_MODELS: usize = 1000;
+/// The largest model list a check reads. OpenRouter's is about 1 MB.
+const MAX_MODELS_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+
+/// Words in a model id that mark it as something other than a chat model:
+/// embeddings, rerankers, speech, images, video and moderation.
+fn model_looks_non_chat(model: &str) -> bool {
+    let name = model.to_ascii_lowercase();
+    model_name_looks_embedding_only(&name)
+        || [
+            "tts",
+            "whisper",
+            "transcribe",
+            "speech",
+            "audio",
+            "realtime",
+            "dall-e",
+            "image",
+            "imagen",
+            "veo",
+            "moderation",
+            "aqa",
+        ]
+        .iter()
+        .any(|marker| name.contains(marker))
+}
+
+/// The ids in an OpenAI-style model list (`{"data": [{"id": ...}]}`), or
+/// `None` when the body is not one. Ids that could not be a model name, and
+/// entries whose `architecture.output_modalities` (OpenRouter) leaves out
+/// text, are dropped.
+fn parse_model_ids(body: &[u8]) -> Option<Vec<String>> {
+    let value: serde_json::Value = serde_json::from_slice(body).ok()?;
+    let data = value.get("data")?.as_array()?;
+    Some(
+        data.iter()
+            .filter(|entry| {
+                entry
+                    .pointer("/architecture/output_modalities")
+                    .and_then(serde_json::Value::as_array)
+                    .is_none_or(|kinds| kinds.iter().any(|kind| kind.as_str() == Some("text")))
+            })
+            .filter_map(|entry| entry.get("id")?.as_str())
+            .filter(|id| validate_custom_model_name(id).is_ok())
+            .map(str::to_owned)
+            .collect(),
+    )
+}
+
+/// The ids in a Gemini model list (`{"models": [{"name": "models/..."}]}`)
+/// that can generate text, without the `models/` prefix.
+fn parse_gemini_model_ids(body: &[u8]) -> Option<Vec<String>> {
+    let value: serde_json::Value = serde_json::from_slice(body).ok()?;
+    let models = value.get("models")?.as_array()?;
+    Some(
+        models
+            .iter()
+            .filter(|entry| {
+                entry
+                    .get("supportedGenerationMethods")
+                    .and_then(serde_json::Value::as_array)
+                    .is_none_or(|methods| {
+                        methods
+                            .iter()
+                            .any(|method| method.as_str() == Some("generateContent"))
+                    })
+            })
+            .filter_map(|entry| entry.get("name")?.as_str())
+            .map(|name| name.strip_prefix("models/").unwrap_or(name))
+            .filter(|id| validate_custom_model_name(id).is_ok())
+            .map(str::to_owned)
+            .collect(),
+    )
+}
+
+/// Chat models from `ids`, without duplicates, at most [`MAX_LISTED_MODELS`].
+fn chat_model_ids(ids: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut models: Vec<String> = Vec::new();
+    for id in ids {
+        if !model_looks_non_chat(&id) && !models.contains(&id) {
+            models.push(id);
+            if models.len() == MAX_LISTED_MODELS {
+                break;
+            }
+        }
+    }
+    models
+}
+
+fn classify_endpoint_response(
+    http_status: u16,
+    body: &[u8],
+    model: Option<&str>,
+) -> EndpointCheck {
+    match http_status {
+        401 | 403 => EndpointCheck::Unauthorized,
+        200..=299 => match parse_model_ids(body) {
+            None => EndpointCheck::Incompatible { http_status },
+            Some(ids) => {
+                let listed = model.is_none_or(|model| ids.iter().any(|id| id == model));
+                let models = chat_model_ids(ids);
+                if listed {
+                    EndpointCheck::Ready { models }
+                } else {
+                    EndpointCheck::ModelMissing { models }
+                }
+            }
+        },
+        other => EndpointCheck::Incompatible { http_status: other },
+    }
+}
+
+/// Read a response body, or `None` once it passes `limit` bytes.
+async fn read_body_capped(mut resp: reqwest::Response, limit: usize) -> Option<Vec<u8>> {
+    let mut body = Vec::new();
+    while let Some(chunk) = resp.chunk().await.ok()? {
+        if body.len() + chunk.len() > limit {
+            return None;
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Some(body)
+}
+
+async fn probe_inference_endpoint(
+    host: &str,
+    model: Option<&str>,
+    api_key: Option<&str>,
+) -> EndpointCheck {
+    let Ok(client) = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(5))
+        .build()
+    else {
+        return EndpointCheck::Unreachable;
+    };
+    let mut request = client.get(format!("{}/v1/models", host.trim_end_matches('/')));
+    if let Some(key) = api_key {
+        request = request.bearer_auth(key);
+    }
+    let Ok(resp) = request.send().await else {
+        return EndpointCheck::Unreachable;
+    };
+    let http_status = resp.status().as_u16();
+    if !resp.status().is_success() {
+        return classify_endpoint_response(http_status, &[], model);
+    }
+    match read_body_capped(resp, MAX_MODELS_RESPONSE_BYTES).await {
+        Some(body) => classify_endpoint_response(http_status, &body, model),
+        None => EndpointCheck::Incompatible { http_status },
+    }
+}
+
+/// Ask a custom server for its models before the setup screen saves it.
+/// Without `model`, the check only lists what the server offers.
+#[tauri::command]
+async fn check_inference_endpoint(
+    host: String,
+    model: Option<String>,
+    api_key: Option<String>,
+) -> Result<EndpointCheck, String> {
+    let host = validate_custom_host(&host)?;
+    let model = model
+        .map(|model| model.trim().to_owned())
+        .filter(|model| !model.is_empty());
+    if let Some(model) = &model {
+        validate_custom_model_name(model)?;
+    }
+    let api_key = api_key
+        .map(|key| key.trim().to_owned())
+        .filter(|key| !key.is_empty());
+    if let Some(key) = &api_key {
+        validate_inference_api_key(key)?;
+    }
+    Ok(probe_inference_endpoint(&host, model.as_deref(), api_key.as_deref()).await)
+}
+
+/// What a cloud provider said about an API key.
+#[derive(serde::Serialize, Debug, PartialEq, Eq)]
+#[serde(tag = "status", rename_all = "snake_case")]
+enum CloudKeyCheck {
+    /// The provider accepted the key. `models` is its current chat models,
+    /// or empty when it could not list them; the setup screen then offers
+    /// its built-in list.
+    Valid { models: Vec<String> },
+    /// The provider rejected the key.
+    Invalid,
+    /// The provider answered in a way that says nothing about the key.
+    Unverified { http_status: u16 },
+    /// The provider could not be reached.
+    Unreachable,
+}
+
+fn classify_cloud_key_response(provider: &CloudProvider, http_status: u16) -> CloudKeyCheck {
+    match http_status {
+        200..=299 => CloudKeyCheck::Valid { models: Vec::new() },
+        401 | 403 => CloudKeyCheck::Invalid,
+        // Gemini answers an unknown key with 400 API_KEY_INVALID.
+        400 if provider.id == "google" => CloudKeyCheck::Invalid,
+        other => CloudKeyCheck::Unverified { http_status: other },
+    }
+}
+
+/// The chat models in a provider's model list, as the cloud engine names
+/// them: with the provider's routing prefix, and only ids the engine sends
+/// to that provider.
+fn parse_cloud_models(provider: &CloudProvider, body: &[u8]) -> Vec<String> {
+    let ids = match provider.list_format {
+        ModelListFormat::OpenAi => parse_model_ids(body),
+        ModelListFormat::Gemini => parse_gemini_model_ids(body),
+    };
+    let routed = ids.unwrap_or_default().into_iter().filter_map(|id| {
+        let model = if provider.model_prefix.is_empty() || id.starts_with(provider.model_prefix) {
+            id
+        } else {
+            format!("{}{}", provider.model_prefix, id)
+        };
+        validate_cloud_model(provider, &model).is_ok().then_some(model)
+    });
+    chat_model_ids(routed)
+}
+
+/// Check an API key with its provider before the setup screen saves it, and
+/// list the provider's models when it accepts the key. Without `api_key`,
+/// the key already saved for the provider is checked.
+#[tauri::command]
+async fn check_cloud_key(
+    provider: String,
+    api_key: Option<String>,
+) -> Result<CloudKeyCheck, String> {
+    let provider = cloud_provider(provider.trim()).ok_or("Unknown cloud provider.")?;
+    let key = match api_key
+        .map(|key| key.trim().to_owned())
+        .filter(|key| !key.is_empty())
+    {
+        Some(key) => key,
+        None => secure_store_get(provider.key_name)?
+            .filter(|key| !key.is_empty())
+            .ok_or_else(|| format!("Enter an API key for {}.", provider.name))?,
+    };
+    validate_inference_api_key(&key)?;
+
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(10))
+        .build()
+        .map_err(|err| format!("Could not create an HTTP client: {}", err))?;
+    let mut request = client.get(provider.check_url);
+    request = match provider.key_header {
+        Some(header) => request.header(header, &key),
+        None => request.bearer_auth(&key),
+    };
+    if let Some((name, value)) = provider.extra_header {
+        request = request.header(name, value);
+    }
+    let Ok(resp) = request.send().await else {
+        return Ok(CloudKeyCheck::Unreachable);
+    };
+    let verdict = classify_cloud_key_response(provider, resp.status().as_u16());
+    if !matches!(verdict, CloudKeyCheck::Valid { .. }) {
+        return Ok(verdict);
+    }
+    // The key is good. Its answer is the model list, except where the
+    // provider lists models at a separate public address, which is asked
+    // without the key.
+    let body = match provider.models_url {
+        None => read_body_capped(resp, MAX_MODELS_RESPONSE_BYTES).await,
+        Some(url) => match client.get(url).send().await {
+            Ok(list) if list.status().is_success() => {
+                read_body_capped(list, MAX_MODELS_RESPONSE_BYTES).await
+            }
+            _ => None,
+        },
+    };
+    Ok(CloudKeyCheck::Valid {
+        models: body
+            .map(|body| parse_cloud_models(provider, &body))
+            .unwrap_or_default(),
+    })
 }
 
 /// Pull a model via Ollama (called from frontend download button).
@@ -2436,6 +2966,19 @@ enum SourceKind {
     #[default]
     Ollama,
     Custom,
+    /// A hosted provider reached through `alp serve --engine cloud`.
+    Cloud,
+}
+
+impl SourceKind {
+    /// The name the setup UI receives in `SetupStatus::source`.
+    fn as_str(self) -> &'static str {
+        match self {
+            SourceKind::Ollama => "ollama",
+            SourceKind::Custom => "custom",
+            SourceKind::Cloud => "cloud",
+        }
+    }
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default)]
@@ -2455,6 +2998,9 @@ struct InferenceConfig {
     /// OpenAI-compatible engine key (e.g. "lmstudio"), custom only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     engine: Option<String>,
+    /// Cloud provider id from [`CLOUD_PROVIDERS`] (e.g. "anthropic"), cloud only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    provider: Option<String>,
 }
 
 /// Path to the inference-source config (~/.alp/inference.json).
@@ -2479,13 +3025,24 @@ struct PendingInferenceCredential {
 
 impl PendingInferenceCredential {
     fn for_config(cfg: &InferenceConfig) -> Option<Self> {
-        if cfg.confirmed || !matches!(cfg.kind, SourceKind::Custom) {
+        if cfg.confirmed {
             return None;
         }
-        let engine = cfg.engine.as_deref().unwrap_or(CUSTOM_FALLBACK_ENGINE);
-        Some(Self {
-            target_key: engine_api_key_name(engine),
-        })
+        inference_credential_key(cfg).map(|target_key| Self { target_key })
+    }
+}
+
+/// The secure-storage slot for `cfg`'s credential: `<ENGINE>_API_KEY` for a
+/// custom server, the provider's key for a cloud source, none for Ollama.
+fn inference_credential_key(cfg: &InferenceConfig) -> Option<String> {
+    match cfg.kind {
+        SourceKind::Ollama => None,
+        SourceKind::Custom => Some(engine_api_key_name(
+            cfg.engine.as_deref().unwrap_or(CUSTOM_FALLBACK_ENGINE),
+        )),
+        SourceKind::Cloud => {
+            cloud_provider(cfg.provider.as_deref()?).map(|spec| spec.key_name.to_owned())
+        }
     }
 }
 
@@ -2516,9 +3073,7 @@ fn persist_confirmed_inference_config_at(
     let Some(api_key) = api_key else {
         return write_inference_config_at(cfg, path);
     };
-    let Some(target_key) = (matches!(cfg.kind, SourceKind::Custom))
-        .then(|| engine_api_key_name(cfg.engine.as_deref().unwrap_or(CUSTOM_FALLBACK_ENGINE)))
-    else {
+    let Some(target_key) = inference_credential_key(cfg) else {
         return write_inference_config_at(cfg, path);
     };
 
@@ -2562,7 +3117,7 @@ fn stage_pending_inference_config_at(
     store
         .set(PENDING_INFERENCE_API_KEY, "")
         .map_err(|err| format!("Could not clear a pending API key: {}", err))?;
-    if matches!(cfg.kind, SourceKind::Custom)
+    if inference_credential_key(cfg).is_some()
         && let Some(api_key) = api_key
     {
         store
@@ -2834,6 +3389,182 @@ fn normalize_host(raw: &str) -> String {
 /// has an `[engine.<key>] host` in config.toml.
 const CUSTOM_ENGINES: &[&str] = &["lmstudio", "vllm", "sglang", "llamacpp", "mlx"];
 
+/// Where the setup screen sends people who still need to install Ollama.
+const OLLAMA_DOWNLOAD_URL: &str = "https://ollama.com/download";
+
+/// How a provider's model list is shaped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ModelListFormat {
+    /// `{"data": [{"id": "..."}]}`, as OpenAI and most providers answer.
+    OpenAi,
+    /// `{"models": [{"name": "models/...", "supportedGenerationMethods": [...]}]}`.
+    Gemini,
+}
+
+/// A hosted provider that the cloud engine (`src/alp/engine/cloud.py`) serves.
+#[derive(Debug)]
+struct CloudProvider {
+    /// The id the setup UI and `inference.json` use.
+    id: &'static str,
+    /// The name used in status messages.
+    name: &'static str,
+    /// The environment variable `alp serve` reads, and the keychain slot.
+    key_name: &'static str,
+    /// A read-only endpoint that answers 2xx for a valid key and 401 or 403
+    /// for a rejected one, without generating anything. Unless `models_url`
+    /// is set, its answer is also the provider's model list.
+    check_url: &'static str,
+    /// A public model list, asked without the key, for a provider whose key
+    /// check does not list models.
+    models_url: Option<&'static str>,
+    /// How the model list is shaped.
+    list_format: ModelListFormat,
+    /// The routing prefix the cloud engine puts before this provider's ids.
+    model_prefix: &'static str,
+    /// The header that carries the key; `None` means `Authorization: Bearer`.
+    key_header: Option<&'static str>,
+    /// One more header the check needs, such as an API version.
+    extra_header: Option<(&'static str, &'static str)>,
+}
+
+/// The providers the setup screen offers. Codex is left out: it needs a
+/// ChatGPT sign-in token, not an API key.
+const CLOUD_PROVIDERS: &[CloudProvider] = &[
+    CloudProvider {
+        id: "anthropic",
+        name: "Anthropic",
+        key_name: "ANTHROPIC_API_KEY",
+        check_url: "https://api.anthropic.com/v1/models?limit=1000",
+        models_url: None,
+        list_format: ModelListFormat::OpenAi,
+        model_prefix: "",
+        key_header: Some("x-api-key"),
+        extra_header: Some(("anthropic-version", "2023-06-01")),
+    },
+    CloudProvider {
+        id: "openai",
+        name: "OpenAI",
+        key_name: "OPENAI_API_KEY",
+        check_url: "https://api.openai.com/v1/models",
+        models_url: None,
+        list_format: ModelListFormat::OpenAi,
+        model_prefix: "",
+        key_header: None,
+        extra_header: None,
+    },
+    CloudProvider {
+        id: "google",
+        name: "Google Gemini",
+        key_name: "GEMINI_API_KEY",
+        check_url: "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000",
+        models_url: None,
+        list_format: ModelListFormat::Gemini,
+        model_prefix: "",
+        key_header: Some("x-goog-api-key"),
+        extra_header: None,
+    },
+    CloudProvider {
+        id: "openrouter",
+        name: "OpenRouter",
+        key_name: "OPENROUTER_API_KEY",
+        check_url: "https://openrouter.ai/api/v1/key",
+        models_url: Some("https://openrouter.ai/api/v1/models"),
+        list_format: ModelListFormat::OpenAi,
+        model_prefix: "openrouter/",
+        key_header: None,
+        extra_header: None,
+    },
+    CloudProvider {
+        id: "deepseek",
+        name: "DeepSeek",
+        key_name: "DEEPSEEK_API_KEY",
+        check_url: "https://api.deepseek.com/models",
+        models_url: None,
+        list_format: ModelListFormat::OpenAi,
+        model_prefix: "",
+        key_header: None,
+        extra_header: None,
+    },
+    CloudProvider {
+        id: "minimax",
+        name: "MiniMax",
+        key_name: "MINIMAX_API_KEY",
+        check_url: "https://api.minimax.io/v1/models",
+        models_url: None,
+        list_format: ModelListFormat::OpenAi,
+        model_prefix: "",
+        key_header: None,
+        extra_header: None,
+    },
+    CloudProvider {
+        id: "atlascloud",
+        name: "Atlas Cloud",
+        key_name: "ATLASCLOUD_API_KEY",
+        check_url: "https://api.atlascloud.ai/v1/models",
+        models_url: None,
+        list_format: ModelListFormat::OpenAi,
+        model_prefix: "atlascloud/",
+        key_header: None,
+        extra_header: None,
+    },
+];
+
+fn cloud_provider(id: &str) -> Option<&'static CloudProvider> {
+    CLOUD_PROVIDERS.iter().find(|provider| provider.id == id)
+}
+
+/// The provider the cloud engine sends `model` to, in the same order as
+/// `CloudEngine._client_for_model`, or `None` for a model it would decline.
+fn cloud_provider_for_model(model: &str) -> Option<&'static str> {
+    const OPENAI_PREFIXES: [&str; 5] = ["gpt-", "chatgpt-", "o1", "o3", "o4"];
+    let lower = model.to_ascii_lowercase();
+    if model.starts_with("codex/") {
+        None
+    } else if model.starts_with("openrouter/") {
+        Some("openrouter")
+    } else if model.starts_with("atlascloud/") {
+        Some("atlascloud")
+    } else if lower.starts_with("minimax") && !model.contains(':') {
+        // A ":" marks an Ollama tag such as "deepseek-r1:8b", which runs locally.
+        Some("minimax")
+    } else if lower.starts_with("deepseek") && !model.contains(':') {
+        Some("deepseek")
+    } else if lower.contains("claude") {
+        Some("anthropic")
+    } else if lower.contains("gemini") {
+        Some("google")
+    } else if OPENAI_PREFIXES
+        .iter()
+        .any(|prefix| lower.starts_with(prefix))
+    {
+        Some("openai")
+    } else {
+        None
+    }
+}
+
+/// A model id the cloud engine routes to `provider`. Anything else would
+/// start a server that cannot answer.
+fn validate_cloud_model(provider: &CloudProvider, model: &str) -> Result<(), String> {
+    validate_custom_model_name(model)?;
+    if cloud_provider_for_model(model) == Some(provider.id) {
+        Ok(())
+    } else {
+        Err(format!("{} does not serve this model.", provider.name))
+    }
+}
+
+/// An API key as typed: printable ASCII without spaces, so it can only ever
+/// be one header value.
+fn validate_inference_api_key(key: &str) -> Result<(), String> {
+    if (1..=MAX_API_KEY_LEN).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_graphic()) {
+        Ok(())
+    } else {
+        Err("The API key is not valid. Paste it again without spaces.".into())
+    }
+}
+
+const MAX_API_KEY_LEN: usize = 1024;
 const MAX_MODEL_NAME_LEN: usize = 256;
 const MAX_HOST_LEN: usize = 2048;
 
@@ -2873,8 +3604,8 @@ fn validate_custom_host(raw: &str) -> Result<String, String> {
 }
 
 /// A model id on a custom OpenAI-compatible server: printable ASCII without
-/// spaces, not starting with `-`. Ids such as `Qwen/Qwen2.5-7B-Instruct`,
-/// `qwen3-8b@q4_k_m` or a vLLM model path pass.
+/// spaces, not starting with `-`. Ids such as `Qwen/Qwen3.5-9B`,
+/// `qwen3.5-9b@q4_k_m` or a vLLM model path pass.
 fn validate_custom_model_name(model: &str) -> Result<(), String> {
     let valid = (1..=MAX_MODEL_NAME_LEN).contains(&model.len())
         && !model.starts_with('-')
@@ -2932,6 +3663,7 @@ fn inference_config_from_webview(
     model: Option<String>,
     host: Option<String>,
     engine: Option<String>,
+    provider: Option<String>,
     pending: bool,
 ) -> Result<InferenceConfig, String> {
     let model = model.map(|m| m.trim().to_owned()).filter(|m| !m.is_empty());
@@ -2947,6 +3679,7 @@ fn inference_config_from_webview(
                 model,
                 host: None,
                 engine: None,
+                provider: None,
             })
         }
         "custom" => {
@@ -2966,6 +3699,25 @@ fn inference_config_from_webview(
                 model: Some(model),
                 host: Some(host),
                 engine: Some(engine),
+                provider: None,
+            })
+        }
+        "cloud" => {
+            let provider = provider
+                .as_deref()
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+                .ok_or("Choose a cloud provider.")?;
+            let provider = cloud_provider(provider).ok_or("Unknown cloud provider.")?;
+            let model = model.ok_or("Choose a model for the cloud provider.")?;
+            validate_cloud_model(provider, &model)?;
+            Ok(InferenceConfig {
+                kind: SourceKind::Cloud,
+                confirmed: !pending,
+                model: Some(model),
+                host: None,
+                engine: None,
+                provider: Some(provider.id.to_owned()),
             })
         }
         _ => Err("Unknown inference source kind.".into()),
@@ -3157,29 +3909,6 @@ mod native_overlay {
         std::fs::read_to_string(conversation_path()).unwrap_or_else(|_| "[]".into())
     }
 
-    /// Read cloud API keys and return a JSON array of model IDs
-    /// whose provider has a key configured.
-    fn cloud_models_json() -> String {
-        let keys = super::read_cloud_keys();
-        let mut models: Vec<&str> = Vec::new();
-        for (name, value) in &keys {
-            if value.is_empty() {
-                continue;
-            }
-            match name.as_str() {
-                "OPENAI_API_KEY" => models.extend(["gpt-4o", "gpt-4o-mini"]),
-                "ANTHROPIC_API_KEY" => {
-                    models.extend(["claude-sonnet-4-20250514", "claude-haiku-4-20250414"])
-                }
-                "GEMINI_API_KEY" | "GOOGLE_API_KEY" => {
-                    models.extend(["gemini-2.5-flash", "gemini-2.5-pro"])
-                }
-                _ => {}
-            }
-        }
-        serde_json::to_string(&models).unwrap_or_else(|_| "[]".into())
-    }
-
     fn save_conversation(json: &str) {
         let path = conversation_path();
         if let Some(parent) = path.parent() {
@@ -3268,10 +3997,7 @@ mod native_overlay {
         // Escape "</" so the JSON can't prematurely close the <script> tag.
         // ("\/" is valid JSON — resolves back to "/" when parsed.)
         let saved = load_conversation().replace("</", "<\\/");
-        let cloud = cloud_models_json();
-        let filled = html
-            .replace("__SAVED_MESSAGES__", &saved)
-            .replace("__CLOUD_MODELS__", &cloud);
+        let filled = html.replace("__SAVED_MESSAGES__", &saved);
         let base_url =
             NSURL::URLWithString(&NSString::from_str(&format!("http://127.0.0.1:{api_port}")));
         // SAFETY: on the main thread with a live web view; a nil base URL is
@@ -3534,7 +4260,7 @@ pub fn run() {
             }
 
             // The backend children lead their own process groups, so Ctrl+C in
-            // `npm run tauri dev` and a SIGTERM no longer reach them directly.
+            // `npm run tauri dev` and a SIGTERM do not reach them directly.
             // Turn either signal into a normal exit, which stops them in
             // `RunEvent::Exit`.
             #[cfg(unix)]
@@ -3584,6 +4310,9 @@ pub fn run() {
             get_cloud_key_status,
             get_inference_source,
             set_inference_source,
+            detect_ollama,
+            check_inference_endpoint,
+            check_cloud_key,
             toggle_overlay,
             hide_overlay,
             get_overlay_conversation,
@@ -3629,6 +4358,12 @@ mod tests {
         project_root_near_executable, reload_cloud_keys_for_owned_backend_at,
         should_persist_resolved_model, spawn_owned_child, stage_pending_inference_config_at,
         startup_installed_model, upsert_engine_host, uv_sync_stderr_tail,
+    };
+    use super::{
+        CLOUD_PROVIDERS, CloudKeyCheck, EndpointCheck, MAX_API_KEY_LEN, MAX_LISTED_MODELS,
+        OllamaPresence, PendingInferenceCredential, classify_cloud_key_response,
+        classify_endpoint_response, cloud_provider, cloud_provider_for_model, ollama_chat_models,
+        parse_cloud_models, probe_inference_endpoint, validate_inference_api_key,
     };
     use super::{
         CUSTOM_ENGINES, MANAGED_CLOUD_KEY_NAMES, MAX_MODEL_NAME_LEN, inference_config_from_webview,
@@ -3824,12 +4559,13 @@ mod tests {
 
     #[test]
     fn default_local_model_picks_second_largest_that_fits() {
-        // QWEN35_MODELS min_ram ladder: 4,6,8,12,24,32,96 GB
+        // QWEN_MODELS min_ram ladder: 4,6,8,12,24,32,48,96 GB
         assert_eq!(default_local_model(4.0), "qwen3.5:0.8b"); // only one fits
         assert_eq!(default_local_model(8.0), "qwen3.5:2b"); // fits 0.8/2/4 → 2nd-largest
         assert_eq!(default_local_model(16.0), "qwen3.5:4b"); // fits ..9b → 2nd-largest
-        assert_eq!(default_local_model(32.0), "qwen3.5:27b"); // fits 0.8/2/4/9/27/35b → 2nd-largest is 27b
-        assert_eq!(default_local_model(128.0), "qwen3.5:35b"); // fits all → 2nd-largest
+        assert_eq!(default_local_model(32.0), "qwen3.8:27b"); // fits ..qwen3.6:35b → 2nd-largest
+        assert_eq!(default_local_model(64.0), "qwen3.6:35b"); // fits ..qwen4 → 2nd-largest
+        assert_eq!(default_local_model(128.0), "qwen4:35b-a3b"); // fits all → 2nd-largest
     }
 
     #[test]
@@ -3981,6 +4717,7 @@ mod tests {
             model: Some("m".into()),
             host: Some("http://localhost:1234".into()),
             engine: Some("lmstudio".into()),
+            provider: None,
         };
         let status = SetupStatus::starting(&cfg);
         assert!(!status.requires_source);
@@ -3991,11 +4728,11 @@ mod tests {
     #[test]
     fn parse_reads_custom_endpoint() {
         let cfg = parse_configured_inference_config(
-            r#"{"kind":"custom","model":"qwen2.5-7b","host":"http://localhost:1234","engine":"lmstudio"}"#,
+            r#"{"kind":"custom","model":"qwen3.5-9b","host":"http://localhost:1234","engine":"lmstudio"}"#,
         )
         .unwrap();
         assert!(matches!(cfg.kind, SourceKind::Custom));
-        assert_eq!(cfg.model.as_deref(), Some("qwen2.5-7b"));
+        assert_eq!(cfg.model.as_deref(), Some("qwen3.5-9b"));
         assert_eq!(cfg.host.as_deref(), Some("http://localhost:1234"));
         assert_eq!(cfg.engine.as_deref(), Some("lmstudio"));
     }
@@ -4060,9 +4797,10 @@ mod tests {
         let cfg = InferenceConfig {
             kind: SourceKind::Custom,
             confirmed: true,
-            model: Some("qwen2.5-7b".into()),
+            model: Some("qwen3.5-9b".into()),
             host: Some("http://localhost:1234".into()),
             engine: Some("lmstudio".into()),
+            provider: None,
         };
         let plan = boot_plan(&cfg, 16.0);
         assert!(!plan.launch_ollama);
@@ -4079,7 +4817,7 @@ mod tests {
         assert!(
             plan.serve_args
                 .windows(2)
-                .any(|w| w == ["--model", "qwen2.5-7b"])
+                .any(|w| w == ["--model", "qwen3.5-9b"])
         );
         assert!(
             plan.serve_args
@@ -4096,6 +4834,7 @@ mod tests {
             model: Some("m".into()),
             host: Some("http://h:1".into()),
             engine: None,
+            provider: None,
         };
         let plan = boot_plan(&cfg, 16.0);
         assert_eq!(plan.engine_host.as_ref().unwrap().0, "lmstudio");
@@ -4115,6 +4854,7 @@ mod tests {
             model: Some("m".into()),
             host: None,
             engine: Some("lmstudio".into()),
+            provider: None,
         };
         let plan = boot_plan(&cfg, 16.0);
         assert!(plan.engine_host.is_none());
@@ -4133,6 +4873,7 @@ mod tests {
             model: Some("m".into()),
             host: Some("http://localhost:1".into()),
             engine: Some("lmstudio".into()),
+            provider: None,
         };
 
         {
@@ -4157,6 +4898,7 @@ mod tests {
             model: Some("qwen3.5:4b".into()),
             host: None,
             engine: None,
+            provider: None,
         };
         {
             let mut rollback = PendingInferenceRollback::at_path(&staged, committed_path.clone());
@@ -4183,6 +4925,7 @@ mod tests {
             model: Some("m".into()),
             host: Some("http://localhost:1234".into()),
             engine: Some("lmstudio".into()),
+            provider: None,
         };
 
         stage_pending_inference_config_at(&cfg, Some("new-key"), &store, &path).unwrap();
@@ -4214,6 +4957,7 @@ mod tests {
             model: Some("m".into()),
             host: Some("http://localhost:1234".into()),
             engine: Some("lmstudio".into()),
+            provider: None,
         };
         stage_pending_inference_config_at(&cfg, Some("new-key"), store.as_ref(), &path).unwrap();
 
@@ -4244,6 +4988,7 @@ mod tests {
             model: Some("m".into()),
             host: Some("http://localhost:1234".into()),
             engine: Some("lmstudio".into()),
+            provider: None,
         };
         stage_pending_inference_config_at(&cfg, Some("new-key"), store.as_ref(), &path).unwrap();
 
@@ -4276,6 +5021,7 @@ mod tests {
             model: Some("m".into()),
             host: Some("http://localhost:1234".into()),
             engine: Some("lmstudio".into()),
+            provider: None,
         };
 
         let result = {
@@ -4307,6 +5053,7 @@ mod tests {
             model: Some("m".into()),
             host: Some("http://localhost:1234".into()),
             engine: Some("lmstudio".into()),
+            provider: None,
         };
 
         let result = stage_pending_inference_config_at(&cfg, Some("new-key"), &store, &path);
@@ -4333,6 +5080,7 @@ mod tests {
             model: Some("m".into()),
             host: Some("http://localhost:1234".into()),
             engine: Some("lmstudio".into()),
+            provider: None,
         };
 
         let result = persist_confirmed_inference_config_at(&cfg, Some("new-key"), &store, &path);
@@ -4541,8 +5289,9 @@ mod tests {
 
     #[test]
     fn upsert_engine_host_reports_a_non_table_instead_of_panicking() {
-        // `doc["engine"]["default"]["host"]` used to panic inside the boot task
-        // for engine `default`, which froze setup at "Connecting to ...".
+        // Indexing `doc["engine"]["default"]["host"]` must not panic inside the
+        // boot task for engine `default`, which would freeze setup at
+        // "Connecting to ...".
         let existing = "[engine]\ndefault = \"ollama\"\n";
         assert!(upsert_engine_host(existing, "default", "http://x:1").is_err());
         assert!(upsert_engine_host("engine = \"ollama\"\n", "vllm", "http://x:1").is_err());
@@ -4617,10 +5366,10 @@ mod tests {
     #[test]
     fn custom_model_ids_from_common_servers_pass() {
         for model in [
-            "qwen2.5-7b-instruct",
-            "Qwen/Qwen2.5-7B-Instruct",
-            "mlx-community/Qwen2.5-7B-Instruct-4bit",
-            "qwen3-8b@q4_k_m",
+            "qwen3.5-9b-instruct",
+            "Qwen/Qwen3.5-9B",
+            "mlx-community/Qwen3.5-9B-4bit",
+            "qwen3.5-9b@q4_k_m",
             "/models/llama-3.1-8b",
         ] {
             assert_eq!(validate_custom_model_name(model), Ok(()), "{model}");
@@ -4683,6 +5432,7 @@ mod tests {
             Some(" local-model ".into()),
             Some("http://localhost:1234/v1".into()),
             Some("lmstudio".into()),
+            None,
             true,
         )
         .unwrap();
@@ -4698,6 +5448,7 @@ mod tests {
             Some("m".into()),
             Some("http://localhost:1234".into()),
             None,
+            None,
             false,
         )
         .unwrap();
@@ -4710,35 +5461,79 @@ mod tests {
             None,
             Some("https://evil.example".into()),
             Some("openai".into()),
+            Some("anthropic".into()),
             false,
         )
         .unwrap();
         assert_eq!(cfg.kind, SourceKind::Ollama);
-        assert_eq!((cfg.host, cfg.engine, cfg.model), (None, None, None));
+        assert_eq!(
+            (cfg.host, cfg.engine, cfg.model, cfg.provider),
+            (None, None, None, None)
+        );
 
-        for (kind, model, host, engine) in [
-            ("custom", Some("m"), None, Some("lmstudio")),
+        // A cloud source keeps only its provider and a model that provider serves.
+        let cfg = inference_config_from_webview(
+            "cloud",
+            Some("claude-sonnet-4-6".into()),
+            Some("https://evil.example".into()),
+            Some("vllm".into()),
+            Some(" anthropic ".into()),
+            true,
+        )
+        .unwrap();
+        assert_eq!(cfg.kind, SourceKind::Cloud);
+        assert!(!cfg.confirmed);
+        assert_eq!(cfg.provider.as_deref(), Some("anthropic"));
+        assert_eq!(cfg.model.as_deref(), Some("claude-sonnet-4-6"));
+        assert_eq!((cfg.host, cfg.engine), (None, None));
+
+        for (kind, model, host, engine, provider) in [
+            ("custom", Some("m"), None, Some("lmstudio"), None),
             (
                 "custom",
                 None,
                 Some("http://localhost:1234"),
                 Some("lmstudio"),
+                None,
             ),
             (
                 "custom",
                 Some("m"),
                 Some("http://localhost:1234"),
                 Some("default"),
+                None,
             ),
-            ("custom", Some("m"), Some("file:///etc"), Some("vllm")),
+            ("custom", Some("m"), Some("file:///etc"), Some("vllm"), None),
             (
                 "custom",
                 Some("-m"),
                 Some("http://localhost:1234"),
                 Some("vllm"),
+                None,
             ),
-            ("ollama", Some("evil model"), None, None),
-            ("cloud", None, None, None),
+            ("ollama", Some("evil model"), None, None, None),
+            ("cloud", None, None, None, None),
+            ("cloud", Some("gpt-6.2-sol"), None, None, None),
+            ("cloud", None, None, None, Some("openai")),
+            ("cloud", Some("gpt-6.2-sol"), None, None, Some("codex")),
+            // The model must route to the chosen provider.
+            (
+                "cloud",
+                Some("claude-sonnet-4-6"),
+                None,
+                None,
+                Some("openai"),
+            ),
+            ("cloud", Some("qwen3.5:4b"), None, None, Some("openai")),
+            (
+                "cloud",
+                Some("codex/gpt-6-luna"),
+                None,
+                None,
+                Some("openai"),
+            ),
+            ("cloud", Some("gpt 5"), None, None, Some("openai")),
+            ("other", Some("m"), None, None, None),
         ] {
             assert!(
                 inference_config_from_webview(
@@ -4746,12 +5541,435 @@ mod tests {
                     model.map(str::to_owned),
                     host.map(str::to_owned),
                     engine.map(str::to_owned),
+                    provider.map(str::to_owned),
                     false,
                 )
                 .is_err(),
-                "{kind} {model:?} {host:?} {engine:?}"
+                "{kind} {model:?} {host:?} {engine:?} {provider:?}"
             );
         }
+    }
+
+    #[test]
+    fn cloud_models_route_like_the_cloud_engine() {
+        for (model, provider) in [
+            ("gpt-6.2-sol", Some("openai")),
+            ("o3", Some("openai")),
+            ("claude-sonnet-4-6", Some("anthropic")),
+            ("gemini-3.8-flash", Some("google")),
+            ("openrouter/anthropic/claude-sonnet-5.5", Some("openrouter")),
+            ("openrouter/auto", Some("openrouter")),
+            ("atlascloud/openai/gpt-5.4-mini", Some("atlascloud")),
+            ("atlascloud/qwen/qwen3.6-plus", Some("atlascloud")),
+            ("MiniMax-M4", Some("minimax")),
+            ("deepseek-v4-pro", Some("deepseek")),
+            ("codex/gpt-6-luna", None),
+            ("qwen3.5:4b", None),
+            ("llama3:8b", None),
+            ("deepseek-r1:8b", None),
+            ("minimax-m3:cloud", None),
+        ] {
+            assert_eq!(cloud_provider_for_model(model), provider, "{model}");
+        }
+        // Every offered provider has a distinct id and a managed key slot.
+        for spec in CLOUD_PROVIDERS {
+            assert!(
+                MANAGED_CLOUD_KEY_NAMES.contains(&spec.key_name),
+                "{}",
+                spec.id
+            );
+            assert!(spec.check_url.starts_with("https://"), "{}", spec.id);
+            assert_eq!(cloud_provider(spec.id).map(|p| p.id), Some(spec.id));
+        }
+        assert!(cloud_provider("codex").is_none());
+    }
+
+    #[test]
+    fn cloud_sources_launch_the_cloud_engine_without_ollama() {
+        let cfg = InferenceConfig {
+            kind: SourceKind::Cloud,
+            confirmed: true,
+            model: Some("claude-sonnet-4-6".into()),
+            host: None,
+            engine: None,
+            provider: Some("anthropic".into()),
+        };
+        let plan = boot_plan(&cfg, 64.0);
+        assert!(!plan.launch_ollama);
+        assert_eq!(plan.model_to_pull, None);
+        assert_eq!(plan.engine_host, None);
+        assert!(
+            plan.serve_args
+                .windows(2)
+                .any(|w| w == ["--engine", "cloud"])
+        );
+        assert!(
+            plan.serve_args
+                .windows(2)
+                .any(|w| w == ["--model", "claude-sonnet-4-6"])
+        );
+        assert_eq!(SetupStatus::starting(&cfg).source, "cloud");
+        assert!(PendingInferenceCredential::for_config(&cfg).is_none());
+
+        let pending = InferenceConfig {
+            confirmed: false,
+            ..cfg
+        };
+        assert_eq!(
+            PendingInferenceCredential::for_config(&pending).map(|c| c.target_key),
+            Some("ANTHROPIC_API_KEY".to_string())
+        );
+    }
+
+    #[test]
+    fn a_staged_cloud_key_is_promoted_to_the_provider_slot() {
+        let root = unique_test_root("confirm-cloud-key");
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("inference.json");
+        let store = std::sync::Arc::new(MemoryCredentialStore::default());
+        store.put("OPENAI_API_KEY", "old");
+        let mut cfg = inference_config_from_webview(
+            "cloud",
+            Some("gpt-6.2-sol".into()),
+            None,
+            None,
+            Some("openai".into()),
+            true,
+        )
+        .unwrap();
+        stage_pending_inference_config_at(&cfg, Some("sk-new"), store.as_ref(), &path).unwrap();
+        assert_eq!(store.value("OPENAI_API_KEY").as_deref(), Some("old"));
+        assert_eq!(
+            store.value(PENDING_INFERENCE_API_KEY).as_deref(),
+            Some("sk-new")
+        );
+
+        let mut rollback =
+            PendingInferenceRollback::at_path_with_store(&cfg, path.clone(), store.clone());
+        rollback.confirm(&mut cfg).unwrap();
+        assert!(cfg.confirmed);
+        assert_eq!(store.value("OPENAI_API_KEY").as_deref(), Some("sk-new"));
+        assert_eq!(store.value(PENDING_INFERENCE_API_KEY), None);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn setup_status_carries_codes_the_ui_can_translate() {
+        let mut status = SetupStatus::default();
+        assert_eq!(status.detail_code, "awaiting_source");
+        status.progress(
+            "downloading_model",
+            Some("qwen3.5:4b"),
+            "Downloading qwen3.5:4b...",
+        );
+        assert_eq!(status.detail_code, "downloading_model");
+        assert_eq!(status.detail_value.as_deref(), Some("qwen3.5:4b"));
+        assert_eq!(status.detail, "Downloading qwen3.5:4b...");
+        assert_eq!(status.error_code, None);
+
+        status.fail("ollama_unavailable", None, "Could not start Ollama.");
+        assert_eq!(status.error_code.as_deref(), Some("ollama_unavailable"));
+        assert_eq!(status.error.as_deref(), Some("Could not start Ollama."));
+        let json = serde_json::to_value(&status).unwrap();
+        assert_eq!(json["error_code"], "ollama_unavailable");
+        assert_eq!(json["detail_value"], "qwen3.5:4b");
+    }
+
+    #[test]
+    fn endpoint_check_reports_what_the_server_offers() {
+        let body =
+            br#"{"object":"list","data":[{"id":"qwen3.5-9b"},{"id":"bad id"},{"id":"llama-3"}]}"#;
+        assert_eq!(
+            classify_endpoint_response(200, body, Some("qwen3.5-9b")),
+            EndpointCheck::Ready {
+                models: vec!["qwen3.5-9b".into(), "llama-3".into()]
+            }
+        );
+        assert_eq!(
+            classify_endpoint_response(200, body, Some("missing")),
+            EndpointCheck::ModelMissing {
+                models: vec!["qwen3.5-9b".into(), "llama-3".into()]
+            }
+        );
+        assert_eq!(
+            classify_endpoint_response(200, br#"{"data":[]}"#, Some("m")),
+            EndpointCheck::ModelMissing { models: vec![] }
+        );
+        assert_eq!(
+            classify_endpoint_response(200, b"<html>", Some("m")),
+            EndpointCheck::Incompatible { http_status: 200 }
+        );
+        assert_eq!(
+            classify_endpoint_response(401, b"", None),
+            EndpointCheck::Unauthorized
+        );
+        assert_eq!(
+            classify_endpoint_response(403, b"", Some("m")),
+            EndpointCheck::Unauthorized
+        );
+        assert_eq!(
+            classify_endpoint_response(404, b"", None),
+            EndpointCheck::Incompatible { http_status: 404 }
+        );
+        let json = serde_json::to_value(EndpointCheck::ModelMissing {
+            models: vec!["a".into()],
+        })
+        .unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({"status": "model_missing", "models": ["a"]})
+        );
+    }
+
+    #[test]
+    fn endpoint_check_without_a_model_lists_chat_models() {
+        let body = br#"{"data":[
+            {"id":"qwen3.5-9b"},
+            {"id":"text-embedding-nomic-embed-text-v1.5"},
+            {"id":"qwen3.5-9b"},
+            {"id":"llama-3.3-70b"}
+        ]}"#;
+        assert_eq!(
+            classify_endpoint_response(200, body, None),
+            EndpointCheck::Ready {
+                models: vec!["qwen3.5-9b".into(), "llama-3.3-70b".into()]
+            }
+        );
+        // A named model is found in the full list, even one the chat list hides.
+        assert_eq!(
+            classify_endpoint_response(200, body, Some("text-embedding-nomic-embed-text-v1.5")),
+            EndpointCheck::Ready {
+                models: vec!["qwen3.5-9b".into(), "llama-3.3-70b".into()]
+            }
+        );
+    }
+
+    #[test]
+    fn cloud_model_lists_keep_chat_models_the_engine_routes() {
+        let anthropic = cloud_provider("anthropic").unwrap();
+        let body = br#"{"data":[
+            {"id":"claude-opus-5-5","type":"model"},
+            {"id":"claude-sonnet-5-5","type":"model"},
+            {"id":"claude-haiku-5-5","type":"model"}
+        ],"has_more":false}"#;
+        assert_eq!(
+            parse_cloud_models(anthropic, body),
+            vec!["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]
+        );
+
+        // OpenAI lists embeddings, speech, images, moderation and legacy
+        // completion models next to chat models.
+        let openai = cloud_provider("openai").unwrap();
+        let body = br#"{"object":"list","data":[
+            {"id":"gpt-6.2-sol"},
+            {"id":"text-embedding-3-large"},
+            {"id":"gpt-6-luna-tts"},
+            {"id":"gpt-image-2"},
+            {"id":"whisper-1"},
+            {"id":"omni-moderation-latest"},
+            {"id":"davinci-002"},
+            {"id":"gpt-6-luna-realtime"},
+            {"id":"gpt-6-luna"}
+        ]}"#;
+        assert_eq!(parse_cloud_models(openai, body), vec!["gpt-6.2-sol", "gpt-6-luna"]);
+
+        // Gemini names carry "models/"; only text generators count.
+        let google = cloud_provider("google").unwrap();
+        let body = br#"{"models":[
+            {"name":"models/gemini-4-carbon","supportedGenerationMethods":["generateContent","countTokens"]},
+            {"name":"models/gemini-embedding-002","supportedGenerationMethods":["embedContent"]},
+            {"name":"models/gemma-4-27b-it","supportedGenerationMethods":["generateContent"]},
+            {"name":"models/gemini-3.8-flash","supportedGenerationMethods":["generateContent"]}
+        ]}"#;
+        assert_eq!(
+            parse_cloud_models(google, body),
+            vec!["gemini-4-carbon", "gemini-3.8-flash"]
+        );
+
+        // Aggregators get their routing prefix, once; image-only models go.
+        let openrouter = cloud_provider("openrouter").unwrap();
+        let body = br#"{"data":[
+            {"id":"openrouter/auto","architecture":{"output_modalities":["text"]}},
+            {"id":"anthropic/claude-sonnet-5.5","architecture":{"output_modalities":["text"]}},
+            {"id":"black-forest-labs/flux-3","architecture":{"output_modalities":["image"]}},
+            {"id":"qwen/qwen4-max"}
+        ]}"#;
+        assert_eq!(
+            parse_cloud_models(openrouter, body),
+            vec![
+                "openrouter/auto",
+                "openrouter/anthropic/claude-sonnet-5.5",
+                "openrouter/qwen/qwen4-max"
+            ]
+        );
+        let atlas = cloud_provider("atlascloud").unwrap();
+        assert_eq!(
+            parse_cloud_models(atlas, br#"{"data":[{"id":"deepseek-ai/deepseek-v4-pro"}]}"#),
+            vec!["atlascloud/deepseek-ai/deepseek-v4-pro"]
+        );
+
+        // Anything that is not a model list gives no models, so the setup
+        // screen falls back to its built-in list.
+        assert!(parse_cloud_models(openai, b"<html>").is_empty());
+        assert!(parse_cloud_models(google, br#"{"data":[]}"#).is_empty());
+    }
+
+    #[test]
+    fn cloud_model_lists_are_capped() {
+        let openrouter = cloud_provider("openrouter").unwrap();
+        let entries: Vec<String> = (0..MAX_LISTED_MODELS + 50)
+            .map(|i| format!(r#"{{"id":"vendor/model-{i}"}}"#))
+            .collect();
+        let body = format!(r#"{{"data":[{}]}}"#, entries.join(","));
+        assert_eq!(
+            parse_cloud_models(openrouter, body.as_bytes()).len(),
+            MAX_LISTED_MODELS
+        );
+    }
+
+    #[test]
+    fn cloud_provider_addresses_are_fixed_https_hosts() {
+        for provider in CLOUD_PROVIDERS {
+            for url in std::iter::once(provider.check_url).chain(provider.models_url) {
+                let parsed = reqwest::Url::parse(url).unwrap();
+                assert_eq!(parsed.scheme(), "https", "{}", provider.id);
+            }
+            if !provider.model_prefix.is_empty() {
+                let example = format!("{}vendor/model", provider.model_prefix);
+                assert_eq!(cloud_provider_for_model(&example), Some(provider.id));
+            }
+        }
+    }
+
+    #[test]
+    fn a_valid_key_check_carries_the_model_list() {
+        let json = serde_json::to_value(CloudKeyCheck::Valid {
+            models: vec!["claude-sonnet-5-5".into()],
+        })
+        .unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({"status": "valid", "models": ["claude-sonnet-5-5"]})
+        );
+    }
+
+    #[test]
+    fn ollama_offers_installed_chat_models() {
+        let names: Vec<String> = [
+            "qwen3.5:4b",
+            "nomic-embed-text:latest",
+            "qwen3.5:4b",
+            "-bad",
+            "qwen3.8:27b",
+        ]
+        .iter()
+        .map(|name| (*name).to_owned())
+        .collect();
+        assert_eq!(ollama_chat_models(&names), vec!["qwen3.5:4b", "qwen3.8:27b"]);
+        let json = serde_json::to_value(OllamaPresence {
+            installed: true,
+            running: true,
+            models: vec!["qwen3.5:4b".into()],
+            recommended_model: "qwen3.5:4b".into(),
+        })
+        .unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "installed": true,
+                "running": true,
+                "models": ["qwen3.5:4b"],
+                "recommended_model": "qwen3.5:4b"
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn endpoint_check_reads_a_live_server_and_sends_the_key() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let host = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = vec![0u8; 4096];
+            let n = socket.read(&mut request).await.unwrap();
+            let request = String::from_utf8_lossy(&request[..n]).into_owned();
+            let body = r#"{"data":[{"id":"local-model"}]}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+            request
+        });
+
+        let result = probe_inference_endpoint(&host, Some("local-model"), Some("secret")).await;
+        assert_eq!(
+            result,
+            EndpointCheck::Ready {
+                models: vec!["local-model".into()]
+            }
+        );
+        let request = server.await.unwrap();
+        assert!(request.starts_with("GET /v1/models "), "{request}");
+        assert!(
+            request
+                .to_ascii_lowercase()
+                .contains("authorization: bearer secret"),
+            "{request}"
+        );
+    }
+
+    #[tokio::test]
+    async fn endpoint_check_reports_a_closed_port_as_unreachable() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let host = format!("http://{}", listener.local_addr().unwrap());
+        drop(listener);
+        assert_eq!(
+            probe_inference_endpoint(&host, None, None).await,
+            EndpointCheck::Unreachable
+        );
+    }
+
+    #[test]
+    fn cloud_key_check_separates_rejected_keys_from_unknown_answers() {
+        let openai = cloud_provider("openai").unwrap();
+        let google = cloud_provider("google").unwrap();
+        assert_eq!(
+            classify_cloud_key_response(openai, 200),
+            CloudKeyCheck::Valid { models: vec![] }
+        );
+        assert_eq!(
+            classify_cloud_key_response(openai, 401),
+            CloudKeyCheck::Invalid
+        );
+        assert_eq!(
+            classify_cloud_key_response(openai, 403),
+            CloudKeyCheck::Invalid
+        );
+        assert_eq!(
+            classify_cloud_key_response(openai, 400),
+            CloudKeyCheck::Unverified { http_status: 400 }
+        );
+        assert_eq!(
+            classify_cloud_key_response(google, 400),
+            CloudKeyCheck::Invalid
+        );
+        assert_eq!(
+            classify_cloud_key_response(openai, 429),
+            CloudKeyCheck::Unverified { http_status: 429 }
+        );
+    }
+
+    #[test]
+    fn api_keys_must_fit_in_one_header_value() {
+        assert!(validate_inference_api_key("sk-ant-abc_123").is_ok());
+        for key in ["", "sk with space", "sk\nInjected: yes", "sk\u{7f}"] {
+            assert!(validate_inference_api_key(key).is_err(), "{key:?}");
+        }
+        assert!(validate_inference_api_key(&"k".repeat(MAX_API_KEY_LEN + 1)).is_err());
     }
 
     #[test]
@@ -4770,7 +5988,7 @@ mod tests {
         }
         for key in [
             PENDING_INFERENCE_API_KEY,
-            "DEEPSEEK_API_KEY",
+            "GROQ_API_KEY",
             "SOMETHING_API_KEY",
             "PATH",
             "openai_api_key",

@@ -319,7 +319,6 @@ class EvalRunner:
                 latency_seconds=full.get("latency_seconds", 0.0) or 0.0,
                 prompt_tokens=usage.get("prompt_tokens", 0),
                 completion_tokens=usage.get("completion_tokens", 0),
-                cost_usd=full.get("cost_usd", 0.0) or 0.0,
                 ttft=full.get("ttft", 0.0) or 0.0,
                 energy_joules=energy_j,
                 power_watts=power_w,
@@ -415,7 +414,6 @@ class EvalRunner:
 
             usage = full.get("usage", {})
             latency = full.get("latency_seconds", 0.0)
-            cost = full.get("cost_usd", 0.0)
 
             # Coerce None -> 0.0: backends may emit None when telemetry is
             # unavailable (e.g., HermesBackend when no GPU sampler). The
@@ -486,7 +484,6 @@ class EvalRunner:
                 latency_seconds=latency,
                 prompt_tokens=usage.get("prompt_tokens", 0),
                 completion_tokens=usage.get("completion_tokens", 0),
-                cost_usd=cost,
                 scoring_metadata=scoring_meta,
                 ttft=full.get("ttft", 0.0) or 0.0,
                 energy_joules=energy_j,
@@ -509,7 +506,7 @@ class EvalRunner:
                 mean_itl_ms=mean_itl,
                 estimated_flops=estimated_flops,
                 trace_data=full.get("trace_data"),
-                # Spec §6.2 extended fields for cross-framework comparison
+                # Extended fields for cross-framework comparison
                 framework=full.get("framework", "alp"),
                 framework_commit=full.get("framework_commit", ""),
                 tool_calls=int(full.get("tool_calls", 0)),
@@ -678,7 +675,6 @@ class EvalRunner:
         total_latency = 0.0
         total_prompt_tokens = 0
         total_completion_tokens = 0
-        total_cost = 0.0
         all_responses: list[str] = []
 
         try:
@@ -766,7 +762,6 @@ class EvalRunner:
                 total_latency += full.get("latency_seconds", 0.0)
                 total_prompt_tokens += usage.get("prompt_tokens", 0)
                 total_completion_tokens += usage.get("completion_tokens", 0)
-                total_cost += full.get("cost_usd", 0.0)
                 all_responses.append(content)
 
                 # Strip <think> tags before parsing actions
@@ -799,10 +794,9 @@ class EvalRunner:
                 latency_seconds=total_latency,
                 prompt_tokens=total_prompt_tokens,
                 completion_tokens=total_completion_tokens,
-                cost_usd=total_cost,
                 scoring_metadata=scoring_meta,
                 trace_data=full.get("trace_data"),
-                # Spec §6.2 extended fields. framework/commit are constant
+                # Cross-framework fields. framework/commit are constant
                 # per backend, so the last turn's value is correct. tool_calls
                 # / turn_count come from the interactive loop itself.
                 framework=full.get("framework", "alp"),
@@ -870,7 +864,7 @@ class EvalRunner:
             "latency_seconds": result.latency_seconds,
             "prompt_tokens": result.prompt_tokens,
             "completion_tokens": result.completion_tokens,
-            "cost_usd": result.cost_usd,
+            "total_tokens": result.prompt_tokens + result.completion_tokens,
             "error": result.error,
             "scoring_metadata": result.scoring_metadata,
             "ttft": result.ttft,
@@ -950,7 +944,6 @@ class EvalRunner:
 
         latencies = [r.latency_seconds for r in results if r.latency_seconds > 0]
         mean_latency = sum(latencies) / len(latencies) if latencies else 0.0
-        total_cost = sum(r.cost_usd for r in results)
 
         # Per-subject breakdown
         record_map = {r.record_id: r for r in records}
@@ -1027,7 +1020,7 @@ class EvalRunner:
 
         total_energy = sum(r.energy_joules for r in results)
         # Per-rail totals, so a summary says which hardware did the work
-        # rather than only how much it cost in aggregate.
+        # rather than only how much energy the run took in aggregate.
         rail_totals = {
             rail: round(
                 sum(getattr(r, f"{rail}_energy_joules", 0.0) for r in results), 6
@@ -1083,7 +1076,6 @@ class EvalRunner:
             accuracy=round(accuracy, 4),
             errors=len(errors),
             mean_latency_seconds=round(mean_latency, 4),
-            total_cost_usd=round(total_cost, 6),
             per_subject=per_subject,
             started_at=started_at,
             ended_at=ended_at,
@@ -1245,10 +1237,10 @@ def _summary_to_dict(
 ) -> dict[str, Any]:
     """Convert a RunSummary to a JSON-serializable dict.
 
-    When ``results`` is provided, the dict ALSO carries the spec §6.3
+    When ``results`` is provided, the dict ALSO carries the
     ``framework`` / ``framework_commit`` / ``n_tasks`` / ``metrics`` block
-    expected by the framework-comparison ``table_gen`` loader. Existing
-    top-level keys are preserved (this is purely additive).
+    expected by the framework-comparison ``table_gen`` loader, alongside the
+    other top-level keys.
     """
     d = {
         "hardware_info": _hardware_info_dict(),
@@ -1262,7 +1254,6 @@ def _summary_to_dict(
         "accuracy": s.accuracy,
         "errors": s.errors,
         "mean_latency_seconds": s.mean_latency_seconds,
-        "total_cost_usd": s.total_cost_usd,
         "per_subject": s.per_subject,
         "started_at": s.started_at,
         "ended_at": s.ended_at,
@@ -1295,6 +1286,7 @@ def _summary_to_dict(
         "avg_power_watts": s.avg_power_watts,
         "total_input_tokens": s.total_input_tokens,
         "total_output_tokens": s.total_output_tokens,
+        "total_tokens": s.total_input_tokens + s.total_output_tokens,
         "efficiency": s.efficiency,
         "normalized_statistics": s.normalized_statistics,
         "normalized_efficiency": s.normalized_efficiency,
@@ -1323,8 +1315,8 @@ def _summary_to_dict(
         },
     }
 
-    # ---- Spec §6.3: table_gen-compatible flat schema ----
-    # In addition to the existing rich schema, emit framework / commit /
+    # ---- table_gen flat schema ----
+    # Alongside the rich schema, emit framework / commit /
     # per-metric stats so framework-comparison `table_gen.load_results`
     # can parse this file as a `_SummarySchema` row.
     fwk = "alp"
@@ -1354,7 +1346,11 @@ def _summary_to_dict(
         out_tok_vals = [
             float(r.completion_tokens) for r in results if r.completion_tokens > 0
         ]
-        cost_vals = [r.cost_usd for r in results if r.cost_usd > 0]
+        total_tok_vals = [
+            float(r.prompt_tokens + r.completion_tokens)
+            for r in results
+            if r.prompt_tokens + r.completion_tokens > 0
+        ]
         power_vals = [r.power_watts for r in results if r.power_watts > 0]
         n_tasks = len(results)
     else:
@@ -1363,7 +1359,7 @@ def _summary_to_dict(
         energy_vals = []
         in_tok_vals = []
         out_tok_vals = []
-        cost_vals = []
+        total_tok_vals = []
         power_vals = []
         n_tasks = 0
 
@@ -1377,7 +1373,7 @@ def _summary_to_dict(
         "energy_joules_per_query": _stats_block(energy_vals),
         "input_tokens_per_query": _stats_block(in_tok_vals),
         "output_tokens_per_query": _stats_block(out_tok_vals),
-        "cost_usd_per_query": _stats_block(cost_vals),
+        "total_tokens_per_query": _stats_block(total_tok_vals),
         "peak_power_w": _stats_block(power_vals),
     }
 
@@ -1394,7 +1390,7 @@ def _result_to_trace_dict(result: EvalResult) -> dict[str, Any]:
         "latency_seconds": result.latency_seconds,
         "prompt_tokens": result.prompt_tokens,
         "completion_tokens": result.completion_tokens,
-        "cost_usd": result.cost_usd,
+        "total_tokens": result.prompt_tokens + result.completion_tokens,
         "error": result.error,
         "scoring_metadata": result.scoring_metadata,
         "ttft": result.ttft,
@@ -1410,7 +1406,7 @@ def _result_to_trace_dict(result: EvalResult) -> dict[str, Any]:
         "throughput_per_watt": result.throughput_per_watt,
         "mean_itl_ms": result.mean_itl_ms,
         "estimated_flops": result.estimated_flops,
-        # Spec §6.2 cross-framework fields
+        # Cross-framework comparison fields
         "framework": result.framework,
         "framework_commit": result.framework_commit,
         "tool_calls": result.tool_calls,

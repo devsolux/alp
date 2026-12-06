@@ -346,7 +346,7 @@ The entrypoint is `alp` and the default command is `serve --host 0.0.0.0 --port 
 
 ```bash
 docker run -d -p 9000:9000 alp:latest \
-  serve --host 0.0.0.0 --port 9000 --engine ollama --model qwen3:8b
+  serve --host 0.0.0.0 --port 9000 --engine ollama --model qwen3.5:9b
 ```
 
 Or in Docker Compose:
@@ -355,7 +355,7 @@ Or in Docker Compose:
 services:
   alp:
     build: .
-    command: ["serve", "--host", "0.0.0.0", "--port", "9000", "--model", "qwen3:8b"]
+    command: ["serve", "--host", "0.0.0.0", "--port", "9000", "--model", "qwen3.5:9b"]
     ports:
       - "9000:9000"
 ```
@@ -375,7 +375,7 @@ services:
 After starting the Ollama container, you need to pull at least one model before the API server can serve requests:
 
 ```bash
-docker compose exec ollama ollama pull qwen3:8b
+docker compose exec ollama ollama pull qwen3.5:9b
 ```
 
 Verify models are available through the API:

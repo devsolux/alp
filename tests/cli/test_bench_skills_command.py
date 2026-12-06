@@ -1,4 +1,4 @@
-"""Tests for alp bench skills CLI command (Plan 2B)."""
+"""Tests for alp bench skills CLI command."""
 
 from __future__ import annotations
 

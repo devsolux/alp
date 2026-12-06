@@ -55,7 +55,6 @@ class ModelProfile:
     total_successes: int = 0
     avg_prompt_tokens: float = 0.0
     avg_completion_tokens: float = 0.0
-    avg_cost_usd: float = 0.0
     strengths: list[str] = field(default_factory=list)
     weaknesses: list[str] = field(default_factory=list)
 
@@ -73,7 +72,6 @@ class ModelProfile:
             total_successes=data.get("total_successes", 0),
             avg_prompt_tokens=data.get("avg_prompt_tokens", 0.0),
             avg_completion_tokens=data.get("avg_completion_tokens", 0.0),
-            avg_cost_usd=data.get("avg_cost_usd", 0.0),
             strengths=data.get("strengths", []),
             weaknesses=data.get("weaknesses", []),
         )

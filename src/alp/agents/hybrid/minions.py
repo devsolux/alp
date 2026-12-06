@@ -6,14 +6,13 @@ supervisor commits to a final answer.
 
 Two modes (``cfg["mode"]``):
 
-- ``"minion"`` — single local worker, one cloud supervisor (cheaper).
-  Default.
+- ``"minion"`` — single local worker, one cloud supervisor (fewer cloud
+  tokens). Default.
 - ``"minions"`` — parallel local workers, cloud aggregator.
 
 Hybrid harness result: ``minions-swebenchverified-qwen27b-opus-500`` =
-0.274 acc / $0.09 per task — beats baseline-cloud's 0.236 / $0.95 on
-**both** accuracy and cost. GAIA at n=165 ties baseline-cloud at 0.576
-acc / $0.67 (vs $1.09).
+0.274 acc, above baseline-cloud's 0.236, while the local worker does most of
+the reading. GAIA at n=165 ties baseline-cloud at 0.576 acc.
 
 Requires the ``minions`` library from
 https://github.com/HazyResearch/minions installed in the same env (e.g.
@@ -23,9 +22,9 @@ on ``run()``.
 
 Compatibility patches applied at first ``run()`` (idempotent):
 
-- Strip ``temperature`` for Opus 4.7+ (rejected with 400).
-- Inject server-side ``output_config`` JSON schema on supervisor turns
-  so Opus replies in the shape Minions's parser expects (per-turn schema
+- Strip ``temperature`` for Claude models (rejected with 400).
+- Inject server-side ``output_config`` JSON schema on Claude supervisor
+  turns so the model replies in the shape Minions's parser expects (per-turn schema
   picked by sniffing the prompt for ``"decision": "provide_final_answer"``).
 - Replace Minions's ``_extract_json`` with a wrapper that short-circuits
   when the response is already valid JSON.
@@ -45,16 +44,16 @@ from typing import Any
 
 from alp.agents._stubs import AgentContext
 from alp.agents.hybrid._base import (
-    WEB_SEARCH_COST_PER_CALL,
     LocalCloudAgent,
+    TokenUsage,
     build_web_search_tool,
     tavily_search_context,
     web_search_cfg,
 )
+from alp.agents.hybrid._model_quirks import NO_TEMP_PREFIXES, default_max_output_tokens
 from alp.agents.hybrid._openai_retry import (
     patch_openai_globally as _patch_openai_globally,
 )
-from alp.agents.hybrid._prices import NO_TEMP_PREFIXES, default_max_output_tokens
 from alp.agents.hybrid.mini_swe_agent import run_swe_agent_loop
 from alp.core.registry import AgentRegistry
 
@@ -229,12 +228,12 @@ def _patch_anthropic_globally() -> None:
 
 
 def _patch_gemini_client_usage() -> None:
-    """Patch vendored ``GeminiClient.schat`` for Gemini 2.5 quirks.
+    """Patch vendored ``GeminiClient.schat`` for Gemini thinking-model quirks.
 
     Two issues in the upstream client:
 
     1. ``response.usage_metadata.candidates_token_count`` is sometimes ``None``
-       (empty / thinking-only responses on 2.5 Pro), and the upstream code
+       (empty / thinking-only responses), and the upstream code
        does ``total_token_count - candidates_token_count`` raw → ``TypeError``.
 
     2. ``response.text`` raises if the model only emitted a non-text part
@@ -360,6 +359,10 @@ def _apply_patches_once() -> None:
 # ---------- Pre-fetch helper (GAIA only) ----------
 
 
+def _empty_prefetch() -> dict[str, Any]:
+    return {"text": "", "tokens_in": 0, "tokens_out": 0, "n_searches": 0}
+
+
 def _prefetch_context(
     question: str,
     cloud_endpoint: str,
@@ -371,28 +374,21 @@ def _prefetch_context(
     """Use Anthropic web_search to fetch real source material the worker can read.
 
     Minions's premise is "worker reads a doc, asks cloud for help" — but GAIA
-    tasks ship with no doc, so we synthesize one by having Opus do an actual
+    tasks ship with no doc, so we synthesize one by having the cloud model do an actual
     web search first and dump the results back as the worker's context.
 
-    Returns {text, tokens, cost_usd, n_searches}. On any failure: empty text
-    and zeros — the protocol still runs.
+    Returns {text, tokens_in, tokens_out, n_searches}; the token counts are
+    the cloud search call's prompt and completion tokens (0 for Tavily). On
+    any failure: empty text and zeros — the protocol still runs.
     """
-    out: dict[str, Any] = {
-        "text": "",
-        "tokens": 0,
-        "cost_usd": 0.0,
-        "n_searches": 0,
-    }
+    out: dict[str, Any] = _empty_prefetch()
     if search_backend == "tavily":
         try:
             res = tavily_search_context(question, max_results=tavily_max_results)
             out.update(
                 text=res["text"],
-                cost_usd=float(res["cost_usd"]),
                 n_searches=int(res["n_searches"]),
-                tokens=0,
                 engine=res.get("engine"),
-                credits=res.get("credits"),
             )
             if res.get("error"):
                 out["error"] = res["error"]
@@ -416,13 +412,10 @@ def _prefetch_context(
             tools=[build_web_search_tool(max_uses)],
             tool_choice={"type": "any"},
         )
-        from alp.agents.hybrid._prices import cost as _cost_usd
-
         out.update(
             text=text,
-            tokens=p + c,
-            cost_usd=_cost_usd(cloud_model, p, c)
-            + n_searches * WEB_SEARCH_COST_PER_CALL,
+            tokens_in=p,
+            tokens_out=c,
             n_searches=n_searches,
         )
     except Exception as e:
@@ -497,13 +490,7 @@ class MinionsAgent(LocalCloudAgent):
             operation=operation,
         )
         if not authorization.success:
-            return {
-                "text": "",
-                "tokens": 0,
-                "cost_usd": 0.0,
-                "n_searches": 0,
-                "error": authorization.content,
-            }
+            return {**_empty_prefetch(), "error": authorization.content}
         return _prefetch_context(
             question,
             self._cloud_endpoint,
@@ -595,7 +582,7 @@ class MinionsAgent(LocalCloudAgent):
                 max_tokens=cloud_max_tokens,
             )
         elif self._cloud_endpoint == "anthropic":
-            # Temperature stripping is handled by the global patch above for Opus 4.7+.
+            # The global patch above strips temperature for Claude models.
             cloud_client = AnthropicClient(
                 model_name=self._cloud_model,
                 temperature=0.0,
@@ -632,12 +619,7 @@ class MinionsAgent(LocalCloudAgent):
         #   - omitted          → prefetch ON (default for minions GAIA)
         #   - enabled = false  → prefetch OFF
         #   - enabled = true   → prefetch ON (honors max_uses)
-        prefetch: dict[str, Any] = {
-            "text": "",
-            "tokens": 0,
-            "cost_usd": 0.0,
-            "n_searches": 0,
-        }
+        prefetch: dict[str, Any] = _empty_prefetch()
         ws_block = (
             cfg.get("web_search") if isinstance(cfg.get("web_search"), dict) else None
         )
@@ -662,8 +644,8 @@ class MinionsAgent(LocalCloudAgent):
                 {
                     "kind": "minions_prefetch",
                     "n_searches": prefetch["n_searches"],
-                    "tokens": prefetch["tokens"],
-                    "cost_usd": prefetch["cost_usd"],
+                    "tokens_in": prefetch["tokens_in"],
+                    "tokens_out": prefetch["tokens_out"],
                     "text": prefetch["text"],
                     "error": prefetch.get("error"),
                 }
@@ -698,10 +680,12 @@ class MinionsAgent(LocalCloudAgent):
         rp = getattr(remote_usage, "prompt_tokens", 0)
         rc = getattr(remote_usage, "completion_tokens", 0)
 
+        usage = TokenUsage()
+        usage.add_local(lp, lc)
+        usage.add_cloud(rp, rc)
+        usage.add_cloud(prefetch["tokens_in"], prefetch["tokens_out"])
         meta = {
-            "tokens_local": lp + lc,
-            "tokens_cloud": (rp + rc) + prefetch["tokens"],
-            "cost_usd": self.cost_usd(self._cloud_model, rp, rc) + prefetch["cost_usd"],
+            **usage.as_metadata(),
             "turns": cfg.get("max_rounds", 3),
             "web_search_uses": prefetch["n_searches"],
             # GAIA: only countable tool surface is the prefetch web_search.
@@ -715,8 +699,8 @@ class MinionsAgent(LocalCloudAgent):
                 "log_file": out.get("log_file"),
                 "prefetch": {
                     "n_searches": prefetch["n_searches"],
-                    "tokens": prefetch["tokens"],
-                    "cost_usd": prefetch["cost_usd"],
+                    "tokens_in": prefetch["tokens_in"],
+                    "tokens_out": prefetch["tokens_out"],
                     "chars": len(prefetch["text"]),
                     "error": prefetch.get("error"),
                 },
@@ -758,7 +742,6 @@ class MinionsAgent(LocalCloudAgent):
                 "tokens_out": p_out,
             }
         )
-        supervisor_cost = self.cost_usd(self._cloud_model, p_in, p_out)
 
         # 2. Local worker runs mini-SWE-agent with the plan as context.
         worker_prompt = (
@@ -781,10 +764,11 @@ class MinionsAgent(LocalCloudAgent):
             trace_prefix="minions_worker",
         )
 
+        usage = TokenUsage()
+        usage.add_cloud(p_in, p_out)
+        usage.add_local(out["tokens_in"], out["tokens_out"])
         meta = {
-            "tokens_local": out["tokens_in"] + out["tokens_out"],
-            "tokens_cloud": p_in + p_out,
-            "cost_usd": supervisor_cost,
+            **usage.as_metadata(),
             "turns": 1 + out["turns"],
             # SWE: only the worker invokes tools (bash); supervisor is text-only.
             "tool_calls": int(out["turns"]),

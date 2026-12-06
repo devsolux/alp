@@ -23,15 +23,7 @@ def test_solo_target_dataclass():
     assert t.pearld_rpc_url == "http://localhost:44107"
 
 
-def test_pool_target_dataclass():
-    from alp.mining._stubs import PoolTarget
-
-    t = PoolTarget(url="https://pool.example/submit", worker_id="rig01")
-    assert t.url == "https://pool.example/submit"
-    assert t.worker_id == "rig01"
-
-
-def test_mining_config_v1_defaults():
+def test_mining_config_defaults():
     from alp.mining._stubs import MiningConfig, SoloTarget
 
     cfg = MiningConfig(
@@ -39,19 +31,16 @@ def test_mining_config_v1_defaults():
         wallet_address="prl1qexample",
         submit_target=SoloTarget(pearld_rpc_url="http://localhost:44107"),
     )
-    assert cfg.fee_bps == 0
-    assert cfg.fee_payout_address is None
     assert cfg.extra == {}
 
 
-def test_mining_stats_v1_defaults():
+def test_mining_stats_defaults():
     from alp.mining._stubs import MiningStats
 
     s = MiningStats(provider_id="vllm-pearl")
     assert s.shares_submitted == 0
     assert s.shares_accepted == 0
-    assert s.fees_owed == 0
-    assert s.payout_target == "solo"
+    assert s.last_error is None
 
 
 def test_mining_provider_is_abstract():

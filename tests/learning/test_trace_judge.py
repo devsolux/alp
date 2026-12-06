@@ -69,7 +69,7 @@ def _make_trace(**overrides) -> Trace:
         trace_id="trace-001",
         query="What is 2+2?",
         agent="orchestrator",
-        model="qwen3:8b",
+        model="qwen3.5:9b",
         result="The answer is 4.",
     )
     defaults.update(overrides)

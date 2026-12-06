@@ -23,7 +23,6 @@ def _make_record(
     prompt_tokens: int = 10,
     completion_tokens: int = 5,
     latency: float = 1.0,
-    cost: float = 0.001,
     ts: float | None = None,
 ) -> TelemetryRecord:
     return TelemetryRecord(
@@ -34,7 +33,6 @@ def _make_record(
         completion_tokens=completion_tokens,
         total_tokens=prompt_tokens + completion_tokens,
         latency_seconds=latency,
-        cost_usd=cost,
     )
 
 
@@ -69,7 +67,8 @@ class TestTelemetryAggregator:
         s = agg.summary()
         assert s.total_calls == 0
         assert s.total_tokens == 0
-        assert s.total_cost == 0.0
+        assert s.total_prompt_tokens == 0
+        assert s.total_completion_tokens == 0
         agg.close()
 
     def test_record_count(self, tmp_path: Path) -> None:
@@ -144,14 +143,15 @@ class TestTelemetryAggregator:
         agg = _setup(
             tmp_path,
             [
-                _make_record(prompt_tokens=10, completion_tokens=5, cost=0.001),
-                _make_record(prompt_tokens=20, completion_tokens=10, cost=0.002),
+                _make_record(prompt_tokens=10, completion_tokens=5),
+                _make_record(prompt_tokens=20, completion_tokens=10),
             ],
         )
         s = agg.summary()
         assert s.total_calls == 2
         assert s.total_tokens == 45  # (10+5) + (20+10)
-        assert s.total_cost == pytest.approx(0.003)
+        assert s.total_prompt_tokens == 30
+        assert s.total_completion_tokens == 15
         agg.close()
 
     def test_summary_includes_sub_stats(self, tmp_path: Path) -> None:
@@ -263,61 +263,3 @@ class TestDataclassDefaults:
         assert a.total_calls == 0
         assert a.per_model == []
         assert a.per_engine == []
-
-
-# ---------------------------------------------------------------------------
-# Token-counting-version filter
-# ---------------------------------------------------------------------------
-
-
-class TestMethodologyFilter:
-    """When the aggregator is asked to honour the methodology version
-    (the savings route does), rows without the per-record version stamp
-    are excluded. Dashboard callers leave the flag off so they still see
-    every stored row."""
-
-    def test_default_includes_unversioned_rows(self, tmp_path: Path) -> None:
-        from alp.core.types import TOKEN_COUNTING_VERSION
-
-        unversioned = _make_record(model_id="m1")
-        unversioned.token_counting_version = None  # row without a version stamp
-        current = _make_record(model_id="m1")
-        current.token_counting_version = TOKEN_COUNTING_VERSION
-
-        agg = _setup(tmp_path, [unversioned, current])
-        stats = agg.per_model_stats()  # default: include everything
-        assert len(stats) == 1
-        assert stats[0].call_count == 2
-        agg.close()
-
-    def test_methodology_filter_drops_unversioned_rows(self, tmp_path: Path) -> None:
-        from alp.core.types import TOKEN_COUNTING_VERSION
-
-        unversioned = _make_record(model_id="m1")
-        unversioned.token_counting_version = None
-        current = _make_record(model_id="m1")
-        current.token_counting_version = TOKEN_COUNTING_VERSION
-
-        agg = _setup(tmp_path, [unversioned, current])
-        stats = agg.per_model_stats(current_methodology_only=True)
-        assert len(stats) == 1
-        # Only the current-version row counts toward the savings sum.
-        assert stats[0].call_count == 1
-        agg.close()
-
-    def test_methodology_filter_drops_unversioned_in_summary(
-        self, tmp_path: Path
-    ) -> None:
-        from alp.core.types import TOKEN_COUNTING_VERSION
-
-        unversioned = _make_record(model_id="m1", completion_tokens=99)
-        unversioned.token_counting_version = None
-        current = _make_record(model_id="m1", completion_tokens=7)
-        current.token_counting_version = TOKEN_COUNTING_VERSION
-
-        agg = _setup(tmp_path, [unversioned, current])
-        summary = agg.summary(current_methodology_only=True)
-        # 99-token unversioned row excluded; only the 7-completion-token current
-        # row contributes to total_tokens.
-        assert sum(m.completion_tokens for m in summary.per_model) == 7
-        agg.close()

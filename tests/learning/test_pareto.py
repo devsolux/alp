@@ -21,7 +21,7 @@ def _make_trial(
     trial_id: str,
     accuracy: float = 0.0,
     latency: float = 0.0,
-    cost: float = 0.0,
+    tokens: int = 0,
     energy: float = 0.0,
 ) -> TrialResult:
     """Build a minimal TrialResult with the given scalar metrics."""
@@ -30,7 +30,7 @@ def _make_trial(
         config=TrialConfig(trial_id=trial_id),
         accuracy=accuracy,
         mean_latency_seconds=latency,
-        total_cost_usd=cost,
+        total_tokens=tokens,
         total_energy_joules=energy,
     )
 
@@ -39,7 +39,7 @@ def _make_trial_with_summary(
     trial_id: str,
     accuracy: float = 0.0,
     latency: float = 0.0,
-    cost: float = 0.0,
+    tokens: int = 0,
     energy: float = 0.0,
     **summary_kwargs: Any,
 ) -> TrialResult:
@@ -61,8 +61,8 @@ def _make_trial_with_summary(
         accuracy=accuracy,
         errors=0,
         mean_latency_seconds=latency,
-        total_cost_usd=cost,
         total_energy_joules=energy,
+        total_input_tokens=tokens,
     )
     defaults.update(summary_kwargs)
     summary = RunSummary(**defaults)
@@ -72,7 +72,7 @@ def _make_trial_with_summary(
         config=TrialConfig(trial_id=trial_id),
         accuracy=accuracy,
         mean_latency_seconds=latency,
-        total_cost_usd=cost,
+        total_tokens=tokens,
         total_energy_joules=energy,
         summary=summary,
     )
@@ -85,7 +85,7 @@ def _make_trial_with_summary(
 DEFAULT_OBJECTIVES = [
     ObjectiveSpec("accuracy", "maximize"),
     ObjectiveSpec("mean_latency_seconds", "minimize"),
-    ObjectiveSpec("total_cost_usd", "minimize"),
+    ObjectiveSpec("total_tokens", "minimize"),
 ]
 
 
@@ -99,7 +99,7 @@ class TestComputeParetoFrontier:
 
     def test_single_trial_is_on_frontier(self) -> None:
         """A single trial should always appear on the Pareto frontier."""
-        trial = _make_trial("t1", accuracy=0.8, latency=1.5, cost=0.10)
+        trial = _make_trial("t1", accuracy=0.8, latency=1.5, tokens=2000)
         frontier = compute_pareto_frontier([trial], DEFAULT_OBJECTIVES)
 
         assert len(frontier) == 1
@@ -112,8 +112,8 @@ class TestComputeParetoFrontier:
         B: accuracy=0.7,                     latency=2.0
         A >= B on all objectives and > B on at least one => B is dominated.
         """
-        trial_a = _make_trial("A", accuracy=0.9, latency=1.0, cost=0.05)
-        trial_b = _make_trial("B", accuracy=0.7, latency=2.0, cost=0.10)
+        trial_a = _make_trial("A", accuracy=0.9, latency=1.0, tokens=1000)
+        trial_b = _make_trial("B", accuracy=0.7, latency=2.0, tokens=2000)
 
         frontier = compute_pareto_frontier([trial_a, trial_b], DEFAULT_OBJECTIVES)
 
@@ -126,8 +126,8 @@ class TestComputeParetoFrontier:
         A: accuracy=0.9 (better), latency=2.0 (worse)
         B: accuracy=0.7 (worse),  latency=0.5 (better)
         """
-        trial_a = _make_trial("A", accuracy=0.9, latency=2.0, cost=0.05)
-        trial_b = _make_trial("B", accuracy=0.7, latency=0.5, cost=0.05)
+        trial_a = _make_trial("A", accuracy=0.9, latency=2.0, tokens=1000)
+        trial_b = _make_trial("B", accuracy=0.7, latency=0.5, tokens=1000)
 
         frontier = compute_pareto_frontier([trial_a, trial_b], DEFAULT_OBJECTIVES)
 
@@ -145,13 +145,22 @@ class TestComputeParetoFrontier:
         Both should appear on the frontier because domination requires being
         *strictly* better on at least one objective.
         """
-        trial_a = _make_trial("A", accuracy=0.8, latency=1.0, cost=0.05)
-        trial_b = _make_trial("B", accuracy=0.8, latency=1.0, cost=0.05)
+        trial_a = _make_trial("A", accuracy=0.8, latency=1.0, tokens=1000)
+        trial_b = _make_trial("B", accuracy=0.8, latency=1.0, tokens=1000)
 
         frontier = compute_pareto_frontier([trial_a, trial_b], DEFAULT_OBJECTIVES)
 
         ids = {t.trial_id for t in frontier}
         assert ids == {"A", "B"}
+
+    def test_fewer_tokens_dominates(self) -> None:
+        """With accuracy and latency tied, the trial that used fewer tokens wins."""
+        trial_a = _make_trial("A", accuracy=0.8, latency=1.0, tokens=1000)
+        trial_b = _make_trial("B", accuracy=0.8, latency=1.0, tokens=4000)
+
+        frontier = compute_pareto_frontier([trial_a, trial_b], DEFAULT_OBJECTIVES)
+
+        assert {t.trial_id for t in frontier} == {"A"}
 
     def test_custom_objectives(self) -> None:
         """Custom objectives (maximize IPW, minimize energy) using RunSummary stats.

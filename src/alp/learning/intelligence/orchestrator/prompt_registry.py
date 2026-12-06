@@ -72,7 +72,7 @@ def build_system_prompt(tools: list[BaseTool]) -> str:
     """
     from alp.tools._stubs import build_tool_descriptions
 
-    desc_text = build_tool_descriptions(tools, include_cost=True)
+    desc_text = build_tool_descriptions(tools)
 
     # Auto-generate tool selection guide by grouping tools by category
     by_cat: dict[str, list[str]] = {}

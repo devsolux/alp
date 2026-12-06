@@ -4,7 +4,7 @@ description = "Evidence-driven monitoring with code execution, causality trackin
 version = "0.1.0"
 
 [intelligence]
-model = "qwen3:32b"
+model = "qwen3.6:35b"
 
 [engine]
 key = "vllm"

@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Smart Inbox — message triage and auto-reply with an orchestrator agent.
+r"""Smart Inbox — message triage and auto-reply with an orchestrator agent.
 
 Usage:
     python examples/messaging_hub/smart_inbox.py --demo
-    python examples/messaging_hub/smart_inbox.py --demo --model gpt-4o --engine cloud
+    python examples/messaging_hub/smart_inbox.py --demo \
+        --model gpt-6-luna --engine cloud
     python examples/messaging_hub/smart_inbox.py --channel slack
 """
 
@@ -113,7 +114,7 @@ def _run_demo(model: str, engine_key: str) -> None:
             f"Error: could not initialize ALP — {exc}\n\n"
             "Make sure your engine is running. For Ollama:\n"
             "  ollama serve\n"
-            "  ollama pull qwen3:8b\n\n"
+            "  ollama pull qwen3.5:9b\n\n"
             "For cloud engines, ensure API keys are set in your .env file.",
             err=True,
         )
@@ -220,7 +221,7 @@ def _run_channel(channel: str, model: str, engine_key: str) -> None:
 )
 @click.option(
     "--model",
-    default="qwen3:8b",
+    default="qwen3.5:9b",
     show_default=True,
     help="Model to use for message triage.",
 )

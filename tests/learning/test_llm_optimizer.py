@@ -72,7 +72,7 @@ def _make_trial_result(
     params: dict[str, Any] | None = None,
     accuracy: float = 0.75,
     latency: float = 1.5,
-    cost: float = 0.02,
+    tokens: int = 2_000,
     analysis: str = "Decent results",
     failure_modes: list[str] | None = None,
 ) -> TrialResult:
@@ -92,7 +92,7 @@ def _make_trial_result(
         config=config,
         accuracy=accuracy,
         mean_latency_seconds=latency,
-        total_cost_usd=cost,
+        total_tokens=tokens,
         analysis=analysis,
         failure_modes=failure_modes or [],
     )
@@ -102,7 +102,7 @@ def _make_trace(
     trace_id: str = "trace-001",
     query: str = "What is 2+2?",
     agent: str = "orchestrator",
-    model: str = "qwen3:8b",
+    model: str = "qwen3.5:9b",
     outcome: str = "success",
     result: str = "4",
     total_latency: float = 0.5,
@@ -138,21 +138,23 @@ def _make_trace(
 def _make_run_summary(
     accuracy: float = 0.80,
     latency: float = 1.2,
-    cost: float = 0.03,
+    prompt_tokens: int = 3_000,
+    completion_tokens: int = 1_200,
 ) -> RunSummary:
     """Create a RunSummary for testing."""
     return RunSummary(
         benchmark="supergpqa",
         category="reasoning",
         backend="ollama",
-        model="qwen3:8b",
+        model="qwen3.5:9b",
         total_samples=100,
         scored_samples=95,
         correct=76,
         accuracy=accuracy,
         errors=5,
         mean_latency_seconds=latency,
-        total_cost_usd=cost,
+        total_input_tokens=prompt_tokens,
+        total_output_tokens=completion_tokens,
         per_subject={"math": {"accuracy": 0.85, "count": 20.0}},
     )
 
@@ -172,8 +174,8 @@ class TestInit:
 
     def test_stores_optimizer_model(self) -> None:
         space = _make_search_space()
-        opt = LLMOptimizer(search_space=space, optimizer_model="gpt-4o")
-        assert opt.optimizer_model == "gpt-4o"
+        opt = LLMOptimizer(search_space=space, optimizer_model="gpt-6-luna")
+        assert opt.optimizer_model == "gpt-6-luna"
 
     def test_default_optimizer_model(self) -> None:
         space = _make_search_space()
@@ -416,12 +418,14 @@ class TestAnalyzeTrial:
             optimizer_backend=backend,
         )
         trial = TrialConfig(trial_id="t1", params={})
-        summary = _make_run_summary(accuracy=0.85, latency=2.1, cost=0.05)
+        summary = _make_run_summary(
+            accuracy=0.85, latency=2.1, prompt_tokens=12_000, completion_tokens=3_400
+        )
         opt.analyze_trial(trial, summary)
         prompt = backend.generate.call_args.args[0]
         assert "0.8500" in prompt
         assert "2.1000" in prompt
-        assert "0.0500" in prompt
+        assert "12K in · 3.4K out · 15.4K total" in prompt
 
     def test_prompt_contains_per_subject(self) -> None:
         backend = _make_mock_backend("Analysis here.")
@@ -809,12 +813,12 @@ class TestIntegration:
         backend = _make_mock_backend(response)
         opt = LLMOptimizer(
             search_space=_make_search_space(),
-            optimizer_model="gpt-4o",
+            optimizer_model="gpt-6-luna",
             optimizer_backend=backend,
         )
         opt.propose_initial()
         call_kwargs = backend.generate.call_args
-        assert call_kwargs.kwargs["model"] == "gpt-4o"
+        assert call_kwargs.kwargs["model"] == "gpt-6-luna"
 
 
 # ---------------------------------------------------------------------------

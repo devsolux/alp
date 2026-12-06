@@ -82,7 +82,7 @@ mod tests {
         let store = Arc::new(TraceStore::in_memory().unwrap());
         let collector = TraceCollector::new(store.clone());
 
-        collector.start_trace("t1", "hello", "simple", "qwen3:8b");
+        collector.start_trace("t1", "hello", "simple", "qwen3.5:9b");
         assert_eq!(collector.active_count(), 1);
 
         let step = TraceStep {

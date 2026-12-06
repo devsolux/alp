@@ -8,7 +8,7 @@ Usage::
     python examples/code_companion/debugger.py \
         --error "KeyError: 'user_id'" --file src/app/views.py
     python examples/code_companion/debugger.py \
-        --error "Segfault in libfoo.so" --model gpt-4o
+        --error "Segfault in libfoo.so" --model gpt-6-luna
 """
 
 from __future__ import annotations
@@ -33,7 +33,7 @@ import click
 )
 @click.option(
     "--model",
-    default="qwen3:8b",
+    default="qwen3.5:9b",
     show_default=True,
     help="Model to use for debugging.",
 )
@@ -101,7 +101,7 @@ def main(
             f"Error: could not initialize ALP — {exc}\n\n"
             "Make sure your engine is running. For Ollama:\n"
             "  ollama serve\n"
-            "  ollama pull qwen3:8b\n\n"
+            "  ollama pull qwen3.5:9b\n\n"
             "For cloud engines, ensure API keys are set in your .env file.",
             err=True,
         )

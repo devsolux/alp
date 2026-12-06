@@ -18,7 +18,6 @@ from rich.progress import (
 )
 
 from alp.evals.core.display import (
-    print_banner,
     print_completion,
     print_full_results,
     print_run_header,
@@ -137,10 +136,6 @@ BENCHMARKS = {
         "description": "LiveCodeBench competitive programming",
     },
     "liveresearch": {
-        "category": "agentic",
-        "description": "DeepResearchBench report generation (alias: deepresearch)",
-    },
-    "deepresearch": {
         "category": "agentic",
         "description": "DeepResearchBench deep research report generation",
     },
@@ -411,7 +406,7 @@ def _build_dataset(benchmark: str, subset: str | None = None):
         from alp.evals.datasets.livecodebench import LiveCodeBenchDataset
 
         return LiveCodeBenchDataset()
-    elif benchmark in ("liveresearch", "deepresearch"):
+    elif benchmark == "liveresearch":
         from alp.evals.datasets.liveresearch import LiveResearchBenchDataset
 
         return LiveResearchBenchDataset(path=subset)
@@ -575,7 +570,7 @@ def _build_scorer(benchmark: str, judge_backend, judge_model: str):
         from alp.evals.scorers.livecodebench import LiveCodeBenchScorer
 
         return LiveCodeBenchScorer(judge_backend, judge_model)
-    elif benchmark in ("liveresearch", "deepresearch"):
+    elif benchmark == "liveresearch":
         from alp.evals.scorers.liveresearch import LiveResearchBenchScorer
 
         return LiveResearchBenchScorer(judge_backend, judge_model)
@@ -1042,6 +1037,8 @@ def _print_agentic_summary(console: Console, traces, config) -> None:
     """Print a rich summary of agentic run results."""
     from rich.table import Table
 
+    from alp.core.formatting import format_tokens
+
     completed = sum(1 for t in traces if t.completed)
     harness_errors = [t for t in traces if t.error_kind == "harness_error"]
     model_traces = [t for t in traces if t.error_kind != "harness_error"]
@@ -1059,9 +1056,6 @@ def _print_agentic_summary(console: Console, traces, config) -> None:
         if t.total_gpu_energy_joules is not None
     ]
     total_gpu_energy = sum(gpu_energies) if gpu_energies else None
-
-    costs = [t.total_cost_usd for t in traces if t.total_cost_usd is not None]
-    total_cost = sum(costs) if costs else None
 
     table = Table(
         title=f"[bold]{config.benchmark} / {config.model}[/bold]",
@@ -1082,8 +1076,9 @@ def _print_agentic_summary(console: Console, traces, config) -> None:
     avg_t = f"{total_turns / len(traces):.1f}" if traces else "0"
     table.add_row("Avg turns/query", avg_t)
     table.add_row("Total tool calls", str(total_tool_calls))
-    table.add_row("Input tokens", f"{total_in_tok:,}")
-    table.add_row("Output tokens", f"{total_out_tok:,}")
+    table.add_row("Input tokens", format_tokens(total_in_tok))
+    table.add_row("Output tokens", format_tokens(total_out_tok))
+    table.add_row("Total tokens", format_tokens(total_in_tok + total_out_tok))
     table.add_row("Wall clock", f"{total_wall:.1f}s")
     table.add_row(
         "Avg query time",
@@ -1092,8 +1087,6 @@ def _print_agentic_summary(console: Console, traces, config) -> None:
 
     if total_gpu_energy is not None:
         table.add_row("GPU energy", f"{total_gpu_energy:.2f} J")
-    if total_cost is not None:
-        table.add_row("Total cost", f"${total_cost:.4f}")
 
     # Throughput
     if total_out_tok > 0 and total_wall > 0:
@@ -1140,8 +1133,7 @@ def _run_from_config(
 
     suite_name = suite.meta.name or Path(config_path).stem
 
-    # Banner + configuration
-    print_banner(console)
+    # Configuration
     print_section(console, "Suite Configuration")
     console.print(f"  [cyan]Suite:[/cyan]       {suite_name}")
     if suite.meta.description:
@@ -1247,7 +1239,7 @@ def main():
     "-n", "--max-samples", type=int, default=None, help="Maximum samples to evaluate"
 )
 @click.option("-w", "--max-workers", type=int, default=4, help="Parallel workers")
-@click.option("--judge-model", default="gpt-5-mini-2025-08-07", help="LLM judge model")
+@click.option("--judge-model", default="gpt-6.1-terra", help="LLM judge model")
 @click.option("-o", "--output", "output_path", default=None, help="Output JSONL path")
 @click.option("--seed", type=int, default=42, help="Random seed")
 @click.option("--split", "dataset_split", default=None, help="Dataset split override")
@@ -1439,8 +1431,7 @@ def run(
         },
     )
 
-    # Banner + config
-    print_banner(console)
+    # Configuration
     print_section(console, "Configuration")
     print_run_header(
         console,
@@ -1493,7 +1484,7 @@ def run(
     "-n", "--max-samples", type=int, default=None, help="Max samples per benchmark"
 )
 @click.option("-w", "--max-workers", type=int, default=4, help="Parallel workers")
-@click.option("--judge-model", default="gpt-5-mini-2025-08-07", help="LLM judge model")
+@click.option("--judge-model", default="gpt-6.1-terra", help="LLM judge model")
 @click.option("--output-dir", default="results/", help="Output directory for results")
 @click.option("--seed", type=int, default=42, help="Random seed")
 @click.option("-v", "--verbose", is_flag=True, help="Verbose logging")
@@ -1508,7 +1499,6 @@ def run_all(
 
     console = Console()
 
-    print_banner(console)
     print_section(console, "Suite Configuration")
     console.print(
         f"  [cyan]Model:[/cyan]      {model}\n"
@@ -1767,7 +1757,6 @@ def reparse_judge(jsonl_path, out_path, in_place, summary_out):
 def list_cmd():
     """List available benchmarks and backends."""
     console = Console()
-    print_banner(console)
 
     from rich.table import Table
 

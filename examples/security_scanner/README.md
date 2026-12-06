@@ -14,7 +14,7 @@ and dependency issues using an AI-powered ReAct agent.
 python examples/security_scanner/security_scanner.py --help
 python examples/security_scanner/security_scanner.py --path ./my_project
 python examples/security_scanner/security_scanner.py --path /home/user/app \
-    --model gpt-4o --engine cloud --max-turns 30
+    --model gpt-6-luna --engine cloud --max-turns 30
 ```
 
 ## How It Works

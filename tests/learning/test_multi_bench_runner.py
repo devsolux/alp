@@ -24,7 +24,6 @@ def _make_trial_result(
     trial_id: str = "test-001",
     accuracy: float = 0.5,
     latency: float = 5.0,
-    cost: float = 0.1,
     energy: float = 100.0,
     tokens: int = 1000,
     samples: int = 50,
@@ -43,7 +42,6 @@ def _make_trial_result(
         config=config,
         accuracy=accuracy,
         mean_latency_seconds=latency,
-        total_cost_usd=cost,
         total_energy_joules=energy,
         total_tokens=tokens,
         samples_evaluated=samples,
@@ -104,7 +102,6 @@ class TestMultiBenchAggregation:
                 benchmark="terminalbench-native",
                 accuracy=0.60,
                 mean_latency_seconds=8.0,
-                total_cost_usd=0.5,
                 total_energy_joules=200.0,
                 total_tokens=5000,
                 samples_evaluated=200,
@@ -114,7 +111,6 @@ class TestMultiBenchAggregation:
                 benchmark="gaia",
                 accuracy=0.40,
                 mean_latency_seconds=12.0,
-                total_cost_usd=0.8,
                 total_energy_joules=300.0,
                 total_tokens=8000,
                 samples_evaluated=200,
@@ -124,7 +120,6 @@ class TestMultiBenchAggregation:
                 benchmark="hle",
                 accuracy=0.20,
                 mean_latency_seconds=5.0,
-                total_cost_usd=0.2,
                 total_energy_joules=80.0,
                 total_tokens=2000,
                 samples_evaluated=200,
@@ -142,7 +137,6 @@ class TestMultiBenchAggregation:
         assert abs(result.mean_latency_seconds - expected_latency) < 1e-6
 
         # Sums
-        assert abs(result.total_cost_usd - 1.5) < 1e-6
         assert abs(result.total_energy_joules - 580.0) < 1e-6
         assert result.total_tokens == 15000
         assert result.samples_evaluated == 600

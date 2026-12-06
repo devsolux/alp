@@ -4,8 +4,6 @@ The teacher cannot pick its own tier. After the teacher emits edits, the
 planner overwrites each edit's ``risk_tier`` from the lookup table below.
 If the teacher attempted a different tier, it is silently overwritten and
 the discrepancy is logged but not surfaced as an error.
-
-See spec §4.1 (tier table) and §6.2.
 """
 
 from __future__ import annotations
@@ -32,7 +30,7 @@ TIER_TABLE: dict[EditOp, EditRiskTier] = {
     EditOp.ADD_TOOL_TO_AGENT: EditRiskTier.AUTO,
     EditOp.REMOVE_TOOL_FROM_AGENT: EditRiskTier.AUTO,
     EditOp.EDIT_TOOL_DESCRIPTION: EditRiskTier.AUTO,
-    # v2 — always manual
+    # Proposed only — always manual
     EditOp.LORA_FINETUNE: EditRiskTier.MANUAL,
 }
 

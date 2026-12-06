@@ -106,7 +106,6 @@ These benchmarks test multi-step agent capabilities including tool use, code gen
 | **PinchBench** | `pinchbench` | agentic | Real-world agent tasks |
 | **TauBench** | `taubench` | agentic | Multi-turn customer service |
 | **DeepResearchBench** | `liveresearch` | agentic | Deep research report generation |
-| **DeepResearchBench (alias)** | `deepresearch` | agentic | Same benchmark as `liveresearch` |
 | **ToolCall-15** | `toolcall15` | agentic | Tool calling benchmark |
 | **LifelongAgent** | `lifelong-agent` | agentic | Sequential task learning across sessions |
 | **PaperArena** | `paperarena` | agentic | Scientific paper analysis |
@@ -115,8 +114,6 @@ These benchmarks test multi-step agent capabilities including tool use, code gen
 | **AMA-Bench** | `ama-bench` | agentic | Agent memory assessment |
 | **WebChoreArena** | `webchorearena` | agentic | Web chore tasks |
 | **WorkArena** | `workarena` | agentic | WorkArena++ enterprise workflows |
-
-Both `liveresearch` and `deepresearch` are registered keys for the DeepResearchBench report-generation benchmark.
 
 ### Coding Benchmarks
 
@@ -163,7 +160,7 @@ The framework includes two pre-built configs for evaluating models on the five c
 uv run alp eval run --config src/alp/evals/configs/use_case_v2_cloud.toml
 ```
 
-This config evaluates **6 cloud models** (Claude Opus 4.6, Claude Haiku 4.5, Gemini 3.1 Pro, Gemini 3.1 Flash Lite, GPT-5.4, GPT-5 Mini) against all 5 use-case benchmarks with 30 samples each, producing a 6x5 = 30-run matrix. Results are written to `results/use-cases-v2-cloud/`.
+This config evaluates **6 cloud models** (Claude Opus 4.6, Claude Haiku 4.5, Gemini 3.1 Pro, Gemini 3.1 Flash Lite, GPT-5.4, GPT-6.1 Terra) against all 5 use-case benchmarks with 30 samples each, producing a 6x5 = 30-run matrix. Results are written to `results/use-cases-v2-cloud/`.
 
 ### Local models
 
@@ -233,11 +230,11 @@ Abridged output (40 benchmarks, 4 backends):
 ### Run a single benchmark
 
 ```bash
-# Evaluate qwen3:8b on SuperGPQA (engine-level, 10 samples)
-uv run alp eval run -b supergpqa -m qwen3:8b -n 10
+# Evaluate qwen3.5:9b on SuperGPQA (engine-level, 10 samples)
+uv run alp eval run -b supergpqa -m qwen3.5:9b -n 10
 
 # Evaluate GPT-5 Mini on GAIA using the agent backend with tools
-uv run alp eval run -b gaia -m gpt-5-mini --backend alp-agent \
+uv run alp eval run -b gaia -m gpt-6.1-terra --backend alp-agent \
     --agent orchestrator --tools calculator,file_read -n 50
 
 # Run FRAMES with the vLLM engine, write output to a file
@@ -245,7 +242,7 @@ uv run alp eval run -b frames -m llama3:70b -e vllm \
     -o results/frames_llama70b.jsonl
 
 # Run WildChat with a higher temperature for chat quality
-uv run alp eval run -b wildchat -m qwen3:8b --temperature 0.7 -n 100
+uv run alp eval run -b wildchat -m qwen3.5:9b --temperature 0.7 -n 100
 ```
 
 #### `alp eval run` option reference
@@ -254,7 +251,7 @@ uv run alp eval run -b wildchat -m qwen3:8b --temperature 0.7 -n 100
 |--------|-------|------|---------|-------------|
 | `--config` | `-c` | path | — | TOML config file; when provided, `-b` and `-m` are not required |
 | `--benchmark` | `-b` | str | required* | Any registered benchmark key (see `... list`) |
-| `--model` | `-m` | str | required* | Model identifier (e.g., `qwen3:8b`, `gpt-5-mini`) |
+| `--model` | `-m` | str | required* | Model identifier (e.g., `qwen3.5:9b`, `gpt-6.1-terra`) |
 | `--max-samples` | `-n` | int | all | Limit the number of samples evaluated |
 | `--backend` | | choice | `alp-direct` | `alp-direct`, `alp-agent`, `hermes`, `openclaw`, or `terminalbench-native` |
 | `--base-url` | | str | — | OpenAI-compatible endpoint URL (env: `ALP_BACKEND_BASE_URL`) |
@@ -282,7 +279,7 @@ The module CLI accepts everything above plus research-grade options that `alp ev
 | Option | Short | Type | Default | Description |
 |--------|-------|------|---------|-------------|
 | `--max-workers` | `-w` | int | `4` | Parallel evaluation workers |
-| `--judge-model` | | str | `gpt-5-mini-2025-08-07` | LLM used for judge-based scoring (see `--help` for the current default) |
+| `--judge-model` | | str | `gpt-6.1-terra` | LLM used for judge-based scoring (see `--help` for the current default) |
 | `--judge-engine` | | str | `cloud` | Engine key for the LLM judge; use `vllm` to judge locally |
 | `--split` | | str | dataset default | Override the dataset split |
 | `--compact` | | flag | off | Dense single-table output |
@@ -299,28 +296,28 @@ Note: the module CLI's `--backend` choice covers `alp-direct`, `alp-agent`, `her
 The `run-all` command (module CLI only) evaluates a single model against **every registered benchmark** sequentially and writes results to an output directory:
 
 ```bash
-uv run python -m alp.evals run-all -m qwen3:8b
+uv run python -m alp.evals run-all -m qwen3.5:9b
 
 # With options
-uv run python -m alp.evals run-all -m gpt-5-mini -n 100 --output-dir results/gpt5mini/
+uv run python -m alp.evals run-all -m gpt-6.1-terra -n 100 --output-dir results/gpt-6.1-terra/
 ```
 
-Output files are written as `{output_dir}/{benchmark}_{model-slug}.jsonl`. The model slug replaces `/` and `:` with `-`, so `qwen3:8b` becomes `qwen3-8b`.
+Output files are written as `{output_dir}/{benchmark}_{model-slug}.jsonl`. The model slug replaces `/` and `:` with `-`, so `qwen3.5:9b` becomes `qwen3.5-9b`.
 
 ### Summarize results
 
 After a run, inspect a JSONL results file:
 
 ```bash
-uv run python -m alp.evals summarize results/supergpqa_qwen3-8b.jsonl
+uv run python -m alp.evals summarize results/supergpqa_qwen3.5-9b.jsonl
 ```
 
 Output:
 
 ```
-File:      results/supergpqa_qwen3-8b.jsonl
+File:      results/supergpqa_qwen3.5-9b.jsonl
 Benchmark: supergpqa
-Model:     qwen3:8b
+Model:     qwen3.5:9b
 Total:     200
 Scored:    198
 Correct:   143
@@ -336,10 +333,10 @@ The module CLI also provides `reparse-judge`, which re-parses stored judge outpu
 
 ```bash
 # Side-by-side metric comparison across runs
-uv run alp eval compare results/supergpqa_qwen3-8b.jsonl results/supergpqa_gpt-5-mini.jsonl
+uv run alp eval compare results/supergpqa_qwen3.5-9b.jsonl results/supergpqa_gpt-6.1-terra.jsonl
 
-# Detailed report (accuracy, latency, cost, per-subject breakdown) for one run
-uv run alp eval report results/supergpqa_qwen3-8b.jsonl
+# Detailed report (accuracy, latency, tokens, per-subject breakdown) for one run
+uv run alp eval report results/supergpqa_qwen3.5-9b.jsonl
 ```
 
 ---
@@ -349,9 +346,9 @@ uv run alp eval report results/supergpqa_qwen3-8b.jsonl
 If you already have an OpenAI-compatible server running — `alp serve`, vLLM, SGLang, llama.cpp's server, or a hosted endpoint — point an eval directly at it with `--base-url` and `--api-key`:
 
 ```bash
-# A vLLM server is already serving Qwen/Qwen3-8B on a GPU node:
-#   vllm serve Qwen/Qwen3-8B --port 8000
-uv run alp eval run -b supergpqa -m Qwen/Qwen3-8B \
+# A vLLM server is already serving Qwen/Qwen3.5-9B on a GPU node:
+#   vllm serve Qwen/Qwen3.5-9B --port 8000
+uv run alp eval run -b supergpqa -m Qwen/Qwen3.5-9B \
     --base-url http://gpu-node:8000/v1 \
     --api-key local-key \
     -n 50
@@ -362,7 +359,7 @@ The `-m` value must match a model id the server reports at `GET /v1/models`. Bot
 ```bash
 export ALP_BACKEND_BASE_URL=http://gpu-node:8000/v1
 export ALP_BACKEND_API_KEY=local-key
-uv run alp eval run -b gaia -m Qwen/Qwen3-8B --backend alp-agent -n 25
+uv run alp eval run -b gaia -m Qwen/Qwen3.5-9B --backend alp-agent -n 25
 ```
 
 For the external `hermes` and `openclaw` backends these values are **required** (the foreign frameworks need an endpoint to send model calls to).
@@ -372,7 +369,7 @@ For the external `hermes` and `openclaw` backends these values are **required** 
 
     ```bash
     VLLM_HOST=http://gpu-node:8000 uv run python -m alp.evals run \
-        -b supergpqa -m Qwen/Qwen3-8B -e vllm -n 50
+        -b supergpqa -m Qwen/Qwen3.5-9B -e vllm -n 50
     ```
 
     `VLLM_HOST` is process-global — if the candidate and the judge both use the `vllm` engine, they share the same endpoint. Prefer `--base-url` when you need them separate.
@@ -408,7 +405,7 @@ max_tokens = 2048
 
 # LLM judge configuration (optional)
 [judge]
-model = "gpt-4o"
+model = "gpt-6-luna"
 temperature = 0.0
 max_tokens = 1024
 
@@ -421,13 +418,13 @@ seed = 42
 # --- Models (one [[models]] block per model) ---
 
 [[models]]
-name = "qwen3:8b"
+name = "qwen3.5:9b"
 engine = "ollama"
 temperature = 0.3    # overrides [defaults] for this model
 max_tokens = 4096
 
 [[models]]
-name = "gpt-4o"
+name = "gpt-6-luna"
 provider = "openai"  # uses cloud engine
 
 [[models]]
@@ -449,7 +446,7 @@ backend = "alp-agent"
 agent = "orchestrator"
 tools = ["file_read", "calculator"]
 max_samples = 50
-judge_model = "claude-sonnet-4-20250514"  # override judge for this benchmark
+judge_model = "claude-sonnet-5-5"  # override judge for this benchmark
 
 [[benchmarks]]
 name = "frames"
@@ -473,7 +470,7 @@ Settings are resolved with the following precedence, from highest to lowest:
 benchmark-level  >  model-level  >  [defaults]  >  built-in defaults
 ```
 
-For example, `temperature` is resolved as: use `[defaults].temperature` (0.0), then apply `[[models]].temperature` if set (0.3 for qwen3:8b), then override with `[[benchmarks]].temperature` if set (0.7 for wildchat). The WildChat run with qwen3:8b therefore runs at `temperature = 0.7`.
+For example, `temperature` is resolved as: use `[defaults].temperature` (0.0), then apply `[[models]].temperature` if set (0.3 for qwen3.5:9b), then override with `[[benchmarks]].temperature` if set (0.7 for wildchat). The WildChat run with qwen3.5:9b therefore runs at `temperature = 0.7`.
 
 ### Minimal config
 
@@ -481,13 +478,13 @@ A config requires only one `[[models]]` and one `[[benchmarks]]` entry:
 
 ```toml title="src/alp/evals/configs/minimal.toml"
 [[models]]
-name = "qwen3:8b"
+name = "qwen3.5:9b"
 
 [[benchmarks]]
 name = "supergpqa"
 ```
 
-This runs SuperGPQA against qwen3:8b with all default settings. Use this as a starting point when iterating on a single model or dataset.
+This runs SuperGPQA against qwen3.5:9b with all default settings. Use this as a starting point when iterating on a single model or dataset.
 
 ### Single-run config with full options
 
@@ -501,7 +498,7 @@ temperature = 0.0
 max_tokens = 2048
 
 [judge]
-model = "gpt-4o"
+model = "gpt-6-luna"
 temperature = 0.0
 max_tokens = 1024
 
@@ -511,7 +508,7 @@ output_dir = "results/"
 seed = 42
 
 [[models]]
-name = "qwen3:8b"
+name = "qwen3.5:9b"
 engine = "ollama"
 temperature = 0.3
 max_tokens = 4096
@@ -551,14 +548,14 @@ Configuration for the LLM used as a judge in GAIA, FRAMES, and WildChat scoring.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `model` | str | `"gpt-5-mini-2025-08-07"` | Judge model identifier |
+| `model` | str | `"gpt-6.1-terra"` | Judge model identifier |
 | `engine` | str | `None` | Engine key for the judge (e.g., `"vllm"` to judge locally; defaults to cloud) |
 | `provider` | str | `None` | Provider override (e.g., `"openai"`) |
 | `temperature` | float | `0.0` | Judge sampling temperature |
 | `max_tokens` | int | `1024` | Maximum judge output tokens |
 
-!!! warning "Judge model costs"
-    Every sample that requires LLM-based scoring makes a separate call to the judge model. For large runs with hundreds of samples, judge costs can exceed evaluation costs. GAIA, FRAMES, and WildChat all require a judge; SuperGPQA uses an LLM to extract the answer letter, then compares it against the reference without a separate judge call.
+!!! warning "Judge model usage"
+    Every sample that requires LLM-based scoring makes a separate call to the judge model. For large runs with hundreds of samples, the judge can use more tokens than the model under evaluation. GAIA, FRAMES, and WildChat all require a judge; SuperGPQA uses an LLM to extract the answer letter, then compares it against the reference without a separate judge call.
 
 ### `[run]`
 
@@ -592,7 +589,7 @@ One block per model. The `name` field is required.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `name` | str | required | Model identifier (e.g., `"qwen3:8b"`, `"gpt-5-mini"`) |
+| `name` | str | required | Model identifier (e.g., `"qwen3.5:9b"`, `"gpt-6.1-terra"`) |
 | `engine` | str | `None` | Engine key to use (`"ollama"`, `"vllm"`, `"cloud"`, ...) |
 | `provider` | str | `None` | Provider override for cloud models (e.g., `"openai"`) |
 | `temperature` | float | `None` | Override `[defaults].temperature` for this model |
@@ -631,11 +628,11 @@ Each completed sample is appended to the output JSONL file immediately after sco
 
 Each line is a JSON object with the following fields:
 
-```json title="results/supergpqa_qwen3-8b.jsonl (one line per sample)"
+```json title="results/supergpqa_qwen3.5-9b.jsonl (one line per sample)"
 {
   "record_id": "supergpqa-42",
   "benchmark": "supergpqa",
-  "model": "qwen3:8b",
+  "model": "qwen3.5:9b",
   "backend": "alp-direct",
   "model_answer": "The answer is C because...",
   "is_correct": true,
@@ -643,7 +640,7 @@ Each line is a JSON object with the following fields:
   "latency_seconds": 1.34,
   "prompt_tokens": 187,
   "completion_tokens": 12,
-  "cost_usd": 0.0,
+  "total_tokens": 199,
   "error": null,
   "scoring_metadata": {"reference_letter": "C", "candidate_letter": "C"},
   "ttft": 0.0,
@@ -670,7 +667,7 @@ Each line is a JSON object with the following fields:
 | `latency_seconds` | float | Inference latency |
 | `prompt_tokens` | int | Input tokens consumed |
 | `completion_tokens` | int | Output tokens generated |
-| `cost_usd` | float | Estimated cost in USD |
+| `total_tokens` | int | `prompt_tokens + completion_tokens` |
 | `error` | str or null | Error message if the sample failed |
 | `scoring_metadata` | dict | Scorer-specific details (extracted letters, judge output, etc.) |
 | `ttft` | float | Time to first token in seconds (0.0 if unavailable) |
@@ -687,19 +684,21 @@ Each line is a JSON object with the following fields:
 
 After all samples complete, a summary file is written alongside the JSONL at `{output_path}.summary.json`:
 
-```json title="results/supergpqa_qwen3-8b.jsonl.summary.json"
+```json title="results/supergpqa_qwen3.5-9b.jsonl.summary.json"
 {
   "benchmark": "supergpqa",
   "category": "reasoning",
   "backend": "alp-direct",
-  "model": "qwen3:8b",
+  "model": "qwen3.5:9b",
   "total_samples": 200,
   "scored_samples": 198,
   "correct": 143,
   "accuracy": 0.7222,
   "errors": 2,
   "mean_latency_seconds": 1.4821,
-  "total_cost_usd": 0.0,
+  "total_input_tokens": 37026,
+  "total_output_tokens": 2376,
+  "total_tokens": 39402,
   "per_subject": {
     "chemistry": {"accuracy": 0.74, "total": 50.0, "scored": 50.0, "correct": 37.0},
     "mathematics": {"accuracy": 0.68, "total": 50.0, "scored": 49.0, "correct": 33.0}
@@ -790,7 +789,7 @@ The `EvalRunner` processes samples concurrently using a `ThreadPoolExecutor`. Re
 
 ```bash
 # Use more workers for faster evaluation (if the engine supports concurrent requests)
-uv run python -m alp.evals run -b supergpqa -m qwen3:8b -w 8 -n 500
+uv run python -m alp.evals run -b supergpqa -m qwen3.5:9b -w 8 -n 500
 ```
 
 !!! warning "Worker count and engine load"

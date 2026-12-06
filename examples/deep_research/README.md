@@ -23,7 +23,7 @@ reports with citations.
 - Python 3.10 or later
 - ALP installed (`uv sync --extra dev` from the repo root)
 - An inference engine running. Either:
-  - **Ollama** (local): `ollama serve` and `ollama pull qwen3:8b`
+  - **Ollama** (local): `ollama serve` and `ollama pull qwen3.5:9b`
   - **Cloud API** (remote): set the appropriate key in `.env` and use
     `--engine cloud`
 
@@ -45,14 +45,14 @@ Use a different model or engine:
 
 ```bash
 python examples/deep_research/research.py "climate policy trends" \
-    --model gpt-4o --engine cloud --max-turns 20
+    --model gpt-6-luna --engine cloud --max-turns 20
 ```
 
 ## Configuration Options
 
 | Flag           | Default    | Description                              |
 |----------------|------------|------------------------------------------|
-| `--model`      | `qwen3:8b` | Model identifier passed to the engine   |
+| `--model`      | `qwen3.5:9b` | Model identifier passed to the engine   |
 | `--engine`     | `ollama`   | Engine backend (ollama, cloud, vllm ...) |
 | `--max-turns`  | `15`       | Maximum orchestrator loop iterations     |
 | `--output`     | (none)     | File path to save the final report       |

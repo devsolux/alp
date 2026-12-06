@@ -57,8 +57,6 @@ class TestMiniMaxCloudIntegration:
     def test_minimax_list_models(self, engine: CloudEngine) -> None:
         """MiniMax models should appear in list_models."""
         models = engine.list_models()
+        assert "MiniMax-M4" in models
+        assert "MiniMax-M3.1-Flash" in models
         assert "MiniMax-M3" in models
-        assert "MiniMax-M2.7" in models
-        assert "MiniMax-M2.7-highspeed" in models
-        assert "MiniMax-M2.5" in models
-        assert "MiniMax-M2.5-highspeed" in models

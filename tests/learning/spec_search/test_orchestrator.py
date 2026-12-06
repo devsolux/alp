@@ -40,7 +40,7 @@ def _make_diagnosis_result():
                 skill_gap="needs CoT",
             )
         ],
-        cost_usd=0.05,
+        tokens=12_000,
         tool_call_records=[],
     )
 
@@ -58,7 +58,7 @@ def _make_mock_engine():
                         "target": "routing.math",
                         "payload": {
                             "query_class": "math",
-                            "model": "qwen2.5-coder:14b",
+                            "model": "qwen3.6:35b",
                         },
                         "rationale": "Route math to bigger model",
                         "expected_improvement": "c1",
@@ -69,7 +69,6 @@ def _make_mock_engine():
             }
         ),
         "usage": {"total_tokens": 500},
-        "cost_usd": 0.03,
         "finish_reason": "stop",
     }
     return engine
@@ -107,7 +106,8 @@ class TestSpecSearchOrchestrator:
             SessionStatus.COMPLETED,
             SessionStatus.AWAITING_REVIEW,
         )
-        assert session.teacher_cost_usd >= 0
+        # diagnosis (12,000) + planner call (500)
+        assert session.teacher_tokens == 12_500
 
     def test_cold_start_returns_failed(self, tmp_path: Path) -> None:
         from alp.learning.spec_search.orchestrator import (

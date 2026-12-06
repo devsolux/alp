@@ -63,18 +63,17 @@ function stubTranslator(rows: Record<string, string>): Translate {
 }
 
 describe('Data Sources localization', () => {
-  // Regression: the tab loop's variable was named `t`, which shadowed the
-  // translator, so the tabs stayed in English.
+  // The upload tabs go through the translator (a loop variable named `t`
+  // would shadow it and leave them in English).
   it('translates the upload tabs', () => {
     const html = renderIn('de', <UploadForm />);
     const tabs = [...html.matchAll(/<button[^>]*role="tab"[^>]*>([^<]*)<\/button>/g)].map(([, label]) => label);
     expect(tabs).toEqual(['Text einfügen', 'Dateien hochladen']);
   });
 
-  // Regression: the panel passed translated placeholders to
-  // connectorFieldLabel, which took the one-word German and Dutch
-  // translations ("Client-ID", "Clientgeheim") for sample values and
-  // labelled the fields "Email address" and "Password".
+  // connectorFieldLabel gets the untranslated placeholders: the one-word
+  // German and Dutch translations ("Client-ID", "Clientgeheim") read as
+  // sample values and would label the fields "Email address" and "Password".
   it.each(['de', 'nl'] as const)('labels the OAuth client fields in %s', (locale) => {
     const t = translator(locale);
     const html = renderIn(
@@ -125,7 +124,7 @@ describe('Data Sources localization', () => {
     expect(connectStageText('connecting', translator('de'))).toBe('Verbindung wird hergestellt …');
   });
 
-  // Regression: the counter read "Step1 of 3", with "of" in English.
+  // The step counter is one translated sentence ("Step {1} of {2}").
   it('counts the SendBlue setup steps in one sentence', () => {
     const html = renderIn('de', <SendBlueSection agentId="agent" onDone={() => {}} onRemove={() => {}} />);
     expect(textOf(html)).toContain(translator('de')('Step {1} of {2}', { 1: 1, 2: 3 }));
@@ -162,8 +161,8 @@ describe('connectorFieldLabel translation', () => {
     });
   });
 
-  // Regression: the "e.g." hint was passed to t() with its sample value, so
-  // no row could match and "e.g." stayed English.
+  // The "e.g." hint is translated around its sample value, so a single row
+  // matches every sample.
   it('translates an "e.g." hint around its sample value', () => {
     const t = stubTranslator({ 'Client ID': 'Client-ID', 'e.g. {1}': 'z. B. {1}' });
     expect(connectorFieldLabel({ name: 'email', placeholder: 'Client ID (e.g. 123456-abc.apps.googleusercontent.com)' }, t)).toEqual({

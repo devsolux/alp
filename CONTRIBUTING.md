@@ -54,7 +54,7 @@ These require more context and review time. **Please open an issue for discussio
 
 To avoid wasted effort, note that PRs in these categories are unlikely to be merged:
 
-- Changes that break backwards compatibility in the public API
+- Breaking changes to the public API that were not discussed in an issue first
 - Changes that add significant new dependencies without justification
 - Changes that add friction to the user experience
 
@@ -193,7 +193,8 @@ Allowed types: `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `buil
 - **Focused** — one feature, fix, or refactor per PR
 - **Tested** — includes unit tests covering new code paths
 - **Documented** — updates docstrings and docs if adding public API
-- **Backwards compatible** — avoids breaking existing interfaces without discussion
+- **No compatibility shims** — a breaking change is discussed first, renames the interface
+  everywhere instead of keeping an alias, and records the upgrade step in `CHANGELOG.md`
 
 ---
 

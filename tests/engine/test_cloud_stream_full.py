@@ -117,7 +117,7 @@ async def test_stream_full_openai_content():
     result: list[StreamChunk] = []
     async for sc in engine._stream_full_openai(
         msgs,
-        model="gpt-4o",
+        model="gpt-6.2-sol",
         temperature=0.7,
         max_tokens=100,
     ):
@@ -148,7 +148,7 @@ async def test_stream_full_openai_tool_calls():
     result: list[StreamChunk] = []
     async for sc in engine._stream_full_openai(
         msgs,
-        model="gpt-4o",
+        model="gpt-6.2-sol",
         temperature=0.7,
         max_tokens=100,
     ):
@@ -177,7 +177,7 @@ async def test_stream_full_openai_finish_reason():
     result = []
     async for sc in engine._stream_full_openai(
         msgs,
-        model="gpt-4o",
+        model="gpt-6.2-sol",
         temperature=0.7,
         max_tokens=100,
     ):
@@ -196,7 +196,7 @@ async def test_stream_full_openai_finish_reason():
     result2 = []
     async for sc in engine._stream_full_openai(
         msgs,
-        model="gpt-4o",
+        model="gpt-6.2-sol",
         temperature=0.7,
         max_tokens=100,
     ):
@@ -254,7 +254,7 @@ async def test_stream_full_anthropic_content():
     result: list[StreamChunk] = []
     async for sc in engine._stream_full_anthropic(
         msgs,
-        model="claude-sonnet-4-20250514",
+        model="claude-sonnet-5-5",
         temperature=0.7,
         max_tokens=100,
     ):
@@ -307,7 +307,7 @@ async def test_stream_full_anthropic_tool_calls():
     result: list[StreamChunk] = []
     async for sc in engine._stream_full_anthropic(
         msgs,
-        model="claude-sonnet-4-20250514",
+        model="claude-sonnet-5-5",
         temperature=0.7,
         max_tokens=100,
     ):
@@ -350,7 +350,7 @@ async def test_stream_full_anthropic_finish_reason():
     result = []
     async for sc in engine._stream_full_anthropic(
         msgs,
-        model="claude-sonnet-4-20250514",
+        model="claude-sonnet-5-5",
         temperature=0.7,
         max_tokens=100,
     ):
@@ -367,7 +367,7 @@ async def test_stream_full_anthropic_finish_reason():
     result2 = []
     async for sc in engine._stream_full_anthropic(
         msgs,
-        model="claude-sonnet-4-20250514",
+        model="claude-sonnet-5-5",
         temperature=0.7,
         max_tokens=100,
     ):
@@ -467,7 +467,9 @@ async def test_stream_full_google_text_only(monkeypatch: pytest.MonkeyPatch):
             patch.setitem(sys.modules, name, module)
         result = [
             chunk
-            async for chunk in engine.stream_full(messages, model="gemini-2.5-flash")
+            async for chunk in engine.stream_full(
+                messages, model="gemini-3.5-flash-lite"
+            )
         ]
 
     assert [chunk.content for chunk in result[:-1]] == ["Hello", " world"]
@@ -497,7 +499,7 @@ async def test_stream_full_google_preserves_tool_calls(monkeypatch: pytest.Monke
             chunk
             async for chunk in engine.stream_full(
                 messages,
-                model="gemini-2.5-flash",
+                model="gemini-3.5-flash-lite",
                 tools=[
                     {
                         "type": "function",
@@ -567,7 +569,7 @@ async def test_stream_full_google_preserves_mixed_and_multiple_calls(
         result = [
             chunk
             async for chunk in engine.stream_full(
-                [Message(role=Role.USER, content="plan")], model="gemini-2.5-flash"
+                [Message(role=Role.USER, content="plan")], model="gemini-3.5-flash-lite"
             )
         ]
 
@@ -695,7 +697,7 @@ async def test_stream_full_google_emits_final_usage(monkeypatch: pytest.MonkeyPa
             chunk
             async for chunk in engine.stream_full(
                 [Message(role=Role.USER, content="hi")],
-                model="gemini-2.5-flash",
+                model="gemini-3.5-flash-lite",
             )
         ]
 
@@ -777,7 +779,7 @@ async def test_stream_full_routes_to_anthropic():
     msgs = [Message(role=Role.USER, content="test")]
 
     result = []
-    async for sc in engine.stream_full(msgs, model="claude-sonnet-4-20250514"):
+    async for sc in engine.stream_full(msgs, model="claude-sonnet-5-5"):
         result.append(sc)
 
     # Verify Anthropic client was used
@@ -799,7 +801,7 @@ async def test_stream_full_routes_to_openai():
     msgs = [Message(role=Role.USER, content="test")]
 
     result = []
-    async for sc in engine.stream_full(msgs, model="gpt-4o"):
+    async for sc in engine.stream_full(msgs, model="gpt-6.2-sol"):
         result.append(sc)
 
     # Verify OpenAI client was used

@@ -6,11 +6,11 @@ vi.mock('@/lib/store', () => ({ useAppStore: vi.fn() }));
 import {
   AgentCard,
   ToolsPicker,
-  formatCost,
   formatSeconds,
   formatSyncedCount,
-  formatUsd,
   hourIntervalMessage,
+  parseTokenBudget,
+  tokenBudget,
 } from './AgentsPage';
 import type { ManagedAgent, ToolInfo } from '@/lib/api';
 import { translator } from '@/lib/locale';
@@ -31,31 +31,31 @@ function tool(overrides: Partial<ToolInfo>): ToolInfo {
   };
 }
 
-// Regression: costs were built as `$${cost.toFixed(4)}` in every language.
-describe('formatCost and formatUsd', () => {
-  it('formats dollars with the reader’s separators and symbol position', () => {
-    expect(formatCost(0.1234, 'en')).toBe('$0.1234');
-    expect(formatCost(0.1234, 'de')).toMatch(/^0,1234\s\$$/);
-    expect(formatCost(1234.5, 'fr')).toMatch(/^1\s234,50\s\$US$/);
+describe('token budget', () => {
+  it('reads a whole, positive config.max_total_tokens and nothing else', () => {
+    expect(tokenBudget({ config: { max_total_tokens: 50_000 } })).toBe(50_000);
+    expect(tokenBudget({ config: {} })).toBe(0);
+    expect(tokenBudget({ config: { max_total_tokens: 0 } })).toBe(0);
+    expect(tokenBudget({ config: { max_total_tokens: 2.5 } })).toBe(0);
+    // Config comes from the server as JSON, so a string can arrive where a number belongs.
+    expect(tokenBudget({ config: JSON.parse('{"max_total_tokens": "5000"}') })).toBe(0);
   });
 
-  it('keeps at least cents and at most four decimals', () => {
-    expect(formatCost(5, 'en')).toBe('$5.00');
-    expect(formatCost(0.000049, 'en')).toBe('$0.00');
+  it('accepts an empty field or a whole number of tokens', () => {
+    expect(parseTokenBudget('')).toBe(0);
+    expect(parseTokenBudget('  ')).toBe(0);
+    expect(parseTokenBudget('50000')).toBe(50_000);
+    expect(parseTokenBudget(' 1200 ')).toBe(1200);
   });
 
-  it('shows a dash when there is no cost', () => {
-    expect(formatCost(undefined, 'en')).toBe('—');
-    expect(formatCost(null, 'de')).toBe('—');
-  });
-
-  it('formats a whole-dollar budget without decimals', () => {
-    expect(formatUsd(10, 'en', 0)).toBe('$10');
-    expect(formatUsd(1500, 'de', 0)).toMatch(/^1\.500\s\$$/);
+  it('rejects anything that is not a whole number of tokens', () => {
+    for (const text of ['-1', '2.5', '1e6', 'ten', '10k', `${Number.MAX_SAFE_INTEGER}0`]) {
+      expect(parseTokenBudget(text)).toBeNull();
+    }
   });
 });
 
-// Regression: durations were `${seconds.toFixed(1)}s` in every language.
+// Durations use the language's decimal separator and unit.
 describe('formatSeconds', () => {
   it('uses the locale’s decimal separator and unit', () => {
     expect(formatSeconds(1.5, 'en')).toBe('1.5s');
@@ -65,7 +65,7 @@ describe('formatSeconds', () => {
   });
 });
 
-// Regression: counts were `${n.toLocaleString()} ${unit}` with an English plural unit.
+// Counts use the language's plural form of the source's unit.
 describe('formatSyncedCount', () => {
   it('picks the singular or plural form for the source’s unit', () => {
     expect(formatSyncedCount(1, 'emails', en)).toBe('1 email');
@@ -85,7 +85,7 @@ describe('formatSyncedCount', () => {
   });
 });
 
-// Regression: the field sat between two separately translated words, "Every" and "hours".
+// The interval is one translated message, not "Every" and "hours" translated apart.
 describe('hourIntervalMessage', () => {
   it('follows the plural rules of the active language', () => {
     expect(hourIntervalMessage(1, 'en')).toBe('Every {input} hour');
@@ -136,20 +136,20 @@ describe('ToolsPicker text', () => {
   });
 });
 
-describe('AgentCard budget', () => {
-  it('shows the spend and the budget as formatted dollars', () => {
+describe('AgentCard token budget', () => {
+  function renderAgent(overrides: Partial<ManagedAgent>): string {
     const agent: ManagedAgent = {
       id: 'a1',
       name: 'Scout',
       agent_type: 'monitor',
-      config: { max_cost: 10 },
+      config: {},
       status: 'idle',
       summary_memory: '',
       created_at: 0,
       updated_at: 0,
-      total_cost: 9.5,
+      ...overrides,
     };
-    const html = renderToStaticMarkup(
+    return renderToStaticMarkup(
       <AgentCard
         agent={agent}
         onClick={noop}
@@ -162,7 +162,21 @@ describe('AgentCard budget', () => {
         onEdit={noop}
       />,
     );
+  }
 
-    expect(html).toContain('$9.50 / $10');
+  it('shows the tokens used against the token budget', () => {
+    const html = renderAgent({ config: { max_total_tokens: 50_000 }, total_tokens: 12_345 });
+
+    expect(html).toContain('Token budget');
+    expect(html).toContain('12.3K of 50K');
+    expect(html).toContain('12.3K tokens');
+    expect(html).not.toMatch(/[$€]/);
+  });
+
+  it('shows the tokens used and no budget bar without a token budget', () => {
+    const html = renderAgent({ total_tokens: 950 });
+
+    expect(html).toContain('950 tokens');
+    expect(html).not.toContain('Token budget');
   });
 });

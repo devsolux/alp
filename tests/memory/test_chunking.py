@@ -120,9 +120,9 @@ def test_custom_config():
 def test_short_only_document_not_dropped():
     """A whole document below min_chunk_size must still produce a chunk.
 
-    Regression for #502 follow-up: previously a folder of short notes indexed
-    to ``chunks_indexed: 0`` (HTTP 200), silently storing nothing. ``min_chunk_size``
-    must not discard an entire short document.
+    Guards #502: a folder of short notes must not index to
+    ``chunks_indexed: 0`` (HTTP 200) and silently store nothing.
+    ``min_chunk_size`` must not discard an entire short document.
     """
     cfg = ChunkConfig(chunk_size=100, chunk_overlap=0, min_chunk_size=50)
     # 30 words is below min_chunk_size=50, but it's the entire document.

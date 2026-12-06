@@ -1,6 +1,6 @@
 """Read background-work state from ``~/.alp/.state/``.
 
-Pure-function reader used by the chat banner, completion-notification
+Pure-function reader used by the chat status line, completion-notification
 dispatcher, and ``alp doctor``.  No side effects — safe to call
 between every chat turn.
 """

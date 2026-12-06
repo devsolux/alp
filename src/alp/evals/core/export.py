@@ -264,9 +264,6 @@ def export_summary_json(
     resolved = sum(1 for t in model_traces if t.is_resolved is True)
     unresolved = sum(1 for t in model_traces if t.is_resolved is False)
 
-    cost_values = [t.total_cost_usd for t in traces if t.total_cost_usd is not None]
-    total_cost = sum(cost_values) if cost_values else None
-
     avg_turns = total_turns / total_queries if total_queries > 0 else 0
     avg_wall_clock = total_wall_clock_s / total_queries if total_queries > 0 else 0
     avg_gpu_energy = (
@@ -304,7 +301,6 @@ def export_summary_json(
         "energy_per_token_joules": _agg_stats(
             [t.energy_per_token_joules for t in traces],
         ),
-        "cost_usd": _agg_stats([t.total_cost_usd for t in traces]),
         "turns": _agg_stats([float(t.num_turns) for t in traces]),
         "tool_calls": _agg_stats(
             [float(t.total_tool_calls) for t in traces],
@@ -369,7 +365,6 @@ def export_summary_json(
             "wall_clock_s": total_wall_clock_s,
             "gpu_energy_joules": total_gpu_energy,
             "cpu_energy_joules": total_cpu_energy,
-            "cost_usd": total_cost,
         },
         "averages": {
             "turns_per_query": avg_turns,
@@ -396,11 +391,11 @@ def export_summary_json(
     if bench_energy is not None:
         summary["bench_telemetry"] = bench_energy
 
-    # ---- Spec §6.3: table_gen-compatible flat schema ----
+    # ---- table_gen flat schema ----
     # Emit framework / framework_commit / model / benchmark / n_tasks /
     # metrics at the top level so the framework-comparison `table_gen`
-    # loader (`_SummarySchema`) can parse this file. The existing rich
-    # schema is preserved untouched; this is purely additive.
+    # loader (`_SummarySchema`) can parse this file. The rich schema stays
+    # alongside it.
     fwk = ""
     fwk_commit = ""
     if isinstance(config, dict):
@@ -435,11 +430,7 @@ def export_summary_json(
     out_tok_vals = [
         float(t.total_output_tokens) for t in traces if t.total_output_tokens > 0
     ]
-    cost_vals = [
-        t.total_cost_usd
-        for t in traces
-        if t.total_cost_usd is not None and t.total_cost_usd > 0
-    ]
+    total_tok_vals = [float(t.total_tokens) for t in traces if t.total_tokens > 0]
     power_vals = [
         t.avg_gpu_power_watts
         for t in traces
@@ -459,7 +450,7 @@ def export_summary_json(
         "energy_joules_per_query": _stats_block(energy_vals),
         "input_tokens_per_query": _stats_block(in_tok_vals),
         "output_tokens_per_query": _stats_block(out_tok_vals),
-        "cost_usd_per_query": _stats_block(cost_vals),
+        "total_tokens_per_query": _stats_block(total_tok_vals),
         "peak_power_w": _stats_block(power_vals),
     }
 

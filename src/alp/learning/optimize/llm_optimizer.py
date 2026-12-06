@@ -13,6 +13,7 @@ import re
 import uuid
 from typing import Any
 
+from alp.core.formatting import format_token_usage, format_tokens
 from alp.core.types import Trace
 from alp.evals.core.backend import InferenceBackend
 from alp.evals.core.types import RunSummary
@@ -123,13 +124,13 @@ class LLMOptimizer:
         lines.append("")
         lines.append(self.search_space.to_prompt_description())
         lines.append("## Objective")
-        lines.append("Maximize accuracy while minimizing latency and cost.")
+        lines.append("Maximize accuracy while minimizing latency and token usage.")
         lines.append("")
         lines.append("## Your Task")
         lines.append(
             "Propose an initial configuration that is a reasonable starting "
             "point for optimization. Choose sensible defaults that balance "
-            "accuracy, latency, and cost."
+            "accuracy, latency, and token usage."
         )
         lines.append("")
         lines.append("Return a JSON object inside a ```json code block with:")
@@ -167,7 +168,7 @@ class LLMOptimizer:
             lines.append("")
 
         lines.append("## Objective")
-        lines.append("Maximize accuracy while minimizing latency and cost.")
+        lines.append("Maximize accuracy while minimizing latency and token usage.")
         lines.append("")
         lines.append("## Your Task")
         lines.append(
@@ -213,7 +214,7 @@ class LLMOptimizer:
                     f"### {b.benchmark} (weight={b.weight:.1f}): "
                     f"accuracy={b.accuracy:.4f}, "
                     f"latency={b.mean_latency_seconds:.2f}s, "
-                    f"cost=${b.total_cost_usd:.4f}, "
+                    f"tokens={format_tokens(b.total_tokens)}, "
                     f"energy={b.total_energy_joules:.2f}J, "
                     f"samples={b.samples_evaluated}, errors={b.errors}"
                 )
@@ -226,7 +227,10 @@ class LLMOptimizer:
         lines.append("## Aggregate Results")
         lines.append(f"- accuracy: {summary.accuracy:.4f}")
         lines.append(f"- mean_latency_seconds: {summary.mean_latency_seconds:.4f}")
-        lines.append(f"- total_cost_usd: {summary.total_cost_usd:.4f}")
+        tokens = format_token_usage(
+            summary.total_input_tokens, summary.total_output_tokens
+        )
+        lines.append(f"- tokens: {tokens}")
         lines.append(f"- total_samples: {summary.total_samples}")
         lines.append(f"- scored_samples: {summary.scored_samples}")
         lines.append(f"- correct: {summary.correct}")
@@ -281,7 +285,7 @@ class LLMOptimizer:
             lines.append(f"Params: {json.dumps(result.config.params)}")
             lines.append(f"Accuracy: {result.accuracy:.4f}")
             lines.append(f"Latency: {result.mean_latency_seconds:.4f}s")
-            lines.append(f"Cost: ${result.total_cost_usd:.4f}")
+            lines.append(f"Tokens: {format_tokens(result.total_tokens)}")
             lines.append(f"Energy: {result.total_energy_joules:.4f}J")
             if result.per_benchmark:
                 bench_parts = [
@@ -485,7 +489,7 @@ class LLMOptimizer:
             lines.append(f"Params: {json.dumps(cand.config.params)}")
             lines.append(f"Accuracy: {cand.accuracy:.4f}")
             lines.append(f"Latency: {cand.mean_latency_seconds:.4f}s")
-            lines.append(f"Cost: ${cand.total_cost_usd:.4f}")
+            lines.append(f"Tokens: {format_tokens(cand.total_tokens)}")
             lines.append(f"Energy: {cand.total_energy_joules:.4f}J")
             lines.append("")
 

@@ -10,7 +10,6 @@ pub struct AggregateStats {
     pub total_tokens: i64,
     pub avg_latency: f64,
     pub avg_throughput: f64,
-    pub total_cost: f64,
     pub total_energy: f64,
 }
 

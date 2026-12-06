@@ -185,14 +185,10 @@ speech-deepgram = ["deepgram-sdk>=7.21.0"]
 eval-wandb = ["wandb>=0.31.3"]
 eval-sheets = ["gspread>=6.2.1", "google-auth>=2.63.2"]
 mining-pearl-cpu = [
-    # Pearl Python packages (py-pearl-mining, miner-base, pearl-gateway) are
-    # not on PyPI yet. They are installed at first `mine init` via the
-    # build-from-pin path in src/alp/mining/_install.py:build_from_pin().
-    # When Pearl publishes wheels, replace the line below with version pins.
-    #
-    # The extra remains as a feature-flag namespace so users can run
-    # `uv sync --extra mining-pearl-cpu` to opt-in (it succeeds with no
-    # additional resolution today; the actual install happens on demand).
+    # Pearl's Python packages (py-pearl-mining, miner-base, pearl-gateway) are
+    # not on PyPI, so this extra installs nothing. Build them from a Pearl
+    # checkout as docs/user-guide/mining-apple-silicon.md describes. When Pearl
+    # publishes wheels, list them here with version floors.
 ]
 framework-comparison = ["polars>=2.2.0"]
 docs = [

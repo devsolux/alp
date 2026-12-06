@@ -3,7 +3,7 @@
 Provides structured-mode training for the OrchestratorAgent with:
 
 - **Episode types**: Action, Observation, Episode, EpisodeState
-- **Reward**: Multi-objective reward balancing accuracy, cost, energy, latency, power
+- **Reward**: Multi-objective reward balancing accuracy, tokens, energy, latency, power
 - **Prompt registry**: Canonical system prompts for structured mode
 - **Policy model**: HuggingFace LM wrapper for action prediction
 - **Environment**: RL environment using ALP ToolExecutor

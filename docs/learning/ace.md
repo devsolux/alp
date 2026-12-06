@@ -33,7 +33,7 @@ should produce" for your task, ACE is the right choice.
 
 ## Setup
 
-ACE is **not on PyPI** as of ALP v1.0.1, and the upstream
+ACE is **not on PyPI**, and the upstream
 repository is structured as a research codebase (multiple top-level
 directories) rather than a Python package. There's no `learning-ace`
 extra for that reason. Install ACE manually instead:
@@ -120,16 +120,14 @@ substring matching is the wrong correctness signal (math problems,
 code, structured outputs), subclass `_TraceDataProcessor` and pass it
 through your own callsite to `ACEAgentOptimizer.optimize()`.
 
-## Limitations in v1.0.1
+## Limitations
 
-- **No automatic install.** Document above is the only path.
+- **No automatic install.** The manual setup above is the only path.
 - **The trace adapter uses substring correctness.** Override for
   domain-specific scoring.
 - **Single provider per run.** ACE assigns the same `api_provider` to
   all three roles. To mix providers, run ACE outside ALP and
   hand-deliver the resulting playbook into `save_dir`.
 
-These will get revisited once ACE publishes a PyPI package or stable
-provider interface — track
-[ace-agent/ace#issues](https://github.com/ace-agent/ace/issues) for
-upstream changes that would let us tighten the wrapper.
+Track [ace-agent/ace#issues](https://github.com/ace-agent/ace/issues) for
+upstream changes, such as a PyPI package or a stable provider interface.

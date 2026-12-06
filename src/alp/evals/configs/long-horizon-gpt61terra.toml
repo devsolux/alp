@@ -1,26 +1,26 @@
-# Long-horizon eval: GPT-5-mini (cloud)
+# Long-horizon eval: gpt-6.1-terra (cloud)
 # 4 benchmarks: GAIA, FRAMES, DeepPlanning, LifelongAgent KG
 
 [meta]
-name = "long-horizon-gpt5mini"
-description = "Long-horizon benchmarks on GPT-5-mini"
+name = "long-horizon-gpt61terra"
+description = "Long-horizon benchmarks on gpt-6.1-terra"
 
 [defaults]
 temperature = 0.6
 max_tokens = 8192
 
 [judge]
-model = "gpt-5-mini-2025-08-07"
+model = "gpt-6.1-terra"
 temperature = 0.0
 max_tokens = 4096
 
 [run]
 max_workers = 4
-output_dir = "results/long-horizon-gpt5mini/"
+output_dir = "results/long-horizon-gpt61terra/"
 seed = 42
 
 [[models]]
-name = "gpt-5-mini"
+name = "gpt-6.1-terra"
 engine = "cloud"
 
 [[benchmarks]]

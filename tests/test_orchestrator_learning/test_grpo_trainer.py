@@ -11,7 +11,7 @@ from alp.learning.intelligence.orchestrator.types import Episode
 class TestOrchestratorGRPOConfig:
     def test_defaults(self):
         cfg = OrchestratorGRPOConfig()
-        assert cfg.model_name == "Qwen/Qwen3-1.7B"
+        assert cfg.model_name == "Qwen/Qwen3.5-2B"
         assert cfg.num_epochs == 10
         assert cfg.batch_size == 16
         assert cfg.num_samples_per_prompt == 8
@@ -86,7 +86,7 @@ class TestRewardIntegration:
             initial_prompt="q",
             correct=True,
             total_energy_joules=10.0,
-            total_cost_usd=0.01,
+            total_tokens=500,
             total_latency_seconds=1.0,
             max_power_watts=50.0,
         )

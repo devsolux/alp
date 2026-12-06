@@ -37,9 +37,9 @@ class TestAgentCmd:
         """A status with no entry in the style map must not break the table.
 
         ``budget_exceeded`` and ``needs_attention`` are real agent statuses
-        that have no style. The cell used to be built as ``[]status[/]``,
-        which Rich rejects ("closing tag '[/]' ... has nothing to close"),
-        so the whole listing failed as soon as one agent needed attention.
+        that have no style. A cell built as ``[]status[/]`` is rejected by
+        Rich ("closing tag '[/]' ... has nothing to close"), which would fail
+        the whole listing as soon as one agent needed attention.
         """
         mgr = MagicMock()
         mgr.list_agents.return_value = [
@@ -103,6 +103,34 @@ class TestNewAgentCommands:
     def test_status_help(self) -> None:
         result = CliRunner().invoke(cli, ["agents", "status", "--help"])
         assert result.exit_code == 0
+
+    def test_status_shows_tokens_and_the_token_budget(self) -> None:
+        mgr = MagicMock()
+        mgr.list_agents.return_value = [
+            {
+                "id": "a1",
+                "name": "researcher",
+                "status": "idle",
+                "config": {"max_total_tokens": 50_000},
+                "total_tokens": 12_300,
+                "total_runs": 3,
+            },
+            {
+                "id": "a2",
+                "name": "watcher",
+                "status": "idle",
+                "config": {},
+                "total_tokens": 1_540,
+                "total_runs": 1,
+            },
+        ]
+        with patch("alp.cli.agent_cmd._get_manager", return_value=mgr):
+            result = CliRunner().invoke(cli, ["agents", "status"])
+        assert result.exit_code == 0, result.output
+        assert "Tokens" in result.output
+        assert "12.3K/50K (24%)" in result.output
+        assert "1.5K" in result.output
+        assert "$" not in result.output
 
     def test_logs_help(self) -> None:
         result = CliRunner().invoke(cli, ["agents", "logs", "--help"])

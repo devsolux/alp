@@ -16,8 +16,8 @@ class _FakeEngine:
 
 def test_server_model_falls_back_to_reachable_ollama_model() -> None:
     cfg = ALPConfig()
-    cfg.server.model = "mlx-community/Qwen2.5-7B-Instruct-4bit"
-    cfg.intelligence.default_model = "mlx-community/Qwen2.5-7B-Instruct-4bit"
+    cfg.server.model = "mlx-community/Qwen3.5-9B-MLX-4bit"
+    cfg.intelligence.default_model = "mlx-community/Qwen3.5-9B-MLX-4bit"
     cfg.intelligence.fallback_model = "qwen3.5:9b"
 
     model = _resolve_server_model(
@@ -33,7 +33,7 @@ def test_server_model_falls_back_to_reachable_ollama_model() -> None:
 
 def test_server_model_prefers_reachable_configured_model() -> None:
     cfg = ALPConfig()
-    cfg.server.model = "mlx-community/Qwen2.5-7B-Instruct-4bit"
+    cfg.server.model = "mlx-community/Qwen3.5-9B-MLX-4bit"
     cfg.intelligence.default_model = "qwen3.5:9b"
     cfg.intelligence.fallback_model = "qwen3.5:9b"
 
@@ -41,11 +41,11 @@ def test_server_model_prefers_reachable_configured_model() -> None:
         None,
         config=cfg,
         engine_name="multi",
-        engine=_FakeEngine(["mlx-community/Qwen2.5-7B-Instruct-4bit", "qwen3.5:9b"]),
-        all_models={"multi": ["mlx-community/Qwen2.5-7B-Instruct-4bit"]},
+        engine=_FakeEngine(["mlx-community/Qwen3.5-9B-MLX-4bit", "qwen3.5:9b"]),
+        all_models={"multi": ["mlx-community/Qwen3.5-9B-MLX-4bit"]},
     )
 
-    assert model == "mlx-community/Qwen2.5-7B-Instruct-4bit"
+    assert model == "mlx-community/Qwen3.5-9B-MLX-4bit"
 
 
 def test_server_model_keeps_explicit_cli_model() -> None:

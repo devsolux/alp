@@ -1,4 +1,4 @@
-"""Tests for MiningTelemetryCollector, shipped in v1 but unwired."""
+"""Tests for MiningTelemetryCollector (not wired into a daemon)."""
 
 from __future__ import annotations
 

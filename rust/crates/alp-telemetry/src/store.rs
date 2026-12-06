@@ -29,7 +29,6 @@ impl TelemetryStore {
                 total_tokens INTEGER DEFAULT 0,
                 latency_seconds REAL DEFAULT 0,
                 ttft REAL DEFAULT 0,
-                cost_usd REAL DEFAULT 0,
                 energy_joules REAL DEFAULT 0,
                 power_watts REAL DEFAULT 0,
                 gpu_utilization_pct REAL DEFAULT 0,
@@ -62,11 +61,11 @@ impl TelemetryStore {
         conn.execute(
             "INSERT INTO telemetry
                 (timestamp, model_id, prompt_tokens, completion_tokens, total_tokens,
-                 latency_seconds, ttft, cost_usd, energy_joules, power_watts,
+                 latency_seconds, ttft, energy_joules, power_watts,
                  gpu_utilization_pct, gpu_memory_used_gb, gpu_temperature_c,
                  throughput_tok_per_sec, is_streaming, engine, agent, batch_id,
                  is_warmup, metadata_json)
-            VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)",
+            VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)",
             rusqlite::params![
                 rec.timestamp,
                 rec.model_id,
@@ -75,7 +74,6 @@ impl TelemetryStore {
                 rec.total_tokens,
                 rec.latency_seconds,
                 rec.ttft,
-                rec.cost_usd,
                 rec.energy_joules,
                 rec.power_watts,
                 rec.gpu_utilization_pct,
@@ -119,7 +117,7 @@ mod tests {
         let store = TelemetryStore::in_memory().unwrap();
         let rec = TelemetryRecord {
             timestamp: 1000.0,
-            model_id: "qwen3:8b".into(),
+            model_id: "qwen3.5:9b".into(),
             prompt_tokens: 10,
             completion_tokens: 20,
             total_tokens: 30,
@@ -128,5 +126,44 @@ mod tests {
         };
         store.record(&rec).unwrap();
         assert_eq!(store.count().unwrap(), 1);
+    }
+
+    fn column_names(conn: &Connection) -> Vec<String> {
+        let mut stmt = conn.prepare("PRAGMA table_info(telemetry)").unwrap();
+        stmt.query_map([], |row| row.get::<_, String>(1))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    #[test]
+    fn test_new_store_columns() {
+        let store = TelemetryStore::in_memory().unwrap();
+        let columns = column_names(&store.conn.lock());
+        assert_eq!(
+            columns,
+            [
+                "id",
+                "timestamp",
+                "model_id",
+                "prompt_tokens",
+                "completion_tokens",
+                "total_tokens",
+                "latency_seconds",
+                "ttft",
+                "energy_joules",
+                "power_watts",
+                "gpu_utilization_pct",
+                "gpu_memory_used_gb",
+                "gpu_temperature_c",
+                "throughput_tok_per_sec",
+                "is_streaming",
+                "engine",
+                "agent",
+                "batch_id",
+                "is_warmup",
+                "metadata_json",
+            ]
+        );
     }
 }

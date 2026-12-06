@@ -64,18 +64,18 @@ A single, large, *interesting* screenshot beats five small ones. Crop it to show
 - 1600×1000 PNG, sRGB, no alpha
 - File path: `docs/assets/showcase/<your-slug>.png`
 - Redact: real email addresses, API keys, personal phone numbers, conversation partners' faces or full names (unless they've signed off)
-- Keep: model names, timestamps, dollar amounts, emoji reactions, your own first name
+- Keep: model names, timestamps, token counts, emoji reactions, your own first name
 
 ### Specific over impressive
 
 ❌ "Saves significant time every morning."<br>
 ✅ "Cut my morning catch-up from 25 minutes to 2."
 
-Numbers, durations, dollar amounts, and named tools build trust. Adjectives don't.
+Numbers, durations, token counts, and named tools build trust. Adjectives don't.
 
 ### Measured, not estimated
 
-Every number on the page comes from your own setup: a time you measured, a cost you paid, a
+Every number on the page comes from your own setup: a time you measured, a token count you read, a
 model you ran. If you did not measure it, leave it out.
 
 ### Three paragraphs is plenty

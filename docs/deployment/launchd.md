@@ -200,7 +200,7 @@ Add additional arguments to the array:
     <string>--engine</string>
     <string>ollama</string>
     <string>--model</string>
-    <string>qwen3:8b</string>
+    <string>qwen3.5:9b</string>
 </array>
 ```
 

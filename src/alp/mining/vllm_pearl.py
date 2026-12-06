@@ -1,8 +1,5 @@
 # src/alp/mining/vllm_pearl.py
-"""The v1 vllm-pearl mining provider.
-
-See spec ``docs/design/2026-05-05-vllm-pearl-mining-integration-design.md``.
-"""
+"""The vllm-pearl mining provider."""
 
 from __future__ import annotations
 
@@ -29,14 +26,12 @@ from alp.mining._stubs import (
     MiningConfig,
     MiningProvider,
     MiningStats,
-    PoolTarget,
     Sidecar,
-    SoloTarget,
 )
 
 
 class VllmPearlProvider(MiningProvider):
-    """vLLM + Pearl Docker container, solo-mining only in v1."""
+    """vLLM + Pearl Docker container, solo mining."""
 
     provider_id = "vllm-pearl"
 
@@ -58,13 +53,6 @@ class VllmPearlProvider(MiningProvider):
         )
 
     async def start(self, config: MiningConfig) -> None:
-        if isinstance(config.submit_target, PoolTarget):
-            raise NotImplementedError(
-                "pool support is v2 — see alp#XYZ. v1 only accepts "
-                "submit_target='solo'."
-            )
-        assert isinstance(config.submit_target, SoloTarget)
-
         image = config.extra.get("docker_image_tag", PEARL_IMAGE_TAG)
         image = self._launcher.ensure_image(image)
         container = self._launcher.start(config, image=image)
@@ -146,7 +134,7 @@ class VllmPearlProvider(MiningProvider):
 
 def ensure_registered() -> None:
     """Idempotent registration. Required because tests/conftest.py clears
-    every registry before each test (see Spec A §4.2).
+    every registry before each test.
     """
     if not MinerRegistry.contains("vllm-pearl"):
         MinerRegistry.register_value("vllm-pearl", VllmPearlProvider)

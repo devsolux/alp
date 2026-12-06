@@ -42,7 +42,6 @@ def _make_teacher_response(edits_json: list[dict]) -> dict:
     return {
         "content": json.dumps({"edits": edits_json}),
         "usage": {"prompt_tokens": 500, "completion_tokens": 300, "total_tokens": 800},
-        "cost_usd": 0.03,
         "finish_reason": "stop",
     }
 
@@ -60,7 +59,7 @@ def _make_edit_dict(
         "pillar": pillar,
         "op": op,
         "target": target,
-        "payload": payload or {"query_class": "math", "model": "qwen2.5-coder:14b"},
+        "payload": payload or {"query_class": "math", "model": "qwen3.6:35b"},
         "rationale": "Route math queries to a bigger model",
         "expected_improvement": expected_improvement,
         "risk_tier": "auto",
@@ -243,7 +242,8 @@ class TestLearningPlanner:
         lines = jsonl_path.read_text().strip().splitlines()
         assert len(lines) >= 1
         record = json.loads(lines[0])
-        assert "cost_usd" in record
+        assert record["tokens"] == 800
+        assert "cost_usd" not in record
 
     def test_handles_malformed_teacher_output(self, tmp_path: Path) -> None:
         from alp.learning.spec_search.plan.planner import LearningPlanner
@@ -252,7 +252,6 @@ class TestLearningPlanner:
         engine.generate.return_value = {
             "content": "This is not valid JSON at all",
             "usage": {"total_tokens": 100},
-            "cost_usd": 0.01,
             "finish_reason": "stop",
         }
 

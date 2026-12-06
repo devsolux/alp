@@ -4,8 +4,8 @@ Security model (defense in depth):
 
 1. **AST allowlist validation** (this module) rejects code *before* it runs:
    imports outside a small supported set, private-attribute walks, and calls to
-   ``eval``/``exec``/``compile``/``__import__``/``open``/``getattr`` &c. This
-   replaces the old substring blocklist, which was trivially bypassed (e.g.
+   ``eval``/``exec``/``compile``/``__import__``/``open``/``getattr`` &c. A
+   substring blocklist would be trivially bypassed (e.g.
    ``getattr(__builtins__, 'sys'+'tem')`` or a simple space: ``eval ('...')``).
 2. **Isolated interpreter** — the child runs with ``-I -B -S`` (isolated mode,
    no ``.pyc``, no ``site``), a sanitized environment, and POSIX resource

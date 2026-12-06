@@ -32,7 +32,7 @@ Use a cloud model instead of a local engine:
 ```bash title="Terminal"
 source .env  # load API keys
 python examples/deep_research/research.py "climate policy trends" \
-    --model gpt-4o --engine cloud --max-turns 20
+    --model gpt-6-luna --engine cloud --max-turns 20
 ```
 
 ## How It Works
@@ -77,7 +77,7 @@ from alp import ALP
 
 tools = ["web_search", "think", "file_write", "memory_store", "memory_search"]
 
-j = ALP(model="qwen3:8b", engine_key="ollama")  # (1)!
+j = ALP(model="qwen3.5:9b", engine_key="ollama")  # (1)!
 try:
     response = j.ask(
         "Research the following topic in depth and produce a report:\n\nquantum computing",
@@ -91,7 +91,7 @@ finally:
     j.close()
 ```
 
-1. Creates a `ALP` instance targeting the local Ollama engine with `qwen3:8b`. Both parameters are optional — omitting them uses auto-detected defaults from `~/.alp/config.toml`.
+1. Creates a `ALP` instance targeting the local Ollama engine with `qwen3.5:9b`. Both parameters are optional — omitting them uses auto-detected defaults from `~/.alp/config.toml`.
 2. Selects the `OrchestratorAgent`, which runs a multi-turn tool-calling loop rather than a single round-trip.
 3. The tool list is passed directly to the agent. All five tools are registered in the tool registry and need no further configuration.
 4. The system prompt instructs the model to cite sources and distinguish facts from emerging claims.
@@ -105,11 +105,11 @@ finally:
 
     ```bash title="Terminal"
     ollama serve
-    ollama pull qwen3:8b
+    ollama pull qwen3.5:9b
     python examples/deep_research/research.py "your topic here"
     ```
 
-    No flags needed — `--engine ollama` and `--model qwen3:8b` are the defaults.
+    No flags needed — `--engine ollama` and `--model qwen3.5:9b` are the defaults.
 
 === "Cloud API"
 
@@ -121,7 +121,7 @@ finally:
 
     source .env
     python examples/deep_research/research.py "your topic" \
-        --model gpt-4o --engine cloud
+        --model gpt-6-luna --engine cloud
     ```
 
 === "vLLM"
@@ -140,7 +140,7 @@ finally:
 
 | Flag | Default | Description |
 |---|---|---|
-| `--model` | `qwen3:8b` | Model identifier passed to the engine |
+| `--model` | `qwen3.5:9b` | Model identifier passed to the engine |
 | `--engine` | `ollama` | Engine backend (`ollama`, `cloud`, `vllm`, `llamacpp`, `mlx`) |
 | `--max-turns` | `15` | Maximum orchestrator loop iterations |
 | `--output` | (none) | File path to save the final report; if omitted, prints to stdout |

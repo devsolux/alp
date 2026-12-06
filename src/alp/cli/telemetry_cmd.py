@@ -11,6 +11,7 @@ from rich.console import Console
 from rich.table import Table
 
 from alp.core.config import load_config
+from alp.core.formatting import format_token_usage, format_tokens
 from alp.telemetry.aggregator import TelemetryAggregator
 
 
@@ -46,8 +47,12 @@ def stats(top_n: int) -> None:
         overview.add_column("Metric", style="cyan")
         overview.add_column("Value", style="green")
         overview.add_row("Total Calls", str(summary.total_calls))
-        overview.add_row("Total Tokens", str(summary.total_tokens))
-        overview.add_row("Total Cost (USD)", f"${summary.total_cost:.6f}")
+        overview.add_row(
+            "Tokens",
+            format_token_usage(
+                summary.total_prompt_tokens, summary.total_completion_tokens
+            ),
+        )
         overview.add_row("Total Latency (s)", f"{summary.total_latency:.2f}")
         if summary.total_energy_joules > 0:
             overview.add_row("Total Energy (J)", f"{summary.total_energy_joules:.2f}")
@@ -87,8 +92,8 @@ def stats(top_n: int) -> None:
             model_table.add_column("Model", style="cyan")
             model_table.add_column("Calls", justify="right")
             model_table.add_column("Tokens", justify="right")
+            model_table.add_column("In / Out", justify="right")
             model_table.add_column("Avg Latency", justify="right")
-            model_table.add_column("Cost", justify="right")
             if has_energy:
                 model_table.add_column("Energy (J)", justify="right")
                 model_table.add_column("E/OutTok (J)", justify="right")
@@ -102,9 +107,10 @@ def stats(top_n: int) -> None:
                 row = [
                     ms.model_id,
                     str(ms.call_count),
-                    str(ms.total_tokens),
+                    format_tokens(ms.total_tokens),
+                    f"{format_tokens(ms.prompt_tokens)} / "
+                    f"{format_tokens(ms.completion_tokens)}",
                     f"{ms.avg_latency:.3f}s",
-                    f"${ms.total_cost:.6f}",
                 ]
                 if has_energy:
                     row.append(f"{ms.total_energy_joules:.2f}")
@@ -129,7 +135,6 @@ def stats(top_n: int) -> None:
             engine_table.add_column("Calls", justify="right")
             engine_table.add_column("Tokens", justify="right")
             engine_table.add_column("Avg Latency", justify="right")
-            engine_table.add_column("Cost", justify="right")
             if has_engine_energy:
                 engine_table.add_column("Energy (J)", justify="right")
                 engine_table.add_column("E/OutTok (J)", justify="right")
@@ -143,9 +148,8 @@ def stats(top_n: int) -> None:
                 row = [
                     es.engine,
                     str(es.call_count),
-                    str(es.total_tokens),
+                    format_tokens(es.total_tokens),
                     f"{es.avg_latency:.3f}s",
-                    f"${es.total_cost:.6f}",
                 ]
                 if has_engine_energy:
                     row.append(f"{es.total_energy_joules:.2f}")

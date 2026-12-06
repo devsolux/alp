@@ -1,7 +1,6 @@
 """Real student runner for spec-search experiments.
 
-Replaces the ``MagicMock()`` in the experiment runner script with a
-callable that actually invokes the student model via vLLM (or any
+A callable that invokes the student model via vLLM (or any
 OpenAI-compatible engine) and returns structured results.
 """
 

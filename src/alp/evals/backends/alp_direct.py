@@ -104,8 +104,8 @@ class ALPDirectBackend(InferenceBackend):
         usage = result.get("usage", {})
         telemetry_data = result.get("_telemetry", {})
 
-        # Spec §6.2 extended fields for cross-framework comparison.
-        # Route real telemetry into the spec field names where present;
+        # Extended fields for cross-framework comparison.
+        # Route real telemetry into these field names where present;
         # ``None`` signals "not measured" to downstream consumers.
         energy_joules = telemetry_data.get("energy_joules")
         peak_power_w = telemetry_data.get("peak_power_w")
@@ -119,7 +119,6 @@ class ALPDirectBackend(InferenceBackend):
             "usage": usage,
             "model": result.get("model", model),
             "latency_seconds": elapsed,
-            "cost_usd": result.get("cost_usd", 0.0),
             "ttft": result.get("ttft", telemetry_data.get("ttft", 0.0)),
             "energy_joules": energy_joules,
             "peak_power_w": peak_power_w,

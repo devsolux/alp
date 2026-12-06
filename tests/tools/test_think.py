@@ -10,7 +10,7 @@ class TestThinkTool:
         tool = ThinkTool()
         assert tool.spec.name == "think"
         assert tool.spec.category == "reasoning"
-        assert tool.spec.cost_estimate == 0.0
+        assert tool.spec.latency_estimate == 0.0
 
     def test_echoes_thought(self):
         tool = ThinkTool()

@@ -420,9 +420,8 @@ start_ollama() {
     wait_for_ollama || true
 }
 
-# Poll `ollama list` until the daemon responds, up to 60 seconds. Replaces
-# the old fixed `sleep 1` which raced the model pull on slower hosts.
-# Cold-start latency on low-spec ARM boards or under heavy load can run
+# Poll `ollama list` until the daemon responds, up to 60 seconds. A fixed
+# short sleep races the model pull on slower hosts. Cold-start latency on low-spec ARM boards or under heavy load can run
 # past 30s; 60 is the conservative ceiling. Returns 1 on timeout — caller
 # MUST guard with `|| true` (see start_ollama).
 wait_for_ollama() {
@@ -505,13 +504,19 @@ detach_bg_orchestrator() {
     local models
     models=$("$VENV_DIR/bin/python" - <<'PYEOF' 2>/dev/null || true
 from alp.core.config import detect_hardware, recommend_model
+from alp.intelligence.model_catalog import BUILTIN_MODELS
 hw = detect_hardware()
 tier = recommend_model(hw, "ollama")
-TIERS = ["qwen3.5:2b", "qwen3.5:4b", "qwen3.5:9b", "qwen3.5:27b"]
+TIERS = [
+    "qwen3.5:0.8b", "qwen3.5:2b", "qwen3.5:4b", "qwen3.5:9b",
+    "qwen3.8:27b", "qwen3.6:35b", "qwen4:35b-a3b", "qwen3.5:122b",
+]
+SIZES = {s.model_id: s.metadata.get("download_size_gb", 0.0) for s in BUILTIN_MODELS}
 out = set([tier]) if tier else set()
 if tier in TIERS:
     idx = TIERS.index(tier)
-    if idx + 1 < len(TIERS):
+    # Prefetch the next size up only when it fits in RAM with ~4 GB to spare.
+    if idx + 1 < len(TIERS) and SIZES.get(TIERS[idx + 1], 0.0) + 4 <= hw.ram_gb:
         out.add(TIERS[idx + 1])
 print(" ".join(sorted(out)))
 PYEOF

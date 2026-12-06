@@ -1,20 +1,20 @@
 # Local vs Cloud comparison on 5 use-case benchmarks.
 # Same agent (native_openhands), same benchmarks, different models.
-# Shows cost/accuracy/latency tradeoffs.
+# Shows token/accuracy/latency tradeoffs.
 #
 # Prerequisites: source .env (OPENAI_API_KEY, ANTHROPIC_API_KEY, GOOGLE_API_KEY)
-# Local: ollama running with qwen3:8b pulled
+# Local: ollama running with qwen3.5:9b pulled
 
 [meta]
 name = "use-case-cloud-comparison"
-description = "Local (qwen3:8b) vs Cloud (gpt-5-mini, claude-sonnet-4-6, gemini-3-flash) on use-case benchmarks"
+description = "Local (qwen3.5:9b) vs Cloud (gpt-6.1-terra, claude-sonnet-4-6, gemini-3.8-flash) on use-case benchmarks"
 
 [defaults]
 temperature = 0.0
 max_tokens = 2048
 
 [judge]
-model = "gpt-5-mini-2025-08-07"
+model = "gpt-6.1-terra"
 
 [run]
 max_workers = 4
@@ -25,11 +25,11 @@ telemetry = true
 # --- Models Under Test ---
 
 [[models]]
-name = "qwen3:8b"
+name = "qwen3.5:9b"
 engine = "ollama"
 
 [[models]]
-name = "gpt-5-mini"
+name = "gpt-6.1-terra"
 provider = "openai"
 
 [[models]]
@@ -37,7 +37,7 @@ name = "claude-sonnet-4-6"
 provider = "anthropic"
 
 [[models]]
-name = "gemini-3-flash"
+name = "gemini-3.8-flash"
 provider = "google"
 
 # --- Benchmarks ---

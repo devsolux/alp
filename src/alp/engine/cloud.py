@@ -26,110 +26,74 @@ from alp.engine._stubs import StreamChunk
 
 logger = logging.getLogger(__name__)
 
-# Pricing per million tokens (input, output)
-PRICING: dict[str, tuple[float, float]] = {
-    "gpt-4o": (2.50, 10.00),
-    "gpt-4o-mini": (0.15, 0.60),
-    "gpt-5": (10.00, 30.00),
-    "gpt-5.4": (15.00, 60.00),
-    "gpt-5-mini": (0.25, 2.00),
-    "o3-mini": (1.10, 4.40),
-    "claude-sonnet-4-20250514": (3.00, 15.00),
-    "claude-opus-4-20250514": (15.00, 75.00),
-    "claude-haiku-3-5-20241022": (0.80, 4.00),
-    "claude-opus-4-6": (5.00, 25.00),
-    "claude-sonnet-4-6": (3.00, 15.00),
-    "claude-haiku-4-5": (1.00, 5.00),
-    "gemini-2.5-pro": (1.25, 10.00),
-    "gemini-2.5-flash": (0.30, 2.50),
-    "gemini-3-pro": (2.00, 12.00),
-    "gemini-3-flash": (0.50, 3.00),
-    "gemini-3.1-pro-preview": (2.50, 15.00),
-    "gemini-3.1-flash-lite-preview": (0.30, 2.50),
-    "gemini-3-flash-preview": (0.50, 3.00),
-    "claude-haiku-4-5-20251001": (1.00, 5.00),
-    "MiniMax-M3": (0.30, 1.20),
-    "MiniMax-M2.7": (0.30, 1.20),
-    "MiniMax-M2.7-highspeed": (0.60, 2.40),
-    "MiniMax-M2.5": (0.30, 1.20),
-    "MiniMax-M2.5-highspeed": (0.60, 2.40),
-    "deepseek-v4-flash": (0.27, 1.10),
-    "deepseek-v4-pro": (0.55, 2.19),
-    # Atlas Cloud — an aggregator, so keys carry the "atlascloud/" routing
-    # prefix (same convention as OpenRouter below). Rates are USD per 1M
-    # tokens, read from the gateway's own catalog: GET
-    # https://api.atlascloud.ai/v1/models returns pricing.prompt /
-    # pricing.completion in USD *per token*; multiply by 1e6.
-    "atlascloud/openai/gpt-4.1-mini": (0.40, 1.60),
-    "atlascloud/openai/gpt-5.4-mini": (0.75, 4.50),
-    "atlascloud/deepseek-ai/deepseek-v3.2": (0.26, 0.38),
-    "atlascloud/Qwen/Qwen3-235B-A22B-Instruct-2507": (0.20, 0.88),
-    "atlascloud/qwen/qwen3.5-35b-a3b": (0.225, 1.80),
-    "atlascloud/zai-org/GLM-4.6": (0.60, 2.20),
-    "atlascloud/moonshotai/kimi-k2.5": (0.49, 2.50),
-    "atlascloud/minimaxai/minimax-m2.5": (0.295, 1.20),
-}
-
-_MINIMAX_M3_LONG_CONTEXT_THRESHOLD = 512_000
-_MINIMAX_M3_LONG_CONTEXT_PRICING = (0.60, 2.40)
-
-# Well-known model IDs per provider
+# Well-known model IDs per provider, current models first. The desktop setup's model
+# picker (frontend/src/lib/inference-sources.ts) offers a subset of these.
 _OPENAI_MODELS = [
-    "gpt-4o",
-    "gpt-4o-mini",
-    "gpt-5",
+    "gpt-6.2-astra",
+    "gpt-6.2-sol",
+    "gpt-6.1-terra",
+    "gpt-6-luna",
     "gpt-5.4",
-    "gpt-5-mini",
-    "o3-mini",
 ]
 _ANTHROPIC_MODELS = [
-    "claude-sonnet-4-20250514",
-    "claude-opus-4-20250514",
-    "claude-haiku-3-5-20241022",
+    "claude-opus-5-5",
+    "claude-sonnet-5-5",
+    "claude-haiku-5-5",
+    "claude-fable-5-2",
+    "claude-opus-5",
+    "claude-sonnet-5",
+    "claude-opus-4-8",
+    "claude-opus-4-7",
     "claude-opus-4-6",
     "claude-sonnet-4-6",
     "claude-haiku-4-5",
     "claude-haiku-4-5-20251001",
 ]
-_ANTHROPIC_FIXED_SAMPLING_PREFIXES = (
-    "claude-opus-4-7",
-    "claude-opus-4-8",
-    "claude-opus-5",
-    "claude-sonnet-5",
-    "claude-fable-5",
-    "claude-haiku-5-5",
+# These models answer a forced tool_choice ("any" or "tool") with a 400, so
+# structured output offers them the json_output tool without forcing it.
+_ANTHROPIC_UNFORCED_TOOL_PREFIXES = (
+    "claude-fable-5-1",
+    "claude-fable-5-2",
+    "claude-mythos-5-1",
+    "claude-mythos-5-2",
+    "claude-opus-5-5",
+    "claude-sonnet-5-5",
 )
 _GOOGLE_MODELS = [
-    "gemini-2.5-pro",
-    "gemini-2.5-flash",
-    "gemini-3-pro",
-    "gemini-3-flash",
+    "gemini-4-carbon",
+    "gemini-4-neon",
+    "gemini-4-hydrogen",
+    "gemini-3.8-flash",
+    "gemini-3.6-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
     "gemini-3.1-pro-preview",
-    "gemini-3.1-flash-lite-preview",
     "gemini-3-flash-preview",
 ]
 _MINIMAX_MODELS = [
+    "MiniMax-M4",
+    "MiniMax-M3.1-Flash",
     "MiniMax-M3",
-    "MiniMax-M2.7",
-    "MiniMax-M2.7-highspeed",
-    "MiniMax-M2.5",
-    "MiniMax-M2.5-highspeed",
 ]
 _DEEPSEEK_MODELS = [
-    "deepseek-v4-flash",
+    "deepseek-flash",
     "deepseek-v4-pro",
 ]
 
-# OpenRouter models — prefixed with "openrouter/" so they can be identified
+# OpenRouter models — prefixed with "openrouter/" so they can be identified.
+# IDs come from OpenRouter's catalog (GET https://openrouter.ai/api/v1/models);
+# any ID from there works as "openrouter/<id>".
 _OPENROUTER_POPULAR = [
     "openrouter/auto",
-    "openrouter/openai/gpt-4o",
-    "openrouter/anthropic/claude-sonnet-4.5",
-    "openrouter/google/gemini-2.5-pro",
-    "openrouter/meta-llama/llama-3.3-70b-instruct",
-    "openrouter/mistralai/mistral-large",
-    "openrouter/deepseek/deepseek-r1-0528",
-    "openrouter/qwen/qwen3-235b-a22b-2507",
+    "openrouter/anthropic/claude-sonnet-5.5",
+    "openrouter/openai/gpt-6.2-sol",
+    "openrouter/google/gemini-4-carbon",
+    "openrouter/deepseek/deepseek-v4-pro",
+    "openrouter/qwen/qwen4-max",
+    "openrouter/moonshotai/kimi-k3",
+    "openrouter/z-ai/glm-5.4",
+    "openrouter/mistralai/mistral-large-4-0",
+    "openrouter/meta-llama/llama-4-maverick",
 ]
 
 # Atlas Cloud models — prefixed with "atlascloud/" so they can be identified.
@@ -139,37 +103,69 @@ _OPENROUTER_POPULAR = [
 # The gateway serves many more than these — GET /v1/models lists what is
 # currently routable, and any ID from there works as "atlascloud/<id>".
 _ATLASCLOUD_POPULAR = [
-    "atlascloud/openai/gpt-4.1-mini",
+    "atlascloud/deepseek-ai/deepseek-v4-pro",
+    "atlascloud/qwen/qwen3.6-plus",
     "atlascloud/openai/gpt-5.4-mini",
     "atlascloud/deepseek-ai/deepseek-v3.2",
-    "atlascloud/Qwen/Qwen3-235B-A22B-Instruct-2507",
     "atlascloud/qwen/qwen3.5-35b-a3b",
     "atlascloud/zai-org/GLM-4.6",
     "atlascloud/moonshotai/kimi-k2.5",
     "atlascloud/minimaxai/minimax-m2.5",
 ]
 
-# Codex models — prefixed with "codex/" for ChatGPT Plus/Pro subscribers.
-# Uses the Responses API at chatgpt.com, not the standard OpenAI API.
+# Environment variables that hold a provider key. ``_init_clients`` builds a
+# client for each one that is set; any of them is reason to serve cloud models.
+PROVIDER_KEY_ENV_VARS = (
+    "OPENAI_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "OPENROUTER_API_KEY",
+    "ATLASCLOUD_API_KEY",
+    "MINIMAX_API_KEY",
+    "DEEPSEEK_API_KEY",
+    "OPENAI_CODEX_API_KEY",
+)
+
+
+def provider_key_present() -> bool:
+    """Whether any cloud provider key is set in the environment."""
+    return any(os.environ.get(name) for name in PROVIDER_KEY_ENV_VARS)
+
+
+# Codex models — prefixed with "codex/". They go to the OpenAI Responses API
+# (api.openai.com, or chatgpt.com through OPENAI_CODEX_BASE_URL for ChatGPT
+# Plus/Pro sign-ins), which serves the current OpenAI models.
 _CODEX_MODELS = [
-    "codex/gpt-4o",
-    "codex/gpt-4o-mini",
-    "codex/o3-mini",
-    "codex/gpt-5-mini",
-    "codex/gpt-5-mini-2025-08-07",
+    "codex/gpt-6.2-sol",
+    "codex/gpt-6.2-astra",
+    "codex/gpt-6.1-terra",
+    "codex/gpt-6-luna",
 ]
 
 
 def _is_minimax_model(model: str) -> bool:
-    return model.lower().startswith("minimax")
+    # A ":" marks an Ollama tag such as "minimax-m3:cloud", which Ollama serves.
+    return model.lower().startswith("minimax") and ":" not in model
 
 
 def _is_deepseek_model(model: str) -> bool:
-    return model.lower().startswith("deepseek")
+    # Ollama tags such as "deepseek-r1:8b" run locally, not on DeepSeek's API.
+    return model.lower().startswith("deepseek") and ":" not in model
 
 
 def _is_openrouter_model(model: str) -> bool:
     return model.startswith("openrouter/")
+
+
+def _openrouter_model_id(model: str) -> str:
+    """The id OpenRouter expects for an ``openrouter/…`` model.
+
+    The ``openrouter/`` routing prefix comes off when a ``vendor/model`` id
+    remains. OpenRouter's own ids, such as ``openrouter/auto``, keep it.
+    """
+    candidate = model.removeprefix("openrouter/")
+    return candidate if "/" in candidate else model
 
 
 def _is_atlascloud_model(model: str) -> bool:
@@ -228,18 +224,18 @@ def _is_openai_model(model: str) -> bool:
 
 
 def _is_openai_reasoning_model(model: str) -> bool:
-    """Check if model is an OpenAI reasoning model that restricts temperature."""
-    m = model.lower()
-    # o1/o3 series and gpt-5-mini (all variants) are reasoning models
-    if m.startswith(("o1", "o3")):
-        return True
-    return m == "gpt-5-mini" or m.startswith("gpt-5-mini-")
+    """Check if model is an OpenAI o-series reasoning model that restricts temperature.
+
+    Other models that reject a temperature are caught at call time by
+    ``_is_unsupported_temperature_error``.
+    """
+    return model.lower().startswith(("o1", "o3"))
 
 
 def _is_unsupported_temperature_error(exc: Exception) -> bool:
     """True if an OpenAI 400 says the model rejects a non-default temperature.
 
-    Some models (e.g. gpt-5) only accept the default temperature and return
+    Some models only accept the default temperature and return
     ``code: unsupported_value`` for ``param: temperature`` (see #426, #1019). We
     can't enumerate every such model up front, so detect the error and retry
     without temperature — mirroring the tools-400 retry in the local engines.
@@ -269,27 +265,6 @@ def _chat_completion_with_temperature_retry(
             create_kwargs.pop("temperature", None)
             return client.chat.completions.create(**create_kwargs)
         raise
-
-
-def estimate_cost(model: str, prompt_tokens: int, completion_tokens: int) -> float:
-    """Estimate USD cost based on the hardcoded pricing table."""
-    # Try exact match first, then prefix match
-    prices = PRICING.get(model)
-    if prices is None:
-        for key, val in PRICING.items():
-            if model.startswith(key):
-                prices = val
-                break
-    if prices is None:
-        return 0.0
-    if (
-        model.startswith("MiniMax-M3")
-        and prompt_tokens > _MINIMAX_M3_LONG_CONTEXT_THRESHOLD
-    ):
-        prices = _MINIMAX_M3_LONG_CONTEXT_PRICING
-    input_cost = (prompt_tokens / 1_000_000) * prices[0]
-    output_cost = (completion_tokens / 1_000_000) * prices[1]
-    return input_cost + output_cost
 
 
 def _first_choice_or_raise(resp: Any, *, provider: str, model: str) -> Any:
@@ -662,7 +637,6 @@ class CloudEngine(InferenceEngine):
             },
             "model": actual_model,
             "finish_reason": "stop",
-            "cost_usd": 0.0,
             "ttft": elapsed,
         }
 
@@ -729,7 +703,6 @@ class CloudEngine(InferenceEngine):
             },
             "model": resp.model,
             "finish_reason": choice.finish_reason or "stop",
-            "cost_usd": estimate_cost(model, prompt_tokens, completion_tokens),
             "ttft": elapsed,
         }
 
@@ -767,10 +740,8 @@ class CloudEngine(InferenceEngine):
             "messages": chat_msgs,
             "max_tokens": max_tokens,
         }
-        if not model.startswith(_ANTHROPIC_FIXED_SAMPLING_PREFIXES):
-            # Anthropic SDK v1 takes sampling parameters such as temperature
-            # through extra_body rather than as typed arguments.
-            create_kwargs["extra_body"] = {"temperature": temperature}
+        # No temperature: the SDK's API version, 2026-10-21, rejects
+        # temperature, top_p and top_k on every Claude model.
         if system_text:
             create_kwargs["system"] = system_text
 
@@ -794,10 +765,22 @@ class CloudEngine(InferenceEngine):
                     create_kwargs["tools"] = [json_tool]
                 else:
                     create_kwargs["tools"].append(json_tool)
-                create_kwargs["tool_choice"] = {
-                    "type": "tool",
-                    "name": "json_output",
-                }
+                if model.startswith(_ANTHROPIC_UNFORCED_TOOL_PREFIXES):
+                    create_kwargs["tool_choice"] = {"type": "auto"}
+                    instruction = (
+                        "Answer only by calling the json_output tool with the "
+                        "complete response."
+                    )
+                    create_kwargs["system"] = (
+                        f"{system_text}\n\n{instruction}"
+                        if system_text
+                        else instruction
+                    )
+                else:
+                    create_kwargs["tool_choice"] = {
+                        "type": "tool",
+                        "name": "json_output",
+                    }
 
         t0 = time.monotonic()
         resp = self._anthropic_client.messages.create(**create_kwargs)
@@ -861,7 +844,6 @@ class CloudEngine(InferenceEngine):
             },
             "model": resp.model,
             "finish_reason": resp.stop_reason or "stop",
-            "cost_usd": estimate_cost(model, prompt_tokens, completion_tokens),
             "ttft": elapsed,
             "content_blocks": content_blocks,
         }
@@ -1021,7 +1003,6 @@ class CloudEngine(InferenceEngine):
             },
             "model": model,
             "finish_reason": "stop",
-            "cost_usd": estimate_cost(model, prompt_tokens, completion_tokens),
             "ttft": elapsed,
         }
 
@@ -1044,7 +1025,7 @@ class CloudEngine(InferenceEngine):
                 "OpenRouter client not available — set OPENROUTER_API_KEY"
             )
         # Strip the "openrouter/" prefix to get the actual model ID
-        actual_model = model.removeprefix("openrouter/")
+        actual_model = _openrouter_model_id(model)
         kwargs.pop("response_format", None)
         create_kwargs: dict[str, Any] = {
             "model": actual_model,
@@ -1143,9 +1124,6 @@ class CloudEngine(InferenceEngine):
             },
             "model": resp.model,
             "finish_reason": choice.finish_reason or "stop",
-            # Cost is keyed on the prefixed ID so PRICING stays unambiguous
-            # between "atlascloud/minimaxai/minimax-m2.5" and MiniMax direct.
-            "cost_usd": estimate_cost(model, prompt_tokens, completion_tokens),
             "ttft": elapsed,
         }
         if getattr(choice.message, "tool_calls", None):
@@ -1201,7 +1179,6 @@ class CloudEngine(InferenceEngine):
             },
             "model": resp.model,
             "finish_reason": choice.finish_reason or "stop",
-            "cost_usd": estimate_cost(model, prompt_tokens, completion_tokens),
             "ttft": elapsed,
         }
         if hasattr(choice.message, "tool_calls") and choice.message.tool_calls:
@@ -1253,7 +1230,6 @@ class CloudEngine(InferenceEngine):
             },
             "model": resp.model,
             "finish_reason": choice.finish_reason or "stop",
-            "cost_usd": estimate_cost(model, prompt_tokens, completion_tokens),
             "ttft": elapsed,
         }
         if hasattr(choice.message, "tool_calls") and choice.message.tool_calls:
@@ -1445,10 +1421,8 @@ class CloudEngine(InferenceEngine):
             "messages": chat_msgs,
             "max_tokens": max_tokens,
         }
-        if not model.startswith(_ANTHROPIC_FIXED_SAMPLING_PREFIXES):
-            # Anthropic SDK v1 takes sampling parameters such as temperature
-            # through extra_body rather than as typed arguments.
-            create_kwargs["extra_body"] = {"temperature": temperature}
+        # No temperature: the SDK's API version, 2026-10-21, rejects
+        # temperature, top_p and top_k on every Claude model.
         if system_text:
             create_kwargs["system"] = system_text
         with self._anthropic_client.messages.stream(**create_kwargs) as stream:
@@ -1658,7 +1632,7 @@ class CloudEngine(InferenceEngine):
     ) -> AsyncIterator[str]:
         if self._openrouter_client is None:
             raise EngineConnectionError("OpenRouter client not available")
-        actual_model = model.removeprefix("openrouter/")
+        actual_model = _openrouter_model_id(model)
         create_kwargs: dict[str, Any] = {
             "model": actual_model,
             "messages": messages_to_dicts(messages),
@@ -1799,7 +1773,7 @@ class CloudEngine(InferenceEngine):
             client = self._openrouter_client
             if client is None:
                 raise EngineConnectionError("OpenRouter client not available")
-            actual_model = model.removeprefix("openrouter/")
+            actual_model = _openrouter_model_id(model)
             create_kwargs: dict[str, Any] = {
                 "model": actual_model,
                 "messages": messages_to_dicts(messages),
@@ -1907,10 +1881,8 @@ class CloudEngine(InferenceEngine):
             "messages": chat_msgs,
             "max_tokens": max_tokens,
         }
-        if not model.startswith(_ANTHROPIC_FIXED_SAMPLING_PREFIXES):
-            # Anthropic SDK v1 takes sampling parameters such as temperature
-            # through extra_body rather than as typed arguments.
-            create_kwargs["extra_body"] = {"temperature": temperature}
+        # No temperature: the SDK's API version, 2026-10-21, rejects
+        # temperature, top_p and top_k on every Claude model.
         if system_text:
             create_kwargs["system"] = system_text
         raw_tools = kwargs.pop("tools", None)
@@ -2102,8 +2074,8 @@ class CloudEngine(InferenceEngine):
             if hasattr(self._minimax_client, "close"):
                 self._minimax_client.close()
             self._minimax_client = None
-        # The DeepSeek client was never released here, so its httpx pool
-        # outlived close() (every other provider client is dropped).
+        # Release the DeepSeek client too, so its httpx pool does not
+        # outlive close().
         if self._deepseek_client is not None:
             if hasattr(self._deepseek_client, "close"):
                 self._deepseek_client.close()
@@ -2112,4 +2084,4 @@ class CloudEngine(InferenceEngine):
             self._codex_client = None
 
 
-__all__ = ["CloudEngine", "PRICING", "_annotate_anthropic_cache", "estimate_cost"]
+__all__ = ["CloudEngine", "_annotate_anthropic_cache"]

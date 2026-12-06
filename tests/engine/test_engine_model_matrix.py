@@ -51,7 +51,7 @@ ENGINES_AND_HOSTS = [(key, host) for key, host, _ in _OPENAI_COMPAT_ENGINES] + [
 
 MODELS = [
     "gpt-oss:120b",
-    "qwen3:8b",
+    "qwen3.5:9b",
     "glm-4.7-flash",
     "trinity-mini",
     "qwen3.5:35b-a3b",
@@ -189,19 +189,19 @@ def _mock_error(respx_mock, engine_key: str, host: str):
 class TestEngineScenarios:
     def test_simple_chat(self, respx_mock, engine_key: str, host: str) -> None:
         engine = _create_engine(engine_key, host)
-        _mock_simple_chat(respx_mock, engine_key, host, "qwen3:8b")
+        _mock_simple_chat(respx_mock, engine_key, host, "qwen3.5:9b")
         result = engine.generate(
-            [Message(role=Role.USER, content="Hello")], model="qwen3:8b"
+            [Message(role=Role.USER, content="Hello")], model="qwen3.5:9b"
         )
         assert result["content"] == "Hello!"
         assert result["usage"]["prompt_tokens"] == 10
 
     def test_tool_call(self, respx_mock, engine_key: str, host: str) -> None:
         engine = _create_engine(engine_key, host)
-        _mock_tool_call(respx_mock, engine_key, host, "qwen3:8b")
+        _mock_tool_call(respx_mock, engine_key, host, "qwen3.5:9b")
         result = engine.generate(
             [Message(role=Role.USER, content="Calculate")],
-            model="qwen3:8b",
+            model="qwen3.5:9b",
             tools=[{"type": "function", "function": {"name": "calculator"}}],
         )
         assert "tool_calls" in result
@@ -211,7 +211,7 @@ class TestEngineScenarios:
         engine = _create_engine(engine_key, host)
         _mock_error(respx_mock, engine_key, host)
         with pytest.raises(EngineConnectionError):
-            engine.generate([Message(role=Role.USER, content="Hi")], model="qwen3:8b")
+            engine.generate([Message(role=Role.USER, content="Hi")], model="qwen3.5:9b")
 
 
 # ---------------------------------------------------------------------------

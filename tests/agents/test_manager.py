@@ -431,16 +431,21 @@ def test_update_agent_budget_fields(tmp_path):
     mgr = AgentManager(str(tmp_path / "test.db"))
     agent = mgr.create_agent("budget-test")
 
-    # Increment total_cost and total_tokens
-    mgr.update_agent(agent["id"], total_cost_increment=1.50, total_tokens_increment=500)
+    # Increment the token counters
+    mgr.update_agent(
+        agent["id"],
+        total_tokens_increment=500,
+        input_tokens_increment=400,
+        output_tokens_increment=100,
+    )
     updated = mgr.get_agent(agent["id"])
-    assert updated["total_cost"] == 1.50
     assert updated["total_tokens"] == 500
+    assert updated["input_tokens"] == 400
+    assert updated["output_tokens"] == 100
 
     # Accumulate
-    mgr.update_agent(agent["id"], total_cost_increment=0.75, total_tokens_increment=200)
+    mgr.update_agent(agent["id"], total_tokens_increment=200)
     updated = mgr.get_agent(agent["id"])
-    assert updated["total_cost"] == 2.25
     assert updated["total_tokens"] == 700
 
     # Set last_activity_at
@@ -486,15 +491,13 @@ def test_learning_log_crud(tmp_path):
 
 class TestSchemaAndThreading:
     def test_agent_has_runtime_columns(self, manager):
-        """New columns from ALTER TABLE migration should exist."""
+        """An agent carries its runtime counters and activity."""
         agent = manager.create_agent(name="test", agent_type="simple")
         assert "total_tokens" in agent
-        assert "total_cost" in agent
         assert "total_runs" in agent
         assert "last_run_at" in agent
         assert "last_activity_at" in agent
         assert agent["total_tokens"] == 0
-        assert agent["total_cost"] == 0.0
         assert agent["total_runs"] == 0
 
     def test_thread_safety(self, manager):

@@ -11,7 +11,7 @@ pub struct PyHeuristicRouter {
 #[pymethods]
 impl PyHeuristicRouter {
     #[new]
-    #[pyo3(signature = (default_model="qwen3:8b", code_model=None, math_model=None, fast_model=None))]
+    #[pyo3(signature = (default_model="qwen3.5:9b", code_model=None, math_model=None, fast_model=None))]
     fn new(
         default_model: &str,
         code_model: Option<String>,
@@ -194,7 +194,7 @@ impl PyLLMOptimizer {
     /// `search_space_json` is a JSON string representing the SearchSpace.
     /// `optimizer_model` is the model name to use for optimization proposals.
     #[new]
-    #[pyo3(signature = (search_space_json, optimizer_model="gpt-4o"))]
+    #[pyo3(signature = (search_space_json, optimizer_model="gpt-6-luna"))]
     fn new(search_space_json: &str, optimizer_model: &str) -> PyResult<Self> {
         let search_space: alp_learning::optimize::SearchSpace =
             serde_json::from_str(search_space_json)
@@ -264,34 +264,28 @@ pub struct PyHeuristicRewardFunction {
 #[pymethods]
 impl PyHeuristicRewardFunction {
     #[new]
-    #[pyo3(signature = (weight_latency=0.4, weight_cost=0.3, weight_efficiency=0.3, max_latency=30.0, max_cost=0.01))]
+    #[pyo3(signature = (weight_latency=0.4, weight_tokens=0.3, weight_efficiency=0.3, max_latency=30.0, max_tokens=8192))]
     fn new(
         weight_latency: f64,
-        weight_cost: f64,
+        weight_tokens: f64,
         weight_efficiency: f64,
         max_latency: f64,
-        max_cost: f64,
+        max_tokens: u64,
     ) -> Self {
         Self {
             inner: alp_learning::HeuristicRewardFunction::new(
                 weight_latency,
-                weight_cost,
+                weight_tokens,
                 weight_efficiency,
                 max_latency,
-                max_cost,
+                max_tokens,
             ),
         }
     }
 
-    fn compute(
-        &self,
-        latency_seconds: f64,
-        cost_usd: f64,
-        prompt_tokens: u64,
-        completion_tokens: u64,
-    ) -> f64 {
+    fn compute(&self, latency_seconds: f64, prompt_tokens: u64, completion_tokens: u64) -> f64 {
         self.inner
-            .compute(latency_seconds, cost_usd, prompt_tokens, completion_tokens)
+            .compute(latency_seconds, prompt_tokens, completion_tokens)
     }
 }
 

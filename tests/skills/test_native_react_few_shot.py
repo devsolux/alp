@@ -1,4 +1,4 @@
-"""Tests for native_react skill_few_shot_examples wiring (Plan 2B I3 fix)."""
+"""Tests for native_react skill_few_shot_examples wiring."""
 
 from __future__ import annotations
 

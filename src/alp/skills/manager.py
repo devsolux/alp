@@ -77,7 +77,7 @@ class SkillManager:
         paths:
             Directories to scan.  If *None* or empty, no skills are loaded
             from disk — but ``_load_overlays()`` still runs (in case the
-            caller had previously seeded ``self._skills`` directly).
+            caller seeded ``self._skills`` directly).
         """
         if paths:
             for directory in paths:
@@ -91,7 +91,7 @@ class SkillManager:
             if self._skills:
                 self._prune_dependency_cycles()
 
-        # Load optimization overlays (Plan 2A) — always runs, even when no
+        # Load optimization overlays — always runs, even when no
         # paths are provided, so callers can apply overlays to skills loaded
         # via other means.
         self._load_overlays()
@@ -100,12 +100,11 @@ class SkillManager:
         """Validate the dependency graph, iteratively dropping any skills
         involved in a cycle so the rest of discovery still succeeds (#781).
 
-        Previously ``validate_dependencies`` was called unguarded: a single
-        cyclic pair raised ``DependencyCycleError`` straight out of
-        ``discover()``, which crashed CLI callers outright and, in
-        ``SystemBuilder``, was caught by a broad exception handler that
-        silently discarded every discovered skill — not just the cyclic
-        ones. Each pass removes exactly the skills the error identifies as
+        Unguarded, a single cyclic pair would raise ``DependencyCycleError``
+        straight out of ``discover()``, crashing CLI callers and, in
+        ``SystemBuilder``, discarding every discovered skill through a broad
+        exception handler — not just the cyclic ones. Each pass removes
+        exactly the skills the error identifies as
         cyclic and re-validates, since removing them can resolve skills
         that only *looked* stuck because of an edge into the cycle.
         """
@@ -266,7 +265,7 @@ class SkillManager:
         return examples
 
     # ------------------------------------------------------------------
-    # Trace-driven skill discovery (Plan 2A)
+    # Trace-driven skill discovery
     # ------------------------------------------------------------------
 
     def discover_from_traces(

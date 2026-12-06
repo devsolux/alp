@@ -1,9 +1,6 @@
 """SkillBenchmarkRunner — orchestrate the 4-condition × N-seed × M-task
 PinchBench sweep that measures whether skills + DSPy/GEPA optimization
 improves agent performance.
-
-Plan 2B implementation.  See:
-docs/superpowers/specs/2026-04-08-skills-benchmark-evaluation-design.md
 """
 
 from __future__ import annotations
@@ -53,7 +50,9 @@ class SkillBenchmarkConfig:
     )
     seeds: list[int] = field(default_factory=lambda: [42, 43, 44])
     max_samples: int | None = None
-    output_dir: Path = field(default_factory=lambda: Path("docs/superpowers/results/"))
+    output_dir: Path = field(
+        default_factory=lambda: get_config_dir() / "results" / "skill-benchmark"
+    )
     skills_dir: Path = field(default_factory=lambda: get_config_dir() / "skills")
     overlay_dir_dspy: Path = field(
         default_factory=lambda: get_config_dir() / "learning" / "skills-dspy"

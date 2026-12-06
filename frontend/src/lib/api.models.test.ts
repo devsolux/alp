@@ -30,17 +30,17 @@ afterEach(() => {
 
 describe('preloadModel', () => {
   it('asks the ALP server, never Ollama directly', async () => {
-    fetchMock.mockResolvedValue(json({ status: 'loaded', model: 'qwen3:8b' }));
+    fetchMock.mockResolvedValue(json({ status: 'loaded', model: 'qwen3.5:9b' }));
     const { preloadModel } = await import('./api');
 
-    await expect(preloadModel('qwen3:8b')).resolves.toBe('loaded');
+    await expect(preloadModel('qwen3.5:9b')).resolves.toBe('loaded');
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url, init] = fetchMock.mock.calls[0];
     expect(String(url)).toMatch(/\/v1\/models\/load$/);
     expect(String(url)).not.toContain('11434');
     expect(init?.method).toBe('POST');
-    expect(JSON.parse(String(init?.body))).toEqual({ model: 'qwen3:8b' });
+    expect(JSON.parse(String(init?.body))).toEqual({ model: 'qwen3.5:9b' });
   });
 
   it('reports a model the server has nothing to load for as skipped', async () => {
@@ -55,6 +55,6 @@ describe('preloadModel', () => {
     fetchMock.mockResolvedValue(json({ detail: 'Ollama unreachable: refused' }, 502));
     const { preloadModel } = await import('./api');
 
-    await expect(preloadModel('qwen3:8b')).rejects.toThrow('Ollama unreachable: refused');
+    await expect(preloadModel('qwen3.5:9b')).rejects.toThrow('Ollama unreachable: refused');
   });
 });

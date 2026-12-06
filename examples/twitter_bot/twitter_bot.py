@@ -267,7 +267,7 @@ def _build_praise_prompt(author: str, tweet_id: str, text: str) -> str:
     )
 
 
-_CLASSIFIER_MODEL = "qwen3:8b"
+_CLASSIFIER_MODEL = "qwen3.5:9b"
 _CLASSIFY_LABELS = frozenset(
     {
         "QUESTION",
@@ -477,7 +477,7 @@ def _classify_mention_llm(
 def _classify_mention(text: str, alp) -> str:
     """LLM-only classifier. Returns one of the 5 bot-flow labels.
 
-    Calls the classifier model (``qwen3:8b`` by default) and returns
+    Calls the classifier model (``qwen3.5:9b`` by default) and returns
     one of: ``QUESTION, BUG_REPORT, FEATURE_REQUEST, PRAISE, SPAM``.
 
     On classifier failure (model down, empty response, or a label
@@ -573,7 +573,7 @@ def _run_demo(model: str, engine_key: str) -> None:
             f"Error: could not initialize ALP — {exc}\n\n"
             "Make sure your engine is running. For Ollama:\n"
             "  ollama serve\n"
-            "  ollama pull qwen3:32b\n\n"
+            "  ollama pull qwen3.6:35b\n\n"
             "For cloud engines, ensure API keys are set in your .env file.",
             err=True,
         )
@@ -1001,7 +1001,7 @@ def _run_live(
 @click.command()
 @click.option(
     "--model",
-    default="qwen3:32b",
+    default="qwen3.6:35b",
     show_default=True,
     help="Model to use for mention handling.",
 )

@@ -128,6 +128,33 @@ class TestAgentManagerRoutes:
         assert data["name"] == "researcher"
         assert data["status"] == "idle"
 
+    def test_create_agent_with_a_token_budget(self, client):
+        resp = client.post(
+            "/v1/managed-agents",
+            json={"name": "bounded", "config": {"max_total_tokens": 50_000}},
+        )
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["config"]["max_total_tokens"] == 50_000
+        assert data["total_tokens"] == 0
+        assert "total_cost" not in data
+
+    @pytest.mark.parametrize("budget", [-1, 2.5, "5000", True])
+    def test_create_agent_rejects_a_malformed_token_budget(self, client, budget):
+        resp = client.post(
+            "/v1/managed-agents",
+            json={"name": "bad", "config": {"max_total_tokens": budget}},
+        )
+        assert resp.status_code == 422
+
+    def test_update_agent_rejects_a_malformed_token_budget(self, client):
+        agent_id = client.post("/v1/managed-agents", json={"name": "a"}).json()["id"]
+        resp = client.patch(
+            f"/v1/managed-agents/{agent_id}",
+            json={"config": {"max_total_tokens": -5}},
+        )
+        assert resp.status_code == 422
+
     def test_get_agent(self, client):
         create_resp = client.post("/v1/managed-agents", json={"name": "test"})
         agent_id = create_resp.json()["id"]
@@ -635,7 +662,7 @@ class TestAgentManagerStreaming:
 
 @pytest.mark.skipif(not HAS_FASTAPI, reason="fastapi not installed")
 class TestResolveToolSpecs:
-    """Unit tests for _resolve_tool_specs — converts template string
+    """Unit tests for resolve_tool_specs — converts template string
     tool names into OpenAI-format function specs so the engine can
     actually bind them to the model.
     """
@@ -661,9 +688,9 @@ class TestResolveToolSpecs:
         yield ToolRegistry
 
     def test_string_names_resolve_to_openai_specs(self, _registered_tools):
-        from alp.server.agent_manager_routes import _resolve_tool_specs
+        from alp.agents.tool_resolver import resolve_tool_specs
 
-        specs = _resolve_tool_specs(["file_read", "think"])
+        specs = resolve_tool_specs(["file_read", "think"])
         assert len(specs) == 2
         names = [s["function"]["name"] for s in specs]
         assert "file_read" in names
@@ -674,14 +701,14 @@ class TestResolveToolSpecs:
             assert "parameters" in s["function"]
 
     def test_unknown_names_dropped(self, _registered_tools):
-        from alp.server.agent_manager_routes import _resolve_tool_specs
+        from alp.agents.tool_resolver import resolve_tool_specs
 
-        specs = _resolve_tool_specs(["file_read", "nonexistent_tool_xyz"])
+        specs = resolve_tool_specs(["file_read", "nonexistent_tool_xyz"])
         assert len(specs) == 1
         assert specs[0]["function"]["name"] == "file_read"
 
     def test_dict_entries_passed_through(self, _registered_tools):
-        from alp.server.agent_manager_routes import _resolve_tool_specs
+        from alp.agents.tool_resolver import resolve_tool_specs
 
         full_spec = {
             "type": "function",
@@ -691,15 +718,15 @@ class TestResolveToolSpecs:
                 "parameters": {"type": "object"},
             },
         }
-        specs = _resolve_tool_specs([full_spec, "file_read"])
+        specs = resolve_tool_specs([full_spec, "file_read"])
         assert len(specs) == 2
         assert specs[0] is full_spec
 
     def test_empty_and_none_return_empty_list(self):
-        from alp.server.agent_manager_routes import _resolve_tool_specs
+        from alp.agents.tool_resolver import resolve_tool_specs
 
-        assert _resolve_tool_specs(None) == []
-        assert _resolve_tool_specs([]) == []
+        assert resolve_tool_specs(None) == []
+        assert resolve_tool_specs([]) == []
 
 
 class TestLightweightSystemEngineResolution:

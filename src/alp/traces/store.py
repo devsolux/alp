@@ -12,12 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from alp.core.events import Event, EventBus, EventType
-from alp.core.sqlite_migrations import (
-    Migration,
-    add_columns,
-    execute_all,
-    migrate,
-)
+from alp.core.sqlite_migrations import Migration, execute_all, migrate
 from alp.core.types import StepType, Trace, TraceStep
 
 
@@ -43,7 +38,8 @@ CREATE TABLE IF NOT EXISTS traces (
     ended_at             REAL    NOT NULL DEFAULT 0.0,
     total_tokens         INTEGER NOT NULL DEFAULT 0,
     total_latency_seconds REAL   NOT NULL DEFAULT 0.0,
-    metadata             TEXT    NOT NULL DEFAULT '{}'
+    metadata             TEXT    NOT NULL DEFAULT '{}',
+    messages             TEXT    NOT NULL DEFAULT '[]'
 );
 """
 
@@ -105,38 +101,20 @@ CREATE TRIGGER IF NOT EXISTS traces_fts_au AFTER UPDATE ON traces BEGIN
 END;
 """
 
-# ``_row_to_trace`` reads ``messages`` by position (14): keep it last.
-_MESSAGES_COLUMN = (("messages", "TEXT NOT NULL DEFAULT '[]'"),)
-
-
-def _add_fts_sync_triggers(conn: sqlite3.Connection) -> None:
-    """Add the delete/update FTS triggers and rebuild the index once.
-
-    Databases created before these triggers existed carry index entries for
-    rows that may already be gone; the rebuild drops them.
-    """
-    conn.execute(_FTS_SYNC_DELETE)
-    conn.execute(_FTS_SYNC_UPDATE)
-    conn.execute("INSERT INTO traces_fts(traces_fts) VALUES('rebuild')")
-
-
 # Schema history, oldest first. Append new steps; never edit released ones
 # (see alp.core.sqlite_migrations).
 MIGRATIONS = (
     Migration(
         1,
-        "traces and trace_steps tables with the FTS5 index",
-        execute_all(_CREATE_TRACES, _CREATE_STEPS, _CREATE_FTS, _FTS_SYNC_INSERT),
-    ),
-    Migration(
-        2,
-        "conversation messages on traces",
-        add_columns("traces", _MESSAGES_COLUMN),
-    ),
-    Migration(
-        3,
-        "FTS delete/update triggers and a one-time index rebuild",
-        _add_fts_sync_triggers,
+        "traces and trace_steps tables with the FTS5 index and its sync triggers",
+        execute_all(
+            _CREATE_TRACES,
+            _CREATE_STEPS,
+            _CREATE_FTS,
+            _FTS_SYNC_INSERT,
+            _FTS_SYNC_DELETE,
+            _FTS_SYNC_UPDATE,
+        ),
     ),
 )
 
@@ -384,9 +362,6 @@ class TraceStore:
             )
             for sr in step_rows
         ]
-        # messages column (index 14) was added after metadata; handle
-        # databases created before the column existed.
-        messages_raw = row[14] if len(row) > 14 else "[]"
         return Trace(
             trace_id=trace_id,
             query=row[2],
@@ -401,7 +376,7 @@ class TraceStore:
             total_tokens=row[11],
             total_latency_seconds=row[12],
             metadata=json.loads(row[13]),
-            messages=json.loads(messages_raw),
+            messages=json.loads(row[14]),
             steps=steps,
         )
 

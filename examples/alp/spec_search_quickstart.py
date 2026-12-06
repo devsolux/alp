@@ -31,6 +31,7 @@ from typing import Any
 from unittest.mock import MagicMock
 
 from alp.core.config import SpecSearchLearningConfig
+from alp.core.formatting import format_tokens
 from alp.learning.spec_search.composite_reward import (
     RewardWeights,
     TrainingSample,
@@ -95,7 +96,6 @@ class FakeTeacherEngine:
                 }
             ),
             "usage": {"total_tokens": 1200},
-            "cost_usd": 0.04,
             "finish_reason": "stop",
         }
 
@@ -122,7 +122,7 @@ def _fake_diagnosis() -> Any:
                 skill_gap="Student does not invoke web_search on multi-hop research.",
             )
         ],
-        cost_usd=0.05,
+        tokens=5_000,
         tool_call_records=[],
     )
 
@@ -195,13 +195,13 @@ def demo_composite_reward(weights: RewardWeights) -> None:
     """Show how the paper Eq. 1 reward ranks Intelligence-edit candidates."""
     candidates = [
         TrainingSample(
-            accuracy=1.0, energy_joules=200, latency_seconds=5.0, cost_usd=0.0
+            accuracy=1.0, energy_joules=200, latency_seconds=5.0, tokens=1_200
         ),
         TrainingSample(
-            accuracy=1.0, energy_joules=400, latency_seconds=8.0, cost_usd=0.0
+            accuracy=1.0, energy_joules=400, latency_seconds=8.0, tokens=2_400
         ),
         TrainingSample(
-            accuracy=0.0, energy_joules=100, latency_seconds=2.0, cost_usd=0.0
+            accuracy=0.0, energy_joules=100, latency_seconds=2.0, tokens=1_800
         ),
     ]
     rewards = score_batch(candidates, weights=weights)
@@ -213,7 +213,8 @@ def demo_composite_reward(weights: RewardWeights) -> None:
     for i, (c, r) in enumerate(zip(candidates, rewards)):
         print(
             f"  candidate {i}: acc={c.accuracy} energy={c.energy_joules}J "
-            f"latency={c.latency_seconds}s -> reward={r:+.3f}"
+            f"latency={c.latency_seconds}s tokens={format_tokens(c.tokens)} "
+            f"-> reward={r:+.3f}"
         )
 
 
@@ -234,11 +235,11 @@ def main() -> None:
         teacher_engine="cloud",
         autonomy_mode="auto",
         min_traces=20,
-        max_cost_per_session_usd=5.0,
+        max_tokens_per_session=1_000_000,
         max_tool_calls_per_diagnosis=30,
         stagnation_k=5,  # paper default
         stagnation_eps=0.001,
-        max_total_cost_usd=50.0,
+        max_total_tokens=10_000_000,
         max_regression=0.01,  # paper default: epsilon = 1%
         min_improvement=0.0,
         benchmark_subsample_size=10,
@@ -263,7 +264,7 @@ def main() -> None:
         session = orch.run(OnDemandTrigger())
 
     print(f"  status = {session.status.value}")
-    print(f"  teacher_cost_usd = ${session.teacher_cost_usd:.4f}")
+    print(f"  teacher_tokens = {format_tokens(session.teacher_tokens)}")
     print(f"  edit_outcomes = {[(o.edit_id, o.status) for o in session.edit_outcomes]}")
     if session.benchmark_after is not None:
         print(
@@ -278,12 +279,13 @@ def main() -> None:
         orch,
         stagnation_k=cfg.stagnation_k,
         stagnation_eps=cfg.stagnation_eps,
-        max_total_cost_usd=cfg.max_total_cost_usd,
+        max_total_tokens=cfg.max_total_tokens,
     )
 
     print(
         "\n=== Multi-session loop (stagnation_k = "
-        f"{cfg.stagnation_k}, max_total_cost = ${cfg.max_total_cost_usd}) ==="
+        f"{cfg.stagnation_k}, max_total_tokens = "
+        f"{format_tokens(cfg.max_total_tokens)}) ==="
     )
     with patch("alp.learning.spec_search.orchestrator.DiagnosisRunner") as MockDiag:
         MockDiag.return_value.run.return_value = _fake_diagnosis()
@@ -291,7 +293,7 @@ def main() -> None:
 
     print(f"  sessions       = {len(result.sessions)}")
     print(f"  stop_reason    = {result.stop_reason}")
-    print(f"  total cost     = ${result.total_cost_usd:.4f}")
+    print(f"  total tokens   = {format_tokens(result.total_tokens)}")
     print(f"  best score     = {result.best_overall_score:.3f}")
 
     demo_composite_reward(RewardWeights())

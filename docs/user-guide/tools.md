@@ -72,7 +72,6 @@ The `ToolSpec` dataclass describes a tool's interface and characteristics.
 | `description`          | `str`            | --      | Human-readable description (sent to the model)     |
 | `parameters`           | `dict[str, Any]` | `{}`    | JSON Schema for the tool's parameters              |
 | `category`             | `str`            | `""`    | Tool category (e.g., `math`, `memory`, `reasoning`) |
-| `cost_estimate`        | `float`          | `0.0`   | Estimated cost per invocation                      |
 | `latency_estimate`     | `float`          | `0.0`   | Estimated latency per invocation                   |
 | `requires_confirmation`| `bool`           | `False` | Whether the tool requires user confirmation        |
 | `metadata`             | `dict[str, Any]` | `{}`    | Additional metadata                                |
@@ -89,7 +88,6 @@ The `ToolResult` dataclass holds the result of a tool execution.
 | `content`         | `str`            | --      | The tool's output (text)                 |
 | `success`         | `bool`           | `True`  | Whether the execution succeeded          |
 | `usage`           | `dict[str, Any]` | `{}`    | Token usage (for LLM tool)               |
-| `cost_usd`        | `float`          | `0.0`   | Actual cost of the invocation            |
 | `latency_seconds` | `float`          | `0.0`   | Measured execution latency               |
 | `metadata`        | `dict[str, Any]` | `{}`    | Additional metadata                      |
 
@@ -145,7 +143,7 @@ The `build_tool_descriptions()` function is the **single source of truth** for g
 |--------------------|------------------|---------|------------------------------------------------------|
 | `tools`            | `list[BaseTool]` | --      | List of tool instances to describe                   |
 | `include_category` | `bool`           | `True`  | Whether to include the `Category:` line              |
-| `include_cost`     | `bool`           | `False` | Whether to include cost and latency estimate lines   |
+| `include_latency`  | `bool`           | `False` | Whether to include the latency estimate line         |
 
 ### Usage
 
@@ -182,7 +180,7 @@ All built-in tools are registered via `@ToolRegistry.register()` and are availab
 
 | Category | Registry Key | Description |
 |----------|-------------|-------------|
-| **Reasoning** | `think` | Zero-cost reasoning scratchpad for chain-of-thought |
+| **Reasoning** | `think` | Reasoning scratchpad for chain-of-thought, with no side effects |
 | **Math** | `calculator` | Safe math expression evaluator (ast-based) |
 | **Code** | `code_interpreter` | Execute Python code in a sandboxed subprocess |
 | **Code** | `code_interpreter_docker` | Execute Python code in a disposable Docker container |
@@ -249,7 +247,7 @@ print(result.success)   # True
 
 **Registry key:** `think` | **Category:** `reasoning`
 
-A zero-cost reasoning scratchpad. The input is echoed back as the output, allowing the model to "think out loud" during a tool-calling loop. This enables chain-of-thought reasoning within the agent workflow.
+A reasoning scratchpad with no side effects. The input is echoed back as the output, allowing the model to "think out loud" during a tool-calling loop. This enables chain-of-thought reasoning within the agent workflow.
 
 **Parameters:**
 
@@ -268,8 +266,8 @@ print(result.content)   # "Let me break this problem into steps..."
 print(result.success)   # True
 ```
 
-!!! info "Cost and Latency"
-    The Think tool has zero cost and near-zero latency, making it ideal for structured reasoning without consuming additional resources.
+!!! info "Latency"
+    The Think tool calls no model and no service, and returns at once, so it suits structured reasoning without using extra resources.
 
 ### Retrieval
 
@@ -328,7 +326,7 @@ Delegates a sub-query to an inference engine. Useful for summarization, sub-ques
 ```python
 from alp.tools.llm_tool import LLMTool
 
-llm = LLMTool(engine=my_engine, model="qwen3:8b")
+llm = LLMTool(engine=my_engine, model="qwen3.5:9b")
 result = llm.execute(
     prompt="Summarize: AI is transforming industries...",
     system="You are a concise summarizer.",

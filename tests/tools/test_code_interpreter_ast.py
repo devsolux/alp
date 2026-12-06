@@ -1,4 +1,4 @@
-"""code_interpreter: AST validation blocks the old substring bypasses."""
+"""code_interpreter: AST validation blocks substring-filter bypasses."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ class TestCodeInterpreterValidation:
             "from io import open as reader",
             "import platform",
             "getattr(__builtins__, 'system')",
-            "eval ('1+1')",  # a space defeated the old substring check
+            "eval ('1+1')",  # a space defeats a substring check
             "().__class__.__base__.__subclasses__()",
             "open('/etc/passwd')",
             "__import__('os')",

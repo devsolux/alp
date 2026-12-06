@@ -168,8 +168,8 @@ class TestWSBridge:
 class TestIncludeAllRoutesBusWiring:
     """Regression: the WS endpoint must subscribe on the same EventBus that
     channels/agents actually publish to (app.state.bus), not the unrelated
-    get_event_bus() global singleton — publishing on the latter used to
-    silently never reach any connected browser client."""
+    get_event_bus() global singleton, whose events never reach a connected
+    browser client."""
 
     def test_uses_app_state_bus_not_global_singleton(self):
         from alp.core.events import reset_event_bus

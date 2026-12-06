@@ -14,7 +14,7 @@ from alp.engine._base import EngineConnectionError
 from alp.engine.ollama import OllamaEngine
 
 OLLAMA_HOST = "http://testhost:11434"
-NEW_MODELS = ["gpt-oss:120b", "qwen3:8b", "glm-4.7-flash", "trinity-mini"]
+NEW_MODELS = ["gpt-oss:120b", "qwen3.5:9b", "glm-4.7-flash", "trinity-mini"]
 
 
 def _make_engine() -> OllamaEngine:
@@ -25,7 +25,7 @@ def _make_engine() -> OllamaEngine:
 
 def _ollama_response(
     content: str = "Hello!",
-    model: str = "qwen3:8b",
+    model: str = "qwen3.5:9b",
     prompt_eval_count: int = 10,
     eval_count: int = 5,
     tool_calls: list | None = None,
@@ -205,7 +205,7 @@ class TestOllamaErrors:
             )
             with pytest.raises(EngineConnectionError):
                 engine.generate(
-                    [Message(role=Role.USER, content="Hi")], model="qwen3:8b"
+                    [Message(role=Role.USER, content="Hi")], model="qwen3.5:9b"
                 )
 
     def test_timeout_raises_connection_error(self) -> None:
@@ -216,7 +216,7 @@ class TestOllamaErrors:
             )
             with pytest.raises(EngineConnectionError):
                 engine.generate(
-                    [Message(role=Role.USER, content="Hi")], model="qwen3:8b"
+                    [Message(role=Role.USER, content="Hi")], model="qwen3.5:9b"
                 )
 
     def test_tools_payload_included(self, respx_mock) -> None:
@@ -231,7 +231,7 @@ class TestOllamaErrors:
         respx_mock.post(f"{OLLAMA_HOST}/api/chat").mock(side_effect=capture)
         engine.generate(
             [Message(role=Role.USER, content="Hello")],
-            model="qwen3:8b",
+            model="qwen3.5:9b",
             tools=[{"type": "function", "function": {"name": "calc"}}],
         )
         assert "tools" in captured["body"]
@@ -246,5 +246,5 @@ class TestOllamaErrors:
             return httpx.Response(200, json=_ollama_response(content="ok"))
 
         respx_mock.post(f"{OLLAMA_HOST}/api/chat").mock(side_effect=capture)
-        engine.generate([Message(role=Role.USER, content="Hello")], model="qwen3:8b")
+        engine.generate([Message(role=Role.USER, content="Hello")], model="qwen3.5:9b")
         assert "tools" not in captured["body"]

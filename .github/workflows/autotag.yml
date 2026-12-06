@@ -1,9 +1,8 @@
 name: Cut dev release tag
 
-# Manual release trigger only. It used to run on every push to main; that
-# trigger was removed to keep GitHub Actions release-only. Locally,
-# `make dev-tag PUSH=1` computes the same version and pushes the tag, which
-# starts the tag-triggered release workflows directly.
+# Manual release trigger only: GitHub Actions runs release workflows only.
+# Locally, `make dev-tag PUSH=1` computes the same version and pushes the tag,
+# which starts the tag-triggered release workflows directly.
 on:
   workflow_dispatch:
 

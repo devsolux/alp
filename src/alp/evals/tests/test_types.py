@@ -54,7 +54,6 @@ class TestEvalResult:
         assert r.latency_seconds == 0.0
         assert r.prompt_tokens == 0
         assert r.completion_tokens == 0
-        assert r.cost_usd == 0.0
         assert r.error is None
         assert r.scoring_metadata == {}
         assert r.ttft == 0.0
@@ -76,12 +75,11 @@ class TestEvalResult:
             latency_seconds=1.5,
             prompt_tokens=100,
             completion_tokens=50,
-            cost_usd=0.01,
             scoring_metadata={"match": "exact"},
         )
         assert r.is_correct is True
         assert r.score == 1.0
-        assert r.cost_usd == 0.01
+        assert r.prompt_tokens + r.completion_tokens == 150
 
     def test_telemetry_fields(self):
         r = EvalResult(
@@ -108,12 +106,12 @@ class TestEvalResult:
 
 class TestRunConfig:
     def test_defaults(self):
-        c = RunConfig(benchmark="supergpqa", backend="alp-direct", model="qwen3:8b")
+        c = RunConfig(benchmark="supergpqa", backend="alp-direct", model="qwen3.5:9b")
         assert c.max_samples is None
         assert c.max_workers == 4
         assert c.temperature == 0.0
         assert c.max_tokens == 2048
-        assert c.judge_model == "gpt-5-mini-2025-08-07"
+        assert c.judge_model == "gpt-6.1-terra"
         assert c.seed == 42
         assert c.tools == []
         assert c.telemetry is False
@@ -124,7 +122,7 @@ class TestRunConfig:
         c = RunConfig(
             benchmark="gaia",
             backend="alp-agent",
-            model="gpt-4o",
+            model="gpt-6-luna",
             engine_key="cloud",
             agent_name="orchestrator",
             tools=["calculator", "think"],
@@ -176,14 +174,13 @@ class TestRunSummary:
             benchmark="supergpqa",
             category="reasoning",
             backend="alp-direct",
-            model="qwen3:8b",
+            model="qwen3.5:9b",
             total_samples=100,
             scored_samples=95,
             correct=47,
             accuracy=0.495,
             errors=5,
             mean_latency_seconds=2.1,
-            total_cost_usd=0.0,
             per_subject={"math": {"accuracy": 0.5}},
         )
         assert s.accuracy == 0.495
@@ -203,7 +200,6 @@ class TestRunSummary:
             accuracy=0.5,
             errors=0,
             mean_latency_seconds=1.0,
-            total_cost_usd=0.0,
             accuracy_stats=stats,
             energy_stats=stats,
             mfu_stats=stats,
@@ -233,7 +229,6 @@ class TestRunSummary:
             accuracy=0.0,
             errors=0,
             mean_latency_seconds=0.0,
-            total_cost_usd=0.0,
         )
         assert s.accuracy_stats is None
         assert s.energy_stats is None
@@ -277,7 +272,6 @@ class TestRunSummaryTraceFields:
             accuracy=1.0,
             errors=0,
             mean_latency_seconds=1.0,
-            total_cost_usd=0.0,
         )
         assert s.avg_power_watts == 0.0
         assert s.trace_step_type_stats == {}
@@ -312,7 +306,7 @@ class TestDefaultsConfig:
 class TestJudgeConfig:
     def test_defaults(self):
         j = JudgeConfig()
-        assert j.model == "gpt-5-mini-2025-08-07"
+        assert j.model == "gpt-6.1-terra"
         assert j.provider is None
         assert j.temperature == 0.0
         assert j.max_tokens == 1024
@@ -340,8 +334,8 @@ class TestExecutionConfig:
 
 class TestModelConfig:
     def test_required_name(self):
-        m = ModelConfig(name="qwen3:8b")
-        assert m.name == "qwen3:8b"
+        m = ModelConfig(name="qwen3.5:9b")
+        assert m.name == "qwen3.5:9b"
         assert m.engine is None
         assert m.provider is None
         assert m.temperature is None
@@ -354,7 +348,7 @@ class TestModelConfig:
 
     def test_with_overrides(self):
         m = ModelConfig(
-            name="gpt-4o",
+            name="gpt-6-luna",
             engine="cloud",
             provider="openai",
             temperature=0.5,

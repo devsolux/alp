@@ -10,7 +10,7 @@ from alp.core.config import resolve_mcp_servers
 class TestResolveMcpServers:
     """Unit tests for resolve_mcp_servers."""
 
-    def test_inline_json_backwards_compat(self, tmp_path: Path) -> None:
+    def test_inline_json_array(self, tmp_path: Path) -> None:
         raw = '[{"name": "test", "url": "http://localhost"}]'
         result = resolve_mcp_servers(raw, tmp_path)
         assert result == [{"name": "test", "url": "http://localhost"}]

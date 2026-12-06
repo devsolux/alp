@@ -138,8 +138,8 @@ class TestStatus:
 
 class TestDisconnectStopsRealListener:
     """Regression for #784: disconnect() must actually interrupt the
-    running `client.start()` call (nothing previously observed
-    `_stop_event`), and must not report DISCONNECTED unless the listener
+    running `client.start()` call by observing `_stop_event`, and must
+    not report DISCONNECTED unless the listener
     thread actually terminated -- otherwise a subsequent connect() spawns
     a second gateway connection, duplicating message handling."""
 
@@ -188,8 +188,8 @@ class TestDisconnectStopsRealListener:
     def test_disconnect_without_client_or_loop_still_works(self):
         """Send-only mode (discord.py not installed, or connect() never
         actually started a listener): _client/_loop are None, so
-        disconnect() must fall back to the old join-only behavior
-        instead of raising."""
+        disconnect() must fall back to a plain thread join instead of
+        raising."""
         ch = DiscordChannel(bot_token="my-bot-token")
         ch._status = ChannelStatus.CONNECTED
 

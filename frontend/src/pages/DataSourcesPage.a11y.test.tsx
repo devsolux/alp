@@ -136,7 +136,7 @@ describe('SyncStatusDisplay progress', () => {
     expect(textOf(html)).toContain('Indexed 250 emails (building corpus) · Still indexing…');
   });
 
-  // Regression: the label and the error were joined without a space.
+  // The label and the error are separated by a space.
   it('separates the sync error from its label and names the retry button', () => {
     const html = renderToStaticMarkup(
       <SyncStatusDisplay

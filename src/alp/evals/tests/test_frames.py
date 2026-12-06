@@ -43,7 +43,7 @@ class TestFRAMESScorer:
             "reasoning: The answer correctly identifies Paris as the capital.\n"
             "correct: yes"
         )
-        scorer = FRAMESScorer(backend, "gpt-4o")
+        scorer = FRAMESScorer(backend, "gpt-6-luna")
 
         record = self._make_record("Paris")
         is_correct, meta = scorer.score(record, "The capital is Paris")
@@ -59,7 +59,7 @@ class TestFRAMESScorer:
             "reasoning: London is not the capital of France.\n"
             "correct: no"
         )
-        scorer = FRAMESScorer(backend, "gpt-4o")
+        scorer = FRAMESScorer(backend, "gpt-6-luna")
 
         record = self._make_record("Paris")
         is_correct, meta = scorer.score(record, "London")
@@ -68,7 +68,7 @@ class TestFRAMESScorer:
 
     def test_empty_response(self):
         backend = MockBackend()
-        scorer = FRAMESScorer(backend, "gpt-4o")
+        scorer = FRAMESScorer(backend, "gpt-6-luna")
 
         record = self._make_record("Paris")
         is_correct, meta = scorer.score(record, "")
@@ -78,7 +78,7 @@ class TestFRAMESScorer:
 
     def test_no_ground_truth(self):
         backend = MockBackend()
-        scorer = FRAMESScorer(backend, "gpt-4o")
+        scorer = FRAMESScorer(backend, "gpt-6-luna")
 
         record = self._make_record("")
         is_correct, meta = scorer.score(record, "Paris")
@@ -89,7 +89,7 @@ class TestFRAMESScorer:
     def test_fallback_true_false_parsing(self):
         backend = MockBackend()
         backend._default_response = "The prediction is TRUE"
-        scorer = FRAMESScorer(backend, "gpt-4o")
+        scorer = FRAMESScorer(backend, "gpt-6-luna")
 
         record = self._make_record("Paris")
         is_correct, _ = scorer.score(record, "Paris")
@@ -102,7 +102,7 @@ class TestFRAMESScorer:
                 raise RuntimeError("API error")
 
         backend = ErrorBackend()
-        scorer = FRAMESScorer(backend, "gpt-4o")
+        scorer = FRAMESScorer(backend, "gpt-6-luna")
 
         record = self._make_record("Paris")
         is_correct, meta = scorer.score(record, "Paris")

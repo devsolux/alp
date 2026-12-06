@@ -416,7 +416,7 @@ def init(
     gateway_port: int,
     gateway_metrics_port: int,
 ) -> None:
-    """Interactive setup for the v1 Pearl mining providers."""
+    """Interactive setup for the Pearl mining providers."""
     _ensure_providers_registered()
     selected_provider = _select_provider(provider)
     if not MinerRegistry.contains(selected_provider):
@@ -481,8 +481,6 @@ def init(
 provider = "vllm-pearl"
 wallet_address = "{wallet}"
 submit_target = "solo"
-fee_bps = 0
-fee_payout_address = ""
 
 [mining.extra]
 docker_image_tag = "{image}"
@@ -510,8 +508,6 @@ hf_token_env = "HF_TOKEN"
 provider = "{selected_provider}"
 wallet_address = "{wallet}"
 submit_target = "solo"
-fee_bps = 0
-fee_payout_address = ""
 
 [mining.extra]
 gateway_host = "{gateway_host}"
@@ -619,8 +615,6 @@ def status() -> None:
     click.echo(f"uptime (s):         {stats.uptime_seconds:.0f}")
     click.echo(f"last share at:      {stats.last_share_at or '-'}")
     click.echo(f"last error:         {stats.last_error or '-'}")
-    click.echo(f"payout target:      {stats.payout_target}")
-    click.echo(f"fees owed:          {stats.fees_owed}")
 
 
 @mine.command("validate-model")
@@ -1001,7 +995,7 @@ def attach(
 def logs(tail_n: int, follow: bool) -> None:
     """Print the Pearl miner container log tail."""
     if follow:
-        click.echo("note: -f follow is not implemented in v1; printing tail", err=True)
+        click.echo("note: -f follow is not supported; printing tail", err=True)
     client = _docker_from_env()
     launcher = PearlDockerLauncher(client=client)
     try:

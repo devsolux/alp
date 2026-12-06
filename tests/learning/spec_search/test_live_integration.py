@@ -16,6 +16,8 @@ from pathlib import Path
 
 import pytest
 
+from alp.core.formatting import format_tokens
+
 # Skip entire module if no API key
 pytestmark = pytest.mark.cloud
 
@@ -66,7 +68,7 @@ class TestCloudEngineDirectCall:
         )
         assert "content" in result
         assert "4" in result["content"]
-        assert result.get("cost_usd", 0) > 0
+        assert result["usage"]["total_tokens"] > 0
 
 
 class TestTeacherAgentLive:
@@ -82,7 +84,7 @@ class TestTeacherAgentLive:
             model="claude-sonnet-4-6",
             tools=[],
             max_turns=2,
-            max_cost_usd=0.50,
+            token_budget=50_000,
         )
         result = agent.run(
             "You are being tested. Simply respond with: 'TeacherAgent works.'",
@@ -90,9 +92,9 @@ class TestTeacherAgentLive:
         )
         assert result.content
         assert result.turns >= 1
-        assert result.total_cost_usd > 0
+        assert result.total_tokens > 0
         print(f"  Teacher response: {result.content[:100]}")
-        print(f"  Cost: ${result.total_cost_usd:.4f}, Turns: {result.turns}")
+        print(f"  Tokens: {format_tokens(result.total_tokens)}, Turns: {result.turns}")
 
 
 class TestDiagnosisRunnerLive:
@@ -126,8 +128,8 @@ class TestDiagnosisRunnerLive:
                 "config_path": config_dir / "config.toml",
                 "alp_home": config_dir,
             },
-            max_turns=5,  # Keep it cheap
-            max_cost_usd=1.0,
+            max_turns=5,  # Keep it small
+            token_budget=200_000,
         )
 
         result = runner.run()
@@ -137,7 +139,7 @@ class TestDiagnosisRunnerLive:
         assert len(result.diagnosis_md) > 50, "Diagnosis too short"
         print(f"  Diagnosis length: {len(result.diagnosis_md)} chars")
         print(f"  Clusters found: {len(result.clusters)}")
-        print(f"  Cost: ${result.cost_usd:.4f}")
+        print(f"  Teacher tokens: {format_tokens(result.tokens)}")
         print(f"  Tool calls: {len(result.tool_call_records)}")
 
         # Artifacts should exist

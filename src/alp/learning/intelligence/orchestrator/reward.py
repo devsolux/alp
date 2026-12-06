@@ -1,6 +1,6 @@
 """Multi-objective reward function for orchestrator training.
 
-Adapted from IPW's ``reward.py``.  Balances accuracy, cost, energy,
+Adapted from IPW's ``reward.py``.  Balances accuracy, token usage, energy,
 latency, and power into a single scalar reward used by both the SFT
 grading pipeline and the GRPO policy gradient.
 """
@@ -18,14 +18,14 @@ class RewardWeights:
 
     Each metric has its own coefficient:
     - alpha: Accuracy (correctness of answer)
-    - beta_cost: API/cloud cost in USD
+    - beta_tokens: Tokens consumed (prompt + completion)
     - beta_energy: Energy consumption in joules
     - gamma_latency: Response time in seconds
     - gamma_power: Peak power usage in watts
     """
 
     alpha: float = 0.4
-    beta_cost: float = 0.15
+    beta_tokens: float = 0.15
     beta_energy: float = 0.15
     gamma_latency: float = 0.15
     gamma_power: float = 0.15
@@ -34,7 +34,7 @@ class RewardWeights:
         """Validate weights sum to 1.0."""
         total = (
             self.alpha
-            + self.beta_cost
+            + self.beta_tokens
             + self.beta_energy
             + self.gamma_latency
             + self.gamma_power
@@ -52,18 +52,18 @@ class Normalizers:
     """
 
     energy_scale: float = 100.0
-    cost_scale: float = 0.10
+    token_scale: float = 10_000.0
     latency_scale: float = 30.0
     power_scale: float = 200.0
 
 
 class MultiObjectiveReward:
-    """Multi-objective reward combining accuracy, cost, energy, latency, power.
+    """Multi-objective reward combining accuracy, tokens, energy, latency, power.
 
     Formula::
 
         reward = alpha * accuracy
-                 - beta_cost  * (cost   / cost_scale)
+                 - beta_tokens * (tokens / token_scale)
                  - beta_energy * (energy / energy_scale)
                  - gamma_latency * (latency / latency_scale)
                  - gamma_power   * (power   / power_scale)
@@ -81,14 +81,14 @@ class MultiObjectiveReward:
         """Compute scalar reward for an episode."""
         accuracy_reward = 1.0 if episode.correct else 0.0
 
-        cost_penalty = episode.total_cost_usd / self.normalizers.cost_scale
+        token_penalty = episode.total_tokens / self.normalizers.token_scale
         energy_penalty = episode.total_energy_joules / self.normalizers.energy_scale
         latency_penalty = episode.total_latency_seconds / self.normalizers.latency_scale
         power_penalty = episode.max_power_watts / self.normalizers.power_scale
 
         return (
             self.weights.alpha * accuracy_reward
-            - self.weights.beta_cost * cost_penalty
+            - self.weights.beta_tokens * token_penalty
             - self.weights.beta_energy * energy_penalty
             - self.weights.gamma_latency * latency_penalty
             - self.weights.gamma_power * power_penalty
@@ -98,20 +98,20 @@ class MultiObjectiveReward:
         """Compute reward with detailed per-component breakdown."""
         accuracy_reward = 1.0 if episode.correct else 0.0
 
-        cost_penalty = episode.total_cost_usd / self.normalizers.cost_scale
+        token_penalty = episode.total_tokens / self.normalizers.token_scale
         energy_penalty = episode.total_energy_joules / self.normalizers.energy_scale
         latency_penalty = episode.total_latency_seconds / self.normalizers.latency_scale
         power_penalty = episode.max_power_watts / self.normalizers.power_scale
 
         accuracy_component = self.weights.alpha * accuracy_reward
-        cost_component = -self.weights.beta_cost * cost_penalty
+        token_component = -self.weights.beta_tokens * token_penalty
         energy_component = -self.weights.beta_energy * energy_penalty
         latency_component = -self.weights.gamma_latency * latency_penalty
         power_component = -self.weights.gamma_power * power_penalty
 
         total_reward = (
             accuracy_component
-            + cost_component
+            + token_component
             + energy_component
             + latency_component
             + power_component
@@ -123,8 +123,8 @@ class MultiObjectiveReward:
             "total_reward": total_reward,
             "accuracy_reward": accuracy_reward,
             "accuracy_component": accuracy_component,
-            "cost_penalty": cost_penalty,
-            "cost_component": cost_component,
+            "token_penalty": token_penalty,
+            "token_component": token_component,
             "energy_penalty": energy_penalty,
             "energy_component": energy_component,
             "latency_penalty": latency_penalty,
@@ -133,7 +133,7 @@ class MultiObjectiveReward:
             "power_component": power_component,
             "ipj": ipj,
             "total_energy_joules": episode.total_energy_joules,
-            "total_cost_usd": episode.total_cost_usd,
+            "total_tokens": episode.total_tokens,
             "total_latency_seconds": episode.total_latency_seconds,
         }
 
@@ -146,15 +146,15 @@ class AdaptiveRewardWeights:
     """Adaptive reward weights that shift during training.
 
     Early training focuses on accuracy (higher alpha).
-    Late training optimises efficiency (higher cost/energy/power weights).
+    Late training optimises efficiency (higher token/energy/power weights).
     """
 
     def __init__(
         self,
         initial_alpha: float = 0.6,
         final_alpha: float = 0.3,
-        initial_beta_cost: float = 0.1,
-        final_beta_cost: float = 0.15,
+        initial_beta_tokens: float = 0.1,
+        final_beta_tokens: float = 0.15,
         initial_beta_energy: float = 0.1,
         final_beta_energy: float = 0.2,
         initial_gamma_latency: float = 0.1,
@@ -165,8 +165,8 @@ class AdaptiveRewardWeights:
     ) -> None:
         self.initial_alpha = initial_alpha
         self.final_alpha = final_alpha
-        self.initial_beta_cost = initial_beta_cost
-        self.final_beta_cost = final_beta_cost
+        self.initial_beta_tokens = initial_beta_tokens
+        self.final_beta_tokens = final_beta_tokens
         self.initial_beta_energy = initial_beta_energy
         self.final_beta_energy = final_beta_energy
         self.initial_gamma_latency = initial_gamma_latency
@@ -180,9 +180,9 @@ class AdaptiveRewardWeights:
         progress = min(1.0, current_step / self.total_steps)
 
         alpha = self.initial_alpha + (self.final_alpha - self.initial_alpha) * progress
-        beta_cost = (
-            self.initial_beta_cost
-            + (self.final_beta_cost - self.initial_beta_cost) * progress
+        beta_tokens = (
+            self.initial_beta_tokens
+            + (self.final_beta_tokens - self.initial_beta_tokens) * progress
         )
         beta_energy = (
             self.initial_beta_energy
@@ -198,10 +198,10 @@ class AdaptiveRewardWeights:
         )
 
         # Normalize to sum to 1.0
-        total = alpha + beta_cost + beta_energy + gamma_latency + gamma_power
+        total = alpha + beta_tokens + beta_energy + gamma_latency + gamma_power
         return RewardWeights(
             alpha=alpha / total,
-            beta_cost=beta_cost / total,
+            beta_tokens=beta_tokens / total,
             beta_energy=beta_energy / total,
             gamma_latency=gamma_latency / total,
             gamma_power=gamma_power / total,

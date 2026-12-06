@@ -5,8 +5,8 @@ maps stage aliases — ``search-1/2/3``, ``reasoner-1/2/3``,
 ``answer-1/2/3/4``, ``answer-math-1/2`` — onto a pool of 6+ models served
 via SGLang. ALP runs a 2-model world (one local vLLM student + one
 cloud model), so the default pool *collapses* the alias tiers onto
-local/cloud by cost rank: the dearer ``-1`` / ``-2`` aliases (and
-``answer-math-1``) route to the cloud model, the cheaper ``-3`` / ``-4``
+local/cloud by cost tier: the higher-tier ``-1`` / ``-2`` aliases (and
+``answer-math-1``) route to the cloud model, the cheap ``-3`` / ``-4``
 aliases (and ``answer-math-2``) route to the local model. This mirrors
 ``stage_router.WeightedAverageStrategy.COST_TIERS``.
 
@@ -122,10 +122,11 @@ def call_alias(
     system: str | None = None,
     max_tokens: int = 8000,
     temperature: float = 1.0,
-) -> tuple[str, int, int, float]:
+) -> tuple[str, int, int]:
     """Single text-generation call through a resolved alias.
 
-    Returns ``(text, tokens_in, tokens_out, cost_usd)``. Dispatches to the
+    Returns ``(text, tokens_in, tokens_out)``; ``spec.is_local`` says whether
+    the tokens were local or cloud. Dispatches to the
     right :class:`LocalCloudAgent` SDK helper by endpoint. ``temperature``
     defaults to 1.0 — the value the original ``call_tool`` uses for every
     worker call (``eval_frames.py:657``).
@@ -141,7 +142,7 @@ def call_alias(
             enable_thinking=False,
             trace_role="local",
         )
-        return text, p, c, 0.0
+        return text, p, c
 
     ep = spec.endpoint.lower()
     if ep == "anthropic":
@@ -173,4 +174,4 @@ def call_alias(
         )
     else:
         raise ValueError(f"unsupported pool endpoint: {spec.endpoint!r}")
-    return text, p, c, agent.cost_usd(spec.model, p, c)
+    return text, p, c

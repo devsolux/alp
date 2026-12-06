@@ -88,7 +88,7 @@ default_backend = "sqlite"
 
 | Setting | Default | Description |
 |---------|---------|-------------|
-| `intelligence.default_model` | `qwen3.5:9b` | The model used for reasoning. Larger models (e.g., `qwen3.5:35b`) give better results on complex queries. |
+| `intelligence.default_model` | `qwen3.5:9b` | The model used for reasoning. Larger models (e.g., `qwen3.6:35b`) give better results on complex queries. |
 | `intelligence.temperature` | `0.3` | Low temperature keeps answers factual. Increase for more creative synthesis. |
 | `agent.max_turns` | `8` | Maximum reasoning hops. Increase for deeply nested research tasks. |
 | `tools.enabled` | 5 tools | `knowledge_search` (semantic), `knowledge_sql` (structured), `scan_chunks` (browse), `think` (reasoning scratchpad), `web_search` (online fallback). |
@@ -156,7 +156,7 @@ Smaller chunk sizes work better for code, where each function or class is a natu
 
 **"No results found"** -- Make sure you have indexed documents first with `alp memory index`. Check indexed content with `alp memory stats`.
 
-**Answers are too vague** -- Try increasing `max_turns` in the config (e.g., `12` or `15`) to give the agent more reasoning steps. You can also try a larger model like `qwen3.5:35b`.
+**Answers are too vague** -- Try increasing `max_turns` in the config (e.g., `12` or `15`) to give the agent more reasoning steps. You can also try a larger model like `qwen3.6:35b`.
 
 **Slow responses** -- The agent makes multiple search passes. Each turn involves a model call. Reduce `max_turns` or use a smaller model (`qwen3.5:4b`) for faster but less thorough results.
 

@@ -23,10 +23,14 @@ from alp.core.types import Message
 _OPENAI_PREFIXES = ("gpt-", "o1-", "o3-", "o4-", "chatgpt-")
 _ANTHROPIC_PREFIXES = ("claude-",)
 _GOOGLE_PREFIXES = ("gemini-",)
-_MINIMAX_PREFIXES = ("MiniMax-",)
+# MiniMax and DeepSeek are matched case-insensitively ("MiniMax-M4",
+# "minimax-m4", "deepseek-v4-pro"). An Ollama tag such as "deepseek-r1:8b"
+# carries a ":" and stays local.
+_MINIMAX_PREFIX = "minimax-"
+_DEEPSEEK_PREFIX = "deepseek-"
 # Atlas Cloud IDs are already "vendor/model", so they must be recognised by
 # their routing prefix before the generic '"/" means OpenRouter' fallback
-# below — otherwise "atlascloud/openai/gpt-4.1-mini" is sent to OpenRouter.
+# below — otherwise "atlascloud/openai/gpt-5.4-mini" is sent to OpenRouter.
 _ATLASCLOUD_PREFIX = "atlascloud/"
 
 # HuggingFace orgs that host local-only quantised models — never route to cloud.
@@ -48,6 +52,7 @@ def _load_keys() -> dict[str, str]:
         "GOOGLE_API_KEY",
         "OPENROUTER_API_KEY",
         "MINIMAX_API_KEY",
+        "DEEPSEEK_API_KEY",
         "ATLASCLOUD_API_KEY",
     ):
         val = os.environ.get(name)
@@ -68,8 +73,12 @@ def get_provider(model: str) -> str | None:
         return "anthropic"
     if any(model.startswith(p) for p in _GOOGLE_PREFIXES):
         return "google"
-    if any(model.startswith(p) for p in _MINIMAX_PREFIXES):
-        return "minimax"
+    lowered = model.lower()
+    if ":" not in model:
+        if lowered.startswith(_MINIMAX_PREFIX):
+            return "minimax"
+        if lowered.startswith(_DEEPSEEK_PREFIX):
+            return "deepseek"
     if model.startswith(_ATLASCLOUD_PREFIX):
         return "atlascloud"
     if any(model.startswith(org) for org in _LOCAL_HF_ORGS):
@@ -423,6 +432,23 @@ async def stream_cloud(
             max_tokens,
             base_url="https://api.minimax.io/v1",
             api_key_name="MINIMAX_API_KEY",
+        ):
+            yield token
+
+    elif provider == "deepseek":
+        keys = _load_keys()
+        api_key = keys.get("DEEPSEEK_API_KEY", "")
+        if not api_key:
+            raise ValueError(
+                "DEEPSEEK_API_KEY not set — add it in the Cloud Models tab"
+            )
+        async for token in _stream_openai(
+            model,
+            messages,
+            temperature,
+            max_tokens,
+            base_url="https://api.deepseek.com/v1",
+            api_key_name="DEEPSEEK_API_KEY",
         ):
             yield token
 

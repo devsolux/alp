@@ -1,7 +1,7 @@
 """Policy model wrapper for orchestrator training.
 
 Adapted from IPW's ``policy.py``.  Wraps a HuggingFace causal LM
-(e.g. Qwen3-1.7B) to predict structured actions in the orchestrator
+(e.g. Qwen3.5-2B) to predict structured actions in the orchestrator
 environment.  All ``torch``/``transformers`` imports are guarded so the
 module can be imported without GPU dependencies.
 """
@@ -77,7 +77,7 @@ class OrchestratorPolicyModel:
     @classmethod
     def from_pretrained(
         cls,
-        model_name: str = "Qwen/Qwen3-1.7B",
+        model_name: str = "Qwen/Qwen3.5-2B",
         gradient_checkpointing: bool = False,
         load_in_8bit: bool = False,
         device: str | None = None,

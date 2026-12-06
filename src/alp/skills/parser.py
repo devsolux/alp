@@ -151,7 +151,7 @@ class SkillParser:
                 )
 
     # ------------------------------------------------------------------
-    # Build manifest (placeholder — Task 2 adds tolerant pass)
+    # Build manifest
     # ------------------------------------------------------------------
 
     def _build_manifest(

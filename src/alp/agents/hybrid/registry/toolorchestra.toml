@@ -12,11 +12,11 @@
 #                            OpenAI-style tool_calls for the three NVlabs
 #                            tools (enhance_reasoning / answer / search).
 #                            Expert pool maps tool-`model` slots to our
-#                            workers: *-1 -> cloud, *-2 -> gpt-5-mini,
+#                            workers: *-1 -> cloud, *-2 -> gpt-6.1-terra,
 #                            *-3 -> local vLLM, search -> Anthropic web_search.
 #                            See `toolorchestra.py` module docstring for
 #                            what's collapsed vs. the upstream (no Tavily /
-#                            FAISS-wiki / Qwen-Coder code-interpreter).
+#                            FAISS-wiki / code-interpreter specialist).
 #
 # Naming: RL cells use toolorchestra-<orch-short>-<cloud-short>-<bench>-<N>;
 #         prompted cells use toolorchestra-<bench>-<local-short>-<cloud-short>-<N>.
@@ -56,8 +56,8 @@ method_cfg = { max_turns = 8, orchestrator_max_tokens = 1024, worker_max_tokens 
 # `local` carries the orchestrator's vLLM (nvidia/Orchestrator-8B on :8003).
 # Tier-3 expert calls (`answer-3`, `reasoner-3`, …) route to this same model.
 # `cloud` is the frontier worker invoked for tier-1 slots.
-# `gpt-5-mini` is hard-coded as the tier-2 mid worker (matches the paper's
-# `gpt-5-mini` slots in `eval_hle.py` MODEL_MAPPING).
+# `gpt-6.1-terra` is hard-coded as the tier-2 mid worker (the medium cost
+# tier; it fills the paper's mid OpenAI slots in `eval_hle.py` MODEL_MAPPING).
 
 [cells.toolorchestra-orch8b-opus47-gaia-n100]
 method = "toolorchestra"
@@ -80,14 +80,15 @@ method_cfg = { orchestrator_mode = "rl", orchestrator_endpoint = "http://localho
 concurrency = 3
 
 # ============================================================
-# Paper-match pool smoke (2026-05-19). n=5 GAIA. Opts into the
+# Paper-match pool smoke. n=5 GAIA. Opts into the
 # closer-to-paper worker pool via `method_cfg.pool = "paper"`:
 #   - search       -> Tavily API (TAVILY_API_KEY in alp/.env)
-#   - enhance_..   -> Qwen2.5-Coder-32B (OpenRouter) + Modal Python sandbox
-#   - answer-1     -> GPT-5             answer-math-* -> Qwen2.5-Coder-32B
-#   - answer-2     -> GPT-5-mini        answer-3     -> Llama-3.3-70B (OR)
+#   - enhance_..   -> Qwen4-Max (OpenRouter) + Modal Python sandbox
+#   - answer-1     -> GPT-6.2 Sol       answer-math-* -> Qwen4-Max (OR)
+#   - answer-2     -> GPT-6.1 Terra     answer-3     -> Llama-3.3-70B (OR)
 #   - answer-4     -> local Qwen (the Orchestrator-8B endpoint at :8003)
-# Skipped vs. paper: FAISS RAG, Qwen2.5-Math-{72B,7B} (not on OpenRouter).
+# Skipped vs. paper: FAISS RAG and the dedicated math checkpoints (not on
+# OpenRouter).
 [cells.toolorchestra-papermatch-orch8b-opus47-gaia-n5]
 method = "toolorchestra"
 bench  = "gaia"
@@ -97,7 +98,7 @@ cloud  = { model = "claude-opus-4-7", endpoint = "anthropic" }
 method_cfg = { orchestrator_mode = "rl", orchestrator_endpoint = "http://localhost:8003/v1", orchestrator_model = "nvidia/Orchestrator-8B", max_turns = 8, orchestrator_max_tokens = 4096, worker_max_tokens = 4096, worker_temperature = 0.2, pool = "paper", modal_python_timeout_s = 60, tavily_max_results = 5 }
 concurrency = 1
 
-# Smoke cell for the RL-mode SWE wiring (2026-05-19). n=2, no subset so it
+# Smoke cell for the RL-mode SWE wiring. n=2, no subset so it
 # just grabs the first two SWE-bench Verified tasks. Used to verify
 # end-to-end: workdir clone, _swe_call_worker dispatch through Orchestrator-8B,
 # diff extraction, Modal-harness scoring. Promote to n=100 once green.
@@ -111,9 +112,9 @@ method_cfg = { orchestrator_mode = "rl", orchestrator_endpoint = "http://localho
 concurrency = 1
 
 # ============================================================
-# ToolOrchestra × cloud-worker ablation (n=100, 2026-05-19)
-# Cloud-axis sweep: Haiku 4.5, GPT-5, GPT-5 mini, Gemini 2.5 Pro,
-# Gemini 2.5 Flash. Mirrors the skillorchestra cloud-axis cells.
+# ToolOrchestra × cloud-worker ablation (n=100)
+# Cloud-axis sweep: Haiku 4.5, GPT-6.2 Sol, GPT-6.1 Terra, Gemini 3.8 Flash,
+# Gemini 3.5 Flash-Lite. Mirrors the skillorchestra cloud-axis cells.
 # All share Orchestrator-8B on :8003 as the local orchestrator.
 # concurrency=3 for Anthropic/Google, 2 for OpenAI (prepaid-quota wall).
 # ============================================================
@@ -140,90 +141,90 @@ cloud  = { model = "claude-haiku-4-5", endpoint = "anthropic" }
 method_cfg = { orchestrator_mode = "rl", orchestrator_endpoint = "http://localhost:8003/v1", orchestrator_model = "nvidia/Orchestrator-8B", max_turns = 8, orchestrator_max_tokens = 4096, worker_max_tokens = 8192, worker_temperature = 0.2, swe_use_agent_loop = true, swe_max_turns = 30, swe_bash_timeout_s = 120, swe_turn_max_tokens = 4096 }
 concurrency = 3
 
-# ---------- OpenAI GPT-5 ----------
+# ---------- OpenAI GPT-6.2 Sol ----------
 
-[cells.toolorchestra-orch8b-gpt5-gaia-n100]
+[cells.toolorchestra-orch8b-gpt62sol-gaia-n100]
 method = "toolorchestra"
 bench  = "gaia"
 n      = 100
 subset = "gaia_n100_seed42.json"
 local  = { model = "nvidia/Orchestrator-8B", endpoint = "http://localhost:8003/v1" }
-cloud  = { model = "gpt-5", endpoint = "openai" }
+cloud  = { model = "gpt-6.2-sol", endpoint = "openai" }
 method_cfg = { orchestrator_mode = "rl", orchestrator_endpoint = "http://localhost:8003/v1", orchestrator_model = "nvidia/Orchestrator-8B", max_turns = 8, orchestrator_max_tokens = 4096, worker_max_tokens = 4096, worker_temperature = 0.2 }
 concurrency = 2
 
-[cells.toolorchestra-orch8b-gpt5-swe-n100]
+[cells.toolorchestra-orch8b-gpt62sol-swe-n100]
 method = "toolorchestra"
 bench  = "swebench-verified"
 n      = 100
 subset = "swebench_verified_n100_seed42.json"
 local  = { model = "nvidia/Orchestrator-8B", endpoint = "http://localhost:8003/v1" }
-cloud  = { model = "gpt-5", endpoint = "openai" }
+cloud  = { model = "gpt-6.2-sol", endpoint = "openai" }
 method_cfg = { orchestrator_mode = "rl", orchestrator_endpoint = "http://localhost:8003/v1", orchestrator_model = "nvidia/Orchestrator-8B", max_turns = 8, orchestrator_max_tokens = 4096, worker_max_tokens = 8192, worker_temperature = 0.2, swe_use_agent_loop = true, swe_max_turns = 30, swe_bash_timeout_s = 120, swe_turn_max_tokens = 4096 }
 concurrency = 2
 
-# ---------- OpenAI GPT-5 mini ----------
+# ---------- OpenAI GPT-6.1 Terra ----------
 
-[cells.toolorchestra-orch8b-gpt5mini-gaia-n100]
+[cells.toolorchestra-orch8b-gpt61terra-gaia-n100]
 method = "toolorchestra"
 bench  = "gaia"
 n      = 100
 subset = "gaia_n100_seed42.json"
 local  = { model = "nvidia/Orchestrator-8B", endpoint = "http://localhost:8003/v1" }
-cloud  = { model = "gpt-5-mini", endpoint = "openai" }
+cloud  = { model = "gpt-6.1-terra", endpoint = "openai" }
 method_cfg = { orchestrator_mode = "rl", orchestrator_endpoint = "http://localhost:8003/v1", orchestrator_model = "nvidia/Orchestrator-8B", max_turns = 8, orchestrator_max_tokens = 4096, worker_max_tokens = 4096, worker_temperature = 0.2 }
 concurrency = 2
 
-[cells.toolorchestra-orch8b-gpt5mini-swe-n100]
+[cells.toolorchestra-orch8b-gpt61terra-swe-n100]
 method = "toolorchestra"
 bench  = "swebench-verified"
 n      = 100
 subset = "swebench_verified_n100_seed42.json"
 local  = { model = "nvidia/Orchestrator-8B", endpoint = "http://localhost:8003/v1" }
-cloud  = { model = "gpt-5-mini", endpoint = "openai" }
+cloud  = { model = "gpt-6.1-terra", endpoint = "openai" }
 method_cfg = { orchestrator_mode = "rl", orchestrator_endpoint = "http://localhost:8003/v1", orchestrator_model = "nvidia/Orchestrator-8B", max_turns = 8, orchestrator_max_tokens = 4096, worker_max_tokens = 8192, worker_temperature = 0.2, swe_use_agent_loop = true, swe_max_turns = 30, swe_bash_timeout_s = 120, swe_turn_max_tokens = 4096 }
 concurrency = 2
 
-# ---------- Google Gemini 2.5 Pro ----------
+# ---------- Google Gemini 3.8 Flash ----------
 
-[cells.toolorchestra-orch8b-gemini25pro-gaia-n100]
+[cells.toolorchestra-orch8b-gemini38flash-gaia-n100]
 method = "toolorchestra"
 bench  = "gaia"
 n      = 100
 subset = "gaia_n100_seed42.json"
 local  = { model = "nvidia/Orchestrator-8B", endpoint = "http://localhost:8003/v1" }
-cloud  = { model = "gemini-2.5-pro", endpoint = "gemini" }
+cloud  = { model = "gemini-3.8-flash", endpoint = "gemini" }
 method_cfg = { orchestrator_mode = "rl", orchestrator_endpoint = "http://localhost:8003/v1", orchestrator_model = "nvidia/Orchestrator-8B", max_turns = 8, orchestrator_max_tokens = 4096, worker_max_tokens = 4096, worker_temperature = 0.2 }
 concurrency = 3
 
-[cells.toolorchestra-orch8b-gemini25pro-swe-n100]
+[cells.toolorchestra-orch8b-gemini38flash-swe-n100]
 method = "toolorchestra"
 bench  = "swebench-verified"
 n      = 100
 subset = "swebench_verified_n100_seed42.json"
 local  = { model = "nvidia/Orchestrator-8B", endpoint = "http://localhost:8003/v1" }
-cloud  = { model = "gemini-2.5-pro", endpoint = "gemini" }
+cloud  = { model = "gemini-3.8-flash", endpoint = "gemini" }
 method_cfg = { orchestrator_mode = "rl", orchestrator_endpoint = "http://localhost:8003/v1", orchestrator_model = "nvidia/Orchestrator-8B", max_turns = 8, orchestrator_max_tokens = 4096, worker_max_tokens = 8192, worker_temperature = 0.2, swe_use_agent_loop = true, swe_max_turns = 30, swe_bash_timeout_s = 120, swe_turn_max_tokens = 4096 }
 concurrency = 3
 
-# ---------- Google Gemini 2.5 Flash ----------
+# ---------- Google Gemini 3.5 Flash-Lite ----------
 
-[cells.toolorchestra-orch8b-gemini25flash-gaia-n100]
+[cells.toolorchestra-orch8b-gemini35flashlite-gaia-n100]
 method = "toolorchestra"
 bench  = "gaia"
 n      = 100
 subset = "gaia_n100_seed42.json"
 local  = { model = "nvidia/Orchestrator-8B", endpoint = "http://localhost:8003/v1" }
-cloud  = { model = "gemini-2.5-flash", endpoint = "gemini" }
+cloud  = { model = "gemini-3.5-flash-lite", endpoint = "gemini" }
 method_cfg = { orchestrator_mode = "rl", orchestrator_endpoint = "http://localhost:8003/v1", orchestrator_model = "nvidia/Orchestrator-8B", max_turns = 8, orchestrator_max_tokens = 4096, worker_max_tokens = 4096, worker_temperature = 0.2 }
 concurrency = 3
 
-[cells.toolorchestra-orch8b-gemini25flash-swe-n100]
+[cells.toolorchestra-orch8b-gemini35flashlite-swe-n100]
 method = "toolorchestra"
 bench  = "swebench-verified"
 n      = 100
 subset = "swebench_verified_n100_seed42.json"
 local  = { model = "nvidia/Orchestrator-8B", endpoint = "http://localhost:8003/v1" }
-cloud  = { model = "gemini-2.5-flash", endpoint = "gemini" }
+cloud  = { model = "gemini-3.5-flash-lite", endpoint = "gemini" }
 method_cfg = { orchestrator_mode = "rl", orchestrator_endpoint = "http://localhost:8003/v1", orchestrator_model = "nvidia/Orchestrator-8B", max_turns = 8, orchestrator_max_tokens = 4096, worker_max_tokens = 8192, worker_temperature = 0.2, swe_use_agent_loop = true, swe_max_turns = 30, swe_bash_timeout_s = 120, swe_turn_max_tokens = 4096 }
 concurrency = 3

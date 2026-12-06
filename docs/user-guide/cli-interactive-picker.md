@@ -43,7 +43,7 @@ Skip panel:
 - `--skip-runtime-panel`
 - `--num-ctx` / `--num-gpu` (values applied directly, no prompts)
 
-Session summary appears in the chat banner (`Runtime: ctx=…, gpu=…`). In-chat `/runtime` shows current values.
+The chat session header shows the summary (`Runtime: ctx=…, gpu=…`). In-chat `/runtime` shows current values.
 
 ### Config additions
 

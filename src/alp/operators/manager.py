@@ -269,7 +269,8 @@ class OperatorManager:
         available: dict[str, Any] = {
             "total_calls": summary.total_calls,
             "total_tokens": summary.total_tokens,
-            "total_cost": summary.total_cost,
+            "total_prompt_tokens": summary.total_prompt_tokens,
+            "total_completion_tokens": summary.total_completion_tokens,
             "total_latency": summary.total_latency,
             "total_energy_joules": summary.total_energy_joules,
             "avg_throughput_tok_per_sec": (summary.avg_throughput_tok_per_sec),

@@ -1,12 +1,12 @@
-"""Chat startup banner — renders BgStatus as a one-line status string."""
+"""Chat background-work status — renders BgStatus as a one-line string."""
 
 from __future__ import annotations
 
 from alp.cli._bg_state import BgStatus
 
 
-def render_startup_banner(status: BgStatus) -> str:
-    """Return a single-line banner string, or empty if all background work is done."""
+def render_background_status(status: BgStatus) -> str:
+    """Return a one-line status, or an empty string once all background work is done."""
     if status.all_ready():
         return ""
 
@@ -22,7 +22,7 @@ def render_startup_banner(status: BgStatus) -> str:
             parts.append(f"{model_id} downloading")
         elif state == "failed":
             parts.append(f"⚠ {model_id} failed (run `alp doctor`)")
-        # 'ready' models don't show in the banner.
+        # 'ready' models don't show in the status line.
 
     if not parts:
         return ""

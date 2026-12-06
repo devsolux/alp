@@ -24,7 +24,7 @@ DISCRETE_TOML = textwrap.dedent("""\
     version = "0.1.0"
 
     [intelligence]
-    model = "qwen3:8b"
+    model = "qwen3.5:9b"
     quantization = "q4_K_M"
     provider = "ollama"
 
@@ -46,7 +46,7 @@ DISCRETE_TOML = textwrap.dedent("""\
     benchmarks = ["terminalbench", "gaia"]
     backend = "alp-agent"
     max_samples = 50
-    judge_model = "gpt-4o"
+    judge_model = "gpt-6-luna"
 """)
 
 # -- Operator recipe TOML -----------------------------------------------
@@ -59,7 +59,7 @@ OPERATOR_TOML = textwrap.dedent("""\
     version = "2.0.0"
 
     [intelligence]
-    model = "qwen3:8b"
+    model = "qwen3.5:9b"
 
     [engine]
     key = "ollama"
@@ -112,7 +112,7 @@ class TestLoadDiscreteRecipe:
 
         assert r.name == "bench-agent"
         assert r.kind == "discrete"
-        assert r.model == "qwen3:8b"
+        assert r.model == "qwen3.5:9b"
         assert r.quantization == "q4_K_M"
         assert r.provider == "ollama"
         assert r.engine_key == "ollama"
@@ -125,7 +125,7 @@ class TestLoadDiscreteRecipe:
         assert r.eval_benchmarks == ["terminalbench", "gaia"]
         assert r.eval_backend == "alp-agent"
         assert r.eval_max_samples == 50
-        assert r.eval_judge_model == "gpt-4o"
+        assert r.eval_judge_model == "gpt-6-luna"
 
     def test_default_kind_is_discrete(self, tmp_path: Path) -> None:
         p = tmp_path / "min.toml"
@@ -256,7 +256,7 @@ class TestRecipeToEvalSuite:
 
         assert suite.meta.name == "bench-agent-eval"
         assert len(suite.models) == 1
-        assert suite.models[0].name == "qwen3:8b"
+        assert suite.models[0].name == "qwen3.5:9b"
         assert suite.models[0].engine == "ollama"
         assert len(suite.benchmarks) == 2
         bench_names = {b.name for b in suite.benchmarks}
@@ -266,7 +266,7 @@ class TestRecipeToEvalSuite:
             assert b.agent == "native_react"
             assert b.tools == ["shell_exec", "file_read", "think"]
             assert b.max_samples == 50
-            assert b.judge_model == "gpt-4o"
+            assert b.judge_model == "gpt-6-luna"
 
     def test_eval_suite_benchmark_override(self, tmp_path: Path) -> None:
         p = tmp_path / "bench.toml"
@@ -293,11 +293,11 @@ class TestRecipeToEvalSuite:
         p.write_text(DISCRETE_TOML)
         r = load_recipe(p)
 
-        suite = r.to_eval_suite(judge_model="gpt-5")
+        suite = r.to_eval_suite(judge_model="gpt-6.2-sol")
 
-        assert suite.judge.model == "gpt-5"
+        assert suite.judge.model == "gpt-6.2-sol"
         for b in suite.benchmarks:
-            assert b.judge_model == "gpt-5"
+            assert b.judge_model == "gpt-6.2-sol"
 
     def test_eval_suite_no_model_raises(self) -> None:
         r = Recipe(name="no-model", eval_benchmarks=["gaia"])
@@ -305,14 +305,14 @@ class TestRecipeToEvalSuite:
             r.to_eval_suite()
 
     def test_eval_suite_no_benchmarks_raises(self) -> None:
-        r = Recipe(name="no-bench", model="qwen3:8b")
+        r = Recipe(name="no-bench", model="qwen3.5:9b")
         with pytest.raises(ValueError, match="no benchmarks"):
             r.to_eval_suite()
 
     def test_eval_suite_falls_back_to_suites(self) -> None:
         r = Recipe(
             name="suites-fallback",
-            model="qwen3:8b",
+            model="qwen3.5:9b",
             eval_suites=["coding"],
         )
         suite = r.to_eval_suite()
@@ -322,7 +322,7 @@ class TestRecipeToEvalSuite:
     def test_eval_suite_direct_backend_when_no_agent(self) -> None:
         r = Recipe(
             name="direct",
-            model="qwen3:8b",
+            model="qwen3.5:9b",
             eval_benchmarks=["supergpqa"],
         )
         suite = r.to_eval_suite()
@@ -380,7 +380,7 @@ class TestRecipeToOperatorManifest:
 
 class TestBuilderKwargsNewFields:
     def test_provider_in_kwargs(self) -> None:
-        r = Recipe(name="cloud", model="gpt-4o", provider="openai")
+        r = Recipe(name="cloud", model="gpt-6-luna", provider="openai")
         kw = r.to_builder_kwargs()
         assert kw["provider"] == "openai"
 

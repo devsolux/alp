@@ -5,7 +5,7 @@ description = "ReAct agent tuned for terminal and shell tasks — benchmarks aga
 version = "0.1.0"
 
 [intelligence]
-model = "qwen3:8b"
+model = "qwen3.5:9b"
 quantization = "q4_K_M"
 
 [engine]

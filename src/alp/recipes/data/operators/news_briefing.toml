@@ -5,7 +5,7 @@ description = "Daily news digest — searches configured topics, synthesizes key
 version = "0.1.0"
 
 [intelligence]
-model = "qwen3:8b"
+model = "qwen3.5:9b"
 
 [engine]
 key = "ollama"

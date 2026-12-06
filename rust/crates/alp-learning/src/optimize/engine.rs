@@ -45,7 +45,7 @@ fn get_objective_value(trial: &TrialResult, obj: &ObjectiveSpec) -> f64 {
     match obj.metric.as_str() {
         "accuracy" => trial.accuracy,
         "mean_latency_seconds" => trial.mean_latency_seconds,
-        "total_cost_usd" => trial.total_cost_usd,
+        "total_tokens" => trial.total_tokens as f64,
         "total_energy_joules" => trial.total_energy_joules,
         _ => 0.0,
     }
@@ -291,7 +291,6 @@ mod tests {
                 config: config.clone(),
                 accuracy,
                 mean_latency_seconds: 1.0,
-                total_cost_usd: 0.01,
                 total_energy_joules: 10.0,
                 total_tokens: 100,
                 samples_evaluated: 10,
@@ -319,7 +318,6 @@ mod tests {
             },
             accuracy: 0.9,
             mean_latency_seconds: 1.0,
-            total_cost_usd: 0.1,
             total_energy_joules: 10.0,
             total_tokens: 100,
             samples_evaluated: 10,
@@ -337,7 +335,7 @@ mod tests {
 
     #[test]
     fn test_compute_pareto_frontier_dominated() {
-        let make = |id: &str, acc: f64, lat: f64, cost: f64| TrialResult {
+        let make = |id: &str, acc: f64, lat: f64, tokens: i64| TrialResult {
             trial_id: id.into(),
             config: TrialConfig {
                 trial_id: id.into(),
@@ -346,9 +344,8 @@ mod tests {
             },
             accuracy: acc,
             mean_latency_seconds: lat,
-            total_cost_usd: cost,
             total_energy_joules: 0.0,
-            total_tokens: 0,
+            total_tokens: tokens,
             samples_evaluated: 0,
             analysis: String::new(),
             failure_modes: vec![],
@@ -358,9 +355,9 @@ mod tests {
         };
 
         let trials = vec![
-            make("t1", 0.9, 1.0, 0.1),  // best accuracy, worst latency/cost
-            make("t2", 0.7, 0.5, 0.05), // lower accuracy, better latency/cost
-            make("t3", 0.6, 0.8, 0.08), // dominated by t2 (worse on all)
+            make("t1", 0.9, 1.0, 1_000), // best accuracy, worst latency/tokens
+            make("t2", 0.7, 0.5, 500),   // lower accuracy, better latency/tokens
+            make("t3", 0.6, 0.8, 800),   // dominated by t2 (worse on all)
         ];
 
         let objs = default_objectives();
@@ -370,6 +367,34 @@ mod tests {
         let ids: Vec<&str> = frontier.iter().map(|t| t.trial_id.as_str()).collect();
         assert!(ids.contains(&"t1"));
         assert!(ids.contains(&"t2"));
+    }
+
+    #[test]
+    fn test_compute_pareto_frontier_prefers_fewer_tokens() {
+        let make = |id: &str, tokens: i64| TrialResult {
+            trial_id: id.into(),
+            config: TrialConfig {
+                trial_id: id.into(),
+                params: HashMap::new(),
+                reasoning: String::new(),
+            },
+            accuracy: 0.9,
+            mean_latency_seconds: 1.0,
+            total_energy_joules: 0.0,
+            total_tokens: tokens,
+            samples_evaluated: 0,
+            analysis: String::new(),
+            failure_modes: vec![],
+            sample_scores: vec![],
+            structured_feedback: None,
+            per_benchmark: vec![],
+        };
+
+        // Equal on accuracy and latency: the trial that used fewer tokens dominates.
+        let trials = vec![make("heavy", 1_000), make("lean", 500)];
+        let frontier = compute_pareto_frontier(&trials, &default_objectives());
+        assert_eq!(frontier.len(), 1);
+        assert_eq!(frontier[0].trial_id, "lean");
     }
 
     #[test]

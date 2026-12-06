@@ -76,7 +76,7 @@ pub struct PySimpleAgent {
 #[pymethods]
 impl PySimpleAgent {
     #[new]
-    #[pyo3(signature = (engine_key="ollama", host=None, model="qwen3:8b", system_prompt="You are a helpful assistant.", temperature=0.7))]
+    #[pyo3(signature = (engine_key="ollama", host=None, model="qwen3.5:9b", system_prompt="You are a helpful assistant.", temperature=0.7))]
     fn new(
         engine_key: &str,
         host: Option<&str>,
@@ -119,7 +119,7 @@ pub struct PyOrchestratorAgent {
 #[pymethods]
 impl PyOrchestratorAgent {
     #[new]
-    #[pyo3(signature = (engine_key="ollama", host=None, model="qwen3:8b", system_prompt="You are a helpful orchestrator agent.", max_turns=10, temperature=0.7))]
+    #[pyo3(signature = (engine_key="ollama", host=None, model="qwen3.5:9b", system_prompt="You are a helpful orchestrator agent.", max_turns=10, temperature=0.7))]
     fn new(
         engine_key: &str,
         host: Option<&str>,
@@ -170,7 +170,7 @@ pub struct PyNativeReActAgent {
 #[pymethods]
 impl PyNativeReActAgent {
     #[new]
-    #[pyo3(signature = (engine_key="ollama", host=None, model="qwen3:8b", max_turns=10, temperature=0.7))]
+    #[pyo3(signature = (engine_key="ollama", host=None, model="qwen3.5:9b", max_turns=10, temperature=0.7))]
     fn new(
         engine_key: &str,
         host: Option<&str>,
@@ -215,7 +215,7 @@ pub struct PyNativeOpenHandsAgent {
 #[pymethods]
 impl PyNativeOpenHandsAgent {
     #[new]
-    #[pyo3(signature = (engine_key="ollama", host=None, model="qwen3:8b", max_turns=10, temperature=0.7))]
+    #[pyo3(signature = (engine_key="ollama", host=None, model="qwen3.5:9b", max_turns=10, temperature=0.7))]
     fn new(
         engine_key: &str,
         host: Option<&str>,
@@ -270,7 +270,7 @@ impl PyMonitorOperativeAgent {
     #[pyo3(signature = (
         engine_key="ollama",
         host=None,
-        model="qwen3:8b",
+        model="qwen3.5:9b",
         max_turns=10,
         temperature=0.7,
         memory_extraction="causality_graph",

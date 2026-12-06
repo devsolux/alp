@@ -131,14 +131,16 @@ def info(model_name: str) -> None:
         "teacher": "Teacher Model",
         "quantization": "Quant Format",
         "license": "License",
-        "pricing_input": "Price (input)",
-        "pricing_output": "Price (output)",
+        "download_size_gb": "Download",
+        "capabilities": "Capabilities",
     }
     for key, label in meta_labels.items():
         value = spec.metadata.get(key)
         if value is not None:
-            if key.startswith("pricing_"):
-                value = f"${value}/M tokens"
+            if key == "download_size_gb":
+                value = f"{value} GB"
+            elif key == "capabilities":
+                value = ", ".join(value)
             elif key == "hf_repo":
                 value = f"https://huggingface.co/{value}"
             pad = " " * max(1, 14 - len(label))

@@ -295,7 +295,7 @@ class TestOrchestratorAgent:
         assert EventType.AGENT_TURN_END in event_types
 
     def test_event_bus_inference_events(self):
-        """INFERENCE_START/END are now published by InstrumentedEngine,
+        """INFERENCE_START/END are published by InstrumentedEngine,
         not by agents directly.  Agent tests verify agent-level events."""
         bus = EventBus(record_history=True)
         engine = _make_engine_no_tools()

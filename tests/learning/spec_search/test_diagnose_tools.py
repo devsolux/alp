@@ -23,7 +23,7 @@ class _StubTrace:
     trace_id: str = "trace-001"
     query: str = "What is 2+2?"
     agent: str = "simple"
-    model: str = "qwen2.5-coder:7b"
+    model: str = "qwen3.5:9b"
     outcome: str | None = "success"
     feedback: float | None = 0.8
     started_at: float = 1712534400.0
@@ -297,7 +297,6 @@ class TestRunSelfOnTask:
             captured_messages.extend(messages)
             return {
                 "content": "ok",
-                "cost_usd": 0.0,
                 "usage": {"total_tokens": 1},
             }
 
@@ -325,6 +324,5 @@ class TestRunSelfOnTask:
         parsed = json.loads(result)
         assert parsed["task_id"] == "task-001"
         assert parsed["output"] == "ok"
-        assert parsed["cost_usd"] == 0.0
         assert parsed["tokens_used"] == 1
         assert "error" not in parsed

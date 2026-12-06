@@ -39,7 +39,7 @@ class TestEditRiskTier:
 
 
 class TestEditOp:
-    """Tests for EditOp enum — must contain all v1 ops plus v2 placeholders."""
+    """Tests for EditOp enum — must contain every op the teacher can propose."""
 
     def test_intelligence_ops(self) -> None:
         from alp.learning.spec_search.models import EditOp
@@ -128,7 +128,7 @@ class TestEdit:
             "pillar": EditPillar.INTELLIGENCE,
             "op": EditOp.SET_MODEL_FOR_QUERY_CLASS,
             "target": "learning.routing.policy_map.math",
-            "payload": {"query_class": "math", "model": "qwen2.5-coder:14b"},
+            "payload": {"query_class": "math", "model": "qwen3.8:27b"},
             "rationale": "Math queries are misrouted to qwen-3b",
             "expected_improvement": "math_failures cluster",
             "risk_tier": EditRiskTier.AUTO,
@@ -142,7 +142,7 @@ class TestEdit:
 
         assert edit.id == "11111111-2222-3333-4444-555555555555"
         assert edit.target == "learning.routing.policy_map.math"
-        assert edit.payload == {"query_class": "math", "model": "qwen2.5-coder:14b"}
+        assert edit.payload == {"query_class": "math", "model": "qwen3.8:27b"}
         assert edit.references == ["trace-001", "trace-002"]
 
     def test_round_trip_via_json(self) -> None:
@@ -305,7 +305,7 @@ class TestLearningPlan:
             pillar=EditPillar.INTELLIGENCE,
             op=EditOp.SET_MODEL_FOR_QUERY_CLASS,
             target="learning.routing.policy_map.math",
-            payload={"query_class": "math", "model": "qwen2.5-coder:14b"},
+            payload={"query_class": "math", "model": "qwen3.8:27b"},
             rationale="Math fails on small model",
             expected_improvement="cluster-001",
             risk_tier=EditRiskTier.AUTO,
@@ -317,7 +317,7 @@ class TestLearningPlan:
             "failure_clusters": [cluster],
             "edits": [edit],
             "teacher_model": "claude-opus-4-6",
-            "estimated_cost_usd": 1.42,
+            "estimated_tokens": 48_200,
             "created_at": datetime(2026, 4, 8, 14, 22, 1, tzinfo=UTC),
         }
 
@@ -330,7 +330,7 @@ class TestLearningPlan:
         assert len(plan.failure_clusters) == 1
         assert len(plan.edits) == 1
         assert plan.teacher_model == "claude-opus-4-6"
-        assert plan.estimated_cost_usd == 1.42
+        assert plan.estimated_tokens == 48_200
 
     def test_round_trip_via_json(self) -> None:
         from alp.learning.spec_search.models import LearningPlan
@@ -353,14 +353,14 @@ class TestLearningPlan:
         assert plan.failure_clusters == []
         assert plan.edits == []
 
-    def test_estimated_cost_must_be_non_negative(self) -> None:
+    def test_estimated_tokens_must_be_non_negative(self) -> None:
         import pytest
         from pydantic import ValidationError
 
         from alp.learning.spec_search.models import LearningPlan
 
         kwargs = self._valid_plan_kwargs()
-        kwargs["estimated_cost_usd"] = -1.0
+        kwargs["estimated_tokens"] = -1
 
         with pytest.raises(ValidationError):
             LearningPlan(**kwargs)
@@ -532,7 +532,7 @@ class TestLearningSession:
             "edit_outcomes": [],
             "git_checkpoint_pre": "abc1234",
             "git_checkpoint_post": None,
-            "teacher_cost_usd": 0.0,
+            "teacher_tokens": 0,
             "error": None,
         }
 
@@ -575,14 +575,14 @@ class TestLearningSession:
         with pytest.raises(ValidationError):
             LearningSession(**kwargs)
 
-    def test_teacher_cost_must_be_non_negative(self) -> None:
+    def test_teacher_tokens_must_be_non_negative(self) -> None:
         import pytest
         from pydantic import ValidationError
 
         from alp.learning.spec_search.models import LearningSession
 
         kwargs = self._valid_session_kwargs()
-        kwargs["teacher_cost_usd"] = -0.01
+        kwargs["teacher_tokens"] = -1
 
         with pytest.raises(ValidationError):
             LearningSession(**kwargs)

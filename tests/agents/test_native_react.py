@@ -716,7 +716,7 @@ class TestNativeReActAgent:
         assert result.turns == 2
 
 
-@pytest.mark.parametrize("model", ["qwen3:8b", "gpt-oss:120b"])
+@pytest.mark.parametrize("model", ["qwen3.5:9b", "gpt-oss:120b"])
 def test_native_react_with_different_models(model):
     """NativeReActAgent works with different model names."""
     engine = MagicMock()

@@ -1,4 +1,4 @@
-"""Tests for SkillManager.discover_from_traces (Plan 2A)."""
+"""Tests for SkillManager.discover_from_traces."""
 
 from __future__ import annotations
 
@@ -90,7 +90,7 @@ class TestDiscoverFromTraces:
 
         for item in written:
             name = item["name"]
-            # Plan 1 spec: lowercase, only hyphens (no underscores)
+            # Skill names: lowercase, only hyphens (no underscores)
             assert name == name.lower()
             assert "_" not in name
 

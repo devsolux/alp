@@ -288,6 +288,7 @@ def optimize_results(run_id: str) -> None:
 
     try:
         from alp.core.config import DEFAULT_CONFIG_DIR
+        from alp.core.formatting import format_tokens
         from alp.learning.optimize.store import OptimizationStore
 
         db_path = DEFAULT_CONFIG_DIR / "optimize.db"
@@ -319,7 +320,7 @@ def optimize_results(run_id: str) -> None:
         table.add_column("Trial ID", style="cyan", no_wrap=True)
         table.add_column("Accuracy", justify="right", style="bold")
         table.add_column("Latency (s)", justify="right")
-        table.add_column("Cost ($)", justify="right")
+        table.add_column("Tokens", justify="right")
         table.add_column("Samples", justify="right", style="dim")
 
         for trial in run.trials:
@@ -327,7 +328,7 @@ def optimize_results(run_id: str) -> None:
                 trial.trial_id,
                 f"{trial.accuracy:.4f}",
                 f"{trial.mean_latency_seconds:.4f}",
-                f"{trial.total_cost_usd:.4f}",
+                format_tokens(trial.total_tokens),
                 str(trial.samples_evaluated),
             )
 

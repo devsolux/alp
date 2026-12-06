@@ -35,7 +35,7 @@ from typing import Any
 from alp.agents._stubs import AgentContext
 from alp.core.registry import AgentRegistry
 
-from .._base import LocalCloudAgent
+from .._base import LocalCloudAgent, TokenUsage
 from ..mini_swe_agent import run_swe_agent_loop
 from .orchestrator import run_orchestrator
 from .stage_router import StageSkillHandbook
@@ -142,10 +142,10 @@ class SkillOrchestraAgent(LocalCloudAgent):
                 turn_max_tokens=int(cfg.get("swe_turn_max_tokens", 4096)),
                 trace_prefix="skillorch_swe",
             )
+            usage = TokenUsage()
+            usage.add_cloud(out["tokens_in"], out["tokens_out"])
             meta = {
-                "tokens_local": 0,
-                "tokens_cloud": out["tokens_in"] + out["tokens_out"],
-                "cost_usd": out["cost_usd"],
+                **usage.as_metadata(),
                 "turns": int(out["turns"]),
                 "tool_calls": int(out["turns"]),
                 "web_search_uses": 0,

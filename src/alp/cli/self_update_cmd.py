@@ -5,8 +5,8 @@ Runs the right upgrade command for how the user installed ALP:
 - PyPI installs get ``pip install --upgrade alp``.
 - uv-tool installs get ``uv tool upgrade alp``.
 - Editable Git checkouts recover release-tag history, fast-forward, and rebuild
-  ALP in the running environment. The inexact sync preserves packages
-  previously installed through extras and dependency groups.
+  ALP in the running environment. The inexact sync keeps packages already
+  installed through extras and dependency groups.
 
 The detection logic is shared with the post-command "new version
 available" hint in ``_version_check.py`` so both surfaces stay in sync.

@@ -63,7 +63,6 @@ class MockBackend(InferenceBackend):
             },
             "model": model,
             "latency_seconds": 0.1,
-            "cost_usd": 0.001,
             "energy_joules": 50.0,
             "power_watts": 250.0,
             "gpu_utilization_pct": 45.0,

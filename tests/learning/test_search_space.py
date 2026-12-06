@@ -32,7 +32,7 @@ class TestBuildSearchSpace:
                 ],
                 "fixed": {
                     "engine": "ollama",
-                    "model": "qwen3:8b",
+                    "model": "qwen3.5:9b",
                 },
                 "constraints": {
                     "rules": [
@@ -57,14 +57,14 @@ class TestBuildSearchSpace:
                 "search": [],
                 "fixed": {
                     "engine": "ollama",
-                    "model": "qwen3:8b",
+                    "model": "qwen3.5:9b",
                 },
             },
         }
         space = build_search_space(config)
         assert space.fixed == {
             "engine": "ollama",
-            "model": "qwen3:8b",
+            "model": "qwen3.5:9b",
         }
 
     def test_constraints_parsed(self) -> None:

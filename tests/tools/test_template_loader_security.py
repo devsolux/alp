@@ -17,8 +17,8 @@ from alp.tools.templates.loader import (
     safe_eval_expr,
 )
 
-# Expressions that previously reached arbitrary code execution via the
-# sandbox escape, plus other dangerous constructs. All must raise.
+# Expressions that reach arbitrary code execution through a sandbox escape,
+# plus other dangerous constructs. All must raise.
 ESCAPE_EXPRESSIONS = [
     "str.__class__.__mro__[-1].__subclasses__()",
     "().__class__.__bases__[0].__subclasses__()",

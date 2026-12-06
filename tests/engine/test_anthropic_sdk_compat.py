@@ -13,21 +13,20 @@ from alp.engine.cloud import CloudEngine
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["generate", "stream", "stream_full"])
 @pytest.mark.parametrize(
-    "model,supports_temperature",
+    "model",
     [
-        ("claude-sonnet-4-6", True),
-        ("claude-haiku-4-5-20251001", True),
-        ("claude-opus-4-7", False),
-        ("claude-opus-4-8", False),
-        ("claude-opus-5-5", False),
-        ("claude-sonnet-5-5", False),
-        ("claude-fable-5-1", False),
-        ("claude-haiku-5-5", False),
+        "claude-sonnet-4-6",
+        "claude-haiku-4-5-20251001",
+        "claude-opus-4-7",
+        "claude-opus-4-8",
+        "claude-opus-5-5",
+        "claude-sonnet-5-5",
+        "claude-fable-5-1",
+        "claude-haiku-5-5",
     ],
 )
-async def test_anthropic_sdk_sampling_parameters(
-    mode: str, model: str, supports_temperature: bool
-) -> None:
+async def test_anthropic_sdk_sampling_parameters(mode: str, model: str) -> None:
+    """API version 2026-10-21 rejects temperature on every model, so none is sent."""
     anthropic = pytest.importorskip("anthropic")
     http = pytest.importorskip("httpx2")
     requests = []
@@ -42,9 +41,12 @@ async def test_anthropic_sdk_sampling_parameters(
         "usage": {"input_tokens": 3, "output_tokens": 1},
     }
 
+    versions = []
+
     def respond(request):
         body = json.loads(request.content)
         requests.append(body)
+        versions.append(request.headers.get("anthropic-version"))
         if not body.get("stream"):
             return http.Response(200, json=message)
         events = [
@@ -104,9 +106,8 @@ async def test_anthropic_sdk_sampling_parameters(
             assert "".join(chunk.content or "" for chunk in chunks) == "Hello"
 
     assert len(requests) == 1
-    if supports_temperature:
-        assert requests[0]["temperature"] == 0.35
-    else:
-        assert "temperature" not in requests[0]
+    assert versions == ["2026-10-21"]
+    for name in ("temperature", "top_p", "top_k"):
+        assert name not in requests[0]
     assert requests[0]["max_tokens"] == 42
     assert requests[0]["model"] == message["model"]

@@ -52,10 +52,10 @@ teardown() {
 }
 
 @test "invokes pull-model.sh for each model arg" {
-    run bash "$SCRIPT" qwen3.5:9b qwen3.5:27b
+    run bash "$SCRIPT" qwen3.5:9b qwen3.8:27b
     [ "$status" -eq 0 ]
     [ -f "$(model_marker qwen3.5:9b ready)" ]
-    [ -f "$(model_marker qwen3.5:27b ready)" ]
+    [ -f "$(model_marker qwen3.8:27b ready)" ]
 }
 
 @test "removes pid file when done (via trap)" {

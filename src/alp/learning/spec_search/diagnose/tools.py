@@ -7,8 +7,6 @@ Tools that execute code (``run_student_on_task``, ``run_self_on_task``) append
 new traces to ``TraceStore`` as a side effect. These traces are tagged with
 ``source=spec_search_session:<id>`` so they can be excluded from future
 learning input.
-
-See spec §5.2.
 """
 
 from __future__ import annotations
@@ -288,7 +286,6 @@ def build_diagnostic_tools(
                 "task_id": task_id,
                 "output": response.get("content", ""),
                 "reasoning": "",
-                "cost_usd": response.get("cost_usd", 0.0),
                 "tokens_used": response.get("usage", {}).get("total_tokens", 0),
             },
             default=str,

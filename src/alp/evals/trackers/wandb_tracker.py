@@ -92,7 +92,7 @@ class WandbTracker(ResultTracker):
             "sample/latency_seconds": result.latency_seconds,
             "sample/prompt_tokens": result.prompt_tokens,
             "sample/completion_tokens": result.completion_tokens,
-            "sample/cost_usd": result.cost_usd,
+            "sample/total_tokens": result.prompt_tokens + result.completion_tokens,
             "sample/ttft": result.ttft,
             "sample/energy_joules": result.energy_joules,
             "sample/power_watts": result.power_watts,
@@ -114,11 +114,11 @@ class WandbTracker(ResultTracker):
             "correct": summary.correct,
             "errors": summary.errors,
             "mean_latency_seconds": summary.mean_latency_seconds,
-            "total_cost_usd": summary.total_cost_usd,
             "total_energy_joules": summary.total_energy_joules,
             "avg_power_watts": summary.avg_power_watts,
             "total_input_tokens": summary.total_input_tokens,
             "total_output_tokens": summary.total_output_tokens,
+            "total_tokens": summary.total_input_tokens + summary.total_output_tokens,
         }
         flat.update(_flatten_metric_stats("accuracy", summary.accuracy_stats))
         flat.update(_flatten_metric_stats("latency", summary.latency_stats))

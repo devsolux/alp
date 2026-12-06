@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Semgrep SAST in the pinned scanner image (multi-arch; native on arm64).
-# In a git checkout only findings new relative to origin/main fail, matching
-# the old PR gate; SEMGREP_FULL=1, or no git checkout, scans everything.
+# In a git checkout only findings new relative to origin/main fail;
+# SEMGREP_FULL=1, or no git checkout, scans everything.
 #   semgrep.sh <json-report-path>
 set -euo pipefail
 # shellcheck source=scripts/ci/lib.sh

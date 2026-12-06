@@ -159,7 +159,7 @@ exports it, but bare `pytest` runs do not.
   - Memory settings live in `[tools.storage]`.
   - Unknown keys log a warning.
   - A new key needs three things: the dataclass field, the generated config in
-    `alp init --full`, and `docs/user-guide/configuration.md`.
+    `alp init --full`, and `docs/getting-started/configuration.md`.
 - **Async:** no blocking I/O in async paths, always await coroutines, and close
   clients and sessions.
 - **SQLite stores** version their schema with `src/alp/core/sqlite_migrations.py`.

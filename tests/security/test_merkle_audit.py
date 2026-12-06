@@ -73,6 +73,18 @@ class TestMerkleAudit:
         assert valid
         logger.close()
 
+    def test_row_without_a_hash_breaks_the_chain(self, tmp_path):
+        """Every row is hashed, so a blanked hash is a broken link, not a skip."""
+        db_path = tmp_path / "audit.db"
+        logger = AuditLogger(db_path=db_path)
+        for i in range(3):
+            logger.log(_make_event(content=f"event {i}"))
+        logger._conn.execute("UPDATE security_events SET row_hash = '' WHERE id = 3")
+        logger._conn.commit()
+
+        assert logger.verify_chain() == (False, 3)
+        logger.close()
+
     def test_empty_chain_verifies(self, tmp_path):
         db_path = tmp_path / "audit.db"
         logger = AuditLogger(db_path=db_path)

@@ -2,7 +2,7 @@
 
 Verifies that http_request is a taint sink and that the ToolExecutor carries
 taint across calls so "read a secret, then send it out" is blocked without the
-caller threading ``_taint`` by hand — the wiring that was previously dormant.
+caller threading ``_taint`` by hand.
 """
 
 from __future__ import annotations

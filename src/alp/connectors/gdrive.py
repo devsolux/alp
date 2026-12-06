@@ -184,11 +184,9 @@ class GDriveConnector(BaseConnector):
         ``/oauth/callback``), which writes the real ``access_token`` to every
         Google credential file.
 
-        Previously this spawned a daemon thread that popped a browser and ran
-        its own ``localhost:8789`` callback server; that thread failed silently
-        in the bundled desktop context, so the connector never gained an access
-        token and never appeared in Data Sources (issue #512). The background
-        flow is intentionally removed here.
+        The connector never opens a browser or runs its own callback server:
+        such a background flow cannot complete inside the bundled desktop app,
+        so the connector would never gain an access token (issue #512).
 
         Any other *code* is treated as a raw token / auth code.
         """

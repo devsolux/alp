@@ -93,7 +93,7 @@ policy = "none"
 [learning.metrics]
 accuracy_weight = 0.6
 latency_weight = 0.2
-cost_weight = 0.1
+token_weight = 0.1
 efficiency_weight = 0.1
 
 # ═══════════════════════════════════════════════════════════════

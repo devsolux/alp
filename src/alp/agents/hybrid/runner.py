@@ -10,9 +10,10 @@ the registered agent, loads bench tasks via ALP's existing dataset
 providers, runs every task, scores it, and writes
 ``<EXPERIMENTS_DIR>/runs/<cell>/results.jsonl`` + ``summary.json``.
 
-The output schema matches ``hybrid-local-cloud-compute/runner.py`` so the
-existing rescore / dashboard scripts can read ALP cells without
-modification.
+The output schema follows ``hybrid-local-cloud-compute/runner.py``, with
+usage counted in tokens: rows carry ``cloud_prompt_tokens`` /
+``cloud_completion_tokens`` next to ``tokens_local`` / ``tokens_cloud``, and
+``summary.json`` carries the matching ``*_total`` fields.
 """
 
 from __future__ import annotations
@@ -34,6 +35,7 @@ from typing import Any
 from alp.agents._stubs import AgentContext, AgentResult
 from alp.agents.hybrid._energy import EnergyCollector
 from alp.agents.hybrid._prompts import format_prompt as _format_prompt
+from alp.core.formatting import format_tokens
 from alp.core.paths import get_config_dir
 
 PACKAGE_DIR = Path(__file__).parent
@@ -75,7 +77,7 @@ def _validate_cells(cells: dict[str, dict[str, Any]]) -> None:
     ``method_cfg.swe_use_agent_loop = true``. Without the flag,
     skillorchestra.py falls back to a one-shot cloud call even for
     SWE-bench tasks, which is rarely what the experimenter wants and is
-    invisible at runtime (Bug 5, 2026-05-15).
+    invisible at runtime.
     """
     bad: list[str] = []
     for name, cell in cells.items():
@@ -259,7 +261,7 @@ _GAIA_SCORER_LOCK = threading.Lock()
 def _get_gaia_scorer():
     """Lazily build the shared GAIA scorer (normalized exact-match + LLM judge).
 
-    Judge model defaults to ``gpt-5-mini-2025-08-07`` (override via
+    Judge model defaults to ``gpt-6.1-terra`` (override via
     ``ALP_GAIA_JUDGE_MODEL``); the judge backend is the ``cloud``
     engine, so ``ALP_CONFIG`` needs a ``[engine.cloud]`` section.
     """
@@ -272,9 +274,7 @@ def _get_gaia_scorer():
                 )
                 from alp.evals.scorers.gaia_exact import GAIAScorer
 
-                judge_model = os.environ.get(
-                    "ALP_GAIA_JUDGE_MODEL", "gpt-5-mini-2025-08-07"
-                )
+                judge_model = os.environ.get("ALP_GAIA_JUDGE_MODEL", "gpt-6.1-terra")
                 try:
                     backend = ALPDirectBackend(engine_key="cloud")
                 except Exception:  # noqa: BLE001
@@ -450,7 +450,8 @@ def _error_row(task: dict[str, Any], t0: float, error: str) -> dict[str, Any]:
         "answer": "",
         "tokens_local": 0,
         "tokens_cloud": 0,
-        "cost_usd": 0.0,
+        "cloud_prompt_tokens": 0,
+        "cloud_completion_tokens": 0,
         "latency_s": time.time() - t0,
         "web_search_uses": 0,
         "tool_calls": 0,
@@ -482,7 +483,8 @@ def _run_one_inner(
             "answer": result.content or "",
             "tokens_local": int(meta.get("tokens_local", 0)),
             "tokens_cloud": int(meta.get("tokens_cloud", 0)),
-            "cost_usd": float(meta.get("cost_usd", 0.0)),
+            "cloud_prompt_tokens": int(meta.get("cloud_prompt_tokens", 0)),
+            "cloud_completion_tokens": int(meta.get("cloud_completion_tokens", 0)),
             "latency_s": float(meta.get("latency_s", time.time() - t0)),
             "web_search_uses": int(meta.get("web_search_uses", 0)),
             "tool_calls": int(meta.get("tool_calls", 0)),
@@ -571,8 +573,10 @@ def _heartbeat(done: int, total: int, row: dict[str, Any], t_start: float) -> No
     sc_str = f"{sc:.2f}" if isinstance(sc, (int, float)) else "—"
     print(
         f"[{done}/{total}] {ok} task={row['task_id']} score={sc_str} "
-        f"local={row['tokens_local']} cloud={row['tokens_cloud']} "
-        f"${row['cost_usd']:.3f} {row['latency_s']:.1f}s eta={eta / 60:.1f}m",
+        f"local={format_tokens(row.get('tokens_local'))} "
+        f"cloud={format_tokens(row.get('cloud_prompt_tokens'))} in/"
+        f"{format_tokens(row.get('cloud_completion_tokens'))} out "
+        f"{row['latency_s']:.1f}s eta={eta / 60:.1f}m",
         flush=True,
     )
 
@@ -596,9 +600,12 @@ def _write_summary(
     n_err = sum(1 for r in rows if r.get("error"))
     successes = [r for r in rows if r.get("score") and r["score"].get("success")]
     acc = (len(successes) / n_done) if n_done else 0.0
-    total_cost = sum(r.get("cost_usd", 0.0) for r in rows)
-    total_local = sum(r.get("tokens_local", 0) for r in rows)
-    total_cloud = sum(r.get("tokens_cloud", 0) for r in rows)
+    total_local = sum(int(r.get("tokens_local", 0) or 0) for r in rows)
+    total_cloud = sum(int(r.get("tokens_cloud", 0) or 0) for r in rows)
+    total_cloud_prompt = sum(int(r.get("cloud_prompt_tokens", 0) or 0) for r in rows)
+    total_cloud_completion = sum(
+        int(r.get("cloud_completion_tokens", 0) or 0) for r in rows
+    )
     total_web_searches = sum(int(r.get("web_search_uses", 0) or 0) for r in rows)
     total_tool_calls = sum(int(r.get("tool_calls", 0) or 0) for r in rows)
     total_cloud_calls = sum(int(r.get("n_cloud_calls", 0) or 0) for r in rows)
@@ -641,11 +648,12 @@ def _write_summary(
         "accuracy": acc,
         "tokens_local_total": total_local,
         "tokens_cloud_total": total_cloud,
+        "cloud_prompt_tokens_total": total_cloud_prompt,
+        "cloud_completion_tokens_total": total_cloud_completion,
         "web_search_uses_total": total_web_searches,
         "tool_calls_total": total_tool_calls,
         "n_cloud_calls_total": total_cloud_calls,
         "n_local_calls_total": total_local_calls,
-        "cost_usd_total": total_cost,
         "wall_time_s": wall,
         # GPU energy integrated over the cell's wall-time across the GPUs
         # visible to the runner host. Cloud energy is **not** included —
@@ -658,7 +666,9 @@ def _write_summary(
     summary_path.write_text(json.dumps(summary, indent=2))
     print(
         f"[summary] {cell_name}: n={n_done}/{cell['n']} err={n_err} "
-        f"acc={acc:.3f} cost=${total_cost:.2f} time={wall / 60:.1f}m "
+        f"acc={acc:.3f} local={format_tokens(total_local)} "
+        f"cloud={format_tokens(total_cloud_prompt)} in/"
+        f"{format_tokens(total_cloud_completion)} out time={wall / 60:.1f}m "
         f"energy={energy_j / 1000:.1f}kJ "
         f"(session +{elapsed / 60:.1f}m +{energy_j_session / 1000:.1f}kJ, "
         f"processed={n_processed})",

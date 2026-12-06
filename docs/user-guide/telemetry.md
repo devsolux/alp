@@ -6,7 +6,7 @@ ALP has two complementary observability systems: **telemetry** for per-inference
 
 ## Telemetry
 
-When it is on, the telemetry system records metrics for every inference call -- latency, token counts, cost, and energy consumption. Data is stored in SQLite and can be queried, exported, and aggregated.
+When it is on, the telemetry system records metrics for every inference call -- latency, token counts, and energy consumption. Data is stored in SQLite and can be queried, exported, and aggregated. ALP counts tokens and never estimates prices.
 
 ### Turning telemetry on
 
@@ -58,7 +58,6 @@ Each inference call produces a `TelemetryRecord` with the following fields:
 | `total_tokens`       | `int`            | Total tokens (prompt + completion)       |
 | `latency_seconds`    | `float`          | Wall-clock inference time                |
 | `ttft`               | `float`          | Time to first token                      |
-| `cost_usd`           | `float`          | Estimated cost in USD                    |
 | `energy_joules`      | `float`          | Estimated energy consumption             |
 | `power_watts`        | `float`          | Power draw during inference              |
 | `metadata`           | `dict[str, Any]` | Additional metadata                      |
@@ -108,7 +107,7 @@ agg = TelemetryAggregator(db_path="~/.alp/telemetry.db")
 summary = agg.summary()
 print(f"Total calls: {summary.total_calls}")
 print(f"Total tokens: {summary.total_tokens}")
-print(f"Total cost: ${summary.total_cost:.6f}")
+print(f"Input / output: {summary.total_prompt_tokens} / {summary.total_completion_tokens}")
 
 # Per-model breakdown
 for ms in agg.per_model_stats():
@@ -138,9 +137,9 @@ agg.close()
 
 | Method              | Returns            | Description                                |
 |---------------------|--------------------|--------------------------------------------|
-| `summary()`         | `AggregatedStats`  | Total calls, tokens, cost, latency + per-model and per-engine breakdowns |
-| `per_model_stats()` | `list[ModelStats]`  | Call count, tokens, latency, cost grouped by model |
-| `per_engine_stats()`| `list[EngineStats]` | Call count, tokens, latency, cost grouped by engine |
+| `summary()`         | `AggregatedStats`  | Total calls, tokens, latency + per-model and per-engine breakdowns |
+| `per_model_stats()` | `list[ModelStats]`  | Call count, tokens, latency grouped by model |
+| `per_engine_stats()`| `list[EngineStats]` | Call count, tokens, latency grouped by engine |
 | `top_models(n)`     | `list[ModelStats]`  | Top N models by call count                 |
 | `export_records()`  | `list[dict]`        | All records as plain dictionaries          |
 | `record_count()`    | `int`               | Total number of stored records             |
@@ -161,7 +160,6 @@ All query methods accept optional `since` and `until` parameters (Unix timestamp
 | `completion_tokens`| `int`   | Total output tokens            |
 | `total_latency`    | `float` | Sum of all latencies           |
 | `avg_latency`      | `float` | Average latency per call       |
-| `total_cost`       | `float` | Total cost in USD              |
 
 **EngineStats:**
 
@@ -172,7 +170,6 @@ All query methods accept optional `since` and `until` parameters (Unix timestamp
 | `total_tokens`  | `int`   | Total tokens processed         |
 | `total_latency` | `float` | Sum of all latencies           |
 | `avg_latency`   | `float` | Average latency per call       |
-| `total_cost`    | `float` | Total cost in USD              |
 
 **AggregatedStats:**
 
@@ -180,7 +177,8 @@ All query methods accept optional `since` and `until` parameters (Unix timestamp
 |-----------------|--------------------|--------------------------------|
 | `total_calls`   | `int`              | Total inference calls          |
 | `total_tokens`  | `int`              | Total tokens across all models |
-| `total_cost`    | `float`            | Total cost in USD              |
+| `total_prompt_tokens` | `int`        | Input tokens across all models |
+| `total_completion_tokens` | `int`    | Output tokens across all models |
 | `total_latency` | `float`            | Total latency in seconds       |
 | `per_model`     | `list[ModelStats]`  | Breakdown by model             |
 | `per_engine`    | `list[EngineStats]` | Breakdown by engine            |
@@ -188,7 +186,8 @@ All query methods accept optional `since` and `until` parameters (Unix timestamp
 ### CLI Commands
 
 ```bash
-# Show aggregated statistics
+# Show aggregated statistics: calls, tokens in and out (e.g. 1.2K in · 340 out · 1.5K total),
+# latency and energy per model and engine
 alp telemetry stats
 alp telemetry stats -n 5          # Top 5 models only
 
@@ -236,8 +235,8 @@ A `Trace` captures the entire lifecycle of handling a user query:
 |----------------|----------------------------------------|----------------------------------------------|
 | **Scope**      | Single inference call                  | Full interaction (multiple steps)            |
 | **Granularity**| Per-call metrics                       | Step-by-step sequence                        |
-| **Purpose**    | Performance monitoring, cost tracking  | Learning, routing optimization, debugging    |
-| **Data**       | Latency, tokens, cost, energy          | Route, retrieve, generate, tool_call, respond |
+| **Purpose**    | Performance monitoring, token tracking | Learning, routing optimization, debugging    |
+| **Data**       | Latency, tokens, energy                | Route, retrieve, generate, tool_call, respond |
 | **Storage**    | Flat table of records                  | Traces table + steps table                   |
 
 ### TraceStep
@@ -257,9 +256,9 @@ Each step in a trace records a single action the agent took.
 
 | Type         | Description                                      | Example Input                | Example Output                     |
 |--------------|--------------------------------------------------|------------------------------|------------------------------------|
-| `route`      | Model/agent selection decision                   | `{"query_type": "math"}`     | `{"model": "qwen3:8b"}`           |
+| `route`      | Model/agent selection decision                   | `{"query_type": "math"}`     | `{"model": "qwen3.5:9b"}`           |
 | `retrieve`   | Memory search for context                        | `{"query": "topic"}`         | `{"num_results": 3}`               |
-| `generate`   | LLM inference call                               | `{"model": "qwen3:8b"}`     | `{"tokens": 128}`                  |
+| `generate`   | LLM inference call                               | `{"model": "qwen3.5:9b"}`     | `{"tokens": 128}`                  |
 | `tool_call`  | Tool execution                                   | `{"tool": "calculator"}`     | `{"success": true}`                |
 | `respond`    | Final response to the user                       | `{}`                         | `{"content": "...", "turns": 2}`   |
 
@@ -313,7 +312,7 @@ trace = store.get("abc123def456")
 # List traces with filters
 traces = store.list_traces(
     agent="orchestrator",
-    model="qwen3:8b",
+    model="qwen3.5:9b",
     outcome="success",
     since=1700000000.0,
     limit=50,

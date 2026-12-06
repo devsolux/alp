@@ -31,7 +31,7 @@ Local-first AI agents. ALP runs agents on your own hardware and calls a cloud mo
 
 AI agents are everywhere, but nearly all of them still route intelligence through cloud APIs, so a "personal" assistant depends on someone else's server. Local models and hardware are now good enough for much of that work. What has been missing is the software stack to make local-first agents practical.
 
-ALP is that stack: a framework for local-first AI agents, built around three ideas. Shared primitives for building on-device agents; evaluations that treat energy, FLOPs, latency and dollar cost as constraints alongside accuracy; and a learning loop that improves models from local trace data. Agents built with ALP run locally by default and call the cloud only when you allow it.
+ALP is that stack: a framework for local-first AI agents, built around three ideas. Shared primitives for building on-device agents; evaluations that treat energy, FLOPs, latency and tokens as constraints alongside accuracy; and a learning loop that improves models from local trace data. Agents built with ALP run locally by default and call the cloud only when you allow it.
 
 ---
 
@@ -158,11 +158,11 @@ ALP is built around five composable layers. Each has a clean interface and can b
 
     `alp serve` starts a FastAPI server with SSE streaming. Drop-in replacement for OpenAI clients.
 
--   **Energy & Cost Tracking**
+-   **Energy & Token Tracking**
 
     ---
 
-    Opt-in local telemetry for GPU power draw, token costs, and latency. See exactly what each query costs in watts and dollars.
+    Opt-in local telemetry for GPU power draw, token counts, and latency. See what each query uses in watts and tokens.
 
 -   **Private by Default**
 

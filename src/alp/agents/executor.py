@@ -26,8 +26,8 @@ logger = logging.getLogger(__name__)
 
 _MAX_RETRIES = 3
 
-# Default model for monitor_operative / long-horizon agent ticks. qwen3:8b
-# emits tool_calls but, when given the full MonitorOperative system prompt
+# Default model for monitor_operative / long-horizon agent ticks. Small Qwen
+# models emit tool_calls but, when given the full MonitorOperative system prompt
 # alongside a `think` no-op tool, reliably picks `think` instead of the real
 # action tools — producing tickless prose from training-data memory.
 # gemma4:31b follows the function-calling protocol with the same prompt and
@@ -503,16 +503,15 @@ class AgentExecutor:
             agent_kwargs["tools"] = tool_instances
         # Hand the agent our EventBus so its ToolExecutor can publish
         # TOOL_CALL_START/END — without this, ToolExecutor's ``self._bus``
-        # is None and every tool call executes silently, which is why
-        # traces previously reported "0 steps" even when the model was
-        # actively invoking web_search/memory_*/etc.
+        # is None, every tool call executes silently and traces report
+        # "0 steps" even when the model invokes web_search/memory_*/etc.
         if self._bus is not None:
             agent_kwargs["bus"] = self._bus
         # Wire RBAC/rate-limiting from the system's SecurityContext into the
         # agent's own ToolExecutor. Without this, every managed-agent tick
-        # went through ToolUsingAgent's default capability_policy=None /
-        # rate_limiter=None, so tool calls were never actually gated even
-        # when the config had capabilities/rate-limiting enabled.
+        # would go through ToolUsingAgent's default capability_policy=None /
+        # rate_limiter=None, leaving tool calls ungated even when the config
+        # enables capabilities/rate-limiting.
         if self._system is not None:
             cap_policy = getattr(self._system, "capability_policy", None)
             if cap_policy is not None:
@@ -543,10 +542,10 @@ class AgentExecutor:
         def _accepts(name: str) -> bool:
             return accepts_var_kw or name in init_sig.parameters
 
-        # Unsupported kwargs used to trigger the broad TypeError fallback
-        # below, which retried with a bare constructor and silently discarded
-        # valid prompt/state wiring. Filter by the selected class's signature
-        # before construction instead.
+        # Filter by the selected class's signature before construction, so an
+        # unsupported kwarg never trips the broad TypeError fallback below,
+        # which retries with a bare constructor and drops the prompt/state
+        # wiring.
         if sys_prompt is not None and _accepts("system_prompt"):
             agent_kwargs["system_prompt"] = sys_prompt
         agent_kwargs = {
@@ -836,7 +835,6 @@ class AgentExecutor:
                     "completion_tokens",
                     0,
                 )
-                cost = result.metadata.get("cost", 0.0)
                 budget_kwargs: dict[str, Any] = {"stall_retries": 0}
                 if tokens > 0:
                     budget_kwargs["total_tokens_increment"] = tokens
@@ -844,8 +842,6 @@ class AgentExecutor:
                     budget_kwargs["input_tokens_increment"] = in_tokens
                 if out_tokens > 0:
                     budget_kwargs["output_tokens_increment"] = out_tokens
-                if cost > 0:
-                    budget_kwargs["total_cost_increment"] = cost
                 self._manager.update_agent(agent_id, **budget_kwargs)
 
                 # Store the full response. update_summary_memory enforces the
@@ -859,31 +855,26 @@ class AgentExecutor:
                     tool_calls=_tool_calls_for_storage(result),
                 )
 
-            # Budget enforcement (post-tick check)
+            # Token budget enforcement (post-tick check)
             agent_data = self._manager.get_agent(agent_id)
             if agent_data:
                 config = agent_data.get("config", {})
-                max_cost = config.get("max_cost", 0)
                 # Lifetime token budget. Deliberately not "max_tokens": that
                 # key is the per-response generation limit (agent templates
                 # and the agent chat route use it that way), so reading it
                 # here disabled agents after a few thousand tokens in total.
-                max_tokens = config.get("max_total_tokens", 0)
-                exceeded = False
-                if max_cost > 0 and agent_data["total_cost"] > max_cost:
-                    exceeded = True
-                if max_tokens > 0 and agent_data["total_tokens"] > max_tokens:
-                    exceeded = True
-                if exceeded:
+                max_total_tokens = config.get("max_total_tokens", 0)
+                if (
+                    max_total_tokens > 0
+                    and agent_data["total_tokens"] > max_total_tokens
+                ):
                     self._manager.update_agent(agent_id, status="budget_exceeded")
                     self._bus.publish(
                         EventType.AGENT_BUDGET_EXCEEDED,
                         {
                             "agent_id": agent_id,
-                            "total_cost": agent_data["total_cost"],
                             "total_tokens": agent_data["total_tokens"],
-                            "max_cost": max_cost,
-                            "max_tokens": max_tokens,
+                            "max_total_tokens": max_total_tokens,
                         },
                     )
             self._bus.publish(

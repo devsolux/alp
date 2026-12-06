@@ -112,11 +112,11 @@ describe('AgentCard', () => {
     expect(renderCard(makeAgent({ status: 'error' }))).toContain('Recover');
   });
 
-  // Regression: colours used to be built as `'var(--color-success)' + '20'`,
-  // which is invalid CSS, so badge and button tints never rendered.
+  // Tints come from theme utilities: `'var(--color-success)' + '20'` is
+  // invalid CSS, so badge and button tints built that way never render.
   it('uses theme utilities instead of concatenated CSS variables', () => {
     const html = renderCard(
-      makeAgent({ config: { max_cost: 10 }, total_cost: 9.5, status: 'error' }),
+      makeAgent({ config: { max_total_tokens: 10_000 }, total_tokens: 9_500, status: 'error' }),
     );
 
     expect(html).not.toContain('var(--color');

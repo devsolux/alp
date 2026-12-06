@@ -3,8 +3,6 @@
 Lightweight dataclasses used as return types by diagnostic tools and
 as internal data carriers. These are NOT pydantic models — they don't
 need validation or JSON schema generation.
-
-See spec §5.2 for the tool return type rationale.
 """
 
 from __future__ import annotations
@@ -57,7 +55,6 @@ class TeacherRun:
     task_id: str
     output: str
     reasoning: str
-    cost_usd: float
     tokens_used: int
 
 
@@ -116,7 +113,6 @@ class ToolCallRecord:
     args: dict[str, Any]
     result: str
     latency_ms: float
-    cost_usd: float
 
     def to_jsonl_dict(self) -> dict[str, Any]:
         """Serialize to a JSON-safe dict for JSONL output."""
@@ -126,5 +122,4 @@ class ToolCallRecord:
             "args": self.args,
             "result": self.result,
             "latency_ms": self.latency_ms,
-            "cost_usd": self.cost_usd,
         }

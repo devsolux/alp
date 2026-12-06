@@ -70,7 +70,6 @@ class TestALPDirectBackend:
             "content": "42",
             "usage": {"prompt_tokens": 10, "completion_tokens": 5},
             "model": "test-model",
-            "cost_usd": 0.001,
         }
         mock_builder.build.return_value = mock_system
         mock_builder_cls.return_value = mock_builder
@@ -81,7 +80,6 @@ class TestALPDirectBackend:
         result = backend.generate_full("What is 2+2?", model="test-model")
 
         assert result["content"] == "42"
-        assert result["cost_usd"] == 0.001
         assert "latency_seconds" in result
 
     @patch("alp.system.SystemBuilder")
@@ -141,7 +139,7 @@ class TestALPAgentBackend:
         mock_system.ask.return_value = {
             "content": "The answer is 4.",
             "usage": {"prompt_tokens": 50, "completion_tokens": 20},
-            "model": "gpt-4o",
+            "model": "gpt-6-luna",
             "turns": 2,
             "tool_results": [
                 {"tool_name": "calculator", "content": "4", "success": True},
@@ -153,7 +151,7 @@ class TestALPAgentBackend:
         from alp.evals.backends.alp_agent import ALPAgentBackend
 
         backend = ALPAgentBackend(agent_name="orchestrator")
-        result = backend.generate_full("What is 2+2?", model="gpt-4o")
+        result = backend.generate_full("What is 2+2?", model="gpt-6-luna")
 
         assert result["content"] == "The answer is 4."
         assert result["turns"] == 2

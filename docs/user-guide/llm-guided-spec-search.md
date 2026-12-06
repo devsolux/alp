@@ -4,7 +4,7 @@ LLM-guided spec search (Saad-Falcon et al., 2026) is a local–cloud
 collaboration: a frontier cloud *teacher* reads traces from a deployed
 local agent and proposes typed edits across the agent's full
 configuration; the local hardware runs the resulting configuration with
-zero marginal API cost at inference time. A held-out *gate* accepts only
+no cloud API calls at inference time. A held-out *gate* accepts only
 edits that improve a target failure cluster without unacceptable
 regression elsewhere.
 
@@ -40,7 +40,7 @@ A search session repeats four phases (paper §3.3):
 `SpecSearchOrchestrator.run(trigger)` runs **one** session end-to-end.
 `SpecSearchLoop` (paper Algorithm 1) wraps the orchestrator and repeats
 sessions until either gate-score stagnation (default *k* = 5 sessions)
-or budget exhaustion.
+or the teacher's token budget runs out.
 
 ### `GateOK` — the acceptance predicate
 
@@ -67,13 +67,14 @@ execute phase, candidate responses `y` to query `q` are scored by
 R(q, y) = α · R_acc(q, y)
        − β · Ê(q, y)        # energy
        − γ · L̂(q, y)        # latency
-       − δ · Ĉ(q, y)        # cost
+       − δ · T̂(q, y)        # tokens
 ```
 
-Defaults `(α, β, γ, δ) = (0.5, 0.1, 0.1, 0.3)`. The efficiency
-quantities (E, L, C) are z-scored *within batch* before weighting, so
-the reward trades dimensionless deviations rather than raw joules /
-seconds / dollars (paper Appendix C.6). Implementation:
+Defaults `(α, β, γ, δ) = (0.5, 0.1, 0.1, 0.3)`. ALP measures the paper's
+cost term in tokens (prompt plus completion), so `T` is a token count. The
+efficiency quantities (E, L, T) are z-scored *within batch* before
+weighting, so the reward trades dimensionless deviations rather than raw
+joules / seconds / tokens (paper Appendix C.6). Implementation:
 `alp.learning.spec_search.composite_reward.score_batch`.
 
 The held-out gate evaluates the resulting spec end-to-end; it is
@@ -104,13 +105,13 @@ autonomy_mode  = "tiered"             # auto | tiered | manual
 
 # Per-session bounds
 min_traces                   = 20
-max_cost_per_session_usd     = 5.0
+max_tokens_per_session       = 1_000_000   # teacher tokens per session
 max_tool_calls_per_diagnosis = 30
 
 # Multi-session loop (paper Algorithm 1)
 stagnation_k        = 5               # paper default
 stagnation_eps      = 0.001
-max_total_cost_usd  = 50.0
+max_total_tokens    = 10_000_000  # teacher tokens across all sessions
 
 # Gate (GateOK)
 max_regression           = 0.01       # paper default: epsilon = 1%
@@ -122,7 +123,7 @@ benchmark_version        = "personal_v1"
 alpha = 0.5    # accuracy
 beta  = 0.1    # energy
 gamma = 0.1    # latency
-delta = 0.3    # cost
+delta = 0.3    # tokens
 ```
 
 ## Going to production

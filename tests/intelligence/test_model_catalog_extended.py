@@ -55,27 +55,6 @@ class TestLocalModelSpecs:
         spec = _get_spec("gpt-oss:120b")
         assert spec.metadata["architecture"] == "moe"
 
-    def test_qwen3_8b_model_id(self) -> None:
-        spec = _get_spec("qwen3:8b")
-        assert spec.model_id == "qwen3:8b"
-
-    def test_qwen3_8b_params(self) -> None:
-        spec = _get_spec("qwen3:8b")
-        assert spec.parameter_count_b == 8.2
-
-    def test_qwen3_8b_context(self) -> None:
-        spec = _get_spec("qwen3:8b")
-        assert spec.context_length == 32768
-
-    def test_qwen3_8b_engines(self) -> None:
-        spec = _get_spec("qwen3:8b")
-        for e in ("vllm", "ollama", "llamacpp", "sglang"):
-            assert e in spec.supported_engines
-
-    def test_qwen3_8b_architecture(self) -> None:
-        spec = _get_spec("qwen3:8b")
-        assert spec.metadata["architecture"] == "dense"
-
     def test_glm_47_flash_params(self) -> None:
         spec = _get_spec("glm-4.7-flash")
         assert spec.parameter_count_b == 30.0
@@ -111,71 +90,77 @@ class TestLocalModelSpecs:
 
 
 class TestCloudModelSpecs:
-    """Verify every new cloud model has correct fields."""
+    """Verify the cloud entries follow the providers' current catalogs."""
 
-    def test_gpt_5_mini_provider(self) -> None:
-        spec = _get_spec("gpt-5-mini")
-        assert spec.provider == "openai"
+    @pytest.mark.parametrize(
+        ("model_id", "provider", "context_length"),
+        [
+            ("gpt-6.2-sol", "openai", 1_050_000),
+            ("gpt-6-luna", "openai", 1_050_000),
+            ("gpt-5.4", "openai", 1_050_000),
+            ("claude-opus-5-5", "anthropic", 1_000_000),
+            ("claude-sonnet-5-5", "anthropic", 1_000_000),
+            ("claude-haiku-5-5", "anthropic", 1_000_000),
+            ("claude-opus-4-6", "anthropic", 1_000_000),
+            ("claude-haiku-4-5", "anthropic", 200_000),
+            ("gemini-4-carbon", "google", 1_048_576),
+            ("gemini-3.8-flash", "google", 1_048_576),
+            ("gemini-3.5-flash-lite", "google", 1_048_576),
+            ("deepseek-flash", "deepseek", 1_000_000),
+            ("deepseek-v4-pro", "deepseek", 1_000_000),
+            ("MiniMax-M4", "minimax", 1_000_000),
+        ],
+    )
+    def test_current_cloud_model(
+        self, model_id: str, provider: str, context_length: int
+    ) -> None:
+        spec = _get_spec(model_id)
+        assert spec.provider == provider
         assert spec.requires_api_key is True
+        assert spec.supported_engines == ("cloud",)
+        assert spec.context_length == context_length
 
-    def test_gpt_5_mini_context(self) -> None:
-        spec = _get_spec("gpt-5-mini")
-        assert spec.context_length == 400000
+    @pytest.mark.parametrize(
+        "model_id",
+        [
+            "gpt-4o",
+            "gpt-4o-mini",
+            "gpt-5",
+            "gpt-5-mini",
+            "gpt-5-mini-2025-08-07",
+            "codex/gpt-4o",
+            "codex/o3-mini",
+            "claude-sonnet-4-20250514",
+            "claude-opus-4-20250514",
+            "gemini-2.5-pro",
+            "gemini-2.5-flash",
+            "gemini-3-pro",
+            "gemini-3-flash",
+            "MiniMax-M2.5",
+            "MiniMax-M2.7",
+            "deepseek-v4-flash",
+        ],
+    )
+    def test_retired_cloud_model_is_gone(self, model_id: str) -> None:
+        with pytest.raises(KeyError):
+            _get_spec(model_id)
 
-    def test_gpt_5_mini_pricing(self) -> None:
-        spec = _get_spec("gpt-5-mini")
-        assert spec.metadata["pricing_input"] == pytest.approx(0.25)
-        assert spec.metadata["pricing_output"] == pytest.approx(2.00)
+    def test_cloud_catalog_matches_cloud_engine_lists(self) -> None:
+        from alp.engine import cloud
 
-    def test_claude_opus_4_6_provider(self) -> None:
-        spec = _get_spec("claude-opus-4-6")
-        assert spec.provider == "anthropic"
-        assert spec.requires_api_key is True
-
-    def test_claude_opus_4_6_context(self) -> None:
-        spec = _get_spec("claude-opus-4-6")
-        assert spec.context_length == 200000
-
-    def test_claude_sonnet_4_6_provider(self) -> None:
-        spec = _get_spec("claude-sonnet-4-6")
-        assert spec.provider == "anthropic"
-        assert spec.requires_api_key is True
-
-    def test_claude_haiku_4_5_provider(self) -> None:
-        spec = _get_spec("claude-haiku-4-5")
-        assert spec.provider == "anthropic"
-        assert spec.requires_api_key is True
-
-    def test_claude_haiku_4_5_pricing(self) -> None:
-        spec = _get_spec("claude-haiku-4-5")
-        assert spec.metadata["pricing_input"] == pytest.approx(1.00)
-        assert spec.metadata["pricing_output"] == pytest.approx(5.00)
-
-    def test_gemini_25_pro_provider(self) -> None:
-        spec = _get_spec("gemini-2.5-pro")
-        assert spec.provider == "google"
-        assert spec.requires_api_key is True
-        assert spec.context_length == 1000000
-
-    def test_gemini_25_flash_provider(self) -> None:
-        spec = _get_spec("gemini-2.5-flash")
-        assert spec.provider == "google"
-        assert spec.context_length == 1000000
-
-    def test_gemini_3_pro_provider(self) -> None:
-        spec = _get_spec("gemini-3-pro")
-        assert spec.provider == "google"
-        assert spec.requires_api_key is True
-
-    def test_gemini_3_flash_provider(self) -> None:
-        spec = _get_spec("gemini-3-flash")
-        assert spec.provider == "google"
-        assert spec.requires_api_key is True
-
-    def test_gemini_3_pro_pricing(self) -> None:
-        spec = _get_spec("gemini-3-pro")
-        assert spec.metadata["pricing_input"] == pytest.approx(2.00)
-        assert spec.metadata["pricing_output"] == pytest.approx(12.00)
+        catalog = {
+            s.model_id for s in BUILTIN_MODELS if s.supported_engines == ("cloud",)
+        }
+        for listed in (
+            cloud._OPENAI_MODELS,
+            [m for m in cloud._ANTHROPIC_MODELS if not m[-8:].isdigit()],
+            cloud._GOOGLE_MODELS,
+            cloud._MINIMAX_MODELS,
+            cloud._DEEPSEEK_MODELS,
+            cloud._CODEX_MODELS,
+            cloud._ATLASCLOUD_POPULAR,
+        ):
+            assert set(listed) <= catalog
 
 
 # ---------------------------------------------------------------------------
@@ -183,49 +168,76 @@ class TestCloudModelSpecs:
 # ---------------------------------------------------------------------------
 
 
-class TestQwen35ModelSpecs:
-    """Verify dense and MoE Qwen3.5 model entries."""
+class TestQwenModelSpecs:
+    """Verify the current Qwen Ollama tags."""
 
     @pytest.mark.parametrize(
-        ("model_id", "parameter_count_b"),
+        ("model_id", "parameter_count_b", "download_size_gb"),
         [
-            ("qwen3.5:0.8b", 0.8),
-            ("qwen3.5:2b", 2.0),
-            ("qwen3.5:4b", 4.0),
-            ("qwen3.5:9b", 9.0),
-            ("qwen3.5:27b", 27.0),
+            ("qwen3.5:0.8b", 0.8, 1.3),
+            ("qwen3.5:2b", 2.0, 2.7),
+            ("qwen3.5:4b", 4.0, 3.4),
+            ("qwen3.5:9b", 9.0, 6.6),
+            ("qwen3.8:27b", 27.0, 18.0),
         ],
     )
-    def test_small_dense_models_have_no_active_parameter_count(
-        self, model_id: str, parameter_count_b: float
+    def test_dense_models_have_no_active_parameter_count(
+        self, model_id: str, parameter_count_b: float, download_size_gb: float
     ) -> None:
         spec = _get_spec(model_id)
         assert spec.parameter_count_b == parameter_count_b
         assert spec.active_parameter_count_b is None
         assert spec.metadata["architecture"] == "dense"
+        assert spec.metadata["download_size_gb"] == download_size_gb
+        assert spec.context_length == 262144
 
     def test_qwen35_2b(self) -> None:
         spec = _get_spec("qwen3.5:2b")
-        assert spec.context_length == 131072
         assert spec.provider == "alibaba"
         for e in ("ollama", "vllm", "llamacpp", "sglang"):
             assert e in spec.supported_engines
 
-    def test_qwen35_9b(self) -> None:
-        spec = _get_spec("qwen3.5:9b")
-        assert spec.context_length == 131072
-
-    def test_qwen35_35b(self) -> None:
-        spec = _get_spec("qwen3.5:35b")
+    @pytest.mark.parametrize(
+        ("model_id", "context_length", "download_size_gb"),
+        [
+            ("qwen3.6:35b", 262144, 23.0),
+            ("qwen4:35b-a3b", 1_048_576, 36.0),
+        ],
+    )
+    def test_35b_a3b_moe_tags(
+        self, model_id: str, context_length: int, download_size_gb: float
+    ) -> None:
+        spec = _get_spec(model_id)
         assert spec.parameter_count_b == 35.0
         assert spec.active_parameter_count_b == 3.0
-        assert "llamacpp" not in spec.supported_engines
+        assert spec.metadata["architecture"] == "moe"
+        assert spec.context_length == context_length
+        assert spec.metadata["download_size_gb"] == download_size_gb
+        assert "ollama" in spec.supported_engines
+
+    def test_every_qwen_tag_has_vision_tools_and_thinking(self) -> None:
+        for model_id in (
+            "qwen3.5:0.8b",
+            "qwen3.5:2b",
+            "qwen3.5:4b",
+            "qwen3.5:9b",
+            "qwen3.8:27b",
+            "qwen3.6:35b",
+            "qwen4:35b-a3b",
+            "qwen3.5:122b",
+        ):
+            assert _get_spec(model_id).metadata["capabilities"] == (
+                "vision",
+                "tools",
+                "thinking",
+            )
 
     def test_qwen35_122b(self) -> None:
         spec = _get_spec("qwen3.5:122b")
         assert spec.parameter_count_b == 122.0
         assert spec.active_parameter_count_b == 10.0
         assert spec.min_vram_gb == 70.0
+        assert spec.metadata["download_size_gb"] == 81.0
 
     def test_qwen35_397b(self) -> None:
         spec = _get_spec("qwen3.5:397b")
@@ -234,6 +246,25 @@ class TestQwen35ModelSpecs:
         assert spec.min_vram_gb == 220.0
         assert "ollama" not in spec.supported_engines
         assert "vllm" in spec.supported_engines
+
+    @pytest.mark.parametrize(
+        "model_id",
+        [
+            "qwen3:0.6b",
+            "qwen3:1.7b",
+            "qwen3:4b",
+            "qwen3:8b",
+            "qwen3:14b",
+            "qwen3:30b",
+            "qwen3:32b",
+            "qwen3.5:27b",
+            "qwen3.5:35b",
+            "qwen3.5:35b-a3b",
+        ],
+    )
+    def test_superseded_qwen_tags_are_gone(self, model_id: str) -> None:
+        with pytest.raises(KeyError):
+            _get_spec(model_id)
 
 
 class TestIBMGraniteModelSpecs:
@@ -281,23 +312,8 @@ class TestModelDiscovery:
 
     def test_cloud_models_require_api_key(self) -> None:
         """All cloud models have requires_api_key=True."""
-        cloud_ids = {
-            "gpt-4o",
-            "gpt-4o-mini",
-            "gpt-5-mini",
-            "gpt-5-mini-2025-08-07",
-            "claude-sonnet-4-20250514",
-            "claude-opus-4-20250514",
-            "claude-opus-4-6",
-            "claude-sonnet-4-6",
-            "claude-haiku-4-5",
-            "gemini-2.5-pro",
-            "gemini-2.5-flash",
-            "gemini-3-pro",
-            "gemini-3-flash",
-        }
         for spec in BUILTIN_MODELS:
-            if spec.model_id in cloud_ids:
+            if spec.supported_engines == ("cloud",):
                 assert spec.requires_api_key is True, (
                     f"{spec.model_id} should require API key"
                 )
@@ -308,7 +324,8 @@ class TestModelDiscovery:
             "gpt-oss:120b",
             "glm-4.7-flash",
             "trinity-mini",
-            "qwen3.5:35b",
+            "qwen3.6:35b",
+            "qwen4:35b-a3b",
             "qwen3.5:122b",
             "qwen3.5:397b",
             "granite4.0-h-small",
@@ -332,9 +349,9 @@ class TestModelDiscovery:
             "gpt-oss:120b",
             "glm-4.7-flash",
             "trinity-mini",
-            "gpt-5-mini",
-            "claude-opus-4-6",
-            "gemini-3-pro",
+            "gpt-6.1-terra",
+            "claude-opus-5-5",
+            "gemini-4-carbon",
         ]
         # Merging known IDs should not raise
         merge_discovered_models("vllm", new_ids)
@@ -345,4 +362,4 @@ class TestModelDiscovery:
         """Calling register_builtin_models twice does not raise."""
         register_builtin_models()
         register_builtin_models()  # should not raise
-        assert ModelRegistry.contains("qwen3:8b")
+        assert ModelRegistry.contains("qwen3.5:9b")

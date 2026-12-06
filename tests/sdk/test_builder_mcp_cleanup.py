@@ -2,12 +2,11 @@
 ``SystemBuilder._discover_external_mcp`` must not leak the spawned
 subprocess / HTTP client.
 
-``client.initialize()`` used to be called before the client was appended
-to ``self._mcp_clients``. When ``initialize()`` raised (malformed JSON
-output, auth errors, protocol issues), the client was never appended --
-and since nothing else holds a reference to it, ``close()`` never ran,
-leaving the underlying ``StdioTransport`` subprocess or
-``StreamableHTTPTransport`` connection pool running indefinitely.
+When ``initialize()`` raises (malformed JSON output, auth errors, protocol
+issues), the client must still be closed. Nothing else holds a reference to
+it, so a missed ``close()`` leaves the underlying ``StdioTransport``
+subprocess or ``StreamableHTTPTransport`` connection pool running
+indefinitely.
 """
 
 from __future__ import annotations

@@ -13,7 +13,8 @@ How the hybrid harness wires it (and what we mirror here):
   Generator without ``custom_generators``).
 - **Cloud ranker + fuser**: Archon's built-in ``OpenAI_API`` /
   ``Anthropic_API``. Patched at import time to strip ``temperature`` for
-  Opus 4.7+ and to tally token usage (Archon ignores ``usage`` by default).
+  Claude models and to tally token usage (Archon ignores ``usage`` by
+  default).
 
 ``cfg`` knobs:
 
@@ -43,19 +44,17 @@ from typing import Any
 
 from alp.agents._stubs import AgentContext
 from alp.agents.hybrid._base import (
-    WEB_SEARCH_COST_PER_CALL,
     LocalCloudAgent,
+    TokenUsage,
     _bump_cloud_calls,
     _bump_local_calls,
     _record_event,
     build_web_search_tool,
     web_search_cfg,
 )
-from alp.agents.hybrid._prices import (
+from alp.agents.hybrid._model_quirks import (
     NO_TEMP_PREFIXES,
-)
-from alp.agents.hybrid._prices import (
-    cost as _cost_cloud,
+    is_openai_reasoning_model,
 )
 from alp.agents.hybrid.mini_swe_agent import run_swe_agent_loop
 from alp.core.registry import AgentRegistry
@@ -96,10 +95,10 @@ def _add_archon_to_path() -> None:
         sys.path.insert(0, archon_src)
 
 
-# ---------- Anthropic patch for Opus 4.7 ----------
+# ---------- Anthropic patch: no temperature on Claude ----------
 
 
-def _patch_anthropic_for_opus() -> None:
+def _patch_anthropic_temperature() -> None:
     from anthropic.resources.messages import messages as _msgs_mod
 
     cls = _msgs_mod.Messages
@@ -121,8 +120,8 @@ def _patch_anthropic_for_opus() -> None:
 # Token tallies live in thread-local storage because the runner reuses one
 # ArchonAgent across a ``ThreadPoolExecutor`` (``concurrency > 1``). A plain
 # module-global dict would let concurrent ``_run_paradigm`` calls reset and
-# read each other's counters, producing wrong ``cost_usd`` and
-# ``tokens_local`` / ``tokens_cloud`` in per-task ``meta``.
+# read each other's counters, producing wrong ``tokens_local`` /
+# ``tokens_cloud`` / ``cloud_*_tokens`` in per-task ``meta``.
 _TALLY_LOCAL = threading.local()
 
 
@@ -138,8 +137,6 @@ def _tally() -> dict[str, int]:
             "n_web_searches": 0,
         }
         _TALLY_LOCAL.counts = counts
-    # Backfill for older threads that started before we added the key.
-    counts.setdefault("n_web_searches", 0)
     return counts
 
 
@@ -237,8 +234,9 @@ def _wrap_archon_cloud_generators() -> None:
             max_tokens=max_tokens,
             temperature=temperature,
         )
-        # GPT-5/o1/o3 reject non-default temperature and use max_completion_tokens.
-        if model.startswith(("gpt-5", "o1", "o3")):
+        # OpenAI reasoning models reject a non-default temperature and use
+        # max_completion_tokens.
+        if is_openai_reasoning_model(model):
             kwargs.pop("temperature", None)
             kwargs.pop("max_tokens", None)
             kwargs["max_completion_tokens"] = max_tokens
@@ -377,7 +375,7 @@ def _apply_patches_once() -> None:
         return
     _stub_archon_imports()
     _add_archon_to_path()
-    _patch_anthropic_for_opus()
+    _patch_anthropic_temperature()
     # Trigger Archon imports so GENERATE_MAP exists.
     import archon.completions.components.Generator  # type: ignore[import-not-found]  # noqa: F401
 
@@ -429,9 +427,9 @@ def _presets():
             ],
         ],
         # ``single_local`` honors the cfg ``max_tokens`` (passed positionally
-        # like ``ensemble_rank_fuse``). Previously it hard-coded 2048, which
-        # cut Qwen off mid-reasoning before it could emit the GAIA
-        # ``FINAL ANSWER:`` line — the scorer then had nothing to extract.
+        # like ``ensemble_rank_fuse``). A fixed small cap cuts Qwen off
+        # mid-reasoning before it can emit the GAIA ``FINAL ANSWER:`` line,
+        # leaving the scorer nothing to extract.
         "single_local": lambda K, local_model, ranker_model, fuser_model, max_tokens, temperature: [
             [
                 {
@@ -549,16 +547,12 @@ class ArchonAgent(LocalCloudAgent):
         cp = _tally()["cloud_prompt"]
         cc = _tally()["cloud_completion"]
         n_searches = _tally().get("n_web_searches", 0)
-        cost = _cost_cloud(ranker_model, cp, cc)
-        if fuser_model != ranker_model:
-            # Conservative: charge both at the more expensive of the two.
-            cost = max(cost, _cost_cloud(fuser_model, cp, cc))
-        cost += n_searches * WEB_SEARCH_COST_PER_CALL
+        usage = TokenUsage()
+        usage.add_local(_tally()["local_prompt"], _tally()["local_completion"])
+        usage.add_cloud(cp, cc)
 
         meta = {
-            "tokens_local": _tally()["local_prompt"] + _tally()["local_completion"],
-            "tokens_cloud": cp + cc,
-            "cost_usd": cost,
+            **usage.as_metadata(),
             "turns": (K + 2) if arch == "ensemble_rank_fuse" else 1,
             "web_search_uses": n_searches,
             # GAIA: only ranker/fuser can hit web_search; proposers don't.
@@ -599,9 +593,7 @@ class ArchonAgent(LocalCloudAgent):
 
         # K independent runs, each on a FRESH workdir → K diverse patches.
         candidates: list[dict[str, Any]] = []
-        total_tokens_local = 0
-        total_tokens_cloud = 0
-        total_cost = 0.0
+        usage = TokenUsage()
         for k in range(K):
             out = run_swe_agent_loop(
                 task,
@@ -626,7 +618,7 @@ class ArchonAgent(LocalCloudAgent):
                     "turns": out["turns"],
                 }
             )
-            total_tokens_local += out["tokens_in"] + out["tokens_out"]
+            usage.add_local(out["tokens_in"], out["tokens_out"])
             self.record_trace_event(
                 {
                     "kind": "archon_swe_candidate",
@@ -652,8 +644,7 @@ class ArchonAgent(LocalCloudAgent):
             max_tokens=int(cfg.get("ranker_max_tokens", 1024)),
             temperature=0.0,
         )
-        total_tokens_cloud += r_in + r_out
-        total_cost += self.cost_usd(self._cloud_model, r_in, r_out)
+        usage.add_cloud(r_in, r_out)
 
         # Parse — first integer on its own line.
         chosen_idx = 0
@@ -677,9 +668,7 @@ class ArchonAgent(LocalCloudAgent):
         )
 
         meta = {
-            "tokens_local": total_tokens_local,
-            "tokens_cloud": total_tokens_cloud,
-            "cost_usd": total_cost,
+            **usage.as_metadata(),
             "turns": sum(c["turns"] for c in candidates) + 1,
             # SWE: total bash turns across the K candidate runs; ranker
             # is a single text call with no tools.

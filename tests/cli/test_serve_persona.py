@@ -1,17 +1,15 @@
 """Regression: ``alp serve`` must wire the ``SystemPromptBuilder`` into the
 agent it constructs, so SOUL.md / MEMORY.md / USER.md reach the model over HTTP.
 
-``cli/ask.py`` (and ``cli/chat_cmd.py`` and the managed-agent executor) have
-wired the builder since the persona system landed. The serve path never did, so
-an agent served over HTTP silently answered as a generic assistant — explicitly
-denying the persona — while the same agent via the CLI kept it. Found deploying
-a personal assistant: SOUL.md was correct on disk the whole time; no error, no
-warning.
+``cli/ask.py``, ``cli/chat_cmd.py`` and the managed-agent executor wire the
+builder too. Without it, an agent served over HTTP silently answers as a
+generic assistant — explicitly denying the persona — while the same agent via
+the CLI keeps it, with no error or warning.
 
 This test boots ``serve`` just far enough to capture the agent handed to
 ``create_app`` and asserts the builder (and thus the persona content) is
-present. It fails on the unpatched serve path: ``agent._prompt_builder`` is
-``None``, so the persona files never reach the model.
+present. Without it ``agent._prompt_builder`` is ``None``, so the persona
+files never reach the model.
 """
 
 from __future__ import annotations
@@ -118,8 +116,8 @@ def test_serve_wires_persona_builder_into_served_agent(
         "serve did not construct an agent or never reached create_app; "
         f"output:\n{result.output}"
     )
-    # The regression: without the fix ``agent._prompt_builder`` is None and the
-    # persona files never reach the model over HTTP.
+    # Without a prompt builder the persona files never reach the model over
+    # HTTP.
     assert agent._prompt_builder is not None, (
         f"serve constructed {agent_name} without a prompt_builder — SOUL.md / "
         "MEMORY.md / USER.md would be silently dropped on the HTTP path."

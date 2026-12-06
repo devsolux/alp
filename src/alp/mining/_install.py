@@ -7,9 +7,9 @@ research project:
 - ``pearl_gateway`` (JSON-RPC bridge to ``pearld``)
 - ``miner_base`` (PyTorch reference of NoisyGEMM, used for parity validation)
 
-These are not on PyPI as of 2026-05; the implementation plan covers a
-build-from-pin fallback in :func:`build_from_pin` (Task 4). This module is
-the single source of truth for "is the user's environment ready?" and is
+These are not on PyPI, so users build them from a Pearl checkout
+(docs/user-guide/mining-apple-silicon.md). This module is the single source
+of truth for "is the user's environment ready?" and is
 called from :class:`~alp.mining.cpu_pearl.CpuPearlProvider.detect`
 plus ``alp mine doctor``.
 """
@@ -52,11 +52,11 @@ def pearl_packages_available() -> bool:
 def install_hint() -> str:
     """Human-readable instruction for installing the Pearl packages.
 
-    Today (no PyPI publication) we point at the optional extra. When Pearl
-    publishes wheels, the message stays correct because the extra still works.
+    The ``mining-pearl-cpu`` extra installs nothing until Pearl publishes
+    wheels, so the hint also points at the build steps in the user guide.
     """
     return (
-        "install with `uv sync --extra mining-pearl-cpu`. "
-        "If Pearl wheels are not on PyPI yet, see "
-        "tools/pearl-reference-oracle/README.md for the build-from-pin path."
+        "install with `uv sync --extra mining-pearl-cpu`, then build Pearl's "
+        "packages from a Pearl checkout as docs/user-guide/mining-apple-silicon.md "
+        "describes."
     )

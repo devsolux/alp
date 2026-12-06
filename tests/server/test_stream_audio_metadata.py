@@ -2,12 +2,10 @@
 
 ``_handle_agent`` already decides whether a given run produced audio: it sets
 ``choices[0].message.audio`` only when that run wrote an audio file. The
-non-streaming response returns it. Streaming used to drop it, which left
-clients unable to tell a digest reply from an ordinary one -- so the desktop UI
-asked ``/api/digest`` after every answer instead, a global question whose
-"yes" means a digest exists somewhere, not that this answer is one. Once a
-morning digest had ever produced a ``.wav``, every chat reply rendered an
-audio player for it.
+non-streaming response returns it, and streaming must too. Without it clients
+cannot tell a digest reply from an ordinary one, and asking ``/api/digest``
+instead is a global question whose "yes" means a digest exists somewhere, not
+that this answer is one: every chat reply would render an audio player.
 """
 
 from __future__ import annotations

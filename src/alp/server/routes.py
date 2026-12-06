@@ -574,16 +574,15 @@ def _handle_direct(
         # TELEMETRY_RECORD per call:
         #
         #   - InstrumentedEngine.generate() publishes a FULL record
-        #     (energy_joules, GPU stats, token_counting_version, ...).
+        #     (energy_joules, GPU stats, ITL, ...).
         #   - instrumented_generate() publishes a BARE record (timing +
-        #     tokens only; no energy meter, no version stamp).
+        #     tokens only; no energy meter).
         #
-        # Counting both would double every request. Calling only
-        # instrumented_generate would keep bare records, which the
-        # savings summary drops (`current_methodology_only=True`). So
-        # when the engine is already an InstrumentedEngine, call
-        # `generate` directly: it publishes the full record itself. Only
-        # engines that aren't instrumented go through the wrapper.
+        # Counting both would double every request, and a bare record
+        # would stand in for the full one. So when the engine is already
+        # an InstrumentedEngine, call `generate` directly: it publishes
+        # the full record itself. Only engines that aren't instrumented
+        # go through the wrapper.
         if isinstance(engine, InstrumentedEngine):
             result = engine.generate(
                 messages,
@@ -688,10 +687,8 @@ def _handle_agent(
 
     When *trace_store* is set, the agent run is wrapped in a
     ``TraceCollector`` (mirroring ``system/orchestrator.py``) so every
-    completion records a ``Trace`` to ``traces.db``. Previously this endpoint
-    called ``agent.run()`` raw, so the server never produced traces:
-    ``traces.db`` stayed empty and spec_search's cold-start gate
-    (``check_readiness``, min 20 traces) could never open.
+    completion records a ``Trace`` to ``traces.db``. spec_search's cold-start
+    gate (``check_readiness``, min 20 traces) opens on these traces.
     """
     from alp.agents._stubs import AgentContext
 
@@ -849,10 +846,9 @@ async def _handle_agent_stream(
         if complexity_info is not None:
             finish_data["complexity"] = complexity_info.model_dump()
         # ``_handle_agent`` already decided whether THIS run produced audio.
-        # Streaming used to drop that, leaving clients no way to tell a digest
-        # reply from any other, so the desktop UI asked /api/digest instead --
-        # a global question that says a digest exists, not that this answer is
-        # one. Carry the per-response answer here, like usage and complexity.
+        # Carry that per-response answer here, like usage and complexity, so
+        # clients can tell a digest reply from any other. /api/digest only
+        # says a digest exists, not that this answer is one.
         audio_meta = response.choices[0].message.audio if response.choices else None
         if audio_meta is not None:
             finish_data["audio"] = audio_meta.model_dump()
@@ -1233,9 +1229,16 @@ async def list_models(request: Request) -> ModelListResponse:
     # Put the server's configured model first. The web UI auto-selects
     # chatModels[0] when it has no stored preference, so without this the
     # picker lands on whatever the engine happens to list first (e.g. a 1B
-    # model) instead of [intelligence] default_model.
+    # model) instead of [intelligence] default_model. A direct cloud model
+    # stays listed when it is the one the server was started for (`alp serve
+    # --engine cloud --model claude-...`, the desktop's cloud setup); otherwise
+    # the UI would drop its only model.
     active_model = getattr(request.app.state, "model", "")
-    if active_model and active_model in model_ids:
+    if (
+        active_model
+        and active_model in known_models
+        and not is_embed_only_model(active_model)
+    ):
         model_ids = [active_model] + [m for m in model_ids if m != active_model]
 
     def _model_object(mid: str) -> ModelObject:
@@ -1247,6 +1250,25 @@ async def list_models(request: Request) -> ModelListResponse:
         )
 
     return ModelListResponse(data=[_model_object(mid) for mid in model_ids])
+
+
+@router.get("/v1/cloud/models")
+async def list_cloud_models(request: Request, refresh: bool = False) -> dict[str, Any]:
+    """Each cloud provider's models for the model picker.
+
+    A provider with a configured key gets its own live list, kept for ten
+    minutes (``refresh=true`` asks again, at most every 30 seconds). Without a
+    key, or when the provider cannot be reached, its built-in list stands in;
+    ``source`` says which one the picker shows.
+    """
+    from alp.engine.cloud_models import CloudModelCatalog
+
+    catalog = getattr(request.app.state, "cloud_model_catalog", None)
+    if catalog is None:
+        catalog = CloudModelCatalog()
+        request.app.state.cloud_model_catalog = catalog
+    providers = await catalog.all_providers(refresh=refresh)
+    return {"providers": [provider.as_dict() for provider in providers]}
 
 
 @router.post("/v1/models/pull")
@@ -1438,47 +1460,33 @@ async def reload_cloud_engine(request: Request):
     return {"status": "ok", "message": "Cloud engine reloaded"}
 
 
-@router.get("/v1/savings")
-async def savings(request: Request):
-    """Return savings summary compared to cloud providers.
+@router.get("/v1/usage")
+async def usage(request: Request):
+    """Return the session's local token usage and the cloud reference comparison.
 
     Only includes telemetry from the current server session so that
     counters start at zero each time a new model + agent is launched.
+    Token counts only: ALP never estimates prices.
     """
     from alp.core.config import DEFAULT_CONFIG_DIR
-    from alp.server.savings import compute_savings, savings_to_dict
+    from alp.server.usage import compute_usage, usage_to_dict
     from alp.telemetry.aggregator import TelemetryAggregator
 
     db_path = DEFAULT_CONFIG_DIR / "telemetry.db"
     if not db_path.exists():
-        empty = compute_savings(0, 0, 0)
-        return savings_to_dict(empty)
+        return usage_to_dict(compute_usage(0, 0, 0))
 
     session_start = getattr(request.app.state, "session_start", None)
 
     agg = TelemetryAggregator(db_path)
     try:
-        # current_methodology_only excludes rows without the current
-        # token_counting_version, so per-token efficiency never mixes
-        # counting methods (see TelemetryAggregator._time_filter).
-        summary = agg.summary(since=session_start, current_methodology_only=True)
-        # Exclude cloud model tokens from savings — only local
-        # inference counts toward cost savings.
-        _cloud_prefixes = (
-            "gpt-",
-            "o1-",
-            "o3-",
-            "o4-",
-            "claude-",
-            "gemini-",
-            "openrouter/",
-        )
-        local_models = [
-            m
-            for m in summary.per_model
-            if not any(m.model_id.startswith(p) for p in _cloud_prefixes)
-        ]
-        result = compute_savings(
+        summary = agg.summary(since=session_start)
+        # Count local inference only: the energy and FLOPs comparison asks
+        # what these tokens would have taken on a cloud model.
+        from alp.engine.cloud_models import is_cloud_model
+
+        local_models = [m for m in summary.per_model if not is_cloud_model(m.model_id)]
+        result = compute_usage(
             prompt_tokens=sum(m.prompt_tokens for m in local_models),
             completion_tokens=sum(m.completion_tokens for m in local_models),
             total_calls=sum(m.call_count for m in local_models),
@@ -1487,18 +1495,14 @@ async def savings(request: Request):
                 m.prompt_tokens_evaluated for m in local_models
             ),
         )
-        return savings_to_dict(result)
+        return usage_to_dict(result)
     finally:
         agg.close()
 
 
 @router.post("/v1/telemetry/reset")
 async def reset_telemetry():
-    """Clear all stored telemetry records.
-
-    Useful after a change to the token-counting method: the savings
-    dashboard then starts again from records counted the same way.
-    """
+    """Clear all stored telemetry records."""
     from alp.core.config import DEFAULT_CONFIG_DIR
     from alp.telemetry.aggregator import TelemetryAggregator
 

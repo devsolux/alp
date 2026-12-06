@@ -11,8 +11,8 @@ Why not just use ALP's :class:`InferenceEngine` for both? Two reasons:
    raw SDK calls because some of them (Minions, Archon) construct external
    library objects that themselves create their own SDK clients. We mirror that
    here so the n=500 numbers stay reproducible during the port.
-2. Cloud-side quirks (Opus 4.7 temperature stripping, GPT-5 family
-   ``max_completion_tokens``) are paradigm-shaped — Minions needs structured
+2. Cloud-side quirks (no ``temperature`` on Claude, ``max_completion_tokens``
+   on OpenAI reasoning models) are paradigm-shaped — Minions needs structured
    outputs on the supervisor turn, SkillOrchestra needs them on the router,
    baseline_cloud does not. Keeping the SDK calls in the agent layer lets each
    paradigm decide the schema rather than fighting a shared engine API.
@@ -21,10 +21,14 @@ The base class therefore provides only:
 
 - Standard ``run()`` contract returning an :class:`AgentResult` whose
   ``metadata`` carries the hybrid-result fields (``tokens_local``,
-  ``tokens_cloud``, ``cost_usd``, ``latency_s``, ``traces``).
+  ``tokens_cloud``, ``cloud_prompt_tokens``, ``cloud_completion_tokens``,
+  ``latency_s``, ``traces``). :class:`TokenUsage` builds the token fields.
 - ``_call_anthropic`` / ``_call_openai`` / ``_call_vllm`` helpers that handle
-  Opus 4.7 temperature stripping, GPT-5 token-arg naming, vLLM
+  Claude temperature stripping, OpenAI reasoning-model token-arg naming, vLLM
   ``enable_thinking`` kwargs, and basic token bookkeeping.
+- Relative cost tiers (``COST_TIERS``): a unitless routing weight per worker
+  (local 0.0, cheap 0.25, medium 0.5, premium 1.0). Usage is counted in
+  tokens.
 - ``_soft_fail_metadata`` for deterministic failure rows (e.g. Qwen JSON
   malformation) so the runner doesn't crash the whole cell.
 
@@ -42,19 +46,16 @@ import threading
 import time
 from abc import abstractmethod
 from collections import deque
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from alp.agents._stubs import AgentContext, AgentResult, BaseAgent
-from alp.agents.hybrid._openai_retry import patch_openai_globally
-from alp.agents.hybrid._prices import (
-    NO_TEMP_PREFIXES,
-    is_gpt5_family,
+from alp.agents.hybrid._model_quirks import (
+    is_openai_reasoning_model,
     supports_temperature,
 )
-from alp.agents.hybrid._prices import (
-    cost as estimate_cost,
-)
+from alp.agents.hybrid._openai_retry import patch_openai_globally
 from alp.engine._stubs import InferenceEngine
 
 # Install OpenAI SDK retry + per-org concurrency cap at import time so
@@ -64,28 +65,94 @@ from alp.engine._stubs import InferenceEngine
 # (default: 4 concurrent, 8 retries, 2s/60s exponential backoff w/ jitter).
 patch_openai_globally()
 
-# Anthropic server-side web_search: $10 per 1000 searches.
-WEB_SEARCH_COST_PER_CALL = 0.01
+# Relative cost tiers: a unitless weight that routers use to prefer cheaper
+# workers. Local models are free to call (0.0); cloud workers carry the tier
+# their config names.
+COST_TIERS: dict[str, float] = {
+    "local": 0.0,
+    "cheap": 0.25,
+    "medium": 0.5,
+    "premium": 1.0,
+}
 
-# OpenAI Responses-API hosted web_search tool: $10 per 1000 calls
-# (2025-12 public list price for the `web_search` / `web_search_preview`
-# tool, billed per tool call). Same shape as Anthropic, so we reuse the
-# $0.01/call number — kept as a separate constant so it can drift.
-OPENAI_WEB_SEARCH_COST_PER_CALL = 0.01
+# Cloud workers whose config names no tier sit in the middle.
+DEFAULT_CLOUD_COST_TIER = "medium"
 
-# Gemini 3 Google-Search grounding: billed at $14 per 1000 search queries.
-# `_call_gemini_agent` reports the model's `web_search_queries`, so this is
-# charged per query, not per outer generate_content request.
-GEMINI_SEARCH_COST_PER_CALL = 0.014
 
-# Tavily Search, advanced depth: 2 API credits per search request at $0.008
-# per credit on the public pay-as-you-go plan. WebSearchTool captures actual
-# credits when Tavily returns usage metadata; this is the fallback estimate.
-TAVILY_SEARCH_COST_PER_CREDIT = 0.008
-TAVILY_ADVANCED_SEARCH_CREDITS = 2
-TAVILY_SEARCH_COST_PER_CALL = (
-    TAVILY_SEARCH_COST_PER_CREDIT * TAVILY_ADVANCED_SEARCH_CREDITS
-)
+def resolve_cost_tier(value: Any, *, is_local: bool) -> float:
+    """Turn a worker's ``cost_tier`` setting into its routing weight.
+
+    Local workers always weigh 0.0. A cloud worker may name a tier
+    (``"cheap"``, ``"medium"``, ``"premium"``) or give a number between 0 and
+    1; without a setting it gets ``DEFAULT_CLOUD_COST_TIER``. Anything else
+    raises :class:`ValueError`.
+    """
+    if is_local:
+        return COST_TIERS["local"]
+    if value is None or value == "":
+        return COST_TIERS[DEFAULT_CLOUD_COST_TIER]
+    if isinstance(value, bool):
+        raise ValueError(f"cost_tier must be a tier name or a number, got {value!r}")
+    if isinstance(value, str):
+        tier = value.strip().lower()
+        if tier not in COST_TIERS:
+            names = ", ".join(sorted(COST_TIERS))
+            raise ValueError(f"unknown cost_tier {value!r} (expected one of: {names})")
+        return COST_TIERS[tier]
+    if isinstance(value, int | float):
+        weight = float(value)
+        if not 0.0 <= weight <= 1.0:
+            raise ValueError(f"cost_tier must be between 0 and 1, got {value!r}")
+        return weight
+    raise ValueError(f"cost_tier must be a tier name or a number, got {value!r}")
+
+
+def cost_tier_label(weight: float) -> str:
+    """The tier name closest to *weight*, for prompts and logs."""
+    return min(COST_TIERS, key=lambda name: abs(COST_TIERS[name] - weight))
+
+
+@dataclass
+class TokenUsage:
+    """Token counts for one hybrid run, split by where the model ran.
+
+    Local tokens come from the on-device model and are reported as one total.
+    Cloud tokens keep prompt and completion apart, because providers meter
+    them separately.
+    """
+
+    local: int = 0
+    cloud_prompt: int = 0
+    cloud_completion: int = 0
+
+    def add(
+        self, prompt_tokens: int, completion_tokens: int, *, is_local: bool
+    ) -> None:
+        if is_local:
+            self.add_local(prompt_tokens, completion_tokens)
+        else:
+            self.add_cloud(prompt_tokens, completion_tokens)
+
+    def add_local(self, prompt_tokens: int, completion_tokens: int) -> None:
+        self.local += int(prompt_tokens or 0) + int(completion_tokens or 0)
+
+    def add_cloud(self, prompt_tokens: int, completion_tokens: int) -> None:
+        self.cloud_prompt += int(prompt_tokens or 0)
+        self.cloud_completion += int(completion_tokens or 0)
+
+    @property
+    def cloud(self) -> int:
+        return self.cloud_prompt + self.cloud_completion
+
+    def as_metadata(self) -> dict[str, int]:
+        """The token fields every hybrid result carries."""
+        return {
+            "tokens_local": self.local,
+            "tokens_cloud": self.cloud,
+            "cloud_prompt_tokens": self.cloud_prompt,
+            "cloud_completion_tokens": self.cloud_completion,
+        }
+
 
 ANTHROPIC_WEB_SEARCH_TOOL = {
     "type": "web_search_20250305",
@@ -98,8 +165,8 @@ def build_web_search_tool(max_uses: int = 8) -> dict[str, Any]:
     """Build an Anthropic server-side web_search tool block with a custom cap.
 
     Web_search is server-side: Anthropic runs the searches internally before
-    returning, so ``max_uses`` is the only knob the caller has to bound cost
-    per task. Defaults to 8 (matches ``ANTHROPIC_WEB_SEARCH_TOOL``).
+    returning, so ``max_uses`` is the only knob the caller has to bound the
+    searches per task. Defaults to 8 (matches ``ANTHROPIC_WEB_SEARCH_TOOL``).
     """
     return {
         "type": "web_search_20250305",
@@ -113,21 +180,13 @@ def tavily_search_context(
     *,
     max_results: int = 5,
 ) -> dict[str, Any]:
-    """Run ALP WebSearchTool and return accounting-friendly metadata."""
+    """Run ALP WebSearchTool and return the text plus a search count."""
     from alp.tools.web_search import WebSearchTool
 
     tool = WebSearchTool(max_results=max_results)
     res = tool.execute(query=query, max_results=max_results)
     meta = dict(res.metadata or {})
     engine = str(meta.get("engine") or "unknown")
-    credits = 0
-    cost_usd = 0.0
-    if engine == "tavily":
-        try:
-            credits = int(meta.get("credits") or TAVILY_ADVANCED_SEARCH_CREDITS)
-        except (TypeError, ValueError):
-            credits = TAVILY_ADVANCED_SEARCH_CREDITS
-        cost_usd = credits * TAVILY_SEARCH_COST_PER_CREDIT
     text = res.content or ""
     if not res.success and not text:
         text = "(no search results)"
@@ -135,8 +194,6 @@ def tavily_search_context(
         "text": text,
         "success": bool(res.success),
         "engine": engine,
-        "credits": credits,
-        "cost_usd": cost_usd,
         "n_searches": 1 if (query or "").strip() else 0,
         "error": None if res.success else text,
     }
@@ -460,7 +517,7 @@ class LocalCloudAgent(BaseAgent):
     ) -> tuple[str, int, int, int]:
         """Single Anthropic call. Returns (text, p_tok, c_tok, n_web_searches).
 
-        Strips ``temperature`` for Opus 4.7+ (rejected by the API). Captures
+        Strips ``temperature`` for Claude models (rejected by the API). Captures
         the call into the active per-task trace if one is open. Bumped
         default max_retries to 12 (~2 min of backoff) so cells survive
         sustained Anthropic 529 "Overloaded" windows when many cells share
@@ -558,7 +615,7 @@ class LocalCloudAgent(BaseAgent):
             messages.append({"role": "system", "content": system})
         messages.append({"role": "user", "content": user})
         kwargs: dict[str, Any] = {"model": model, "messages": messages}
-        if is_gpt5_family(model):
+        if is_openai_reasoning_model(model):
             kwargs["max_completion_tokens"] = max_tokens
         else:
             kwargs["max_tokens"] = max_tokens
@@ -626,7 +683,7 @@ class LocalCloudAgent(BaseAgent):
         pass the ALP-engine-style ``"openrouter/<provider>/<model>"``
         prefix (see ``src/alp/engine/cloud.py``) — we strip it here.
 
-        Note: unlike ``_call_openai``, we do NOT apply the GPT-5 family
+        Note: unlike ``_call_openai``, we do NOT apply the OpenAI reasoning-model
         ``max_completion_tokens`` rewrite or temperature stripping —
         OpenRouter models have varied parameter support. We pass through
         whatever the caller supplies; if a specific model errors on
@@ -1027,9 +1084,9 @@ class LocalCloudAgent(BaseAgent):
         }
         if system:
             kwargs_base["instructions"] = system
-        # GPT-5 family ignores `temperature` on the Responses API (reasoning
-        # models reject it); only pass it for non-gpt-5 models.
-        if not is_gpt5_family(model):
+        # OpenAI reasoning models reject `temperature` on the Responses API;
+        # only pass it for other models.
+        if not is_openai_reasoning_model(model):
             kwargs_base["temperature"] = temperature
 
         resp = None
@@ -1270,19 +1327,13 @@ class LocalCloudAgent(BaseAgent):
         the runner records it as score=0 without crashing the cell.
         """
         return {
-            "tokens_local": 0,
-            "tokens_cloud": 0,
-            "cost_usd": 0.0,
+            **TokenUsage().as_metadata(),
             "latency_s": 0.0,
             "n_cloud_calls": 0,
             "n_local_calls": 0,
             "soft_error": reason,
             "traces": {"soft_error": reason},
         }
-
-    @staticmethod
-    def cost_usd(model: str, prompt_tokens: int, completion_tokens: int) -> float:
-        return estimate_cost(model, prompt_tokens, completion_tokens)
 
     # ------------------------------------------------------------------
     # Run contract
@@ -1447,8 +1498,9 @@ class LocalCloudAgent(BaseAgent):
     ) -> tuple[str, dict[str, Any]]:
         """Run the paradigm. Return ``(final_answer, metadata)``.
 
-        Metadata should include the hybrid-shape fields:
-        ``tokens_local``, ``tokens_cloud``, ``cost_usd``, optional
+        Metadata should include the hybrid-shape token fields
+        (``TokenUsage.as_metadata()``: ``tokens_local``, ``tokens_cloud``,
+        ``cloud_prompt_tokens``, ``cloud_completion_tokens``), optional
         ``latency_s`` (the base fills it if absent), and a ``traces`` dict.
         """
 
@@ -1460,20 +1512,15 @@ class LocalCloudAgent(BaseAgent):
 
 __all__ = [
     "ANTHROPIC_WEB_SEARCH_TOOL",
-    "GEMINI_SEARCH_COST_PER_CALL",
+    "COST_TIERS",
+    "DEFAULT_CLOUD_COST_TIER",
     "LocalCloudAgent",
-    "NO_TEMP_PREFIXES",
-    "OPENAI_WEB_SEARCH_COST_PER_CALL",
-    "TAVILY_ADVANCED_SEARCH_CREDITS",
-    "TAVILY_SEARCH_COST_PER_CALL",
-    "TAVILY_SEARCH_COST_PER_CREDIT",
-    "WEB_SEARCH_COST_PER_CALL",
+    "TokenUsage",
     "_bump_cloud_calls",
     "_bump_local_calls",
     "build_web_search_tool",
-    "estimate_cost",
-    "is_gpt5_family",
-    "supports_temperature",
+    "cost_tier_label",
+    "resolve_cost_tier",
     "tavily_search_context",
     "web_search_cfg",
 ]

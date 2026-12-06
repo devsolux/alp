@@ -312,7 +312,7 @@ The four benchmark conditions are:
 | `skills_optimized_dspy` | DSPy-optimized overlays |
 | `skills_optimized_gepa` | GEPA-optimized overlays |
 
-Results are written to `docs/superpowers/results/pinchbench-skills-eval-{date}.md` with a summary table, per-task breakdown, deltas, and skill invocation counts.
+Results are written to `~/.alp/results/skill-benchmark/pinchbench-skills-eval-{date}.md` (change it with `--output-dir`) with a summary table, per-task breakdown, deltas, and skill invocation counts.
 
 ## Security & Trust
 

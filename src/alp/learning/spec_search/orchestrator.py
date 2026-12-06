@@ -1,9 +1,7 @@
 """SpecSearchOrchestrator: top-level driver for a learning session.
 
-Wires diagnose (M2) → plan (M3) → execute (M4) → gate (M5) into a
-single ``run(trigger)`` method. All dependencies are injected.
-
-See spec §3, §7.2, §7.7.
+Wires diagnose → plan → execute → gate into a single ``run(trigger)``
+method. All dependencies are injected.
 """
 
 from __future__ import annotations
@@ -80,7 +78,7 @@ class SpecSearchOrchestrator:
             scorer=scorer,
             benchmark_version=config.benchmark_version,
             min_traces=config.min_traces,
-            max_cost_usd=config.max_cost_per_session_usd,
+            max_tokens_per_session=config.max_tokens_per_session,
             max_tool_calls=config.max_tool_calls_per_diagnosis,
             min_improvement=config.min_improvement,
             max_regression=config.max_regression,
@@ -103,7 +101,7 @@ class SpecSearchOrchestrator:
         scorer: Callable[..., BenchmarkSnapshot] | None = None,
         benchmark_version: str = "personal_v1",
         min_traces: int = 20,
-        max_cost_usd: float = 5.0,
+        max_tokens_per_session: int = 1_000_000,
         max_tool_calls: int = 30,
         min_improvement: float = 0.0,
         max_regression: float = 0.05,
@@ -122,7 +120,7 @@ class SpecSearchOrchestrator:
         self._scorer = scorer
         self._bench_version = benchmark_version
         self._min_traces = min_traces
-        self._max_cost = max_cost_usd
+        self._max_tokens_per_session = max_tokens_per_session
         self._max_tool_calls = max_tool_calls
         self._min_improvement = min_improvement
         self._max_regression = max_regression
@@ -157,7 +155,7 @@ class SpecSearchOrchestrator:
                 elapsed_seconds=0.0,
             ),
             git_checkpoint_pre=pre_sha,
-            teacher_cost_usd=0.0,
+            teacher_tokens=0,
         )
 
         try:
@@ -201,17 +199,17 @@ class SpecSearchOrchestrator:
                     "alp_home": self._home,
                 },
                 max_turns=self._max_tool_calls,
-                max_cost_usd=self._max_cost,
+                token_budget=self._max_tokens_per_session,
             )
             diag_result = diagnosis_runner.run()
-            cost = diag_result.cost_usd
+            teacher_tokens = diag_result.tokens
 
             if not diag_result.clusters:
                 session = session.model_copy(
                     update={
                         "status": SessionStatus.FAILED,
                         "error": "diagnosis produced no actionable clusters",
-                        "teacher_cost_usd": cost,
+                        "teacher_tokens": teacher_tokens,
                         "ended_at": datetime.now(UTC),
                     }
                 )
@@ -233,7 +231,7 @@ class SpecSearchOrchestrator:
                 diagnosis_md=diag_result.diagnosis_md,
                 clusters=diag_result.clusters,
             )
-            cost += plan.estimated_cost_usd
+            teacher_tokens += plan.estimated_tokens
 
             # Phase 3: Execute
             session = session.model_copy(update={"status": SessionStatus.EXECUTING})
@@ -312,7 +310,7 @@ class SpecSearchOrchestrator:
                             status="skipped",
                             benchmark_delta=None,
                             cluster_deltas={},
-                            error=f"op {edit.op.value} not implemented in v1",
+                            error=f"op {edit.op.value} has no applier",
                             applied_at=None,
                         )
                     )
@@ -432,7 +430,7 @@ class SpecSearchOrchestrator:
                     "edit_outcomes": outcomes,
                     "benchmark_after": after_snap,
                     "git_checkpoint_post": post_sha,
-                    "teacher_cost_usd": cost,
+                    "teacher_tokens": teacher_tokens,
                     "ended_at": datetime.now(UTC),
                 }
             )

@@ -15,7 +15,7 @@ ALP orchestrator agent.
 
 - Python 3.13+
 - ALP installed: `uv sync --extra dev`
-- An inference engine running (e.g., Ollama with `qwen3:8b` pulled)
+- An inference engine running (e.g., Ollama with `qwen3.5:9b` pulled)
 
 For live channel mode you also need the relevant channel credentials (see
 [Setting Up Real Channels](#setting-up-real-channels) below).
@@ -36,7 +36,7 @@ classification table, and generates an end-of-day summary.
 ### Override Model or Engine
 
 ```bash
-python examples/messaging_hub/smart_inbox.py --demo --model gpt-4o --engine cloud
+python examples/messaging_hub/smart_inbox.py --demo --model gpt-6-luna --engine cloud
 ```
 
 ## How Message Classification Works

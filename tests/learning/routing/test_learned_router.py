@@ -13,7 +13,7 @@ from alp.traces.store import TraceStore
 
 def _make_trace(
     query: str = "test",
-    model: str = "qwen3:8b",
+    model: str = "qwen3.5:9b",
     outcome: str | None = "success",
     feedback: float | None = 0.8,
 ) -> Trace:
@@ -50,9 +50,9 @@ class TestLearnedRouterPolicy:
         assert RouterPolicyRegistry.contains("learned")
 
     def test_fallback_no_traces(self) -> None:
-        policy = LearnedRouterPolicy(default_model="qwen3:8b")
+        policy = LearnedRouterPolicy(default_model="qwen3.5:9b")
         ctx = RoutingContext(query="hello")
-        assert policy.select_model(ctx) == "qwen3:8b"
+        assert policy.select_model(ctx) == "qwen3.5:9b"
 
     def test_fallback_chain(self) -> None:
         policy = LearnedRouterPolicy(
@@ -78,7 +78,7 @@ class TestLearnedRouterPolicy:
             store.save(
                 _make_trace(
                     query="def bar(): return 1",
-                    model="qwen3:8b",
+                    model="qwen3.5:9b",
                     outcome="failure",
                     feedback=0.3,
                 )
@@ -87,7 +87,7 @@ class TestLearnedRouterPolicy:
         analyzer = TraceAnalyzer(store)
         policy = LearnedRouterPolicy(
             analyzer=analyzer,
-            default_model="qwen3:8b",
+            default_model="qwen3.5:9b",
         )
         policy.min_samples = 3
         result = policy.update_from_traces()

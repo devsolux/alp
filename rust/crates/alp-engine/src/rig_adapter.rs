@@ -440,7 +440,6 @@ mod tests {
             finish_reason: finish_reason.into(),
             tool_calls: None,
             ttft: 0.0,
-            cost_usd: 0.0,
             metadata: HashMap::new(),
         }
     }

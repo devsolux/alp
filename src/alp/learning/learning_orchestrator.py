@@ -99,7 +99,7 @@ class LearningOrchestrator:
             "timestamp": time.time(),
         }
 
-        # 0. Skill optimization (Plan 2A C2) — runs INDEPENDENTLY of the
+        # 0. Skill optimization — runs INDEPENDENTLY of the
         # routing/agent SFT pipeline.  Skills are tagged via trace metadata
         # rather than mined as SFT pairs, so they can be optimized even when
         # there's no other training data available.
@@ -214,7 +214,7 @@ class LearningOrchestrator:
             return {"status": "skipped", "reason": "torch not available"}
 
         try:
-            model_name = self._model_name or "Qwen/Qwen3-0.6B"
+            model_name = self._model_name or "Qwen/Qwen3.5-0.8B"
             trainer = LoRATrainer(self._lora_config, model_name=model_name)
             return trainer.train(sft_pairs)
         except Exception as exc:

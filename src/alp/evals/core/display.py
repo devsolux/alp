@@ -9,32 +9,12 @@ from rich.panel import Panel
 from rich.rule import Rule
 from rich.table import Table
 
+from alp.core.formatting import format_token_usage, format_tokens
+
 if TYPE_CHECKING:
     from pathlib import Path
 
     from alp.evals.core.types import MetricStats, RunSummary
-
-ALP_BANNER = r"""
-  ___                       _                  _
- / _ \ _ __   ___ _ __     | | __ _ _ ____   _(_)___
-| | | | '_ \ / _ \ '_ \ _  | |/ _` | '__\ \ / / / __|
-| |_| | |_) |  __/ | | | |_| | (_| | |   \ V /| \__ \
- \___/| .__/ \___|_| |_|\___/ \__,_|_|    \_/ |_|___/
-      |_|
-"""
-
-VERSION = "v1.8"
-
-
-def print_banner(console: Console) -> None:
-    """Print the ALP ASCII banner inside a styled panel."""
-    panel = Panel(
-        ALP_BANNER.rstrip(),
-        border_style="cyan",
-        title=f"[bold white]{VERSION}[/bold white]",
-        expand=False,
-    )
-    console.print(panel)
 
 
 def print_section(console: Console, title: str) -> None:
@@ -145,7 +125,8 @@ def print_metrics_table(console: Console, summary: RunSummary) -> None:
         f"[bold]Accuracy:[/bold] {summary.accuracy:.4f}  "
         f"({summary.correct}/{summary.scored_samples} scored)  "
         f"[bold]Mean Latency:[/bold] {summary.mean_latency_seconds:.2f}s  "
-        f"[bold]Cost:[/bold] ${summary.total_cost_usd:.4f}"
+        f"[bold]Tokens:[/bold] "
+        f"{format_token_usage(summary.total_input_tokens, summary.total_output_tokens)}"
     )
     if summary.total_energy_joules > 0:
         headline += f"  [bold]Total Energy:[/bold] {summary.total_energy_joules:.4f}J"
@@ -375,7 +356,7 @@ def print_suite_summary(
     table.add_column("Accuracy", justify="right", style="bold")
     table.add_column("Scored", justify="right")
     table.add_column("Latency (s)", justify="right")
-    table.add_column("Cost ($)", justify="right")
+    table.add_column("Tokens", justify="right")
 
     for s in summaries:
         model_display = s.model if len(s.model) <= 24 else s.model[:21] + "..."
@@ -385,7 +366,7 @@ def print_suite_summary(
             f"{s.accuracy:.4f}",
             f"{s.correct}/{s.scored_samples}",
             f"{s.mean_latency_seconds:.2f}",
-            f"{s.total_cost_usd:.4f}",
+            format_tokens(s.total_input_tokens + s.total_output_tokens),
         )
 
     console.print(table)
@@ -436,9 +417,7 @@ def print_completion(
 
 
 __all__ = [
-    "ALP_BANNER",
     "print_accuracy_panel",
-    "print_banner",
     "print_compact_table",
     "print_completion",
     "print_energy_table",

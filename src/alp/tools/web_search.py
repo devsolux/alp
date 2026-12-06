@@ -14,8 +14,8 @@ API-backed engine over the DuckDuckGo HTML scrape:
 * none of them → You.com, keyless free tier (no signup, rate limited per IP)
 
 The keyless tier is what makes a fresh install API-backed with zero config.
-DuckDuckGo remains the last resort for every engine, and dropping to it is now
-logged at WARNING with the reason, so a typo'd key no longer looks identical to
+DuckDuckGo remains the last resort for every engine, and dropping to it is
+logged at WARNING with the reason, so a typo'd key does not look identical to
 a working install with quieter results.
 """
 
@@ -732,7 +732,7 @@ class WebSearchTool(BaseTool):
             reason = f"{type(exc).__name__}: {exc}"
 
         # Falling back is a degradation in result quality, so say so at WARNING
-        # rather than DEBUG — a typo'd key used to look like a quiet install.
+        # rather than DEBUG, so a typo'd key does not look like a quiet install.
         logger.warning(
             "%s engine failed (%s); falling back to DuckDuckGo, which returns "
             "unranked scraped results",

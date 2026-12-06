@@ -77,7 +77,8 @@ def _make_summary(**overrides) -> RunSummary:
         accuracy=0.8,
         errors=0,
         mean_latency_seconds=1.0,
-        total_cost_usd=0.01,
+        total_input_tokens=1_000,
+        total_output_tokens=400,
     )
     defaults.update(overrides)
     return RunSummary(**defaults)
@@ -338,6 +339,8 @@ class TestSheetsTracker:
             assert len(row) == len(st_mod.SHEET_COLUMNS), (
                 f"Row length {len(row)} != columns length {len(st_mod.SHEET_COLUMNS)}"
             )
+            assert "total_cost_usd" not in st_mod.SHEET_COLUMNS
+            assert row[st_mod.SHEET_COLUMNS.index("total_tokens")] == 1_400
         finally:
             st_mod.gspread = original
             st_mod.Credentials = original_creds

@@ -175,7 +175,7 @@ def test_weather_tool_credentials_browser_lifecycle(tmp_path, monkeypatch):
 @pytest.mark.parametrize(
     "body",
     [
-        # One valid key next to an unknown one used to persist the valid key
+        # One valid key next to an unknown one must not persist the valid key
         # and then fail with a 500 halfway through.
         {"TAVILY_API_KEY": "tvly-partial", "NOT_A_TOOL_KEY": "x"},
         {"TAVILY_API_KEY": 123},

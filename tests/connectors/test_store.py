@@ -227,15 +227,13 @@ def test_delete_by_doc_id(ks: KnowledgeStore) -> None:
 def test_delete_by_source(ks: KnowledgeStore) -> None:
     """delete_by_source() removes only chunks from the given source.
 
-    Regression: reconnecting a filesystem connector (e.g. Obsidian) to a
-    different underlying vault left the OLD vault's chunks in the store
-    forever. If the new vault happened to contain a file at the same
-    relative path (e.g. both vaults have a "Welcome.md"), the resulting
-    doc_id collided with the old, orphaned chunk -- and the ingestion
-    pipeline's duplicate-doc_id dedup silently discarded the new content,
-    leaving permanently stale data indexed with no error surfaced.
-    Disconnecting a connector must purge its previously-ingested content
-    so a later reconnect (to the same or a different source) starts clean.
+    Disconnecting a connector must purge its previously ingested content so
+    a later reconnect (to the same or a different source) starts clean.
+    Otherwise, reconnecting a filesystem connector (e.g. Obsidian) to a
+    different vault would keep the old vault's chunks forever; a file at the
+    same relative path in the new vault (e.g. "Welcome.md") would collide on
+    doc_id, and the pipeline's duplicate-doc_id dedup would silently discard
+    the new content.
     """
     _store(
         ks,
@@ -443,7 +441,7 @@ def test_memory_retrieve_event_emitted(tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# v1 schema tests
+# Provenance field tests
 # ---------------------------------------------------------------------------
 
 
@@ -492,7 +490,7 @@ def test_unique_natural_key_constraint(ks: KnowledgeStore) -> None:
     """Duplicate (source, source_id, chunk_index) is silently skipped.
 
     The store uses ``INSERT OR IGNORE`` so re-running a sync or replaying a
-    dogfood script over an already-populated store no longer crashes; the
+    dogfood script over an already-populated store does not crash; the
     original row stays put and the duplicate is dropped.
     """
     first_id = _store(

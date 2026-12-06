@@ -49,7 +49,7 @@ describe('Trace Debugger formatting', () => {
     expect(plain(formatDurationMs(1234.4, 'ru'))).toBe('1 234 мс');
   });
 
-  // Regression: the step count was English with a hand-made plural, and durations used toFixed.
+  // Step counts use the language's plural rules and durations its number format.
   it('counts steps with the language’s plural rules', () => {
     const trace = (steps: number) => ({
       id: 't1',

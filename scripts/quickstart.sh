@@ -253,7 +253,7 @@ else
 fi
 
 # ── 6. Pull a starter model ─────────────────────────────────────────
-MODEL="${ALP_MODEL:-qwen3:0.6b}"
+MODEL="${ALP_MODEL:-qwen3.5:0.8b}"
 info "Ensuring model '$MODEL' is available..."
 if ollama list 2>/dev/null | grep -q "$MODEL"; then
   ok "Model '$MODEL' already pulled"

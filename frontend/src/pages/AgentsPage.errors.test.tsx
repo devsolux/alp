@@ -50,7 +50,7 @@ const agent: ManagedAgent = {
   id: 'a1',
   name: 'Scout',
   agent_type: 'monitor',
-  config: { model: 'qwen3:8b', instruction: 'Old' },
+  config: { model: 'qwen3.5:9b', instruction: 'Old' },
   status: 'idle',
   summary_memory: '',
   created_at: 0,
@@ -109,7 +109,7 @@ describe('reportFailure', () => {
     expect(shownError().join(' ')).not.toMatch(/sorry|apolog|oops/i);
   });
 
-  // Regression: the default next step was always English.
+  // The default next step is in the app language.
   it('gives the default next step in the app language', () => {
     reportFailure('Lernen fehlgeschlagen', new Error('Failed: 500'), translator('de'));
 
@@ -120,7 +120,7 @@ describe('reportFailure', () => {
   });
 });
 
-// Regression: these toasts used to be hard-coded English template strings.
+// These toasts go through the translator, with values as placeholders.
 describe('Agent action toasts go through the translator', () => {
   it('translates the title and next step, with the model as a placeholder value', async () => {
     mocks.updateManagedAgent.mockRejectedValue(new Error('Failed: 500'));
@@ -174,7 +174,7 @@ describe('Agent actions report their failures', () => {
     await expect(saveAgentInstruction(agent, '  New  ', en)).resolves.toBe(false);
 
     expect(mocks.updateManagedAgent).toHaveBeenCalledWith('a1', {
-      config: { model: 'qwen3:8b', instruction: 'New' },
+      config: { model: 'qwen3.5:9b', instruction: 'New' },
     });
     const [title, description] = shownError();
     expect(title).toBe('Couldn’t save the instruction');

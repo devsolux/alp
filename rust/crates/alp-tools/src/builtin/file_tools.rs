@@ -19,7 +19,6 @@ static READ_SPEC: LazyLock<ToolSpec> = LazyLock::new(|| ToolSpec {
         "required": ["path"]
     }),
     category: "filesystem".into(),
-    cost_estimate: 0.0,
     latency_estimate: 0.0,
     requires_confirmation: false,
     timeout_seconds: 10.0,
@@ -39,7 +38,6 @@ static WRITE_SPEC: LazyLock<ToolSpec> = LazyLock::new(|| ToolSpec {
         "required": ["path", "content"]
     }),
     category: "filesystem".into(),
-    cost_estimate: 0.0,
     latency_estimate: 0.0,
     requires_confirmation: true,
     timeout_seconds: 10.0,

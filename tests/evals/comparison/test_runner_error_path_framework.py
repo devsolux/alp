@@ -1,10 +1,9 @@
 """Verify error-path EvalResult propagates framework_name from backend.
 
-Regression test for the bug where _process_one()'s exception fallback
-constructed EvalResult without ``framework=``, causing the dataclass
-default of ``"alp"`` to silently mislabel data from foreign
-backends (hermes, openclaw) when a task errored before reaching the
-happy-path EvalResult construction.
+_process_one()'s exception fallback must construct EvalResult with
+``framework=``; otherwise the dataclass default of ``"alp"`` silently
+mislabels data from foreign backends (hermes, openclaw) when a task errors
+before reaching the happy-path EvalResult construction.
 """
 
 from __future__ import annotations

@@ -2,15 +2,12 @@
 
 from __future__ import annotations
 
-import logging
 from collections.abc import AsyncIterator, Sequence
 from typing import Any
 
 from alp.core.registry import EngineRegistry
 from alp.core.types import Message
 from alp.engine._base import InferenceEngine, messages_to_dicts
-
-logger = logging.getLogger(__name__)
 
 
 @EngineRegistry.register("litellm")
@@ -20,7 +17,7 @@ class LiteLLMEngine(InferenceEngine):
     LiteLLM normalizes all providers (OpenAI, Anthropic, Google, DeepSeek,
     Groq, Together, Fireworks, OpenRouter, Mistral, Cohere, xAI, Perplexity,
     etc.) to OpenAI-format input/output.  Model selection uses LiteLLM's
-    ``provider/model`` convention, e.g. ``anthropic/claude-sonnet-4-20250514``.
+    ``provider/model`` convention, e.g. ``anthropic/claude-sonnet-5-5``.
 
     API keys are read from environment variables following each provider's
     convention (OPENAI_API_KEY, ANTHROPIC_API_KEY, GROQ_API_KEY, etc.).
@@ -90,14 +87,6 @@ class LiteLLMEngine(InferenceEngine):
                 }
                 for tc in choice.message.tool_calls
             ]
-
-        # Cost tracking via litellm's built-in cost calculation
-        try:
-            cost = litellm.completion_cost(completion_response=resp)
-            result["cost_usd"] = cost
-        except Exception as exc:
-            logger.debug("Failed to compute cost for LiteLLM call: %s", exc)
-            result["cost_usd"] = 0.0
 
         return result
 

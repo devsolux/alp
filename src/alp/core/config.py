@@ -291,16 +291,22 @@ def _available_memory_gb(hw: HardwareInfo) -> float:
     return 0.0
 
 
-# Explicit tier table: (max_ram_gb, model_id).
-# Walked in order — first tier where available_gb <= max_ram is chosen.
-# Uses dense Qwen3.5 models at increasing parameter sizes.
+# Explicit tier table: (max_available_gb, model_id), smallest model first.
+# Walked in order — the first tier whose bound is above the usable memory is
+# chosen; at or above the last bound, _MODEL_TIER_FALLBACK. Each bound is the
+# next model's q4 download plus about 4 GB of headroom, the same ladder the
+# desktop app uses (0.8b 4, 2b 6, 4b 8, 9b 12, 27b 24, 35b 32, qwen4 48,
+# 122b 96).
 _MODEL_TIERS = [
+    (6, "qwen3.5:0.8b"),
     (8, "qwen3.5:2b"),
-    (16, "qwen3.5:4b"),
-    (32, "qwen3.5:9b"),
-    (64, "qwen3.5:27b"),
+    (12, "qwen3.5:4b"),
+    (24, "qwen3.5:9b"),
+    (32, "qwen3.8:27b"),
+    (48, "qwen3.6:35b"),
+    (96, "qwen4:35b-a3b"),
 ]
-_MODEL_TIER_FALLBACK = "qwen3.5:27b"
+_MODEL_TIER_FALLBACK = "qwen3.5:122b"
 _LEMONADE_DEFAULT_MODEL = "Qwen3.6-35B-A3B-GGUF"
 
 
@@ -308,7 +314,8 @@ def recommend_model(hw: HardwareInfo, engine: str) -> str:
     """Suggest a default model for the selected engine and hardware.
 
     For Lemonade, prefer the validated Qwen3.6 35B A3B GGUF default.
-    For other local engines, use the generic Qwen3.5 tier mapping.
+    For other local engines, use the Qwen tier ladder; when the engine can't
+    run the tier's model, step down to the largest smaller one it can.
     """
     from alp.intelligence.model_catalog import BUILTIN_MODELS
 
@@ -323,29 +330,19 @@ def recommend_model(hw: HardwareInfo, engine: str) -> str:
     catalog = {spec.model_id: spec for spec in BUILTIN_MODELS}
 
     # Try explicit tier mapping first
-    model_id = _MODEL_TIER_FALLBACK
-    for max_ram, tier_model in _MODEL_TIERS:
-        if available_gb <= max_ram:
-            model_id = tier_model
+    ladder = [tier_model for _, tier_model in _MODEL_TIERS]
+    ladder.append(_MODEL_TIER_FALLBACK)
+    tier = len(ladder) - 1
+    for index, (max_gb, _) in enumerate(_MODEL_TIERS):
+        if available_gb < max_gb:
+            tier = index
             break
 
-    spec = catalog.get(model_id)
-    if spec and engine in spec.supported_engines:
-        return model_id
-
-    # Fallback: scan all Qwen3.5 models for engine compatibility
-    candidates = [
-        s
-        for s in BUILTIN_MODELS
-        if s.provider == "alibaba"
-        and s.model_id.startswith("qwen3.5:")
-        and engine in s.supported_engines
-    ]
-    candidates.sort(key=lambda s: s.parameter_count_b, reverse=True)
-    for s in candidates:
-        estimated_gb = s.parameter_count_b * 0.5 * 1.1
-        if estimated_gb <= available_gb:
-            return s.model_id
+    # Fallback: the largest model at or below the tier the engine can run
+    for model_id in reversed(ladder[: tier + 1]):
+        spec = catalog.get(model_id)
+        if spec and engine in spec.supported_engines:
+            return model_id
 
     return ""
 
@@ -534,7 +531,7 @@ class RoutingLearningConfig:
 class SFTConfig:
     """General-purpose SFT training config. Maps to [learning.intelligence.sft]."""
 
-    model_name: str = "Qwen/Qwen3-1.7B"
+    model_name: str = "Qwen/Qwen3.5-2B"
     max_seq_length: int = 4096
     num_epochs: int = 3
     batch_size: int = 8
@@ -558,7 +555,7 @@ class SFTConfig:
 class GRPOConfig:
     """General-purpose GRPO training config. Maps to [learning.intelligence.grpo]."""
 
-    model_name: str = "Qwen/Qwen3-1.7B"
+    model_name: str = "Qwen/Qwen3.5-2B"
     max_seq_length: int = 4096
     max_response_length: int = 2048
     num_epochs: int = 10
@@ -682,7 +679,7 @@ class AgentLearningConfig:
 
 @dataclass(slots=True)
 class SkillsLearningConfig:
-    """Configuration for the skills learning loop (Plan 2A)."""
+    """Configuration for the skills learning loop."""
 
     auto_optimize: bool = False  # opt in via config
     optimizer: str = "dspy"  # "dspy" or "gepa"
@@ -699,7 +696,7 @@ class MetricsConfig:
 
     accuracy_weight: float = 0.6
     latency_weight: float = 0.2
-    cost_weight: float = 0.1
+    token_weight: float = 0.1
     efficiency_weight: float = 0.1
 
 
@@ -707,7 +704,9 @@ class MetricsConfig:
 class SpecSearchCompositeRewardConfig:
     """Composite reward weights for Intelligence-edit training (paper Eq. 1).
 
-    R(q, y) = alpha * R_acc - beta * E_hat - gamma * L_hat - delta * C_hat
+    R(q, y) = alpha * R_acc - beta * E_hat - gamma * L_hat - delta * T_hat
+
+    E, L and T are energy, latency and token count, z-scored within the batch.
     """
 
     alpha: float = 0.5
@@ -731,12 +730,12 @@ class SpecSearchLearningConfig:
 
     # Per-session bounds (one diagnose/plan/execute pass)
     min_traces: int = 20
-    max_cost_per_session_usd: float = 5.0
+    max_tokens_per_session: int = 1_000_000  # teacher tokens, prompt + completion
     max_tool_calls_per_diagnosis: int = 30
 
     # Multi-session loop (paper Algorithm 1)
     stagnation_k: int = 5
-    max_total_cost_usd: float = 50.0
+    max_total_tokens: int = 10_000_000  # teacher tokens across all sessions
     stagnation_eps: float = 0.001  # gate-score delta below this counts as no progress
 
     # Gate (GateOK predicate)
@@ -995,8 +994,7 @@ class TelemetryConfig:
     """Local telemetry persistence settings.
 
     Off by default. When enabled, per-inference metrics (timing, tokens,
-    cost, energy) go to a SQLite file on this machine; nothing is sent
-    anywhere.
+    energy) go to a SQLite file on this machine; nothing is sent anywhere.
     """
 
     enabled: bool = False
@@ -1435,7 +1433,7 @@ class OptimizeConfig:
     optimizer_provider: str = "anthropic"
     benchmark: str = ""
     max_samples: int = 50
-    judge_model: str = "gpt-5-mini-2025-08-07"
+    judge_model: str = "gpt-6.1-terra"
     db_path: str = field(default_factory=lambda: str(get_config_dir() / "optimize.db"))
 
 
@@ -1734,7 +1732,7 @@ def _apply_toml_section(target: Any, section: dict[str, Any], _path: str = "") -
     a dataclass, including dict entries in lists of dataclasses.  Normalises
     TOML arrays to comma-separated strings for dataclass fields annotated as
     ``str``. Keys with no matching attribute are ignored with a warning so a
-    misspelt or removed setting does not silently change behaviour.
+    misspelt or unsupported setting does not silently change behaviour.
     """
     try:
         type_hints = get_type_hints(type(target))
@@ -1791,8 +1789,8 @@ def _apply_toml_section(target: Any, section: dict[str, Any], _path: str = "") -
 def _parse_mining_section(data: dict) -> MiningConfig | None:
     """Parse the ``[mining]`` TOML section into a ``MiningConfig``.
 
-    Returns None if the section is absent. Resolves the ``submit_target``
-    string into a ``SoloTarget`` or ``PoolTarget`` tagged union.
+    Returns None if the section is absent. ``submit_target`` must be
+    ``"solo"``: shares go to the pearld node in ``extra.pearld_rpc_url``.
     """
     if "mining" not in data:
         return None
@@ -1801,30 +1799,22 @@ def _parse_mining_section(data: dict) -> MiningConfig | None:
     # imports ``HardwareInfo`` from this module at its top level. By the
     # time ``_parse_mining_section`` is called, ``core.config`` is already
     # fully initialized in ``sys.modules``, so the cycle is harmless.
-    from alp.mining._stubs import MiningConfig, PoolTarget, SoloTarget
+    from alp.mining._stubs import MiningConfig, SoloTarget
 
     section = data["mining"]
     extra = section.get("extra", {}) or {}
 
     target_str = section.get("submit_target", "solo")
-    submit_target: Any
-    if target_str == "solo":
-        submit_target = SoloTarget(
-            pearld_rpc_url=extra.get("pearld_rpc_url", "http://localhost:44107")
-        )
-    elif isinstance(target_str, str) and target_str.startswith("pool:"):
-        submit_target = PoolTarget(url=target_str[len("pool:") :])
-    else:
-        raise ValueError(
-            f"[mining].submit_target must be 'solo' or 'pool:<url>', got {target_str!r}"
-        )
+    if target_str != "solo":
+        raise ValueError(f"[mining].submit_target must be 'solo', got {target_str!r}")
+    submit_target = SoloTarget(
+        pearld_rpc_url=extra.get("pearld_rpc_url", "http://localhost:44107")
+    )
 
     return MiningConfig(
         provider=section["provider"],
         wallet_address=section["wallet_address"],
         submit_target=submit_target,
-        fee_bps=int(section.get("fee_bps", 0)),
-        fee_payout_address=section.get("fee_payout_address") or None,
         extra={k: v for k, v in extra.items()},
     )
 
@@ -1924,7 +1914,7 @@ def load_config(path: Path | None = None) -> ALPConfig:
             _user_security_keys.update(f"server.{key}" for key in _server_data)
         apply_security_profile(cfg.security, cfg.server, overrides=_user_security_keys)
 
-        # Mining: dedicated parser for tagged-union submit_target
+        # Mining: dedicated parser for submit_target
         cfg.mining = _parse_mining_section(data)
 
     # Apply profile even without a config file (in case defaults set one)
@@ -2162,10 +2152,10 @@ policy = "heuristic"
 # [learning.metrics]
 # accuracy_weight = 0.6
 # latency_weight = 0.2
-# cost_weight = 0.1
+# token_weight = 0.1
 # efficiency_weight = 0.1
 
-# Local metrics (latency, tokens, cost, energy) in ~/.alp/telemetry.db.
+# Local metrics (latency, tokens, energy) in ~/.alp/telemetry.db.
 # Off by default; nothing leaves this machine. Turn on for the energy
 # dashboard and `alp telemetry stats`.
 [telemetry]

@@ -20,7 +20,6 @@ static SPEC: LazyLock<ToolSpec> = LazyLock::new(|| ToolSpec {
         "required": ["expression"]
     }),
     category: "math".into(),
-    cost_estimate: 0.0,
     latency_estimate: 0.0,
     requires_confirmation: false,
     timeout_seconds: 5.0,

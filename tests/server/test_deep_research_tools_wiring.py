@@ -1,4 +1,4 @@
-"""Test that _build_deep_research_tools works correctly."""
+"""Deep Research gets its knowledge tools on every server path."""
 
 from __future__ import annotations
 
@@ -115,9 +115,9 @@ def test_deep_research_agent_gets_tools(tmp_path: Path) -> None:
     store = KnowledgeStore(str(db_path))
     store.store("test content", source="test", doc_type="note")
 
-    from alp.server.agent_manager_routes import _build_deep_research_tools
+    from alp.agents.tool_resolver import build_deep_research_tools
 
-    tools = _build_deep_research_tools(
+    tools = build_deep_research_tools(
         engine=MagicMock(),
         model="test-model",
         knowledge_db_path=str(db_path),
@@ -135,9 +135,9 @@ def test_deep_research_agent_gets_tools(tmp_path: Path) -> None:
 @pytest.mark.skipif(not HAS_FASTAPI, reason="fastapi not installed")
 def test_deep_research_tools_returns_empty_when_no_db() -> None:
     """When knowledge.db doesn't exist, returns empty list."""
-    from alp.server.agent_manager_routes import _build_deep_research_tools
+    from alp.agents.tool_resolver import build_deep_research_tools
 
-    tools = _build_deep_research_tools(
+    tools = build_deep_research_tools(
         engine=MagicMock(),
         model="test-model",
         knowledge_db_path="/nonexistent/path/knowledge.db",

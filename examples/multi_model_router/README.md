@@ -1,6 +1,6 @@
 # Multi-Model Router
 
-Route queries to the cheapest capable model using ALP's learning/routing
+Route queries to the smallest capable model using ALP's learning/routing
 system. Simple queries go to small fast models; complex code or math queries go
 to larger models.
 
@@ -28,7 +28,7 @@ python examples/multi_model_router/multi_model_router.py \
 # Specify available models explicitly
 python examples/multi_model_router/multi_model_router.py \
     --query "Summarize this paper" \
-    --models "qwen3:0.6b,qwen3:8b,qwen3:32b"
+    --models "qwen3.5:0.8b,qwen3.5:9b,qwen3.6:35b"
 
 # Use bandit (Thompson Sampling) strategy
 python examples/multi_model_router/multi_model_router.py \

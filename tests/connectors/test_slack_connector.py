@@ -171,7 +171,7 @@ def test_sync_yields_documents(
     assert doc_c001.author == "alice@co.com"
     assert doc_c001.content == "Let's discuss the API redesign."
     assert doc_c001.thread_id == "1710500000.000100"
-    # v1 schema fields
+    # Provenance fields
     assert doc_c001.participants == ["alice@co.com"]
     assert doc_c001.participants_raw == ["U001"]
     assert doc_c001.channel == "general"
@@ -398,10 +398,10 @@ def test_end_to_end_ingest_and_search(
     connector,
     tmp_path: Path,
 ) -> None:
-    """Synced Slack messages are searchable via HybridSearch with v1 fields.
+    """Synced Slack messages are searchable via HybridSearch with provenance.
 
     Lexical-only path (no embedder) so this stays a pure unit test — no
-    Ollama daemon needed. Confirms the v1 contract end-to-end: source,
+    Ollama daemon needed. Confirms the provenance contract end-to-end: source,
     namespaced thread_id, channel, participants, and a workspace-qualified
     permalink all survive ingest → store → hit.
     """

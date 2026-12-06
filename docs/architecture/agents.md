@@ -154,7 +154,7 @@ How it works:
 ```python
 from alp.agents.simple import SimpleAgent
 
-agent = SimpleAgent(engine, model="qwen3:8b", bus=bus)
+agent = SimpleAgent(engine, model="qwen3.5:9b", bus=bus)
 result = agent.run("What is the capital of France?")
 print(result.content)  # "The capital of France is Paris."
 ```
@@ -200,7 +200,7 @@ from alp.tools.think import ThinkTool
 
 agent = OrchestratorAgent(
     engine,
-    model="qwen3:8b",
+    model="qwen3.5:9b",
     tools=[CalculatorTool(), ThinkTool()],
     bus=bus,
     max_turns=10,
@@ -244,7 +244,7 @@ from alp.agents.native_react import NativeReActAgent
 
 agent = NativeReActAgent(
     engine,
-    model="qwen3:8b",
+    model="qwen3.5:9b",
     tools=[CalculatorTool(), ThinkTool()],
     max_turns=10,
 )
@@ -273,7 +273,7 @@ from alp.agents.native_openhands import NativeOpenHandsAgent
 
 agent = NativeOpenHandsAgent(
     engine,
-    model="qwen3:8b",
+    model="qwen3.5:9b",
     tools=[CalculatorTool(), WebSearchTool()],
     max_turns=3,
     max_tokens=2048,
@@ -325,9 +325,9 @@ from alp.agents.rlm import RLMAgent
 
 agent = RLMAgent(
     engine,
-    model="qwen3:8b",
+    model="qwen3.5:9b",
     max_turns=10,
-    sub_model="qwen3:1.7b",  # smaller model for sub-queries
+    sub_model="qwen3.5:2b",  # smaller model for sub-queries
     sub_temperature=0.3,
 )
 result = agent.run("Summarize this document", context=ctx)
@@ -354,7 +354,7 @@ from alp.agents.openhands import OpenHandsAgent
 
 agent = OpenHandsAgent(
     engine,
-    model="gpt-4",
+    model="gpt-6.2-sol",
     workspace="/path/to/project",
     api_key="sk-...",
 )
@@ -441,7 +441,7 @@ runner = ContainerRunner(
     runtime="docker",
 )
 # Wrap any BaseAgent
-inner = SimpleAgent(engine, model="qwen3:8b")
+inner = SimpleAgent(engine, model="qwen3.5:9b")
 sandboxed = SandboxedAgent(
     agent=inner,
     runner=runner,

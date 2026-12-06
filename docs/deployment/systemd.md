@@ -115,7 +115,7 @@ ExecStart=/opt/alp/.venv/bin/alp serve --host 127.0.0.1 --port 9000
 Pass additional flags to `alp serve`:
 
 ```ini
-ExecStart=/opt/alp/.venv/bin/alp serve --host 0.0.0.0 --port 8000 --engine ollama --model qwen3:8b
+ExecStart=/opt/alp/.venv/bin/alp serve --host 0.0.0.0 --port 8000 --engine ollama --model qwen3.5:9b
 ```
 
 ### Adding Environment Variables

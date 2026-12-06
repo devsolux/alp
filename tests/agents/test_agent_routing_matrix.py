@@ -132,7 +132,7 @@ def test_agent_id(agent_key, expected_id):
 
 
 @pytest.mark.parametrize("agent_key", _ALL_AGENTS)
-@pytest.mark.parametrize("model", ["qwen3:8b", "llama3:70b", "gpt-oss:120b"])
+@pytest.mark.parametrize("model", ["qwen3.5:9b", "llama3:70b", "gpt-oss:120b"])
 def test_model_passthrough(agent_key, model):
     """Each agent passes the model name through to the engine."""
     engine = _make_mock_engine(AGENT_RESPONSES[agent_key])

@@ -442,7 +442,7 @@ class ToolUsingAgent(BaseAgent):
         from alp.tools._stubs import ToolExecutor
 
         self._tools = tools or []
-        # Plan 2B I3: store optimized few-shot examples for agents to inject
+        # Store optimized few-shot examples for agents to inject
         # into their own system prompt templates as appropriate.
         self._skill_few_shot_examples = list(skill_few_shot_examples or [])
         _aid = agent_id or getattr(self, "agent_id", "")

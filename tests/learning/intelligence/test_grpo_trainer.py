@@ -10,7 +10,7 @@ class TestGRPOConfig:
         from alp.core.config import GRPOConfig
 
         cfg = GRPOConfig()
-        assert cfg.model_name == "Qwen/Qwen3-1.7B"
+        assert cfg.model_name == "Qwen/Qwen3.5-2B"
         assert cfg.num_samples_per_prompt == 8
         assert cfg.kl_coef == 0.0001
         assert cfg.clip_ratio == 0.2

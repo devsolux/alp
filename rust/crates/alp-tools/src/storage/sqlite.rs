@@ -412,8 +412,8 @@ mod tests {
 
         // A query containing an internal apostrophe must not break FTS5's
         // MATCH syntax (an unescaped `'` is a string delimiter in FTS5's
-        // query grammar), which previously caused this to silently return
-        // zero results instead of matching or erroring.
+        // query grammar) and silently return zero results instead of
+        // matching or erroring.
         let multi_word = mem.retrieve("what is the user's name", 5).unwrap();
         assert!(
             !multi_word.is_empty(),
@@ -450,7 +450,7 @@ mod tests {
     fn test_sqlite_uses_wal_journal_mode_and_longer_busy_timeout() {
         // Regression for #756: without WAL mode, memory.db runs in
         // rollback-journal mode where any concurrent writer blocks all
-        // readers, and rusqlite's default 5s busy_timeout was too short
+        // readers, and rusqlite's default 5s busy_timeout is too short
         // under realistic contention.
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("memory.db");

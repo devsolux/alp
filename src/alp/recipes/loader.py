@@ -76,7 +76,7 @@ class Recipe:
     # Security
     required_capabilities: list[str] = field(default_factory=list)
 
-    # Raw TOML data for forward-compat
+    # Raw TOML data, for keys this dataclass does not model
     raw: dict[str, Any] = field(default_factory=dict)
 
     # ------------------------------------------------------------------ #

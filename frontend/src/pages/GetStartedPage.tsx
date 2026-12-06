@@ -340,7 +340,7 @@ function SelfHostedView() {
           <p className="text-xs text-fg-2">{t('Launch the API server to get the full UI in your browser:')}</p>
           <CodeBlock code={"git clone https://github.com/devsolux/alp.git\ncd alp\nuv sync --extra desktop\nalp serve --port 8000"} label={t('Copy server commands')} />
           <p className="text-xs text-fg-2">
-            {t('The chat, dashboard, energy profiling, and cost comparison all run locally on your machine.')}
+            {t('The chat, dashboard, energy profiling, and token counts all run locally on your machine.')}
           </p>
         </Section>
 

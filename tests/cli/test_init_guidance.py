@@ -53,8 +53,8 @@ class TestNextStepsOllama:
         assert "alp doctor" in text
 
     def test_next_steps_ollama_with_model(self) -> None:
-        text = _next_steps_text("ollama", "qwen3.5:27b")
-        assert "ollama pull qwen3.5:27b" in text
+        text = _next_steps_text("ollama", "qwen3.8:27b")
+        assert "ollama pull qwen3.8:27b" in text
 
     def test_next_steps_ollama_default_model(self) -> None:
         text = _next_steps_text("ollama")

@@ -166,7 +166,7 @@ class IngestionPipeline:
             if doc.doc_id in seen_doc_ids:
                 continue
 
-            # Compute v1 provenance fields once per document.
+            # Compute provenance fields once per document.
             namespaced_thread = _namespace_thread_id(doc.source, doc.thread_id)
             source_id = _derive_source_id(doc)
             ingest_epoch = time.time()

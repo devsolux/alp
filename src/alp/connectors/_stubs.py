@@ -28,10 +28,10 @@ class Document:
 
     All connectors normalize their output to this format before ingestion.
 
-    v1 schema fields (``source_id``, ``participants_raw``, ``channel``) default
-    to empty so existing connectors compile without modification; new
-    connectors should populate them. The pipeline derives ``source_id`` from
-    ``doc_id`` by stripping the ``{source}:`` prefix when not set explicitly.
+    Provenance fields (``source_id``, ``participants_raw``, ``channel``)
+    default to empty; connectors should populate them. The pipeline derives
+    ``source_id`` from ``doc_id`` by stripping the ``{source}:`` prefix when
+    not set explicitly.
     """
 
     doc_id: str

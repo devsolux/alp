@@ -11,33 +11,59 @@ from pathlib import Path
 from typing import Any
 
 from alp.core.events import Event, EventBus, EventType
-from alp.core.sqlite_migrations import (
-    Migration,
-    add_columns,
-    execute_all,
-    migrate,
-)
+from alp.core.sqlite_migrations import Migration, execute_all, migrate
 from alp.core.types import TelemetryRecord
 
 logger = logging.getLogger(__name__)
 
-# The original table. Later columns arrive through ``MIGRATIONS``.
 _CREATE_TABLE = """\
 CREATE TABLE IF NOT EXISTS telemetry (
-    id              INTEGER PRIMARY KEY AUTOINCREMENT,
-    timestamp       REAL    NOT NULL,
-    model_id        TEXT    NOT NULL,
-    engine          TEXT    NOT NULL DEFAULT '',
-    agent           TEXT    NOT NULL DEFAULT '',
-    prompt_tokens   INTEGER NOT NULL DEFAULT 0,
-    completion_tokens INTEGER NOT NULL DEFAULT 0,
-    total_tokens    INTEGER NOT NULL DEFAULT 0,
-    latency_seconds REAL    NOT NULL DEFAULT 0.0,
-    ttft            REAL    NOT NULL DEFAULT 0.0,
-    cost_usd        REAL    NOT NULL DEFAULT 0.0,
-    energy_joules   REAL    NOT NULL DEFAULT 0.0,
-    power_watts     REAL    NOT NULL DEFAULT 0.0,
-    metadata        TEXT    NOT NULL DEFAULT '{}'
+    id                      INTEGER PRIMARY KEY AUTOINCREMENT,
+    timestamp               REAL    NOT NULL,
+    model_id                TEXT    NOT NULL,
+    engine                  TEXT    NOT NULL DEFAULT '',
+    agent                   TEXT    NOT NULL DEFAULT '',
+    prompt_tokens           INTEGER NOT NULL DEFAULT 0,
+    prompt_tokens_evaluated INTEGER NOT NULL DEFAULT 0,
+    completion_tokens       INTEGER NOT NULL DEFAULT 0,
+    total_tokens            INTEGER NOT NULL DEFAULT 0,
+    latency_seconds         REAL    NOT NULL DEFAULT 0.0,
+    ttft                    REAL    NOT NULL DEFAULT 0.0,
+    energy_joules           REAL    NOT NULL DEFAULT 0.0,
+    power_watts             REAL    NOT NULL DEFAULT 0.0,
+    gpu_utilization_pct     REAL    NOT NULL DEFAULT 0.0,
+    gpu_memory_used_gb      REAL    NOT NULL DEFAULT 0.0,
+    gpu_temperature_c       REAL    NOT NULL DEFAULT 0.0,
+    throughput_tok_per_sec  REAL    NOT NULL DEFAULT 0.0,
+    prefill_latency_seconds REAL    NOT NULL DEFAULT 0.0,
+    decode_latency_seconds  REAL    NOT NULL DEFAULT 0.0,
+    energy_method           TEXT    NOT NULL DEFAULT '',
+    energy_vendor           TEXT    NOT NULL DEFAULT '',
+    batch_id                TEXT    NOT NULL DEFAULT '',
+    is_warmup               INTEGER NOT NULL DEFAULT 0,
+    cpu_energy_joules       REAL    NOT NULL DEFAULT 0.0,
+    gpu_energy_joules       REAL    NOT NULL DEFAULT 0.0,
+    dram_energy_joules      REAL    NOT NULL DEFAULT 0.0,
+    ane_energy_joules       REAL    NOT NULL DEFAULT 0.0,
+    soc_energy_joules       REAL    NOT NULL DEFAULT 0.0,
+    -- Rail set the derived per-token and per-watt columns were computed
+    -- from: 'soc' on Apple Silicon, 'gpu' elsewhere, '' when no energy
+    -- was measured.
+    energy_basis            TEXT    NOT NULL DEFAULT '',
+    tokens_per_joule        REAL    NOT NULL DEFAULT 0.0,
+    energy_per_output_token_joules REAL NOT NULL DEFAULT 0.0,
+    throughput_per_watt     REAL    NOT NULL DEFAULT 0.0,
+    prefill_energy_joules   REAL    NOT NULL DEFAULT 0.0,
+    decode_energy_joules    REAL    NOT NULL DEFAULT 0.0,
+    mean_itl_ms             REAL    NOT NULL DEFAULT 0.0,
+    median_itl_ms           REAL    NOT NULL DEFAULT 0.0,
+    p90_itl_ms              REAL    NOT NULL DEFAULT 0.0,
+    p95_itl_ms              REAL    NOT NULL DEFAULT 0.0,
+    p99_itl_ms              REAL    NOT NULL DEFAULT 0.0,
+    std_itl_ms              REAL    NOT NULL DEFAULT 0.0,
+    is_streaming            INTEGER NOT NULL DEFAULT 0,
+    mining_session_id       TEXT,
+    metadata                TEXT    NOT NULL DEFAULT '{}'
 );
 """
 
@@ -52,9 +78,7 @@ CREATE TABLE IF NOT EXISTS mining_stats (
     hashrate REAL NOT NULL DEFAULT 0,
     uptime_seconds REAL NOT NULL DEFAULT 0,
     last_share_at REAL,
-    last_error TEXT,
-    payout_target TEXT NOT NULL DEFAULT 'solo',
-    fees_owed INTEGER NOT NULL DEFAULT 0
+    last_error TEXT
 );
 """
 
@@ -62,7 +86,7 @@ _INSERT = """\
 INSERT INTO telemetry (
     timestamp, model_id, engine, agent,
     prompt_tokens, prompt_tokens_evaluated, completion_tokens, total_tokens,
-    latency_seconds, ttft, cost_usd, energy_joules, power_watts,
+    latency_seconds, ttft, energy_joules, power_watts,
     gpu_utilization_pct, gpu_memory_used_gb, gpu_temperature_c,
     throughput_tok_per_sec, prefill_latency_seconds, decode_latency_seconds,
     energy_method, energy_vendor, batch_id, is_warmup,
@@ -73,7 +97,6 @@ INSERT INTO telemetry (
     prefill_energy_joules, decode_energy_joules,
     mean_itl_ms, median_itl_ms, p90_itl_ms, p95_itl_ms, p99_itl_ms, std_itl_ms,
     is_streaming,
-    token_counting_version,
     mining_session_id,
     metadata
 ) VALUES (
@@ -81,57 +104,16 @@ INSERT INTO telemetry (
     ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
     ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
     ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-    ?, ?, ?, ?
+    ?, ?
 )
 """
 
 _INSERT_MINING = """\
 INSERT INTO mining_stats (
     recorded_at, provider_id, shares_submitted, shares_accepted, blocks_found,
-    hashrate, uptime_seconds, last_share_at, last_error, payout_target, fees_owed
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    hashrate, uptime_seconds, last_share_at, last_error
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 """
-
-# Hardware, energy, latency-distribution and methodology columns.
-_MIGRATE_COLUMNS = (
-    ("gpu_utilization_pct", "REAL NOT NULL DEFAULT 0.0"),
-    ("gpu_memory_used_gb", "REAL NOT NULL DEFAULT 0.0"),
-    ("gpu_temperature_c", "REAL NOT NULL DEFAULT 0.0"),
-    ("throughput_tok_per_sec", "REAL NOT NULL DEFAULT 0.0"),
-    ("prefill_latency_seconds", "REAL NOT NULL DEFAULT 0.0"),
-    ("decode_latency_seconds", "REAL NOT NULL DEFAULT 0.0"),
-    ("energy_method", "TEXT NOT NULL DEFAULT ''"),
-    ("energy_vendor", "TEXT NOT NULL DEFAULT ''"),
-    ("batch_id", "TEXT NOT NULL DEFAULT ''"),
-    ("is_warmup", "INTEGER NOT NULL DEFAULT 0"),
-    ("cpu_energy_joules", "REAL NOT NULL DEFAULT 0.0"),
-    ("gpu_energy_joules", "REAL NOT NULL DEFAULT 0.0"),
-    ("dram_energy_joules", "REAL NOT NULL DEFAULT 0.0"),
-    ("ane_energy_joules", "REAL NOT NULL DEFAULT 0.0"),
-    ("soc_energy_joules", "REAL NOT NULL DEFAULT 0.0"),
-    # Rail set the derived per-token/per-watt columns were computed from:
-    # 'soc' on Apple Silicon, 'gpu' elsewhere. '' on rows written before the
-    # column existed, which are GPU-basis by construction.
-    ("energy_basis", "TEXT NOT NULL DEFAULT ''"),
-    ("tokens_per_joule", "REAL NOT NULL DEFAULT 0.0"),
-    ("energy_per_output_token_joules", "REAL NOT NULL DEFAULT 0.0"),
-    ("throughput_per_watt", "REAL NOT NULL DEFAULT 0.0"),
-    ("prefill_energy_joules", "REAL NOT NULL DEFAULT 0.0"),
-    ("decode_energy_joules", "REAL NOT NULL DEFAULT 0.0"),
-    ("mean_itl_ms", "REAL NOT NULL DEFAULT 0.0"),
-    ("median_itl_ms", "REAL NOT NULL DEFAULT 0.0"),
-    ("p90_itl_ms", "REAL NOT NULL DEFAULT 0.0"),
-    ("p95_itl_ms", "REAL NOT NULL DEFAULT 0.0"),
-    ("p99_itl_ms", "REAL NOT NULL DEFAULT 0.0"),
-    ("std_itl_ms", "REAL NOT NULL DEFAULT 0.0"),
-    ("is_streaming", "INTEGER NOT NULL DEFAULT 0"),
-    ("prompt_tokens_evaluated", "INTEGER NOT NULL DEFAULT 0"),
-    # `token_counting_version` is nullable on purpose. The savings summary
-    # leaves out rows without the current version (NULL or another method),
-    # so per-token efficiency sums never mix counting methods.
-    ("token_counting_version", "INTEGER"),
-    ("mining_session_id", "TEXT"),
-)
 
 # Schema history, oldest first. Append new steps; never edit released ones
 # (see alp.core.sqlite_migrations).
@@ -140,11 +122,6 @@ MIGRATIONS = (
         1,
         "telemetry and mining_stats tables",
         execute_all(_CREATE_TABLE, _CREATE_MINING_STATS_TABLE),
-    ),
-    Migration(
-        2,
-        "hardware, energy, latency-distribution and methodology columns",
-        add_columns("telemetry", _MIGRATE_COLUMNS),
     ),
 )
 
@@ -232,7 +209,6 @@ class TelemetryStore:
             rec.total_tokens,
             rec.latency_seconds,
             rec.ttft,
-            rec.cost_usd,
             rec.energy_joules,
             rec.power_watts,
             rec.gpu_utilization_pct,
@@ -263,7 +239,6 @@ class TelemetryStore:
             rec.p99_itl_ms,
             rec.std_itl_ms,
             1 if rec.is_streaming else 0,
-            rec.token_counting_version,
             rec.mining_session_id,
             json.dumps(rec.metadata),
         )
@@ -289,8 +264,6 @@ class TelemetryStore:
             stats.uptime_seconds,
             stats.last_share_at,
             stats.last_error,
-            stats.payout_target,
-            stats.fees_owed,
         )
         with self._lock:
             if self._closed:

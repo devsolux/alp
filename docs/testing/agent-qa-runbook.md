@@ -6,7 +6,7 @@ Manual testing scenarios for persistent agents in the CLI and desktop app.
 
 | Prerequisite | Command / Check |
 |---|---|
-| Ollama running with model | `ollama list` shows `qwen3:8b` |
+| Ollama running with model | `ollama list` shows `qwen3.5:9b` |
 | ALP initialized | `uv run alp doctor` all green |
 | Rust extension built | `uv run maturin develop -m rust/crates/alp-python/Cargo.toml` |
 | Desktop app running | `uv run alp serve` + `cd frontend && npm run dev` |
@@ -25,10 +25,10 @@ Manual testing scenarios for persistent agents in the CLI and desktop app.
 | 2 | Manual run | `alp agents run <id>` | Output shows reasoning + tool calls, status -> idle | [ ] |
 | 3 | Immediate ask | `alp agents ask <id> "summarize recent AI news"` | Synchronous response in terminal | [ ] |
 | 4 | Queued instruct | `alp agents instruct <id> "focus on diffusion"`, then `alp agents run <id>` | Queued -> delivered, response in `alp agents messages <id>` | [ ] |
-| 5 | Status check | `alp agents status` after 3+ runs | total_runs, total_cost, last_run_at populated | [ ] |
+| 5 | Status check | `alp agents status` after 3+ runs | total_runs, Tokens (used/budget), last_run_at populated | [ ] |
 | 6 | Pause/resume | `alp agents pause <id>`, verify skipped, `alp agents resume <id>`, verify fires | Status toggles correctly | [ ] |
 | 7 | Daemon scheduling | `alp agents daemon` with interval agent (60s) | 3+ ticks fire on schedule, memory accumulates | [ ] |
-| 8 | Budget exhaustion | Set max_cost=0.001, run until exceeded | Status becomes budget_exceeded | [ ] |
+| 8 | Budget exhaustion | Set a token budget of 1000 (`max_total_tokens`), run until exceeded | Status becomes budget_exceeded | [ ] |
 | 9 | Error recovery | Kill Ollama mid-tick, then `alp agents recover <id>` | Error -> recover -> idle with checkpoint | [ ] |
 | 10 | Channel binding | `alp agents bind <id> --slack #test`, run tick | Agent sends to Slack | [ ] |
 | 11 | Multi-agent | Launch 3 agents, different intervals, run daemon | All fire independently | [ ] |

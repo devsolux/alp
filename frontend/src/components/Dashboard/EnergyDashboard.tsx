@@ -11,6 +11,7 @@ import {
   ResponsiveContainer,
 } from 'recharts';
 import { Zap, Activity, Thermometer, Hash, Gauge } from 'lucide-react';
+import { formatTokenCount } from '@/lib/format';
 import { fetchEnergy, fetchTelemetry } from '../../lib/api';
 import { useAppStore } from '../../lib/store';
 
@@ -183,7 +184,7 @@ export function serverUnreachable(results: readonly PromiseSettledResult<unknown
 export function EnergyDashboard() {
   const t = useTranslation();
   const locale = useLocale();
-  const savings = useAppStore((s) => s.savings);
+  const usage = useAppStore((s) => s.usage);
   const [energy, setEnergy] = useState<EnergyData | null>(null);
   const [telemetry, setTelemetry] = useState<TelemetryStats | null>(null);
   const [samples, setSamples] = useState<EnergySample[]>([]);
@@ -256,7 +257,7 @@ export function EnergyDashboard() {
         <StatCard
           icon={Hash}
           label={t('Total Requests')}
-          value={new Intl.NumberFormat(locale).format(savings?.total_calls ?? telemetry?.total_requests ?? 0)}
+          value={new Intl.NumberFormat(locale).format(usage?.total_calls ?? telemetry?.total_requests ?? 0)}
         />
         <StatCard
           icon={Gauge}
@@ -266,16 +267,11 @@ export function EnergyDashboard() {
         <StatCard
           icon={Hash}
           label={t('Tokens Processed')}
-          value={formatCompact(savings?.total_tokens ?? telemetry?.total_tokens ?? 0, locale)}
+          value={formatTokenCount(usage?.total_tokens ?? telemetry?.total_tokens ?? 0, locale)}
         />
       </dl>
 
       <PowerChart samples={samples} />
     </section>
   );
-}
-
-/** A count in the interface language's short form: 12.3K, 12,3 тыс., 12,3 k. */
-export function formatCompact(n: number, locale: Locale): string {
-  return new Intl.NumberFormat(locale, { notation: 'compact', maximumFractionDigits: 1 }).format(n);
 }

@@ -21,7 +21,7 @@ from alp.learning.spec_search.multi_session import (
 
 def _session(
     score: float,
-    cost: float = 0.1,
+    tokens: int = 1_000,
     status: SessionStatus = SessionStatus.COMPLETED,
     error: str | None = None,
 ) -> LearningSession:
@@ -49,7 +49,7 @@ def _session(
             elapsed_seconds=1.0,
         ),
         git_checkpoint_pre="sha-pre",
-        teacher_cost_usd=cost,
+        teacher_tokens=tokens,
         error=error,
     )
 
@@ -68,7 +68,7 @@ class TestSpecSearchLoop:
 
     def test_validates_budget(self) -> None:
         with pytest.raises(ValueError):
-            SpecSearchLoop(MagicMock(), max_total_cost_usd=0)
+            SpecSearchLoop(MagicMock(), max_total_tokens=0)
 
     def test_stops_after_k_sessions_without_improvement(self) -> None:
         # First session improves to 0.6; next 3 do not improve. With k=3
@@ -81,7 +81,7 @@ class TestSpecSearchLoop:
                 _session(0.6),
             ]
         )
-        loop = SpecSearchLoop(orch, stagnation_k=3, max_total_cost_usd=10.0)
+        loop = SpecSearchLoop(orch, stagnation_k=3, max_total_tokens=100_000)
         result = loop.run()
         assert result.stop_reason == "stagnation"
         assert len(result.sessions) == 4
@@ -91,14 +91,14 @@ class TestSpecSearchLoop:
         # Sessions improve each time; loop only stops when budget hits.
         orch = _orch_yielding(
             [
-                _session(0.5, cost=2.0),
-                _session(0.6, cost=2.0),
-                _session(0.7, cost=2.0),
-                _session(0.8, cost=2.0),  # cumulative = 8.0
-                _session(0.9, cost=3.0),  # cumulative = 11.0 -> over budget
+                _session(0.5, tokens=20_000),
+                _session(0.6, tokens=20_000),
+                _session(0.7, tokens=20_000),
+                _session(0.8, tokens=20_000),  # cumulative = 80,000
+                _session(0.9, tokens=30_000),  # cumulative = 110,000 -> over budget
             ]
         )
-        loop = SpecSearchLoop(orch, stagnation_k=10, max_total_cost_usd=10.0)
+        loop = SpecSearchLoop(orch, stagnation_k=10, max_total_tokens=100_000)
         result = loop.run()
         assert result.stop_reason == "budget"
         assert len(result.sessions) == 5
@@ -111,22 +111,22 @@ class TestSpecSearchLoop:
                 _session(0.0, status=SessionStatus.FAILED, error="crash"),
             ]
         )
-        loop = SpecSearchLoop(orch, stagnation_k=5, max_total_cost_usd=10.0)
+        loop = SpecSearchLoop(orch, stagnation_k=5, max_total_tokens=100_000)
         result = loop.run()
         assert result.stop_reason == "failed"
         assert len(result.sessions) == 2
 
-    def test_total_cost_accumulates(self) -> None:
+    def test_total_tokens_accumulate(self) -> None:
         orch = _orch_yielding(
             [
-                _session(0.5, cost=1.0),
-                _session(0.5, cost=2.0),
-                _session(0.5, cost=3.0),
+                _session(0.5, tokens=10_000),
+                _session(0.5, tokens=20_000),
+                _session(0.5, tokens=30_000),
             ]
         )
-        loop = SpecSearchLoop(orch, stagnation_k=2, max_total_cost_usd=100.0)
+        loop = SpecSearchLoop(orch, stagnation_k=2, max_total_tokens=1_000_000)
         result = loop.run()
-        assert result.total_cost_usd == pytest.approx(6.0)
+        assert result.total_tokens == 60_000
 
     def test_eps_threshold_filters_noise(self) -> None:
         # Improvement smaller than stagnation_eps does not reset the streak.
@@ -138,7 +138,7 @@ class TestSpecSearchLoop:
             ]
         )
         loop = SpecSearchLoop(
-            orch, stagnation_k=2, stagnation_eps=0.001, max_total_cost_usd=10.0
+            orch, stagnation_k=2, stagnation_eps=0.001, max_total_tokens=100_000
         )
         result = loop.run()
         assert result.stop_reason == "stagnation"

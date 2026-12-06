@@ -322,8 +322,8 @@ class TelegramChannel(BaseChannel):
         """Own PTB's lifecycle so no stop can disappear inside run_polling.
 
         ``Application.run_polling`` checks its private stop marker before
-        ``Updater.start_polling`` but not after it. A disconnect in that await
-        therefore used to be lost and the subsequent ``run_forever`` stranded
+        ``Updater.start_polling`` but not after it, so a disconnect in that
+        await would be lost and the subsequent ``run_forever`` would strand
         the thread. Explicit boundaries make the shared stop request durable.
         """
         updater = getattr(app, "updater", None)

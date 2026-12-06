@@ -274,8 +274,8 @@ __all__ = ["TestCheckSsrf", "TestCheckSsrfPythonFallback", "TestIsPrivateIp"]
 
 
 class TestReservedRanges:
-    """Ranges that are not routable public space but were missing from the
-    block list. Notably 100.64.0.0/10 holds Alibaba's metadata service, which
+    """Ranges that are not routable public space must be on the block list.
+    Notably 100.64.0.0/10 holds Alibaba's metadata service, which
     _BLOCKED_HOSTS only catches when written as a literal."""
 
     def test_cgnat_range_is_private(self):

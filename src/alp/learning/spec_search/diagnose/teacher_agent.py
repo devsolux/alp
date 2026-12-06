@@ -8,10 +8,8 @@ The teacher:
 - Uses a frontier model (default ``claude-opus-4-6``) regardless of the
   user's local intelligence config.
 - Has its own tool set (diagnostic tools) that user agents do not have.
-- Tracks cost and stops when the budget is exhausted.
+- Counts the tokens it uses and stops when the token budget is exhausted.
 - Logs every tool call to a list of ``ToolCallRecord``.
-
-See spec §5.1.
 """
 
 from __future__ import annotations
@@ -23,6 +21,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
+from alp.core.formatting import format_tokens
 from alp.core.types import Message, Role, ToolCall
 from alp.learning.spec_search.diagnose.types import (
     DiagnosticTool,
@@ -38,7 +37,6 @@ class TeacherAgentResult:
 
     content: str
     turns: int
-    total_cost_usd: float
     total_tokens: int
     tool_call_records: list[ToolCallRecord] = field(default_factory=list)
 
@@ -56,8 +54,11 @@ class TeacherAgent:
         Diagnostic tools exposed to the teacher.
     max_turns :
         Maximum number of generate() calls before stopping.
-    max_cost_usd :
-        Maximum accumulated cost before stopping.
+    token_budget :
+        Maximum accumulated tokens (prompt + completion, as the engine
+        reports them) before stopping.
+    max_tokens :
+        Maximum completion tokens per ``generate()`` call.
     """
 
     def __init__(
@@ -66,7 +67,7 @@ class TeacherAgent:
         model: str,
         tools: list[DiagnosticTool],
         max_turns: int = 30,
-        max_cost_usd: float = 5.0,
+        token_budget: int = 1_000_000,
         max_tokens: int = 8192,
     ) -> None:
         self._engine = engine
@@ -74,7 +75,7 @@ class TeacherAgent:
         self._tools = {t.name: t for t in tools}
         self._tool_specs = [t.to_openai_function() for t in tools]
         self._max_turns = max_turns
-        self._max_cost_usd = max_cost_usd
+        self._token_budget = token_budget
         self._max_tokens = max_tokens
 
     def run(
@@ -95,14 +96,13 @@ class TeacherAgent:
         Returns
         -------
         TeacherAgentResult
-            The teacher's final content, cost, and tool call records.
+            The teacher's final content, token count, and tool call records.
         """
         messages: list[Message] = []
         if system_prompt:
             messages.append(Message(role=Role.SYSTEM, content=system_prompt))
         messages.append(Message(role=Role.USER, content=user_prompt))
 
-        total_cost = 0.0
         total_tokens = 0
         tool_call_records: list[ToolCallRecord] = []
         final_content = ""
@@ -119,21 +119,20 @@ class TeacherAgent:
             # here closes that hole.
             #
             # Note: a single turn that ITSELF exceeds the remaining budget
-            # still overshoots. With Opus + ~8k max_tokens + growing input
-            # context, a late-in-conversation final turn can cost $2-4. To
-            # bound this further, lower `max_turns` (caps context growth)
-            # or lower `max_cost_usd` in the config.
-            if total_cost >= self._max_cost_usd:
+            # still overshoots. With ~8k max_tokens and a growing input
+            # context, a late-in-conversation final turn can use 100K+
+            # tokens. To bound this further, lower `max_turns` (caps context
+            # growth) or lower `max_tokens_per_session` in the config.
+            if total_tokens >= self._token_budget:
                 logger.warning(
-                    "Teacher budget exceeded before turn %d: $%.2f >= $%.2f",
+                    "Teacher token budget exceeded before turn %d: %s >= %s",
                     turn,
-                    total_cost,
-                    self._max_cost_usd,
+                    format_tokens(total_tokens),
+                    format_tokens(self._token_budget),
                 )
                 return TeacherAgentResult(
                     content=final_content,
                     turns=turn - 1,
-                    total_cost_usd=total_cost,
                     total_tokens=total_tokens,
                     tool_call_records=tool_call_records,
                 )
@@ -145,8 +144,6 @@ class TeacherAgent:
                 **gen_kwargs,
             )
 
-            cost = result.get("cost_usd", 0.0)
-            total_cost += cost
             usage = result.get("usage", {})
             total_tokens += usage.get("total_tokens", 0)
 
@@ -158,7 +155,6 @@ class TeacherAgent:
                 return TeacherAgentResult(
                     content=final_content,
                     turns=turn,
-                    total_cost_usd=total_cost,
                     total_tokens=total_tokens,
                     tool_call_records=tool_call_records,
                 )
@@ -228,7 +224,6 @@ class TeacherAgent:
                         args=tc_args,
                         result=tool_result[:8000],  # Shorter cap for audit log
                         latency_ms=elapsed_ms,
-                        cost_usd=0.0,  # Tool calls themselves are free
                     )
                 )
 
@@ -242,18 +237,17 @@ class TeacherAgent:
                     )
                 )
 
-            # Check cost budget
-            if total_cost >= self._max_cost_usd:
+            # Check the token budget
+            if total_tokens >= self._token_budget:
                 logger.warning(
-                    "Teacher cost budget exceeded: $%.2f >= $%.2f",
-                    total_cost,
-                    self._max_cost_usd,
+                    "Teacher token budget exceeded: %s >= %s",
+                    format_tokens(total_tokens),
+                    format_tokens(self._token_budget),
                 )
                 final_content = content
                 return TeacherAgentResult(
                     content=final_content,
                     turns=turn,
-                    total_cost_usd=total_cost,
                     total_tokens=total_tokens,
                     tool_call_records=tool_call_records,
                 )
@@ -263,7 +257,6 @@ class TeacherAgent:
         return TeacherAgentResult(
             content=final_content,
             turns=self._max_turns,
-            total_cost_usd=total_cost,
             total_tokens=total_tokens,
             tool_call_records=tool_call_records,
         )

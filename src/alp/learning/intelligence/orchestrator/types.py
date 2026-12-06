@@ -131,9 +131,6 @@ class OrchestratorObservation:
     latency_seconds: float = 0.0
     """Latency in seconds."""
 
-    cost_usd: float = 0.0
-    """Cost in USD."""
-
     energy_joules: float = 0.0
     """Energy consumed in joules."""
 
@@ -182,7 +179,6 @@ class Episode:
 
     # Aggregate metrics
     total_energy_joules: float = 0.0
-    total_cost_usd: float = 0.0
     total_latency_seconds: float = 0.0
     total_tokens: int = 0
     max_power_watts: float = 0.0
@@ -202,7 +198,6 @@ class Episode:
 
         self.total_energy_joules += observation.energy_joules
         self.total_latency_seconds += observation.latency_seconds
-        self.total_cost_usd += observation.cost_usd
         self.total_tokens += observation.tokens
         self.max_power_watts = max(self.max_power_watts, observation.power_watts)
 
@@ -239,7 +234,7 @@ class Episode:
                     "observation": step.observation.content[:200],
                     "energy_joules": step.observation.energy_joules,
                     "latency_seconds": step.observation.latency_seconds,
-                    "cost_usd": step.observation.cost_usd,
+                    "tokens": step.observation.tokens,
                 }
                 for step in self.steps
             ],
@@ -248,7 +243,6 @@ class Episode:
             "correct": self.correct,
             "total_energy_joules": self.total_energy_joules,
             "total_latency_seconds": self.total_latency_seconds,
-            "total_cost_usd": self.total_cost_usd,
             "total_tokens": self.total_tokens,
             "num_turns": self.num_turns(),
             "ipj": self.compute_ipj(),

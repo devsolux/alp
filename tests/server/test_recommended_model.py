@@ -36,7 +36,7 @@ def test_recommended_model_filters_cloud():
     """Cloud models should be excluded from recommendation."""
     from alp.server.agent_manager_routes import _pick_recommended_model
 
-    models = ["qwen3.5:4b", "gpt-4o", "claude-3.5-sonnet", "qwen3.5:9b"]
+    models = ["qwen3.5:4b", "gpt-6.2-sol", "claude-sonnet-5-5", "qwen3.5:9b"]
     result = _pick_recommended_model(models)
     assert result["model"] in ("qwen3.5:4b", "qwen3.5:9b")
 
@@ -49,7 +49,7 @@ def test_parse_param_count():
     assert _parse_param_count("qwen3.5:9b") == 9.0
     assert _parse_param_count("qwen3.5:0.8b") == 0.8
     assert _parse_param_count("qwen3.5:35b") == 35.0
-    assert _parse_param_count("gpt-4o") == 0.0
+    assert _parse_param_count("gpt-6.2-sol") == 0.0
 
 
 @pytest.mark.skipif(not HAS_FASTAPI, reason="fastapi not installed")
@@ -97,7 +97,7 @@ def test_recommended_model_prefers_configured_model():
 
     Regression: with an NVIDIA NIM key, the catalog adds ids like
     "bigcode/starcoder2-15b" (no ":<n>b" tag, so 0B), and the heuristic
-    recommended that code model over the configured local qwen.
+    must not recommend that code model over the configured local qwen.
     """
     from alp.server.agent_manager_routes import _pick_recommended_model
 

@@ -58,7 +58,7 @@ export function ChatArea() {
   const voiceAutoplay = useAppStore((s) => s.settings.voiceAutoplay);
   // Probe the backend as soon as voice output is switched on. Without this the
   // first reply could never autoplay: `available` is only set by ensureHealth,
-  // which until now ran solely from the per-message read-aloud button -- and
+  // which otherwise runs only from the per-message read-aloud button -- and
   // that button does not exist until a reply is already on screen.
   useEffect(() => {
     if (!voiceOutputEnabled) return;

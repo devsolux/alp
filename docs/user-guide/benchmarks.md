@@ -169,8 +169,8 @@ summary = suite.summary(results)
 Each line in the JSONL output is a JSON object:
 
 ```json
-{"benchmark_name": "latency", "model": "qwen3:8b", "engine": "ollama", "metrics": {"mean_latency": 0.234, "p50_latency": 0.21, "p95_latency": 0.38, "min_latency": 0.15, "max_latency": 0.42}, "metadata": {}, "samples": 10, "errors": 0}
-{"benchmark_name": "throughput", "model": "qwen3:8b", "engine": "ollama", "metrics": {"tokens_per_second": 45.67, "total_tokens": 1250.0, "total_time_seconds": 27.36}, "metadata": {}, "samples": 10, "errors": 0}
+{"benchmark_name": "latency", "model": "qwen3.5:9b", "engine": "ollama", "metrics": {"mean_latency": 0.234, "p50_latency": 0.21, "p95_latency": 0.38, "min_latency": 0.15, "max_latency": 0.42}, "metadata": {}, "samples": 10, "errors": 0}
+{"benchmark_name": "throughput", "model": "qwen3.5:9b", "engine": "ollama", "metrics": {"tokens_per_second": 45.67, "total_tokens": 1250.0, "total_time_seconds": 27.36}, "metadata": {}, "samples": 10, "errors": 0}
 ```
 
 ### Summary Format
@@ -181,7 +181,7 @@ Each line in the JSONL output is a JSON object:
   "benchmarks": [
     {
       "name": "latency",
-      "model": "qwen3:8b",
+      "model": "qwen3.5:9b",
       "engine": "ollama",
       "metrics": {"mean_latency": 0.234, ...},
       "samples": 10,
@@ -189,7 +189,7 @@ Each line in the JSONL output is a JSON object:
     },
     {
       "name": "throughput",
-      "model": "qwen3:8b",
+      "model": "qwen3.5:9b",
       "engine": "ollama",
       "metrics": {"tokens_per_second": 45.67, ...},
       "samples": 10,
@@ -217,7 +217,7 @@ alp bench run -b latency
 alp bench run -b throughput -n 20
 
 # Specify model and engine
-alp bench run -m qwen3:8b -e ollama
+alp bench run -m qwen3.5:9b -e ollama
 
 # Output JSON summary to stdout
 alp bench run --json
@@ -226,7 +226,7 @@ alp bench run --json
 alp bench run -o results.jsonl
 
 # Combine options
-alp bench run -b latency -n 100 -m qwen3:8b --json -o latency.jsonl
+alp bench run -b latency -n 100 -m qwen3.5:9b --json -o latency.jsonl
 ```
 
 | Option                     | Type   | Default | Description                              |

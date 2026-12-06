@@ -468,7 +468,7 @@ The `OpenCodeAgent` delegates coding tasks to [opencode](https://opencode.ai), t
 | Parameter           | Type              | Default          | Description                                              |
 |---------------------|-------------------|------------------|----------------------------------------------------------|
 | `engine`            | `InferenceEngine` | --               | Used to derive the local OpenAI-compatible provider URL  |
-| `model`             | `str`             | --               | Model id served at the provider (e.g. `qwen3:8b`)        |
+| `model`             | `str`             | --               | Model id served at the provider (e.g. `qwen3.5:9b`)        |
 | `workspace`         | `str`             | `os.getcwd()`    | Directory opencode operates in                           |
 | `agent`             | `str`             | `"build"`        | opencode agent: `build` (full access) or `plan` (read-only) |
 | `provider_base_url` | `str`             | derived          | Override the engine-derived OpenAI base URL              |
@@ -480,7 +480,7 @@ The `OpenCodeAgent` delegates coding tasks to [opencode](https://opencode.ai), t
 ```python
 from alp.agents.opencode import OpenCodeAgent
 
-agent = OpenCodeAgent(engine, "qwen3:8b", workspace="/path/to/project", agent="build")
+agent = OpenCodeAgent(engine, "qwen3.5:9b", workspace="/path/to/project", agent="build")
 result = agent.run("Add type hints to utils.py and run the tests")
 print(result.content)
 agent.close()
@@ -499,7 +499,7 @@ alp ask --agent opencode "Refactor the parser to use a state machine"
     follow-through) needs a reasonably capable model. In testing, a **27B**
     local model (Qwen3.5-27B served via vLLM) solved a 7-task coding suite
     cleanly (create / edit / bug-fix / implement-to-pass-tests / multi-file,
-    verified by running the code and tests). An **8B** model (qwen3:8b) was
+    verified by running the code and tests). An **8B** model was
     unreliable — malformed tool calls, syntactically broken code, and
     half-finished tasks. Prefer a capable local model (or a cloud model) for
     real coding work.
@@ -542,7 +542,7 @@ from alp.agents.operative import OperativeAgent
 
 agent = OperativeAgent(
     engine,
-    model="qwen3:8b",
+    model="qwen3.5:9b",
     tools=[...],
     operator_id="daily-report",
     session_store=session_store,
@@ -566,17 +566,12 @@ individual agent's `config` dictionary:
 |---------|---------|
 | `max_tokens` | Generation limit for one response |
 | `max_total_tokens` | Cumulative token budget across ticks; `0` or omitted means unlimited |
-| `max_cost` | Cumulative cost budget; `0` or omitted means unlimited |
 
 For example, `config={"max_tokens": 4096, "max_total_tokens": 100000}` keeps the
-response limit separate from the agent's lifetime budget. Budgets are checked
-after each tick. Once cumulative usage exceeds either budget, the agent enters
-`budget_exceeded` and the scheduler stops running it.
-
-Earlier versions also interpreted `max_tokens` as a lifetime budget, which
-could stop agents created from bundled templates after their first few ticks.
-If you intentionally used that setting as a lifetime cap, move the cap to
-`max_total_tokens`; `max_tokens` now controls generation only.
+response limit separate from the agent's lifetime token budget. The budget is
+checked after each tick. Once the agent's cumulative tokens exceed
+`max_total_tokens`, it enters `budget_exceeded` and the scheduler stops running
+it. Budgets count tokens only; ALP never estimates prices.
 
 ---
 
@@ -630,7 +625,7 @@ from alp.agents.monitor_operative import MonitorOperativeAgent
 
 agent = MonitorOperativeAgent(
     engine,
-    model="qwen3:8b",
+    model="qwen3.5:9b",
     tools=[...],
     operator_id="research-agent",
     memory_extraction="causality_graph",
@@ -685,7 +680,7 @@ runner = ContainerRunner(
     timeout=60,
     mount_allowlist_path="/etc/alp/mount_allowlist.json",
 )
-inner = SimpleAgent(engine, model="qwen3:8b")
+inner = SimpleAgent(engine, model="qwen3.5:9b")
 agent = SandboxedAgent(
     agent=inner,
     runner=runner,

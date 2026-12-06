@@ -133,7 +133,7 @@ class TestChatStreamAuth:
                 ws.receive_text()
 
     def test_rejected_with_query_token(self):
-        # ?token= is no longer an accepted auth channel (would leak into logs).
+        # ?token= is not an accepted auth channel (it would leak into logs).
         client = TestClient(_make_app(api_key="secret"))
         with pytest.raises(WebSocketDisconnect):
             with client.websocket_connect("/v1/chat/stream?token=secret") as ws:

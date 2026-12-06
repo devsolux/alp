@@ -6,8 +6,9 @@
 # Expected: 0.30 → ~0.5-0.77 jump per paradigm (depending on which model
 # carries the loop).
 #
-# These cells are EXPENSIVE — each task is ~30-50 LLM turns with bash, so
-# Opus-driven cells run $1-3/task and ~5-10 min/task. Smokes at n=3 first.
+# These cells are HEAVY — each task is ~30-50 LLM turns with bash, so
+# Opus-driven cells spend many cloud tokens and ~5-10 min/task. Smokes at
+# n=3 first.
 
 # ------------- Minions: cloud planner + local mini-SWE-agent worker -------------
 

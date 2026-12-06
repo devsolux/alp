@@ -26,9 +26,9 @@ describe('describeModelHost', () => {
 
 describe('hostOfModel', () => {
   it('looks a model up by id', () => {
-    const models = [model('qwen3.5:4b', 'alp', 'local'), model('gpt-4o', 'litellm', 'cloud')];
+    const models = [model('qwen3.5:4b', 'alp', 'local'), model('gpt-6.2-sol', 'litellm', 'cloud')];
     expect(hostOfModel(models, 'qwen3.5:4b')?.location).toBe('local');
-    expect(hostOfModel(models, 'gpt-4o')?.location).toBe('cloud');
+    expect(hostOfModel(models, 'gpt-6.2-sol')?.location).toBe('cloud');
     expect(hostOfModel(models, 'missing')).toBeNull();
   });
 

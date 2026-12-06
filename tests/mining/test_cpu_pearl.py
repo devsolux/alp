@@ -47,7 +47,7 @@ def linux_nvidia_hw():
 
 @pytest.fixture
 def windows_hw():
-    """A HardwareInfo describing a Windows host (unsupported in v1)."""
+    """A HardwareInfo describing a Windows host (unsupported)."""
     from alp.core.config import HardwareInfo
 
     return HardwareInfo(
@@ -65,7 +65,7 @@ def test_detect_supported_on_apple_silicon_when_packages_present(darwin_apple_hw
 
 
 def test_detect_supported_on_linux_too(linux_nvidia_hw):
-    """v1 cpu-pearl is engine-independent and works on linux too."""
+    """cpu-pearl is engine-independent and works on linux too."""
     from alp.mining.cpu_pearl import CpuPearlProvider
 
     with patch(_AVAIL, return_value=True):
@@ -94,7 +94,7 @@ def test_detect_unsupported_when_pearl_not_installed(darwin_apple_hw):
 
 
 def test_detect_engine_independent(darwin_apple_hw):
-    """v1 detect() does NOT inspect engine_id — supported regardless of engine."""
+    """detect() does NOT inspect engine_id — supported regardless of engine."""
     from alp.mining.cpu_pearl import CpuPearlProvider
 
     with patch(_AVAIL, return_value=True):
@@ -106,7 +106,7 @@ def test_detect_engine_independent(darwin_apple_hw):
 
 
 # ---------------------------------------------------------------------------
-# Task 9: lifecycle tests
+# Lifecycle tests
 # ---------------------------------------------------------------------------
 
 
@@ -119,8 +119,6 @@ def cpu_pearl_config():
         provider="cpu-pearl",
         wallet_address="prl1qtest",
         submit_target=SoloTarget(pearld_rpc_url="http://localhost:44107"),
-        fee_bps=0,
-        fee_payout_address=None,
         extra={
             "gateway_host": "127.0.0.1",
             "gateway_port": 18337,
@@ -249,8 +247,6 @@ def test_provider_runs_end_to_end_on_this_host(tmp_path, monkeypatch):
         provider="cpu-pearl",
         wallet_address="prl1q" + "0" * 32,
         submit_target=SoloTarget(pearld_rpc_url="http://localhost:44107"),
-        fee_bps=0,
-        fee_payout_address=None,
         extra={
             "gateway_host": "127.0.0.1",
             "gateway_port": 18337,

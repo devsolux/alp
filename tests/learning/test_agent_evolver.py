@@ -22,7 +22,7 @@ def _make_trace(
     *,
     query: str = "hello",
     agent: str = "orchestrator",
-    model: str = "qwen3:8b",
+    model: str = "qwen3.5:9b",
     tools: list[str] | None = None,
     outcome: str = "success",
     feedback: float = 0.9,

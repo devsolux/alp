@@ -13,7 +13,7 @@ from alp.traces.store import TraceStore
 def _make_trace(
     query: str = "test",
     agent: str = "orchestrator",
-    model: str = "qwen3:8b",
+    model: str = "qwen3.5:9b",
     outcome: str | None = None,
     feedback: float | None = None,
     latency: float = 1.0,
@@ -93,7 +93,7 @@ class TestTraceAnalyzer:
         store = TraceStore(tmp_path / "test.db")
         store.save(
             _make_trace(
-                model="qwen3:8b",
+                model="qwen3.5:9b",
                 agent="simple",
                 outcome="success",
                 feedback=0.9,
@@ -101,7 +101,7 @@ class TestTraceAnalyzer:
         )
         store.save(
             _make_trace(
-                model="qwen3:8b",
+                model="qwen3.5:9b",
                 agent="simple",
                 outcome="success",
                 feedback=0.8,
@@ -119,7 +119,7 @@ class TestTraceAnalyzer:
         stats = analyzer.per_route_stats()
         assert len(stats) == 2
 
-        qwen_stats = [s for s in stats if s.model == "qwen3:8b"][0]
+        qwen_stats = [s for s in stats if s.model == "qwen3.5:9b"][0]
         assert qwen_stats.count == 2
         assert qwen_stats.success_rate == 1.0
         assert abs(qwen_stats.avg_feedback - 0.85) < 1e-9

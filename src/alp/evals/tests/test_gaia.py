@@ -72,7 +72,7 @@ class TestGAIAScorer:
 
     def test_exact_match_correct(self):
         backend = MockBackend()
-        scorer = GAIAScorer(backend, "gpt-4o")
+        scorer = GAIAScorer(backend, "gpt-6-luna")
 
         record = self._make_record("42")
         is_correct, meta = scorer.score(record, "42")
@@ -82,7 +82,7 @@ class TestGAIAScorer:
 
     def test_exact_match_with_formatting(self):
         backend = MockBackend()
-        scorer = GAIAScorer(backend, "gpt-4o")
+        scorer = GAIAScorer(backend, "gpt-6-luna")
 
         record = self._make_record("1000")
         is_correct, meta = scorer.score(record, "$1,000")
@@ -97,7 +97,7 @@ class TestGAIAScorer:
             "reasoning: The answer is semantically equivalent.\n"
             "correct: yes"
         )
-        scorer = GAIAScorer(backend, "gpt-4o")
+        scorer = GAIAScorer(backend, "gpt-6-luna")
 
         record = self._make_record("42")
         is_correct, meta = scorer.score(record, "The answer is forty-two")
@@ -110,7 +110,7 @@ class TestGAIAScorer:
         backend._default_response = (
             "extracted_final_answer: 43\nreasoning: Different number.\ncorrect: no"
         )
-        scorer = GAIAScorer(backend, "gpt-4o")
+        scorer = GAIAScorer(backend, "gpt-6-luna")
 
         record = self._make_record("42")
         is_correct, meta = scorer.score(record, "The answer is 43")
@@ -119,7 +119,7 @@ class TestGAIAScorer:
 
     def test_empty_response(self):
         backend = MockBackend()
-        scorer = GAIAScorer(backend, "gpt-4o")
+        scorer = GAIAScorer(backend, "gpt-6-luna")
 
         record = self._make_record("42")
         is_correct, meta = scorer.score(record, "")
@@ -129,7 +129,7 @@ class TestGAIAScorer:
 
     def test_no_ground_truth(self):
         backend = MockBackend()
-        scorer = GAIAScorer(backend, "gpt-4o")
+        scorer = GAIAScorer(backend, "gpt-6-luna")
 
         record = self._make_record("")
         is_correct, meta = scorer.score(record, "42")

@@ -57,9 +57,23 @@ class TestModelInfo:
         monkeypatch.setattr(_model_mod, "load_config", lambda: cfg)
         monkeypatch.setattr(_model_mod, "discover_engines", lambda c: [])
         monkeypatch.setattr(_model_mod, "discover_models", lambda e: {})
-        result = CliRunner().invoke(cli, ["model", "info", "qwen3:8b"])
+        result = CliRunner().invoke(cli, ["model", "info", "qwen3.5:9b"])
         assert result.exit_code == 0
-        assert "Qwen3 8B" in result.output
+        assert "Qwen3.5 9B" in result.output
+        assert "262,144" in result.output
+        assert "6.6 GB" in result.output
+        assert "vision, tools, thinking" in result.output
+
+    def test_info_cloud_model_shows_no_price(self, monkeypatch) -> None:
+        cfg = ALPConfig()
+        monkeypatch.setattr(_model_mod, "load_config", lambda: cfg)
+        monkeypatch.setattr(_model_mod, "discover_engines", lambda c: [])
+        monkeypatch.setattr(_model_mod, "discover_models", lambda e: {})
+        result = CliRunner().invoke(cli, ["model", "info", "claude-sonnet-5-5"])
+        assert result.exit_code == 0
+        assert "1,000,000" in result.output
+        assert "Price" not in result.output
+        assert "$" not in result.output
 
     def test_unknown_model_not_found(self, monkeypatch) -> None:
         cfg = ALPConfig()

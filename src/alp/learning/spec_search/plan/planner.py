@@ -3,8 +3,6 @@
 Makes a single structured-output teacher call (no tools, no multi-turn)
 to generate typed edits for each failure cluster. Post-processes the
 edits with risk tier assignment and patch/replace downgrade.
-
-See spec §6.
 """
 
 from __future__ import annotations
@@ -41,7 +39,7 @@ Edits with missing required payload keys will be rejected.
 Available operations with their EXACT payload schemas:
 
 INTELLIGENCE pillar:
-- set_model_for_query_class: {{"query_class": "math", "model": "qwen3.5:27b"}}
+- set_model_for_query_class: {{"query_class": "math", "model": "qwen3.8:27b"}}
 - set_model_param: {{"model": "qwen3.5:9b", "param": "temperature", "value": 0.3}}
 
 AGENT pillar:
@@ -185,11 +183,11 @@ class LearningPlanner:
             max_tokens=4096,
         )
 
-        cost_usd = result.get("cost_usd", 0.0)
+        tokens = int(result.get("usage", {}).get("total_tokens", 0) or 0)
         content = result.get("content", "")
 
         # Persist teacher trace
-        self._persist_trace(content, cost_usd, result)
+        self._persist_trace(content, tokens)
 
         # Parse edits from response
         edits = self._parse_edits(content)
@@ -214,7 +212,7 @@ class LearningPlanner:
             failure_clusters=all_clusters,
             edits=edits,
             teacher_model=self._model,
-            estimated_cost_usd=cost_usd,
+            estimated_tokens=tokens,
             created_at=datetime.now(UTC),
         )
 
@@ -267,7 +265,7 @@ class LearningPlanner:
             for c in clusters
         ]
 
-    def _persist_trace(self, content: str, cost_usd: float, result: dict) -> None:
+    def _persist_trace(self, content: str, tokens: int) -> None:
         """Write the planner call to teacher_traces/plan.jsonl."""
         traces_dir = self._session_dir / "teacher_traces"
         traces_dir.mkdir(parents=True, exist_ok=True)
@@ -275,8 +273,7 @@ class LearningPlanner:
             "timestamp": datetime.now(UTC).isoformat(),
             "call": "planner",
             "content_length": len(content),
-            "cost_usd": cost_usd,
-            "tokens": result.get("usage", {}).get("total_tokens", 0),
+            "tokens": tokens,
         }
         jsonl_path = traces_dir / "plan.jsonl"
         with jsonl_path.open("a", encoding="utf-8") as f:

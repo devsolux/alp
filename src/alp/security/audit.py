@@ -11,12 +11,7 @@ from pathlib import Path
 
 from alp.core.config import DEFAULT_CONFIG_DIR
 from alp.core.events import Event, EventBus, EventType
-from alp.core.sqlite_migrations import (
-    Migration,
-    add_columns,
-    execute_all,
-    migrate,
-)
+from alp.core.sqlite_migrations import Migration, execute_all, migrate
 from alp.security.types import (
     ScanFinding,
     SecurityEvent,
@@ -24,6 +19,7 @@ from alp.security.types import (
     ThreatLevel,
 )
 
+# Merkle hash chain: each row stores its own hash and its predecessor's.
 _CREATE_EVENTS = """\
 CREATE TABLE IF NOT EXISTS security_events (
     id          INTEGER PRIMARY KEY,
@@ -31,28 +27,19 @@ CREATE TABLE IF NOT EXISTS security_events (
     event_type  TEXT,
     findings_json TEXT,
     content_preview TEXT,
-    action_taken TEXT
+    action_taken TEXT,
+    row_hash    TEXT DEFAULT '',
+    prev_hash   TEXT DEFAULT ''
 )
 """
-
-# Merkle hash chain: each row stores its own hash and its predecessor's.
-_HASH_COLUMNS = (
-    ("row_hash", "TEXT DEFAULT ''"),
-    ("prev_hash", "TEXT DEFAULT ''"),
-)
 
 # Schema history, oldest first. Append new steps; never edit released ones
 # (see alp.core.sqlite_migrations).
 MIGRATIONS = (
     Migration(
         1,
-        "security_events table",
+        "security_events table with the Merkle hash chain",
         execute_all(_CREATE_EVENTS),
-    ),
-    Migration(
-        2,
-        "Merkle hash-chain columns",
-        add_columns("security_events", _HASH_COLUMNS),
     ),
 )
 
@@ -237,9 +224,6 @@ class AuditLogger:
         expected_prev = ""
         for row in rows:
             rid, ts, etype, fj, preview, action, stored_hash, stored_prev = row
-            # Skip rows that predate the Merkle upgrade
-            if not stored_hash:
-                continue
             # Verify prev_hash link
             if stored_prev != expected_prev:
                 return False, rid

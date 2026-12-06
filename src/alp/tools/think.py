@@ -1,4 +1,4 @@
-"""Think tool — zero-cost reasoning scratchpad."""
+"""Think tool — a reasoning scratchpad with no side effects."""
 
 from __future__ import annotations
 
@@ -34,7 +34,6 @@ class ThinkTool(BaseTool):
                 "required": ["thought"],
             },
             category="reasoning",
-            cost_estimate=0.0,
             latency_estimate=0.0,
         )
 

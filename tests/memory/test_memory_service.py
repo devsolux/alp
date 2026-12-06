@@ -144,10 +144,9 @@ def test_high_severity_injection_in_exchange_skips_storage(tmp_path):
 def test_long_unicode_injection_cannot_kill_memory_worker(tmp_path):
     """A native scanner panic must not terminate the background worker.
 
-    The Rust scanner used to truncate a regex match at byte offset 100. A
-    multibyte whitespace character crossing that boundary raised PyO3's
-    ``PanicException`` (a BaseException, not an Exception) through both of the
-    worker's old exception guards.
+    A regex match truncated at a byte offset inside a multibyte whitespace
+    character would raise PyO3's ``PanicException`` (a BaseException, not an
+    Exception) past an ``except Exception`` guard.
     """
     from alp.security.injection_scanner import InjectionScanner
 
@@ -346,7 +345,7 @@ def test_build_memory_service_no_model_returns_none(tmp_path):
 def test_build_memory_service_enabled(tmp_path):
     storage = StorageConfig(
         enabled=True,
-        extraction_model="qwen3:14b",
+        extraction_model="qwen3.5:9b",
         facts_path=str(tmp_path / "facts.jsonl"),
         max_facts=10,
     )

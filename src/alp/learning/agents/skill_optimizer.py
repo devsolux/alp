@@ -1,14 +1,13 @@
-"""SkillOptimizer — per-skill DSPy/GEPA optimization wrapper (Plan 2A).
+"""SkillOptimizer — per-skill DSPy/GEPA optimization wrapper.
 
 Buckets traces by skill name, runs the underlying optimizer on each skill's
 bucket, and writes the result as a sidecar overlay file in
 ``~/.alp/learning/skills/<skill-name>/optimized.toml``.
 
 The actual DSPy/GEPA invocation is done in ``_run_dspy`` / ``_run_gepa``,
-which are isolated for easy mocking in tests.  In Plan 2A these are
-deliberately minimal — they call the existing optimizer modules and extract
-the description + few-shot examples.  Plan 2B will measure the impact via
-benchmarks.
+which are isolated for easy mocking in tests.  They are deliberately
+minimal — they call the optimizer modules and extract the description +
+few-shot examples. ``alp bench skills`` measures the impact.
 """
 
 from __future__ import annotations
@@ -196,10 +195,9 @@ class SkillOptimizer:
     ) -> _OptimizerOutput:
         """Run DSPyAgentOptimizer on the bucket and extract description + few-shot.
 
-        In Plan 2A this is intentionally simple — it pulls the few highest-
-        feedback traces as candidate few-shot examples and uses the agent
-        optimizer's output `system_prompt` as the new skill description if
-        non-empty.  Plan 2B will measure and refine.
+        This is intentionally simple — it pulls the few highest-feedback
+        traces as candidate few-shot examples and uses the agent optimizer's
+        output `system_prompt` as the new skill description if non-empty.
         """
         from alp.core.config import DSPyOptimizerConfig
         from alp.learning.agents.dspy_optimizer import DSPyAgentOptimizer

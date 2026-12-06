@@ -1,20 +1,19 @@
 """Regression tests for the connectors-router OAuth flow (issue #512).
 
-These tests reproduce the three coupled defects that prevented Google Drive
-(and its Google siblings) from ever completing OAuth and appearing in Data
-Sources, and assert the fixed behaviour:
+Google Drive (and its Google siblings) must complete OAuth and appear in Data
+Sources:
 
 (A/B) ``POST /connect`` with a pasted ``client_id:client_secret`` pair must
       persist the client credentials and return an ``oauth_required`` directive
       pointing at ``/oauth/start`` — NOT silently spawn a background browser
       thread and report a perpetual ``pending`` state.
 (C-1) ``GET /oauth/start`` must return a redirect to the provider's consent
-      page (regression: HTTP 422 because ``request: Request`` was mis-bound as
-      a query param under ``from __future__ import annotations`` + a local
-      ``Request`` import).
+      page, not HTTP 422 from ``request: Request`` being bound as a query
+      param under ``from __future__ import annotations`` + a local
+      ``Request`` import.
 (C-2) ``GET /oauth/callback`` must read ``request.base_url`` and exchange the
-      code for tokens without crashing (regression: ``request`` defaulted to
-      ``None`` → ``AttributeError``), persisting the access token to every
+      code for tokens without crashing (a ``request`` defaulting to ``None``
+      raises ``AttributeError``), persisting the access token to every
       Google credential file and flipping ``is_connected()`` to True.
 
 All tests are hermetic: the connectors directory, the shared Google

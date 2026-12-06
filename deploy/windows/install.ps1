@@ -458,12 +458,12 @@ if (-not $ollamaReady) {
 }
 
 # ---------------------------------------------------------------------------
-# 8. Pull a starter model (qwen3.5:2b - ~1.5 GB)
+# 8. Pull a starter model (qwen3.5:2b - ~2.7 GB)
 # ---------------------------------------------------------------------------
 
 $modelPullOk = $false
 if ($ollamaReady) {
-    Write-Info "Pulling qwen3.5:2b (~1.5 GB) so 'alp' works on first run..."
+    Write-Info "Pulling qwen3.5:2b (~2.7 GB) so 'alp' works on first run..."
     & $ollamaExe pull 'qwen3.5:2b'
     if ($LASTEXITCODE -eq 0) {
         $modelPullOk = $true

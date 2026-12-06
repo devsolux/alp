@@ -10,12 +10,16 @@ from typing import Any
 
 
 def format_baseline_tool_info() -> str:
-    """Format baseline tool information for the orchestrator prompt."""
-    return """- Tool: search, Models: search-1 ($10/M output), search-2 ($2/M output), search-3 ($0.8/M output)
+    """Format baseline tool information for the orchestrator prompt.
+
+    Each model alias carries its relative cost tier (premium, medium, cheap)
+    in place of the upstream per-token prices.
+    """
+    return """- Tool: search, Models: search-1 (premium), search-2 (medium), search-3 (cheap)
 Description: Search for missing information
-- Tool: code|enhance_reasoning, Models: reasoner-1 ($10/M output), reasoner-2 ($2/M output), reasoner-3 ($0.8/M output)
+- Tool: code|enhance_reasoning, Models: reasoner-1 (premium), reasoner-2 (medium), reasoner-3 (cheap)
 Description: Write and execute Python code to solve the problem
-- Tool: answer, Models: answer-1 ($10/M output), answer-2 ($2/M output), answer-3 ($0.9/M output), answer-4 ($0.8/M output), answer-math-1 ($0.9/M output), answer-math-2 ($0.2/M output)
+- Tool: answer, Models: answer-1 (premium), answer-2 (medium), answer-3 (cheap), answer-4 (cheap), answer-math-1 (cheap), answer-math-2 (cheap)
 Description: Extract the final answer if you think you have enough information to answer the problem"""
 
 
@@ -55,9 +59,9 @@ SKILL_ORCHESTRATOR_PROMPT = """You are a skill-based orchestrator for multi-step
 1. Analyze the problem and current context
 2. Identify which skills are needed for the next step
 3. Choose the appropriate tool (search/enhance_reasoning/answer)
-4. Select the best model for that tool based on skill match and cost
+4. Select the best model for that tool based on skill match and cost tier
 
-Consider cost-efficiency: if multiple models can handle it, prefer cheaper ones.
+Consider cost-efficiency: if multiple models can handle it, prefer the cheaper cost tier.
 
 You must first reason inside <think>...</think> about:
 - What information is missing or what computation is needed

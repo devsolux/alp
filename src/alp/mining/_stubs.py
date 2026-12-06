@@ -1,9 +1,5 @@
 # src/alp/mining/_stubs.py
-"""ABCs and dataclasses for the mining subsystem.
-
-See spec ``docs/design/2026-05-05-vllm-pearl-mining-integration-design.md``
-section 4.4 for the design rationale.
-"""
+"""ABCs and dataclasses for the mining subsystem."""
 
 from __future__ import annotations
 
@@ -36,26 +32,15 @@ class MiningCapabilities:
 
 
 # ---------------------------------------------------------------------------
-# Submit-target tagged union (v2 seam — see spec §8.5)
+# Submit target
 # ---------------------------------------------------------------------------
 
 
 @dataclass(slots=True)
 class SoloTarget:
-    """Mine directly to a pearld node. v1 default."""
+    """Mine directly to a pearld node (solo mining)."""
 
     pearld_rpc_url: str
-
-
-@dataclass(slots=True)
-class PoolTarget:
-    """Mine through an ALP-operated pool. v2 — raises NotImplementedError in v1."""
-
-    url: str
-    worker_id: str | None = None
-
-
-SubmitTarget = SoloTarget | PoolTarget
 
 
 # ---------------------------------------------------------------------------
@@ -72,9 +57,7 @@ class MiningConfig:
 
     provider: str
     wallet_address: str
-    submit_target: SubmitTarget
-    fee_bps: int = 0  # v1: 0; v2: 2000 (=20%)
-    fee_payout_address: str | None = None  # v1: ignored; v2: ALP's address
+    submit_target: SoloTarget
     extra: dict[str, Any] = field(default_factory=dict)
 
 
@@ -93,8 +76,6 @@ class MiningStats:
     uptime_seconds: float = 0.0
     last_share_at: float | None = None
     last_error: str | None = None
-    payout_target: str = "solo"  # v1: always "solo"; v2: "pool:<url>"
-    fees_owed: int = 0  # v2 accounting hook; 0 in v1
 
 
 # ---------------------------------------------------------------------------
@@ -105,9 +86,8 @@ class MiningStats:
 class MiningProvider(ABC):
     """A mining provider — orchestrates a Pearl mining session.
 
-    One provider per ``(hardware, engine, model)`` combo. All future
-    hardware/engine paths (Apple Silicon, AMD, Ollama) implement this exact
-    contract. See spec §4.4.
+    One provider per ``(hardware, engine, model)`` combo. Every hardware and
+    engine path implements this contract.
     """
 
     provider_id: str  # set by subclass
@@ -136,7 +116,7 @@ class MiningProvider(ABC):
 
 
 # ---------------------------------------------------------------------------
-# Sidecar IO (see spec §5.3)
+# Sidecar IO
 # ---------------------------------------------------------------------------
 
 

@@ -113,9 +113,9 @@ def test_connect_disconnect() -> None:
 def test_connect_token_is_owner_only_and_not_copied_to_cwd(tmp_path) -> None:
     """A personal access token is written 0600 under the config dir only.
 
-    The token branch used to write ``connectors/<source>.json`` with the
-    process umask (usually world-readable) and pass the bare source name to
-    ``save_tokens()``, which wrote a second copy into the working directory.
+    Guards against writing ``connectors/<source>.json`` with the process
+    umask (usually world-readable) and against a second copy in the working
+    directory from passing the bare source name to ``save_tokens()``.
     """
     import os
     import stat

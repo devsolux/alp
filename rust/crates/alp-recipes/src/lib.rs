@@ -67,7 +67,7 @@ pub struct Recipe {
     #[serde(default)]
     pub required_capabilities: Option<Vec<String>>,
 
-    /// Raw TOML table preserved for forward-compat / custom keys.
+    /// Raw TOML table, for keys this struct does not model.
     #[serde(flatten)]
     pub raw: HashMap<String, serde_json::Value>,
 }
@@ -133,7 +133,7 @@ name = "coding_assistant"
 description = "A coding-focused assistant"
 version = "0.1.0"
 kind = "assistant"
-model = "qwen3:8b"
+model = "qwen3.5:9b"
 engine_key = "ollama"
 agent_type = "native_react"
 max_turns = 10
@@ -146,7 +146,7 @@ routing_policy = "heuristic"
     fn test_load_recipe() {
         let recipe = load_recipe(RECIPE_TOML).expect("should parse");
         assert_eq!(recipe.name, "coding_assistant");
-        assert_eq!(recipe.model.as_deref(), Some("qwen3:8b"));
+        assert_eq!(recipe.model.as_deref(), Some("qwen3.5:9b"));
         assert_eq!(recipe.engine_key.as_deref(), Some("ollama"));
         assert_eq!(recipe.agent_type.as_deref(), Some("native_react"));
         assert_eq!(recipe.max_turns, Some(10));

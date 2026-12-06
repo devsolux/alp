@@ -1,4 +1,8 @@
-"""Anthropic's fixed-sampling models reject the legacy temperature field."""
+"""Anthropic requests carry no sampling parameters.
+
+The anthropic SDK this project requires sends API version 2026-10-21, which
+answers ``temperature``, ``top_p`` or ``top_k`` with a 400 on every model.
+"""
 
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -6,7 +10,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from alp.core.types import Message, Role
-from alp.engine.cloud import CloudEngine
+from alp.engine.cloud import _ANTHROPIC_MODELS, CloudEngine
 
 
 class _Stream:
@@ -28,23 +32,20 @@ class _Stream:
         return self.response
 
 
+def test_sdk_sends_the_api_version_that_rejects_sampling():
+    from anthropic._constants import ANTHROPIC_API_VERSION
+
+    assert ANTHROPIC_API_VERSION == "2026-10-21"
+
+
+# Regression: Claude Opus 4.6, Sonnet 4.6 and Haiku 4.5 must not get
+# extra_body={"temperature": ...}, or every one of their requests fails.
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "method", ["_generate_anthropic", "_stream_anthropic", "_stream_full_anthropic"]
 )
-@pytest.mark.parametrize(
-    "model",
-    [
-        "claude-opus-4-7",
-        "claude-opus-4-8",
-        "claude-opus-5-5",
-        "claude-sonnet-5",
-        "claude-sonnet-5-5",
-        "claude-fable-5-1",
-        "claude-haiku-5-5",
-    ],
-)
-async def test_fixed_sampling_models_omit_temperature(method, model):
+@pytest.mark.parametrize("model", _ANTHROPIC_MODELS)
+async def test_requests_omit_temperature(method, model):
     response = SimpleNamespace(
         content=[SimpleNamespace(type="text", text="ok")],
         usage=SimpleNamespace(input_tokens=2, output_tokens=1),
@@ -73,40 +74,8 @@ async def test_fixed_sampling_models_omit_temperature(method, model):
         ]
         sent = client.messages.stream.call_args.kwargs
 
-    assert "temperature" not in sent
-    assert "temperature" not in sent.get("extra_body", {})
+    for name in ("temperature", "top_p", "top_k"):
+        assert name not in sent
+        assert name not in sent.get("extra_body", {})
     assert sent["model"] == model
     assert sent["max_tokens"] == 32
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "method", ["_generate_anthropic", "_stream_anthropic", "_stream_full_anthropic"]
-)
-@pytest.mark.parametrize(
-    "model", ["claude-sonnet-4-6", "claude-haiku-4-5", "claude-haiku-4-5-20251001"]
-)
-async def test_legacy_models_keep_requested_temperature(method, model):
-    response = SimpleNamespace(
-        content=[SimpleNamespace(type="text", text="ok")],
-        usage=SimpleNamespace(input_tokens=2, output_tokens=1),
-        model=model,
-        stop_reason="end_turn",
-    )
-    client = MagicMock()
-    client.messages.create.return_value = response
-    client.messages.stream.return_value = _Stream(response)
-    engine = CloudEngine.__new__(CloudEngine)
-    engine._anthropic_client = client
-    messages = [Message(role=Role.USER, content="Hi")]
-    kwargs = {"model": response.model, "temperature": 0.4, "max_tokens": 32}
-
-    if method == "_generate_anthropic":
-        engine._generate_anthropic(messages, **kwargs)
-        sent = client.messages.create.call_args.kwargs
-    else:
-        _ = [chunk async for chunk in getattr(engine, method)(messages, **kwargs)]
-        sent = client.messages.stream.call_args.kwargs
-
-    assert "temperature" not in sent
-    assert sent["extra_body"]["temperature"] == 0.4

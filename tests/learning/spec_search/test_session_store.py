@@ -19,7 +19,7 @@ def _make_session(
     session_id: str = "session-001",
     parent_session_id: str | None = None,
     status: SessionStatus = SessionStatus.INITIATED,
-    teacher_cost_usd: float = 0.0,
+    teacher_tokens: int = 0,
 ) -> LearningSession:
     snap = BenchmarkSnapshot(
         benchmark_version="personal_v1",
@@ -44,7 +44,7 @@ def _make_session(
         edit_outcomes=[],
         git_checkpoint_pre="abc1234",
         git_checkpoint_post=None,
-        teacher_cost_usd=teacher_cost_usd,
+        teacher_tokens=teacher_tokens,
         error=None,
     )
 
@@ -118,12 +118,13 @@ class TestSessionStoreSaveAndGet:
         )
 
         store = SessionStore(tmp_path / "learning.db")
-        original = _make_session()
+        original = _make_session(teacher_tokens=48_200)
         store.save_session(original)
 
         restored = store.get_session(original.id)
         assert restored is not None
         assert restored == original
+        assert restored.teacher_tokens == 48_200
         store.close()
 
     def test_update_existing_session(self, tmp_path: Path) -> None:

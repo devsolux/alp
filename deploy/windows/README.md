@@ -15,7 +15,7 @@ irm https://devsolux.github.io/alp/install.ps1 | iex
 What it does:
 
 1. Refuses non-Windows hosts and Windows < 10 1809.
-2. Checks Python 3.11 – 3.13 (3.14 has no numpy wheels yet — see #432).
+2. Checks for Python 3.13 or 3.14 on PATH, and installs Python 3.13 with winget when none is found.
 3. Checks `git` on PATH.
 4. Installs `uv` (https://astral.sh/uv) if absent.
 5. Clones the ALP repository to `%LOCALAPPDATA%\ALP`

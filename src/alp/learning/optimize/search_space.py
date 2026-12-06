@@ -29,7 +29,7 @@ def build_search_space(config: dict[str, Any]) -> SearchSpace:
                         "description": "Generation temperature",
                     },
                 ],
-                "fixed": {"engine": "ollama", "model": "qwen3:8b"},
+                "fixed": {"engine": "ollama", "model": "qwen3.5:9b"},
                 "constraints": {
                     "rules": ["SimpleAgent should only have max_turns = 1"],
                 },
@@ -78,9 +78,9 @@ DEFAULT_SEARCH_SPACE = SearchSpace(
             name="intelligence.model",
             dim_type="categorical",
             values=[
-                "qwen3:8b",
-                "qwen3:4b",
-                "qwen3:1.7b",
+                "qwen3.5:9b",
+                "qwen3.5:4b",
+                "qwen3.5:2b",
                 "llama3.1:8b",
                 "llama3.1:70b",
                 "gemma2:9b",

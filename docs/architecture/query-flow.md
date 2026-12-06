@@ -31,7 +31,7 @@ sequenceDiagram
 
     alt Model not specified
         CLI->>LRN: select_model(RoutingContext)
-        LRN-->>CLI: model_key (e.g., "qwen3:8b")
+        LRN-->>CLI: model_key (e.g., "qwen3.5:9b")
     end
 
     alt Agent mode (--agent flag)
@@ -248,7 +248,6 @@ class TelemetryRecord:
     total_tokens: int
     latency_seconds: float
     ttft: float              # Time to first token
-    cost_usd: float
     energy_joules: float
     power_watts: float
     engine: str
@@ -283,14 +282,14 @@ The following events are published during a typical query in agent mode:
 
 ```
 AGENT_TURN_START    {agent: "orchestrator", input: "What is 2+2?"}
-INFERENCE_START     {model: "qwen3:8b", engine: "ollama", turn: 1}
-INFERENCE_END       {model: "qwen3:8b", engine: "ollama", turn: 1}
-TELEMETRY_RECORD    {model_id: "qwen3:8b", latency: 0.8, tokens: 150}
+INFERENCE_START     {model: "qwen3.5:9b", engine: "ollama", turn: 1}
+INFERENCE_END       {model: "qwen3.5:9b", engine: "ollama", turn: 1}
+TELEMETRY_RECORD    {model_id: "qwen3.5:9b", latency: 0.8, tokens: 150}
 TOOL_CALL_START     {tool: "calculator", arguments: {expression: "2+2"}}
 TOOL_CALL_END       {tool: "calculator", success: true, latency: 0.01}
-INFERENCE_START     {model: "qwen3:8b", engine: "ollama", turn: 2}
-INFERENCE_END       {model: "qwen3:8b", engine: "ollama", turn: 2}
-TELEMETRY_RECORD    {model_id: "qwen3:8b", latency: 0.5, tokens: 80}
+INFERENCE_START     {model: "qwen3.5:9b", engine: "ollama", turn: 2}
+INFERENCE_END       {model: "qwen3.5:9b", engine: "ollama", turn: 2}
+TELEMETRY_RECORD    {model_id: "qwen3.5:9b", latency: 0.5, tokens: 80}
 AGENT_TURN_END      {agent: "orchestrator", turns: 2, content_length: 12}
 TRACE_COMPLETE      {trace: Trace(...)}
 ```
@@ -304,7 +303,7 @@ The `ALP` class in `sdk.py` provides the same query flow through a Python API:
 ```python
 from alp import ALP
 
-j = ALP(model="qwen3:8b", engine_key="ollama")
+j = ALP(model="qwen3.5:9b", engine_key="ollama")
 
 # Direct mode
 response = j.ask("Hello")
@@ -321,7 +320,7 @@ result = j.ask_full("Hello")
 # {
 #     "content": "Hello! How can I help you?",
 #     "usage": {"prompt_tokens": 10, "completion_tokens": 15, "total_tokens": 25},
-#     "model": "qwen3:8b",
+#     "model": "qwen3.5:9b",
 #     "engine": "ollama",
 # }
 

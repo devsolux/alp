@@ -5,7 +5,7 @@
 **Local-first AI agents.** ALP runs agents on your own hardware by default and calls a cloud
 model only when you configure one. It bundles the pieces an on-device agent needs: inference
 engines, agents, tools, memory, skills, messaging channels, evaluations that measure energy,
-latency and cost next to accuracy, and a learning loop that improves from your own traces.
+latency and tokens next to accuracy, and a learning loop that improves from your own traces.
 
 [Documentation](https://devsolux.github.io/alp/) ·
 [Installation](https://devsolux.github.io/alp/getting-started/installation/) ·
@@ -29,7 +29,7 @@ ALP 1.0.0 is the first release. See [CHANGELOG.md](CHANGELOG.md).
 - **Tools, memory and skills.** Built-in tools, MCP servers, SQLite/BM25/vector memory, and
   skills that follow the [agentskills.io](https://agentskills.io/specification) standard.
 - **Channels** for Slack, Discord, Telegram, WhatsApp, Signal, Matrix, email and more.
-- **Evaluations and benchmarks** that report energy, FLOPs, latency and dollar cost.
+- **Evaluations and benchmarks** that report energy, FLOPs, latency and tokens.
 - **Three ways in:** the `alp` CLI, a Python SDK, and a web UI that also ships as a desktop app
   for macOS, Windows and Linux (Tauri 2).
 - **A Rust core** (`alp_rust`, built with PyO3) for the hot paths.
@@ -40,7 +40,7 @@ ALP is local-first. It has no usage analytics: nothing about how you use it is s
 
 | What | Default | Turn it on | Where the data goes |
 |---|---|---|---|
-| Local telemetry: latency, tokens, cost, energy per inference | **Off** | `alp config set telemetry.enabled true` | `~/.alp/telemetry.db`, on this machine only |
+| Local telemetry: latency, tokens, energy per inference | **Off** | `alp config set telemetry.enabled true` | `~/.alp/telemetry.db`, on this machine only |
 | Cloud models, connectors, channels | **Off** | Configure a key, connector or channel | The service you configured |
 | Update checks (CLI notice, desktop app) | On | `ALP_NO_UPDATE_CHECK=1`; Settings → Updates in the app | PyPI and GitHub releases, with no identifier |
 

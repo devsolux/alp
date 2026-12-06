@@ -18,20 +18,20 @@ other agent. Results live under ``$ALP_HYBRID_EXPERIMENTS_DIR``
 Items in parentheses are what the *paper* trains. These ALP ports
 are **inference-only** — none modify weights. The trained variants (advisor
 RL, Orchestrator-8B, SkillOrchestra learn-phase) stay TODOs; the prompted
-lower-bounds get you 80-90% of the headline accuracy at zero training cost.
+lower-bounds get you 80-90% of the headline accuracy with no training.
 
 ## What's where
 
 ```
 src/alp/agents/hybrid/
-├── _base.py          LocalCloudAgent ABC + SDK helpers
-├── _prices.py        cloud-model pricing + temp-strip quirks
+├── _base.py          LocalCloudAgent ABC + SDK helpers, TokenUsage, cost tiers
+├── _model_quirks.py  per-family request quirks (temperature, reasoning budgets)
 ├── _prompts.py       GAIA / SWE-bench answer-format instructions
 ├── advisors.py       executor ↔ advisor ↔ executor (3-step)
 ├── conductor.py      static DAG planner
 ├── minions.py        HazyResearch Minions wrapper
 ├── archon.py         Archon (generator → ranker → fuser)
-├── skillorchestra.py skill-aware router
+├── skillorchestra/   SkillOrchestra eval-orchestrator port (see its README)
 ├── toolorchestra.py  prompted multi-turn tool dispatcher
 ├── runner.py         CLI: python -m ...hybrid.runner --cell NAME
 ├── registry/         <method>.toml — one cell per (bench, local, cloud, N)
@@ -63,9 +63,23 @@ source .env                                           # API keys
 
 Outputs land in
 `$ALP_HYBRID_EXPERIMENTS_DIR/runs/<cell>/{results.jsonl,summary.json,config.json,logs/}`
-(defaults to `~/.alp-hybrid/experiments/`). The schema matches the
-hybrid harness so the existing rescore / dashboard scripts work
-unmodified.
+(defaults to `~/.alp-hybrid/experiments/`). The schema follows the
+hybrid harness and reports usage in tokens: each row carries
+`tokens_local`, `tokens_cloud`, `cloud_prompt_tokens` and
+`cloud_completion_tokens`, and `summary.json` carries the matching
+`*_total` fields.
+
+## Cost tiers
+
+Routing that weighs one worker against another uses a unitless relative
+cost tier, not a price: local workers are `local` (0.0), and cloud workers
+are `cheap` (0.25), `medium` (0.5, the default) or `premium` (1.0).
+ToolOrchestra reads it from `cost_tier` in each `worker_pool` entry and
+shows it to the prompted orchestrator next to the worker. It also takes an
+int `rank` per worker: when the orchestrator never answers, the fallback
+calls the non-search worker with the highest `rank`, then the highest tier.
+The ToolOrchestra and SkillOrchestra tool tables name the same tiers where
+upstream listed per-token prices.
 
 ## Adding a cell
 
@@ -80,19 +94,22 @@ That appends a `[cells.<name>]` block to
 
 ## How good is each paradigm?
 
-Numbers from the upstream hybrid harness
-(`~/.alp/experiments/hybrid/docs/results.md`) at full N —
+Numbers from the upstream hybrid harness at full N —
 GAIA val n=165, SWE-bench-Verified n=500. Local = Qwen-3.5-27B-FP8, cloud
-= Opus 4.7. Cloud-only baseline: GAIA 0.570 / $1.09, SWE 0.238 / $0.95.
+= Opus 4.7. Cloud-only baseline: GAIA 0.570, SWE 0.238.
 
-| paradigm           | shape                | GAIA acc / $    | SWE acc / $     | verdict                                          |
-|--------------------|----------------------|-----------------|-----------------|--------------------------------------------------|
-| **minions**        | reactive 1L+1C loop  | 0.576 / $0.67   | 0.276 / $0.09   | **keep** — matches cloud, ~10× cheaper on SWE    |
-| **skillorchestra** | per-query router     | 0.570 / $0.02   | 0.298 / $0.05   | **keep** — cloud-tier acc at 1/50× cost          |
-| conductor          | static DAG planner   | 0.503 / $0.03   | 0.296 / $0.07   | mixed — wins SWE, −7pp on GAIA                   |
-| advisors           | exec ↔ advisor loop  | 0.497 / $0.02   | 0.302 / $0.07   | mixed — wins SWE, −7pp on GAIA                   |
-| archon             | gen → rank → fuse    | 0.376 / $0.14   | 0.288 / $0.17   | dominated on GAIA (−19pp); only mid on SWE       |
-| toolorchestra      | RL'd 8B + tool pool  | —               | —               | port lands but untested at full N (heavy infra)  |
+| paradigm           | shape                | GAIA acc | SWE acc | verdict                                          |
+|--------------------|----------------------|----------|---------|--------------------------------------------------|
+| **minions**        | reactive 1L+1C loop  | 0.576    | 0.276   | **keep** — matches cloud on GAIA, wins SWE       |
+| **skillorchestra** | per-query router     | 0.570    | 0.298   | **keep** — cloud-level accuracy on both          |
+| conductor          | static DAG planner   | 0.503    | 0.296   | mixed — wins SWE, −7pp on GAIA                   |
+| advisors           | exec ↔ advisor loop  | 0.497    | 0.302   | mixed — wins SWE, −7pp on GAIA                   |
+| archon             | gen → rank → fuse    | 0.376    | 0.288   | dominated on GAIA (−19pp); only mid on SWE       |
+| toolorchestra      | RL'd 8B + tool pool  | —        | —       | port lands but untested at full N (heavy infra)  |
+
+Compare token usage across cells with the `summary.json` token totals
+(`tokens_local_total`, `cloud_prompt_tokens_total`,
+`cloud_completion_tokens_total`).
 
 Cell configs in `registry/` are copies of the hybrid harness's
 `experiments/registry/` — same models, same N, same `method_cfg` — so

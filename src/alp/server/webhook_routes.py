@@ -278,8 +278,8 @@ def create_webhook_router(
                     from alp.agents.deep_research import (
                         DeepResearchAgent,
                     )
-                    from alp.server.agent_manager_routes import (
-                        _build_deep_research_tools,
+                    from alp.agents.tool_resolver import (
+                        build_deep_research_tools,
                     )
 
                     engine = getattr(
@@ -288,7 +288,7 @@ def create_webhook_router(
                         None,
                     )
                     if engine:
-                        tools = _build_deep_research_tools(
+                        tools = build_deep_research_tools(
                             engine=engine,
                             model="",
                         )

@@ -12,7 +12,7 @@ default = "ollama"
 [intelligence]
 default_model = "qwen3.5:9b"       # Good balance of speed + quality on M1/M2/M3
 # default_model = "qwen3.5:4b"     # Faster, lower quality
-# default_model = "qwen3.5:35b"    # Slower, higher quality (needs 32GB+ RAM)
+# default_model = "qwen3.6:35b"    # Slower, higher quality (needs 32GB+ RAM)
 
 [agent]
 default_agent = "simple"
@@ -28,7 +28,7 @@ schedule = "0 7 * * *"             # 7 AM daily
 timezone = "America/Los_Angeles"   # Change to your timezone
 persona = "alp"
 honorific = "sir"                  # "sir", "ma'am", "boss", or any custom
-tts_backend = "cartesia"           # "cartesia" or "openai"
+tts_backend = "cartesia"           # "cartesia" or "openai_tts"
 voice_id = "c8f7835e-28a3-4f0c-80d7-c1302ac62aae"  # Alistair (British male)
 voice_speed = 1.2                  # 1.0 = normal, 1.2 = 20% faster
 

@@ -49,7 +49,7 @@ ALP(
 | `config`      | `ALPConfig`   | `None`  | Provide a pre-built configuration object                       |
 | `config_path` | `str`            | `None`  | Path to a TOML configuration file                              |
 | `engine_key`  | `str`            | `None`  | Override the engine backend (`"ollama"`, `"vllm"`, etc.)       |
-| `model`       | `str`            | `None`  | Override the default model (e.g., `"qwen3:8b"`)               |
+| `model`       | `str`            | `None`  | Override the default model (e.g., `"qwen3.5:9b"`)               |
 
 If no `config` or `config_path` is provided, the SDK loads configuration from the default location (`~/.alp/config.toml`), falling back to built-in defaults.
 
@@ -60,7 +60,7 @@ If no `config` or `config_path` is provided, the SDK loads configuration from th
 j = ALP()
 
 # Override the model
-j = ALP(model="qwen3:8b")
+j = ALP(model="qwen3.5:9b")
 
 # Override the engine
 j = ALP(engine_key="ollama")
@@ -172,7 +172,7 @@ The parameters are identical to `ask()`.
 ```python
 result = j.ask_full("What is 2+2?")
 print(result["content"])       # "4"
-print(result["model"])         # "qwen3:8b"
+print(result["model"])         # "qwen3.5:9b"
 print(result["engine"])        # "ollama"
 print(result["usage"])         # {"prompt_tokens": 10, ...}
 ```
@@ -308,7 +308,7 @@ Return a list of model identifiers available on the active engine.
 
 ```python
 models = j.list_models()
-print(models)  # ["qwen3:8b", "llama3.2:3b", ...]
+print(models)  # ["qwen3.5:9b", "llama3.2:3b", ...]
 ```
 
 ### `list_engines()`
@@ -352,7 +352,7 @@ j.close()
 from alp import ALP
 
 # Initialize with auto-detected engine
-j = ALP(model="qwen3:8b")
+j = ALP(model="qwen3.5:9b")
 
 # Index documents for context-augmented responses
 result = j.memory.index("./docs/")

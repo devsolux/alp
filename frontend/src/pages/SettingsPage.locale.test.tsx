@@ -20,7 +20,7 @@ afterEach(() => {
 });
 
 describe('Settings in the interface language', () => {
-  // Regression: slider values were String(value), so 0.7 kept its decimal point in every language.
+  // Slider values use the language's number format (0,7 in German, not 0.7).
   it('shows slider values in the language’s number format', async () => {
     const output = (html: string, id: string) => html.match(new RegExp(`<output for="${id}"[^>]*>([^<]*)</output>`))?.[1];
 
@@ -33,7 +33,7 @@ describe('Settings in the interface language', () => {
     expect(output(german, 'settings-max-tokens')).toBe('4.096');
   });
 
-  // Regression: the theme description was passed to the row untranslated.
+  // The theme description is translated.
   it('translates the theme description', async () => {
     const html = await renderSettings('de');
     expect(html).toContain(

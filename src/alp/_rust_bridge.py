@@ -177,7 +177,6 @@ def generate_result_from_json(json_str: str) -> dict:
         "usage": data.get("usage", {}),
         "tool_calls": data.get("tool_calls"),
         "ttft": data.get("ttft", 0.0),
-        "cost_usd": data.get("cost_usd", 0.0),
         "metadata": data.get("metadata", {}),
     }
 

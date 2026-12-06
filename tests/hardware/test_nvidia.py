@@ -91,8 +91,8 @@ class TestNVIDIADetection:
         "alp.core.config._run_cmd",
         return_value="NVIDIA A100-SXM4-80GB, 81920, 1",
     )
-    def test_compute_capability_backwards_compatible(self, mock_run, mock_which):
-        """Older mocked/driver output without compute_cap still parses."""
+    def test_compute_capability_column_missing(self, mock_run, mock_which):
+        """Driver output without a compute_cap column still parses."""
         gpu = _detect_nvidia_gpu()
         assert gpu is not None
         assert gpu.compute_capability == ""

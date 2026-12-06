@@ -4,7 +4,7 @@ import { ArrowUp, Square, Telescope } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAppStore, generateId } from '../../lib/store';
 import { streamChat, streamResearch } from '../../lib/sse';
-import { fetchSavings } from '../../lib/api';
+import { fetchUsage } from '../../lib/api';
 import { listConnectors, getSyncStatus } from '../../lib/connectors-api';
 import { serializeToolCallArguments } from '../../lib/tool-call';
 import {
@@ -367,9 +367,9 @@ export function InputArea() {
               };
               // Optimistically roll this research turn into the session
               // counters so the Session panel updates the moment the
-              // stream finishes, regardless of how /v1/savings aggregates
+              // stream finishes, regardless of how /v1/usage aggregates
               // research telemetry server-side.
-              useAppStore.getState().incrementSavings(usage);
+              useAppStore.getState().incrementUsage(usage);
             }
             // Hold the final live numbers visible for a beat so the panel
             // doesn't flash to 0 between the SSE close and the next
@@ -524,10 +524,10 @@ export function InputArea() {
       // Research path updates session counters optimistically from the
       // `done` event's usage payload — re-fetching here would overwrite
       // it with a potentially stale snapshot if the server's research
-      // telemetry hasn't been merged into /v1/savings yet.
+      // telemetry hasn't been merged into /v1/usage yet.
       if (!deepResearch) {
-        fetchSavings()
-          .then((data) => useAppStore.getState().setSavings(data))
+        fetchUsage()
+          .then((data) => useAppStore.getState().setUsage(data))
           .catch(() => {});
       }
     }

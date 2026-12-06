@@ -198,8 +198,8 @@ class TestShellExecTool:
 
     def test_nonzero_returncode(self):
         """The real exit code comes back even when the Rust extension is
-        installed. The Rust path used to report success=True and
-        returncode 0 for every command (#1332)."""
+        installed, whose path reports success=True and returncode 0 for
+        every command (#1332)."""
         mock_mod = _make_mock_rust(
             return_value=_rust_output(code=42),
         )
@@ -243,8 +243,8 @@ class TestShellExecTool:
 
 
 class TestSanitizedEnvWindowsKeys:
-    """Regression for #789: the Python fallback's env allowlist was
-    POSIX-focused ("PATH", "HOME", "USER", "LANG", "TERM") and omitted
+    """Regression for #789: the Python fallback's env allowlist must go
+    beyond the POSIX set ("PATH", "HOME", "USER", "LANG", "TERM") and keep
     variables Windows needs for basic process bootstrapping -- missing
     SystemRoot breaks Winsock/DNS init for any network-touching command
     (git, curl, pip, npm all fail with "getaddrinfo() thread failed to

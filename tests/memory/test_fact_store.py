@@ -104,10 +104,10 @@ def test_max_facts_zero_rejected(tmp_path):
     """Regression for #757: max_facts=0 must not silently disable the cap.
 
     ``self._max_facts and len(self._facts) > self._max_facts`` short-
-    circuits on 0 (falsy), so eviction never ran and the store grew
-    without bound -- the opposite of what a "cap on stored facts" should
-    do for its minimum value. Reject non-positive values outright instead
-    of accepting one that means the opposite of what it says.
+    circuits on 0 (falsy), so eviction would never run and the store would
+    grow without bound -- the opposite of what a "cap on stored facts"
+    should do for its minimum value. Non-positive values are rejected
+    outright instead of meaning the opposite of what they say.
     """
     with pytest.raises(ValueError):
         LocalFactStore(tmp_path / "facts.jsonl", max_facts=0)
@@ -313,8 +313,8 @@ def test_load_skips_malformed_lines(tmp_path):
 
 def test_load_skips_valid_json_that_is_not_a_fact(tmp_path):
     # The file is meant to be hand-editable. A line that parses as JSON but
-    # is not an object, or carries a non-numeric created_at, used to raise
-    # from _load(), so opening the store and every later list()/add() failed.
+    # is not an object, or carries a non-numeric created_at, must not raise
+    # from _load(), or opening the store and every later list()/add() fails.
     # A bad timestamp keeps the fact: the next flush would otherwise drop it.
     path = tmp_path / "facts.jsonl"
     path.write_text(

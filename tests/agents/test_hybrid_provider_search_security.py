@@ -177,7 +177,7 @@ def test_conductor_provider_positive_grant_executes_worker(monkeypatch):
         rate_limiter=limiter,
         agent_id="conductor-sec",
     )
-    expected = ("findings", 1, 2, False, 1, 0.0)
+    expected = ("findings", 1, 2, False, 1)
     raw_worker = MagicMock(return_value=expected)
     monkeypatch.setattr(conductor_module, "_call_worker", raw_worker)
 
@@ -233,7 +233,7 @@ def test_minions_provider_positive_grant_executes_prefetch(monkeypatch):
         rate_limiter=limiter,
         agent_id="minions-sec",
     )
-    expected = {"text": "findings", "tokens": 3, "cost_usd": 0.1, "n_searches": 1}
+    expected = {"text": "findings", "tokens_in": 2, "tokens_out": 1, "n_searches": 1}
     raw_prefetch = MagicMock(return_value=expected)
     monkeypatch.setattr(minions_module, "_prefetch_context", raw_prefetch)
 

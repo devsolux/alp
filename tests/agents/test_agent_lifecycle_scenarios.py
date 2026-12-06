@@ -200,11 +200,10 @@ def test_immediate_message(scenario_harness: ScenarioHarness) -> None:
 
 
 def test_budget_enforcement(scenario_harness: ScenarioHarness) -> None:
-    """Agent with max_cost runs tick, total_runs incremented, stays idle
-    because cost is below threshold."""
+    """Agent with a token budget runs a tick, total_runs is incremented, and it
+    stays idle because its token use is below the budget."""
     h = scenario_harness
-    # The default usage in FakeEngine reports 0 cost (no cost key in metadata),
-    # so total_cost stays at 0 which is below max_cost=0.01.
+    # FakeEngine reports a few tokens per call, far below the budget.
     h.engine._responses = [{"content": "Budget check."}]
     h.engine._call_count = 0
 
@@ -212,8 +211,8 @@ def test_budget_enforcement(scenario_harness: ScenarioHarness) -> None:
         name="budget-agent",
         config={
             "schedule_type": "manual",
-            "max_cost": 0.01,
-            "instruction": "Cheap task.",
+            "max_total_tokens": 100_000,
+            "instruction": "Small task.",
         },
     )
     aid = agent["id"]
@@ -223,7 +222,8 @@ def test_budget_enforcement(scenario_harness: ScenarioHarness) -> None:
     agent = h.manager.get_agent(aid)
     assert agent is not None
     assert agent["total_runs"] == 1
-    # Cost is 0 (FakeEngine doesn't report cost), so stays idle
+    # Token use is below max_total_tokens, so it stays idle
+    assert agent["total_tokens"] < 100_000
     assert agent["status"] == "idle"
 
 

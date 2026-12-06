@@ -81,4 +81,4 @@ class TestSerializedRow:
             '"energy_basis": result.energy_basis',
             '"energy_method": result.energy_method',
         ):
-            assert key in source, f"result row no longer writes {key}"
+            assert key in source, f"result row does not write {key}"

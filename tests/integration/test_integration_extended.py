@@ -146,7 +146,7 @@ class TestReActPipeline:
     def test_react_event_chain(self):
         """Verify agent-level event chain through ReAct run.
 
-        INFERENCE_START/END are now published by InstrumentedEngine,
+        INFERENCE_START/END are published by InstrumentedEngine,
         not by agents directly.
         """
         _register_all()
@@ -457,14 +457,16 @@ class TestModelCatalogIntegration:
         )
 
         cloud_ids = [
-            "gpt-5-mini",
-            "claude-opus-4-6",
-            "claude-sonnet-4-6",
-            "claude-haiku-4-5",
-            "gemini-2.5-pro",
-            "gemini-2.5-flash",
-            "gemini-3-pro",
-            "gemini-3-flash",
+            "gpt-6.2-sol",
+            "gpt-6.1-terra",
+            "claude-opus-5-5",
+            "claude-sonnet-5-5",
+            "claude-haiku-5-5",
+            "gemini-4-carbon",
+            "gemini-3.8-flash",
+            "gemini-3.5-flash-lite",
+            "deepseek-v4-pro",
+            "MiniMax-M4",
         ]
         for mid in cloud_ids:
             matches = [s for s in BUILTIN_MODELS if s.model_id == mid]

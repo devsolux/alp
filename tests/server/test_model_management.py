@@ -128,7 +128,7 @@ class TestModelLoad:
     def test_load_warms_an_ollama_model_on_its_own_host(self, multi):
         from alp.engine.multi import MultiEngine
 
-        ollama = _make_ollama_engine(models=["qwen3:8b"])
+        ollama = _make_ollama_engine(models=["qwen3.5:9b"])
         ollama._host = "http://10.0.0.5:11434"
         ollama.is_cloud = False
         engine = MultiEngine([("ollama", ollama)]) if multi else ollama
@@ -138,14 +138,14 @@ class TestModelLoad:
             instance = MockClient.return_value.__aenter__.return_value
             instance.post = AsyncMock(return_value=_ok_response())
 
-            resp = client.post("/v1/models/load", json={"model": "qwen3:8b"})
+            resp = client.post("/v1/models/load", json={"model": "qwen3.5:9b"})
 
         assert resp.status_code == 200
-        assert resp.json() == {"status": "loaded", "model": "qwen3:8b"}
+        assert resp.json() == {"status": "loaded", "model": "qwen3.5:9b"}
         assert MockClient.call_args.kwargs["base_url"] == "http://10.0.0.5:11434"
         instance.post.assert_awaited_once_with(
             "/api/generate",
-            json={"model": "qwen3:8b", "prompt": "", "keep_alive": "5m"},
+            json={"model": "qwen3.5:9b", "prompt": "", "keep_alive": "5m"},
         )
 
     @pytest.mark.parametrize(
@@ -162,7 +162,7 @@ class TestModelLoad:
 
         other = _make_engine(engine_id=engine_id, models=[model])
         other.is_cloud = is_cloud
-        ollama = _make_ollama_engine(models=["qwen3:8b"])
+        ollama = _make_ollama_engine(models=["qwen3.5:9b"])
         ollama.is_cloud = False
         engine = MultiEngine([("ollama", ollama), (engine_id, other)])
         client = TestClient(_app(engine, engine_name="ollama"))
@@ -176,13 +176,13 @@ class TestModelLoad:
 
     def test_load_skips_a_direct_cloud_model_on_a_plain_ollama_engine(self):
         # The Cloud tab's models go straight to their provider; Ollama must
-        # not be asked to load "gpt-4o".
-        ollama = _make_ollama_engine(models=["qwen3:8b"])
+        # not be asked to load "gpt-6.2-sol".
+        ollama = _make_ollama_engine(models=["qwen3.5:9b"])
         ollama.is_cloud = False
         client = TestClient(_app(ollama, engine_name="ollama"))
 
         with patch("httpx.AsyncClient") as MockClient:
-            resp = client.post("/v1/models/load", json={"model": "gpt-4o"})
+            resp = client.post("/v1/models/load", json={"model": "gpt-6.2-sol"})
 
         assert resp.status_code == 200
         assert resp.json()["status"] == "skipped"
@@ -255,16 +255,16 @@ class TestModelDelete:
             instance = MockClient.return_value.__aenter__.return_value
             instance.request = AsyncMock(return_value=mock_resp)
 
-            resp = client.delete("/v1/models/qwen3:0.6b")
+            resp = client.delete("/v1/models/qwen3.5:0.8b")
 
         assert resp.status_code == 200
         data = resp.json()
         assert data["status"] == "deleted"
-        assert data["model"] == "qwen3:0.6b"
+        assert data["model"] == "qwen3.5:0.8b"
         instance.request.assert_awaited_once_with(
             "DELETE",
             "/api/delete",
-            json={"name": "qwen3:0.6b"},
+            json={"name": "qwen3.5:0.8b"},
         )
 
 
@@ -381,7 +381,7 @@ class TestStreamingResilience:
 class TestModelsEndpointExtended:
     def test_models_list_multiple(self):
         engine = _make_engine(
-            models=["qwen3.5:4b", "qwen3.5:9b", "qwen3:0.6b"],
+            models=["qwen3.5:4b", "qwen3.5:9b", "qwen3.5:0.8b"],
         )
         app = create_app(engine, "qwen3.5:4b")
         client = TestClient(app)
@@ -390,7 +390,7 @@ class TestModelsEndpointExtended:
         ids = [m["id"] for m in resp.json()["data"]]
         assert "qwen3.5:4b" in ids
         assert "qwen3.5:9b" in ids
-        assert "qwen3:0.6b" in ids
+        assert "qwen3.5:0.8b" in ids
 
     def test_models_list_filters_embedding_only_models(self):
         engine = _make_engine(

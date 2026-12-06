@@ -75,13 +75,13 @@ def test_render_selects_cloud_engine_through_the_serve_cli(tmp_path: Path) -> No
         "--engine",
         "cloud",
         "--model",
-        "gpt-4o-mini",
+        "gpt-6-luna",
     ]
     parsed = serve.make_context("serve", args[1:])
     assert parsed.params["host"] == "0.0.0.0"
     assert parsed.params["port"] == 10000
     assert parsed.params["engine_key"] == "cloud"
-    assert parsed.params["model_name"] == "gpt-4o-mini"
+    assert parsed.params["model_name"] == "gpt-6-luna"
     assert "ALP_ENGINE" not in _env_vars(service)
     assert _env_vars(service)["PORT"] == {"key": "PORT", "value": "10000"}
 
@@ -98,7 +98,7 @@ def test_docker_and_compose_command_overrides_remain_alp_subcommands(
         "--port",
         "9000",
         "--model",
-        "qwen3:8b",
+        "qwen3.5:9b",
     ]
 
     assert entrypoint == ["alp"]

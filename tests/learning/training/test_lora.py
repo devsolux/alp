@@ -111,21 +111,21 @@ class TestLoRATrainerWithTorch:
     def test_prepare_dataset_from_pairs(self) -> None:
         """prepare_dataset converts SFT pairs to tokenized examples."""
         cfg = LoRATrainingConfig()
-        trainer = LoRATrainer(cfg, model_name="Qwen/Qwen3-0.6B")
+        trainer = LoRATrainer(cfg, model_name="Qwen/Qwen3.5-0.8B")
 
         pairs = [
             {
                 "input": "What is 2+2?",
                 "output": "4",
                 "query_class": "math",
-                "model": "qwen3:8b",
+                "model": "qwen3.5:9b",
                 "feedback": 0.9,
             },
             {
                 "input": "Write hello world in Python",
                 "output": "print('hello world')",
                 "query_class": "code",
-                "model": "qwen3:8b",
+                "model": "qwen3.5:9b",
                 "feedback": 0.85,
             },
         ]
@@ -141,7 +141,7 @@ class TestLoRATrainerWithTorch:
     def test_train_empty_pairs_returns_skipped(self) -> None:
         """train() with empty pairs returns skipped status."""
         cfg = LoRATrainingConfig()
-        trainer = LoRATrainer(cfg, model_name="Qwen/Qwen3-0.6B")
+        trainer = LoRATrainer(cfg, model_name="Qwen/Qwen3.5-0.8B")
 
         result = trainer.train([])
 
@@ -153,8 +153,8 @@ class TestLoRATrainerWithTorch:
 class TestLoRATrainStepMasking:
     """Regression for #521: _train_step must exclude padding from the loss labels.
 
-    The pre-fix code passed ``labels=input_ids`` (the *same* tensor), so the loss
-    counted every padded EOS position and an in-place mask would also corrupt
+    Passing ``labels=input_ids`` (the *same* tensor) would count every padded EOS
+    position in the loss, and an in-place mask would also corrupt
     ``input_ids``. ``_train_step`` must build a masked clone: ``-100`` wherever
     ``attention_mask == 0``, equal to ``input_ids`` elsewhere, leaving
     ``input_ids`` untouched.

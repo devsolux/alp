@@ -12,7 +12,7 @@ import { CommandPalette } from './components/CommandPalette';
 import { SetupScreen } from './components/SetupScreen';
 import { Toaster } from './components/ui/sonner';
 import { useAppStore } from './lib/store';
-import { fetchModels, fetchServerInfo, fetchSavings, isTauri } from './lib/api';
+import { fetchModels, fetchServerInfo, fetchUsage, isTauri } from './lib/api';
 import { UpdateChecker } from './components/Desktop/UpdateChecker';
 import { useNewChat } from './hooks/useNewChat';
 import { hasModKey, shortcutKey } from './lib/platform';
@@ -28,7 +28,7 @@ export default function App() {
   const setModels = useAppStore((s) => s.setModels);
   const setModelsLoading = useAppStore((s) => s.setModelsLoading);
   const setServerInfo = useAppStore((s) => s.setServerInfo);
-  const setSavings = useAppStore((s) => s.setSavings);
+  const setUsage = useAppStore((s) => s.setUsage);
   const settings = useAppStore((s) => s.settings);
   const commandPaletteOpen = useAppStore((s) => s.commandPaletteOpen);
   const setCommandPaletteOpen = useAppStore((s) => s.setCommandPaletteOpen);
@@ -78,13 +78,13 @@ export default function App() {
     fetchServerInfo().then(setServerInfo).catch(() => {});
   }, [setupDone, setServerInfo]);
 
-  // Poll the local savings the ALP server computes from its own telemetry.
+  // Poll the local token usage the ALP server counts from its own telemetry.
   useEffect(() => {
-    const refresh = () => fetchSavings().then(setSavings).catch(() => {});
+    const refresh = () => fetchUsage().then(setUsage).catch(() => {});
     refresh();
     const interval = setInterval(refresh, 30000);
     return () => clearInterval(interval);
-  }, [setSavings]);
+  }, [setUsage]);
 
   const toggleSystemPanel = useAppStore((s) => s.toggleSystemPanel);
   const navigate = useNavigate();

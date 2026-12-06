@@ -3,8 +3,6 @@
 After an edit is applied, the gate compares the before and after
 BenchmarkSnapshots. If any cluster's score dropped by more than
 ``max_regression``, the edit is rejected.
-
-See spec §7.3.
 """
 
 from __future__ import annotations

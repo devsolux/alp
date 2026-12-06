@@ -23,9 +23,6 @@ from pathlib import Path
 from typing import Any
 
 from .._base import (
-    GEMINI_SEARCH_COST_PER_CALL,
-    OPENAI_WEB_SEARCH_COST_PER_CALL,
-    WEB_SEARCH_COST_PER_CALL,
     build_web_search_tool,
     tavily_search_context,
 )
@@ -175,7 +172,6 @@ def run_code(
             "response": authorization.content,
             "tokens_in": 0,
             "tokens_out": 0,
-            "cost_usd": 0.0,
             "is_local": spec.is_local,
         }
 
@@ -188,7 +184,7 @@ def run_code(
         "The code should be self-contained with all the import and "
         "initialization."
     )
-    text, p, c, cost = call_alias(
+    text, p, c = call_alias(
         agent,
         spec,
         user=prompt,
@@ -223,7 +219,6 @@ def run_code(
         "response": text,
         "tokens_in": p,
         "tokens_out": c,
-        "cost_usd": cost,
         "is_local": spec.is_local,
     }
 
@@ -243,11 +238,11 @@ def run_answer(
 ) -> dict[str, Any]:
     """Generate the final answer with ``spec`` and extract the prediction.
 
-    The original branches the prompt by model family: Qwen-3 / Qwen-math
-    get a ``\\boxed{}`` system prompt; GPT-5 / Claude (and we extend this
-    to every other model) get the ``<think>/<answer>`` instruction. The
-    in-tool LLM correctness check is dropped — ALP scores
-    downstream.
+    The original branches the prompt by model family: Qwen 3.x models
+    (except the 235B) get a ``\\boxed{}`` system prompt; OpenAI and Claude
+    models (and we extend this to every other model) get the
+    ``<think>/<answer>`` instruction. The in-tool LLM correctness check is
+    dropped — ALP scores downstream.
     """
     base = context_str.strip() + "\n\n" + problem
     model_l = spec.model.lower()
@@ -255,12 +250,6 @@ def run_answer(
     boxed = False
 
     if "qwen3" in model_l and "235" not in model_l:
-        system = (
-            "Please reason step by step, and put your final answer within \\boxed{}."
-        )
-        user = base
-        boxed = True
-    elif "qwen2.5-math" in model_l or "qwen-2.5-math" in model_l:
         system = (
             "Please reason step by step, and put your final answer within \\boxed{}."
         )
@@ -275,7 +264,7 @@ def run_answer(
             "</think>\n<answer>\n...\n</answer>"
         )
 
-    text, p, c, cost = call_alias(
+    text, p, c = call_alias(
         agent,
         spec,
         user=user,
@@ -303,7 +292,6 @@ def run_answer(
         "response": text,
         "tokens_in": p,
         "tokens_out": c,
-        "cost_usd": cost,
         "is_local": spec.is_local,
     }
 
@@ -331,6 +319,11 @@ def run_search(
     if ``retriever_url`` is set we POST the original ``/retrieve`` payload;
     otherwise we fall back to Anthropic ``web_search`` (the documented
     ALP substitution for the missing FAISS wiki index).
+
+    ``tokens_in`` / ``tokens_out`` are the query-writing call through
+    ``spec`` (local or cloud per ``is_local``). The web-search fallback runs
+    on the cell's cloud model, so its tokens come back separately as
+    ``search_cloud_prompt_tokens`` / ``search_cloud_completion_tokens``.
     """
     prompt = (
         context_str.strip()
@@ -339,7 +332,7 @@ def run_search(
         "please think hard and write a concise query to search Wikipedia. "
         "Wrap the query within <query> and </query>."
     )
-    text, p, c, cost = call_alias(
+    text, p, c = call_alias(
         agent,
         spec,
         user=prompt,
@@ -355,6 +348,8 @@ def run_search(
 
     contents: list[str] = []
     search_uses = 0
+    search_p = 0
+    search_c = 0
 
     if search_backend == "tavily":
         search_operation = "skillorchestra_tavily"
@@ -373,7 +368,6 @@ def run_search(
         res = tavily_search_context(query, max_results=tavily_max_results)
         contents.append(res["text"])
         search_uses = int(res["n_searches"])
-        cost += float(res["cost_usd"])
     elif retriever_url:
         # Faithful path — the original FAISS retriever service.
         import requests
@@ -427,7 +421,6 @@ def run_search(
                     tools=[build_web_search_tool(web_search_max_uses)],
                     max_turns=4,
                 )
-                ws_cost_per_call = WEB_SEARCH_COST_PER_CALL
             elif endpoint == "openai":
                 ws_text, wp, wc, n_searches, _ = agent._call_openai_agent(
                     agent._cloud_model,
@@ -436,7 +429,6 @@ def run_search(
                     temperature=1.0,
                     max_turns=4,
                 )
-                ws_cost_per_call = OPENAI_WEB_SEARCH_COST_PER_CALL
             else:  # gemini
                 ws_text, wp, wc, n_searches, _ = agent._call_gemini_agent(
                     agent._cloud_model,
@@ -445,13 +437,10 @@ def run_search(
                     temperature=1.0,
                     max_turns=4,
                 )
-                ws_cost_per_call = GEMINI_SEARCH_COST_PER_CALL
             contents.append(ws_text)
-            p += wp
-            c += wc
+            search_p += wp
+            search_c += wc
             search_uses = n_searches
-            cost += agent.cost_usd(agent._cloud_model, wp, wc)
-            cost += n_searches * ws_cost_per_call
         except Exception as exc:  # noqa: BLE001
             contents.append(f"[web_search error: {exc}]")
 
@@ -463,7 +452,8 @@ def run_search(
         "search_results_data": contents,
         "tokens_in": p,
         "tokens_out": c,
-        "cost_usd": cost,
+        "search_cloud_prompt_tokens": search_p,
+        "search_cloud_completion_tokens": search_c,
         "web_search_uses": search_uses,
         "is_local": spec.is_local,
     }

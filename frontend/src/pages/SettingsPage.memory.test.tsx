@@ -54,7 +54,7 @@ describe('Settings memory status', () => {
     expect(html).not.toContain('0 entries');
   });
 
-  // Regression: the count always used the plural form ("1 entries").
+  // The count uses the language's plural rules ("1 entry", not "1 entries").
   it('counts entries with the language’s plural rules', () => {
     const row = (language: Locale, entries: number) => renderInLanguage(
       language,
@@ -81,8 +81,7 @@ describe('Settings memory context', () => {
     context_max_tokens: 1024,
   };
 
-  // Regression: these were sliders and a switch that only wrote to
-  // localStorage, which nothing read. They now show what the server uses.
+  // The rows show the values the server uses, with no controls that change nothing.
   it('shows the server values without controls that change nothing', () => {
     const html = renderToStaticMarkup(
       <MemoryConfigRows status={{ kind: 'ready', config }} onRetry={vi.fn()} />,

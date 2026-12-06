@@ -1,4 +1,4 @@
-"""Tests for dependency graph and cycle detection (Task 3)."""
+"""Tests for dependency graph and cycle detection."""
 
 from __future__ import annotations
 

@@ -6,6 +6,8 @@ from pathlib import Path
 
 import pytest
 
+from alp.core.paths import ConfigurationError
+
 # ---------------------------------------------------------------------------
 # resolve_spec_search_root
 # ---------------------------------------------------------------------------
@@ -57,7 +59,7 @@ class TestResolveSpecSearchRoot:
         # Force ALP_HOME to point inside the source tree.
         monkeypatch.setenv("ALP_HOME", str(source_root / "junk_dir"))
 
-        with pytest.raises(paths.ConfigurationError, match="inside the source tree"):
+        with pytest.raises(ConfigurationError, match="inside the source tree"):
             paths.resolve_spec_search_root()
 
     def test_find_source_root_returns_repo_root(self) -> None:

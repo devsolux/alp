@@ -86,7 +86,7 @@ The desktop app provides:
 
 - **Full chat UI** — same interface as the browser app, in a native window
 - **Energy monitoring** — real-time power consumption tracking
-- **Telemetry dashboard** — token throughput, latency, and cost comparison vs. cloud models
+- **Telemetry dashboard** — token throughput, latency, and token counts
 - **System tray** — quick access without keeping a terminal open
 
 The backend (Ollama, Python API server, inference) runs separately on your machine.
@@ -143,7 +143,7 @@ If you prefer to run each step yourself:
     ```bash
     # Install from https://ollama.com if not already installed
     ollama serve &
-    ollama pull qwen3:0.6b
+    ollama pull qwen3.5:0.8b
     ```
 
 === "Step 3: Start backend"
@@ -165,8 +165,8 @@ Then open [http://localhost:5173](http://localhost:5173).
 
 - **Chat interface** — markdown rendering, streaming responses, conversation history
 - **Tool use** — calculator, web search, code interpreter, file I/O
-- **System panel** — live telemetry, energy monitoring, cost comparison vs. cloud models
-- **Dashboard** — energy graphs, trace debugging, cost breakdown
+- **System panel** — live telemetry, energy monitoring, token counts for the session
+- **Dashboard** — energy graphs, trace debugging, token usage
 - **Settings** — model selection, agent configuration, theme toggle
 
 ---
@@ -265,7 +265,7 @@ from alp import SystemBuilder
 system = (
     SystemBuilder()
     .engine("ollama")
-    .model("qwen3:8b")
+    .model("qwen3.5:9b")
     .agent("orchestrator")
     .tools(["calculator", "web_search", "file_read"])
     .telemetry(True)   # opt-in local metrics

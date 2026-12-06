@@ -43,14 +43,14 @@ class TestOllamaGenerate:
                     200,
                     json={
                         "message": {"role": "assistant", "content": "Hello!"},
-                        "model": "qwen3:8b",
+                        "model": "qwen3.5:9b",
                         "prompt_eval_count": 10,
                         "eval_count": 5,
                     },
                 )
             )
             result = engine.generate(
-                [Message(role=Role.USER, content="Hi")], model="qwen3:8b"
+                [Message(role=Role.USER, content="Hi")], model="qwen3.5:9b"
             )
         assert result["content"] == "Hello!"
         assert result["usage"]["prompt_tokens"] == 10
@@ -64,7 +64,7 @@ class TestOllamaGenerate:
             )
             with pytest.raises(EngineConnectionError):
                 engine.generate(
-                    [Message(role=Role.USER, content="Hi")], model="qwen3:8b"
+                    [Message(role=Role.USER, content="Hi")], model="qwen3.5:9b"
                 )
 
 
@@ -75,11 +75,11 @@ class TestOllamaListModels:
             respx.get("http://testhost:11434/api/tags").mock(
                 return_value=httpx.Response(
                     200,
-                    json={"models": [{"name": "qwen3:8b"}, {"name": "llama3.2:3b"}]},
+                    json={"models": [{"name": "qwen3.5:9b"}, {"name": "llama3.2:3b"}]},
                 )
             )
             models = engine.list_models()
-        assert models == ["qwen3:8b", "llama3.2:3b"]
+        assert models == ["qwen3.5:9b", "llama3.2:3b"]
 
 
 @requires_respx
@@ -157,13 +157,13 @@ class TestOllamaGenerateControlToken:
                                 }
                             ],
                         },
-                        "model": "qwen3:14b",
+                        "model": "qwen3.8:27b",
                     },
                 )
             )
             result = engine.generate(
                 [Message(role=Role.USER, content="run date")],
-                model="qwen3:14b",
+                model="qwen3.8:27b",
                 tools=[{"type": "function", "function": {"name": "shell_exec"}}],
             )
         assert not result.get("tool_calls")
@@ -186,13 +186,13 @@ class TestOllamaGenerateControlToken:
                                 }
                             ],
                         },
-                        "model": "qwen3:14b",
+                        "model": "qwen3.8:27b",
                     },
                 )
             )
             result = engine.generate(
                 [Message(role=Role.USER, content="run date")],
-                model="qwen3:14b",
+                model="qwen3.8:27b",
                 tools=[{"type": "function", "function": {"name": "shell_exec"}}],
             )
         assert len(result["tool_calls"]) == 1
@@ -224,13 +224,13 @@ class TestOllamaGenerateControlToken:
                                 },
                             ],
                         },
-                        "model": "qwen3:14b",
+                        "model": "qwen3.8:27b",
                     },
                 )
             )
             result = engine.generate(
                 [Message(role=Role.USER, content="run date")],
-                model="qwen3:14b",
+                model="qwen3.8:27b",
                 tools=[{"type": "function", "function": {"name": "shell_exec"}}],
             )
         assert len(result["tool_calls"]) == 1
@@ -269,7 +269,7 @@ class TestOllamaStreamFullControlToken:
             chunks = []
             async for chunk in engine.stream_full(
                 [Message(role=Role.USER, content="run date")],
-                model="qwen3:14b",
+                model="qwen3.8:27b",
                 tools=[{"type": "function", "function": {"name": "shell_exec"}}],
             ):
                 chunks.append(chunk)
@@ -291,7 +291,7 @@ class TestOllamaStream:
             )
             tokens = []
             async for tok in engine.stream(
-                [Message(role=Role.USER, content="Hi")], model="qwen3:8b"
+                [Message(role=Role.USER, content="Hi")], model="qwen3.5:9b"
             ):
                 tokens.append(tok)
         assert "Hello" in tokens
@@ -308,15 +308,15 @@ def _ndjson_transport(lines: list[str]) -> httpx.MockTransport:
 
 class TestOllamaStreamIsAsyncAndBounded:
     """Regression pins: the Ollama stream paths are async (never iterate the SYNC
-    httpx client between tokens, which blocked the single uvicorn worker on every
-    inter-token wait) and a mid-stream disconnect is bounded and mapped to a clean
-    error. Uses httpx.MockTransport directly, so it runs without respx."""
+    httpx client between tokens, which would block the single uvicorn worker on
+    every inter-token wait) and a mid-stream disconnect is bounded and mapped to a
+    clean error. Uses httpx.MockTransport directly, so it runs without respx."""
 
     @pytest.mark.asyncio
     async def test_stream_does_not_use_blocking_sync_client(self) -> None:
-        # PIN: the old code iterated ``self._client`` (a SYNC httpx.Client) via
-        # ``iter_lines`` inside this ``async def``. The async path must not touch the
-        # sync client at all — swap in a bomb that explodes if ``.stream`` is used.
+        # PIN: iterating ``self._client`` (a SYNC httpx.Client) via ``iter_lines``
+        # inside this ``async def`` blocks the loop. The async path must not touch
+        # the sync client at all — swap in a bomb that explodes if ``.stream`` is used.
         engine = OllamaEngine(host="http://localhost:11434")
         engine._async_transport = _ndjson_transport(
             [
@@ -333,7 +333,7 @@ class TestOllamaStreamIsAsyncAndBounded:
         tokens = [
             tok
             async for tok in engine.stream(
-                [Message(role=Role.USER, content="Hi")], model="qwen3:8b"
+                [Message(role=Role.USER, content="Hi")], model="qwen3.5:9b"
             )
         ]
         assert tokens == ["Hi", " there"]
@@ -359,7 +359,7 @@ class TestOllamaStreamIsAsyncAndBounded:
         chunks = [
             c
             async for c in engine.stream_full(
-                [Message(role=Role.USER, content="Hi")], model="qwen3:8b"
+                [Message(role=Role.USER, content="Hi")], model="qwen3.5:9b"
             )
         ]
         assert any(c.content == "Hi" for c in chunks)
@@ -401,7 +401,7 @@ class TestOllamaStreamIsAsyncAndBounded:
         tokens: list[str] = []
         with pytest.raises(EngineConnectionError):
             async for tok in engine.stream(
-                [Message(role=Role.USER, content="Hi")], model="qwen3:8b"
+                [Message(role=Role.USER, content="Hi")], model="qwen3.5:9b"
             ):
                 tokens.append(tok)
         # The disconnect happened AFTER the first token was delivered (mid-stream).
@@ -427,15 +427,15 @@ class TestOllamaStreamHttpErrorMapping:
 
     @pytest.mark.asyncio
     async def test_stream_500_maps_to_connection_error(self) -> None:
-        # PIN: the old code called ``resp.raise_for_status()`` and leaked a raw
-        # httpx.HTTPStatusError on a streaming 500. It must now be a clean
-        # EngineConnectionError carrying the status + body, like the compat path.
+        # PIN: a streaming 500 must not leak a raw httpx.HTTPStatusError from
+        # ``resp.raise_for_status()``. It must be a clean EngineConnectionError
+        # carrying the status + body, like the OpenAI-compatible path.
         engine = OllamaEngine(host="http://localhost:11434")
         engine._async_transport = self._status_transport(500, text="internal boom")
         tokens: list[str] = []
         with pytest.raises(EngineConnectionError) as excinfo:
             async for tok in engine.stream(
-                [Message(role=Role.USER, content="Hi")], model="qwen3:8b"
+                [Message(role=Role.USER, content="Hi")], model="qwen3.5:9b"
             ):
                 tokens.append(tok)
         assert not isinstance(excinfo.value, httpx.HTTPStatusError)
@@ -450,7 +450,7 @@ class TestOllamaStreamHttpErrorMapping:
         engine._async_transport = self._status_transport(500, text="internal boom")
         with pytest.raises(EngineConnectionError) as excinfo:
             async for _ in engine.stream_full(
-                [Message(role=Role.USER, content="Hi")], model="qwen3:8b"
+                [Message(role=Role.USER, content="Hi")], model="qwen3.5:9b"
             ):
                 pass
         assert not isinstance(excinfo.value, httpx.HTTPStatusError)
@@ -468,7 +468,7 @@ class TestOllamaStreamHttpErrorMapping:
         tokens: list[str] = []
         with pytest.raises(EngineConnectionError) as excinfo:
             async for tok in engine.stream(
-                [Message(role=Role.USER, content="Hi")], model="qwen3:8b"
+                [Message(role=Role.USER, content="Hi")], model="qwen3.5:9b"
             ):
                 tokens.append(tok)
         assert "302" in str(excinfo.value)
@@ -499,7 +499,7 @@ class TestOllamaStreamHttpErrorMapping:
             c
             async for c in engine.stream_full(
                 [Message(role=Role.USER, content="Hi")],
-                model="qwen3:8b",
+                model="qwen3.5:9b",
                 tools=[{"type": "function", "function": {"name": "shell_exec"}}],
             )
         ]

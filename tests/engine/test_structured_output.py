@@ -63,7 +63,7 @@ class TestOpenAIStructuredOutput:
             finish_reason="stop",
         )
         fake_resp = SimpleNamespace(
-            choices=[fake_choice], usage=fake_usage, model="gpt-4o"
+            choices=[fake_choice], usage=fake_usage, model="gpt-6.2-sol"
         )
         fake_client.chat.completions.create.return_value = fake_resp
         return engine, fake_client
@@ -73,7 +73,7 @@ class TestOpenAIStructuredOutput:
         rf = ResponseFormat()
         engine.generate(
             [Message(role=Role.USER, content="Give me JSON")],
-            model="gpt-4o",
+            model="gpt-6.2-sol",
             response_format=rf,
         )
         call_kwargs = fake_client.chat.completions.create.call_args[1]
@@ -85,7 +85,7 @@ class TestOpenAIStructuredOutput:
         rf = ResponseFormat(type="json_schema", schema=schema)
         engine.generate(
             [Message(role=Role.USER, content="Give me JSON")],
-            model="gpt-4o",
+            model="gpt-6.2-sol",
             response_format=rf,
         )
         call_kwargs = fake_client.chat.completions.create.call_args[1]
@@ -98,7 +98,7 @@ class TestOpenAIStructuredOutput:
         raw = {"type": "json_object"}
         engine.generate(
             [Message(role=Role.USER, content="Give me JSON")],
-            model="gpt-4o",
+            model="gpt-6.2-sol",
             response_format=raw,
         )
         call_kwargs = fake_client.chat.completions.create.call_args[1]
@@ -108,7 +108,7 @@ class TestOpenAIStructuredOutput:
         engine, fake_client = self._make_engine(monkeypatch)
         engine.generate(
             [Message(role=Role.USER, content="Hi")],
-            model="gpt-4o",
+            model="gpt-6.2-sol",
         )
         call_kwargs = fake_client.chat.completions.create.call_args[1]
         assert "response_format" not in call_kwargs
@@ -140,7 +140,7 @@ class TestAnthropicStructuredOutput:
         fake_resp = SimpleNamespace(
             content=[fake_tool_use],
             usage=fake_usage,
-            model="claude-sonnet-4-20250514",
+            model="claude-sonnet-4-6",
             stop_reason="tool_use",
         )
         fake_client.messages.create.return_value = fake_resp
@@ -151,7 +151,7 @@ class TestAnthropicStructuredOutput:
         rf = ResponseFormat()
         engine.generate(
             [Message(role=Role.USER, content="Give me JSON")],
-            model="claude-sonnet-4-20250514",
+            model="claude-sonnet-4-6",
             response_format=rf,
         )
         call_kwargs = fake_client.messages.create.call_args[1]
@@ -173,7 +173,7 @@ class TestAnthropicStructuredOutput:
         rf = ResponseFormat(type="json_schema", schema=schema)
         engine.generate(
             [Message(role=Role.USER, content="Give me JSON")],
-            model="claude-sonnet-4-20250514",
+            model="claude-sonnet-4-6",
             response_format=rf,
         )
         call_kwargs = fake_client.messages.create.call_args[1]
@@ -195,7 +195,7 @@ class TestAnthropicStructuredOutput:
         ]
         engine.generate(
             [Message(role=Role.USER, content="Give me JSON")],
-            model="claude-sonnet-4-20250514",
+            model="claude-sonnet-4-6",
             response_format=rf,
             tools=existing_tools,
         )
@@ -203,6 +203,64 @@ class TestAnthropicStructuredOutput:
         tool_names = [t["name"] for t in call_kwargs["tools"]]
         assert "search" in tool_names
         assert "json_output" in tool_names
+
+    # Regression: Opus 5.5, Sonnet 5.5 and the Fable 5.1+ models answer a
+    # forced tool_choice with a 400, so JSON mode must not force one on them.
+    @pytest.mark.parametrize(
+        "model",
+        [
+            "claude-opus-5-5",
+            "claude-sonnet-5-5",
+            "claude-fable-5-2",
+            "claude-fable-5-1",
+        ],
+    )
+    def test_json_mode_without_forced_tool_choice(
+        self, monkeypatch: pytest.MonkeyPatch, model: str
+    ) -> None:
+        engine, fake_client = self._make_engine(monkeypatch)
+        result = engine.generate(
+            [
+                Message(role=Role.SYSTEM, content="You extract data."),
+                Message(role=Role.USER, content="Give me JSON"),
+            ],
+            model=model,
+            response_format=ResponseFormat(),
+        )
+        call_kwargs = fake_client.messages.create.call_args[1]
+        assert call_kwargs["tool_choice"] == {"type": "auto"}
+        assert [t["name"] for t in call_kwargs["tools"]] == ["json_output"]
+        assert call_kwargs["system"].startswith("You extract data.\n\n")
+        assert "json_output" in call_kwargs["system"]
+        assert json.loads(result["tool_calls"][0]["arguments"]) == {"answer": 42}
+
+    def test_unforced_instruction_without_system_prompt(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        engine, fake_client = self._make_engine(monkeypatch)
+        engine.generate(
+            [Message(role=Role.USER, content="Give me JSON")],
+            model="claude-sonnet-5-5",
+            response_format=ResponseFormat(),
+        )
+        system = fake_client.messages.create.call_args[1]["system"]
+        assert system.startswith("Answer only by calling the json_output tool")
+
+    @pytest.mark.parametrize(
+        "model", ["claude-opus-5", "claude-haiku-5-5", "claude-fable-5"]
+    )
+    def test_other_models_keep_forced_tool_choice(
+        self, monkeypatch: pytest.MonkeyPatch, model: str
+    ) -> None:
+        engine, fake_client = self._make_engine(monkeypatch)
+        engine.generate(
+            [Message(role=Role.USER, content="Give me JSON")],
+            model=model,
+            response_format=ResponseFormat(),
+        )
+        call_kwargs = fake_client.messages.create.call_args[1]
+        assert call_kwargs["tool_choice"] == {"type": "tool", "name": "json_output"}
+        assert "system" not in call_kwargs
 
 
 # ---------------------------------------------------------------------------
@@ -259,7 +317,7 @@ class TestGoogleStructuredOutput:
                 # generate_content.
                 engine.generate(
                     [Message(role=Role.USER, content="Give me JSON")],
-                    model="gemini-2.5-pro",
+                    model="gemini-3.8-flash",
                     response_format=rf,
                 )
 
@@ -280,7 +338,7 @@ class TestGoogleStructuredOutput:
         ):
             engine.generate(
                 [Message(role=Role.USER, content="Give me JSON")],
-                model="gemini-2.5-pro",
+                model="gemini-3.8-flash",
                 response_format=rf,
             )
 
@@ -312,7 +370,7 @@ class TestOllamaStructuredOutput:
                             "role": "assistant",
                             "content": '{"answer": 42}',
                         },
-                        "model": "qwen3:8b",
+                        "model": "qwen3.5:9b",
                         "prompt_eval_count": 10,
                         "eval_count": 5,
                     },
@@ -320,7 +378,7 @@ class TestOllamaStructuredOutput:
             )
             result = engine.generate(
                 [Message(role=Role.USER, content="Give me JSON")],
-                model="qwen3:8b",
+                model="qwen3.5:9b",
                 response_format=rf,
             )
             # Verify the payload sent to Ollama
@@ -339,7 +397,7 @@ class TestOllamaStructuredOutput:
                             "role": "assistant",
                             "content": '{"answer": 42}',
                         },
-                        "model": "qwen3:8b",
+                        "model": "qwen3.5:9b",
                         "prompt_eval_count": 10,
                         "eval_count": 5,
                     },
@@ -347,7 +405,7 @@ class TestOllamaStructuredOutput:
             )
             engine.generate(
                 [Message(role=Role.USER, content="Give me JSON")],
-                model="qwen3:8b",
+                model="qwen3.5:9b",
                 response_format={"type": "json_object"},
             )
             sent_payload = json.loads(route.calls[0].request.content)
@@ -363,7 +421,7 @@ class TestOllamaStructuredOutput:
                             "role": "assistant",
                             "content": "Hello!",
                         },
-                        "model": "qwen3:8b",
+                        "model": "qwen3.5:9b",
                         "prompt_eval_count": 10,
                         "eval_count": 5,
                     },
@@ -371,7 +429,7 @@ class TestOllamaStructuredOutput:
             )
             engine.generate(
                 [Message(role=Role.USER, content="Hi")],
-                model="qwen3:8b",
+                model="qwen3.5:9b",
             )
             sent_payload = json.loads(route.calls[0].request.content)
             assert "format" not in sent_payload

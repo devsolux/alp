@@ -20,7 +20,7 @@ _skip_no_key = pytest.mark.skipif(
     reason="ATLASCLOUD_API_KEY not set",
 )
 
-_DEFAULT_MODEL = "atlascloud/openai/gpt-4.1-mini"
+_DEFAULT_MODEL = "atlascloud/openai/gpt-5.4-mini"
 
 
 @_skip_no_key
@@ -45,7 +45,7 @@ class TestAtlasCloudIntegration:
         return CloudEngine()
 
     def test_basic_chat(self, engine: CloudEngine) -> None:
-        """Send a simple message and verify a non-empty, costed response."""
+        """Send a simple message and verify a non-empty response with usage."""
         result = engine.generate(
             [Message(role=Role.USER, content="Reply with exactly: hello world")],
             model=_DEFAULT_MODEL,
@@ -56,7 +56,6 @@ class TestAtlasCloudIntegration:
         assert result["usage"]["prompt_tokens"] > 0
         assert result["usage"]["completion_tokens"] > 0
         assert result["finish_reason"] in ("stop", "length")
-        assert result["cost_usd"] > 0.0
 
     @pytest.mark.asyncio
     async def test_streaming(self, engine: CloudEngine) -> None:

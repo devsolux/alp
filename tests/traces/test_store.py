@@ -15,7 +15,7 @@ from alp.traces.store import TraceStore
 def _make_trace(
     query: str = "test query",
     agent: str = "orchestrator",
-    model: str = "qwen3:8b",
+    model: str = "qwen3.5:9b",
     engine: str = "ollama",
     outcome: str | None = None,
     feedback: float | None = None,
@@ -85,7 +85,7 @@ class TestTraceStore:
         assert retrieved is not None
         assert retrieved.trace_id == trace.trace_id
         assert retrieved.query == "test query"
-        assert retrieved.model == "qwen3:8b"
+        assert retrieved.model == "qwen3.5:9b"
         assert retrieved.engine == "ollama"
         assert len(retrieved.steps) == 2
         assert retrieved.steps[0].step_type == StepType.GENERATE
@@ -144,7 +144,7 @@ class TestTraceStore:
 
     def test_list_traces_filter_model(self, tmp_path: Path) -> None:
         store = TraceStore(tmp_path / "test.db")
-        store.save(_make_trace(model="qwen3:8b"))
+        store.save(_make_trace(model="qwen3.5:9b"))
         store.save(_make_trace(model="llama3:70b"))
         traces = store.list_traces(model="llama3:70b")
         assert len(traces) == 1

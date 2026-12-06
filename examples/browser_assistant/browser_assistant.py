@@ -7,7 +7,7 @@ Usage:
         --query "Find the latest Python 3.13 features"
     python examples/browser_assistant/browser_assistant.py \
         --query "Compare pricing of AWS vs GCP" \
-        --model gpt-4o --engine cloud
+        --model gpt-6-luna --engine cloud
 """
 
 from __future__ import annotations
@@ -32,8 +32,8 @@ def main() -> None:
     parser.add_argument(
         "--model",
         type=str,
-        default="qwen3:8b",
-        help="Model to use for the agent (default: qwen3:8b).",
+        default="qwen3.5:9b",
+        help="Model to use for the agent (default: qwen3.5:9b).",
     )
     parser.add_argument(
         "--engine",
@@ -85,7 +85,7 @@ def main() -> None:
             f"Error: could not initialize ALP -- {exc}\n\n"
             "Make sure your engine is running. For Ollama:\n"
             "  ollama serve\n"
-            "  ollama pull qwen3:8b\n\n"
+            "  ollama pull qwen3.5:9b\n\n"
             "For cloud engines, ensure API keys are set in your .env file.",
             file=sys.stderr,
         )

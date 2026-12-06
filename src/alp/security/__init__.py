@@ -95,9 +95,7 @@ def setup_security(
             # unrestricted executor merely because the profile is personal.
             raise RuntimeError("Capability policy initialization failed") from exc
 
-    # Rate limiter — config.security.rate_limit_* were previously read by
-    # nothing; this is the first thing in the codebase that actually turns
-    # them into an enforced limiter.
+    # Rate limiter: turns config.security.rate_limit_* into an enforced limiter.
     rate_limiter = None
     if config.security.rate_limit_enabled:
         try:

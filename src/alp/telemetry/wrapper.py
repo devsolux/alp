@@ -42,7 +42,6 @@ def instrumented_generate(
         completion_tokens=usage.get("completion_tokens", 0),
         total_tokens=usage.get("total_tokens", 0),
         latency_seconds=latency,
-        cost_usd=result.get("cost_usd", 0.0),
     )
 
     bus.publish(

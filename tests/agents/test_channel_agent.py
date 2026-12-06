@@ -260,11 +260,11 @@ class TestChannelAgent:
         """Regression for #459 — Discord (and every per-adapter native API)
         wants the per-channel destination ID, not the channel TYPE label.
 
-        Pre-fix:
+        Wrong:
           self._channel.send(msg.channel, ...)        # "discord" → 404
           conversation_id=msg.conversation_id          # channel-id used as msg-ref-id
 
-        Post-fix:
+        Right:
           self._channel.send(msg.conversation_id, ...) # numeric channel id
           conversation_id=msg.message_id               # the message being replied to
         """

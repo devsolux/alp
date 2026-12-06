@@ -30,7 +30,6 @@ class EvalResult:
     latency_seconds: float = 0.0
     prompt_tokens: int = 0
     completion_tokens: int = 0
-    cost_usd: float = 0.0
     error: str | None = None
     scoring_metadata: dict[str, Any] = field(default_factory=dict)
     ttft: float = 0.0
@@ -62,7 +61,7 @@ class EvalResult:
     trace_steps: int = 0
     trace_energy_joules: float = 0.0
     trace_data: dict[str, Any] | None = None
-    # Spec §6.2 extended fields for cross-framework comparison
+    # Extended fields for cross-framework comparison
     framework: str = "alp"
     framework_commit: str = ""
     tool_calls: int = 0
@@ -80,7 +79,7 @@ class RunConfig:
     max_workers: int = 4
     temperature: float = 0.0
     max_tokens: int = 2048
-    judge_model: str = "gpt-5-mini-2025-08-07"
+    judge_model: str = "gpt-6.1-terra"
     judge_engine: str = "cloud"
     engine_key: str | None = None
     agent_name: str | None = None
@@ -107,7 +106,7 @@ class RunConfig:
     # running thinking/reasoning models that consume turns on intermediate
     # reasoning before producing tool calls.
     max_turns: int | None = None
-    # Spec §6.2: backend-external endpoint config (for hermes/openclaw)
+    # Backend-external endpoint config (for hermes/openclaw)
     base_url: str | None = None
     api_key: str | None = None
     # Filter dataset records by id. When set, only records whose record_id
@@ -154,7 +153,6 @@ class RunSummary:
     accuracy: float
     errors: int
     mean_latency_seconds: float
-    total_cost_usd: float
     per_subject: dict[str, dict[str, float]] = field(default_factory=dict)
     started_at: float = 0.0
     ended_at: float = 0.0
@@ -225,7 +223,7 @@ class DefaultsConfig:
 class JudgeConfig:
     """Configuration for the LLM judge."""
 
-    model: str = "gpt-5-mini-2025-08-07"
+    model: str = "gpt-6.1-terra"
     engine: str | None = None
     provider: str | None = None
     temperature: float = 0.0
@@ -306,7 +304,7 @@ class EvalSuiteConfig:
     run: ExecutionConfig = field(default_factory=ExecutionConfig)
     models: list[ModelConfig] = field(default_factory=list)
     benchmarks: list[BenchmarkConfig] = field(default_factory=list)
-    # Spec §6.2: optional [backend.external] section for hermes/openclaw
+    # Optional [backend.external] section for hermes/openclaw
     # backends. Holds the OpenAI-compatible endpoint config.
     backend_external_base_url: str | None = None
     backend_external_api_key: str | None = None

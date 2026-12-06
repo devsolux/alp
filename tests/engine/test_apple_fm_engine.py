@@ -338,8 +338,8 @@ class TestGenerate:
     def test_system_message_becomes_session_instructions(self, engine_mod):
         """Not folded into the prompt text.
 
-        The shim historically prefixed system content onto the prompt, which
-        both loses the distinction the SDK draws and inflates prompt tokens.
+        Prefixing system content onto the prompt would both lose the
+        distinction the SDK draws and inflate prompt tokens.
         """
         mod, rec = engine_mod(snapshots=["ok"], token_counts=[1, 1, 2])
         eng = _engine(mod)

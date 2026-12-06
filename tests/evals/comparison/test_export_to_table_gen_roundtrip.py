@@ -48,8 +48,7 @@ class TestExportToTableGenRoundtrip:
             "accuracy": 0.42,
             "errors": 0,
             "mean_latency_seconds": 23.4,
-            "total_cost_usd": 0.7,
-            # New §6.3-compatible fields
+            # table_gen flat-schema fields
             "framework": "hermes",
             "framework_commit": "5d3be898a",
             "n_tasks": 50,
@@ -71,9 +70,9 @@ class TestExportToTableGenRoundtrip:
                     "std": 50,
                     "n": 50,
                 },
-                "cost_usd_per_query": {
-                    "mean": 0.014,
-                    "std": 0.002,
+                "total_tokens_per_query": {
+                    "mean": 6277,
+                    "std": 210,
                     "n": 50,
                 },
             },
@@ -119,7 +118,7 @@ class TestExportToTableGenRoundtrip:
 
 
 class TestSummaryToDictEmitsRequiredFields:
-    """Verify `_summary_to_dict` emits the §6.3 fields when given results.
+    """Verify `_summary_to_dict` emits the table_gen fields when given results.
 
     `_summary_to_dict` is the dict-builder used by EvalRunner to write
     `.summary.json` for non-agentic runs (the path hermes/openclaw take).
@@ -136,7 +135,6 @@ class TestSummaryToDictEmitsRequiredFields:
                 latency_seconds=2.0 + i * 0.1,
                 prompt_tokens=100,
                 completion_tokens=50,
-                cost_usd=0.001,
                 energy_joules=10.0,
                 power_watts=30.0,
                 framework="hermes",
@@ -159,12 +157,11 @@ class TestSummaryToDictEmitsRequiredFields:
             accuracy=0.6,
             errors=0,
             mean_latency_seconds=2.2,
-            total_cost_usd=0.005,
         )
 
         d = _summary_to_dict(summary, results=results)
 
-        # New §6.3-compatible top-level fields
+        # table_gen flat-schema top-level fields
         assert d["framework"] == "hermes"
         assert d["framework_commit"] == "5d3be898a"
         assert d["model"] == "Qwen/Qwen3.5-9B"
@@ -175,6 +172,8 @@ class TestSummaryToDictEmitsRequiredFields:
         assert d["metrics"]["peak_power_w"]["mean"] == 30.0
         assert d["metrics"]["accuracy"]["n"] == 5
         assert d["metrics"]["latency_seconds"]["n"] == 5
+        assert d["metrics"]["total_tokens_per_query"]["mean"] == 150.0
+        assert "cost_usd_per_query" not in d["metrics"]
         # Existing rich schema also present (unchanged)
         assert "hardware_info" in d
         assert "telemetry_summary" in d
@@ -195,11 +194,10 @@ class TestSummaryToDictEmitsRequiredFields:
             accuracy=0.0,
             errors=0,
             mean_latency_seconds=0.0,
-            total_cost_usd=0.0,
         )
 
         d = _summary_to_dict(summary)
-        # Still emits the §6.3 keys (defaults), so the schema is stable.
+        # Still emits the table_gen keys (defaults), so the schema is stable.
         assert d["framework"] == "alp"
         assert d["n_tasks"] == 0
         assert d["metrics"]["accuracy"] == {"mean": 0.0, "std": 0.0, "n": 0}
@@ -207,7 +205,7 @@ class TestSummaryToDictEmitsRequiredFields:
 
 class TestExportSummaryJsonEmitsRequiredFields:
     """Verify `export_summary_json` (the agentic-runner path) also emits
-    the §6.3 fields, sourced from the ``config`` dict argument."""
+    the table_gen fields, sourced from the ``config`` dict argument."""
 
     def test_export_summary_includes_table_gen_fields(self, tmp_path: Path) -> None:
         from alp.evals.core.export import export_summary_json
@@ -221,7 +219,6 @@ class TestExportSummaryJsonEmitsRequiredFields:
                 turn_index=0,
                 input_tokens=100,
                 output_tokens=50,
-                cost_usd=0.001,
                 gpu_energy_joules=10.0,
                 gpu_power_avg_watts=20.0,
             )
@@ -248,7 +245,7 @@ class TestExportSummaryJsonEmitsRequiredFields:
         )
 
         data = json.loads(out_path.read_text())
-        # New §6.3-compatible fields
+        # table_gen flat-schema fields
         assert data["framework"] == "hermes"
         assert data["framework_commit"] == "5d3be898a"
         assert data["model"] == "Qwen/Qwen3.5-9B"

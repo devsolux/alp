@@ -17,12 +17,7 @@ from typing import Any
 from uuid import uuid4
 
 from alp.core.paths import get_config_dir
-from alp.core.sqlite_migrations import (
-    Migration,
-    add_columns,
-    execute_all,
-    migrate,
-)
+from alp.core.sqlite_migrations import Migration, execute_all, migrate
 
 logger = logging.getLogger(__name__)
 
@@ -35,7 +30,15 @@ CREATE TABLE IF NOT EXISTS managed_agents (
     status          TEXT NOT NULL DEFAULT 'idle',
     summary_memory  TEXT NOT NULL DEFAULT '',
     created_at      REAL NOT NULL,
-    updated_at      REAL NOT NULL
+    updated_at      REAL NOT NULL,
+    total_tokens    INTEGER DEFAULT 0,
+    total_runs      INTEGER DEFAULT 0,
+    last_run_at     REAL,
+    last_activity_at REAL,
+    stall_retries   INTEGER DEFAULT 0,
+    current_activity TEXT DEFAULT '',
+    input_tokens    INTEGER DEFAULT 0,
+    output_tokens   INTEGER DEFAULT 0
 );
 """
 
@@ -81,7 +84,9 @@ CREATE TABLE IF NOT EXISTS agent_messages (
     content TEXT NOT NULL,
     mode TEXT NOT NULL DEFAULT 'queued',
     status TEXT NOT NULL DEFAULT 'pending',
-    created_at REAL NOT NULL
+    created_at REAL NOT NULL,
+    -- JSON array of {tool, arguments, result, success, latency}
+    tool_calls TEXT
 );
 """
 
@@ -95,21 +100,6 @@ CREATE TABLE IF NOT EXISTS agent_learning_log (
     created_at REAL NOT NULL
 );
 """
-
-_RUNTIME_COLUMNS = (
-    ("total_tokens", "INTEGER DEFAULT 0"),
-    ("total_cost", "REAL DEFAULT 0"),
-    ("total_runs", "INTEGER DEFAULT 0"),
-    ("last_run_at", "REAL"),
-    ("last_activity_at", "REAL"),
-    ("stall_retries", "INTEGER DEFAULT 0"),
-    ("current_activity", "TEXT DEFAULT ''"),
-    ("input_tokens", "INTEGER DEFAULT 0"),
-    ("output_tokens", "INTEGER DEFAULT 0"),
-)
-
-# JSON-encoded array of {tool, arguments, result, success, latency}
-_TOOL_CALLS_COLUMN = (("tool_calls", "TEXT"),)
 
 # Schema history, oldest first. Append new steps; never edit released ones
 # (see alp.core.sqlite_migrations).
@@ -126,22 +116,12 @@ MIGRATIONS = (
             _CREATE_LEARNING_LOG,
         ),
     ),
-    Migration(
-        2,
-        "runtime counters and activity on managed_agents",
-        add_columns("managed_agents", _RUNTIME_COLUMNS),
-    ),
-    Migration(
-        3,
-        "tool calls on agent_messages",
-        add_columns("agent_messages", _TOOL_CALLS_COLUMN),
-    ),
 )
 
-# Rolling summary fed back into the next tick's prompt, so it stays bounded —
-# but 2000 chars clipped real research reports mid-sentence (the findings the
-# UI/CLI show come from here). 16k (~4k tokens) holds a full report while
-# keeping per-tick prompt growth in check.
+# Rolling summary fed back into the next tick's prompt, so it stays bounded.
+# The findings the UI/CLI show come from here, so it must hold a full research
+# report: 16k chars (~4k tokens) does, while keeping per-tick prompt growth in
+# check.
 _SUMMARY_MAX = 16000
 
 
@@ -272,10 +252,6 @@ class AgentManager:
             vals.append(total_runs_increment)
             sets.append("last_run_at = ?")
             vals.append(time.time())
-        total_cost_increment = kwargs.get("total_cost_increment", 0)
-        if total_cost_increment:
-            sets.append("total_cost = total_cost + ?")
-            vals.append(total_cost_increment)
         total_tokens_increment = kwargs.get("total_tokens_increment", 0)
         if total_tokens_increment:
             sets.append("total_tokens = total_tokens + ?")
@@ -771,10 +747,7 @@ class AgentManager:
     @staticmethod
     def _row_to_message(row: sqlite3.Row) -> dict:
         tool_calls = None
-        try:
-            raw = row["tool_calls"]
-        except (IndexError, KeyError):
-            raw = None
+        raw = row["tool_calls"]
         if raw:
             try:
                 tool_calls = json.loads(raw)
@@ -853,7 +826,6 @@ class AgentManager:
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
             "total_tokens": row["total_tokens"] or 0,
-            "total_cost": row["total_cost"] or 0.0,
             "total_runs": row["total_runs"] or 0,
             "last_run_at": row["last_run_at"],
             "last_activity_at": row["last_activity_at"],

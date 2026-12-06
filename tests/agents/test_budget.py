@@ -5,15 +5,15 @@ from alp.core.events import EventBus, EventType
 
 
 def test_budget_exceeded_sets_status(tmp_path):
-    """Agent exceeding max_cost gets status budget_exceeded."""
+    """Agent exceeding max_total_tokens gets status budget_exceeded."""
     mgr = AgentManager(str(tmp_path / "test.db"))
     bus = EventBus(record_history=True)
     executor = AgentExecutor(mgr, bus)
 
-    agent = mgr.create_agent("expensive", config={"max_cost": 1.0})
+    agent = mgr.create_agent("heavy", config={"max_total_tokens": 1000})
     mgr.start_tick(agent["id"])
 
-    result = AgentResult(content="done", metadata={"cost": 1.50, "tokens_used": 100})
+    result = AgentResult(content="done", metadata={"tokens_used": 1500})
     executor._finalize_tick(agent["id"], result, error=None, duration=1.0)
 
     updated = mgr.get_agent(agent["id"])
@@ -23,19 +23,24 @@ def test_budget_exceeded_sets_status(tmp_path):
         e for e in bus.history if e.event_type == EventType.AGENT_BUDGET_EXCEEDED
     ]
     assert len(budget_events) == 1
+    assert budget_events[0].data == {
+        "agent_id": agent["id"],
+        "total_tokens": 1500,
+        "max_total_tokens": 1000,
+    }
     mgr.close()
 
 
 def test_budget_not_exceeded_stays_idle(tmp_path):
-    """Agent under budget stays idle."""
+    """Agent under its token budget stays idle."""
     mgr = AgentManager(str(tmp_path / "test.db"))
     bus = EventBus(record_history=True)
     executor = AgentExecutor(mgr, bus)
 
-    agent = mgr.create_agent("cheap", config={"max_cost": 10.0})
+    agent = mgr.create_agent("light", config={"max_total_tokens": 10_000})
     mgr.start_tick(agent["id"])
 
-    result = AgentResult(content="done", metadata={"cost": 0.50, "tokens_used": 50})
+    result = AgentResult(content="done", metadata={"tokens_used": 50})
     executor._finalize_tick(agent["id"], result, error=None, duration=1.0)
 
     updated = mgr.get_agent(agent["id"])
@@ -44,18 +49,15 @@ def test_budget_not_exceeded_stays_idle(tmp_path):
 
 
 def test_budget_unlimited_skips_check(tmp_path):
-    """max_cost=0 means unlimited — no budget enforcement."""
+    """max_total_tokens=0 means unlimited — no budget enforcement."""
     mgr = AgentManager(str(tmp_path / "test.db"))
     bus = EventBus()
     executor = AgentExecutor(mgr, bus)
 
-    agent = mgr.create_agent("unlimited", config={"max_cost": 0})
+    agent = mgr.create_agent("unlimited", config={"max_total_tokens": 0})
     mgr.start_tick(agent["id"])
 
-    result = AgentResult(
-        content="done",
-        metadata={"cost": 999.99, "tokens_used": 1000000},
-    )
+    result = AgentResult(content="done", metadata={"tokens_used": 1_000_000})
     executor._finalize_tick(agent["id"], result, error=None, duration=1.0)
 
     updated = mgr.get_agent(agent["id"])
@@ -72,7 +74,7 @@ def test_token_budget_exceeded(tmp_path):
     agent = mgr.create_agent("token-heavy", config={"max_total_tokens": 1000})
     mgr.start_tick(agent["id"])
 
-    result = AgentResult(content="done", metadata={"cost": 0.01, "tokens_used": 1500})
+    result = AgentResult(content="done", metadata={"tokens_used": 1500})
     executor._finalize_tick(agent["id"], result, error=None, duration=1.0)
 
     updated = mgr.get_agent(agent["id"])
@@ -96,7 +98,7 @@ def test_per_response_max_tokens_is_not_a_lifetime_budget(tmp_path):
     agent = mgr.create_agent("chatty", config={"max_tokens": 4096})
     mgr.start_tick(agent["id"])
 
-    result = AgentResult(content="done", metadata={"cost": 0.0, "tokens_used": 9000})
+    result = AgentResult(content="done", metadata={"tokens_used": 9000})
     executor._finalize_tick(agent["id"], result, error=None, duration=1.0)
 
     updated = mgr.get_agent(agent["id"])
@@ -150,5 +152,5 @@ def test_lifetime_budget_accumulates_across_ticks_with_response_limit(tmp_path):
     events = [e for e in bus.history if e.event_type == EventType.AGENT_BUDGET_EXCEEDED]
     assert len(events) == 1
     assert events[0].data["total_tokens"] == 1001
-    assert events[0].data["max_tokens"] == 1000
+    assert events[0].data["max_total_tokens"] == 1000
     mgr.close()

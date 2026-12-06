@@ -557,7 +557,7 @@ def test_memory_service_enabled_warns_with_cloud_engine(tmp_path):
 def test_default_model_cloud_detection(tmp_path):
     config = _low_noise_config()
     config.engine.default = "openai"
-    config.intelligence.default_model = "gpt-4o"
+    config.intelligence.default_model = "gpt-6.2-sol"
 
     report = build_data_boundary_report(config, tmp_path)
 
@@ -568,7 +568,7 @@ def test_default_model_cloud_detection(tmp_path):
 def test_deep_research_cloud_engine_and_model(tmp_path):
     config = _low_noise_config()
     config.deep_research.engine = "openai"
-    config.deep_research.model = "gpt-4o-mini"
+    config.deep_research.model = "gpt-6-luna"
 
     report = build_data_boundary_report(config, tmp_path)
 

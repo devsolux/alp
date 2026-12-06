@@ -48,7 +48,7 @@ def test_create_key_replaces_only_the_server_auth_key(tmp_path: Path) -> None:
 
 
 def test_create_key_adds_missing_line_to_existing_table(tmp_path: Path) -> None:
-    # [server.auth] without an api_key line used to be reported as stored.
+    # [server.auth] without an api_key line must get one, not a false "stored".
     config = tmp_path / "config.toml"
     config.write_text("[server.auth]\n# no key yet\n\n[server]\nport = 9000\n")
 

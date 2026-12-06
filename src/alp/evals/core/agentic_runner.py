@@ -421,7 +421,6 @@ class AgenticRunner:
                             result_tokens = {
                                 "input_tokens": usage.get("prompt_tokens", 0),
                                 "output_tokens": usage.get("completion_tokens", 0),
-                                "cost_usd": result.get("cost_usd", 0.0),
                             }
                         else:
                             response_text = str(result)
@@ -432,7 +431,6 @@ class AgenticRunner:
                         result_tokens = {
                             "input_tokens": getattr(result, "input_tokens", 0) or 0,
                             "output_tokens": getattr(result, "output_tokens", 0) or 0,
-                            "cost_usd": getattr(result, "cost_usd", 0.0) or 0.0,
                         }
                     else:
                         response_text = str(agent(record.problem))
@@ -541,7 +539,6 @@ class AgenticRunner:
         # Synthetic turn when EventRecorder captured nothing
         in_tok = result_tokens.get("input_tokens", 0)
         out_tok = result_tokens.get("output_tokens", 0)
-        cost = result_tokens.get("cost_usd", 0.0)
         if not turns and (in_tok > 0 or out_tok > 0):
             turns = [
                 TurnTrace(
@@ -549,7 +546,6 @@ class AgenticRunner:
                     input_tokens=in_tok,
                     output_tokens=out_tok,
                     wall_clock_s=end_time - start_time,
-                    cost_usd=cost if cost else None,
                 )
             ]
 
@@ -561,24 +557,11 @@ class AgenticRunner:
                 turns[0].input_tokens = in_tok
                 turns[0].output_tokens = out_tok
                 turns[0].wall_clock_s = turns[0].wall_clock_s or (end_time - start_time)
-                if cost and turns[0].cost_usd is None:
-                    turns[0].cost_usd = cost
-
-        # Compute cost for turns missing it
-        for turn in turns:
-            if turn.cost_usd is None and (
-                turn.input_tokens > 0 or turn.output_tokens > 0
-            ):
-                from alp.evals.core.pricing import compute_turn_cost
-
-                turn.cost_usd = compute_turn_cost(
-                    model, turn.input_tokens, turn.output_tokens
-                )
 
         # --- Zero-model-contact sanity check ----------------------------
         # Failed in-container setups (e.g. an installed agent's SETUP phase
-        # hanging or dying) historically produced traces that looked like
-        # model results: completed=True, a synthetic 1-event turn,
+        # hanging or dying) produce traces that look like model results:
+        # completed=True, a synthetic 1-event turn,
         # is_resolved=False from run_tests, and zero tokens — silently
         # dragging resolve-rate down as a fake model miss. Signal choice:
         # token usage plus LM inference events is the reliable discriminator

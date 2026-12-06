@@ -4,7 +4,7 @@
 Usage:
     python examples/code_companion/reviewer.py
     python examples/code_companion/reviewer.py --branch feature-x --base main
-    python examples/code_companion/reviewer.py --model gpt-4o --engine cloud
+    python examples/code_companion/reviewer.py --model gpt-6-luna --engine cloud
 """
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ import click
 )
 @click.option(
     "--model",
-    default="qwen3:8b",
+    default="qwen3.5:9b",
     show_default=True,
     help="Model to use for the review.",
 )
@@ -90,7 +90,7 @@ def main(
             f"Error: could not initialize ALP — {exc}\n\n"
             "Make sure your engine is running. For Ollama:\n"
             "  ollama serve\n"
-            "  ollama pull qwen3:8b\n\n"
+            "  ollama pull qwen3.5:9b\n\n"
             "For cloud engines, ensure API keys are set in your .env file.",
             err=True,
         )

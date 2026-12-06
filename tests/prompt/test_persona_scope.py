@@ -37,7 +37,7 @@ def test_path_traversal_rejected(bad):
 def test_none_persona_build_does_not_raise(tmp_path, monkeypatch):
     """Regression (#497): `--persona none` resolves to empty file paths; building
     the prompt must not raise IsADirectoryError when those empty paths are read
-    (Path("") is "." — reading a directory raised before the empty-path guard).
+    (Path("") is ".", and reading a directory raises without an empty-path guard).
     """
     import dataclasses
 

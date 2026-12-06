@@ -24,9 +24,13 @@ def test_gpt_oss_is_local(model):
 @pytest.mark.parametrize(
     "model,provider",
     [
-        ("gpt-4o", "openai"),
-        ("claude-sonnet-4-20250514", "anthropic"),
-        ("gemini-2.5-pro", "google"),
+        ("gpt-6.2-sol", "openai"),
+        ("claude-sonnet-5-5", "anthropic"),
+        ("gemini-3.8-flash", "google"),
+        ("MiniMax-M4", "minimax"),
+        ("minimax-m3.1-flash", "minimax"),
+        ("deepseek-flash", "deepseek"),
+        ("DeepSeek-V4-Pro", "deepseek"),
         ("openai/gpt-oss-20b", "openrouter"),
         ("openrouter/openai/gpt-oss-120b", "openrouter"),
         ("atlascloud/openai/gpt-oss-120b", "atlascloud"),
@@ -37,20 +41,85 @@ def test_cloud_models_keep_their_provider(model, provider):
     assert cloud_router.is_cloud_model(model)
 
 
+@pytest.mark.parametrize(
+    "model", ["deepseek-r1:8b", "deepseek-coder-v2:16b", "minimax-m2:latest"]
+)
+def test_ollama_tags_with_cloud_vendor_names_stay_local(model):
+    assert cloud_router.get_provider(model) is None
+    assert not cloud_router.is_cloud_model(model)
+
+
+@pytest.mark.asyncio
+async def test_stream_cloud_sends_deepseek_to_its_api(monkeypatch):
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
+    captured: dict[str, str] = {}
+
+    async def fake_stream_openai(model, messages, temperature, max_tokens, **kwargs):
+        captured["model"] = model
+        captured["base_url"] = kwargs["base_url"]
+        captured["api_key_name"] = kwargs["api_key_name"]
+        yield "ok"
+
+    monkeypatch.setattr(cloud_router, "_stream_openai", fake_stream_openai)
+
+    tokens = [
+        token
+        async for token in cloud_router.stream_cloud(
+            "deepseek-v4-pro", [Message(role="user", content="hi")]
+        )
+    ]
+
+    assert tokens == ["ok"]
+    assert captured == {
+        "model": "deepseek-v4-pro",
+        "base_url": "https://api.deepseek.com/v1",
+        "api_key_name": "DEEPSEEK_API_KEY",
+    }
+
+
+@pytest.mark.asyncio
+async def test_stream_cloud_without_deepseek_key_says_which_key(monkeypatch):
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+
+    with pytest.raises(ValueError, match="DEEPSEEK_API_KEY"):
+        async for _ in cloud_router.stream_cloud(
+            "deepseek-flash", [Message(role="user", content="hi")]
+        ):
+            pass
+
+
+def test_listed_cloud_models_route_like_the_cloud_engine():
+    """Every built-in cloud ID goes to the provider the cloud engine uses."""
+    from alp.engine import cloud
+    from alp.engine.cloud_models import provider_for_model
+
+    listed = [
+        *cloud._OPENAI_MODELS,
+        *cloud._ANTHROPIC_MODELS,
+        *cloud._GOOGLE_MODELS,
+        *cloud._MINIMAX_MODELS,
+        *cloud._DEEPSEEK_MODELS,
+        *cloud._OPENROUTER_POPULAR,
+        *cloud._ATLASCLOUD_POPULAR,
+    ]
+    for model in listed:
+        assert cloud_router.get_provider(model) == provider_for_model(model), model
+
+
 def test_get_provider_detects_bare_openrouter_id():
-    assert cloud_router.get_provider("anthropic/claude-haiku-4.5") == "openrouter"
+    assert cloud_router.get_provider("anthropic/claude-haiku-5.5") == "openrouter"
 
 
 def test_get_provider_detects_litellm_prefixed_openrouter_id():
-    model = "openrouter/anthropic/claude-haiku-4.5"
+    model = "openrouter/anthropic/claude-haiku-5.5"
     assert cloud_router.get_provider(model) == "openrouter"
 
 
 @pytest.mark.parametrize(
     "requested_model,expected_forwarded_model",
     [
-        ("anthropic/claude-haiku-4.5", "anthropic/claude-haiku-4.5"),
-        ("openrouter/anthropic/claude-haiku-4.5", "anthropic/claude-haiku-4.5"),
+        ("anthropic/claude-haiku-5.5", "anthropic/claude-haiku-5.5"),
+        ("openrouter/anthropic/claude-haiku-5.5", "anthropic/claude-haiku-5.5"),
         ("openrouter/auto", "openrouter/auto"),
     ],
 )

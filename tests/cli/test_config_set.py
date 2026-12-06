@@ -48,7 +48,7 @@ class TestConfigSet:
         config_file.write_text(
             '[engine]\ndefault = "ollama"\n\n'
             "[intelligence]\n"
-            'default_model = "qwen2.5:3b"\n'
+            'default_model = "qwen3.5:2b"\n'
         )
         env = {"ALP_CONFIG": str(config_file)}
         with mock.patch.dict(os.environ, env):
@@ -58,7 +58,7 @@ class TestConfigSet:
         assert result.exit_code == 0
         content = config_file.read_text()
         assert "vllm" in content
-        assert "qwen2.5:3b" in content
+        assert "qwen3.5:2b" in content
 
     def test_set_uses_utf8_for_existing_config(self, tmp_path: Path) -> None:
         """config set preserves a UTF-8 config regardless of the system locale."""

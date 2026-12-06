@@ -45,7 +45,7 @@ class InferenceBackend(ABC):
     ) -> dict[str, Any]:
         """Generate a response and return full details.
 
-        Returns dict with keys: content, usage, model, latency_seconds, cost_usd.
+        Returns dict with keys: content, usage, model, latency_seconds.
         """
 
     def close(self) -> None:

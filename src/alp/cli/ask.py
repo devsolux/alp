@@ -12,7 +12,6 @@ import click
 from rich.console import Console
 from rich.table import Table
 
-from alp.cli._banner import print_banner
 from alp.cli._tool_names import resolve_tool_names
 from alp.cli.hints import hint_no_engine
 from alp.core.config import ALPConfig, load_config
@@ -821,8 +820,6 @@ def ask(
     router_policy: str | None = None,
 ) -> None:
     """Ask ALP a question."""
-    quiet = (ctx.obj or {}).get("quiet", False) or output_json
-    print_banner(quiet=quiet)
     console = Console(stderr=True)
     query_text = " ".join(query)
 

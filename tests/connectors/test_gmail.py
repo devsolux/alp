@@ -298,7 +298,7 @@ def test_registry() -> None:
 
 
 # ---------------------------------------------------------------------------
-# v1 schema tests
+# Provenance field tests
 # ---------------------------------------------------------------------------
 
 # base64url("Migration body") == "TWlncmF0aW9uIGJvZHk="

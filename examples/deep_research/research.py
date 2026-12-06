@@ -4,7 +4,7 @@
 Usage:
     python examples/deep_research/research.py "quantum computing advances"
     python examples/deep_research/research.py "climate policy" \
-        --model gpt-4o --engine cloud
+        --model gpt-6-luna --engine cloud
     python examples/deep_research/research.py "rust vs go" \
         --output report.md
 """
@@ -20,7 +20,7 @@ import click
 @click.argument("topic")
 @click.option(
     "--model",
-    default="qwen3:8b",
+    default="qwen3.5:9b",
     show_default=True,
     help="Model to use for research.",
 )
@@ -81,7 +81,7 @@ def main(
             f"Error: could not initialize ALP — {exc}\n\n"
             "Make sure your engine is running. For Ollama:\n"
             "  ollama serve\n"
-            "  ollama pull qwen3:8b\n\n"
+            "  ollama pull qwen3.5:9b\n\n"
             "For cloud engines, ensure API keys are set in your .env file.",
             err=True,
         )

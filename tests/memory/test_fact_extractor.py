@@ -22,7 +22,7 @@ class FakeEngine:
 
 def test_parses_json_array():
     engine = FakeEngine('["User likes coffee", "User lives in Berlin"]')
-    extractor = FactExtractor(engine, "qwen3:14b")
+    extractor = FactExtractor(engine, "qwen3.5:9b")
     facts = extractor.extract("I like coffee and live in Berlin", "Noted.")
     assert facts == ["User likes coffee", "User lives in Berlin"]
 

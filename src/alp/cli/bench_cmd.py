@@ -23,25 +23,6 @@ from alp.engine import get_engine
 
 logger = logging.getLogger(__name__)
 
-_BANNER = r"""
-  ___                       _                  _
- / _ \ _ __   ___ _ __     | | __ _ _ ____   _(_)___
-| | | | '_ \ / _ \ '_ \ _  | |/ _` | '__\ \ / / / __|
-| |_| | |_) |  __/ | | | |_| | (_| | |   \ V /| \__ \
- \___/| .__/ \___|_| |_|\___/ \__,_|_|    \_/ |_|___/
-      |_|
-"""
-
-
-def _print_banner(console: Console) -> None:
-    panel = Panel(
-        _BANNER.rstrip(),
-        border_style="cyan",
-        title="[bold white]v1.8[/bold white]",
-        expand=False,
-    )
-    console.print(panel)
-
 
 def _section(console: Console, title: str) -> None:
     console.print(Rule(title, style="bright_blue"))
@@ -309,8 +290,6 @@ def run(
         else:
             console.print(msg)
 
-    # Banner + configuration
-    _print_banner(console)
     _section(console, "Configuration")
     bench_names = [b.name for b in benchmarks]
     config_panel = Panel(
@@ -412,9 +391,9 @@ def run(
 @click.option(
     "--output-dir",
     "-o",
-    default="docs/superpowers/results/",
-    show_default=True,
-    help="Where the markdown report lands.",
+    default=None,
+    help="Where the markdown report lands (default: results/skill-benchmark "
+    "in the ALP config directory).",
 )
 def skills(
     condition: str,
@@ -422,7 +401,7 @@ def skills(
     max_samples: int,
     model: str,
     engine: str,
-    output_dir: str,
+    output_dir: str | None,
 ) -> None:
     """Run the PinchBench skills benchmark across one or all conditions."""
     from rich.console import Console
@@ -440,8 +419,9 @@ def skills(
         engine=engine,
         seeds=list(seeds),
         max_samples=max_samples,
-        output_dir=Path(output_dir),
     )
+    if output_dir is not None:
+        cfg.output_dir = Path(output_dir)
     runner = SkillBenchmarkRunner(cfg)
 
     if condition == "all":

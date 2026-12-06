@@ -55,7 +55,7 @@ If you prefer to run each step yourself:
     ```bash
     # Install from https://ollama.com if not already installed
     ollama serve &
-    ollama pull qwen3:0.6b
+    ollama pull qwen3.5:0.8b
     ```
 
 === "Step 3: Start backend"
@@ -219,7 +219,7 @@ from alp import SystemBuilder
 system = (
     SystemBuilder()
     .engine("ollama")
-    .model("qwen3:8b")
+    .model("qwen3.5:9b")
     .agent("orchestrator")
     .tools(["calculator", "web_search", "file_read"])
     .telemetry(True)   # opt-in local metrics
@@ -249,17 +249,21 @@ alp init          # detect hardware, write a matching config
 
 ### Recommended configurations
 
-These are the Qwen3.5 recommendations for `llamacpp`, `mlx`, `ollama`, `vllm`, and
-`sglang`. `alp init` can offer an already-running engine first, and your engine
-choice can change the model. The bands use whole-number GB values and assume one
-GPU; the formulas below determine the exact result.
+These are the Qwen recommendations for `ollama`. `alp init` can offer an
+already-running engine first, and your engine choice can change the model (see
+below). The bands use whole-number GB values and assume one GPU; the formulas
+below determine the exact result.
 
-| System RAM (no reported VRAM) | GPU VRAM (one GPU) | Recommended model | Download estimate |
-|-------------------------------|--------------------|-------------------|-------------------|
-| 5–14 GB | 1–8 GB | `qwen3.5:2b` | ~1.1 GB |
-| 15–24 GB | 9–17 GB | `qwen3.5:4b` | ~2.2 GB |
-| 25–44 GB | 18–35 GB | `qwen3.5:9b` | ~5.0 GB |
-| 45 GB or more | 36 GB or more | `qwen3.5:27b` | ~14.9 GB |
+| System RAM (no reported VRAM) | GPU VRAM (one GPU) | Recommended model | Download |
+|-------------------------------|--------------------|-------------------|----------|
+| 5–11 GB | 1–6 GB | `qwen3.5:0.8b` | ~1.3 GB |
+| 12–13 GB | 7–8 GB | `qwen3.5:2b` | ~2.7 GB |
+| 14–18 GB | 9–13 GB | `qwen3.5:4b` | ~3.4 GB |
+| 19–33 GB | 14–26 GB | `qwen3.5:9b` | ~6.6 GB |
+| 34–43 GB | 27–35 GB | `qwen3.8:27b` | ~18 GB |
+| 44–63 GB | 36–53 GB | `qwen3.6:35b` | ~23 GB |
+| 64–123 GB | 54–106 GB | `qwen4:35b-a3b` | ~36 GB |
+| 124 GB or more | 107 GB or more | `qwen3.5:122b` | ~81 GB |
 
 The two memory columns are alternatives: when a GPU reports VRAM, the recommendation
 uses VRAM across all detected GPUs; otherwise it uses system RAM. On Apple Silicon,
@@ -274,19 +278,25 @@ detection reports unified system memory as GPU memory.
 | GPU reporting VRAM | `VRAM × max(GPU count, 1) × 0.9` |
 | No GPU, or VRAM unavailable | `(total RAM − 4 GB) × 0.8` |
 
-For the Qwen3.5 tier engines, a positive usable-memory value selects the first
-tier it fits:
+A positive usable-memory value then selects a tier. Each bound is the next model's
+q4 download plus about 4 GB of headroom, the same ladder the desktop app uses:
 
 | Usable memory | Model |
 |---------------|-------|
-| Up to 8 GB | `qwen3.5:2b` |
-| Up to 16 GB | `qwen3.5:4b` |
-| Up to 32 GB | `qwen3.5:9b` |
-| More than 32 GB | `qwen3.5:27b` |
+| Below 6 GB | `qwen3.5:0.8b` |
+| 6 to below 8 GB | `qwen3.5:2b` |
+| 8 to below 12 GB | `qwen3.5:4b` |
+| 12 to below 24 GB | `qwen3.5:9b` |
+| 24 to below 32 GB | `qwen3.8:27b` |
+| 32 to below 48 GB | `qwen3.6:35b` |
+| 48 to below 96 GB | `qwen4:35b-a3b` |
+| 96 GB or more | `qwen3.5:122b` |
 
-All four recommended Qwen3.5 models are dense. The table describes the current
-selection rule, not a guarantee that a model will fit or run well on every device
-in a band.
+`qwen3.8:27b`, `qwen3.6:35b` and `qwen4:35b-a3b` are Ollama tags. On `llamacpp`,
+`mlx`, `vllm` and `sglang`, `alp init` steps down to the largest smaller model that
+engine runs: `qwen3.5:9b` for those tiers, while `qwen3.5:122b` stays on vLLM and
+SGLang. The table describes the current selection rule, not a guarantee that a
+model will fit or run well on every device in a band.
 
 ### Inference engine
 
@@ -302,7 +312,7 @@ The detected GPU vendor and reported name select the engine:
 | Other AMD (including Radeon) | `lemonade` |
 
 When `lemonade` is selected and usable memory is positive, `alp init` instead
-recommends `Qwen3.6-35B-A3B-GGUF`. The Qwen3.5 tier and download tables above do
+recommends `Qwen3.6-35B-A3B-GGUF`. The Qwen tier and download tables above do
 not apply to that default.
 
 See [Setting Up an Inference Backend](#setting-up-an-inference-backend) for
@@ -323,8 +333,8 @@ is zero or less and no local model is recommended.
 
 ### Storage
 
-Model weights dominate disk usage — the estimates above range from ~1.1 GB to
-~14.9 GB for the Qwen3.5 defaults. Budget additional space for the Python
+Model weights dominate disk usage — the downloads above range from ~1.3 GB to
+~81 GB for the Qwen defaults. Budget additional space for the Python
 environment and whichever inference engine you install.
 
 !!! note "Overriding the detected defaults"
@@ -404,7 +414,7 @@ The easiest way to get started. Handles model downloading and serving automatica
 
     ```bash
     ollama serve
-    ollama pull qwen3:0.6b
+    ollama pull qwen3.5:0.8b
     ```
 
 3. Verify: `alp model list`
@@ -416,7 +426,7 @@ The easiest way to get started. Handles model downloading and serving automatica
 High-throughput serving optimized for datacenter GPUs.
 
 1. Install following the [official guide](https://docs.vllm.ai)
-2. Start: `vllm serve Qwen/Qwen2.5-7B-Instruct`
+2. Start: `vllm serve Qwen/Qwen3.5-9B`
 3. Auto-detected at `http://localhost:8000`
 
 !!! tip "Best for: NVIDIA datacenter GPUs (A100, H100), AMD GPUs"

@@ -1,15 +1,13 @@
 """Regression tests for #263 — ``alp serve`` must build the system once.
 
-serve.py used to construct all heavy components inline and then call
-``SystemBuilder(config).build()`` a second time inside the scheduler block,
-re-discovering the engine, re-instrumenting it, re-resolving tools, re-opening
-the channel and re-creating the agent manager — ~30-40s of redundant work.
+A second ``SystemBuilder(config).build()`` inside the scheduler block would
+re-discover the engine, re-instrument it, re-resolve tools, re-open the channel
+and re-create the agent manager — ~30-40s of redundant work.
 
-These tests pin the fix:
+These tests check that:
 
-1. ``SystemBuilder.build`` is never called during ``alp serve`` startup
-   (the duplicate build is gone).
-2. The ``AgentExecutor`` still receives a system exposing the attributes it
+1. ``SystemBuilder.build`` is never called during ``alp serve`` startup.
+2. The ``AgentExecutor`` receives a system exposing the attributes it
    actually reads: ``tool_executor``, ``session_store``, ``memory_backend``,
    plus ``engine`` / ``model`` / ``config``.
 """

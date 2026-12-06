@@ -1,7 +1,4 @@
-"""Tools-pillar appliers: add/remove tools, edit descriptions.
-
-See spec §4.1 op semantics for tool ops.
-"""
+"""Tools-pillar appliers: add/remove tools, edit descriptions."""
 
 from __future__ import annotations
 

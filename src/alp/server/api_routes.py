@@ -979,7 +979,7 @@ async def learning_policy(request: Request):
         result["metrics"] = {
             "accuracy_weight": lc.metrics.accuracy_weight,
             "latency_weight": lc.metrics.latency_weight,
-            "cost_weight": lc.metrics.cost_weight,
+            "token_weight": lc.metrics.token_weight,
             "efficiency_weight": lc.metrics.efficiency_weight,
         }
     except Exception as exc:

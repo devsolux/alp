@@ -347,7 +347,7 @@ def chat(
         # paying for it inside the first turn.
         voice_session.warm_up()
 
-    # Print banner
+    # Session header
     voice_hint = (
         "  [magenta]Voice mode ON[/magenta] — type normally, or press Enter "
         "to speak; silence stops recording.\n"
@@ -364,13 +364,13 @@ def chat(
         f"  Type /help for commands, /quit to exit.\n",
     )
 
-    # Background-work status banner (disappears after first user message)
+    # Background-work status line (disappears after the first user message)
     from alp.cli._bg_state import get_status
-    from alp.cli._chat_banner import render_startup_banner
+    from alp.cli._chat_status import render_background_status
 
-    _banner = render_startup_banner(get_status())
-    if _banner:
-        console.print(f"[dim cyan]{_banner}[/dim cyan]")
+    _status_line = render_background_status(get_status())
+    if _status_line:
+        console.print(f"[dim cyan]{_status_line}[/dim cyan]")
 
     # Completion-notification dispatcher (fires once per task per session)
     from alp.cli._chat_notifications import NotificationDispatcher

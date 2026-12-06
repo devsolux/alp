@@ -8,9 +8,9 @@ Mirrors the style of ``alp.learning.optimize.store.OptimizationStore``:
 - schema changes are versioned steps in ``MIGRATIONS``
   (see ``alp.core.sqlite_migrations``)
 
-The store does NOT share its database file with ``OptimizationStore`` (see
-spec §8.1 / brainstorming Q8). The two SQLite files live side-by-side in
-``~/.alp/learning/`` but are independent.
+The store does NOT share its database file with ``OptimizationStore``. The
+two SQLite files live side-by-side in ``~/.alp/learning/`` but are
+independent.
 """
 
 from __future__ import annotations
@@ -21,11 +21,7 @@ import sqlite3
 from datetime import datetime
 from pathlib import Path
 
-from alp.core.sqlite_migrations import (
-    Migration,
-    execute_all,
-    migrate,
-)
+from alp.core.sqlite_migrations import Migration, execute_all, migrate
 from alp.learning.spec_search.models import (
     AutonomyMode,
     BenchmarkSnapshot,
@@ -54,7 +50,7 @@ CREATE TABLE IF NOT EXISTS learning_sessions (
     benchmark_after TEXT,
     git_checkpoint_pre TEXT NOT NULL,
     git_checkpoint_post TEXT,
-    teacher_cost_usd REAL NOT NULL DEFAULT 0.0,
+    teacher_tokens INTEGER NOT NULL DEFAULT 0,
     error TEXT,
     FOREIGN KEY (parent_session_id) REFERENCES learning_sessions(id)
 );
@@ -92,7 +88,7 @@ INSERT OR REPLACE INTO learning_sessions (
     id, parent_session_id, trigger, trigger_metadata, status, autonomy_mode,
     started_at, ended_at, diagnosis_path, plan_path,
     benchmark_before, benchmark_after,
-    git_checkpoint_pre, git_checkpoint_post, teacher_cost_usd, error
+    git_checkpoint_pre, git_checkpoint_post, teacher_tokens, error
 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 """
 
@@ -168,7 +164,7 @@ class SessionStore:
                 ),
                 session.git_checkpoint_pre,
                 session.git_checkpoint_post,
-                session.teacher_cost_usd,
+                session.teacher_tokens,
                 session.error,
             ),
         )
@@ -180,7 +176,7 @@ class SessionStore:
             "SELECT id, parent_session_id, trigger, trigger_metadata, status, "
             "autonomy_mode, started_at, ended_at, diagnosis_path, plan_path, "
             "benchmark_before, benchmark_after, git_checkpoint_pre, "
-            "git_checkpoint_post, teacher_cost_usd, error "
+            "git_checkpoint_post, teacher_tokens, error "
             "FROM learning_sessions WHERE id = ?",
             (session_id,),
         ).fetchone()
@@ -198,7 +194,7 @@ class SessionStore:
             "SELECT id, parent_session_id, trigger, trigger_metadata, status, "
             "autonomy_mode, started_at, ended_at, diagnosis_path, plan_path, "
             "benchmark_before, benchmark_after, git_checkpoint_pre, "
-            "git_checkpoint_post, teacher_cost_usd, error "
+            "git_checkpoint_post, teacher_tokens, error "
             "FROM learning_sessions"
         )
         params: list[object] = []
@@ -233,7 +229,7 @@ class SessionStore:
             edit_outcomes=[],
             git_checkpoint_pre=row[12],
             git_checkpoint_post=row[13],
-            teacher_cost_usd=row[14],
+            teacher_tokens=row[14],
             error=row[15],
         )
         if with_outcomes:

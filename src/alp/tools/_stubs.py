@@ -125,7 +125,6 @@ class ToolSpec:
     description: str
     parameters: dict[str, Any] = field(default_factory=dict)
     category: str = ""
-    cost_estimate: float = 0.0
     latency_estimate: float = 0.0
     requires_confirmation: bool = False
     timeout_seconds: float = 30.0
@@ -600,7 +599,7 @@ def build_tool_descriptions(
     tools: list[BaseTool],
     *,
     include_category: bool = True,
-    include_cost: bool = False,
+    include_latency: bool = False,
 ) -> str:
     """Build rich text descriptions from a list of tools.
 
@@ -613,8 +612,8 @@ def build_tool_descriptions(
         List of tool instances.
     include_category:
         Whether to include the ``Category:`` line.
-    include_cost:
-        Whether to include ``Cost estimate:`` and ``Latency estimate:`` lines.
+    include_latency:
+        Whether to include the ``Latency estimate:`` line.
 
     Returns
     -------
@@ -638,11 +637,8 @@ def build_tool_descriptions(
         if include_category and s.category:
             lines.append(f"Category: {s.category}")
 
-        if include_cost:
-            if s.cost_estimate:
-                lines.append(f"Cost estimate: ${s.cost_estimate:.4f}")
-            if s.latency_estimate:
-                lines.append(f"Latency estimate: {s.latency_estimate:.1f}s")
+        if include_latency and s.latency_estimate:
+            lines.append(f"Latency estimate: {s.latency_estimate:.1f}s")
 
         # Parameter descriptions
         props = s.parameters.get("properties", {})

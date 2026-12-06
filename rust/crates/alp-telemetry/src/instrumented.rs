@@ -68,7 +68,6 @@ impl<E: InferenceEngine> InferenceEngine for InstrumentedEngine<E> {
             total_tokens: result.usage.total_tokens,
             latency_seconds: elapsed,
             ttft: result.ttft,
-            cost_usd: result.cost_usd,
             throughput_tok_per_sec: throughput,
             engine: self.inner.engine_id().to_string(),
             agent: self.agent_name.clone(),

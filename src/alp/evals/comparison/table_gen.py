@@ -220,7 +220,7 @@ T2_METRICS = [
     ("peak_power_w", "Power (W)"),
     ("input_tokens_per_query", "In tok"),
     ("output_tokens_per_query", "Out tok"),
-    ("cost_usd_per_query", "$/query"),
+    ("total_tokens_per_query", "Total tok"),
 ]
 
 
@@ -261,7 +261,7 @@ def _build_t3(frame: ResultsFrame) -> tuple[str, str]:
                 "input_tokens_per_query",
                 "output_tokens_per_query",
                 "accuracy",
-                "cost_usd_per_query",
+                "total_tokens_per_query",
             ]
         )
     )
@@ -316,9 +316,8 @@ def _build_t5(frame: ResultsFrame) -> tuple[str, str]:
 def _build_t6(frame: ResultsFrame) -> tuple[str, str]:
     """T6: Token economy decomposition (preliminary; total in/out only).
 
-    Spec §6.3 envisions per-section breakdown (system_prompt, tool_descs,
-    memory_rag, history, user_msg). Until that instrumentation lands, this
-    only shows total in/out tokens per framework.
+    Shows total in/out tokens per framework; there is no per-section
+    breakdown (system_prompt, tool_descs, memory_rag, history, user_msg).
     """
     metrics = ["input_tokens_per_query", "output_tokens_per_query"]
     df = frame.df.filter(pl.col("metric_name").is_in(metrics))
@@ -338,9 +337,9 @@ def _build_t6(frame: ResultsFrame) -> tuple[str, str]:
 def _build_t7(frame: ResultsFrame) -> tuple[str, str]:
     """T7: Edit category x framework — preliminary (raw deltas).
 
-    Spec §10 says richer edit-attribution data needs the LLM-guided
-    spec-search pipeline to tag accepted edits. For now, raw per-benchmark
-    accuracy deltas across frameworks.
+    Raw per-benchmark accuracy deltas across frameworks. Richer
+    edit attribution would need the spec-search pipeline to tag accepted
+    edits.
     """
     df = frame.df.filter(pl.col("metric_name") == "accuracy")
     pivot = (

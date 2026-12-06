@@ -21,7 +21,6 @@ static SPEC: LazyLock<ToolSpec> = LazyLock::new(|| ToolSpec {
         "required": ["url"]
     }),
     category: "network".into(),
-    cost_estimate: 0.0,
     latency_estimate: 0.0,
     requires_confirmation: false,
     timeout_seconds: 30.0,
@@ -147,7 +146,7 @@ mod tests {
     #[test]
     fn test_truncate_body_keeps_multibyte_character_whole() {
         // Byte MAX_BODY_BYTES falls inside the two-byte "é"; slicing there
-        // used to panic.
+        // would panic.
         let body = format!("{}é{}", "a".repeat(MAX_BODY_BYTES - 1), "b".repeat(10));
         let truncated = truncate_body(&body);
         assert_eq!(

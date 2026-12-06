@@ -549,9 +549,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_http_call_inside_runtime_does_not_panic() {
-        // The blocking reqwest client used to run on the runtime thread and
-        // panic ("Cannot drop a runtime in a context where blocking is not
-        // allowed") as soon as it sent a request. A public IP passes the SSRF
+        // A blocking reqwest client on the runtime thread panics ("Cannot drop
+        // a runtime in a context where blocking is not allowed") as soon as
+        // it sends a request. A public IP passes the SSRF
         // check; reqwest then refuses the scheme without touching the network.
         let output = RigHttpRequestTool
             .call(

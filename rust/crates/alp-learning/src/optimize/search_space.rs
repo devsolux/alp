@@ -20,7 +20,7 @@ use super::types::{DimensionType, SearchDimension, SearchSpace};
 ///         "low": 0.0, "high": 1.0,
 ///         "description": "Generation temperature" }
 ///     ],
-///     "fixed": { "engine": "ollama", "model": "qwen3:8b" },
+///     "fixed": { "engine": "ollama", "model": "qwen3.5:9b" },
 ///     "constraints": { "rules": ["SimpleAgent should only have max_turns = 1"] }
 ///   }
 /// }
@@ -126,9 +126,9 @@ pub fn default_search_space() -> SearchSpace {
                 name: "intelligence.model".into(),
                 dim_type: DimensionType::Categorical,
                 values: vec![
-                    serde_json::json!("qwen3:8b"),
-                    serde_json::json!("qwen3:4b"),
-                    serde_json::json!("qwen3:1.7b"),
+                    serde_json::json!("qwen3.5:9b"),
+                    serde_json::json!("qwen3.5:4b"),
+                    serde_json::json!("qwen3.5:2b"),
                     serde_json::json!("llama3.1:8b"),
                     serde_json::json!("llama3.1:70b"),
                     serde_json::json!("gemma2:9b"),

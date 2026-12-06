@@ -9,7 +9,7 @@ temperature = 0.0
 max_tokens = 2048
 
 [judge]
-model = "gpt-4o"
+model = "gpt-6-luna"
 temperature = 0.0
 max_tokens = 1024
 
@@ -21,13 +21,13 @@ seed = 42
 # --- Models ---
 
 [[models]]
-name = "qwen3:8b"
+name = "qwen3.5:9b"
 engine = "ollama"
 temperature = 0.3
 max_tokens = 4096
 
 [[models]]
-name = "gpt-4o"
+name = "gpt-6-luna"
 provider = "openai"
 
 [[models]]
@@ -49,7 +49,7 @@ backend = "alp-agent"
 agent = "orchestrator"
 tools = ["file_read", "calculator"]
 max_samples = 50
-judge_model = "claude-sonnet-4-20250514"
+judge_model = "claude-sonnet-5-5"
 
 [[benchmarks]]
 name = "frames"

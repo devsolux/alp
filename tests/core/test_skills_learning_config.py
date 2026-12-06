@@ -13,8 +13,8 @@ class TestSkillsLearningConfig:
         assert cfg.optimizer == "dspy"
         assert cfg.min_traces_per_skill == 20
         assert cfg.optimization_interval_seconds == 86400
-        # overlay_dir now resolves under the env-aware ALP root (#462),
-        # defaulting to <home>/learning/skills instead of the old literal.
+        # overlay_dir resolves under the env-aware ALP root (#462),
+        # defaulting to <home>/learning/skills.
         assert cfg.overlay_dir == str(get_config_dir() / "learning" / "skills")
 
     def test_can_be_constructed_with_all_fields(self):

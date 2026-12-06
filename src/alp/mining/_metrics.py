@@ -1,11 +1,11 @@
 # src/alp/mining/_metrics.py
 """Pearl/vLLM Prometheus → MiningStats adapter.
 
-The original v1 design expected Pearl gateway metrics on ``:8339/metrics``.
-The live Pearl miner currently exposes the vLLM Prometheus endpoint on
-``:8000/metrics`` instead, while the gateway listens on a Unix socket for miner
-RPC. Keep both parsers here so ``alp mine status`` can report a healthy
-runtime even when share/block counters are not exposed by the gateway yet.
+Pearl's gateway metrics live on ``:8339/metrics``, but the live Pearl miner
+exposes the vLLM Prometheus endpoint on ``:8000/metrics`` while the gateway
+listens on a Unix socket for miner RPC. Both parsers live here so
+``alp mine status`` can report a healthy runtime even when the gateway does
+not expose share/block counters.
 
 If Pearl renames metrics, change the ``PROM_*`` constants here — that's the
 only place the metric names live.
@@ -20,8 +20,8 @@ from alp.mining._stubs import MiningStats
 
 log = logging.getLogger(__name__)
 
-# Pearl metric names. See spec §8.2 — verify against the fixture committed
-# in tests/mining/fixtures/gateway_metrics_sample.txt.
+# Pearl metric names. Verify against the fixture committed in
+# tests/mining/fixtures/gateway_metrics_sample.txt.
 PROM_SHARES_SUBMITTED = "pearl_gateway_shares_submitted_total"
 PROM_SHARES_ACCEPTED = "pearl_gateway_shares_accepted_total"
 PROM_BLOCKS_FOUND = "pearl_gateway_blocks_found_total"
@@ -34,7 +34,7 @@ def _parse_simple_metric(text: str, name: str) -> float | None:
     """Find the first occurrence of a simple, label-less metric.
 
     Lines look like ``metric_name 12345`` or ``metric_name{label="x"} 12345``.
-    For the v1 adapter we ignore labels and take the first non-comment match.
+    Labels are ignored: the first non-comment match wins.
     """
     for line in text.splitlines():
         if line.startswith("#") or not line.strip():
@@ -73,8 +73,8 @@ def parse_gateway_metrics(text: str, *, provider_id: str) -> MiningStats:
         shares_submitted=int(submitted),
         shares_accepted=int(accepted),
         blocks_found=int(blocks),
-        # Hashrate as a derived rate is not meaningful from a single snapshot;
-        # the v1.x persistent collector will compute it. v1 leaves it 0.
+        # Hashrate as a derived rate is not meaningful from a single snapshot,
+        # so it stays 0 here.
         hashrate=0.0,
         uptime_seconds=uptime,
         last_share_at=last_share_ts,

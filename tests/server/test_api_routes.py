@@ -214,7 +214,7 @@ class TestMemoryRustMissing:
     def test_store_is_not_a_silent_noop(self, monkeypatch):
         client = self._client(monkeypatch)
         resp = client.post("/v1/memory/store", json={"content": "hi"})
-        # Must NOT return the old 200 {"status":"stored","note":"no backend..."}.
+        # Must NOT return 200 {"status":"stored","note":"no backend..."}.
         assert resp.status_code == 503
         detail = resp.json()["detail"]
         assert "alp_rust" in detail
@@ -278,11 +278,10 @@ class TestMetricsRoute:
         """Regression for #760: /metrics must report actual aggregated
         stats instead of silently falling back to the placeholder text.
 
-        The handler called ``stats.get(...)`` on ``AggregatedStats``, a
-        dataclass with no ``.get()`` method -- every real request raised
-        ``AttributeError``, caught by the broad ``except Exception`` and
-        papered over as "No metrics available", even with real telemetry
-        data present in ``telemetry.db``.
+        ``AggregatedStats`` is a dataclass with no ``.get()`` method; calling
+        ``stats.get(...)`` would raise ``AttributeError`` on every request,
+        which the broad ``except Exception`` papers over as "No metrics
+        available", even with real telemetry data in ``telemetry.db``.
         """
         import time
 
@@ -302,7 +301,6 @@ class TestMetricsRoute:
                 completion_tokens=5,
                 total_tokens=15,
                 latency_seconds=2.0,
-                cost_usd=0.001,
             )
         )
         store.close()
@@ -349,7 +347,6 @@ class TestMetricsRoute:
                 completion_tokens=3,
                 total_tokens=7,
                 latency_seconds=0.5,
-                cost_usd=0.0,
             )
         )
         store.close()

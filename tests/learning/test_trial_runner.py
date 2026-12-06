@@ -17,7 +17,7 @@ class TestTrialRunnerInit:
         runner = TrialRunner(benchmark="supergpqa")
         assert runner.benchmark == "supergpqa"
         assert runner.max_samples == 50
-        assert runner.judge_model == "gpt-5-mini-2025-08-07"
+        assert runner.judge_model == "gpt-6.1-terra"
         assert runner.output_dir == "results/optimize/"
 
     def test_custom_params(self) -> None:
@@ -40,13 +40,13 @@ class TestBuildRunConfig:
         runner = TrialRunner(benchmark="supergpqa")
         trial = TrialConfig(
             trial_id="t1",
-            params={"intelligence.model": "qwen3:8b"},
+            params={"intelligence.model": "qwen3.5:9b"},
         )
         recipe = trial.to_recipe()
         cfg = runner._build_run_config(trial, recipe)
 
         assert isinstance(cfg, RunConfig)
-        assert cfg.model == "qwen3:8b"
+        assert cfg.model == "qwen3.5:9b"
         assert cfg.benchmark == "supergpqa"
 
     def test_agent_maps_to_agent_backend(self) -> None:
@@ -68,7 +68,7 @@ class TestBuildRunConfig:
         runner = TrialRunner(benchmark="supergpqa")
         trial = TrialConfig(
             trial_id="t3",
-            params={"intelligence.model": "qwen3:8b"},
+            params={"intelligence.model": "qwen3.5:9b"},
         )
         recipe = trial.to_recipe()
         cfg = runner._build_run_config(trial, recipe)
@@ -132,7 +132,7 @@ class TestBuildRunConfig:
         runner = TrialRunner(benchmark="supergpqa", output_dir="out/")
         trial = TrialConfig(
             trial_id="trial-abc",
-            params={"intelligence.model": "qwen3:8b"},
+            params={"intelligence.model": "qwen3.5:9b"},
         )
         recipe = trial.to_recipe()
         cfg = runner._build_run_config(trial, recipe)
@@ -167,14 +167,13 @@ class TestRunTrial:
             benchmark="supergpqa",
             category="reasoning",
             backend="alp-direct",
-            model="qwen3:8b",
+            model="qwen3.5:9b",
             total_samples=50,
             scored_samples=48,
             correct=40,
             accuracy=0.8333,
             errors=2,
             mean_latency_seconds=1.5,
-            total_cost_usd=0.10,
             total_energy_joules=500.0,
             total_input_tokens=10000,
             total_output_tokens=5000,
@@ -208,7 +207,7 @@ class TestRunTrial:
         runner = TrialRunner(benchmark="supergpqa", max_samples=50)
         trial = TrialConfig(
             trial_id="t-run",
-            params={"intelligence.model": "qwen3:8b"},
+            params={"intelligence.model": "qwen3.5:9b"},
         )
 
         result = runner.run_trial(trial)
@@ -398,7 +397,6 @@ class TestRunTrial:
                 latency_seconds=0.5,
                 prompt_tokens=100,
                 completion_tokens=50,
-                cost_usd=0.001,
             ),
             EvalResult(
                 record_id="r2",
@@ -408,7 +406,6 @@ class TestRunTrial:
                 latency_seconds=1.2,
                 prompt_tokens=120,
                 completion_tokens=60,
-                cost_usd=0.002,
                 error="parse error",
             ),
         ]
@@ -419,7 +416,7 @@ class TestRunTrial:
         runner = TrialRunner(benchmark="supergpqa", max_samples=50)
         trial = TrialConfig(
             trial_id="t-scores",
-            params={"intelligence.model": "qwen3:8b"},
+            params={"intelligence.model": "qwen3.5:9b"},
         )
         result = runner.run_trial(trial)
 

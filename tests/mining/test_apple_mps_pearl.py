@@ -19,8 +19,6 @@ def mps_config():
         provider="apple-mps-pearl",
         wallet_address="prl1qtest",
         submit_target=SoloTarget(pearld_rpc_url="http://localhost:44107"),
-        fee_bps=0,
-        fee_payout_address=None,
         extra={
             "gateway_host": "127.0.0.1",
             "gateway_port": 18337,

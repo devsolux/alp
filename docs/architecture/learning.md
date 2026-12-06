@@ -127,8 +127,8 @@ The `HeuristicRouter` is the default routing policy. It is defined in `learning/
 from alp.learning.router import HeuristicRouter, build_routing_context
 
 router = HeuristicRouter(
-    available_models=["qwen3:8b", "llama3.2:3b", "deepseek-coder-v2:16b"],
-    default_model="qwen3:8b",
+    available_models=["qwen3.5:9b", "llama3.2:3b", "deepseek-coder-v2:16b"],
+    default_model="qwen3.5:9b",
     fallback_model="llama3.2:3b",
 )
 
@@ -213,8 +213,8 @@ store = TraceStore("traces.db")
 analyzer = TraceAnalyzer(store)
 policy = TraceDrivenPolicy(
     analyzer=analyzer,
-    available_models=["qwen3:8b", "llama3.2:3b", "deepseek-coder-v2:16b"],
-    default_model="qwen3:8b",
+    available_models=["qwen3.5:9b", "llama3.2:3b", "deepseek-coder-v2:16b"],
+    default_model="qwen3.5:9b",
 )
 
 # Recompute routing decisions from trace history
@@ -318,31 +318,33 @@ The built-in reward function computes a weighted combination of three factors:
 | Factor | Weight (default) | Normalization | Score Range |
 |--------|-----------------|---------------|-------------|
 | **Latency** | 0.4 | `1 - (latency / max_latency)` | 0 = 30s+, 1 = instant |
-| **Cost** | 0.3 | `1 - (cost / max_cost)` | 0 = $0.01+, 1 = free |
+| **Tokens** | 0.3 | `1 - (prompt_tokens + completion_tokens) / max_tokens` | 0 = 8,192+ tokens, 1 = none |
 | **Efficiency** | 0.3 | `completion_tokens / total_tokens` | 0 = all prompt, 1 = all completion |
 
 ```python
-from alp.learning.heuristic_reward import HeuristicRewardFunction
+from alp.learning import HeuristicRewardFunction
 
 reward_fn = HeuristicRewardFunction(
     weight_latency=0.4,
-    weight_cost=0.3,
+    weight_tokens=0.3,
     weight_efficiency=0.3,
     max_latency=30.0,   # seconds
-    max_cost=0.01,       # USD
+    max_tokens=8192,    # prompt + completion tokens that score 0
 )
 
 reward = reward_fn.compute(
     context=routing_context,
-    model_key="qwen3:8b",
+    model_key="qwen3.5:9b",
     response="The answer is 42.",
     latency_seconds=1.2,
-    cost_usd=0.0,
     prompt_tokens=50,
     completion_tokens=10,
 )
 # Returns a float in [0, 1]
 ```
+
+With `max_tokens = 0` the token score is 0. The Rust
+`alp_rust.HeuristicRewardFunction` takes the same arguments and returns the same score.
 
 ---
 
@@ -362,7 +364,7 @@ store.save(trace)                          # Persist a complete trace
 trace = store.get("abc123")                # Retrieve by trace ID
 traces = store.list_traces(                # Query with filters
     agent="orchestrator",
-    model="qwen3:8b",
+    model="qwen3.5:9b",
     outcome="success",
     since=1700000000.0,
     limit=100,
@@ -423,7 +425,7 @@ summary = analyzer.summary()
 
 # Stats grouped by (model, agent) routing decisions
 route_stats = analyzer.per_route_stats()
-# [RouteStats(model="qwen3:8b", agent="orchestrator", count=45, avg_latency=1.8, ...), ...]
+# [RouteStats(model="qwen3.5:9b", agent="orchestrator", count=45, avg_latency=1.8, ...), ...]
 
 # Stats grouped by tool
 tool_stats = analyzer.per_tool_stats()
@@ -499,7 +501,7 @@ Trace
   trace_id: "a1b2c3d4e5f6"
   query: "What is 2+2?"
   agent: "orchestrator"
-  model: "qwen3:8b"
+  model: "qwen3.5:9b"
   engine: "ollama"
   steps:
     [0] GENERATE  -- model inference, 0.8s, 150 tokens
@@ -529,7 +531,7 @@ Trace
 
 The optimization subsystem (`learning/optimize/`) provides LLM-guided search
 over ALP's 5-primitive configuration space. It automates finding optimal
-configurations for accuracy, latency, cost, and energy consumption.
+configurations for accuracy, latency, token usage, and energy consumption.
 
 ### Components
 
@@ -544,7 +546,7 @@ configurations for accuracy, latency, cost, and energy consumption.
 ### Pareto Frontier
 
 The engine computes a Pareto frontier across multiple objectives
-(accuracy vs latency vs cost), identifying configurations where no single
+(accuracy vs latency vs tokens), identifying configurations where no single
 metric can be improved without degrading another.
 
 ### Rust Backend
@@ -606,6 +608,6 @@ Every edit is assigned a tier from a deterministic lookup table:
 |------|-----|----------|
 | `auto` | Model routing/params, tool add/remove/description, agent params | Apply if gate passes |
 | `review` | System prompt edits, agent class, few-shot exemplars | Queue for user approval |
-| `manual` | LoRA fine-tuning (v2) | Never auto-apply |
+| `manual` | LoRA fine-tuning (proposed only; the executor does not apply it) | Never auto-apply |
 
 See [LLM-guided spec search guide](../user-guide/llm-guided-spec-search.md) for the architecture and the building blocks.

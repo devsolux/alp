@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+from alp.core.paths import ConfigurationError
+
 
 def _git(cwd: Path, *args: str) -> str:
     """Helper to run git commands in tests."""
@@ -77,7 +79,7 @@ class TestCheckpointStoreInit:
         bad_root = source_root / "fake_alp_home"
 
         store = CheckpointStore(bad_root)
-        with pytest.raises(paths.ConfigurationError):
+        with pytest.raises(ConfigurationError):
             store.init()
 
 

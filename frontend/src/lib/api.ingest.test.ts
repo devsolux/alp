@@ -113,7 +113,7 @@ describe('fetchTraces', () => {
     const trace = {
       id: 't1',
       query: 'hello',
-      steps: [{ step_type: 'generate', duration_ms: 12, data: { model: 'qwen3:8b' } }],
+      steps: [{ step_type: 'generate', duration_ms: 12, data: { model: 'qwen3.5:9b' } }],
       created_at: '2026-12-05T10:00:00+00:00',
     };
     fetchMock.mockResolvedValue(json({ traces: [trace] }));

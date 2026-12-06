@@ -1,4 +1,4 @@
-"""Verify ALPDirectBackend.generate_full returns the spec §6.2 extended fields."""
+"""Verify ALPDirectBackend.generate_full returns the cross-framework fields."""
 
 from __future__ import annotations
 

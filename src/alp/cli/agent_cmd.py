@@ -9,6 +9,8 @@ from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
 
+from alp.core.formatting import format_tokens
+
 
 def _get_manager():
     """Get or create the AgentManager singleton."""
@@ -449,11 +451,15 @@ def launch():
         schedule_value = click.prompt("Cron expression", default="0 9 * * *")
     elif schedule_type == "interval":
         schedule_value = click.prompt("Interval (seconds)", type=int, default=3600)
-    max_cost = click.prompt("Budget limit ($, 0=unlimited)", type=float, default=0.0)
+    max_total_tokens = click.prompt(
+        "Token budget (total tokens, 0=unlimited)",
+        type=click.IntRange(min=0),
+        default=0,
+    )
     config = {
         "schedule_type": schedule_type,
         "schedule_value": schedule_value,
-        "max_cost": max_cost,
+        "max_total_tokens": max_total_tokens,
     }
     manager = _get_manager()
     if template:
@@ -578,7 +584,7 @@ def status():
         return
     header = (
         f"{'Agent':<20} {'Status':<16} {'Schedule':<12} "
-        f"{'Runs':<5} {'Budget':<14} {'Last Seen':<12}"
+        f"{'Runs':<5} {'Tokens':<14} {'Last Seen':<12}"
     )
     click.echo(header)
     click.echo("-" * 79)
@@ -589,13 +595,14 @@ def status():
             sched = cfg.get("schedule_value", "?")
         elif sched == "interval":
             sched = f"every {cfg.get('schedule_value', '?')}s"
-        # Budget column
-        max_cost = cfg.get("max_cost", 0)
-        if max_cost > 0:
-            pct = min(100, int(a.get("total_cost", 0) / max_cost * 100))
-            budget = f"${a.get('total_cost', 0):.2f}/{max_cost:.0f} ({pct}%)"
+        # Tokens column: used, and the token budget when one is set
+        used = a.get("total_tokens", 0) or 0
+        max_total_tokens = cfg.get("max_total_tokens", 0) or 0
+        if max_total_tokens > 0:
+            pct = min(100, int(used / max_total_tokens * 100))
+            budget = f"{format_tokens(used)}/{format_tokens(max_total_tokens)} ({pct}%)"
         else:
-            budget = f"${a.get('total_cost', 0):.2f}"
+            budget = format_tokens(used)
         # Last seen column
         last_act = a.get("last_activity_at")
         if last_act:

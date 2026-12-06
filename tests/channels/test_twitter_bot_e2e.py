@@ -74,8 +74,8 @@ class TestModelClassifierParse:
             ("PRAISE", "PRAISE"),
             ("<think>hmm</think>\nBUG_REPORT", "BUG_REPORT"),
             # Invalid labels → None so the dispatcher defaults to QUESTION.
-            # OTHER is no longer in the whitelist — it was removed so the
-            # model commits to one of the 5 real bot-flow labels.
+            # OTHER is not in the whitelist, so the model commits to one of
+            # the 5 real bot-flow labels.
             ("OTHER", None),
             ("MAYBE_BUG", None),
             ("buglike", None),
@@ -112,10 +112,9 @@ class TestClassifyMentionDispatch:
         assert _classify_mention("some tweet", alp=j) == expected
 
     def test_defaults_to_question_if_model_returns_other(self):
-        """OTHER was removed from the label set — if the model still
-        emits it (old prompt cache, etc.), it's treated as invalid and
-        defaults to QUESTION so the reply goes through retrieval +
-        deferral, never a write-path."""
+        """OTHER is not in the label set — if the model emits it anyway,
+        it's treated as invalid and defaults to QUESTION so the reply goes
+        through retrieval + deferral, never a write-path."""
         j = MagicMock()
         j.ask.return_value = "OTHER"
         assert _classify_mention("hahaha", alp=j) == "QUESTION"
@@ -659,8 +658,8 @@ class TestFullE2EFlow:
     def test_question_flow(self):
         """Question mention → retrieval runs in Python, agent only needs channel_send.
 
-        After the dense-retrieval refactor, ``memory_search`` is no longer
-        a model-visible tool; retrieval happens out-of-band and the score
+        ``memory_search`` is not a model-visible tool; retrieval happens
+        out-of-band and the score
         picks between grounded/deferral prompts. The only tool the agent
         needs for a QUESTION is ``channel_send``.
         """

@@ -6,8 +6,6 @@ and record phases. Three model families:
 - Enums: pillar / risk tier / op / trigger kind / autonomy mode / session status
 - Edit + LearningPlan + FailureCluster: the teacher's frozen output
 - LearningSession + EditOutcome + BenchmarkSnapshot: the durable session record
-
-See spec §4 for the data model rationale.
 """
 
 from __future__ import annotations
@@ -30,7 +28,7 @@ class EditPillar(str, Enum):
     INTELLIGENCE = "intelligence"
     AGENT = "agent"
     TOOLS = "tools"
-    ENGINE = "engine"  # designed-for; no v1 appliers ship
+    ENGINE = "engine"  # no applier handles engine edits
 
 
 class EditRiskTier(str, Enum):
@@ -44,9 +42,8 @@ class EditRiskTier(str, Enum):
 class EditOp(str, Enum):
     """The set of typed operations a teacher can propose.
 
-    Each op corresponds to one EditApplier in v1 (or a refusing stub for
-    deferred ops). The teacher cannot invent new ops — only choose from this
-    set.
+    Each op has one EditApplier (LORA_FINETUNE's refuses to apply). The
+    teacher cannot invent new ops — only choose from this set.
     """
 
     # Intelligence
@@ -65,7 +62,7 @@ class EditOp(str, Enum):
     REMOVE_TOOL_FROM_AGENT = "remove_tool_from_agent"
     EDIT_TOOL_DESCRIPTION = "edit_tool_description"
 
-    # v2 placeholder — planner can emit, executor refuses with NotImplementedError
+    # Proposed only: the planner can emit it, the executor refuses to apply it
     LORA_FINETUNE = "lora_finetune"
 
 
@@ -87,10 +84,7 @@ class AutonomyMode(str, Enum):
 
 
 class SessionStatus(str, Enum):
-    """Lifecycle states for a LearningSession.
-
-    See spec §7.7 for the transition rules.
-    """
+    """Lifecycle states for a LearningSession."""
 
     INITIATED = "initiated"
     DIAGNOSING = "diagnosing"
@@ -114,8 +108,6 @@ class Edit(BaseModel):
     proposes the op, target, payload, rationale, and references; the planner
     overwrites ``risk_tier`` deterministically from the (pillar, op) lookup
     table — the teacher cannot pick its own tier.
-
-    See spec §4.1.
     """
 
     id: str = Field(
@@ -160,10 +152,8 @@ class FailureCluster(BaseModel):
 
     Populated by the teacher in the diagnose phase. The student/teacher rates
     must come from real ``run_student_on_task`` and ``run_self_on_task`` calls
-    against benchmark tasks (see spec §5.3); clusters where both rates are
+    against benchmark tasks; clusters where both rates are
     missing or zero are dropped by the planner.
-
-    See spec §4.2.
     """
 
     id: str
@@ -204,8 +194,6 @@ class LearningPlan(BaseModel):
 
     Once written to ``<session_dir>/plan.json`` this is immutable. The
     execution layer reads this file and does not re-prompt the teacher.
-
-    See spec §4.2 and §6.
     """
 
     session_id: str = Field(..., description="Owning session id.")
@@ -225,10 +213,10 @@ class LearningPlan(BaseModel):
         ...,
         description="Frontier model id used as the teacher (e.g. 'claude-opus-4-6').",
     )
-    estimated_cost_usd: float = Field(
+    estimated_tokens: int = Field(
         ...,
-        ge=0.0,
-        description="Total teacher API cost estimate for this session.",
+        ge=0,
+        description="Teacher tokens (prompt + completion) spent producing this plan.",
     )
     created_at: datetime = Field(
         ...,
@@ -247,8 +235,6 @@ class BenchmarkSnapshot(BaseModel):
     Two of these live on every LearningSession: one captured before any edits
     apply, one captured after. The version is locked at session start so the
     delta is interpretable even if the benchmark is refreshed mid-session.
-
-    See spec §4.3 and §9.
     """
 
     benchmark_version: str = Field(
@@ -298,8 +284,6 @@ class EditOutcome(BaseModel):
     Persisted both in the SessionStore SQLite table and as part of the
     session.json artifact. The status literal is the canonical lifecycle for
     each edit.
-
-    See spec §4.3.
     """
 
     edit_id: str
@@ -333,8 +317,6 @@ class LearningSession(BaseModel):
     Persisted in two places: `<session_dir>/session.json` (authoritative) and
     the SQLite SessionStore (queryable index). When in doubt, prefer the JSON
     file — SQLite can be rebuilt from the JSON files.
-
-    See spec §4.3, §7.7 (status transitions), §8.
     """
 
     id: str
@@ -361,10 +343,10 @@ class LearningSession(BaseModel):
         default=None,
         description="Commit sha after edits applied; None until executing finishes.",
     )
-    teacher_cost_usd: float = Field(
+    teacher_tokens: int = Field(
         ...,
-        ge=0.0,
-        description="Accumulated teacher API spend for this session.",
+        ge=0,
+        description="Teacher tokens (prompt + completion) used by this session.",
     )
     error: str | None = Field(
         default=None,

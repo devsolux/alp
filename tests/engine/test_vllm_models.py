@@ -14,7 +14,7 @@ from alp.engine._base import EngineConnectionError
 from alp.engine.openai_compat_engines import VLLMEngine
 
 VLLM_HOST = "http://testhost:8000"
-NEW_MODELS = ["gpt-oss:120b", "qwen3:8b", "glm-4.7-flash", "trinity-mini"]
+NEW_MODELS = ["gpt-oss:120b", "qwen3.5:9b", "glm-4.7-flash", "trinity-mini"]
 
 
 def _make_engine() -> VLLMEngine:
@@ -25,7 +25,7 @@ def _make_engine() -> VLLMEngine:
 
 def _openai_response(
     content: str = "Hello!",
-    model: str = "qwen3:8b",
+    model: str = "qwen3.5:9b",
     prompt_tokens: int = 10,
     completion_tokens: int = 5,
     tool_calls: list | None = None,
@@ -196,7 +196,7 @@ class TestVLLMErrors:
             )
             with pytest.raises(EngineConnectionError):
                 engine.generate(
-                    [Message(role=Role.USER, content="Hi")], model="qwen3:8b"
+                    [Message(role=Role.USER, content="Hi")], model="qwen3.5:9b"
                 )
 
     def test_invalid_model_404(self, respx_mock) -> None:
@@ -221,5 +221,5 @@ class TestVLLMErrors:
             )
             with pytest.raises(EngineConnectionError):
                 engine.generate(
-                    [Message(role=Role.USER, content="Hi")], model="qwen3:8b"
+                    [Message(role=Role.USER, content="Hi")], model="qwen3.5:9b"
                 )

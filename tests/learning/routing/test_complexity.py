@@ -157,11 +157,13 @@ class TestIsThinkingModel:
     def test_deepseek_r1(self) -> None:
         assert is_thinking_model("deepseek-r1-32b") is True
 
-    def test_o1_model(self) -> None:
-        assert is_thinking_model("o1-preview") is True
+    def test_qwen3_5_family(self) -> None:
+        assert is_thinking_model("qwen3.5:9b") is True
+        assert is_thinking_model("qwen3.6:35b") is True
+        assert is_thinking_model("qwen3.8:27b") is True
 
-    def test_o3_model(self) -> None:
-        assert is_thinking_model("o3-mini") is True
+    def test_qwen4(self) -> None:
+        assert is_thinking_model("qwen4:35b-a3b") is True
 
     def test_qwq(self) -> None:
         assert is_thinking_model("qwq-32b") is True
@@ -169,8 +171,8 @@ class TestIsThinkingModel:
     def test_regular_model(self) -> None:
         assert is_thinking_model("llama-3.1-8b") is False
 
-    def test_gpt4(self) -> None:
-        assert is_thinking_model("gpt-4o") is False
+    def test_cloud_chat_model(self) -> None:
+        assert is_thinking_model("gpt-6-luna") is False
 
 
 class TestAdjustTokensForModel:

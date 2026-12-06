@@ -56,7 +56,7 @@ class TestWildChatScorer:
                 return '```json\n{"verdict": "[[A>>B]]"}\n```'
 
         backend.generate = mock_generate
-        scorer = WildChatScorer(backend, "gpt-4o")
+        scorer = WildChatScorer(backend, "gpt-6-luna")
 
         record = self._make_record()
         is_correct, meta = scorer.score(record, "I'm doing great!")
@@ -78,7 +78,7 @@ class TestWildChatScorer:
                 return '```json\n{"verdict": "[[A>>B]]"}\n```'
 
         backend.generate = mock_generate
-        scorer = WildChatScorer(backend, "gpt-4o")
+        scorer = WildChatScorer(backend, "gpt-6-luna")
 
         record = self._make_record()
         is_correct, meta = scorer.score(record, "Bad response")
@@ -88,7 +88,7 @@ class TestWildChatScorer:
     def test_tie(self):
         backend = MockBackend()
         backend._default_response = '{"verdict": "[[A=B]]"}'
-        scorer = WildChatScorer(backend, "gpt-4o")
+        scorer = WildChatScorer(backend, "gpt-6-luna")
 
         record = self._make_record()
         is_correct, meta = scorer.score(record, "I'm fine, thanks!")
@@ -97,7 +97,7 @@ class TestWildChatScorer:
 
     def test_empty_reference(self):
         backend = MockBackend()
-        scorer = WildChatScorer(backend, "gpt-4o")
+        scorer = WildChatScorer(backend, "gpt-6-luna")
 
         record = self._make_record("")
         is_correct, meta = scorer.score(record, "Hello")
@@ -108,7 +108,7 @@ class TestWildChatScorer:
     def test_missing_verdict(self):
         backend = MockBackend()
         backend._default_response = "I cannot decide between them."
-        scorer = WildChatScorer(backend, "gpt-4o")
+        scorer = WildChatScorer(backend, "gpt-6-luna")
 
         record = self._make_record()
         is_correct, meta = scorer.score(record, "Hello")

@@ -472,7 +472,7 @@ def resolve_agent_tools(
 
 
 def resolve_tool_specs(tool_config: Any) -> list[dict[str, Any]]:
-    """Compatibility view for callers that only need configured specs."""
+    """Return the OpenAI tool specs for *tool_config* without keeping instances."""
 
     specs: list[dict[str, Any]] = []
     seen: set[str] = set()

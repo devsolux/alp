@@ -50,7 +50,7 @@ def ada_hw() -> HardwareInfo:
 
 @pytest.fixture
 def apple_hw() -> HardwareInfo:
-    """Hardware fixture: Apple Silicon (NOT supported in v1)."""
+    """Hardware fixture: Apple Silicon (not supported by vllm-pearl)."""
     return HardwareInfo(
         platform="darwin",
         cpu_brand="Apple M4 Max",

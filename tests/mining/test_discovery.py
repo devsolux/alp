@@ -46,7 +46,7 @@ def test_detect_unsupported_on_apple_engine(apple_hw):
 
 
 def test_detect_unsupported_on_apple_gpu_vendor(apple_hw):
-    """Apple Silicon GPU is rejected by the vendor branch (Spec B territory)."""
+    """Apple Silicon GPU is rejected by the vendor branch."""
     from alp.mining._discovery import detect_for_engine_model
 
     cap = detect_for_engine_model(
@@ -65,7 +65,7 @@ def test_detect_unsupported_for_non_vllm_engine(hopper_hw):
     cap = detect_for_engine_model(
         hw=hopper_hw,
         engine_id="ollama",
-        model="qwen3:8b",
+        model="qwen3.5:9b",
         provider_id="vllm-pearl",
     )
     assert cap.supported is False
