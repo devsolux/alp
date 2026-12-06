@@ -1,5 +1,5 @@
 import { useLocale, useTranslation } from '@/lib/i18n';
-import { useState, useEffect, useCallback, useMemo, useRef, type KeyboardEvent, type ReactNode } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef, type KeyboardEvent } from 'react';
 import {
   Check,
   Sun,
@@ -17,468 +17,59 @@ import type { TextSize, ThemeMode } from '../lib/theme';
 import { deviceTimeZone, listTimeZones, resolveTimeZone, utcOffsetLabel } from '../lib/timezone';
 import {
   checkHealth,
-  fetchModels,
-  fetchSpeechHealth,
-  fetchTtsHealth,
-  getMemoryConfig,
   getMemoryStats,
   getInferenceSource,
   setInferenceSource,
   getCloudKeyStatus,
-  saveCloudKey,
-  checkCloudKey,
-  checkInferenceEndpoint,
+  getServerHosts,
   detectOllama,
-  fetchToolCredentialStatus,
-  saveToolCredentials,
-  deleteToolCredential,
   isTauri,
+  relaunchDesktopApp,
   type CloudKeyStatus,
   type InferenceSource,
-  type MemoryConfig,
   type OllamaPresence,
   type MemoryStats,
+  type ServerHost,
 } from '../lib/api';
 import { isAutoUpdateDisabled, setAutoUpdateDisabled, useDesktopUpdate } from '../lib/desktop-update';
 import { cn } from '@/lib/utils';
-import { describeModelHost } from '@/lib/model-location';
 import {
   CLOUD_PROVIDER_OPTIONS,
   LOCAL_SERVERS,
-  cloudModelChoices,
   cloudModelLabel,
   cloudProviderOption,
   localServer,
   ollamaModelChoices,
-  serverUrlProblem,
-  type CloudProviderOption,
-  type LocalServer,
 } from '@/lib/inference-sources';
-import type { Translate } from '@/lib/locale';
 import {
-  cloudKeyCheckMessage,
-  endpointCheckMessage,
   modelAfterListing,
   ollamaAvailable,
   ollamaChoiceLabel,
   ollamaDownloadNote,
-  serverUrlMessage,
 } from '@/components/InferenceSourceSetup';
 import { ModelPicker } from '@/components/ModelPicker';
-import { AboutCard, openAboutLink } from '@/components/AboutCard';
 import { KeyboardShortcutList } from '@/components/KeyboardShortcutList';
 import { LanguageSelect } from '@/components/LanguageSelect';
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { localeDirection, logicalArrowKey } from '@/lib/locale';
-
-const CLOUD_KEY_STATUS_CHANGED = 'alp-cloud-key-status-changed';
-
-/** Text fields and selects. Focus uses the global :focus-visible outline. */
-const FIELD_CLASS = 'h-8 rounded-lg border border-line-strong bg-field px-2.5 text-sm text-fg placeholder:text-fg-3';
-const SELECT_CLASS = `${FIELD_CLASS} cursor-pointer`;
-const SLIDER_CLASS = 'w-32 cursor-pointer accent-tint';
-
-/** The installed models, as the ALP server reports them, or why they're missing. */
-export type LocalModelsState =
-  | { kind: 'loading' }
-  | { kind: 'ready'; models: string[] }
-  | { kind: 'error' };
-
-/**
- * Asks the ALP server for its installed models. The server knows where Ollama
- * runs, so the page never calls Ollama itself. /v1/models also lists hosted
- * models, such as NVIDIA's NIM API; only the ones the server reports as local
- * belong here.
- */
-export async function loadLocalModels(): Promise<LocalModelsState> {
-  try {
-    const models = await fetchModels();
-    return {
-      kind: 'ready',
-      models: models.filter((m) => describeModelHost(m.location).location === 'local').map((m) => m.id),
-    };
-  } catch {
-    return { kind: 'error' };
-  }
-}
-
-export function LocalModelList({ state }: { state: LocalModelsState }) {
-  const t = useTranslation();
-  if (state.kind === 'loading') return <span role="status" className="text-xs text-fg-2">{t('Loading models…')}</span>;
-  if (state.kind === 'error') {
-    return (
-      <span role="alert" className="text-xs text-danger">
-        {t('Couldn’t list the models. Check that the ALP server is running, then reopen Settings.')}
-      </span>
-    );
-  }
-  if (state.models.length === 0) return <span className="text-xs text-fg-2">{t('No models found')}</span>;
-  return (
-    <ul aria-label={t('Local models')} className="flex max-w-xs flex-wrap justify-end gap-1">
-      {state.models.map((name) => (
-        <li key={name} className="flex items-center gap-1 rounded bg-fill-2 px-2 py-0.5 text-xs text-fg">
-          <span aria-hidden="true" className="inline-block size-1.5 rounded-full bg-positive" />
-          {name}
-        </li>
-      ))}
-    </ul>
-  );
-}
-
-function OllamaModelList() {
-  const [state, setState] = useState<LocalModelsState>({ kind: 'loading' });
-  useEffect(() => {
-    let cancelled = false;
-    void loadLocalModels().then((next) => {
-      if (!cancelled) setState(next);
-    });
-    return () => { cancelled = true; };
-  }, []);
-  return <LocalModelList state={state} />;
-}
-
-function ApiKeyInput({
-  id,
-  label,
-  keyName,
-  placeholder,
-  toolName,
-}: {
-  id: string;
-  /** The provider, used in accessible names and the confirmation: "OpenAI". */
-  label: string;
-  keyName: string;
-  placeholder: string;
-  toolName?: string;
-}) {
-  const t = useTranslation();
-  const [value, setValue] = useState('');
-  const [saved, setSaved] = useState(false);
-  const [hasKey, setHasKey] = useState(false);
-  const [error, setError] = useState('');
-  const [confirmRemove, setConfirmRemove] = useState(false);
-  const desktopKeyStorage = isTauri();
-  const serverToolStorage = !desktopKeyStorage && !!toolName;
-  const canManage = desktopKeyStorage || serverToolStorage;
-
-  const refresh = useCallback(async () => {
-    if (!canManage) {
-      setHasKey(false);
-      return;
-    }
-    try {
-      const status = desktopKeyStorage
-        ? await getCloudKeyStatus()
-        : await fetchToolCredentialStatus(toolName!);
-      setHasKey(!!status[keyName]);
-    } catch {
-      setHasKey(false);
-    }
-  }, [canManage, desktopKeyStorage, keyName, toolName]);
-
-  useEffect(() => {
-    void refresh();
-    window.addEventListener(CLOUD_KEY_STATUS_CHANGED, refresh);
-    return () => window.removeEventListener(CLOUD_KEY_STATUS_CHANGED, refresh);
-  }, [refresh]);
-
-  const save = async (v: string) => {
-    const next = v.trim();
-    if (!next) return;
-    setError('');
-    try {
-      if (desktopKeyStorage) {
-        await saveCloudKey(keyName, next);
-      } else if (toolName) {
-        await saveToolCredentials(toolName, { [keyName]: next });
-      } else {
-        return;
-      }
-      setValue('');
-      setHasKey(true);
-      setSaved(true);
-      window.dispatchEvent(new Event(CLOUD_KEY_STATUS_CHANGED));
-      setTimeout(() => setSaved(false), 2000);
-    } catch (e: any) {
-      setError(e?.message || t('Couldn’t save the {1} key. Check the key and try again.', { 1: label }));
-    }
-  };
-
-  const remove = async () => {
-    setError('');
-    try {
-      if (desktopKeyStorage) {
-        await saveCloudKey(keyName, '');
-      } else if (toolName) {
-        await deleteToolCredential(toolName, keyName);
-      } else {
-        return;
-      }
-      setValue('');
-      setHasKey(false);
-      setSaved(true);
-      window.dispatchEvent(new Event(CLOUD_KEY_STATUS_CHANGED));
-      setTimeout(() => setSaved(false), 2000);
-    } catch (e: any) {
-      setError(e?.message || t('Couldn’t remove the {1} key. Try again.', { 1: label }));
-    }
-  };
-
-  return (
-    <div className="flex flex-col items-end">
-      <div className="flex items-center gap-2">
-        {/* No `disabled:` variants here: the input is matched as a whole in tests. */}
-        <input
-          id={id}
-          type="password"
-          value={value}
-          onChange={e => setValue(e.target.value)}
-          onBlur={() => { if (value.trim()) void save(value); }}
-          onKeyDown={e => { if (e.key === 'Enter' && value.trim()) void save(value); }}
-          placeholder={hasKey ? (desktopKeyStorage ? t('Saved in secure storage') : t('Saved by local server')) : placeholder}
-          disabled={!canManage}
-          autoComplete="off"
-          spellCheck={false}
-          className={`w-48 ${FIELD_CLASS}${canManage ? '' : ' cursor-not-allowed opacity-60'}`}
-        />
-        {hasKey && (
-          <Button
-            variant="outline"
-            size="sm"
-            aria-label={t('Remove {1} API key', { 1: label })}
-            className="border-danger/60 text-danger hover:bg-danger/10"
-            onClick={() => setConfirmRemove(true)}
-          >
-            {t('Remove')}
-          </Button>
-        )}
-      </div>
-      {/* Always mounted so the change is announced; empty, it takes no space. */}
-      <span role="status" className={saved ? 'mt-1 text-xs text-positive' : ''}>{saved ? t('Saved') : ''}</span>
-      {error && <span role="alert" className="mt-1 max-w-xs text-end text-xs text-danger">{error}</span>}
-      <ConfirmDialog
-        open={confirmRemove}
-        onOpenChange={setConfirmRemove}
-        title={t('Remove {1} API Key?', { 1: label })}
-        description={t('ALP can\'t use {1} until you add a key again. Many providers show a key only once, so keep a copy before you remove it.', { 1: label })}
-        confirmLabel={t('Remove Key')}
-        destructive
-        onConfirm={remove}
-      />
-    </div>
-  );
-}
-
-/** A model list the Models section asks a source for. */
-export type ModelListState =
-  | { kind: 'idle' }
-  | { kind: 'loading' }
-  | { kind: 'ready'; models: string[]; live: boolean }
-  | { kind: 'error'; message: string };
-
-const failureText = (err: unknown) => (err instanceof Error ? err.message : String(err));
-
-/**
- * A cloud provider's models, asked with the key saved for it. A rejected key
- * is an error; a provider that lists nothing, or can't be asked, leaves ALP's
- * own suggestions so a model can still be chosen.
- */
-export async function loadCloudModelList(
-  t: Translate,
-  provider: CloudProviderOption,
-  check: typeof checkCloudKey = checkCloudKey,
-): Promise<ModelListState> {
-  let live: string[] | null = null;
-  try {
-    const result = await check(provider.id);
-    if (result.status === 'invalid') {
-      return { kind: 'error', message: cloudKeyCheckMessage(t, result, provider.name)?.text ?? '' };
-    }
-    if (result.status === 'valid') live = result.models;
-  } catch {
-    // The shell couldn't ask; the built-in list still works.
-  }
-  const choices = cloudModelChoices(provider, live);
-  return { kind: 'ready', models: choices.models, live: choices.source === 'live' };
-}
-
-/** The models an OpenAI-compatible server lists at `host`, or why it can't say. */
-export async function loadServerModelList(
-  t: Translate,
-  server: LocalServer,
-  host: string,
-  apiKey: string,
-  check: typeof checkInferenceEndpoint = checkInferenceEndpoint,
-): Promise<ModelListState> {
-  const problem = serverUrlProblem(host);
-  if (problem) return { kind: 'error', message: serverUrlMessage(t, problem, server) };
-  try {
-    const result = await check(host.trim(), null, apiKey.trim() || undefined);
-    if ((result.status === 'ready' || result.status === 'model_missing') && result.models.length) {
-      return { kind: 'ready', models: result.models, live: true };
-    }
-    const message = endpointCheckMessage(t, result, { url: host.trim(), name: server.name, model: '' });
-    return { kind: 'error', message: message?.text ?? '' };
-  } catch (err) {
-    return { kind: 'error', message: failureText(err) };
-  }
-}
-
-function CloudProviderStatus({ label, keyName }: { label: string; keyName: string }) {
-  const t = useTranslation();
-  const [hasKey, setHasKey] = useState(false);
-  const desktopKeyStorage = isTauri();
-
-  const refresh = useCallback(async () => {
-    if (!desktopKeyStorage) {
-      setHasKey(false);
-      return;
-    }
-    try {
-      const status = await getCloudKeyStatus();
-      setHasKey(!!status[keyName]);
-    } catch {
-      setHasKey(false);
-    }
-  }, [desktopKeyStorage, keyName]);
-
-  useEffect(() => {
-    void refresh();
-    window.addEventListener(CLOUD_KEY_STATUS_CHANGED, refresh);
-    return () => window.removeEventListener(CLOUD_KEY_STATUS_CHANGED, refresh);
-  }, [refresh]);
-
-  // A filled dot means a key is saved and a hollow ring means none, so the
-  // state never depends on colour alone.
-  return (
-    <li className="flex items-center gap-1.5 text-xs text-fg-2">
-      <span
-        aria-hidden="true"
-        className={cn(
-          'inline-block size-2 rounded-full',
-          hasKey ? 'bg-positive' : 'border border-line-strong',
-        )}
-      />
-      <span aria-hidden="true">{label}</span>
-      <span className="sr-only">{t(hasKey ? '{1}: key saved' : '{1}: no key', { 1: label })}</span>
-    </li>
-  );
-}
-
-/**
- * A settings group in the System Settings style: a heading above a rounded
- * inset list of rows.
- */
-function Section({
-  id,
-  title,
-  description,
-  children,
-}: {
-  id: string;
-  title: string;
-  description?: ReactNode;
-  children: ReactNode;
-}) {
-  return (
-    <section aria-labelledby={`${id}-heading`} className="flex flex-col gap-2">
-      <div className="px-1">
-        <h2 id={`${id}-heading`} className="text-sm font-semibold text-fg">
-          {title}
-        </h2>
-        {description && <p className="mt-0.5 text-xs text-fg-2">{description}</p>}
-      </div>
-      <div className="rounded-xl border border-line bg-elevated px-4">{children}</div>
-    </section>
-  );
-}
-
-/**
- * One setting: a label and description on the left, the control on the
- * right. With `controlId`, the label is a real <label> for that control and
- * the description gets the id `${controlId}-description` for
- * aria-describedby. Pass `group` when the control is a radio group, which a
- * <label> cannot name; it uses aria-labelledby on `${controlId}-label`.
- */
-function SettingRow({
-  label,
-  description,
-  controlId,
-  group = false,
-  children,
-}: {
-  label: string;
-  description?: ReactNode;
-  controlId?: string;
-  group?: boolean;
-  children: ReactNode;
-}) {
-  return (
-    <div className="flex items-center justify-between gap-4 border-b border-line-subtle py-3 last:border-b-0">
-      <div className="min-w-0 flex-1">
-        {controlId && !group ? (
-          <label htmlFor={controlId} id={`${controlId}-label`} className="block text-sm text-fg">
-            {label}
-          </label>
-        ) : (
-          <div id={controlId ? `${controlId}-label` : undefined} className="text-sm text-fg">
-            {label}
-          </div>
-        )}
-        {description && (
-          <p
-            id={controlId ? `${controlId}-description` : undefined}
-            className="mt-0.5 text-xs break-words text-fg-2"
-          >
-            {description}
-          </p>
-        )}
-      </div>
-      <div className="shrink-0">{children}</div>
-    </div>
-  );
-}
-
-/** An on/off switch. Label it with a <label htmlFor> on `id`. */
-function Switch({
-  id,
-  checked,
-  onCheckedChange,
-  disabled = false,
-  describedBy,
-}: {
-  id: string;
-  checked: boolean;
-  onCheckedChange: (checked: boolean) => void;
-  disabled?: boolean;
-  describedBy?: string;
-}) {
-  return (
-    <button
-      id={id}
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      aria-describedby={describedBy}
-      disabled={disabled}
-      onClick={() => onCheckedChange(!checked)}
-      className={cn(
-        'inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border p-0.5 transition-colors motion-reduce:transition-none',
-        'disabled:cursor-default disabled:opacity-40',
-        checked ? 'border-tint bg-tint' : 'border-line-strong bg-fill-2',
-      )}
-    >
-      <span
-        aria-hidden="true"
-        className={cn(
-          'inline-block size-5 rounded-full shadow-sm transition-transform motion-reduce:transition-none',
-          checked ? 'translate-x-4.5 bg-on-tint rtl:-translate-x-4.5' : 'translate-x-0 bg-elevated ring-1 ring-line-strong dark:bg-fg-2',
-        )}
-      />
-    </button>
-  );
-}
+import {
+  ApiKeyInput,
+  CLOUD_KEY_STATUS_CHANGED,
+  FIELD_CLASS,
+  SELECT_CLASS,
+  Section,
+  SettingRow,
+  Slider,
+  StatusText,
+  Switch,
+} from '@/components/settings/controls';
+import { ActiveModelsRow, ModelProviderSections } from '@/components/settings/ModelProviders';
+import { loadCloudModelList, loadServerModelList, type ModelListState } from '@/components/settings/model-lists';
+import { EmbeddingSettings } from '@/components/settings/EmbeddingSettings';
+import { MemoryContextRows } from '@/components/settings/MemoryContextRows';
+import { SpeechInputRows, SpokenReplySettings, useSpeechSettings } from '@/components/settings/VoiceSettings';
+import { useServerSettings } from '@/hooks/useServerSettings';
 
 /**
  * The key that moves selection in a radio group, or null for any other key.
@@ -565,59 +156,6 @@ function ThemePicker({
   );
 }
 
-/** A range input with its current value, in the interface language's number format, beside it. */
-function Slider({
-  id,
-  min,
-  max,
-  step,
-  value,
-  onChange,
-}: {
-  id: string;
-  min: number;
-  max: number;
-  step: number;
-  value: number;
-  onChange: (value: string) => void;
-}) {
-  const locale = useLocale();
-  return (
-    <div className="flex items-center gap-3">
-      <input
-        id={id}
-        type="range"
-        min={min}
-        max={max}
-        step={step}
-        value={value}
-        aria-describedby={`${id}-description`}
-        onChange={(e) => onChange(e.target.value)}
-        className={SLIDER_CLASS}
-      />
-      <output htmlFor={id} className="w-12 text-end text-xs text-fg-2 tabular-nums">
-        {new Intl.NumberFormat(locale).format(value)}
-      </output>
-    </div>
-  );
-}
-
-/** A status dot beside its text label. The dot is decorative. */
-function StatusText({ tone, children }: { tone: 'positive' | 'danger' | 'neutral'; children: ReactNode }) {
-  return (
-    <div className="flex items-center gap-2">
-      <span
-        aria-hidden="true"
-        className={cn(
-          'size-2 rounded-full',
-          tone === 'positive' ? 'bg-positive' : tone === 'danger' ? 'bg-danger' : 'bg-fg-3',
-        )}
-      />
-      <span className="text-xs text-fg-2">{children}</span>
-    </div>
-  );
-}
-
 type MemoryStatus =
   | { kind: 'loading' }
   | { kind: 'ready'; stats: MemoryStats }
@@ -667,73 +205,6 @@ export function MemoryStatusRow({
   );
 }
 
-type MemoryConfigStatus =
-  | { kind: 'loading' }
-  | { kind: 'ready'; config: MemoryConfig }
-  | { kind: 'error'; message: string };
-
-/** One read-only value the server reports. */
-function ReadOnlyRow({ label, description, value }: { label: string; description: string; value: string }) {
-  return (
-    <SettingRow label={label} description={description}>
-      <span className="text-sm whitespace-nowrap text-fg-2 tabular-nums">{value}</span>
-    </SettingRow>
-  );
-}
-
-/**
- * The memory-context settings the server runs with. `config.toml` sets them
- * and the server reads them at startup, so the app shows them rather than
- * offering controls that would change nothing.
- */
-export function MemoryConfigRows({
-  status,
-  onRetry,
-}: {
-  status: MemoryConfigStatus;
-  onRetry: () => void;
-}) {
-  const t = useTranslation();
-  const locale = useLocale();
-  const numbers = new Intl.NumberFormat(locale);
-  if (status.kind === 'error') {
-    return (
-      <SettingRow label={t('Memory context')} description={status.message}>
-        <div className="flex items-center gap-2">
-          <span className="text-xs whitespace-nowrap text-fg-2">{t('Unavailable')}</span>
-          <Button variant="outline" size="xs" onClick={onRetry}>{t('Retry')}</Button>
-        </div>
-      </SettingRow>
-    );
-  }
-  const config = status.kind === 'ready' ? status.config : null;
-  const show = (value: (c: MemoryConfig) => string) => (config ? value(config) : t('Checking…'));
-  return (
-    <>
-      <ReadOnlyRow
-        label={t('Memory context')}
-        description={t('Adds relevant memories to each message.')}
-        value={show((c) => (c.context_from_memory ? t('On') : t('Off')))}
-      />
-      <ReadOnlyRow
-        label={t('Results added')}
-        description={t('The most memories added to one message.')}
-        value={show((c) => numbers.format(c.context_top_k))}
-      />
-      <ReadOnlyRow
-        label={t('Minimum relevance')}
-        description={t('Memories scoring below this are left out.')}
-        value={show((c) => numbers.format(c.context_min_score))}
-      />
-      <ReadOnlyRow
-        label={t('Max context tokens')}
-        description={t('The most tokens memories may take up.')}
-        value={show((c) => numbers.format(c.context_max_tokens))}
-      />
-    </>
-  );
-}
-
 type UpdateCheckState = 'idle' | 'checking' | 'available' | 'latest' | 'failed';
 
 const UPDATE_CHECK_MESSAGES: Record<UpdateCheckState, string> = {
@@ -758,8 +229,6 @@ export function SettingsPage() {
   const serverInfo = useAppStore((s) => s.serverInfo);
   const desktop = isTauri();
   const [healthy, setHealthy] = useState<boolean | null>(null);
-  const [speechBackendAvailable, setSpeechBackendAvailable] = useState<boolean | null>(null);
-  const [ttsBackend, setTtsBackend] = useState<{ available: boolean; backend?: string; voice_id?: string } | null>(null);
   const [saved, setSaved] = useState(false);
 
   const [autoUpdateEnabled, setAutoUpdateEnabled] = useState(() => !isAutoUpdateDisabled());
@@ -784,14 +253,15 @@ export function SettingsPage() {
   }, []);
 
   const [memoryStatus, setMemoryStatus] = useState<MemoryStatus>({ kind: 'loading' });
-  const [memoryConfig, setMemoryConfig] = useState<MemoryConfigStatus>({ kind: 'loading' });
   const memoryRequestId = useRef(0);
 
   const [srcKind, setSrcKind] = useState<InferenceSource['kind']>('ollama');
-  const [customHost, setCustomHost] = useState('http://localhost:1234/v1');
   const [customModel, setCustomModel] = useState('');
   const [customEngine, setCustomEngine] = useState('lmstudio');
-  const [customKey, setCustomKey] = useState('');
+  // A custom source uses the address and key its server type has under Local Models.
+  const [serverHosts, setServerHosts] = useState<ServerHost[]>([]);
+  const customServer = localServer(customEngine);
+  const customHost = serverHosts.find((entry) => entry.engine === customEngine)?.host ?? customServer.defaultUrl;
   const [cloudProvider, setCloudProvider] = useState(CLOUD_PROVIDER_OPTIONS[0].id as string);
   const [cloudModel, setCloudModel] = useState(CLOUD_PROVIDER_OPTIONS[0].models[0]);
   const [srcStatus, setSrcStatus] = useState<SourceStatus>(null);
@@ -843,28 +313,28 @@ export function SettingsPage() {
     });
   }, [desktop, srcKind, cloudOption, cloudKeySaved, savedKeys, t]);
 
+  // Read the addresses each time the custom source is shown: Local Models may have changed one.
+  useEffect(() => {
+    if (!desktop || srcKind !== 'custom') return;
+    let current = true;
+    getServerHosts().then((hosts) => { if (current) setServerHosts(hosts); }).catch(() => {});
+    return () => { current = false; };
+  }, [desktop, srcKind]);
+
   const loadServerModels = useCallback(async () => {
     const request = ++serverRequest.current;
     setServerModels({ kind: 'loading' });
-    const state = await loadServerModelList(t, localServer(customEngine), customHost, customKey);
+    const state = await loadServerModelList(t, customServer, customHost, '');
     if (request !== serverRequest.current) return;
     setServerModels(state);
     if (state.kind === 'ready') setCustomModel((current) => current.trim() ? current : state.models[0]);
-  }, [t, customEngine, customHost, customKey]);
-
-  /** A different server, server type or key: its old list no longer applies. */
-  const serverEdited = () => {
-    serverRequest.current++;
-    setServerModels({ kind: 'idle' });
-    setSrcStatus(null);
-  };
+  }, [t, customServer, customHost]);
 
   useEffect(() => {
     getInferenceSource().then((s) => {
       setSrcKind(s.kind);
       if (s.kind === 'ollama' && s.model) setOllamaModel(s.model);
       if (s.kind === 'custom') {
-        if (s.host) setCustomHost(s.host);
         if (s.model) setCustomModel(s.model);
         if (s.engine) setCustomEngine(s.engine);
       }
@@ -878,7 +348,8 @@ export function SettingsPage() {
   const saveSource = useCallback(async () => {
     try {
       if (srcKind === 'custom') {
-        await setInferenceSource({ kind: 'custom', host: customHost, model: customModel, engine: customEngine, apiKey: customKey || undefined });
+        // No key: the server keeps the one saved for this server type under Local Models.
+        await setInferenceSource({ kind: 'custom', host: customHost, model: customModel, engine: customEngine });
       } else if (srcKind === 'cloud') {
         await setInferenceSource({ kind: 'cloud', provider: cloudProvider, model: cloudModel.trim() });
       } else {
@@ -889,25 +360,19 @@ export function SettingsPage() {
     } catch (e: any) {
       setSrcStatus({ kind: 'error', message: e?.message || undefined });
     }
-  }, [srcKind, customHost, customModel, customEngine, customKey, cloudProvider, cloudModel, ollamaModel]);
+  }, [srcKind, customHost, customModel, customEngine, cloudProvider, cloudModel, ollamaModel]);
 
   const refreshMemoryStatus = useCallback(async () => {
     const requestId = ++memoryRequestId.current;
     setMemoryStatus({ kind: 'loading' });
-    setMemoryConfig({ kind: 'loading' });
-    const [stats, config] = await Promise.allSettled([getMemoryStats(), getMemoryConfig()]);
-    if (requestId !== memoryRequestId.current) return;
-    const message = (reason: unknown) => (reason instanceof Error ? reason.message : String(reason));
-    setMemoryStatus(
-      stats.status === 'fulfilled'
-        ? { kind: 'ready', stats: stats.value }
-        : { kind: 'error', message: message(stats.reason) },
-    );
-    setMemoryConfig(
-      config.status === 'fulfilled'
-        ? { kind: 'ready', config: config.value }
-        : { kind: 'error', message: message(config.reason) },
-    );
+    try {
+      const stats = await getMemoryStats();
+      if (requestId === memoryRequestId.current) setMemoryStatus({ kind: 'ready', stats });
+    } catch (error) {
+      if (requestId === memoryRequestId.current) {
+        setMemoryStatus({ kind: 'error', message: error instanceof Error ? error.message : String(error) });
+      }
+    }
   }, []);
 
   useEffect(() => {
@@ -920,20 +385,31 @@ export function SettingsPage() {
     };
   }, [refreshMemoryStatus, settings.apiUrl]);
 
+  // A link such as /settings#settings-models opens at that section.
+  useEffect(() => {
+    const id = decodeURIComponent(window.location.hash.slice(1));
+    if (id) document.getElementById(id)?.scrollIntoView({ block: 'start' });
+  }, []);
+
   useEffect(() => {
     checkHealth().then(setHealthy);
-    fetchSpeechHealth()
-      .then((h) => setSpeechBackendAvailable(h.available))
-      .catch(() => setSpeechBackendAvailable(false));
-    fetchTtsHealth()
-      .then((h) => setTtsBackend(h))
-      .catch(() => setTtsBackend({ available: false }));
   }, []);
 
   const showSaved = () => {
     setSaved(true);
     setTimeout(() => setSaved(false), 1500);
   };
+
+  // The settings the server keeps in config.toml: embeddings, memory and voice.
+  const server = useServerSettings(settings.apiUrl, {
+    onSaved: showSaved,
+    onError: (message) => toast.error(t('Couldn’t save the setting: {1}', { 1: message })),
+  });
+  const serverValues = server.load.kind === 'ready' ? server.load.values : null;
+  const speech = useSpeechSettings(settings.apiUrl);
+  // The voice rows need both the speech engines and the saved settings.
+  const speechLoad = server.load.kind === 'error' ? server.load : speech.load;
+  const embeddingRestart = server.restartRequired.includes('tools.storage.embedding_model');
 
   const handleExport = () => {
     const blob = new Blob([conversationHistoryJson()], { type: 'application/json' });
@@ -1018,7 +494,7 @@ export function SettingsPage() {
             </span>
           </div>
           <p className="mt-2 max-w-2xl text-sm text-fg-2">
-            {t('Appearance, models, memory, voice, keyboard shortcuts and your data. Changes save as you make them.')}
+            {t('Appearance, models, tools, memory, voice, keyboard shortcuts and your data. Changes save as you make them.')}
           </p>
         </header>
 
@@ -1124,12 +600,17 @@ export function SettingsPage() {
             </SettingRow>
           </Section>
 
-          <Section id="settings-models" title={t('Models')}>
+          <Section
+            id="settings-models"
+            title={t('Models')}
+            description={t('ALP uses every source below at the same time. Chat, agents and the model picker offer only the models that are on.')}
+          >
+            <ActiveModelsRow />
             {desktop && (
               <>
                 <SettingRow
-                  label={t('Inference source')}
-                  description={t('Where the app runs models. Applies after you restart ALP.')}
+                  label={t('Startup source')}
+                  description={t('The source and model ALP starts with. Applies after you restart ALP.')}
                   controlId="settings-source"
                 >
                   <select
@@ -1169,7 +650,7 @@ export function SettingsPage() {
                   <>
                     <SettingRow
                       label={t('Provider')}
-                      description={t('Save its API key under API Keys below.')}
+                      description={t('Add its API key under Cloud Providers below.')}
                       controlId="settings-source-provider"
                     >
                       <select
@@ -1224,22 +705,26 @@ export function SettingsPage() {
                 {srcKind === 'custom' && (
                   <>
                     <SettingRow
-                      label={t('Server URL')}
-                      description={t('For example, LM Studio: http://localhost:1234/v1')}
-                      controlId="settings-source-host"
+                      label={t('Server type')}
+                      description={t('ALP connects to {1} with the address and key under Local Models below.', { 1: customHost })}
+                      controlId="settings-source-engine"
                     >
-                      <input
-                        id="settings-source-host"
-                        aria-describedby="settings-source-host-description"
-                        type="text"
-                        inputMode="url"
-                        autoCapitalize="off"
-                        spellCheck={false}
-                        value={customHost}
-                        onChange={(e) => { setCustomHost(e.target.value); serverEdited(); }}
-                        placeholder="http://localhost:1234/v1"
-                        className={`w-56 ${FIELD_CLASS}`}
-                      />
+                      <select
+                        id="settings-source-engine"
+                        aria-describedby="settings-source-engine-description"
+                        value={customEngine}
+                        onChange={(e) => {
+                          setCustomEngine(e.target.value);
+                          serverRequest.current++;
+                          setServerModels({ kind: 'idle' });
+                          setSrcStatus(null);
+                        }}
+                        className={`w-56 ${SELECT_CLASS}`}
+                      >
+                        {LOCAL_SERVERS.map((server) => (
+                          <option key={server.id} value={server.id}>{server.name}</option>
+                        ))}
+                      </select>
                     </SettingRow>
                     <SettingRow
                       label={t('Model')}
@@ -1277,76 +762,29 @@ export function SettingsPage() {
                         </Button>
                       </div>
                     </SettingRow>
-                    <SettingRow label={t('Server type')} description={t('The OpenAI-compatible engine')} controlId="settings-source-engine">
-                      <select
-                        id="settings-source-engine"
-                        aria-describedby="settings-source-engine-description"
-                        value={customEngine}
-                        onChange={(e) => { setCustomEngine(e.target.value); serverEdited(); }}
-                        className={`w-56 ${SELECT_CLASS}`}
-                      >
-                        {LOCAL_SERVERS.map((server) => (
-                          <option key={server.id} value={server.id}>{server.name}</option>
-                        ))}
-                      </select>
-                    </SettingRow>
-                    <SettingRow
-                      label={t('Server API key (optional)')}
-                      description={t('Only if your server requires one')}
-                      controlId="settings-source-key"
-                    >
-                      <input
-                        id="settings-source-key"
-                        aria-describedby="settings-source-key-description"
-                        type="password"
-                        autoComplete="off"
-                        value={customKey}
-                        onChange={(e) => { setCustomKey(e.target.value); serverEdited(); }}
-                        placeholder={t('Leave blank if none')}
-                        className={`w-56 ${FIELD_CLASS}`}
-                      />
-                    </SettingRow>
                   </>
                 )}
-                <div className="flex items-center justify-between gap-4 border-b border-line-subtle py-3">
+                <div className="flex flex-wrap items-center justify-end gap-2 border-b border-line-subtle py-3 last:border-b-0">
                   <p
                     role="status"
-                    className={cn('min-w-0 text-xs break-words', srcStatus?.kind === 'error' ? 'text-danger' : 'text-fg-2')}
+                    className={cn('me-auto min-w-0 text-xs break-words', srcStatus?.kind === 'error' ? 'text-danger' : 'text-fg-2')}
                   >
                     {srcStatus === null
                       ? ''
                       : srcStatus.kind === 'saved'
                         ? t('Saved. Restart ALP to use this source.')
-                        : srcStatus.message ?? t('Couldn’t save the inference source. Check the server URL and model, then try again.')}
+                        : srcStatus.message ?? t('Couldn’t save the startup source. Check the model, then try again.')}
                   </p>
-                  <Button onClick={saveSource}>{t('Save Inference Source')}</Button>
+                  {srcStatus?.kind === 'saved' && (
+                    <Button variant="secondary" onClick={() => void relaunchDesktopApp()}>{t('Restart Now')}</Button>
+                  )}
+                  <Button onClick={saveSource}>{t('Save Startup Source')}</Button>
                 </div>
               </>
             )}
-            <SettingRow label={t('Local models (Ollama)')} description={t('Models available for local inference')}>
-              <OllamaModelList />
-            </SettingRow>
-            <p className="border-b border-line-subtle py-3 text-xs text-fg-2">
-              {t('To add a model, run this command in your terminal:')}{' '}
-              <code dir="ltr" className="rounded bg-fill-2 px-1 py-0.5 font-mono text-xs text-fg">ollama pull &lt;model-name&gt;</code>
-            </p>
-            <SettingRow
-              label={t('Cloud providers')}
-              description={desktop
-                ? t('A filled dot marks a provider with a saved API key.')
-                : t('The ALP server reads cloud keys from its environment.')}
-            >
-              <ul aria-label={t('Cloud providers')} className="flex max-w-xs flex-wrap justify-end gap-3">
-                <CloudProviderStatus label="OpenAI" keyName="OPENAI_API_KEY" />
-                <CloudProviderStatus label="Anthropic" keyName="ANTHROPIC_API_KEY" />
-                <CloudProviderStatus label="Google" keyName="GEMINI_API_KEY" />
-                <CloudProviderStatus label="OpenRouter" keyName="OPENROUTER_API_KEY" />
-                <CloudProviderStatus label="DeepSeek" keyName="DEEPSEEK_API_KEY" />
-                <CloudProviderStatus label="MiniMax" keyName="MINIMAX_API_KEY" />
-                <CloudProviderStatus label="Atlas Cloud" keyName="ATLASCLOUD_API_KEY" />
-              </ul>
-            </SettingRow>
           </Section>
+
+          <ModelProviderSections />
 
           <Section id="settings-model-defaults" title={t('Model Defaults')}>
             <SettingRow
@@ -1380,55 +818,55 @@ export function SettingsPage() {
           </Section>
 
           <Section
-            id="settings-api-keys"
-            title={t('API Keys')}
-            description={desktop
-              ? t('ALP stores these keys in your system keychain.')
-              : t('In the browser, cloud keys come from the ALP server’s environment. The desktop app stores them in the system keychain.')}
+            id="settings-embeddings"
+            title={t('Embeddings')}
+            description={t('An embedding model in Ollama lets ALP find memories and knowledge by meaning, not only by keyword.')}
           >
-            <SettingRow label="OpenAI" description={t('GPT models')} controlId="settings-key-openai">
-              <ApiKeyInput id="settings-key-openai" label="OpenAI" keyName="OPENAI_API_KEY" placeholder="sk-..." />
-            </SettingRow>
-            <SettingRow label="Anthropic" description={t('Claude models')} controlId="settings-key-anthropic">
-              <ApiKeyInput id="settings-key-anthropic" label="Anthropic" keyName="ANTHROPIC_API_KEY" placeholder="sk-ant-..." />
-            </SettingRow>
-            <SettingRow label="Google" description={t('Gemini models')} controlId="settings-key-google">
-              <ApiKeyInput id="settings-key-google" label="Google" keyName="GEMINI_API_KEY" placeholder="AI..." />
-            </SettingRow>
-            <SettingRow label="OpenRouter" description={t('Multi-provider routing')} controlId="settings-key-openrouter">
-              <ApiKeyInput id="settings-key-openrouter" label="OpenRouter" keyName="OPENROUTER_API_KEY" placeholder="sk-or-..." />
-            </SettingRow>
-            <SettingRow label="DeepSeek" description={t('DeepSeek models')} controlId="settings-key-deepseek">
-              <ApiKeyInput id="settings-key-deepseek" label="DeepSeek" keyName="DEEPSEEK_API_KEY" placeholder="sk-..." />
-            </SettingRow>
-            <SettingRow label="MiniMax" description={t('MiniMax models')} controlId="settings-key-minimax">
-              <ApiKeyInput id="settings-key-minimax" label="MiniMax" keyName="MINIMAX_API_KEY" placeholder={t('MiniMax API key')} />
-            </SettingRow>
-            <SettingRow label="Atlas Cloud" description={t('Models routed through Atlas Cloud')} controlId="settings-key-atlascloud">
-              <ApiKeyInput id="settings-key-atlascloud" label="Atlas Cloud" keyName="ATLASCLOUD_API_KEY" placeholder={t('Atlas Cloud API key')} />
-            </SettingRow>
-            <SettingRow label={t('Web search (Tavily)')} description={t('Used by the web search tool')} controlId="settings-key-tavily">
-              <ApiKeyInput id="settings-key-tavily" label="Tavily" keyName="TAVILY_API_KEY" placeholder="tvly-..." toolName="web_search" />
-            </SettingRow>
+            <EmbeddingSettings
+              apiUrl={settings.apiUrl}
+              onModelChange={(model) => server.save({ 'tools.storage.embedding_model': model })}
+            />
+            {embeddingRestart && (
+              <div className="flex flex-wrap items-center justify-end gap-2 border-b border-line-subtle py-3 last:border-b-0">
+                <p className="me-auto min-w-0 text-xs text-fg-2">
+                  {t('Memory uses the new model after you restart ALP. Knowledge search uses it right away.')}
+                </p>
+                {desktop && (
+                  <Button variant="secondary" onClick={() => void relaunchDesktopApp()}>{t('Restart Now')}</Button>
+                )}
+              </div>
+            )}
           </Section>
 
           <Section
             id="settings-memory"
             title={t('Memory')}
-            description={
-              <>
-                {t('The server’s current memory settings are read from this file. Restart ALP after editing it.')}{' '}
-                <code dir="ltr" className="font-mono">~/.alp/config.toml</code> (
-                <code dir="ltr" className="font-mono">[agent].context_from_memory</code>,{' '}
-                <code dir="ltr" className="font-mono">[tools.storage]</code>)
-              </>
-            }
+            description={t('Changes apply from your next message. ALP saves them in its config file.')}
           >
             <MemoryStatusRow status={memoryStatus} onRetry={() => { void refreshMemoryStatus(); }} />
-            <MemoryConfigRows status={memoryConfig} onRetry={() => { void refreshMemoryStatus(); }} />
+            <MemoryContextRows load={server.load} save={server.save} onRetry={() => { void server.reload(); }} />
           </Section>
 
-          <Section id="settings-voice" title={t('Voice')}>
+          <Section
+            id="settings-tools"
+            title={t('Tools')}
+            description={desktop
+              ? t('ALP stores these keys in your system keychain.')
+              : t('The local ALP server stores these keys.')}
+          >
+            <SettingRow label={t('Web search (Tavily)')} description={t('Used by the web search tool')} controlId="settings-key-tavily">
+              <ApiKeyInput
+                id="settings-key-tavily"
+                label="Tavily"
+                keyName="TAVILY_API_KEY"
+                placeholder="tvly-..."
+                toolName="web_search"
+                describedBy="settings-key-tavily-description"
+              />
+            </SettingRow>
+          </Section>
+
+          <Section id="settings-dictation" title={t('Dictation')}>
             <SettingRow
               label={t('Voice input')}
               description={t('Dictate messages with the microphone.')}
@@ -1441,6 +879,17 @@ export function SettingsPage() {
                 onCheckedChange={(next) => { updateSettings({ speechEnabled: next }); showSaved(); }}
               />
             </SettingRow>
+            {settings.speechEnabled && (
+              <SpeechInputRows
+                load={speechLoad}
+                values={serverValues}
+                save={server.save}
+                onKeyChange={() => { void speech.keysChanged(); }}
+              />
+            )}
+          </Section>
+
+          <Section id="settings-voice" title={t('Spoken Replies')}>
             <SettingRow
               label={t('Read replies aloud')}
               description={t('Show a read-aloud button on assistant replies.')}
@@ -1468,34 +917,13 @@ export function SettingsPage() {
                 onCheckedChange={() => { updateSettings({ voiceAutoplay: !settings.voiceAutoplay }); showSaved(); }}
               />
             </SettingRow>
-            <SettingRow label={t('Voice')} description={t('The backend and voice used for spoken replies')}>
-              <StatusText tone={ttsBackend?.available ? 'positive' : 'neutral'}>
-                {ttsBackend === null ? t('Checking…')
-                  : ttsBackend.available ? `${ttsBackend.backend}${ttsBackend.voice_id ? ` / ${ttsBackend.voice_id}` : ''}`
-                  : t('Not configured')}
-              </StatusText>
-            </SettingRow>
-            <SettingRow label={t('Speech backend')} description={t('Voice input needs Whisper, Deepgram or another speech backend.')}>
-              <StatusText tone={speechBackendAvailable === true ? 'positive' : 'neutral'}>
-                {speechBackendAvailable === null ? t('Checking…')
-                  : speechBackendAvailable ? t('Available')
-                  : t('Not configured')}
-              </StatusText>
-            </SettingRow>
-            {!speechBackendAvailable && speechBackendAvailable !== null && (
-              <p className="py-3 text-xs text-fg-2">
-                {t('Set up a speech backend to use voice input.')}{' '}
-                <a
-                  href="https://devsolux.github.io/alp/user-guide/tools/"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  onClick={openAboutLink}
-                  className="text-tint underline underline-offset-2 hover:text-tint-hover"
-                >
-                  {t('Tools guide')}
-                  <span className="sr-only"> {t('(opens in your browser)')}</span>
-                </a>
-              </p>
+            {settings.voiceOutputEnabled && (
+              <SpokenReplySettings
+                load={speechLoad}
+                values={serverValues}
+                save={server.save}
+                onKeyChange={speech.keysChanged}
+              />
             )}
           </Section>
 
@@ -1570,11 +998,6 @@ export function SettingsPage() {
               </SettingRow>
             </Section>
           )}
-
-          <section aria-labelledby="settings-about-heading" className="flex flex-col gap-2">
-            <h2 id="settings-about-heading" className="px-1 text-sm font-semibold text-fg">{t('About')}</h2>
-            <AboutCard />
-          </section>
         </div>
       </div>
 

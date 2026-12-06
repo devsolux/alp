@@ -16,7 +16,7 @@ describe('Settings accessibility', () => {
   it('labels every input and select programmatically', async () => {
     const html = await renderSettings({ desktop: true });
     const fields = [...html.matchAll(/<(input|select)\b[^>]*>/g)].map((m) => m[0]);
-    expect(fields.length).toBeGreaterThan(10);
+    expect(fields.length).toBeGreaterThan(7);
 
     for (const field of fields) {
       if (/aria-label="[^"]+"/.test(field)) continue;

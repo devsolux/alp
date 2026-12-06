@@ -166,6 +166,13 @@ export interface ModelInfo {
   created: number;
   owned_by: string;
   location: ModelLocation;
+  /** The server's key for the engine that serves the model, such as `ollama` or `lmstudio`. */
+  engine?: string | null;
+  /**
+   * The cloud provider whose catalog listed the model, for models the server
+   * doesn't list in `/v1/models` itself. Unset for the server's own models.
+   */
+  provider?: string;
 }
 
 /** Estimated energy and compute of one cloud reference model for the same tokens. */

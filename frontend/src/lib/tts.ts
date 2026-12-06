@@ -23,9 +23,12 @@ interface TtsStore {
   available: boolean | null;
   /** Last message spoken by autoplay, so a re-render never repeats it. */
   autoSpokenId: string | null;
-  speak: (id: string, text: string) => Promise<void>;
+  /** Speak `text`; `voice` overrides the configured voice, as a preview does. */
+  speak: (id: string, text: string, voice?: { voiceId?: string; speed?: number }) => Promise<void>;
   stop: () => void;
   ensureHealth: () => Promise<void>;
+  /** Ask the server again, after the voice engine or its API key changed. */
+  recheckHealth: () => Promise<void>;
   markAutoSpoken: (id: string) => void;
 }
 
@@ -107,9 +110,14 @@ export const useTtsStore = create<TtsStore>((set, get) => ({
     return healthProbe;
   },
 
+  recheckHealth: () => {
+    healthProbe = null;
+    return get().ensureHealth();
+  },
+
   markAutoSpoken: (id: string) => set({ autoSpokenId: id }),
 
-  speak: async (id: string, text: string) => {
+  speak: async (id: string, text: string, voice = {}) => {
     const trimmed = toSpeakableText(text);
     if (!trimmed) return;
 
@@ -124,7 +132,7 @@ export const useTtsStore = create<TtsStore>((set, get) => ({
     controller = ac;
 
     try {
-      const blob = await synthesizeSpeech(trimmed, { signal: ac.signal });
+      const blob = await synthesizeSpeech(trimmed, { ...voice, signal: ac.signal });
       if (mine !== token) return;
 
       const url = URL.createObjectURL(blob);

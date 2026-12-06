@@ -65,6 +65,9 @@ TOOL_CREDENTIALS: dict[str, list[str]] = {
     "xmpp": ["XMPP_JID", "XMPP_PASSWORD"],
     "feishu": ["FEISHU_APP_ID", "FEISHU_APP_SECRET"],
     "nostr": ["NOSTR_PRIVATE_KEY"],
+    # Speech providers that need their own key. OpenAI speech uses the OpenAI
+    # key saved with the cloud model providers.
+    "speech": ["DEEPGRAM_API_KEY", "CARTESIA_API_KEY", "ELEVENLABS_API_KEY"],
 }
 
 
@@ -87,6 +90,8 @@ OPTIONAL_TOOL_CREDENTIALS: dict[str, frozenset[str]] = {
     # Recent USD releases, the USD calendar and every catalogue are keyless;
     # the key unlocks other currencies, full history and FX rates.
     "fx_macro_data": frozenset({"FXMACRODATA_API_KEY"}),
+    # Local Whisper and Kokoro need no key; each one adds a cloud engine.
+    "speech": frozenset({"DEEPGRAM_API_KEY", "CARTESIA_API_KEY", "ELEVENLABS_API_KEY"}),
 }
 
 

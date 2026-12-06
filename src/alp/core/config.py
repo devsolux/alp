@@ -791,6 +791,10 @@ class StorageConfig:
     context_max_tokens: int = 2048
     chunk_size: int = 512
     chunk_overlap: int = 64
+    # Ollama model that embeds memory and knowledge for semantic search. Every
+    # dense retriever uses it, so one change re-points all of them; passages
+    # embedded with another model are searched by keyword until re-embedded.
+    embedding_model: str = "nomic-embed-text"
 
     # Automatic memory service — extracts durable facts from conversations in
     # the background and persists them across sessions (see alp.memory).
@@ -1409,7 +1413,7 @@ class SpeechConfig:
     """Speech-to-text settings."""
 
     backend: str = "auto"  # "auto", "faster-whisper", "openai", "deepgram"
-    model: str = "base"  # Whisper model size: tiny, base, small, medium, large-v3
+    model: str = "base"  # Whisper model: alp.speech.catalog.WHISPER_MODELS
     language: str = ""  # Empty = auto-detect
     device: str = "auto"  # "auto", "cpu", "cuda"
     compute_type: str = "float16"  # "float16", "int8", "float32"
@@ -1819,6 +1823,44 @@ def _parse_mining_section(data: dict) -> MiningConfig | None:
     )
 
 
+def write_config_values(path: Path, values: dict[str, Any]) -> None:
+    """Set dotted *values* in the TOML file at *path*, keeping its comments.
+
+    Each key must pass :func:`validate_config_key`. Missing tables are
+    created. The file is replaced atomically, so a crash or a concurrent
+    reader never sees half a config, and its permissions are kept.
+    """
+    import tempfile
+
+    import tomlkit
+
+    for key in values:
+        validate_config_key(key)
+
+    text = path.read_text(encoding="utf-8") if path.exists() else ""
+    doc = tomlkit.parse(text)
+    for key, value in values.items():
+        *tables, leaf = key.split(".")
+        current: Any = doc
+        for part in tables:
+            if part not in current:
+                current.add(part, tomlkit.table())
+            current = current[part]
+        current[leaf] = value
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    mode = path.stat().st_mode & 0o777 if path.exists() else 0o600
+    fd, tmp_name = tempfile.mkstemp(prefix=".config-", suffix=".toml", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(tomlkit.dumps(doc))
+        os.chmod(tmp_name, mode)
+        os.replace(tmp_name, path)
+    except BaseException:
+        Path(tmp_name).unlink(missing_ok=True)
+        raise
+
+
 @functools.lru_cache(maxsize=1)
 def load_config(path: Path | None = None) -> ALPConfig:
     """Detect hardware, build defaults, overlay TOML overrides.
@@ -2102,6 +2144,7 @@ context_from_memory = true
 
 [tools.storage]
 default_backend = "sqlite"
+embedding_model = "nomic-embed-text"  # Ollama model for semantic search
 # Automatic long-term memory: extracts durable facts from conversations in the
 # background and persists them. Starts/stops with `alp serve` and
 # `alp chat`; manage stored facts with `alp memory list` / `clear`.

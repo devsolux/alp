@@ -375,16 +375,10 @@ def serve(
     # AgentExecutor can reuse it.
     memory_backend = None
     try:
-        import alp.tools.storage  # noqa: F401
-        from alp.core.registry import MemoryRegistry
+        from alp.tools.storage.factory import create_memory_backend
 
-        mem_key = config.tools.storage.default_backend
-        if MemoryRegistry.contains(mem_key):
-            memory_backend = MemoryRegistry.create(
-                mem_key,
-                db_path=config.tools.storage.db_path,
-            )
-            console.print("  Memory:    [cyan]active[/cyan]")
+        memory_backend = create_memory_backend(config)
+        console.print("  Memory:    [cyan]active[/cyan]")
     except Exception as exc:
         logger.debug("Memory backend init failed: %s", exc)
 

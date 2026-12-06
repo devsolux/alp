@@ -8,6 +8,94 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **Several model sources at once in Settings → Models.** ALP already runs every engine it
+  discovers and the cloud engine side by side; Settings now shows them that way:
+  - **Local Models** groups Ollama and each OpenAI-compatible server type (LM Studio, vLLM,
+    SGLang, llama.cpp, MLX) with the models the server found on it. In the desktop app each
+    server type has its own address and optional key, so several servers can run at once.
+  - **Cloud Providers** keeps each provider's key next to the models it unlocks. Saving a key
+    turns on the provider's first model.
+  - **Active models**: every model has an on/off switch, and chat, agents, the model picker
+    and setup offer only the models that are on. Until you choose, the models the ALP server
+    lists itself are on; **Use Defaults** goes back to that.
+- `GET /v1/models` names the engine that serves each model in a new `engine` field.
+- Desktop commands `get_server_hosts` and `set_server_host` read and write
+  `[engine.<server>] host` in `~/.alp/config.toml` for the five OpenAI-compatible server types.
+- **Settings → Embeddings.** Pick the Ollama embedding model (`[tools.storage] embedding_model`,
+  default `nomic-embed-text`) from recommended and downloaded models, download it, and see how
+  much of the knowledge index it has embedded. **Re-embed** brings passages embedded by another
+  model up to date in the background, with progress and **Stop**.
+- **Settings → Memory** edits memory context (on/off, results added, minimum relevance, max
+  tokens) instead of only showing it. Changes apply from the next message.
+- **Settings → Dictation and Spoken Replies** choose the speech-to-text engine, Whisper model
+  and spoken language, and the voice engine, voice (grouped by language, with a preview in the
+  voice's language) and speaking rate. Each engine shows what it still needs. Deepgram,
+  Cartesia and ElevenLabs keys are entered next to their engine.
+- `/v1/settings` reads and changes these settings: validated, written to `config.toml` and
+  applied without a restart. `/v1/settings/embeddings` (with `/reindex`) and
+  `/v1/settings/speech` (with `/voices` and `/reload`) report and manage the models and voices.
+  See [API server](docs/deployment/api-server.md).
+- Kokoro voices `ff_siwis`, `if_sara`, `im_nicola`, `ef_dora`, `em_alex`, `pf_dora`, `pm_alex`,
+  `hf_alpha` and `hm_omega`, and the OpenAI voices `ash`, `coral` and `sage`.
+
+### Changed
+
+- Settings → API Keys is gone. Cloud keys live under Settings → Models → Cloud Providers, and
+  the Tavily key under Settings → Tools. Saved keys stay where they are; nothing to migrate.
+- Settings → About moved to the top of Get Started, as one centred header with the version, a
+  short description and the repository and changelog links. The desktop Get Started no longer
+  claims Ollama is running; it checks the server and shows how many models are on.
+- The model picker (⌘K) has two tabs, **Models** and **Download**. The Cloud tab and its key
+  fields are gone; **Manage Models…** opens Settings → Models.
+- Settings → Models → Inference source is now **Startup source**: the source and model ALP
+  starts with. **Restart Now** applies a change. A custom server source no longer has its own
+  address and key fields: it uses the ones its server type has under Local Models.
+- One embedder for memory, knowledge and research: every part of ALP embeds with
+  `[tools.storage] embedding_model` through Ollama at `[engine.ollama] host`, which a remote
+  Ollama now also serves. Vector search compares only passages the current model embedded;
+  the others are found by keyword until re-embedded.
+- **Breaking (Python API):** `alp.connectors.embeddings` keeps only `embed_text` and
+  `decode_embedding`; `OllamaEmbedder` and `default_embedder` are gone. Upgrade: import
+  `OllamaEmbedder`, `embedder_from_config` or `available_embedder` from
+  `alp.tools.storage.embeddings`, and pass `host=` where you passed `base_url=`.
+- **Breaking (Python API):** `alp.speech.tts.available_voices()` returns `VoiceInfo` objects
+  (`id`, `name`, `language`, `gender`) instead of strings. Upgrade: read `.id`.
+
+### Removed
+
+- `GET /v1/memory/config`. Upgrade: read the memory context settings from `GET /v1/settings`
+  and the backend from `GET /v1/memory/stats`, which answers `503` with the cause when memory
+  can't start.
+
+### Fixed
+
+- The `dense`, `faiss` and `hybrid` memory backends failed to start from `alp serve` and other
+  entry points, which passed them arguments they don't take. One factory
+  (`alp.tools.storage.factory.create_memory_backend`) now builds memory backends everywhere,
+  with the configured embedder.
+- Changing the voice engine while ALP was still starting the previous one could keep the old
+  engine; an empty `voice_id` now uses the engine's default voice.
+- Discovery, `alp doctor` and `alp serve` ignored `host` under `[engine.lmstudio]`,
+  `[engine.vllm]` and the other hosted engines and always used the default address.
+- `alp gui` opened the web UI before the API server answered, so the Vite dev server logged
+  `http proxy error` until it did. It now waits for the server, reports a server that stopped,
+  and the dev proxy answers `503` with a short JSON reason and logs one line per outage
+  instead of a stack trace per request. The proxy targets `127.0.0.1`, so `localhost`
+  resolving to `::1` no longer breaks it.
+
+### Security
+
+- The desktop webview may now save five more fixed keychain entries, the optional keys of the
+  OpenAI-compatible servers: `LMSTUDIO_API_KEY`, `VLLM_API_KEY`, `SGLANG_API_KEY`,
+  `LLAMACPP_API_KEY` and `MLX_API_KEY`. `set_server_host` accepts only those five engines and
+  an `http`/`https` address without credentials, query or fragment. No capability or CSP
+  changed.
+- The desktop webview may also save three speech keys in the keychain: `DEEPGRAM_API_KEY`,
+  `CARTESIA_API_KEY` and `ELEVENLABS_API_KEY`. Like the others, they are fixed names the shell
+  checks, and the webview can't read them back. No capability or CSP changed.
+
 ## [1.0.0] - 2026-12-04
 
 First release of ALP, a local-first AI agent framework: the Python package `alp`, a Rust core

@@ -128,8 +128,8 @@ def _ensure_connectors_registered() -> None:
                 and not mod_name.endswith("retriever")
                 and not mod_name.endswith("sync_engine")
                 and not mod_name.endswith("oauth")
-                # Registers nothing; reloading it would only swap out the
-                # OllamaEmbedder class under anyone holding (or patching) it.
+                # Registers nothing; reloading it would only swap out its
+                # functions under anyone holding (or patching) them.
                 and not mod_name.endswith("embeddings")
             ):
                 try:
@@ -417,15 +417,15 @@ def create_connectors_router():
 
         def _run_sync() -> None:
             try:
-                from alp.connectors.embeddings import default_embedder
                 from alp.connectors.pipeline import IngestionPipeline
                 from alp.connectors.store import KnowledgeStore
                 from alp.connectors.sync_engine import SyncEngine
+                from alp.tools.storage.embeddings import available_embedder
 
                 with KnowledgeStore() as store:
                     with SyncEngine(
                         pipeline=IngestionPipeline(
-                            store=store, embedder=default_embedder()
+                            store=store, embedder=available_embedder()
                         ),
                     ) as engine:
                         engine.sync(instance, cancel_event=cancel_event)

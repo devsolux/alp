@@ -151,7 +151,8 @@ When `tools` are provided in the request, the engine may return `tool_calls` in 
 
 ### `GET /v1/models`
 
-Lists all models available on the configured inference engine.
+Lists the models of every inference engine the server runs: the engines it discovered at
+startup, such as Ollama and OpenAI-compatible servers, and the cloud engine when it has a key.
 
 #### Response
 
@@ -164,20 +165,25 @@ Lists all models available on the configured inference engine.
       "object": "model",
       "created": 1740100800,
       "owned_by": "alp",
-      "location": "local"
+      "location": "local",
+      "engine": "ollama"
     },
     {
       "id": "meta/llama-3.1-70b-instruct",
       "object": "model",
       "created": 1740100800,
       "owned_by": "nim",
-      "location": "cloud"
+      "location": "cloud",
+      "engine": "nim"
     }
   ]
 }
 ```
 
 `owned_by` is `litellm` or `nim` for models from those engines and `alp` for the rest.
+
+`engine` is an ALP addition that names the engine serving the model, such as `ollama`,
+`lmstudio`, `vllm` or `cloud`. The app groups models by it in Settings → Models.
 
 `location` is an ALP addition to the OpenAI model object and is always `local` or `cloud`:
 
@@ -191,8 +197,8 @@ name, and `cloud` otherwise. The default host, `https://integrate.api.nvidia.com
 
 ### `GET /v1/cloud/models`
 
-Lists each cloud provider's chat models, for a model picker. The model picker's Cloud tab and
-the desktop overlay use it.
+Lists each cloud provider's chat models. The app uses it to offer the models of every provider
+with a key in Settings → Models → Cloud Providers, and the desktop overlay uses it too.
 
 ```json
 {
@@ -319,6 +325,27 @@ Upload an audio `file` as multipart form data. An optional text field named
 `language` overrides the server's `[speech].language` setting. If both are
 empty, the speech backend detects the language. Supported codes depend on
 the configured backend.
+
+### `/v1/settings`
+
+The settings the app changes on the server. Each change is written to `~/.alp/config.toml`
+and applied without a restart.
+
+| Request | What it does |
+|---|---|
+| `GET /v1/settings` | `{"values": {...}}`: the editable settings by their config key, such as `speech.voice_id`. |
+| `PATCH /v1/settings` | Body `{"values": {"speech.voice_speed": 1.2}}`. Validates every value first and writes none when one is wrong: `422` with `{"detail": {"errors": {key: reason}}}`. Returns `values`, the keys that `changed`, and the keys in `restart_required`. |
+| `GET /v1/settings/embeddings` | The embedding model, whether Ollama runs and has it, the models to choose from, how many knowledge passages it has embedded (`coverage`), and the re-embedding progress (`reindex`). |
+| `POST /v1/settings/embeddings/reindex` | Re-embeds the passages another model embedded, in the background. `202`; `409` when it already runs or the model isn't downloaded; `503` when Ollama can't be reached. |
+| `DELETE /v1/settings/embeddings/reindex` | Stops re-embedding. |
+| `GET /v1/settings/speech` | The speech-to-text and text-to-speech engines, what each still needs (`missing`: `package`, `key` or empty), the Whisper models and the engines in use. |
+| `POST /v1/settings/speech/reload` | Restarts dictation and spoken replies, for example after a speech key changed. |
+| `GET /v1/settings/speech/voices?engine=kokoro` | The engine's voices with name, language and gender. Cartesia and ElevenLabs are asked with the saved key; their lists are cached for 10 minutes. |
+
+Editable keys: `tools.storage.embedding_model`, `agent.context_from_memory`,
+`tools.storage.context_top_k` (1–50), `tools.storage.context_min_score` (0–1),
+`tools.storage.context_max_tokens` (128–32768), `speech.backend`, `speech.model`,
+`speech.language`, `speech.tts_backend`, `speech.voice_id` and `speech.voice_speed` (0.5–2).
 
 ### `GET /v1/channels`
 

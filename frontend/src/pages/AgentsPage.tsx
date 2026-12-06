@@ -29,7 +29,6 @@ import {
   fetchAgentTrace,
   fetchManagedAgent,
   fetchAvailableTools,
-  fetchModels,
   updateManagedAgent,
   fetchRecommendedModel,
   sendblueVerify,
@@ -38,6 +37,7 @@ import {
   sendblueHealth,
 } from '@/lib/api';
 import type { AgentTask, ChannelBinding, AgentTemplate, ManagedAgent, LearningLogEntry, AgentTrace, AgentTraceDetail, ToolInfo } from '@/lib/api';
+import { useActiveModels } from '@/hooks/useActiveModels';
 import { useAgentEvents } from '@/lib/useAgentEvents';
 import type { AgentEvent } from '@/lib/useAgentEvents';
 import { Button } from '@/components/ui/button';
@@ -817,7 +817,7 @@ function LaunchWizard({
   const [recommendedModel, setRecommendedModel] = useState('');
   const [availableTools, setAvailableTools] = useState<ToolInfo[]>([]);
   const [toolsState, setToolsState] = useState<ToolsLoadState>('loading');
-  const models = useAppStore((s) => s.models);
+  const models = useActiveModels();
   const fid = useId();
   const ids = {
     name: `${fid}-name`,
@@ -849,14 +849,16 @@ function LaunchWizard({
   }, []);
 
   useEffect(() => {
-    fetchRecommendedModel().then((r) => {
-      setRecommendedModel(r.model);
-      if (!wizard.model) {
-        setWizard((w) => ({ ...w, model: r.model }));
-      }
-    }).catch(() => {});
+    fetchRecommendedModel().then((r) => setRecommendedModel(r.model)).catch(() => {});
     loadTools();
   }, [loadTools]);
+
+  // The server's recommendation when it is turned on in Settings, else the
+  // first active model, so the form never names a model the list doesn't offer.
+  const preferredModel = models.some((m) => m.id === recommendedModel) ? recommendedModel : models[0]?.id ?? '';
+  useEffect(() => {
+    setWizard((w) => (w.model && models.some((m) => m.id === w.model) ? w : { ...w, model: preferredModel }));
+  }, [models, preferredModel]);
 
   function selectTemplate(tpl: AgentTemplate | null) {
     if (tpl) {
@@ -867,7 +869,7 @@ function LaunchWizard({
         templateData: tpl,
         name: '',
         instruction: (tpl as any).instruction || TEMPLATE_INSTRUCTIONS[tpl.id] || '',
-        model: recommendedModel || w.model,
+        model: preferredModel || w.model,
         scheduleType: (tpl as any).schedule_type || 'manual',
         scheduleValue: (tpl as any).schedule_value || '',
         selectedTools: (tpl as any).tools || [],
@@ -886,7 +888,7 @@ function LaunchWizard({
         templateData: null,
         name: '',
         instruction: '',
-        model: recommendedModel || w.model,
+        model: preferredModel || w.model,
         scheduleType: 'manual',
         scheduleValue: '',
         selectedTools: [],
@@ -1615,56 +1617,30 @@ function AgentConfigGrid({ agent, onAgentUpdated }: { agent: ManagedAgent; onAge
   const locale = useLocale();
   const [editingModel, setEditingModel] = useState(false);
   const [changingModel, setChangingModel] = useState(false);
-  const [models, setModels] = useState<string[]>([]);
   // Empty when the agent uses the server's default model.
   const currentModel = (agent.config?.model as string) || '';
+  const available = useAppStore((s) => s.models);
+  const activeModels = useActiveModels();
+  const modelsLoading = useAppStore((s) => s.modelsLoading);
 
-  // Model availability status: 'available' | 'unavailable' | 'unknown'
-  const [modelAvailable, setModelAvailable] = useState<'available' | 'unavailable' | 'unknown'>('unknown');
-  const [ollamaModels, setOllamaModels] = useState<string[]>([]);
-
-  useEffect(() => {
-    let cancelled = false;
-    async function checkModel() {
-      try {
-        // Ask the backend which models are installed rather than hitting
-        // Ollama directly from the browser: the backend always knows where
-        // Ollama lives (incl. remote) and there's no cross-origin/CORS issue,
-        // which is what made the check spuriously report "Not available".
-        const installed = (await fetchModels()).map((m) => m.id);
-        if (cancelled) return;
-        setOllamaModels(installed);
-        if (!currentModel) {
-          setModelAvailable(installed.length > 0 ? 'available' : 'unknown');
-        } else {
-          const isInstalled = installed.some(
-            (n) => n === currentModel || n.startsWith(currentModel + ':') || currentModel.startsWith(n.split(':')[0])
-          );
-          setModelAvailable(isInstalled ? 'available' : 'unavailable');
-        }
-      } catch {
-        if (!cancelled) setModelAvailable('unknown');
-      }
-    }
-    checkModel();
-    return () => { cancelled = true; };
-  }, [currentModel]);
-
-  async function startEditingModel() {
-    try {
-      const fetched = (await fetchModels()).map((m) => m.id);
-      setModels(fetched);
-      // Same backend list drives both the dropdown and the availability dots.
-      setOllamaModels(fetched);
-    } catch { /* ignore */ }
-    setEditingModel(true);
-  }
-
-  function isModelInstalled(modelId: string): boolean {
-    return ollamaModels.some(
-      (n) => n === modelId || n.startsWith(modelId + ':') || modelId.startsWith(n.split(':')[0])
+  /** Whether the server can run `modelId` now; Ollama tags may differ (`qwen3.5` vs `qwen3.5:latest`). */
+  function isModelAvailable(modelId: string): boolean {
+    return available.some(
+      (m) => m.id === modelId || m.id.startsWith(modelId + ':') || modelId.startsWith(m.id.split(':')[0])
     );
   }
+
+  const modelAvailable: 'available' | 'unavailable' | 'unknown' = modelsLoading && available.length === 0
+    ? 'unknown'
+    : !currentModel
+      ? (activeModels.length > 0 ? 'available' : 'unknown')
+      : isModelAvailable(currentModel) ? 'available' : 'unavailable';
+
+  // The models turned on in Settings, and the agent's own model so the list shows it.
+  const modelOptions = [
+    ...(currentModel && !activeModels.some((m) => m.id === currentModel) ? [currentModel] : []),
+    ...activeModels.map((m) => m.id),
+  ];
 
   async function changeModel(newModel: string) {
     setChangingModel(true);
@@ -1695,14 +1671,11 @@ function AgentConfigGrid({ agent, onAgentUpdated }: { agent: ManagedAgent; onAge
           onBlur={() => setEditingModel(false)}
           className="rounded-md border border-line-strong bg-field px-1.5 py-0.5 text-sm text-fg"
         >
-          {models.map((m) => {
-            const installed = isModelInstalled(m);
-            return (
-              <option key={m} value={m}>
-                {installed ? m : t('{1} (not installed)', { 1: m })}
-              </option>
-            );
-          })}
+          {modelOptions.map((m) => (
+            <option key={m} value={m}>
+              {isModelAvailable(m) ? m : t('{1} (not installed)', { 1: m })}
+            </option>
+          ))}
         </select>
       )
     ) : (
@@ -1721,7 +1694,7 @@ function AgentConfigGrid({ agent, onAgentUpdated }: { agent: ManagedAgent; onAge
           variant="outline"
           size="xs"
           aria-label={t('Change Model')}
-          onClick={startEditingModel}
+          onClick={() => setEditingModel(true)}
           className={modelAvailable === 'unavailable' ? 'border-danger/50 text-danger' : undefined}
         >
           {t('Change')}

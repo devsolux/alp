@@ -16,6 +16,7 @@ import type {
   UsageData,
 } from '../types';
 import type { ManagedAgent } from './api';
+import { activeModelList } from './active-models';
 import { isEmbedOnlyModel } from './model-capabilities';
 import type { TextSize, ThemeMode } from './theme';
 import { resolveLocale, translator, type LanguagePreference } from '@/lib/locale';
@@ -179,6 +180,16 @@ interface Settings {
   voiceAutoplay: boolean;
   // IANA time zone for dates in answers; '' = this device's zone.
   timeZone: string;
+  // The models turned on in Settings → Models, which chat, agents and the
+  // model picker offer. null until the person chooses: then the server's own
+  // models are on (see lib/active-models.ts).
+  activeModels: string[] | null;
+}
+
+/** A stored model list: an array of non-empty ids, or null for anything else. */
+function parseActiveModels(value: unknown): string[] | null {
+  if (!Array.isArray(value)) return null;
+  return [...new Set(value.filter((id): id is string => typeof id === 'string' && id.trim() !== ''))];
 }
 
 function loadSettings(): Settings {
@@ -196,6 +207,7 @@ function loadSettings(): Settings {
     voiceOutputEnabled: false,
     voiceAutoplay: false,
     timeZone: '',
+    activeModels: null,
   };
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
@@ -207,6 +219,7 @@ function loadSettings(): Settings {
       language: stored?.language === undefined || stored.language === 'system'
         ? 'system'
         : resolveLocale(stored.language),
+      activeModels: parseActiveModels(stored?.activeModels),
     };
   } catch {
     return defaults;
@@ -215,6 +228,20 @@ function loadSettings(): Settings {
 
 function saveSettings(settings: Settings): void {
   localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+}
+
+/**
+ * The model the chat should use: the current one while it is still an active
+ * chat model, else the default model, else the first active model. Ollama
+ * lists embedding-only models (such as nomic-embed-text) with chat models,
+ * and choosing one fails every message with HTTP 400, so they never count.
+ * With no active model the selection clears rather than keep one that fails.
+ */
+function selectionFor(models: ModelInfo[], settings: Settings, current: string): string {
+  const active = activeModelList(models, settings.activeModels);
+  if (current && !isEmbedOnlyModel(current) && active.some((m) => m.id === current)) return current;
+  if (settings.defaultModel && active.some((m) => m.id === settings.defaultModel)) return settings.defaultModel;
+  return active[0]?.id ?? '';
 }
 
 // ── Store ─────────────────────────────────────────────────────────────
@@ -602,36 +629,7 @@ export const useAppStore = create<AppState>((set, get) => {
     // ── Models & server ────────────────────────────────────────────
 
     setModels: (models: ModelInfo[]) =>
-      set((state) => {
-        // Ollama returns embed-only models (e.g. nomic-embed-text) in the
-        // same list as chat models. Auto-picking models[0] selected the
-        // embedder and every chat failed with HTTP 400 "does not support
-        // chat". Prefer a real chat model for selection / fallback.
-        const chatModels = models.filter((m) => !isEmbedOnlyModel(m.id));
-        const preferred =
-          (state.settings.defaultModel &&
-            chatModels.some((m) => m.id === state.settings.defaultModel) &&
-            state.settings.defaultModel) ||
-          chatModels[0]?.id ||
-          models.find((m) => !isEmbedOnlyModel(m.id))?.id ||
-          '';
-
-        const currentIsBad =
-          !!state.selectedModel && isEmbedOnlyModel(state.selectedModel);
-        const currentMissing =
-          !!state.selectedModel &&
-          !models.some((m) => m.id === state.selectedModel);
-
-        if (!state.selectedModel || currentIsBad || currentMissing) {
-          // Prefer a real chat model. If none exist, clear a bad/missing
-          // selection rather than keeping an embed-only id that 400s on chat.
-          return {
-            models,
-            selectedModel: preferred,
-          };
-        }
-        return { models };
-      }),
+      set((state) => ({ models, selectedModel: selectionFor(models, state.settings, state.selectedModel) })),
     setModelsLoading: (loading: boolean) => set({ modelsLoading: loading }),
     setSelectedModel: (model: string) => set({ selectedModel: model }),
     setServerInfo: (info: ServerInfo | null) => set({ serverInfo: info }),
@@ -665,7 +663,13 @@ export const useAppStore = create<AppState>((set, get) => {
     updateSettings: (partial: Partial<Settings>) => {
       const updated = { ...get().settings, ...partial };
       saveSettings(updated);
-      set({ settings: updated });
+      // Turning a model off moves the chat to another one.
+      set((state) => ({
+        settings: updated,
+        selectedModel: 'activeModels' in partial
+          ? selectionFor(state.models, updated, state.selectedModel)
+          : state.selectedModel,
+      }));
     },
 
     // ── UI ──────────────────────────────────────────────────────────

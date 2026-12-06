@@ -1,7 +1,7 @@
 """In-memory dense retrieval backend.
 
-Uses any :class:`Embedder` (default: :class:`OllamaEmbedder` with
-``nomic-embed-text``) to embed stored text, then ranks queries by
+Uses any :class:`Embedder` (default: the configured
+``[tools.storage] embedding_model``) to embed stored text, then ranks queries by
 cosine similarity via a single matrix multiply against an
 L2-normalized matrix of document embeddings.
 
@@ -30,7 +30,7 @@ from typing import Any
 
 from alp.core.registry import MemoryRegistry
 from alp.tools.storage._stubs import MemoryBackend, RetrievalResult
-from alp.tools.storage.embeddings import Embedder, OllamaEmbedder
+from alp.tools.storage.embeddings import Embedder, embedder_from_config
 
 logger = logging.getLogger(__name__)
 
@@ -547,8 +547,8 @@ class DenseMemory(MemoryBackend):
     Parameters
     ----------
     embedder:
-        An :class:`Embedder` instance.  If ``None``, defaults to
-        :class:`OllamaEmbedder` with ``nomic-embed-text``.
+        An :class:`Embedder` instance.  If ``None``, the model named by
+        ``[tools.storage] embedding_model`` is used.
     """
 
     backend_id = "dense"
@@ -572,7 +572,7 @@ class DenseMemory(MemoryBackend):
 
     def _get_embedder(self) -> Embedder:
         if self._embedder is None:
-            self._embedder = OllamaEmbedder()
+            self._embedder = embedder_from_config()
         return self._embedder
 
     # -- MemoryBackend ABC -------------------------------------------------

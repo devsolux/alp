@@ -1818,6 +1818,7 @@ class TestModelsEndpoint:
                 "created": resp.json()["data"][0]["created"],
                 "owned_by": "alp",
                 "location": "local",
+                "engine": "ollama",
             }
         ]
 

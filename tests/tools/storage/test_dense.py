@@ -68,12 +68,12 @@ def _ollama_up() -> bool:
 def _make_backend() -> DenseMemory:
     """DenseMemory wired to the same Ollama endpoint the probe checked.
 
-    ``DenseMemory()`` alone would build an ``OllamaEmbedder`` with its
-    hard-coded localhost default, so a remote ``OLLAMA_HOST`` could pass
-    the probe and then have every test call the wrong server.
+    ``DenseMemory()`` alone would build the embedder from the user's
+    config, so a different host or model there could pass the probe and
+    then have every test call the wrong server.
     """
     return DenseMemory(
-        embedder=OllamaEmbedder(model=_EMBED_MODEL, base_url=_ollama_base_url())
+        embedder=OllamaEmbedder(model=_EMBED_MODEL, host=_ollama_base_url())
     )
 
 

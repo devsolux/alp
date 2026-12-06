@@ -17,7 +17,7 @@ def test_delayed_sync_finishes_before_database_paths_are_restored(
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
-    from alp.connectors import embeddings, sync_engine
+    from alp.connectors import sync_engine
     from alp.connectors.pipeline import IngestionPipeline
     from alp.connectors.store import KnowledgeStore
     from alp.core import config
@@ -29,7 +29,9 @@ def test_delayed_sync_finishes_before_database_paths_are_restored(
     isolated.mkdir()
     monkeypatch.setattr(config, "DEFAULT_CONFIG_DIR", baseline)
     monkeypatch.setattr(sync_engine, "DEFAULT_CONFIG_DIR", baseline)
-    monkeypatch.setattr(embeddings, "default_embedder", lambda: None)
+    monkeypatch.setattr(
+        "alp.tools.storage.embeddings.available_embedder", lambda config=None: None
+    )
     monkeypatch.setattr(connectors_router, "_instances", {})
     with KnowledgeStore() as store:
         store.store(content="Existing user note", source="obsidian")

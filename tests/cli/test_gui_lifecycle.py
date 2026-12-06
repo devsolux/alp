@@ -345,7 +345,7 @@ def gui_invocation(tmp_path, monkeypatch):
     monkeypatch.setattr(gui_cmd.shutil, "which", lambda name: f"/bin/{name}")
     monkeypatch.setattr(gui_cmd.subprocess, "Popen", lambda *args, **kwargs: process)
     monkeypatch.setattr(gui_cmd, "_FrontendOwner", lambda *args: owner)
-    monkeypatch.setattr(gui_cmd, "_api_healthy", lambda *args: False)
+    monkeypatch.setattr(gui_cmd, "_api_healthy", lambda *args, **kwargs: False)
     monkeypatch.setattr(gui_cmd, "_wait_for_port", lambda *args, **kwargs: True)
     monkeypatch.setattr(gui_cmd.webbrowser, "open", lambda url: True)
     return process, owner
@@ -406,11 +406,15 @@ def test_api_failure_before_first_healthy_probe_does_not_leave_gui_running(
     )
     monkeypatch.setattr(gui_cmd, "_daemon_pid_alive", lambda port: False)
 
+    popen = mock.Mock(return_value=process)
+    monkeypatch.setattr(gui_cmd.subprocess, "Popen", popen)
+
     result = CliRunner().invoke(gui_cmd.gui, ["--no-browser"])
 
     assert result.exit_code == 1
-    assert "failed to start" in result.output
-    owner.shutdown.assert_called_once()
+    assert "stopped before it was ready" in result.output
+    popen.assert_not_called()
+    owner.register.assert_not_called()
 
 
 @pytest.mark.parametrize("registered", [False, True])

@@ -9,6 +9,7 @@ from alp.core.registry import EngineRegistry
 from alp.engine._base import InferenceEngine
 from alp.engine._discovery import (
     _make_engine,
+    configured_host,
     discover_engines,
     discover_models,
     get_engine,
@@ -441,3 +442,40 @@ def test_local_fallback_prefers_ollama_over_hosted_nim(monkeypatch):
             assert get_engine(config) == ("ollama", local)
     finally:
         nim.close()
+
+
+def test_configured_host_reads_each_engine_section():
+    config = ALPConfig()
+    config.engine.lmstudio.host = "http://192.168.1.20:1234"
+    config.engine.ollama.host = "http://gpu-box:11434"
+
+    assert configured_host("lmstudio", config) == "http://192.168.1.20:1234"
+    assert configured_host("ollama", config) == "http://gpu-box:11434"
+    # Built-in defaults count as unset, so <ENGINE>_HOST still applies.
+    assert configured_host("vllm", config) is None
+    assert configured_host("cloud", config) is None
+
+
+def test_make_engine_uses_the_config_toml_host(monkeypatch):
+    """Regression: `[engine.<key>] host` was looked up as `<key>_host` and ignored."""
+    from alp.engine.openai_compat_engines import LMStudioEngine
+
+    monkeypatch.delenv("LMSTUDIO_HOST", raising=False)
+    EngineRegistry.register_value("lmstudio", LMStudioEngine)
+    config = ALPConfig()
+    config.engine.lmstudio.host = "http://192.168.1.20:1234"
+
+    engine = _make_engine("lmstudio", config)
+
+    assert engine._host == "http://192.168.1.20:1234"
+
+
+def test_make_engine_keeps_the_environment_host_over_a_default(monkeypatch):
+    from alp.engine.openai_compat_engines import LMStudioEngine
+
+    monkeypatch.setenv("LMSTUDIO_HOST", "http://from-env:1234")
+    EngineRegistry.register_value("lmstudio", LMStudioEngine)
+
+    engine = _make_engine("lmstudio", ALPConfig())
+
+    assert engine._host == "http://from-env:1234"

@@ -392,6 +392,20 @@ class TestModelsEndpointExtended:
         assert "qwen3.5:9b" in ids
         assert "qwen3.5:0.8b" in ids
 
+    def test_models_list_names_the_engine_that_serves_each_model(self):
+        from alp.engine.multi import MultiEngine
+
+        ollama = _make_ollama_engine(models=["qwen3.5:9b"])
+        lmstudio = _make_engine(engine_id="lmstudio", models=["qwen/qwen3-4b"])
+        engine = MultiEngine([("ollama", ollama), ("lmstudio", lmstudio)])
+        client = TestClient(_app(engine, engine_name="multi"))
+
+        resp = client.get("/v1/models")
+
+        assert resp.status_code == 200
+        engines = {m["id"]: m["engine"] for m in resp.json()["data"]}
+        assert engines == {"qwen3.5:9b": "ollama", "qwen/qwen3-4b": "lmstudio"}
+
     def test_models_list_filters_embedding_only_models(self):
         engine = _make_engine(
             models=["nomic-embed-text", "all-minilm:latest", "qwen3.5:4b"],

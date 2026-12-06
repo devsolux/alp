@@ -336,11 +336,11 @@ class TestGemmaCppConfigResolution:
 
 
 class TestGemmaCppDiscovery:
-    def test_host_map_contains_gemma_cpp(self) -> None:
-        from alp.engine._discovery import _HOST_MAP
+    def test_gemma_cpp_has_no_configured_host(self) -> None:
+        from alp.core.config import ALPConfig
+        from alp.engine._discovery import configured_host
 
-        assert "gemma_cpp" in _HOST_MAP
-        assert _HOST_MAP["gemma_cpp"] is None
+        assert configured_host("gemma_cpp", ALPConfig()) is None
 
     def test_make_engine_passes_config(self) -> None:
         from alp.core.config import ALPConfig, GemmaCppEngineConfig

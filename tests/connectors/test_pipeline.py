@@ -10,6 +10,7 @@ import pytest
 from alp.connectors._stubs import Document
 from alp.connectors.pipeline import IngestionPipeline
 from alp.connectors.store import KnowledgeStore
+from alp.tools.storage.embeddings import Embedder
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -401,21 +402,37 @@ def test_last_synced_set_at_ingest(
 # ---------------------------------------------------------------------------
 
 
-class _StubEmbedder:
-    """Deterministic in-test embedder that mimics the OllamaEmbedder surface."""
-
-    model_version = "stub:test-embedder"
+class _StubEmbedder(Embedder):
+    """Deterministic in-test embedder."""
 
     def __init__(self) -> None:
         self.calls = 0
 
-    def embed(self, text: str):  # type: ignore[no-untyped-def]
+    @property
+    def model_version(self) -> str:
+        return "stub:test-embedder"
+
+    def embed(self, texts: list[str]):  # type: ignore[no-untyped-def]
         import numpy as _np
 
         self.calls += 1
         # Map content to a stable 4-d float32 vector for assertion convenience.
-        h = abs(hash(text)) % 10_000
-        return _np.asarray([h, h + 1, h + 2, h + 3], dtype=_np.float32).tobytes()
+        rows = []
+        for text in texts:
+            h = abs(hash(text)) % 10_000
+            rows.append([h, h + 1, h + 2, h + 3])
+        return _np.asarray(rows, dtype=_np.float32)
+
+    def dim(self) -> int:
+        return 4
+
+
+class _FailingEmbedder(_StubEmbedder):
+    """An embedder whose model server is down."""
+
+    def embed(self, texts: list[str]):  # type: ignore[no-untyped-def]
+        self.calls += 1
+        raise ConnectionError("ollama is not running")
 
 
 def test_pipeline_populates_embedding_when_embedder_provided(
@@ -438,6 +455,22 @@ def test_pipeline_populates_embedding_when_embedder_provided(
     assert arr.shape == (4,)
     assert version == "stub:test-embedder"
     assert embedder.calls == 1
+
+
+def test_pipeline_keeps_chunk_when_embedder_fails(store: KnowledgeStore) -> None:
+    """A model server outage stores the chunk keyword-only instead of failing."""
+    embedder = _FailingEmbedder()
+    n = IngestionPipeline(store, embedder=embedder).ingest(
+        [_make_doc(doc_id="doc:emb:down", content="Embedder is down.")]
+    )
+
+    assert n == 1
+    assert embedder.calls == 1
+    row = store._conn.execute(
+        "SELECT embedding, embedding_model_version FROM knowledge_chunks"
+    ).fetchone()
+    assert row[0] is None
+    assert row[1] == ""
 
 
 def test_pipeline_skips_embedding_when_no_embedder(

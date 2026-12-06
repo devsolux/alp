@@ -16,11 +16,11 @@ import click
 from rich.console import Console
 from rich.table import Table
 
-from alp.connectors.embeddings import default_embedder
 from alp.connectors.pipeline import IngestionPipeline
 from alp.connectors.store import KnowledgeStore
 from alp.connectors.sync_engine import SyncEngine
 from alp.core.config import DEFAULT_CONFIG_DIR
+from alp.tools.storage.embeddings import available_embedder, embedder_from_config
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -261,7 +261,7 @@ def ingest_sources(
 
     Returns total chunks indexed across all sources.
     """
-    pipeline = IngestionPipeline(store, embedder=default_embedder())
+    pipeline = IngestionPipeline(store, embedder=available_embedder())
     engine = SyncEngine(pipeline, state_db=state_db)
     total = 0
     for src in sources:
@@ -424,11 +424,12 @@ def deep_research_setup(obsidian_vault: str | None, skip_chat: bool) -> None:
     db_path.parent.mkdir(parents=True, exist_ok=True)
     store = KnowledgeStore(str(db_path))
 
-    embedder = default_embedder()
+    embedder = available_embedder()
     if embedder is None:
+        wanted = embedder_from_config().model
         console.print(
-            "[yellow]No embedding model reachable — indexing lexical-only "
-            "(BM25). Run `ollama pull nomic-embed-text` and re-run to enable "
+            "[yellow]No embedding model reachable — indexing keyword-only "
+            f"(BM25). Run `ollama pull {wanted}` and re-run to enable "
             "hybrid search.[/yellow]"
         )
 

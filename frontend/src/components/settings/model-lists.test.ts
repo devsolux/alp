@@ -3,9 +3,9 @@ import type { CloudKeyCheck, EndpointCheck } from '@/lib/api';
 import { cloudProviderOption, localServer } from '@/lib/inference-sources';
 import { translator } from '@/lib/locale';
 
-vi.mock('../lib/store', () => ({ useAppStore: vi.fn() }));
+vi.mock('@/lib/store', () => ({ useAppStore: vi.fn() }));
 
-import { loadCloudModelList, loadServerModelList } from './SettingsPage';
+import { loadCloudModelList, loadServerModelList } from './model-lists';
 
 const en = translator('en');
 const openai = cloudProviderOption('openai')!;

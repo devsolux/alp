@@ -7,7 +7,9 @@ vi.mock('../lib/store', () => ({ useAppStore: vi.fn() }));
 
 import { LanguageProvider } from '@/lib/i18n';
 import { useAppStore } from '../lib/store';
-import { MemoryConfigRows, MemoryStatusRow } from './SettingsPage';
+import type { ServerSettings } from '@/lib/api';
+import { MemoryContextRows } from '@/components/settings/MemoryContextRows';
+import { MemoryStatusRow } from './SettingsPage';
 
 function renderInLanguage(language: Locale, node: ReactElement): string {
   vi.mocked(useAppStore).mockImplementation(
@@ -71,53 +73,62 @@ describe('Settings memory status', () => {
 });
 
 describe('Settings memory context', () => {
-  const config = {
-    backend_type: 'sqlite',
-    available: true,
-    detail: null,
-    context_from_memory: false,
-    context_top_k: 7,
-    context_min_score: 0.25,
-    context_max_tokens: 1024,
-  };
+  const values = {
+    'agent.context_from_memory': true,
+    'tools.storage.context_top_k': 7,
+    'tools.storage.context_min_score': 0.25,
+    'tools.storage.context_max_tokens': 1024,
+  } as ServerSettings;
+  const ready = (overrides: Partial<ServerSettings> = {}) =>
+    ({ kind: 'ready' as const, values: { ...values, ...overrides } });
 
-  // The rows show the values the server uses, with no controls that change nothing.
-  it('shows the server values without controls that change nothing', () => {
+  it('offers a control for each memory setting', () => {
     const html = renderToStaticMarkup(
-      <MemoryConfigRows status={{ kind: 'ready', config }} onRetry={vi.fn()} />,
+      <MemoryContextRows load={ready()} save={vi.fn()} onRetry={vi.fn()} />,
     );
 
-    expect(html).toMatch(/>Memory context<.*>Off</);
-    expect(html).toMatch(/>Results added<.*>7</);
-    expect(html).toMatch(/>Minimum relevance<.*>0\.25</);
-    expect(html).toMatch(/>Max context tokens<.*>1,024</);
-    expect(html).not.toMatch(/<(input|select)\b|role="switch"/);
+    expect(html).toMatch(/role="switch"[^>]*aria-checked="true"|aria-checked="true"[^>]*role="switch"/);
+    expect(html).toMatch(/id="settings-memory-top-k"[^>]*value="7"|value="7"[^>]*id="settings-memory-top-k"/);
+    expect(html).toContain('>25%</output>');
+    expect(html).toContain('aria-valuetext="25%"');
+    expect(html).toContain('>1,024</output>');
+  });
+
+  it('hides the tuning rows while memory context is off', () => {
+    const html = renderToStaticMarkup(
+      <MemoryContextRows load={ready({ 'agent.context_from_memory': false })} save={vi.fn()} onRetry={vi.fn()} />,
+    );
+
+    expect(html).toContain('Memory context');
+    expect(html).not.toContain('settings-memory-top-k');
+    expect(html).not.toContain('Minimum relevance');
   });
 
   it('writes the values in the interface language', () => {
-    const html = renderInLanguage('de', <MemoryConfigRows status={{ kind: 'ready', config }} onRetry={vi.fn()} />);
+    const html = renderInLanguage('de', <MemoryContextRows load={ready()} save={vi.fn()} onRetry={vi.fn()} />);
 
-    expect(html).toMatch(/>Mindestrelevanz<.*>0,25</);
-    expect(html).toMatch(/>1\.024</);
+    expect(html).toContain('>Mindestrelevanz<');
+    expect(html).toContain('>1.024</output>');
   });
 
   it('shows the failure detail and a Retry action', () => {
     const html = renderToStaticMarkup(
-      <MemoryConfigRows
-        status={{ kind: 'error', message: 'Memory settings request failed (HTTP 500)' }}
+      <MemoryContextRows
+        load={{ kind: 'error', message: 'Settings request failed (HTTP 500)' }}
+        save={vi.fn()}
         onRetry={vi.fn()}
       />,
     );
 
-    expect(html).toContain('Memory settings request failed (HTTP 500)');
-    expect(html).toContain('Unavailable');
+    expect(html).toContain('Settings request failed (HTTP 500)');
     expect(html).toContain('Retry');
+    expect(html).not.toContain('role="switch"');
   });
 
   it('says it is checking while the request runs', () => {
     const html = renderToStaticMarkup(
-      <MemoryConfigRows status={{ kind: 'loading' }} onRetry={vi.fn()} />,
+      <MemoryContextRows load={{ kind: 'loading' }} save={vi.fn()} onRetry={vi.fn()} />,
     );
-    expect(html.match(/Checking…/g)).toHaveLength(4);
+    expect(html).toContain('Checking…');
   });
 });

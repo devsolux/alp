@@ -23,7 +23,7 @@ from collections import OrderedDict
 from typing import Any
 
 from alp.core.registry import TTSRegistry
-from alp.speech.tts import TTSBackend, TTSResult
+from alp.speech.tts import TTSBackend, TTSResult, VoiceInfo
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +41,73 @@ _VOICE_PREFIX_TO_LANG: dict[str, str] = {
     "h": "h",  # Hindi
     "e": "e",  # Spanish
 }
+
+# Voice prefix → BCP 47 tag shown beside each voice in Settings.
+_VOICE_PREFIX_TO_LOCALE: dict[str, str] = {
+    "a": "en-US",
+    "b": "en-GB",
+    "z": "zh-CN",
+    "j": "ja-JP",
+    "f": "fr-FR",
+    "i": "it-IT",
+    "p": "pt-BR",
+    "h": "hi-IN",
+    "e": "es-ES",
+}
+
+# Curated subset of the Kokoro v1.0 catalog: voice IDs that have stayed stable
+# across releases, covering every language pipeline Kokoro ships.
+_KOKORO_VOICES: tuple[str, ...] = (
+    # American English
+    "af_heart",
+    "af_bella",
+    "af_nicole",
+    "af_sarah",
+    "af_sky",
+    "am_adam",
+    "am_michael",
+    # British English
+    "bf_emma",
+    "bf_isabella",
+    "bm_george",
+    "bm_lewis",
+    # Mandarin Chinese
+    "zf_xiaobei",
+    "zf_xiaoni",
+    "zf_xiaoxiao",
+    "zf_xiaoyi",
+    "zm_yunjian",
+    "zm_yunxi",
+    "zm_yunxia",
+    "zm_yunyang",
+    # Japanese
+    "jf_alpha",
+    "jf_gongitsune",
+    "jm_kumo",
+    # French, Italian, Spanish, Brazilian Portuguese and Hindi
+    "ff_siwis",
+    "if_sara",
+    "im_nicola",
+    "ef_dora",
+    "em_alex",
+    "pf_dora",
+    "pm_alex",
+    "hf_alpha",
+    "hm_omega",
+)
+
+
+def kokoro_voice(voice_id: str) -> VoiceInfo:
+    """Describe a Kokoro voice from its ``{lang}{gender}_{name}`` ID."""
+    prefix, _, name = voice_id.partition("_")
+    gender = {"f": "female", "m": "male"}.get(prefix[1:2], "")
+    return VoiceInfo(
+        id=voice_id,
+        name=name.replace("_", " ").title() or voice_id,
+        language=_VOICE_PREFIX_TO_LOCALE.get(prefix[:1], ""),
+        gender=gender,
+    )
+
 
 _DEFAULT_LANG_CODE = "a"
 _DEFAULT_VOICE_ID = "af_heart"
@@ -300,39 +367,8 @@ class KokoroTTSBackend(TTSBackend):
             metadata={"backend": "kokoro", "lang_code": lang_code},
         )
 
-    def available_voices(self) -> list[str]:
-        # Curated subset of Kokoro v1.x voices. The full catalog is larger;
-        # the list here covers the languages ALP users most commonly
-        # ask for and avoids voice IDs that have changed across Kokoro
-        # releases.
-        return [
-            # American English
-            "af_heart",
-            "af_bella",
-            "af_nicole",
-            "af_sarah",
-            "af_sky",
-            "am_adam",
-            "am_michael",
-            # British English
-            "bf_emma",
-            "bf_isabella",
-            "bm_george",
-            "bm_lewis",
-            # Mandarin Chinese
-            "zf_xiaobei",
-            "zf_xiaoni",
-            "zf_xiaoxiao",
-            "zf_xiaoyi",
-            "zm_yunjian",
-            "zm_yunxi",
-            "zm_yunxia",
-            "zm_yunyang",
-            # Japanese
-            "jf_alpha",
-            "jf_gongitsune",
-            "jm_kumo",
-        ]
+    def available_voices(self) -> list[VoiceInfo]:
+        return [kokoro_voice(voice_id) for voice_id in _KOKORO_VOICES]
 
     def health(self) -> bool:
         # Check the shared model, not the English pipeline: language-specific

@@ -4,12 +4,16 @@ import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { VitePWA } from 'vite-plugin-pwa';
+import { apiProxy, createApiProxyState } from './vite-api-proxy.ts';
 
 // alp gui sets the proxy target without exposing an absolute API URL to the
 // browser, so requests stay on Vite's origin even on a custom frontend port.
+// The default is 127.0.0.1, where `alp serve` listens: `localhost` can
+// resolve to ::1 first, and nothing listens there.
 const apiTarget = process.env.ALP_VITE_PROXY_TARGET
   || process.env.VITE_API_URL
-  || 'http://localhost:8000';
+  || 'http://127.0.0.1:8000';
+const apiState = createApiProxyState(apiTarget);
 
 // `make versions` keeps package.json at the release version, so the UI shows
 // the same number as the desktop bundle and the Python package.
@@ -83,13 +87,9 @@ export default defineConfig({
       // Vite proxies the HTTP request but not the upgrade, so the socket never
       // opens — no error, no close event, just silence — and every live agent
       // view sits empty in dev while working in a production build.
-      '/v1': {
-        target: apiTarget,
-        changeOrigin: true,
-        ws: true,
-      },
-      '/health': apiTarget,
-      '/api': apiTarget,
+      '/v1': apiProxy(apiTarget, apiState, { ws: true }),
+      '/health': apiProxy(apiTarget, apiState),
+      '/api': apiProxy(apiTarget, apiState),
     },
   },
 });

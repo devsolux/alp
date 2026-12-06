@@ -8,6 +8,21 @@ from pathlib import Path
 from typing import Any
 
 
+@dataclass(frozen=True, slots=True)
+class VoiceInfo:
+    """A voice a TTS backend can speak with.
+
+    ``id`` is what ``speech.voice_id`` stores and the backend accepts.
+    ``language`` is a BCP 47 tag such as ``en-GB`` and ``gender`` is
+    ``"female"`` or ``"male"``; either is empty when the provider does not say.
+    """
+
+    id: str
+    name: str
+    language: str = ""
+    gender: str = ""
+
+
 @dataclass
 class TTSResult:
     """Result of a text-to-speech synthesis."""
@@ -42,12 +57,12 @@ class TTSBackend(ABC):
         """Synthesize text to audio."""
 
     @abstractmethod
-    def available_voices(self) -> list[str]:
-        """Return list of available voice IDs."""
+    def available_voices(self) -> list[VoiceInfo]:
+        """Return the voices this backend offers."""
 
     @abstractmethod
     def health(self) -> bool:
         """Check if the backend is ready."""
 
 
-__all__ = ["TTSBackend", "TTSResult"]
+__all__ = ["TTSBackend", "TTSResult", "VoiceInfo"]

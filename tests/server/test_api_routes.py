@@ -232,14 +232,12 @@ class TestMemoryRustMissing:
         assert detail != "Failed to index path"
         assert detail != "No memory backend available"
 
-    def test_config_reports_unavailable(self, monkeypatch):
+    def test_stats_report_the_cause(self, monkeypatch):
         client = self._client(monkeypatch)
-        resp = client.get("/v1/memory/config")
-        assert resp.status_code == 200
-        data = resp.json()
-        # Must not falsely report a healthy backend when none could be built.
-        assert data["available"] is False
-        assert "alp_rust" in (data["detail"] or "")
+        resp = client.get("/v1/memory/stats")
+        # Must not report a healthy, empty backend when none could be built.
+        assert resp.status_code == 503
+        assert "alp_rust" in resp.json()["detail"]
 
 
 class TestBudgetRoutes:

@@ -179,3 +179,51 @@ def test_upcoming_calendar_includes_today_all_day_events() -> None:
         "All Day Today",
         "Morning Tomorrow",
     ]
+
+
+class _AxisEmbedder:
+    """Maps every text to the unit vector on its first axis."""
+
+    def __init__(self, version: str) -> None:
+        self.model_version = version
+
+    def embed(self, texts: list[str]):  # type: ignore[no-untyped-def]
+        import numpy as np
+
+        return np.asarray([[1.0, 0.0, 0.0] for _ in texts], dtype=np.float32)
+
+    def dim(self) -> int:
+        return 3
+
+
+def test_vector_recall_ignores_chunks_from_another_embedding_model() -> None:
+    """Same-sized vectors from another model are not compared with the query."""
+    import numpy as np
+
+    store = KnowledgeStore(db_path=":memory:")
+    vector = np.asarray([1.0, 0.0, 0.0], dtype=np.float32).tobytes()
+    store.store(
+        content="alpha note",
+        source="obsidian",
+        doc_id="obsidian:current",
+        embedding=vector,
+        embedding_model_version="ollama:bge-m3",
+    )
+    store.store(
+        content="beta note",
+        source="obsidian",
+        doc_id="obsidian:stale",
+        embedding=vector,
+        embedding_model_version="ollama:nomic-embed-text",
+    )
+
+    search = HybridSearch(store, _AxisEmbedder("ollama:bge-m3"))  # type: ignore[arg-type]
+    recalled = search._vector_recall("anything", "1=1", [])
+
+    ids = {
+        store._conn.execute(
+            "SELECT doc_id FROM knowledge_chunks WHERE id = ?", (chunk_id,)
+        ).fetchone()[0]
+        for chunk_id, _score in recalled
+    }
+    assert ids == {"obsidian:current"}

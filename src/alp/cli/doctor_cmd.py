@@ -109,11 +109,10 @@ def _is_local_endpoint(engine: Any) -> bool:
 def _configured_endpoint_is_local(key: str, config: Any) -> bool:
     """Check factory configuration before constructing a remote client."""
     from alp.core.registry import EngineRegistry
-    from alp.engine._discovery import _HOST_MAP
+    from alp.engine._discovery import configured_host
 
     cls = EngineRegistry.get(key)
-    host_attr = _HOST_MAP.get(key)
-    host = getattr(config.engine, host_attr, None) if host_attr else None
+    host = configured_host(key, config)
     if not host:
         prefix = getattr(cls, "engine_id", key).upper().replace("-", "_")
         host = os.environ.get(f"{prefix}_HOST") or getattr(

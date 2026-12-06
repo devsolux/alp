@@ -344,9 +344,11 @@ def _coerce_value(value: str, target_type: type) -> object:
 @click.argument("value")
 def set_config(key: str, value: str) -> None:
     """Set a configuration value (e.g. alp config set engine.ollama.host URL)."""
-    import tomlkit
-
-    from alp.core.config import DEFAULT_CONFIG_DIR, validate_config_key
+    from alp.core.config import (
+        DEFAULT_CONFIG_DIR,
+        validate_config_key,
+        write_config_values,
+    )
 
     console = Console(stderr=True)
 
@@ -367,25 +369,8 @@ def set_config(key: str, value: str) -> None:
         )
         raise SystemExit(1)
 
-    # Load or create TOML document
     config_path = Path(os.environ.get("ALP_CONFIG", DEFAULT_CONFIG_DIR / "config.toml"))
-    if config_path.exists():
-        doc = tomlkit.parse(config_path.read_text(encoding="utf-8"))
-    else:
-        doc = tomlkit.document()
-        config_path.parent.mkdir(parents=True, exist_ok=True)
-
-    # Set nested key
-    parts = key.split(".")
-    current = doc
-    for part in parts[:-1]:
-        if part not in current:
-            current.add(part, tomlkit.table())
-        current = current[part]
-    current[parts[-1]] = typed_value
-
-    # Write back
-    config_path.write_text(tomlkit.dumps(doc), encoding="utf-8")
+    write_config_values(config_path, {key: typed_value})
 
     console.print(f"[green]Set[/green] {key} = {value!r}")
 

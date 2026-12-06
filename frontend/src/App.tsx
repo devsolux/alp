@@ -12,7 +12,7 @@ import { CommandPalette } from './components/CommandPalette';
 import { SetupScreen } from './components/SetupScreen';
 import { Toaster } from './components/ui/sonner';
 import { useAppStore } from './lib/store';
-import { fetchModels, fetchServerInfo, fetchUsage, isTauri } from './lib/api';
+import { fetchServerInfo, fetchUsage, isTauri, loadAvailableModels } from './lib/api';
 import { UpdateChecker } from './components/Desktop/UpdateChecker';
 import { useNewChat } from './hooks/useNewChat';
 import { hasModKey, shortcutKey } from './lib/platform';
@@ -60,7 +60,7 @@ export default function App() {
     if (!setupDone) return;
     let cancelled = false;
     setModelsLoading(true);
-    fetchModels()
+    loadAvailableModels()
       .then((m) => {
         if (!cancelled) setModels(m);
       })

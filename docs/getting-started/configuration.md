@@ -141,6 +141,25 @@ host = "http://localhost:30000"
 | `host` | string | `http://localhost:8080` | Base URL for the llama.cpp HTTP server (`llama-server`). |
 | `binary_path` | string | `""` | Path to the llama.cpp binary, if not on `$PATH`. |
 
+**Other engines.** `[engine.lmstudio]` (default `http://localhost:1234`), `[engine.mlx]`
+(`http://localhost:8080`), `[engine.exo]`, `[engine.nexa]`, `[engine.uzu]`,
+`[engine.apple_fm]` and `[engine.lemonade]` take a `host` the same way. Discovery, `alp doctor`
+and `alp serve` use the configured `host` for every one of them, so several servers can run
+side by side, each on its own address:
+
+```toml
+[engine.lmstudio]
+host = "http://192.168.1.20:1234"
+
+[engine.vllm]
+host = "http://gpu-box:8001"
+```
+
+In the desktop app, **Settings → Models → Local Models** writes the same `host` for LM Studio,
+vLLM, SGLang, llama.cpp and MLX, and keeps each server's optional key in the system keychain
+(`LMSTUDIO_API_KEY`, `VLLM_API_KEY`, `SGLANG_API_KEY`, `LLAMACPP_API_KEY`, `MLX_API_KEY`). A
+change applies after ALP restarts.
+
 !!! tip "Engine fallback"
     If the configured default engine is unreachable, ALP automatically probes all registered engines and falls back to any healthy one.
 
@@ -367,6 +386,7 @@ Controls the storage backend used for document memory and context injection, and
 [tools.storage]
 default_backend = "sqlite"
 db_path = "~/.alp/memory.db"
+embedding_model = "nomic-embed-text"
 context_top_k = 5
 context_min_score = 0.0
 context_max_tokens = 2048
@@ -385,6 +405,7 @@ facts_path = "~/.alp/memory_facts.jsonl"
 |-------|------|---------|-------------|
 | `default_backend` | string | `"sqlite"` | Storage backend. Available: `sqlite` (FTS5), `faiss`, `colbert`, `bm25`, `hybrid`. |
 | `db_path` | string | `~/.alp/memory.db` | Path to the SQLite memory database. Used by the `sqlite` backend. |
+| `embedding_model` | string | `"nomic-embed-text"` | Ollama model that embeds memories and synced knowledge for search by meaning. Ollama at `[engine.ollama] host` runs it. Knowledge embedded by another model is found by keyword until you re-embed it (Settings → Embeddings → **Re-embed**). The `dense`, `faiss` and `hybrid` memory backends pick up a new model after a restart. |
 | `context_top_k` | int | `5` | Number of top memory results to inject as context. |
 | `context_min_score` | float | `0.0` | Minimum relevance score for a memory result to be included in context. |
 | `context_max_tokens` | int | `2048` | Maximum number of tokens to use for injected context. |
@@ -405,6 +426,56 @@ facts_path = "~/.alp/memory_facts.jsonl"
 | `colbert` | `memory-colbert` | ColBERTv2 late-interaction retrieval. Requires PyTorch. |
 | `bm25` | `memory-bm25` | BM25 sparse retrieval via `rank-bm25`. |
 | `hybrid` | Depends on sub-backends | Reciprocal Rank Fusion combining multiple backends. |
+
+Settings → Embeddings and Settings → Memory in the app change `embedding_model` and the
+`context_*` fields, together with `agent.context_from_memory`, and save them here.
+
+Recommended embedding models:
+
+| Model | Dimensions | Languages |
+|-------|-----------|-----------|
+| `nomic-embed-text` | 768 | English |
+| `mxbai-embed-large` | 1024 | English |
+| `bge-m3` | 1024 | Many |
+| `embeddinggemma` | 768 | Many |
+| `qwen3-embedding:0.6b` | 1024 | Many |
+
+Any other embedding model you download in Ollama works too.
+
+---
+
+### `[speech]` — Dictation and Spoken Replies
+
+Speech-to-text for dictation and text-to-speech for replies read aloud. Settings → Dictation
+and Settings → Spoken Replies change these fields; the server applies them at once.
+
+```toml
+[speech]
+backend = "auto"
+model = "base"
+language = ""
+device = "auto"
+compute_type = "float16"
+tts_backend = "kokoro"
+voice_id = "bm_george"
+voice_speed = 1.0
+```
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `backend` | string | `"auto"` | Speech-to-text engine: `auto`, `faster-whisper`, `openai` or `deepgram`. `auto` uses Whisper on this device, then a cloud engine that has a key. |
+| `model` | string | `"base"` | Whisper model: `tiny`, `base`, `small`, `medium`, `large-v3-turbo` or `large-v3`. Larger is more accurate and slower; ALP downloads it on first use. |
+| `language` | string | `""` | Language you speak, as a code such as `de`. Empty detects it. |
+| `device` | string | `"auto"` | Where Whisper runs: `auto`, `cpu` or `cuda`. |
+| `compute_type` | string | `"float16"` | Whisper precision: `float16`, `int8` or `float32`. |
+| `tts_backend` | string | `"kokoro"` | Text-to-speech engine: `kokoro` (on this device), `openai_tts`, `cartesia` or `elevenlabs`. |
+| `voice_id` | string | `"bm_george"` | Voice of `tts_backend`. Voice IDs differ between engines; Settings lists each engine's voices. |
+| `voice_speed` | float | `1.0` | Speaking rate, from `0.5` to `2.0`. |
+
+The cloud engines read `OPENAI_API_KEY`, `DEEPGRAM_API_KEY`, `CARTESIA_API_KEY` and
+`ELEVENLABS_API_KEY`. In the app, add the Deepgram, Cartesia and ElevenLabs keys under the
+engine in Settings and the OpenAI key under Settings → Models → Cloud Providers. A cloud engine
+sends the audio you dictate, or the reply text it reads, to its provider.
 
 ---
 
@@ -1029,8 +1100,8 @@ ALP respects the following environment variables:
 | `FIRECRAWL_API_URL` | Base URL of the Firecrawl API, for example a [self-hosted Firecrawl](https://docs.firecrawl.dev/contributing/self-host). Optional. Defaults to `https://api.firecrawl.dev`. Any other URL enables the Firecrawl engine without a key, for instances that run without auth. |
 | `ALP_WEB_SEARCH_ENGINE` | Web search engine for the `web_search` tool: `auto` (default), `youcom`, `tavily`, `serply`, `firecrawl`, or `duckduckgo`. |
 
-In the desktop app, you can save `ATLASCLOUD_API_KEY` in **Cloud Models** or
-**Settings → API Keys** instead of setting an environment variable.
+In the desktop app, you can save `ATLASCLOUD_API_KEY` and the other cloud keys in
+**Settings → Models → Cloud Providers** instead of setting an environment variable.
 
 ### ElevenLabs speech output
 

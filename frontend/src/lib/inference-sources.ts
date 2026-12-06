@@ -185,6 +185,14 @@ export function localServer(id: string): LocalServer {
 }
 
 /**
+ * The keychain slot and environment variable for a server's optional key:
+ * `LMSTUDIO_API_KEY`. The desktop shell derives the same name.
+ */
+export function serverKeyName(id: LocalServerId): string {
+  return `${id.toUpperCase()}_API_KEY`;
+}
+
+/**
  * The URL to show after the server type changes to `to`: that server's
  * default, unless the person already typed an address of their own.
  */

@@ -36,6 +36,7 @@ def test_gui_custom_ports_use_project_root_and_same_origin_proxy(
         mock.patch.object(gui_cmd.subprocess, "Popen", return_value=process) as popen,
         mock.patch.object(gui_cmd, "_FrontendOwner") as owner_type,
         mock.patch.object(gui_cmd, "_api_healthy", return_value=False),
+        mock.patch.object(gui_cmd, "_wait_for_api", return_value=True) as wait_for_api,
         mock.patch.object(
             gui_cmd, "_wait_for_port", return_value=True
         ) as wait_for_port,
@@ -76,6 +77,7 @@ def test_gui_custom_ports_use_project_root_and_same_origin_proxy(
         "5180",
         "--strictPort",
     ]
+    wait_for_api.assert_called_once_with(8123)
     assert kwargs["cwd"] == frontend
     assert kwargs["env"]["ALP_VITE_PROXY_TARGET"] == "http://127.0.0.1:8123"
     assert kwargs["env"]["VITE_API_URL"] == ""
@@ -120,3 +122,36 @@ def test_wait_for_port_stops_when_vite_exits() -> None:
     with mock.patch.object(gui_cmd.socket, "create_connection") as connect:
         assert not gui_cmd._wait_for_port(process, "127.0.0.1", 5173)
     connect.assert_not_called()
+
+
+def test_wait_for_api_returns_once_the_server_answers(monkeypatch) -> None:
+    health = mock.Mock(side_effect=[False, False, True])
+    monkeypatch.setattr(gui_cmd, "_api_healthy", health)
+    monkeypatch.setattr(gui_cmd, "_daemon_pid_alive", lambda port: True)
+    monkeypatch.setattr(gui_cmd.time, "sleep", lambda seconds: None)
+
+    assert gui_cmd._wait_for_api(8123)
+    assert health.call_count == 3
+    health.assert_called_with(8123, timeout=1.0)
+
+
+def test_wait_for_api_stops_when_the_daemon_exits(monkeypatch) -> None:
+    monkeypatch.setattr(gui_cmd, "_api_healthy", lambda port, timeout: False)
+    alive = mock.Mock(return_value=False)
+    monkeypatch.setattr(gui_cmd, "_daemon_pid_alive", alive)
+    sleep = mock.Mock()
+    monkeypatch.setattr(gui_cmd.time, "sleep", sleep)
+
+    assert not gui_cmd._wait_for_api(8123)
+    alive.assert_called_once_with(8123)
+    sleep.assert_not_called()
+
+
+def test_wait_for_api_gives_up_after_the_timeout(monkeypatch) -> None:
+    clock = iter([0.0, 0.0, 1.0, 2.0, 3.0])
+    monkeypatch.setattr(gui_cmd.time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(gui_cmd, "_api_healthy", lambda port, timeout: False)
+    monkeypatch.setattr(gui_cmd, "_daemon_pid_alive", lambda port: True)
+    monkeypatch.setattr(gui_cmd.time, "sleep", lambda seconds: None)
+
+    assert not gui_cmd._wait_for_api(8123, timeout=2.5)

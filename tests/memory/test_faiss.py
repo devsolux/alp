@@ -38,6 +38,10 @@ class _FakeEmbedder(Embedder):
     def dim(self) -> int:
         return 64
 
+    @property
+    def model_version(self) -> str:
+        return "fake:hash-64"
+
 
 # ------------------------------------------------------------------
 # Helpers

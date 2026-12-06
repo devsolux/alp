@@ -6,7 +6,9 @@ serve` prints. It has three areas:
 - **Sidebar** (left). It shows the model in use and where it runs, then the main sections
   (Chat, Agents, Data Sources, Dashboard, Logs). Below those are your chats grouped by date,
   and at the bottom Get Started and Settings. Hide it with the panel button at its top. In a
-  narrow window it starts hidden and floats over the chat.
+  narrow window it starts hidden and floats over the chat. Get Started opens with ALP's
+  version, what ALP is and links to the repository and the changelog, then whether the server
+  answers, how many models are on and **Start Chatting**.
 - **Chat** (centre). Type in the composer at the bottom. Each answer ends with Copy, Read
   Aloud (when voice output is on) and a line showing the engine, model, time and tokens. Click
   that line for the full trace.
@@ -17,7 +19,7 @@ serve` prints. It has three areas:
 
 The first time the desktop app opens, it asks where models should run. Nothing is installed,
 started or downloaded until you confirm a choice, and you can change it later in Settings →
-Models → Inference source.
+Models → Startup source.
 
 - **Local Ollama** runs models on this computer and keeps everything on it. The app first looks
   for Ollama. If it isn't installed, choose **Download Ollama**
@@ -65,23 +67,77 @@ The progress screen shows each step. If a step fails, it says why in your langua
 **Try Again** (and **Download Ollama** when Ollama is missing) and keeps the full error under
 **Technical details**.
 
-Settings → Models → Inference source changes the choice later, with the same lists:
+## Models in Settings
 
-- **Bundled Ollama**: pick the model from the downloaded and recommended ones. Without a
-  choice, the desktop app picks the model for this computer's memory.
-- **Custom OpenAI-compatible server**: **Load Models** asks the server for its models.
-- **Cloud provider**: once the provider's key is saved under API Keys, ALP loads its current
-  models. If the provider can't be asked, the list shows ALP's suggestions.
+ALP uses every model source at the same time: Ollama, each OpenAI-compatible server it finds
+and every cloud provider with a key. Settings → Models decides which of their models chat,
+agents, the model picker and setup offer.
 
-Every list has **Other model…** for an ID that isn't listed. A change applies after you
-restart ALP.
+- **Active models** counts the models that are on. Until you turn a model on or off, the
+  models the ALP server lists itself are on (local engines, your servers and the model ALP
+  started with), and cloud catalogs stay off. **Use Defaults** goes back to that.
+- **Startup source** (desktop app) is the source and model ALP starts with, with the same
+  lists as first-run setup:
+  - **Bundled Ollama**: pick the model from the downloaded and recommended ones. Without a
+    choice, the desktop app picks the model for this computer's memory.
+  - **Custom OpenAI-compatible server**: pick the server type. ALP uses the address and key
+    set for it under Local Models, and **Load Models** asks that server for its models.
+  - **Cloud provider**: once the provider's key is saved under Cloud Providers, ALP loads its
+    current models. If the provider can't be asked, the list shows ALP's suggestions.
+
+  Every list has **Other model…** for an ID that isn't listed. A change applies after ALP
+  restarts; **Restart Now** does that.
+- **Local Models** has a group for Ollama and one for each OpenAI-compatible server type
+  (LM Studio, vLLM, SGLang, llama.cpp, MLX). Each group lists the models the ALP server found
+  on it, each with an on/off switch. In the desktop app a server's group also has its address
+  and optional API key: **Load Models** checks what the server offers at that address, and
+  **Save Address** writes it to `~/.alp/config.toml` (`[engine.<server>] host`), used after
+  ALP restarts. In the browser, set the address in that file. Models of other engines, such as
+  NVIDIA NIM or LiteLLM, appear under **Other**.
+- **Cloud Providers** has a group for Anthropic, OpenAI, Google Gemini, OpenRouter, DeepSeek,
+  MiniMax and Atlas Cloud. In the desktop app, paste the provider's key there; ALP keeps it in
+  the system keychain and turns on the provider's first model, so it is ready at once. In the
+  browser, the keys come from the ALP server's environment. Once a provider has a key, its
+  group lists the provider's own models (or ALP's suggestions when the provider can't be
+  asked), each with a switch. Long lists show the models that are on and the first few others,
+  with a search and **Show More Models**. A cloud model sends your messages to that provider.
+
+Settings → Tools holds the Tavily key for the web search tool.
+
+## Embeddings, memory and voice in Settings
+
+These settings live on the ALP server, in `~/.alp/config.toml`. Changes save as you make them
+and apply from the next message, so there is nothing to restart unless Settings says so.
+
+- **Embeddings** picks the Ollama model that lets ALP find memories and knowledge by meaning:
+  the recommended models first (each says how many languages it understands), then every other
+  embedding model Ollama has. **Status** says whether Ollama runs and has the model, with
+  **Download** when it doesn't. **Knowledge index** counts the passages the model has embedded.
+  After you switch models, the others are found by keyword until you choose **Re-embed**, which
+  shows its progress and can be stopped. The `dense`, `faiss` and `hybrid` memory backends pick
+  up a new model after ALP restarts.
+- **Memory** shows the memory backend and its entries. **Memory context** adds relevant
+  memories to each message; with it on, set how many are added, the minimum relevance and the
+  most tokens they may take up.
+- **Dictation** turns on the microphone button. Choose the speech engine (**Automatic** uses
+  Whisper on this device, then a cloud engine that has a key), the Whisper model and the
+  language you speak. Each engine shows what it still needs, such as a package on the server or
+  an API key.
+- **Spoken Replies** turns on the read-aloud button and automatic reading. Choose the voice
+  engine, then a voice: voices are grouped by language, and **Preview** plays a short sample
+  in the voice's language at the chosen **Speaking rate**. Kokoro runs on this device; OpenAI,
+  Cartesia and ElevenLabs send the reply text to their provider.
+
+Deepgram, Cartesia and ElevenLabs keys go in the row under their engine; the desktop app keeps
+them in the system keychain, the browser in the ALP server's credentials file. The OpenAI key
+comes from Settings → Models → Cloud Providers.
 
 ## Choosing a model
 
-Click the model at the top of the sidebar or press ⌘K. The picker has three tabs:
+Click the model at the top of the sidebar or press ⌘K. The picker has two tabs:
 
-- **Installed** lists your models and where each runs. The ALP server reports this for every
-  model, and the app shows it as is:
+- **Models** lists the models that are on in Settings → Models and where each runs. The ALP
+  server reports this for every model, and the app shows it as is:
   - **Local**: the model runs on this machine or your local network, on one of ALP's local
     engines such as Ollama, or on a self-hosted NVIDIA NIM.
   - **Cloud**: your messages go to a hosted provider, such as one reached through LiteLLM or
@@ -92,14 +148,11 @@ Click the model at the top of the sidebar or press ⌘K. The picker has three ta
   `.local` name. Any other host, including NVIDIA's default `integrate.api.nvidia.com`, is
   Cloud.
 
-  Use ↑ and ↓ to move and Return to choose. To delete a downloaded model, hover over it and
-  click the trash icon. ALP asks before it deletes anything.
-- **Download** fetches a model from the Ollama registry. The model then runs locally.
-- **Cloud** stores API keys for cloud providers (in the desktop app) and lists each connected
-  provider's models. For a provider whose key the ALP server has, the list is the provider's
-  own, fetched by the server and cached for 10 minutes; otherwise it is ALP's suggestions.
-  The first eight show, and the search field finds the rest. **Or enter any cloud model ID**
-  uses a model that isn't listed. A cloud model sends your messages to that provider.
+  Use ↑ and ↓ to move and Return to choose. To delete a model Ollama downloaded, hover over it
+  and click the trash icon. ALP asks before it deletes anything. **Manage Models…** opens
+  Settings → Models.
+- **Download** fetches a model from the Ollama registry. The model then runs locally and is
+  turned on.
 
 ## Keyboard shortcuts
 

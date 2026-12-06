@@ -4,20 +4,20 @@ import { ArrowUpRight, Loader2, CheckCircle2, XCircle, Cloud, Cpu, RefreshCw, Se
 import {
   getSetupStatus,
   getInferenceSource,
-  fetchModels,
   fetchRecommendedModel,
+  loadAvailableModels,
   resetInferenceSource,
   startBackend,
   type InferenceSource,
   type SetupStatus,
 } from '../lib/api';
 import { useAppStore } from '../lib/store';
-import { isEmbedOnlyModel } from '../lib/model-capabilities';
+import { activeModelList } from '../lib/active-models';
 import { cloudProviderOption, OLLAMA_DOWNLOAD_URL } from '@/lib/inference-sources';
 import type { Translate } from '@/lib/locale';
 import { InferenceRecoveryButton, InferenceSourceSetup, type InferenceSetupStep } from './InferenceSourceSetup';
 import { AppIcon } from '@/components/AppIcon';
-import { openAboutLink } from '@/components/AboutCard';
+import { openAboutLink } from '@/components/AboutHero';
 import { SetupLanguageSelect } from '@/components/LanguageSelect';
 
 const STEPS = [
@@ -224,7 +224,7 @@ export function SetupScreen({ onReady }: { onReady: () => void }) {
       // lose a race to a fast first message and Ollama 400s.
       try {
         const [models, rec, source] = await Promise.all([
-          fetchModels().catch(() => []),
+          loadAvailableModels().catch(() => []),
           fetchRecommendedModel().catch(() => ({ model: '', reason: '' })),
           getInferenceSource().catch(() => null),
         ]);
@@ -232,7 +232,7 @@ export function SetupScreen({ onReady }: { onReady: () => void }) {
         const hadSelection = !!store.selectedModel;
         store.setModels(models);
         store.setModelsLoading(false);
-        const chatModels = models.filter((m) => !isEmbedOnlyModel(m.id));
+        const chatModels = activeModelList(models, store.settings.activeModels);
         // A cloud setup names its model; the server lists it first.
         const configured = source?.kind === 'cloud' && source.model && chatModels.some((m) => m.id === source.model)
           ? source.model

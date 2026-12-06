@@ -1,13 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { LANGUAGES, translator, type Locale } from '@/lib/locale';
 import { CLOUD_PROVIDER_OPTIONS, QWEN_OLLAMA_MODELS } from '@/lib/inference-sources';
-import {
-  CATALOGUE_MODELS,
-  CLOUD_MODEL_NOTES,
-  CLOUD_PREVIEW_COUNT,
-  cloudModelNote,
-  visibleCloudModels,
-} from './CommandPalette';
+import { CATALOGUE_MODELS } from './CommandPalette';
+import { CLOUD_MODEL_NOTES, MODEL_PREVIEW_COUNT, cloudModelNote, visibleModels } from '@/lib/active-models';
 import { formatDownloadSize } from '@/lib/format';
 
 const locales = Object.keys(LANGUAGES) as Locale[];
@@ -62,9 +57,9 @@ describe('cloud model suggestions', () => {
   it('shows the first few models, or every match for a search', () => {
     const models = Array.from({ length: 20 }, (_, i) => `model-${i}`);
 
-    expect(visibleCloudModels(models, '', 'en')).toEqual(models.slice(0, CLOUD_PREVIEW_COUNT));
-    expect(visibleCloudModels(models, '  MODEL-1', 'en')).toEqual(['model-1', ...models.slice(10, 20)]);
-    expect(visibleCloudModels(models, 'none', 'en')).toEqual([]);
+    expect(visibleModels(models, '', 'en')).toEqual(models.slice(0, MODEL_PREVIEW_COUNT));
+    expect(visibleModels(models, '  MODEL-1', 'en')).toEqual(['model-1', ...models.slice(10, 20)]);
+    expect(visibleModels(models, 'none', 'en')).toEqual([]);
   });
 });
 

@@ -16,10 +16,12 @@ import {
   Keyboard,
   MessageSquare,
   ArrowRight,
+  SlidersHorizontal,
 } from 'lucide-react';
 import { isTauri, checkHealth } from '../lib/api';
-import { AppIcon } from '@/components/AppIcon';
+import { AboutHero } from '@/components/AboutHero';
 import { KeyboardShortcutList } from '@/components/KeyboardShortcutList';
+import { useActiveModels } from '@/hooks/useActiveModels';
 
 const GITHUB_BASE =
   'https://github.com/devsolux/alp/releases/latest/download';
@@ -179,31 +181,18 @@ function Section({
   );
 }
 
-function Hero({ title, children }: { title: string; children: React.ReactNode }) {
-  return (
-    <div className="mb-14 text-center">
-      <AppIcon size={64} className="mx-auto mb-5" />
-      <h1 className="mb-2 text-3xl font-bold text-fg">{title}</h1>
-      {children}
-    </div>
-  );
-}
+/** A secondary action beside the primary one. */
+const SECONDARY_ACTION_CLASS =
+  'inline-flex cursor-pointer items-center gap-2 rounded-xl border border-line bg-elevated px-5 py-3 text-sm font-medium text-fg transition-colors hover:bg-fill-1 motion-reduce:transition-none';
 
-function VersionBadge() {
-  const t = useTranslation();
-  return (
-    <span className="inline-block rounded-full bg-fill-2 px-2.5 py-1 font-mono text-xs text-fg-2">
-      {t('Version {1}', { 1: __APP_VERSION__ })}
-    </span>
-  );
-}
-
-// ---------------------------------------------------------------------------
-// Hosted view: visitor on a deployed website
-// ---------------------------------------------------------------------------
-function HostedView() {
+/**
+ * Whether the ALP server answers and how many models are on, with the way
+ * into chat. The hosted site and the desktop app both start here.
+ */
+function ReadyPanel() {
   const t = useTranslation();
   const navigate = useNavigate();
+  const activeModels = useActiveModels();
   const [healthy, setHealthy] = useState<boolean | null>(null);
 
   useEffect(() => {
@@ -211,34 +200,59 @@ function HostedView() {
   }, []);
 
   return (
-    <Hero title="ALP">
-      <p className="mx-auto mb-6 max-w-md text-sm leading-relaxed text-fg-2">
-        {t('Private AI that runs on your hardware. Chat, tools, agents, and energy profiling — no cloud required.')}
-      </p>
-
-      <div role="status">
+    <section
+      aria-labelledby="get-started-status"
+      className="mb-8 flex flex-col items-center rounded-xl border border-line bg-elevated px-6 py-8 text-center"
+    >
+      <h2 id="get-started-status" className="sr-only">{t('Status')}</h2>
+      <div role="status" className="flex flex-col items-center gap-1">
         {healthy === true && (
-          <div className="flex items-center justify-center gap-2 text-sm text-positive">
-            <CheckCircle2 size={16} aria-hidden="true" />
-            <span>{t('The server is running.')}</span>
-          </div>
+          <>
+            <span className="flex items-center gap-2 text-sm font-medium text-positive">
+              <CheckCircle2 size={16} aria-hidden="true" />
+              {t('The server is running.')}
+            </span>
+            <span className="text-xs text-fg-2">
+              {activeModels.length > 0
+                ? t.plural(activeModels.length, '{1} model is on.', '{1} models are on.')
+                : t('No models are turned on. Choose the models to use in Settings.')}
+            </span>
+          </>
         )}
         {healthy === false && (
-          <div className="mt-4 inline-flex items-center gap-2 rounded-lg bg-danger/10 px-4 py-2 text-sm text-danger">
+          <span className="rounded-lg bg-danger/10 px-4 py-2 text-sm text-danger">
             {t('The ALP server isn’t responding. If it’s still starting, wait a moment and reload this page.')}
-          </div>
+          </span>
         )}
-        {healthy === null && <div className="text-sm text-fg-2">{t('Checking the server…')}</div>}
+        {healthy === null && <span className="text-sm text-fg-2">{t('Checking the server…')}</span>}
       </div>
 
-      {healthy === true && (
-        <button type="button" onClick={() => navigate('/')} className={`mt-4 ${PRIMARY_ACTION_CLASS}`}>
-          <MessageSquare size={18} aria-hidden="true" />
-          {t('Start Chatting')}
-          <ArrowRight size={16} aria-hidden="true" className="rtl:-scale-x-100" />
+      <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
+        {healthy === true && (
+          <button type="button" onClick={() => navigate('/')} className={PRIMARY_ACTION_CLASS}>
+            <MessageSquare size={18} aria-hidden="true" />
+            {t('Start Chatting')}
+            <ArrowRight size={16} aria-hidden="true" className="rtl:-scale-x-100" />
+          </button>
+        )}
+        <button type="button" onClick={() => navigate('/settings#settings-models')} className={SECONDARY_ACTION_CLASS}>
+          <SlidersHorizontal size={16} aria-hidden="true" />
+          {t('Manage Models…')}
         </button>
-      )}
-    </Hero>
+      </div>
+    </section>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Hosted view: visitor on a deployed website
+// ---------------------------------------------------------------------------
+function HostedView() {
+  return (
+    <>
+      <AboutHero />
+      <ReadyPanel />
+    </>
   );
 }
 
@@ -247,30 +261,10 @@ function HostedView() {
 // ---------------------------------------------------------------------------
 function DesktopView() {
   const t = useTranslation();
-  const navigate = useNavigate();
-
   return (
     <>
-      <Hero title={t('ALP Desktop')}>
-        <p className="mx-auto mb-4 max-w-md text-sm leading-relaxed text-fg-2">
-          {t('Your local AI is ready. Everything runs on your device — no data leaves your machine.')}
-        </p>
-        <VersionBadge />
-      </Hero>
-
-      <div className="mb-8 rounded-xl border border-line bg-elevated p-6 text-center">
-        <div className="mb-2 flex items-center justify-center gap-2 text-positive">
-          <CheckCircle2 size={18} aria-hidden="true" />
-          <span className="text-sm font-medium">{t('All systems running')}</span>
-        </div>
-        <p className="mb-5 text-xs text-fg-2">{t('Ollama inference engine, API server, and AI model are active.')}</p>
-        <button type="button" onClick={() => navigate('/')} className={PRIMARY_ACTION_CLASS}>
-          <MessageSquare size={18} aria-hidden="true" />
-          {t('Start Chatting')}
-          <ArrowRight size={16} aria-hidden="true" className="rtl:-scale-x-100" />
-        </button>
-      </div>
-
+      <AboutHero />
+      <ReadyPanel />
       <div className="mb-8 flex flex-col gap-3">
         <Section icon={Keyboard} title={t('Keyboard Shortcuts')} defaultOpen>
           <KeyboardShortcutList desktop />
@@ -291,12 +285,7 @@ function SelfHostedView() {
 
   return (
     <>
-      <Hero title="ALP">
-        <p className="mx-auto mb-4 max-w-md text-sm leading-relaxed text-fg-2">
-          {t('Private AI that runs on your hardware. Chat, tools, agents, and energy profiling — no cloud required.')}
-        </p>
-        <VersionBadge />
-      </Hero>
+      <AboutHero />
 
       {/* Desktop Download */}
       <section aria-labelledby="get-started-desktop" className="mb-10">

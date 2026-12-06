@@ -11,28 +11,17 @@ from rich.progress import track
 from rich.table import Table
 
 from alp.core.config import load_config
-from alp.core.registry import MemoryRegistry
 from alp.tools.storage.chunking import ChunkConfig
+from alp.tools.storage.factory import create_memory_backend
 from alp.tools.storage.ingest import ingest_path
 
 
 def _get_backend(backend_key: str | None = None):
     """Instantiate the configured (or overridden) memory backend."""
-    config = load_config()
-    key = backend_key or config.tools.storage.default_backend
-
-    # Ensure backends are registered
-    import alp.tools.storage  # noqa: F401
-
-    if not MemoryRegistry.contains(key):
-        raise click.ClickException(
-            f"Memory backend '{key}' not found. "
-            f"Available: {', '.join(MemoryRegistry.keys())}"
-        )
-
-    if key == "sqlite":
-        return MemoryRegistry.create(key, db_path=config.tools.storage.db_path)
-    return MemoryRegistry.create(key)
+    try:
+        return create_memory_backend(load_config(), backend_key)
+    except KeyError as exc:
+        raise click.ClickException(str(exc.args[0])) from exc
 
 
 @click.group()

@@ -36,7 +36,6 @@ from alp.agents.research_loop import (
     DEFAULT_PLANNER_MODEL,
     ResearchAgent,
 )
-from alp.connectors.embeddings import OllamaEmbedder
 from alp.connectors.hybrid_search import HybridSearch
 from alp.connectors.store import KnowledgeStore
 from alp.core.config import DEFAULT_CONFIG_DIR, ALPConfig, load_config
@@ -44,6 +43,7 @@ from alp.core.types import TelemetryRecord
 from alp.engine._base import InferenceEngine
 from alp.engine._discovery import get_engine
 from alp.telemetry.store import TelemetryStore
+from alp.tools.storage.embeddings import available_embedder
 
 logger = logging.getLogger(__name__)
 
@@ -416,12 +416,11 @@ async def _stream_research(
         # is cheap (SQLite open + HTTP keepalive) and avoids state leaks
         # between concurrent requests.
         store = KnowledgeStore()
-        embedder = OllamaEmbedder()
-        if not embedder.is_available():
+        embedder = available_embedder(config)
+        if embedder is None:
             logger.warning(
-                "research: Ollama embedder unavailable; BM25-only retrieval."
+                "research: embedding model unavailable; BM25-only retrieval."
             )
-            embedder = None
 
         agent = ResearchAgent(
             engine=engine,

@@ -63,3 +63,51 @@ describe('setModels', () => {
     expect(useAppStore.getState().selectedModel).toBe('qwen3.5:4b');
   });
 });
+
+describe('active models', () => {
+  const cloud = (id: string, provider: string): ModelInfo => ({ ...model(id), location: 'cloud', provider });
+
+  it('offers the server’s own models until models are chosen', async () => {
+    const { useAppStore } = await import('./store');
+
+    useAppStore.getState().setModels([model('qwen3.5:4b'), cloud('claude-opus-5-5', 'anthropic')]);
+
+    expect(useAppStore.getState().settings.activeModels).toBeNull();
+    expect(useAppStore.getState().selectedModel).toBe('qwen3.5:4b');
+  });
+
+  it('moves the chat to an active model when its model is turned off', async () => {
+    const { useAppStore } = await import('./store');
+    const store = useAppStore.getState();
+    store.setModels([model('qwen3.5:4b'), cloud('claude-opus-5-5', 'anthropic')]);
+    store.setSelectedModel('qwen3.5:4b');
+
+    store.updateSettings({ activeModels: ['claude-opus-5-5'] });
+
+    expect(useAppStore.getState().selectedModel).toBe('claude-opus-5-5');
+    expect(JSON.parse(localStorage.getItem('alp-settings')!).activeModels).toEqual(['claude-opus-5-5']);
+  });
+
+  it('keeps the chat’s model while it stays active', async () => {
+    const { useAppStore } = await import('./store');
+    const store = useAppStore.getState();
+    store.setModels([model('qwen3.5:4b'), model('qwen3.5:9b')]);
+    store.setSelectedModel('qwen3.5:9b');
+
+    store.updateSettings({ activeModels: ['qwen3.5:4b', 'qwen3.5:9b'] });
+    store.updateSettings({ temperature: 0.2 });
+
+    expect(useAppStore.getState().selectedModel).toBe('qwen3.5:9b');
+  });
+
+  it('reads only a list of model ids from storage', async () => {
+    localStorage.setItem('alp-settings', JSON.stringify({ activeModels: ['a', 7, '', 'a', 'b'] }));
+    const { useAppStore } = await import('./store');
+    expect(useAppStore.getState().settings.activeModels).toEqual(['a', 'b']);
+
+    vi.resetModules();
+    localStorage.setItem('alp-settings', JSON.stringify({ activeModels: 'a' }));
+    const fresh = await import('./store');
+    expect(fresh.useAppStore.getState().settings.activeModels).toBeNull();
+  });
+});

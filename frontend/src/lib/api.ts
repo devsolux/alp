@@ -1,4 +1,5 @@
 import type { ModelInfo, ServerInfo, UsageData } from '../types';
+import { mergeAvailableModels, type CloudCatalog } from './active-models';
 import { serializeToolCallArguments } from './tool-call';
 import { timeZoneHeaders } from './timezone';
 import { readSseStream } from '@/lib/sse-parser';
@@ -324,25 +325,29 @@ export async function fetchModels(): Promise<ModelInfo[]> {
   return data.data || [];
 }
 
-/** One cloud provider's models, from `GET /v1/cloud/models`. */
-export interface CloudProviderModels {
-  id: string;
-  name: string;
-  key_configured: boolean;
-  /** `live` when the provider listed them with the configured key, `builtin` otherwise. */
-  source: 'live' | 'builtin';
-  models: string[];
-}
-
 /**
  * Each cloud provider's models: live from the provider when the server has
- * its key, the built-in list otherwise. `refresh` asks the providers again.
+ * its key, the built-in list otherwise (`source` says which). `refresh` asks
+ * the providers again.
  */
-export async function fetchCloudModels(refresh = false): Promise<CloudProviderModels[]> {
+export async function fetchCloudModels(refresh = false): Promise<CloudCatalog[]> {
   const res = await apiFetch(`/v1/cloud/models${refresh ? '?refresh=true' : ''}`);
   if (!res.ok) throw new Error(`Failed to fetch cloud models: ${res.status}`);
   const data = await res.json();
   return Array.isArray(data?.providers) ? data.providers : [];
+}
+
+/**
+ * Every model the server can run now: its own list, then the catalog of each
+ * cloud provider it has a key for. A server without the cloud catalog still
+ * yields its own list; a failed `/v1/models` is an error.
+ */
+export async function loadAvailableModels(refresh = false): Promise<ModelInfo[]> {
+  const [server, catalogs] = await Promise.all([
+    fetchModels(),
+    fetchCloudModels(refresh).catch((): CloudCatalog[] => []),
+  ]);
+  return mergeAvailableModels(server, catalogs);
 }
 
 export async function fetchRecommendedModel(): Promise<{ model: string; reason: string }> {
@@ -619,6 +624,225 @@ export async function fetchSpeechHealth(): Promise<SpeechHealth> {
   }
   const res = await apiFetch(`/v1/speech/health`);
   if (!res.ok) return { available: false };
+  return res.json();
+}
+
+// ---------------------------------------------------------------------------
+// Server settings (`/v1/settings`): written to config.toml and applied live
+// ---------------------------------------------------------------------------
+
+/** The settings `PATCH /v1/settings` accepts, by their config.toml key. */
+export interface ServerSettings {
+  'tools.storage.embedding_model': string;
+  'agent.context_from_memory': boolean;
+  'tools.storage.context_top_k': number;
+  'tools.storage.context_min_score': number;
+  'tools.storage.context_max_tokens': number;
+  'speech.backend': string;
+  'speech.model': string;
+  'speech.language': string;
+  'speech.tts_backend': string;
+  'speech.voice_id': string;
+  'speech.voice_speed': number;
+}
+
+export interface ServerSettingsUpdate {
+  values: ServerSettings;
+  changed: (keyof ServerSettings)[];
+  /** Keys the running server applies only after a restart. */
+  restart_required: (keyof ServerSettings)[];
+}
+
+/** A rejected settings change. `fields` holds the server's reason for each key. */
+export class SettingsError extends Error {
+  fields: Partial<Record<keyof ServerSettings, string>>;
+
+  constructor(message: string, fields: Partial<Record<keyof ServerSettings, string>> = {}) {
+    super(message);
+    this.name = 'SettingsError';
+    this.fields = fields;
+  }
+}
+
+/** The server's `detail` text, or `fallback` when the body has none. */
+async function errorDetail(res: Response, fallback: string): Promise<string> {
+  try {
+    const body = await res.json();
+    if (typeof body?.detail === 'string' && body.detail) return body.detail;
+  } catch {
+    // Not JSON: use the fallback below.
+  }
+  return `${fallback} (HTTP ${res.status})`;
+}
+
+async function settingsRequest(path: string, init?: RequestInit): Promise<Response> {
+  try {
+    return await apiFetch(path, init);
+  } catch {
+    throw new Error('Could not reach the ALP API. Check the server status and API URL, then retry.');
+  }
+}
+
+export async function fetchServerSettings(): Promise<ServerSettings> {
+  const res = await settingsRequest('/v1/settings');
+  if (!res.ok) throw new Error(await errorDetail(res, 'Settings request failed'));
+  const body = await res.json();
+  return body.values;
+}
+
+export async function saveServerSettings(values: Partial<ServerSettings>): Promise<ServerSettingsUpdate> {
+  const res = await settingsRequest('/v1/settings', {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ values }),
+  });
+  if (res.status === 422) {
+    let fields: Record<string, string> = {};
+    let message = '';
+    try {
+      const body = await res.json();
+      if (typeof body?.detail === 'string') message = body.detail;
+      else if (body?.detail?.errors && typeof body.detail.errors === 'object') fields = body.detail.errors;
+    } catch {
+      // Keep the generic message.
+    }
+    const reasons = Object.entries(fields).map(([key, reason]) => `${key} ${reason}`);
+    throw new SettingsError(message || reasons.join('; ') || 'The server rejected this setting.', fields);
+  }
+  if (!res.ok) throw new Error(await errorDetail(res, 'Couldn’t save the setting'));
+  return res.json();
+}
+
+export interface EmbeddingModelOption {
+  name: string;
+  installed: boolean;
+  recommended: boolean;
+  dimensions: number | null;
+  multilingual: boolean | null;
+  /** Download size in bytes, for downloaded models. */
+  size: number | null;
+}
+
+export interface EmbeddingCoverage {
+  /** Passages with text to embed. */
+  total: number;
+  /** Embedded by the current model: searched by meaning. */
+  current: number;
+  /** Embedded by another model: searched by keyword until re-embedded. */
+  stale: number;
+  /** Never embedded: searched by keyword. */
+  missing: number;
+}
+
+export interface ReindexProgress {
+  state: 'idle' | 'running' | 'complete' | 'failed' | 'cancelled';
+  model_version: string;
+  done: number;
+  total: number;
+  error: string;
+  started_at: number | null;
+  finished_at: number | null;
+}
+
+export interface EmbeddingStatus {
+  model: string;
+  model_version: string;
+  /** The Ollama server that embeds. */
+  host: string;
+  ollama_running: boolean;
+  /** Whether Ollama has the configured model downloaded. */
+  installed: boolean;
+  models: EmbeddingModelOption[];
+  coverage: EmbeddingCoverage;
+  reindex: ReindexProgress;
+}
+
+export async function fetchEmbeddingStatus(): Promise<EmbeddingStatus> {
+  const res = await settingsRequest('/v1/settings/embeddings');
+  if (!res.ok) throw new Error(await errorDetail(res, 'Embedding status request failed'));
+  return res.json();
+}
+
+export async function startReindex(): Promise<ReindexProgress> {
+  const res = await settingsRequest('/v1/settings/embeddings/reindex', { method: 'POST' });
+  if (!res.ok) throw new Error(await errorDetail(res, 'Couldn’t start re-embedding'));
+  return res.json();
+}
+
+export async function cancelReindex(): Promise<ReindexProgress> {
+  const res = await settingsRequest('/v1/settings/embeddings/reindex', { method: 'DELETE' });
+  if (!res.ok) throw new Error(await errorDetail(res, 'Couldn’t stop re-embedding'));
+  return res.json();
+}
+
+export interface SpeechEngineInfo {
+  id: string;
+  name: string;
+  local: boolean;
+  /** What the engine lacks: its Python package, its API key, or nothing. */
+  missing: '' | 'package' | 'key';
+  /** The environment variable a cloud engine reads its key from. */
+  key_name: string;
+}
+
+export interface WhisperModelInfo {
+  name: string;
+  size_mb: number;
+}
+
+export interface SpeechSettings {
+  stt: {
+    engine: string;
+    model: string;
+    language: string;
+    /** The engine transcribing now, or null when none could start. */
+    active: string | null;
+    loading: boolean;
+    error: string;
+    engines: SpeechEngineInfo[];
+    models: WhisperModelInfo[];
+  };
+  tts: {
+    engine: string;
+    voice_id: string;
+    speed: number;
+    /** The engine speaking now, or null before the first spoken reply. */
+    active: string | null;
+    engines: SpeechEngineInfo[];
+  };
+}
+
+export interface VoiceOption {
+  id: string;
+  name: string;
+  /** BCP 47 tag, empty when the provider doesn't say. */
+  language: string;
+  gender: '' | 'female' | 'male';
+}
+
+export interface VoiceList {
+  engine: string;
+  missing: SpeechEngineInfo['missing'];
+  selected: string;
+  voices: VoiceOption[];
+}
+
+export async function fetchSpeechSettings(): Promise<SpeechSettings> {
+  const res = await settingsRequest('/v1/settings/speech');
+  if (!res.ok) throw new Error(await errorDetail(res, 'Speech settings request failed'));
+  return res.json();
+}
+
+/** Makes the server pick up changed speech keys: voice output and dictation restart. */
+export async function reloadSpeech(): Promise<SpeechSettings> {
+  const res = await settingsRequest('/v1/settings/speech/reload', { method: 'POST' });
+  if (!res.ok) throw new Error(await errorDetail(res, 'Couldn’t reload speech'));
+  return res.json();
+}
+
+export async function fetchVoices(engine: string): Promise<VoiceList> {
+  const res = await settingsRequest(`/v1/settings/speech/voices?engine=${encodeURIComponent(engine)}`);
+  if (!res.ok) throw new Error(await errorDetail(res, 'Voice list request failed'));
   return res.json();
 }
 
@@ -1180,22 +1404,6 @@ export interface MemoryStats {
   [key: string]: unknown;
 }
 
-/** The memory settings the server runs with, from `GET /v1/memory/config`.
- *  `config.toml` sets them (`[agent]` and `[tools.storage]`); the API only
- *  reports them. */
-export interface MemoryConfig {
-  /** The backend in use, or `[tools.storage].default_backend` when none runs. */
-  backend_type: string;
-  // False, with the cause in `detail`, when the native `alp_rust` extension
-  // is missing, so the UI can show the real cause instead of a healthy config.
-  available: boolean;
-  detail: string | null;
-  context_from_memory: boolean;
-  context_top_k: number;
-  context_min_score: number;
-  context_max_tokens: number;
-}
-
 /**
  * Extract the server's `detail` message from a failed JSON response so the UI
  * surfaces the real cause (e.g. "alp_rust extension is not installed")
@@ -1252,20 +1460,6 @@ export async function indexMemoryPath(path: string): Promise<{ chunks_indexed: n
     body: JSON.stringify({ path }),
   });
   if (!res.ok) throw new Error(await memoryErrorDetail(res, 'Failed to index path'));
-  return res.json();
-}
-
-export async function getMemoryConfig(): Promise<MemoryConfig> {
-  let res: Response;
-  try {
-    res = await apiFetch(`/v1/memory/config`);
-  } catch {
-    throw new Error('Could not reach the ALP API. Check the server status and API URL, then retry.');
-  }
-  if (!res.ok) {
-    const detail = await memoryErrorDetail(res, 'Memory settings request failed');
-    throw new Error(`${detail} (HTTP ${res.status})`);
-  }
   return res.json();
 }
 
@@ -1447,6 +1641,38 @@ export async function checkInferenceEndpoint(
     return await invoke<EndpointCheck>('check_inference_endpoint', { host, model: model || null, apiKey: apiKey ?? null });
   } catch (e: any) {
     throw new Error(e?.message ?? e ?? 'Could not check the server');
+  }
+}
+
+/** One OpenAI-compatible server type and its address in config.toml; null is its default address. */
+export interface ServerHost {
+  engine: string;
+  host: string | null;
+}
+
+/** The address config.toml sets for each OpenAI-compatible server type. Desktop only. */
+export async function getServerHosts(): Promise<ServerHost[]> {
+  if (!isTauri()) return [];
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    return await invoke<ServerHost[]>('get_server_hosts');
+  } catch (e: any) {
+    throw new Error(e?.message ?? e ?? 'Could not read the server addresses');
+  }
+}
+
+/**
+ * Saves the address of one OpenAI-compatible server type, or with an empty
+ * `host` goes back to its default address. Resolves to the saved address.
+ * Applies after ALP restarts. Desktop only.
+ */
+export async function setServerHost(engine: string, host: string): Promise<string | null> {
+  if (!isTauri()) throw new Error('Server addresses are configurable in the desktop app only.');
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    return await invoke<string | null>('set_server_host', { engine, host: host.trim() || null });
+  } catch (e: any) {
+    throw new Error(e?.message ?? e ?? 'Could not save the server address');
   }
 }
 

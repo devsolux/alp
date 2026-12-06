@@ -176,7 +176,7 @@ def test_kokoro_available_voices_includes_mandarin_and_english():
     English voices."""
     from alp.speech.kokoro_tts import KokoroTTSBackend
 
-    voices = KokoroTTSBackend().available_voices()
+    voices = {voice.id for voice in KokoroTTSBackend().available_voices()}
     # New Mandarin coverage (the focus of this change)
     for v in ("zf_xiaoxiao", "zf_xiaoyi", "zm_yunxi", "zm_yunjian"):
         assert v in voices, f"Mandarin voice {v} missing from catalog"

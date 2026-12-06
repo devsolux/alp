@@ -28,8 +28,9 @@ from typing import Any
 
 # numpy imported lazily inside _vector_recall (see embeddings.py) so importing
 # this module never forces numpy at load time (#404, #309).
-from alp.connectors.embeddings import OllamaEmbedder, decode_embedding
+from alp.connectors.embeddings import decode_embedding, embed_text
 from alp.connectors.store import KnowledgeStore
+from alp.tools.storage.embeddings import Embedder
 
 logger = logging.getLogger(__name__)
 
@@ -305,7 +306,7 @@ class HybridSearch:
     def __init__(
         self,
         store: KnowledgeStore,
-        embedder: OllamaEmbedder | None = None,
+        embedder: Embedder | None = None,
         *,
         bm25_weight: float = 0.5,
         vector_weight: float = 0.5,
@@ -407,13 +408,18 @@ class HybridSearch:
     def _vector_recall(
         self, query: str, filter_sql: str, filter_params: list[Any]
     ) -> list[tuple[str, float]]:
-        """Return ``[(chunk_id, cosine_score), ...]`` from a brute-force scan."""
+        """Return ``[(chunk_id, cosine_score), ...]`` from a brute-force scan.
+
+        Only chunks embedded by the query's model are compared: vectors from
+        two models live in different spaces even when their sizes match, so a
+        changed ``embedding_model`` leaves older chunks to the BM25 leg until
+        they are re-embedded.
+        """
         if self._embedder is None:
             return []
         import numpy as np
 
-        q_blob = self._embedder.embed(query)
-        q_vec = decode_embedding(q_blob)
+        q_vec = decode_embedding(embed_text(self._embedder, query))
         if q_vec is None or q_vec.size == 0:
             return []
         q_norm = float(np.linalg.norm(q_vec))
@@ -424,9 +430,13 @@ class HybridSearch:
         sql = f"""
             SELECT id, embedding
             FROM knowledge_chunks
-            WHERE embedding IS NOT NULL AND {filter_sql}
+            WHERE embedding IS NOT NULL
+              AND embedding_model_version = ?
+              AND {filter_sql}
         """
-        rows = self._store._conn.execute(sql, filter_params).fetchall()
+        rows = self._store._conn.execute(
+            sql, [self._embedder.model_version, *filter_params]
+        ).fetchall()
         if not rows:
             return []
 

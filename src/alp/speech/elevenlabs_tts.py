@@ -16,7 +16,7 @@ from typing import Any
 import httpx
 
 from alp.core.registry import TTSRegistry
-from alp.speech.tts import TTSBackend, TTSResult
+from alp.speech.tts import TTSBackend, TTSResult, VoiceInfo
 
 _ELEVENLABS_API_BASE = "https://api.elevenlabs.io/v1"
 
@@ -75,7 +75,23 @@ def _request[ResponseT](
         ) from None
 
 
-def _voice_ids(response: httpx.Response) -> list[str]:
+def _text(value: object) -> str:
+    return value if isinstance(value, str) else ""
+
+
+def _voice_language(voice: dict[str, Any]) -> str:
+    verified = voice.get("verified_languages")
+    if isinstance(verified, list):
+        for entry in verified:
+            if isinstance(entry, dict) and _text(entry.get("locale")):
+                return _text(entry.get("locale"))
+            if isinstance(entry, dict) and _text(entry.get("language")):
+                return _text(entry.get("language"))
+    labels = voice.get("labels")
+    return _text(labels.get("language")) if isinstance(labels, dict) else ""
+
+
+def _voices(response: httpx.Response) -> list[VoiceInfo]:
     payload = response.json()
     voices = payload.get("voices", []) if isinstance(payload, dict) else None
     if not isinstance(voices, list) or any(
@@ -83,7 +99,19 @@ def _voice_ids(response: httpx.Response) -> list[str]:
         for voice in voices
     ):
         raise ValueError("Invalid voice list")
-    return [voice["voice_id"] for voice in voices]
+    result: list[VoiceInfo] = []
+    for voice in voices:
+        labels = voice.get("labels")
+        gender = _text(labels.get("gender")).lower() if isinstance(labels, dict) else ""
+        result.append(
+            VoiceInfo(
+                id=voice["voice_id"],
+                name=_text(voice.get("name")) or voice["voice_id"],
+                language=_voice_language(voice),
+                gender=gender if gender in {"female", "male"} else "",
+            )
+        )
+    return result
 
 
 def _pcm_to_wav(pcm: bytes, sample_rate: int = _PCM_SAMPLE_RATE) -> bytes:
@@ -178,14 +206,14 @@ class ElevenLabsTTSBackend(TTSBackend):
             metadata={"backend": "elevenlabs", "model": self._model},
         )
 
-    def available_voices(self) -> list[str]:
+    def available_voices(self) -> list[VoiceInfo]:
         if not self._api_key:
             return []
         return _request(
             httpx.get,
             "/voices",
             self._api_key,
-            _voice_ids,
+            _voices,
             timeout=30.0,
         )
 

@@ -52,9 +52,10 @@ def test_openai_fallback_gets_a_voice_openai_accepts():
     from alp.speech.openai_tts import OpenAITTSBackend
 
     voice_id, _ = _session().voice_for_backend(_Backend("openai_tts"))
-    assert voice_id in OpenAITTSBackend.__dict__["available_voices"](
+    voices = OpenAITTSBackend.__dict__["available_voices"](
         OpenAITTSBackend.__new__(OpenAITTSBackend)
     )
+    assert voice_id in {voice.id for voice in voices}
 
 
 def test_cartesia_voice_routes_back_to_cartesia_only():

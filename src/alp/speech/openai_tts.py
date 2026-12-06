@@ -7,9 +7,22 @@ import os
 import httpx
 
 from alp.core.registry import TTSRegistry
-from alp.speech.tts import TTSBackend, TTSResult
+from alp.speech.tts import TTSBackend, TTSResult, VoiceInfo
 
 _OPENAI_TTS_URL = "https://api.openai.com/v1/audio/speech"
+
+# Voices the ``tts-1`` and ``tts-1-hd`` models accept.
+OPENAI_VOICES: tuple[str, ...] = (
+    "alloy",
+    "ash",
+    "coral",
+    "echo",
+    "fable",
+    "nova",
+    "onyx",
+    "sage",
+    "shimmer",
+)
 
 
 def _openai_tts_request(
@@ -74,8 +87,8 @@ class OpenAITTSBackend(TTSBackend):
             metadata={"backend": "openai_tts", "model": self._model},
         )
 
-    def available_voices(self) -> list[str]:
-        return ["alloy", "echo", "fable", "onyx", "nova", "shimmer"]
+    def available_voices(self) -> list[VoiceInfo]:
+        return [VoiceInfo(id=voice, name=voice.title()) for voice in OPENAI_VOICES]
 
     def health(self) -> bool:
         return bool(self._api_key)

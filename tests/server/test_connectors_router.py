@@ -25,7 +25,7 @@ def _no_embedder():
     """
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(
-            "alp.connectors.embeddings.OllamaEmbedder.is_available",
+            "alp.tools.storage.embeddings.OllamaEmbedder.is_available",
             lambda self: False,
         )
         yield

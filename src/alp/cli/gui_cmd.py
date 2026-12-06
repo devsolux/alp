@@ -40,6 +40,13 @@ _API_POLL_SECONDS = 5.0
 # GUI — a worse bug than the dead-backend one this watch exists to catch.
 _API_FAILURES_BEFORE_DOWN = 3
 
+# How long a freshly launched API server may take to answer /health. `alp
+# start` returns once the daemon is launched, while engine discovery and model
+# loading are still running. Starting Vite before the API answers makes every
+# early browser request fail in the dev proxy.
+_API_START_TIMEOUT = 120.0
+_API_START_POLL_SECONDS = 0.5
+
 
 def _frontend_dir() -> Path | None:
     """Find the source checkout's frontend directory."""
@@ -409,6 +416,23 @@ def _daemon_pid_alive(port: int, *, require_ready: bool = False) -> bool:
         return _read_pid_unlocked() == state["pid"]
 
 
+def _wait_for_api(port: int, timeout: float = _API_START_TIMEOUT) -> bool:
+    """Wait until the API server launched on *port* answers /health.
+
+    Returns False when the daemon exits before it answers or *timeout*
+    passes. The daemon's own bookkeeping tells an exited launch from one that
+    is still loading, so a dead server fails fast instead of after *timeout*.
+    """
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if _api_healthy(port, timeout=1.0):
+            return True
+        if not _daemon_pid_alive(port):
+            return False
+        time.sleep(_API_START_POLL_SECONDS)
+    return False
+
+
 def _wait_for_port(
     process: subprocess.Popen[bytes],
     host: str,
@@ -525,6 +549,18 @@ def gui(frontend_port: int, api_port: int, no_server: bool, no_browser: bool) ->
         )
         if server.returncode != 0:
             raise click.ClickException("Could not start the ALP API server.")
+        with console.status("Waiting for the ALP API server to answer…"):
+            api_ready = _wait_for_api(api_port)
+        if not api_ready and not _daemon_pid_alive(api_port):
+            raise click.ClickException(
+                "The ALP API server stopped before it was ready. "
+                f"Check {DEFAULT_CONFIG_DIR / 'server.log'}, then run 'alp gui' again."
+            )
+        if not api_ready:
+            console.print(
+                "[yellow]The ALP API server is still starting. The web UI opens "
+                "now and connects when the server is ready.[/yellow]"
+            )
 
     env = os.environ.copy()
     # Let browser requests use Vite's same-origin proxy at any frontend port.

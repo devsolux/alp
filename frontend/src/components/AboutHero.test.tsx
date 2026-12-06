@@ -7,7 +7,7 @@ const toastError = vi.hoisted(() => vi.fn());
 vi.mock('@tauri-apps/plugin-shell', () => ({ open: shellOpen }));
 vi.mock('sonner', () => ({ toast: { error: toastError } }));
 
-import { AboutCard, CHANGELOG_URL, openAboutLink, REPOSITORY_URL } from './AboutCard';
+import { AboutHero, CHANGELOG_URL, openAboutLink, REPOSITORY_URL } from './AboutHero';
 import packageJson from '../../package.json';
 
 function click(href: string) {
@@ -22,17 +22,18 @@ afterEach(() => {
   toastError.mockReset();
 });
 
-describe('AboutCard', () => {
+describe('AboutHero', () => {
   it('shows the name, the release version and a short description', () => {
-    const html = renderToStaticMarkup(<AboutCard />);
+    const html = renderToStaticMarkup(<AboutHero />);
 
-    expect(html).toMatch(/<h3 id="about-alp-title"[^>]*>ALP<\/h3>/);
+    expect(html).toMatch(/<h1 [^>]*>ALP<\/h1>/);
+    expect(html.match(/<h1\b/g)).toHaveLength(1);
     expect(html).toContain(`>Version ${packageJson.version}</p>`);
     expect(html).toContain('Local-first AI agents.');
   });
 
   it('links to the repository and the changelog, outside the app', () => {
-    const html = renderToStaticMarkup(<AboutCard version="1.0.0" />);
+    const html = renderToStaticMarkup(<AboutHero version="1.0.0" />);
     const links = [...html.matchAll(/<a [^>]*>/g)].map((match) => match[0]);
 
     expect(links).toHaveLength(2);
@@ -46,8 +47,14 @@ describe('AboutCard', () => {
     expect(CHANGELOG_URL).toBe('https://github.com/devsolux/alp/blob/main/CHANGELOG.md');
   });
 
+  it('shows the page’s next step below the links', () => {
+    const html = renderToStaticMarkup(<AboutHero version="1.0.0"><p>next step</p></AboutHero>);
+
+    expect(html.indexOf('next step')).toBeGreaterThan(html.lastIndexOf('</ul>'));
+  });
+
   it('hides the decorative icons from assistive technology', () => {
-    const html = renderToStaticMarkup(<AboutCard version="1.0.0" />);
+    const html = renderToStaticMarkup(<AboutHero version="1.0.0" />);
 
     expect(html).toMatch(/<img [^>]*alt=""/);
     expect(html.match(/<svg [^>]*aria-hidden="true"/g)).toHaveLength(4);

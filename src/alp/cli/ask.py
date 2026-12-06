@@ -89,7 +89,6 @@ def _run_research(
     from rich.theme import Theme
 
     from alp.agents.research_loop import ResearchAgent
-    from alp.connectors.embeddings import OllamaEmbedder
     from alp.connectors.hybrid_search import HybridSearch
     from alp.connectors.store import KnowledgeStore
     from alp.engine.ollama import OllamaEngine
@@ -119,15 +118,16 @@ def _run_research(
         chunk_count,
     )
 
-    embedder = OllamaEmbedder()
-    embedder_available = embedder.is_available()
-    logger.debug("research: embedder available=%s", embedder_available)
-    if not embedder_available:
+    from alp.tools.storage.embeddings import available_embedder, embedder_from_config
+
+    embedder = available_embedder(config)
+    logger.debug("research: embedder available=%s", embedder is not None)
+    if embedder is None:
+        wanted = embedder_from_config(config).model
         console.print(
-            "[yellow]Ollama embedder unavailable — falling back to BM25-only "
-            "retrieval. Run `ollama pull nomic-embed-text` for hybrid scoring.[/yellow]"
+            "[yellow]Embedding model unavailable — falling back to keyword-only "
+            f"retrieval. Run `ollama pull {wanted}` for hybrid scoring.[/yellow]"
         )
-        embedder = None
 
     planner_model = _resolve_research_model(model_name, config)
     logger.debug("research: planner_model=%s", planner_model)
@@ -261,22 +261,9 @@ def _get_memory_backend(config):
     tool is the hallucination vector.
     """
     try:
-        import alp.tools.storage  # noqa: F401
-        from alp.core.registry import MemoryRegistry
+        from alp.tools.storage.factory import create_memory_backend
 
-        key = config.tools.storage.default_backend
-        if not MemoryRegistry.contains(key):
-            return None
-
-        if key == "sqlite":
-            backend = MemoryRegistry.create(
-                key,
-                db_path=config.tools.storage.db_path,
-            )
-        else:
-            backend = MemoryRegistry.create(key)
-
-        return backend
+        return create_memory_backend(config)
     except Exception as exc:
         logger.debug("Memory backend unavailable (optional): %s", exc)
         return None

@@ -115,6 +115,9 @@ class ModelObject(BaseModel):
     # model runs. "local" is this machine or the local network; "cloud" means
     # requests leave it for a hosted provider.
     location: Literal["local", "cloud"]
+    # ALP extension: the key of the engine that serves the model, such as
+    # "ollama", "lmstudio" or "cloud", when the server can tell.
+    engine: str | None = None
 
 
 class ModelListResponse(BaseModel):

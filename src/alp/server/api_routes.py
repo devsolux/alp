@@ -284,55 +284,6 @@ def memory_stats(request: Request):
         raise HTTPException(status_code=500, detail=str(exc))
 
 
-@memory_router.get("/config")
-async def memory_config(request: Request):
-    """Return current memory configuration.
-
-    Reports memory as *unavailable* (rather than falsely claiming
-    ``backend_type: sqlite``) when the native ``alp_rust`` extension is
-    missing, so the UI can show the real cause instead of a healthy-looking
-    config that backs a silent no-op (#502).
-    """
-    try:
-        config = getattr(request.app.state, "config", None)
-        if config is None:
-            from alp.core.config import load_config
-
-            config = load_config()
-        backend = getattr(request.app.state, "memory_backend", None)
-        available = True
-        detail: str | None = None
-        if backend is None:
-            from alp.tools.storage._stubs import MemoryBackendUnavailable
-
-            try:
-                from alp.tools.storage.sqlite import SQLiteMemory
-
-                backend = SQLiteMemory()
-            except MemoryBackendUnavailable as exc:
-                available = False
-                detail = str(exc)
-            except Exception:
-                # Benign: cannot construct a probe backend here, but the
-                # configured default is still what would be used.
-                pass
-        return {
-            "backend_type": (
-                backend.backend_id
-                if backend is not None
-                else config.tools.storage.default_backend
-            ),
-            "available": available,
-            "detail": detail,
-            "context_top_k": config.tools.storage.context_top_k,
-            "context_min_score": config.tools.storage.context_min_score,
-            "context_max_tokens": config.tools.storage.context_max_tokens,
-            "context_from_memory": config.agent.context_from_memory,
-        }
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc))
-
-
 @memory_router.post("/index")
 def memory_index(req: MemoryIndexRequest, request: Request):
     """Index files from a path into memory."""
@@ -1119,13 +1070,17 @@ async def _resolve_tts_backend(request: Request):
         task = asyncio.create_task(asyncio.to_thread(discover))
         app.state.tts_resolution_task = task
 
+    current = True
     try:
         backend = await asyncio.shield(task)
     finally:
-        if task.done() and getattr(app.state, "tts_resolution_task", None) is task:
+        # A settings change resets the resolution while it runs; its result
+        # then belongs to the old settings and is not cached.
+        current = getattr(app.state, "tts_resolution_task", None) is task
+        if task.done() and current:
             app.state.tts_resolution_task = None
 
-    if backend is not None:
+    if backend is not None and current:
         app.state.tts_backend = backend
         app.state.tts_resolved = True
     return backend
@@ -1146,9 +1101,27 @@ def _tts_voice_and_speed(request: Request, backend) -> tuple[str, float]:
 
     preferred, voice_id, speed = voice_preferences(config)
     active = getattr(backend, "backend_id", "")
-    if active and active != preferred:
+    if active and (active != preferred or not voice_id):
         voice_id = default_voice_for(active)
     return voice_id, speed
+
+
+def reset_tts_backend(app) -> None:
+    """Forget the resolved TTS backend so the next request resolves it again.
+
+    Called when the configured engine or its API key changes. A resolution
+    still running finishes in the background and is ignored.
+    """
+    old = getattr(app.state, "tts_backend", None)
+    app.state.tts_backend = None
+    app.state.tts_resolved = False
+    app.state.tts_resolution_task = None
+    close = getattr(old, "close", None)
+    if callable(close):
+        try:
+            close()
+        except Exception:  # noqa: BLE001 -- cleanup is best effort
+            logger.debug("Closing the previous TTS backend failed", exc_info=True)
 
 
 @speech_router.post("/synthesize")
@@ -1331,6 +1304,10 @@ def include_all_routes(app) -> None:
     app.include_router(speech_router)
     app.include_router(feedback_router)
     app.include_router(optimize_router)
+
+    from alp.server.settings_routes import router as settings_router  # noqa: PLC0415
+
+    app.include_router(settings_router)
 
     # Agent Manager routes (if available)
     try:

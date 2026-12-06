@@ -484,6 +484,55 @@ class KnowledgeStore(MemoryBackend):
         ).fetchall()
         return {row[0] or "" for row in rows}
 
+    def embedding_coverage(self, model_version: str) -> dict[str, int]:
+        """Count chunks by how *model_version* sees them.
+
+        ``current`` chunks carry a vector from that model and are searched by
+        meaning. ``stale`` chunks carry another model's vector and ``missing``
+        ones none; both are searched by keyword only until re-embedded. Blank
+        chunks have nothing to embed and are left out.
+        """
+        row = self._conn.execute(
+            "SELECT COUNT(*), "
+            "COALESCE(SUM(embedding IS NOT NULL AND embedding_model_version = ?), 0), "
+            "COALESCE(SUM(embedding IS NOT NULL AND embedding_model_version != ?), 0) "
+            "FROM knowledge_chunks WHERE TRIM(content) != ''",
+            (model_version, model_version),
+        ).fetchone()
+        total, current, stale = (int(value) for value in row)
+        return {
+            "total": total,
+            "current": current,
+            "stale": stale,
+            "missing": total - current - stale,
+        }
+
+    def chunks_to_embed(
+        self, model_version: str, *, after: int = 0, limit: int = 32
+    ) -> list[tuple[int, str, str]]:
+        """Up to *limit* ``(rowid, id, content)`` rows *model_version* has not embedded.
+
+        Rows come in ``rowid`` order after *after*, so a caller pages through
+        the table once even when some rows fail to embed.
+        """
+        rows = self._conn.execute(
+            "SELECT rowid, id, content FROM knowledge_chunks "
+            "WHERE rowid > ? AND TRIM(content) != '' "
+            "AND (embedding IS NULL OR embedding_model_version != ?) "
+            "ORDER BY rowid LIMIT ?",
+            (after, model_version, limit),
+        ).fetchall()
+        return [(int(row[0]), str(row[1]), str(row[2])) for row in rows]
+
+    def set_embeddings(self, rows: Iterable[tuple[str, bytes, str]]) -> None:
+        """Store ``(chunk_id, embedding, model_version)`` triples in one commit."""
+        self._conn.executemany(
+            "UPDATE knowledge_chunks SET embedding = ?, embedding_model_version = ? "
+            "WHERE id = ?",
+            [(blob, version, chunk_id) for chunk_id, blob, version in rows],
+        )
+        self._conn.commit()
+
     def delete(self, doc_id: str) -> bool:
         """Delete all chunks with the given *doc_id*. Returns True if any existed."""
         cur = self._conn.execute(

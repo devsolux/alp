@@ -434,12 +434,9 @@ class SystemBuilder:
 
     def _resolve_memory(self, config):
         try:
-            import alp.tools.storage  # noqa: F401 -- trigger registration
-            from alp.core.registry import MemoryRegistry
+            from alp.tools.storage.factory import create_memory_backend
 
-            key = config.tools.storage.default_backend
-            if MemoryRegistry.contains(key):
-                return MemoryRegistry.create(key, db_path=config.tools.storage.db_path)
+            return create_memory_backend(config)
         except Exception as exc:
             logger.warning("Failed to resolve memory backend: %s", exc)
         return None

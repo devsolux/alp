@@ -200,7 +200,6 @@ def test_serve_injects_memory_and_channel_backends_into_resolved_tools(
     pytest.importorskip("uvicorn")
 
     from alp.cli import cli
-    from alp.core.registry import MemoryRegistry
     from alp.system import ALPSystem
 
     serve_mod = importlib.import_module("alp.cli.serve")
@@ -229,9 +228,9 @@ def test_serve_injects_memory_and_channel_backends_into_resolved_tools(
 
     memory_backend = MagicMock(name="memory_backend")
     channel_backend = MagicMock(channel_id="test-channel")
-    monkeypatch.setattr(MemoryRegistry, "contains", MagicMock(return_value=True))
     monkeypatch.setattr(
-        MemoryRegistry, "create", MagicMock(return_value=memory_backend)
+        "alp.tools.storage.factory.create_memory_backend",
+        lambda config, key=None: memory_backend,
     )
     monkeypatch.setattr(serve_mod, "load_config", lambda *a, **k: config)
     monkeypatch.setattr(serve_mod, "inject_credentials", lambda: None)

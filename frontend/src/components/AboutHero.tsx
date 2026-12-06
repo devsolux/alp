@@ -1,5 +1,5 @@
 import { useTranslation } from '@/lib/i18n';
-import type { MouseEvent } from 'react';
+import type { MouseEvent, ReactNode } from 'react';
 import { ArrowUpRight, FolderGit2, ScrollText, type LucideIcon } from 'lucide-react';
 import { toast } from 'sonner';
 import { AppIcon } from '@/components/AppIcon';
@@ -32,22 +32,24 @@ export function openAboutLink(event: Pick<MouseEvent<HTMLAnchorElement>, 'preven
   });
 }
 
-export function AboutCard({ version = __APP_VERSION__ }: { version?: string }) {
+/**
+ * The top of Get Started: the app icon, name, version and what ALP is, with
+ * links to the repository and the changelog. `children` sits below it, for
+ * the page's status and next step.
+ */
+export function AboutHero({ version = __APP_VERSION__, children }: { version?: string; children?: ReactNode }) {
   const t = useTranslation();
   return (
-    <section
-      aria-labelledby="about-alp-title"
-      className="flex flex-col items-center rounded-xl border border-line bg-elevated px-6 py-10 text-center"
-    >
-      <AppIcon size={80} className="shadow-overlay" />
-      <h3 id="about-alp-title" className="mt-5 text-2xl font-semibold tracking-tight text-fg">
-        ALP
-      </h3>
-      <p className="mt-1 text-xs tabular-nums text-fg-2">{t('Version {1}', { 1: version })}</p>
-      <p className="mt-4 max-w-sm text-sm leading-relaxed text-pretty text-fg-2">
+    <header className="mb-10 flex flex-col items-center text-center">
+      <AppIcon size={88} className="shadow-overlay" />
+      <h1 className="mt-6 text-4xl font-semibold tracking-tight text-fg">ALP</h1>
+      <p className="mt-2 rounded-full bg-fill-2 px-2.5 py-1 font-mono text-xs tabular-nums text-fg-2">
+        {t('Version {1}', { 1: version })}
+      </p>
+      <p className="mt-5 max-w-md text-base leading-relaxed text-pretty text-fg-2">
         {t('Local-first AI agents. ALP runs agents on your own hardware and calls a cloud model only when you configure one.')}
       </p>
-      <ul className="mt-6 flex flex-wrap justify-center gap-2">
+      <ul aria-label={t('Links')} className="mt-6 flex flex-wrap justify-center gap-2">
         {LINKS.map(({ label, href, icon: Icon }) => (
           <li key={href}>
             <a
@@ -55,16 +57,17 @@ export function AboutCard({ version = __APP_VERSION__ }: { version?: string }) {
               target="_blank"
               rel="noopener noreferrer"
               onClick={openAboutLink}
-              className="inline-flex items-center gap-1.5 rounded-full border border-line bg-fill-1 px-4 py-2 text-sm font-medium text-fg transition-colors hover:bg-fill-2 motion-reduce:transition-none"
+              className="inline-flex items-center gap-1.5 rounded-full border border-line bg-elevated px-4 py-2 text-sm font-medium text-fg transition-colors hover:bg-fill-1 motion-reduce:transition-none"
             >
               <Icon aria-hidden="true" className="size-4 text-tint" />
               {t(label)}
-              <ArrowUpRight aria-hidden="true" className="size-3.5 text-fg-3" />
+              <ArrowUpRight aria-hidden="true" className="size-3.5 text-fg-3 rtl:-scale-x-100" />
               <span className="sr-only"> {t('(opens in your browser)')}</span>
             </a>
           </li>
         ))}
       </ul>
-    </section>
+      {children}
+    </header>
   );
 }

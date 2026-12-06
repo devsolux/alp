@@ -2252,6 +2252,10 @@ const MANAGED_CLOUD_KEY_NAMES: &[&str] = &[
     "MINIMAX_API_KEY",
     "DEEPSEEK_API_KEY",
     "TAVILY_API_KEY",
+    // Speech providers with their own key (Settings > Voice).
+    "DEEPGRAM_API_KEY",
+    "CARTESIA_API_KEY",
+    "ELEVENLABS_API_KEY",
 ];
 
 fn validate_cloud_key_name(key_name: &str) -> Result<(), String> {
@@ -2288,23 +2292,15 @@ fn engine_api_key_name(engine: &str) -> String {
     format!("{}_API_KEY", engine_name)
 }
 
+/// The keys ALP keeps in the keychain: each cloud provider's, the web search
+/// tool's, and one `<ENGINE>_API_KEY` per OpenAI-compatible server type, so
+/// several servers can each have their own key.
 fn managed_cloud_key_names() -> Vec<String> {
     let mut names: Vec<String> = MANAGED_CLOUD_KEY_NAMES
         .iter()
         .map(|name| (*name).to_string())
+        .chain(CUSTOM_ENGINES.iter().map(|engine| engine_api_key_name(engine)))
         .collect();
-
-    let cfg = read_inference_config();
-    if matches!(&cfg.kind, SourceKind::Custom) {
-        let engine = cfg
-            .engine
-            .unwrap_or_else(|| CUSTOM_FALLBACK_ENGINE.to_string());
-        let key_name = engine_api_key_name(&engine);
-        if validate_custom_engine(&engine).is_ok() && validate_cloud_key_name(&key_name).is_ok() {
-            names.push(key_name);
-        }
-    }
-
     names.sort();
     names.dedup();
     names
@@ -3351,20 +3347,133 @@ fn upsert_engine_host(existing: &str, engine: &str, host: &str) -> Result<String
     Ok(doc.to_string())
 }
 
+/// Remove `host` from `[engine.<engine>]` in a config.toml string, so
+/// `alp serve` goes back to that server's default address. Everything else is
+/// kept. Pure: string in, string out.
+fn remove_engine_host(existing: &str, engine: &str) -> Result<String, String> {
+    let mut doc = existing
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|e| format!("Invalid config.toml: {}", e))?;
+    if let Some(section) = doc
+        .get_mut("engine")
+        .and_then(|item| item.as_table_like_mut())
+        .and_then(|engines| engines.get_mut(engine))
+        .and_then(|item| item.as_table_like_mut())
+    {
+        section.remove("host");
+    }
+    Ok(doc.to_string())
+}
+
+/// One OpenAI-compatible server type and the address config.toml sets for
+/// it, or `None` for its default address.
+#[derive(serde::Serialize, Debug, PartialEq, Eq)]
+struct ServerHost {
+    engine: String,
+    host: Option<String>,
+}
+
+/// The `[engine.<key>] host` of each server type in a config.toml string. An
+/// unreadable file or a value that is not a string reads as the default.
+fn engine_hosts(existing: &str) -> Vec<ServerHost> {
+    let doc = existing.parse::<toml_edit::DocumentMut>().ok();
+    CUSTOM_ENGINES
+        .iter()
+        .map(|engine| ServerHost {
+            engine: (*engine).to_owned(),
+            host: doc
+                .as_ref()
+                .and_then(|doc| doc.get("engine"))
+                .and_then(|engines| engines.get(engine))
+                .and_then(|section| section.get("host"))
+                .and_then(|host| host.as_str())
+                .filter(|host| !host.is_empty())
+                .map(str::to_owned),
+        })
+        .collect()
+}
+
+/// The new config.toml text and the address saved for `engine`: a validated
+/// base URL, or `None` to go back to the default.
+fn server_host_update(
+    existing: &str,
+    engine: &str,
+    host: Option<&str>,
+) -> Result<(String, Option<String>), String> {
+    validate_custom_engine(engine)?;
+    match host.map(str::trim).filter(|host| !host.is_empty()) {
+        Some(raw) => {
+            let host = validate_custom_host(raw)?;
+            Ok((upsert_engine_host(existing, engine, &host)?, Some(host)))
+        }
+        None => Ok((remove_engine_host(existing, engine)?, None)),
+    }
+}
+
+fn alp_config_toml_path() -> std::path::PathBuf {
+    std::path::PathBuf::from(home_dir())
+        .join(".alp")
+        .join("config.toml")
+}
+
+/// config.toml's text, or "" when it doesn't exist yet. Any other read error
+/// is reported: treating it as empty would overwrite the person's settings.
+fn read_alp_config_toml(path: &std::path::Path) -> Result<String, String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(text),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(err) => Err(format!("Failed to read config.toml: {}", err)),
+    }
+}
+
+fn write_alp_config_toml(path: &std::path::Path, text: &str) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    std::fs::write(path, text).map_err(|e| format!("Failed to write config.toml: {}", e))
+}
+
 /// Write the custom-endpoint host into ~/.alp/config.toml so
 /// `alp serve` (which reads that file via load_config) points at it.
 /// The `<ENGINE>_HOST` env var is unreliable — it is shadowed by the engine's
 /// non-empty default host in the Python layer — so config.toml is the override.
 fn set_engine_host_in_config(engine: &str, host: &str) -> Result<(), String> {
-    let path = std::path::PathBuf::from(home_dir())
-        .join(".alp")
-        .join("config.toml");
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let existing = std::fs::read_to_string(&path).unwrap_or_default();
+    let path = alp_config_toml_path();
+    let existing = read_alp_config_toml(&path)?;
     let updated = upsert_engine_host(&existing, engine, host)?;
-    std::fs::write(&path, updated).map_err(|e| format!("Failed to write config.toml: {}", e))
+    write_alp_config_toml(&path, &updated)
+}
+
+/// The address config.toml sets for each OpenAI-compatible server type.
+#[tauri::command]
+async fn get_server_hosts() -> Result<Vec<ServerHost>, String> {
+    Ok(engine_hosts(&read_alp_config_toml(&alp_config_toml_path())?))
+}
+
+/// Set or clear the address of one OpenAI-compatible server type. `alp
+/// serve` reaches every server it finds at startup, so several servers can
+/// be used at once; a change applies after a restart. When the server type is
+/// the startup source, its saved address changes too, or the next start would
+/// write the old one back.
+#[tauri::command]
+async fn set_server_host(engine: String, host: Option<String>) -> Result<Option<String>, String> {
+    let path = alp_config_toml_path();
+    let existing = read_alp_config_toml(&path)?;
+    let (updated, saved) = server_host_update(&existing, &engine, host.as_deref())?;
+    let mut source = read_inference_config();
+    let is_source = matches!(source.kind, SourceKind::Custom)
+        && source.engine.as_deref().unwrap_or(CUSTOM_FALLBACK_ENGINE) == engine;
+    if is_source && saved.is_none() {
+        return Err("This server is the startup source, so it needs an address. \
+                    Choose another startup source first."
+            .into());
+    }
+    write_alp_config_toml(&path, &updated)?;
+    if is_source && source.host != saved {
+        source.host = saved.clone();
+        write_inference_config(&source)?;
+    }
+    Ok(saved)
 }
 
 /// Normalize a user-entered server URL to a bare base host: trim whitespace,
@@ -4313,6 +4422,8 @@ pub fn run() {
             detect_ollama,
             check_inference_endpoint,
             check_cloud_key,
+            get_server_hosts,
+            set_server_host,
             toggle_overlay,
             hide_overlay,
             get_overlay_conversation,
@@ -4370,6 +4481,7 @@ mod tests {
         reload_cloud_keys_at, validate_custom_engine, validate_custom_host,
         validate_custom_model_name, validate_managed_cloud_key_name, validate_ollama_model_name,
     };
+    use super::{engine_api_key_name, engine_hosts, remove_engine_host, server_host_update};
     use std::collections::HashMap;
     use std::path::Path;
     use std::sync::Mutex as StdMutex;
@@ -5288,6 +5400,62 @@ mod tests {
     }
 
     #[test]
+    fn engine_hosts_read_each_server_address() {
+        let existing = "[engine]\ndefault = \"ollama\"\n\
+                        [engine.lmstudio]\nhost = \"http://gpu-box:1234\"\n\
+                        [engine.vllm]\nhost = 8001\n\
+                        [engine.mlx]\nhost = \"\"\n";
+        let hosts = engine_hosts(existing);
+        assert_eq!(hosts.len(), CUSTOM_ENGINES.len());
+        let host = |engine: &str| {
+            hosts
+                .iter()
+                .find(|entry| entry.engine == engine)
+                .and_then(|entry| entry.host.clone())
+        };
+        assert_eq!(host("lmstudio").as_deref(), Some("http://gpu-box:1234"));
+        assert_eq!(host("vllm"), None, "a non-string host reads as the default");
+        assert_eq!(host("mlx"), None);
+        assert_eq!(host("sglang"), None);
+        assert!(engine_hosts("not = [valid").iter().all(|entry| entry.host.is_none()));
+    }
+
+    #[test]
+    fn server_host_update_validates_and_can_reset_to_the_default() {
+        let existing = "[engine.lmstudio]\nhost = \"http://old:1234\"\ntimeout = 5\n";
+
+        let (text, saved) =
+            server_host_update(existing, "vllm", Some(" http://gpu-box:8001/v1/ ")).unwrap();
+        assert_eq!(saved.as_deref(), Some("http://gpu-box:8001"));
+        let doc: toml_edit::DocumentMut = text.parse().unwrap();
+        assert_eq!(doc["engine"]["vllm"]["host"].as_str(), Some("http://gpu-box:8001"));
+        assert_eq!(doc["engine"]["lmstudio"]["host"].as_str(), Some("http://old:1234"));
+
+        let (text, saved) = server_host_update(existing, "lmstudio", Some("  ")).unwrap();
+        assert_eq!(saved, None);
+        let doc: toml_edit::DocumentMut = text.parse().unwrap();
+        assert!(doc["engine"]["lmstudio"].get("host").is_none());
+        assert_eq!(doc["engine"]["lmstudio"]["timeout"].as_integer(), Some(5));
+
+        assert!(server_host_update("", "ollama", Some("http://x:1")).is_err());
+        assert!(server_host_update("", "default", None).is_err());
+        assert!(server_host_update("", "lmstudio", Some("file:///etc/passwd")).is_err());
+        assert!(server_host_update("", "lmstudio", Some("http://user:pw@host:1")).is_err());
+        assert_eq!(remove_engine_host("", "vllm").unwrap(), "");
+    }
+
+    #[test]
+    fn every_server_type_has_a_managed_key() {
+        let managed = managed_cloud_key_names();
+        for engine in CUSTOM_ENGINES {
+            let key = engine_api_key_name(engine);
+            assert!(managed.contains(&key), "{key}");
+        }
+        assert!(managed.contains(&"LMSTUDIO_API_KEY".to_string()));
+        assert!(!managed.contains(&PENDING_INFERENCE_API_KEY.to_string()));
+    }
+
+    #[test]
     fn upsert_engine_host_reports_a_non_table_instead_of_panicking() {
         // Indexing `doc["engine"]["default"]["host"]` must not panic inside the
         // boot task for engine `default`, which would freeze setup at
@@ -5979,7 +6147,12 @@ mod tests {
             .map(|name| (*name).to_string())
             .chain(["LMSTUDIO_API_KEY".to_string()])
             .collect();
-        for key in ["OPENAI_API_KEY", "TAVILY_API_KEY", "LMSTUDIO_API_KEY"] {
+        for key in [
+            "OPENAI_API_KEY",
+            "TAVILY_API_KEY",
+            "ELEVENLABS_API_KEY",
+            "LMSTUDIO_API_KEY",
+        ] {
             assert_eq!(
                 validate_managed_cloud_key_name(key, &managed),
                 Ok(()),

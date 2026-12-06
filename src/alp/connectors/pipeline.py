@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING
 
 from alp.connectors._stubs import Attachment, Document
 from alp.connectors.chunker import SemanticChunker
-from alp.connectors.embeddings import OllamaEmbedder
+from alp.connectors.embeddings import embed_text
 from alp.connectors.store import KnowledgeStore
 
 
@@ -60,6 +60,7 @@ def _content_hash(text: str) -> str:
 
 if TYPE_CHECKING:
     from alp.connectors.attachment_store import AttachmentStore
+    from alp.tools.storage.embeddings import Embedder
 
 
 class IngestionPipeline:
@@ -76,7 +77,7 @@ class IngestionPipeline:
         extracting text from supported MIME types (PDF, plain text, etc.).
         When ``None`` (default) attachments are silently ignored.
     embedder:
-        Optional embedding client (e.g. ``OllamaEmbedder``). When provided,
+        Optional :class:`~alp.tools.storage.embeddings.Embedder`. When provided,
         every chunk is embedded at ingest time and the resulting float32
         vector is written to the ``embedding`` BLOB column alongside
         ``embedding_model_version``. ``None`` (default) skips embedding so
@@ -89,7 +90,7 @@ class IngestionPipeline:
         *,
         max_tokens: int = 512,
         attachment_store: AttachmentStore | None = None,
-        embedder: OllamaEmbedder | None = None,
+        embedder: Embedder | None = None,
     ) -> None:
         self._store = store
         self._chunker = SemanticChunker(max_tokens=max_tokens)
@@ -109,7 +110,7 @@ class IngestionPipeline:
         """
         if self._embedder is None:
             return None, ""
-        emb = self._embedder.embed(content)
+        emb = embed_text(self._embedder, content)
         if emb is None:
             return None, ""
         return emb, self._embedder.model_version

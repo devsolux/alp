@@ -153,12 +153,9 @@ def _resolve_memory_backend(config: Any) -> Any:
     if config is None:
         return None
     try:
-        import alp.tools.storage  # noqa: F401
-        from alp.core.registry import MemoryRegistry
+        from alp.tools.storage.factory import create_memory_backend
 
-        key = config.tools.storage.default_backend
-        if MemoryRegistry.contains(key):
-            return MemoryRegistry.create(key, db_path=config.tools.storage.db_path)
+        return create_memory_backend(config)
     except Exception:
         logger.debug("Lightweight system: memory backend init failed", exc_info=True)
     return None

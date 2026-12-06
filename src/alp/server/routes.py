@@ -1247,6 +1247,7 @@ async def list_models(request: Request) -> ModelListResponse:
             id=mid,
             owned_by=engine_key if engine_key in ("litellm", "nim") else "alp",
             location=_model_location(engine, mid),
+            engine=engine_key,
         )
 
     return ModelListResponse(data=[_model_object(mid) for mid in model_ids])

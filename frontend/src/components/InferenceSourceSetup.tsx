@@ -54,7 +54,7 @@ import { formatDownloadSize } from '@/lib/format';
 import type { Locale, Translate } from '@/lib/locale';
 import { cn } from '@/lib/utils';
 import { AppIcon } from '@/components/AppIcon';
-import { openAboutLink } from '@/components/AboutCard';
+import { openAboutLink } from '@/components/AboutHero';
 import { SetupLanguageSelect } from '@/components/LanguageSelect';
 import { ModelPicker } from '@/components/ModelPicker';
 

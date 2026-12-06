@@ -20,10 +20,7 @@ except ImportError as _faiss_exc:
 from alp.core.events import EventType, get_event_bus
 from alp.core.registry import MemoryRegistry
 from alp.tools.storage._stubs import MemoryBackend, RetrievalResult
-from alp.tools.storage.embeddings import (
-    Embedder,
-    SentenceTransformerEmbedder,
-)
+from alp.tools.storage.embeddings import Embedder, embedder_from_config
 
 
 @MemoryRegistry.register("faiss")
@@ -43,7 +40,7 @@ class FAISSMemory(MemoryBackend):
         embedder: Embedder | None = None,
     ) -> None:
         if embedder is None:
-            embedder = SentenceTransformerEmbedder()
+            embedder = embedder_from_config()
         self._embedder = embedder
         self._index = faiss.IndexFlatIP(self._embedder.dim())
         self._documents: dict[str, tuple[str, str, dict[str, Any]]] = {}

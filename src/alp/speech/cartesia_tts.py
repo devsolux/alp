@@ -11,7 +11,7 @@ import os
 import httpx
 
 from alp.core.registry import TTSRegistry
-from alp.speech.tts import TTSBackend, TTSResult
+from alp.speech.tts import TTSBackend, TTSResult, VoiceInfo
 
 _CARTESIA_API_BASE = "https://api.cartesia.ai"
 
@@ -20,6 +20,37 @@ _CARTESIA_API_BASE = "https://api.cartesia.ai"
 # follow the next rotation without a code change.
 _DEFAULT_MODEL = "sonic-3"
 _CARTESIA_VERSION = "2025-04-16"
+
+
+_GENDERS = {
+    "feminine": "female",
+    "masculine": "male",
+    "female": "female",
+    "male": "male",
+}
+
+
+def _cartesia_voices(payload: object) -> list[VoiceInfo]:
+    """Parse ``GET /voices``: a page ``{"data": [...]}`` or a bare list."""
+    entries = payload.get("data") if isinstance(payload, dict) else payload
+    if not isinstance(entries, list):
+        raise ValueError("Invalid voice list")
+    voices: list[VoiceInfo] = []
+    for entry in entries:
+        if not isinstance(entry, dict) or not isinstance(entry.get("id"), str):
+            continue
+        name = entry.get("name")
+        language = entry.get("language")
+        gender = entry.get("gender")
+        voices.append(
+            VoiceInfo(
+                id=entry["id"],
+                name=name if isinstance(name, str) and name else entry["id"],
+                language=language if isinstance(language, str) else "",
+                gender=_GENDERS.get(gender, "") if isinstance(gender, str) else "",
+            )
+        )
+    return voices
 
 
 def _default_model() -> str:
@@ -106,11 +137,12 @@ class CartesiaTTSBackend(TTSBackend):
             metadata={"backend": "cartesia", "model": self._model},
         )
 
-    def available_voices(self) -> list[str]:
+    def available_voices(self) -> list[VoiceInfo]:
         if not self._api_key:
             return []
         resp = httpx.get(
             f"{_CARTESIA_API_BASE}/voices",
+            params={"limit": 100},
             headers={
                 "X-API-Key": self._api_key,
                 "Cartesia-Version": _CARTESIA_VERSION,
@@ -118,7 +150,7 @@ class CartesiaTTSBackend(TTSBackend):
             timeout=30.0,
         )
         resp.raise_for_status()
-        return [v["id"] for v in resp.json()]
+        return _cartesia_voices(resp.json())
 
     def health(self) -> bool:
         return bool(self._api_key)

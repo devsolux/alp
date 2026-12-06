@@ -12,25 +12,40 @@ from alp.engine._base import InferenceEngine
 
 logger = logging.getLogger(__name__)
 
-# Map registry keys to config host attribute (None = no host arg)
-_HOST_MAP: dict[str, str | None] = {
-    "ollama": "ollama_host",
-    "vllm": "vllm_host",
-    "llamacpp": "llamacpp_host",
-    "sglang": "sglang_host",
-    "mlx": "mlx_host",
-    "lmstudio": "lmstudio_host",
-    "exo": "exo_host",
-    "nexa": "nexa_host",
-    "uzu": "uzu_host",
-    "apple_fm": "apple_fm_host",
-    "lemonade": "lemonade_host",
-    "cloud": None,
-    "litellm": None,
-    "gemma_cpp": None,
-    # In-process: drives the Apple FM SDK directly, so there is no host.
-    "afm": None,
-}
+# Engines with an ``[engine.<key>] host`` setting. The rest (cloud, litellm,
+# gemma_cpp, afm) have no host: they reach a hosted API or run in-process.
+_HOSTED_ENGINES = frozenset(
+    {
+        "ollama",
+        "vllm",
+        "llamacpp",
+        "sglang",
+        "mlx",
+        "lmstudio",
+        "exo",
+        "nexa",
+        "uzu",
+        "apple_fm",
+        "lemonade",
+    }
+)
+
+
+def configured_host(key: str, config: ALPConfig) -> str | None:
+    """The host ``config.toml`` sets for engine *key*, or None.
+
+    A host equal to the built-in default counts as unset, so the engine still
+    reads its ``<ENGINE>_HOST`` environment variable and then its own default.
+    An explicit ``[engine.<key>] host`` wins over both.
+    """
+    if key not in _HOSTED_ENGINES:
+        return None
+    section = getattr(config.engine, key, None)
+    host = getattr(section, "host", "") if section is not None else ""
+    if not host:
+        return None
+    default = getattr(type(section)(), "host", "")
+    return None if host == default else host
 
 
 def _make_engine(key: str, config: ALPConfig) -> InferenceEngine:
@@ -63,12 +78,8 @@ def _make_engine(key: str, config: ALPConfig) -> InferenceEngine:
             sampling=cfg.sampling,
         )
 
-    host_attr = _HOST_MAP.get(key)
-    if host_attr is not None:
-        host = getattr(config.engine, host_attr, None)
-        if host:
-            return cls(host=host)
-    return cls()
+    host = configured_host(key, config)
+    return cls(host=host) if host else cls()
 
 
 def _maybe_register_mining_sidecar_engine() -> None:
