@@ -209,6 +209,7 @@ export function formatSyncedCount(count: number, unit: string | undefined, t: Tr
     case 'files': return t.plural(count, '{1} file', '{1} files');
     case 'events': return t.plural(count, '{1} event', '{1} events');
     case 'contacts': return t.plural(count, '{1} contact', '{1} contacts');
+    case 'tasks': return t.plural(count, '{1} task', '{1} tasks');
     default: return t.plural(count, '{1} item', '{1} items');
   }
 }

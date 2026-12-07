@@ -861,10 +861,10 @@ def test_connect_news_rss_requires_and_persists_feeds(app, tmp_path: Path) -> No
         _instances.pop("news_rss", None)
 
 
-def test_gmail_quota_exhaustion_is_reported_as_rate_limited(app, monkeypatch):
+def test_gmail_rate_limiting_is_reported_as_rate_limited(app, monkeypatch):
+    """The Google MCP session gives up on HTTP 429 with a RuntimeError that
+    names the status; the router shows the short rate-limit message."""
     import time
-
-    import httpx
 
     from alp.connectors._stubs import SyncStatus
     from alp.connectors.sync_engine import SyncEngine
@@ -881,16 +881,9 @@ def test_gmail_quota_exhaustion_is_reported_as_rate_limited(app, monkeypatch):
         def sync_status(self):
             return SyncStatus()
 
-    request = httpx.Request(
-        "GET", "https://gmail.googleapis.com/gmail/v1/users/me/messages"
-    )
-    response = httpx.Response(403, request=request)
-
     def fail_sync(*args, **kwargs):
-        raise httpx.HTTPStatusError(
-            "Gmail rate limited after 6 attempts (HTTP 403)",
-            request=request,
-            response=response,
+        raise RuntimeError(
+            "Gmail is rate limiting ALP (HTTP 429). Wait a few minutes and sync again."
         )
 
     monkeypatch.setattr(SyncEngine, "sync", fail_sync)
@@ -905,6 +898,47 @@ def test_gmail_quota_exhaustion_is_reported_as_rate_limited(app, monkeypatch):
         assert state["error"] == "Rate limited — wait a minute and try again."
     finally:
         _instances.pop("gmail", None)
+
+
+def test_setup_required_error_is_shown_unchanged(app, monkeypatch) -> None:
+    """A Google 403 names the APIs to enable; the generic "Permission denied"
+    text derived from "403" would hide that."""
+    from alp.connectors._stubs import SyncStatus
+    from alp.connectors.oauth import SetupRequiredError
+    from alp.connectors.sync_engine import SyncEngine
+    from alp.server.connectors_router import _instances
+
+    class DriveConnector:
+        connector_id = "gdrive"
+        display_name = "Google Drive"
+        auth_type = "oauth"
+
+        def is_connected(self):
+            return True
+
+        def sync_status(self):
+            return SyncStatus()
+
+    error = SetupRequiredError(
+        "Google refused the Google Drive request (HTTP 403). Enable the Google "
+        "Drive MCP API (drivemcp.googleapis.com)."
+    )
+
+    def fail_sync(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(SyncEngine, "sync", fail_sync)
+    _instances["gdrive"] = DriveConnector()
+    try:
+        assert app.post("/v1/connectors/gdrive/sync").status_code == 200
+        for _ in range(200):
+            state = app.get("/v1/connectors/gdrive/sync").json()
+            if state.get("state") == "error":
+                break
+            time.sleep(0.01)
+        assert state["error"] == str(error)
+    finally:
+        _instances.pop("gdrive", None)
 
 
 def test_oauth_callback_escapes_reflected_error(app) -> None:

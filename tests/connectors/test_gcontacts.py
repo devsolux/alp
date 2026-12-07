@@ -1,197 +1,207 @@
-"""Tests for GContactsConnector — OAuth-authenticated Google Contacts sync connector.
+"""Tests for GContactsConnector: Google Contacts through the People API v1.
 
-All People API calls are mocked; no network access is required.
+Contacts stay on the REST endpoint ``people/me/connections`` because Google's
+People MCP server can only search contacts. ``_gcontacts_api_list`` is
+patched; no network access is needed.
 """
 
 from __future__ import annotations
 
 import json
 from pathlib import Path
-from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
+import httpx
 import pytest
 
-from alp.connectors._stubs import Document
+import alp.connectors.gcontacts as gcontacts_mod
+from alp.connectors.gcontacts import GContactsConnector
+from alp.connectors.oauth import GOOGLE_ALL_SCOPES, ReconnectRequiredError, save_tokens
 from alp.core.registry import ConnectorRegistry
 
-# ---------------------------------------------------------------------------
-# Helpers — fake API payloads
-# ---------------------------------------------------------------------------
-
-_CONNECTIONS_RESPONSE = {
-    "connections": [
-        {
-            "resourceName": "people/c1",
-            "names": [{"displayName": "Alice Smith"}],
-            "emailAddresses": [{"value": "alice@co.com"}],
-            "phoneNumbers": [{"value": "+1-555-0100"}],
-            "organizations": [{"name": "Acme Corp", "title": "VP Engineering"}],
-        },
-        {
-            "resourceName": "people/c2",
-            "names": [{"displayName": "Bob Jones"}],
-            "emailAddresses": [{"value": "bob@co.com"}],
-            "phoneNumbers": [],
-            "organizations": [{"name": "Acme Corp", "title": "Designer"}],
-        },
-    ],
-    "nextPageToken": None,
+_ALICE = {
+    "resourceName": "people/c1",
+    "names": [{"displayName": "Alice Smith"}],
+    "emailAddresses": [{"value": "alice@co.com"}],
+    "phoneNumbers": [{"value": "+1-555-0100"}],
+    "organizations": [{"name": "Acme Corp", "title": "VP Engineering"}],
+}
+_BOB = {
+    "resourceName": "people/c2",
+    "names": [{"displayName": "Bob Jones"}],
+    "emailAddresses": [{"value": "bob@co.com"}],
 }
 
 
-def _make_credentials(tmp_path: Path) -> Path:
-    """Write a minimal fake credentials file and return its path."""
-    creds = tmp_path / "gcontacts.json"
-    creds.write_text(
-        json.dumps({"access_token": "fake-access-token"}), encoding="utf-8"
+def _status_error(status: int) -> httpx.HTTPStatusError:
+    request = httpx.Request(
+        "GET", "https://people.googleapis.com/v1/people/me/connections"
     )
-    return creds
+    return httpx.HTTPStatusError(
+        f"HTTP {status}",
+        request=request,
+        response=httpx.Response(status, request=request),
+    )
 
 
-# ---------------------------------------------------------------------------
-# Fixtures
-# ---------------------------------------------------------------------------
+@pytest.fixture(autouse=True)
+def _no_shared_google_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "alp.connectors.oauth._SHARED_GOOGLE_CREDENTIALS_PATH",
+        str(tmp_path / "google_shared.json"),
+    )
 
 
 @pytest.fixture()
-def connector(tmp_path: Path):
-    """GContactsConnector pointing at a tmp credentials path (no file yet)."""
-    from alp.connectors.gcontacts import GContactsConnector  # noqa: PLC0415
-
-    creds_path = str(tmp_path / "gcontacts.json")
-    return GContactsConnector(credentials_path=creds_path)
-
-
-# ---------------------------------------------------------------------------
-# Test 1 — not connected without a credentials file
-# ---------------------------------------------------------------------------
-
-
-def test_not_connected(connector) -> None:
-    """is_connected() returns False when no credentials file exists."""
-    assert connector.is_connected() is False
-
-
-# ---------------------------------------------------------------------------
-# Test 2 — auth_url asks for the shared Google scopes
-# ---------------------------------------------------------------------------
-
-
-def test_auth_url(connector) -> None:
-    """auth_url() returns the credentials page when no client_id is stored."""
-    url = connector.auth_url()
-    assert isinstance(url, str)
-    # Without a stored client_id, points to the Cloud Console credentials page
-    assert url == "https://console.cloud.google.com/apis/credentials"
-
-
-def test_auth_url_requests_all_shared_google_scopes(connector) -> None:
-    """One consent covers every Google connector, including write scopes."""
-    from urllib.parse import parse_qs, urlsplit
-
-    from alp.connectors.oauth import GOOGLE_ALL_SCOPES, save_tokens
-
-    save_tokens(
-        connector._credentials_path, {"client_id": "cid.apps.googleusercontent.com"}
+def creds(tmp_path: Path) -> str:
+    path = tmp_path / "gcontacts.json"
+    path.write_text(
+        json.dumps(
+            {
+                "access_token": "ya29.old",
+                "refresh_token": "1//refresh",
+                "client_id": "cid.apps.googleusercontent.com",
+                "client_secret": "secret",
+            }
+        ),
+        encoding="utf-8",
     )
-    query = parse_qs(urlsplit(connector.auth_url()).query)
-    scopes = query["scope"][0].split(" ")
-    assert scopes == GOOGLE_ALL_SCOPES
-    assert "https://www.googleapis.com/auth/calendar" in scopes
-    assert "https://www.googleapis.com/auth/gmail.modify" in scopes
+    return str(path)
 
 
-# ---------------------------------------------------------------------------
-# Test 3 — sync yields contacts with correct fields (mocked API)
-# ---------------------------------------------------------------------------
-
-
-@patch("alp.connectors.gcontacts._gcontacts_api_list")
-def test_sync_yields_contacts(
-    mock_list,
-    connector,
-    tmp_path: Path,
-) -> None:
-    """sync() yields one Document per contact with correct metadata."""
-    # Set up fake credentials so is_connected() returns True
-    creds_path = Path(connector._credentials_path)
-    creds_path.write_text(
-        json.dumps({"access_token": "fake-access-token"}), encoding="utf-8"
-    )
-
-    # Configure mock
-    mock_list.return_value = _CONNECTIONS_RESPONSE
-
-    docs: list[Document] = list(connector.sync())
-
-    assert len(docs) == 2
-
-    # --- Contact 1: Alice ---
-    doc1 = next(d for d in docs if d.doc_id == "gcontacts:people/c1")
-    assert doc1.source == "gcontacts"
-    assert doc1.doc_type == "contact"
-    assert doc1.title == "Alice Smith"
-    assert doc1.author == "alice@co.com"
-    assert "alice@co.com" in doc1.content
-    assert "Acme Corp" in doc1.content
-
-    # --- Contact 2: Bob ---
-    doc2 = next(d for d in docs if d.doc_id == "gcontacts:people/c2")
-    assert doc2.doc_type == "contact"
-    assert doc2.title == "Bob Jones"
-    assert doc2.author == "bob@co.com"
-    assert "bob@co.com" in doc2.content
-    assert "Acme Corp" in doc2.content
-
-    # Verify the API was called once (single page, no nextPageToken)
-    mock_list.assert_called_once()
-
-
-# ---------------------------------------------------------------------------
-# Test 4 — disconnect removes the credentials file
-# ---------------------------------------------------------------------------
-
-
-def test_disconnect(connector, tmp_path: Path) -> None:
-    """disconnect() deletes the credentials file."""
-    creds_path = Path(connector._credentials_path)
-    creds_path.write_text(
-        json.dumps({"access_token": "fake-access-token"}), encoding="utf-8"
-    )
-    assert connector.is_connected() is True
-
-    connector.disconnect()
-
-    assert not creds_path.exists()
-    assert connector.is_connected() is False
-
-
-# ---------------------------------------------------------------------------
-# Test 5 — mcp_tools returns the two expected tool specs
-# ---------------------------------------------------------------------------
-
-
-def test_mcp_tools(connector) -> None:
-    """mcp_tools() returns exactly 2 tools with the required names."""
-    tools = connector.mcp_tools()
-    names = {t.name for t in tools}
-    assert len(tools) == 2
-    assert "contacts_find" in names
-    assert "contacts_get_info" in names
-
-
-# ---------------------------------------------------------------------------
-# Test 6 — ConnectorRegistry contains "gcontacts" after import
-# ---------------------------------------------------------------------------
-
-
-def test_registry() -> None:
-    """GContactsConnector can be registered and retrieved via ConnectorRegistry."""
-    from alp.connectors.gcontacts import GContactsConnector  # noqa: PLC0415
-
-    # The registry is cleared before each test by the autouse conftest fixture,
-    # so we imperatively re-register here (same pattern as test_gcalendar.py).
+def test_registry_and_identity() -> None:
     ConnectorRegistry.register_value("gcontacts", GContactsConnector)
-    assert ConnectorRegistry.contains("gcontacts")
-    cls = ConnectorRegistry.get("gcontacts")
-    assert cls.connector_id == "gcontacts"
+    assert ConnectorRegistry.get("gcontacts") is GContactsConnector
+    connector = GContactsConnector()
+    assert connector.connector_id == "gcontacts"
+    assert connector.display_name == "Google Contacts"
+    assert connector.auth_type == "oauth"
+    # The People MCP server only searches; no agent tool specs are advertised.
+    assert connector.mcp_tools() == []
+
+
+def test_connection_state_and_disconnect(tmp_path: Path) -> None:
+    path = tmp_path / "gcontacts.json"
+    connector = GContactsConnector(credentials_path=str(path))
+    assert connector.is_connected() is False
+    assert connector.auth_url() == "https://console.cloud.google.com/apis/credentials"
+    path.write_text(json.dumps({"access_token": "ya29.token"}))
+    assert connector.is_connected() is True
+    connector.disconnect()
+    assert not path.exists()
+    assert connector.is_connected() is False
+
+
+def test_auth_url_requests_all_shared_google_scopes(tmp_path: Path) -> None:
+    path = str(tmp_path / "gcontacts.json")
+    save_tokens(path, {"client_id": "cid.apps.googleusercontent.com"})
+
+    query = parse_qs(
+        urlsplit(GContactsConnector(credentials_path=path).auth_url()).query
+    )
+
+    assert query["scope"][0].split(" ") == GOOGLE_ALL_SCOPES
+
+
+def test_sync_yields_contacts(creds: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[str, str | None]] = []
+
+    def fake_list(token: str, *, page_token: str | None = None) -> dict:
+        calls.append((token, page_token))
+        return {"connections": [_ALICE, _BOB, {"names": []}]}
+
+    monkeypatch.setattr(gcontacts_mod, "_gcontacts_api_list", fake_list)
+
+    docs = list(GContactsConnector(credentials_path=creds).sync())
+
+    assert [d.doc_id for d in docs] == ["gcontacts:people/c1", "gcontacts:people/c2"]
+    alice, bob = docs
+    assert alice.source == "gcontacts"
+    assert alice.source_id == "people/c1"
+    assert alice.doc_type == "contact"
+    assert alice.title == "Alice Smith"
+    assert alice.author == "alice@co.com"
+    assert alice.timestamp.tzinfo is not None
+    assert alice.content.splitlines() == [
+        "Name: Alice Smith",
+        "Email: alice@co.com",
+        "Phone: +1-555-0100",
+        "Organization: Acme Corp",
+        "Title: VP Engineering",
+    ]
+    assert bob.title == "Bob Jones"
+    assert calls == [("ya29.old", None)]
+
+
+def test_sync_pages_and_reports_the_cursor_after_each_page(
+    creds: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pages = {
+        "p1": {"connections": [_ALICE], "nextPageToken": "p2"},
+        "p2": {"connections": [_BOB]},
+    }
+    seen: list[str | None] = []
+
+    def fake_list(token: str, *, page_token: str | None = None) -> dict:
+        seen.append(page_token)
+        return pages[page_token or "p1"]
+
+    monkeypatch.setattr(gcontacts_mod, "_gcontacts_api_list", fake_list)
+    connector = GContactsConnector(credentials_path=creds)
+    cursors = []
+
+    for _doc in connector.sync(cursor="p1"):
+        cursors.append(connector.sync_status().cursor)
+
+    assert seen == ["p1", "p2"]
+    assert cursors == [None, "p2"]
+    assert connector.sync_status().cursor is None
+
+
+def test_a_401_renews_the_token_once(
+    creds: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tokens: list[str] = []
+
+    def fake_list(token: str, *, page_token: str | None = None) -> dict:
+        tokens.append(token)
+        if token == "ya29.old":
+            raise _status_error(401)
+        return {"connections": [_ALICE]}
+
+    refreshes: list[tuple[str, str, str]] = []
+
+    def fake_refresh(client_id: str, client_secret: str, refresh_token: str) -> dict:
+        refreshes.append((client_id, client_secret, refresh_token))
+        return {"access_token": "ya29.new", "expires_in": 3599}
+
+    monkeypatch.setattr(gcontacts_mod, "_gcontacts_api_list", fake_list)
+    monkeypatch.setattr(gcontacts_mod, "refresh_google_token", fake_refresh)
+
+    docs = list(GContactsConnector(credentials_path=creds).sync())
+
+    assert [d.source_id for d in docs] == ["people/c1"]
+    assert tokens == ["ya29.old", "ya29.new"]
+    assert refreshes == [("cid.apps.googleusercontent.com", "secret", "1//refresh")]
+    assert json.loads(Path(creds).read_text())["access_token"] == "ya29.new"
+
+
+@pytest.mark.parametrize("status", [403, 429])
+def test_other_http_errors_propagate(
+    creds: str, monkeypatch: pytest.MonkeyPatch, status: int
+) -> None:
+    def fake_list(token: str, *, page_token: str | None = None) -> dict:
+        raise _status_error(status)
+
+    monkeypatch.setattr(gcontacts_mod, "_gcontacts_api_list", fake_list)
+
+    with pytest.raises(httpx.HTTPStatusError) as excinfo:
+        list(GContactsConnector(credentials_path=creds).sync())
+    assert excinfo.value.response.status_code == status
+
+
+def test_sync_without_a_token_asks_to_reconnect(tmp_path: Path) -> None:
+    connector = GContactsConnector(credentials_path=str(tmp_path / "gcontacts.json"))
+
+    with pytest.raises(ReconnectRequiredError, match="No Google Contacts access token"):
+        list(connector.sync())

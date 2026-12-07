@@ -6,6 +6,7 @@ import {
   FolderOpen,
   Hash,
   Link2,
+  ListChecks,
   Mail,
   MessageCircle,
   Package,
@@ -34,6 +35,7 @@ const ICONS: Record<string, LucideIcon> = {
   apple_calendar: CalendarDays,
   gcontacts: Contact,
   apple_contacts: Contact,
+  google_tasks: ListChecks,
   upload: Upload,
 };
 

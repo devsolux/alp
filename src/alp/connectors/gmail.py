@@ -1,346 +1,136 @@
-"""Gmail connector — bulk email sync via the Gmail REST API.
+"""Gmail connector: mail sync and mailbox actions through Google's Gmail MCP server.
 
-Uses OAuth 2.0 tokens stored locally (see :mod:`alp.connectors.oauth`).
-All network calls are isolated in module-level functions (``_gmail_api_*``)
-to make them trivially mockable in tests.
+The connector talks to ``gmailmcp.googleapis.com`` (see
+:mod:`alp.connectors.google_mcp`) with the shared Google OAuth token:
+
+- ``search_threads`` lists the threads that match the sync query, 50 a page.
+- ``get_thread`` (``PLAIN_TEXT``) returns each thread's messages with their
+  plain-text bodies. Each message becomes one ``email`` document,
+  ``gmail:<message id>``.
+- ``get_message`` (``FULL_CONTENT``) is called only for a message without a
+  plain-text body; its HTML body is reduced to text.
+- ``trash_message`` and ``unlabel_message`` (``INBOX``) back
+  :meth:`GmailConnector.delete_message` and
+  :meth:`GmailConnector.archive_message`, which the proactive agent calls
+  after the user approves.
+
+All MCP calls go through :func:`_gmail_mcp`, which tests replace.
 """
 
 from __future__ import annotations
 
-import base64
 import email.utils
-import logging
-import random
-import re
-import time
-from collections.abc import Iterator
-from datetime import datetime
-from html.parser import HTMLParser
+from collections.abc import Iterator, Mapping
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
-import httpx
-
-from alp.connectors._stubs import BaseConnector, Document, SyncStatus
+from alp.connectors._stubs import BaseConnector, Document, SyncStatus, to_utc
 from alp.connectors.google_auth import (
-    call_with_refresh as _call_with_refresh,
+    exchange_google_code,
+    google_auth_url,
+    google_connected,
 )
-from alp.connectors.google_auth import exchange_google_code
-from alp.connectors.oauth import (
-    GOOGLE_ALL_SCOPES,
-    build_google_auth_url,
-    delete_tokens,
-    load_tokens,
-    resolve_google_credentials,
-)
+from alp.connectors.google_mcp import GoogleMcpSession
+from alp.connectors.html_text import html_to_text
+from alp.connectors.oauth import delete_tokens, resolve_google_credentials
 from alp.core.config import DEFAULT_CONFIG_DIR
 from alp.core.registry import ConnectorRegistry
-from alp.tools._stubs import ToolSpec
 
-logger = logging.getLogger(__name__)
-
-# ---------------------------------------------------------------------------
-# Constants
-# ---------------------------------------------------------------------------
-
-_GMAIL_API_BASE = "https://gmail.googleapis.com/gmail/v1/users/me"
 _DEFAULT_CREDENTIALS_PATH = str(DEFAULT_CONFIG_DIR / "connectors" / "gmail.json")
-
-# Token refresh is delegated to the shared google_auth helper so Calendar,
-# Contacts, Drive, and Tasks get the same one-shot 401 retry; it raises
-# ``alp.connectors.google_auth.GoogleAuthError`` when refresh is impossible.
-
-
-def _is_rate_limited(response: httpx.Response) -> bool:
-    """Distinguish Google's transient quotas from permission and daily limits."""
-    if response.status_code == 429:
-        return True
-    if response.status_code != 403:
-        return False
-    try:
-        payload = response.json()
-    except ValueError:
-        return False
-    error = payload.get("error") if isinstance(payload, dict) else None
-    details = error.get("errors", []) if isinstance(error, dict) else []
-    return isinstance(details, list) and any(
-        isinstance(item, dict)
-        and item.get("reason") in {"rateLimitExceeded", "userRateLimitExceeded"}
-        for item in details
-    )
-
-
-def _gmail_get(url: str, token: str, params: dict[str, str]) -> httpx.Response:
-    """Retry idempotent Gmail reads with a bounded exponential quota backoff."""
-    for attempt in range(6):
-        response = httpx.get(
-            url,
-            headers={"Authorization": f"Bearer {token}"},
-            params=params,
-            timeout=30.0,
-        )
-        if not _is_rate_limited(response):
-            return response
-        if attempt == 5:
-            raise httpx.HTTPStatusError(
-                f"Gmail rate limited after 6 attempts (HTTP {response.status_code})",
-                request=response.request,
-                response=response,
-            )
-        delay = min(60.0, 2.0 ** (attempt + 1) + random.random())
-        logger.info("Gmail rate limited; retrying in %.1fs", delay)
-        time.sleep(delay)
-    raise AssertionError("unreachable retry loop")
-
-
-# ---------------------------------------------------------------------------
-# Module-level API functions (easy to patch in tests)
-# ---------------------------------------------------------------------------
-
-
-def _gmail_api_list_messages(
-    token: str,
-    *,
-    page_token: str | None = None,
-    query: str = "",
-) -> dict[str, Any]:
-    """Call the Gmail ``messages.list`` endpoint.
-
-    Parameters
-    ----------
-    token:
-        OAuth access token.
-    page_token:
-        Pagination token from a previous response's ``nextPageToken``.
-    query:
-        Gmail search query string (e.g. ``"is:unread"``).
-
-    Returns
-    -------
-    dict
-        Raw API response containing ``messages`` list and optional
-        ``nextPageToken``.
-    """
-    params: dict[str, str] = {}
-    if page_token:
-        params["pageToken"] = page_token
-    if query:
-        params["q"] = query
-
-    resp = _gmail_get(f"{_GMAIL_API_BASE}/messages", token, params)
-    resp.raise_for_status()
-    return resp.json()
-
-
-def _gmail_api_trash_message(token: str, msg_id: str) -> None:
-    """Move a Gmail message to Trash via the ``messages.trash`` endpoint."""
-    resp = httpx.post(
-        f"{_GMAIL_API_BASE}/messages/{msg_id}/trash",
-        headers={"Authorization": f"Bearer {token}"},
-        timeout=30.0,
-    )
-    resp.raise_for_status()
-
-
-def _gmail_api_modify_message(
-    token: str,
-    msg_id: str,
-    *,
-    add_labels: list[str] | None = None,
-    remove_labels: list[str] | None = None,
-) -> None:
-    """Modify labels on a Gmail message via the ``messages.modify`` endpoint."""
-    body: dict[str, Any] = {}
-    if add_labels:
-        body["addLabelIds"] = add_labels
-    if remove_labels:
-        body["removeLabelIds"] = remove_labels
-    resp = httpx.post(
-        f"{_GMAIL_API_BASE}/messages/{msg_id}/modify",
-        headers={"Authorization": f"Bearer {token}"},
-        json=body,
-        timeout=30.0,
-    )
-    resp.raise_for_status()
-
-
-def _gmail_api_get_message(token: str, msg_id: str) -> dict[str, Any]:
-    """Fetch a single Gmail message by ID (``full`` format).
-
-    Parameters
-    ----------
-    token:
-        OAuth access token.
-    msg_id:
-        Gmail message ID string.
-
-    Returns
-    -------
-    dict
-        Raw API response for the message resource.
-    """
-    resp = _gmail_get(f"{_GMAIL_API_BASE}/messages/{msg_id}", token, {"format": "full"})
-    resp.raise_for_status()
-    return resp.json()
-
-
-# ---------------------------------------------------------------------------
-# Helper functions
-# ---------------------------------------------------------------------------
-
-
-def _extract_header(headers: list[dict[str, str]], name: str) -> str:
-    """Return the value of the first header matching *name* (case-insensitive)."""
-    name_lower = name.lower()
-    for h in headers:
-        if h.get("name", "").lower() == name_lower:
-            return h.get("value", "")
-    return ""
-
-
-class _HTMLTextExtractor(HTMLParser):
-    """Strip HTML tags and return readable text using stdlib only.
-
-    Skips <script>, <style>, and <head> contents entirely so CSS rules and
-    JS payloads don't pollute the text. Inserts a newline at each block-level
-    tag boundary so the downstream chunker still has paragraph-ish breaks
-    to split on; without this, a single <div>-wrapped marketing email
-    becomes one giant unsplittable chunk.
-    """
-
-    _SKIP_TAGS = {"script", "style", "head", "title", "meta", "link"}
-    _BLOCK_TAGS = {
-        "p",
-        "div",
-        "br",
-        "li",
-        "ul",
-        "ol",
-        "tr",
-        "td",
-        "table",
-        "h1",
-        "h2",
-        "h3",
-        "h4",
-        "h5",
-        "h6",
-        "blockquote",
-        "hr",
-        "article",
-        "section",
-        "header",
-        "footer",
-        "pre",
-    }
-
-    def __init__(self) -> None:
-        super().__init__(convert_charrefs=True)
-        self._parts: list[str] = []
-        self._skip_depth = 0
-
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if tag in self._SKIP_TAGS:
-            self._skip_depth += 1
-        elif tag in self._BLOCK_TAGS and self._skip_depth == 0:
-            self._parts.append("\n")
-
-    def handle_endtag(self, tag: str) -> None:
-        if tag in self._SKIP_TAGS:
-            self._skip_depth = max(0, self._skip_depth - 1)
-
-    def handle_data(self, data: str) -> None:
-        if self._skip_depth == 0:
-            self._parts.append(data)
-
-    def get_text(self) -> str:
-        text = "".join(self._parts)
-        # Collapse runs of horizontal whitespace and excess blank lines so
-        # the chunker sees clean paragraphs rather than walls of \n.
-        text = re.sub(r"[ \t\r\f\v]+", " ", text)
-        text = re.sub(r"\n[ \t]*", "\n", text)
-        text = re.sub(r"\n{3,}", "\n\n", text)
-        return text.strip()
-
-
-def _html_to_text(html: str) -> str:
-    """Convert HTML to plain text. Malformed input returns best-effort output."""
-    extractor = _HTMLTextExtractor()
-    try:
-        extractor.feed(html)
-        extractor.close()
-    except Exception:  # noqa: BLE001
-        # Parser exceptions still leave partial output in self._parts.
-        pass
-    return extractor.get_text()
-
-
-def _decode_body(payload: dict[str, Any]) -> str:
-    """Decode the message body from a Gmail payload dict.
-
-    Multipart messages prefer text/plain. When only text/html is available
-    (common for marketing emails), the HTML is stripped to plain text so
-    downstream chunkers and embeddings don't ingest raw markup.
-    """
-    mime_type: str = payload.get("mimeType", "")
-
-    if mime_type.startswith("multipart/"):
-        parts: list[dict[str, Any]] = payload.get("parts", [])
-        # Prefer text/plain when both alternatives are present.
-        for part in parts:
-            if part.get("mimeType", "").startswith("text/plain"):
-                return _decode_body(part)
-        # Fall back to text/html (which gets stripped at the leaf branch).
-        for part in parts:
-            if part.get("mimeType", "").startswith("text/html"):
-                return _decode_body(part)
-        # Last resort: recurse into the first part regardless of type.
-        if parts:
-            return _decode_body(parts[0])
-        return ""
-
-    body_data: str = payload.get("body", {}).get("data", "")
-    if not body_data:
-        return ""
-
-    # Gmail uses URL-safe base64 without padding
-    padded = body_data + "=" * (-len(body_data) % 4)
-    try:
-        decoded = base64.urlsafe_b64decode(padded).decode("utf-8", errors="replace")
-    except Exception:  # noqa: BLE001
-        return ""
-
-    if mime_type.startswith("text/html"):
-        return _html_to_text(decoded)
-    return decoded
-
-
-def _parse_date(date_str: str) -> datetime:
-    """Parse an RFC 2822 email date string into a :class:`~datetime.datetime`.
-
-    Falls back to :func:`datetime.now` if the string is unparseable.
-    """
-    if not date_str:
-        return datetime.now()
-    try:
-        return email.utils.parsedate_to_datetime(date_str)
-    except Exception:  # noqa: BLE001
-        return datetime.now()
-
-
-def _normalize_addresses(raw: str) -> list[str]:
-    """Extract lowercase email addresses from a comma-separated header value.
-
-    Uses :func:`email.utils.getaddresses` so multi-recipient ``To``/``Cc``
-    headers are handled correctly. Addresses that fail to parse are dropped.
-    """
-    if not raw:
-        return []
-    return [addr.lower() for _, addr in email.utils.getaddresses([raw]) if addr]
-
+# search_threads allows at most 50 threads a page.
+_THREADS_PER_PAGE = 50
 
 # Order matters: a message tagged both SENT and INBOX (rare) reads as SENT,
 # the more specific origin. INBOX is last so it acts as the default.
 _PRIMARY_LABELS = ("SENT", "DRAFT", "SPAM", "TRASH", "INBOX")
+# Messages with these labels are not indexed, as a mailbox search skips them.
+_SKIPPED_LABELS = frozenset({"SPAM", "TRASH"})
+
+
+def _gmail_mcp(credentials_path: str) -> GoogleMcpSession:
+    """Open a session with Google's Gmail MCP server."""
+    return GoogleMcpSession(
+        "gmail", credentials_path=credentials_path, display_name="Gmail"
+    )
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+
+def _search_query(since: datetime | None, unread_only: bool) -> str:
+    """Build the Gmail search query for a sync.
+
+    ``after:`` takes a calendar day and matches from midnight, in a time zone
+    Gmail picks. Asking from the day before *since* covers any offset; the
+    sync drops messages older than *since* after fetching them.
+    """
+    parts: list[str] = []
+    if since is not None:
+        day = (to_utc(since) - timedelta(days=1)).date()
+        parts.append(f"after:{day:%Y/%m/%d}")
+    if unread_only:
+        parts.append("is:unread")
+    return " ".join(parts)
+
+
+def _strings(value: Any) -> list[str]:
+    """The non-empty strings of a JSON list (anything else reads as empty)."""
+    if not isinstance(value, list):
+        return []
+    return [item.strip() for item in value if isinstance(item, str) and item.strip()]
+
+
+def _addresses(values: list[str]) -> list[str]:
+    """Lowercase email addresses from address strings (``a@b`` or ``Name <a@b>``)."""
+    return [addr.lower() for _, addr in email.utils.getaddresses(values) if addr]
+
+
+def _display_names(message: Mapping[str, Any]) -> dict[str, str]:
+    """Map each lowercase address to the display name its header gave it."""
+    names: dict[str, str] = {}
+    entries = message.get("addressDisplayNames")
+    if not isinstance(entries, list):
+        return names
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        address = entry.get("emailAddress")
+        name = entry.get("displayName")
+        if isinstance(address, str) and isinstance(name, str) and name.strip():
+            names.setdefault(address.strip().lower(), name.strip())
+    return names
+
+
+def _formatted(values: list[str], names: Mapping[str, str]) -> list[str]:
+    """Address strings as ``Name <address>`` where a display name is known."""
+    formatted: list[str] = []
+    for name, addr in email.utils.getaddresses(values):
+        if not addr:
+            continue
+        display = name or names.get(addr.lower(), "")
+        # Not formataddr: it would MIME-encode a non-ASCII name.
+        formatted.append(f"{display} <{addr}>" if display else addr)
+    return formatted
+
+
+def _timestamp(message: Mapping[str, Any]) -> datetime:
+    """When the message was sent, as an aware UTC datetime."""
+    date = message.get("date")
+    if isinstance(date, str) and date:
+        try:
+            parsed = datetime.fromisoformat(date)
+        except ValueError:
+            parsed = None
+        if parsed is not None:
+            return (
+                parsed.astimezone(UTC) if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+            )
+    internal = message.get("internalDate")
+    if isinstance(internal, (str, int)) and str(internal).isdigit():
+        return datetime.fromtimestamp(int(internal) / 1000, tz=UTC)
+    return datetime.now(UTC)
 
 
 def _select_channel(label_ids: list[str]) -> str | None:
@@ -352,6 +142,16 @@ def _select_channel(label_ids: list[str]) -> str | None:
     return None
 
 
+def _native_id(value: str, prefix: str) -> str:
+    """Accept a native id or a ``<prefix>:<id>`` document id; return the id."""
+    value = value.strip()
+    if value.startswith(f"{prefix}:"):
+        value = value[len(prefix) + 1 :]
+    if not value:
+        raise ValueError("A Gmail message id is required.")
+    return value
+
+
 # ---------------------------------------------------------------------------
 # GmailConnector
 # ---------------------------------------------------------------------------
@@ -359,16 +159,13 @@ def _select_channel(label_ids: list[str]) -> str | None:
 
 @ConnectorRegistry.register("gmail")
 class GmailConnector(BaseConnector):
-    """Connector that syncs emails from Gmail via the REST API.
-
-    Authentication is handled through Google OAuth 2.0.  Tokens are stored
-    locally in a JSON credentials file.
+    """Sync Gmail messages through Google's Gmail MCP server.
 
     Parameters
     ----------
     credentials_path:
-        Path to the JSON file where OAuth tokens are stored.  Defaults to
-        ``~/.alp/connectors/gmail.json``.
+        The Google OAuth token file. Defaults to
+        ``<config dir>/connectors/gmail.json``, falling back to ``google.json``.
     """
 
     connector_id = "gmail"
@@ -380,7 +177,6 @@ class GmailConnector(BaseConnector):
             credentials_path or _DEFAULT_CREDENTIALS_PATH
         )
         self._items_synced: int = 0
-        self._items_total: int = 0
         self._last_sync: datetime | None = None
         self._last_cursor: str | None = None
 
@@ -389,28 +185,16 @@ class GmailConnector(BaseConnector):
     # ------------------------------------------------------------------
 
     def is_connected(self) -> bool:
-        """Return ``True`` if a credentials file with a valid access token exists.
-
-        The previous "any non-empty dict counts" check returned True for
-        files containing only client_id/client_secret (no actual OAuth
-        token), which made `alp connect gmail` short-circuit with
-        "already connected" before any OAuth flow ran.
-        """
-        tokens = load_tokens(self._credentials_path)
-        if tokens is None:
-            return False
-        return bool(tokens.get("access_token"))
+        """Whether an access token is stored (a client ID alone is not a sign-in)."""
+        return google_connected(self._credentials_path)
 
     def disconnect(self) -> None:
         """Delete the stored credentials file."""
         delete_tokens(self._credentials_path)
 
     def auth_url(self) -> str:
-        """Return a Google OAuth consent URL for the shared Google scopes."""
-        return build_google_auth_url(
-            client_id="",  # placeholder — real client_id from config
-            scopes=GOOGLE_ALL_SCOPES,
-        )
+        """Return the Google consent URL for every Google connector's scopes."""
+        return google_auth_url(self._credentials_path)
 
     def handle_callback(self, code: str) -> None:
         """Exchange a Google authorization code for tokens and save them.
@@ -426,149 +210,167 @@ class GmailConnector(BaseConnector):
         *,
         since: datetime | None = None,
         cursor: str | None = None,
-        query_extra: str = "",
+        unread_only: bool = False,
     ) -> Iterator[Document]:
-        """Yield :class:`Document` objects for Gmail messages.
-
-        Paginates through the messages.list API and fetches each message's
-        full payload to extract headers and body.
+        """Yield one ``email`` document per message.
 
         Parameters
         ----------
         since:
-            When provided, only messages received after this timestamp are
-            returned.  Translated to a Gmail ``after:<epoch>`` search query.
+            Only messages sent at or after this time. Naive values are local
+            time.
         cursor:
-            ``nextPageToken`` from a previous sync to resume pagination.
-        query_extra:
-            Additional Gmail search operators appended to the base query,
-            e.g. ``"is:unread"`` to restrict to unread messages only.
+            A ``search_threads`` page token from an interrupted sync with the
+            same *since*.
+        unread_only:
+            Only unread messages (the morning digest's "unacted" mode).
         """
-        # Existence check only — the actual access token is reloaded on every
-        # API call by _call_with_refresh so a mid-sync refresh is picked up
-        # transparently.
-        tokens = load_tokens(self._credentials_path)
-        if not tokens or not tokens.get("access_token"):
-            return
-
-        # Default to no filter so SENT, labeled, and category-tabbed mail
-        # all flow in. The previous "category:primary" default excluded
-        # ~95% of a typical mailbox (sent mail, Promotions, Updates, etc.)
-        # which made any C2-style "what did I say to X" query impossible.
-        query_parts: list[str] = []
-        if since is not None:
-            # Gmail's after: operator accepts Unix epoch seconds.
-            query_parts.append(f"after:{int(since.timestamp())}")
-        if query_extra:
-            query_parts.append(query_extra)
-        query = " ".join(query_parts)
-
-        page_token: str | None = cursor
+        since_utc = to_utc(since) if since is not None else None
+        query = _search_query(since, unread_only)
+        page_token = cursor
         synced = 0
 
-        while True:
-            list_resp = _call_with_refresh(
-                _gmail_api_list_messages,
-                self._credentials_path,
-                page_token=page_token,
-                query=query,
-            )
-            messages: list[dict[str, Any]] = list_resp.get("messages", [])
+        with _gmail_mcp(self._credentials_path) as gmail:
+            while True:
+                arguments: dict[str, Any] = {
+                    "pageSize": _THREADS_PER_PAGE,
+                    "view": "THREAD_VIEW_IDS_ONLY",
+                }
+                if query:
+                    arguments["query"] = query
+                if page_token:
+                    arguments["pageToken"] = page_token
+                page = gmail.call("search_threads", arguments)
 
-            for msg_stub in messages:
-                msg_id: str = msg_stub.get("id", "")
-                if not msg_id:
-                    continue
+                threads = page.get("threads")
+                for thread in threads if isinstance(threads, list) else []:
+                    thread_id = thread.get("id") if isinstance(thread, dict) else None
+                    if not isinstance(thread_id, str) or not thread_id:
+                        continue
+                    detail = gmail.call(
+                        "get_thread",
+                        {"threadId": thread_id, "messageFormat": "PLAIN_TEXT"},
+                    )
+                    messages = detail.get("messages")
+                    for message in messages if isinstance(messages, list) else []:
+                        if not isinstance(message, dict):
+                            continue
+                        labels = _strings(message.get("labelIds"))
+                        if _SKIPPED_LABELS.intersection(labels):
+                            continue
+                        if unread_only and "UNREAD" not in labels:
+                            continue
+                        timestamp = _timestamp(message)
+                        if since_utc is not None and timestamp < since_utc:
+                            continue
+                        doc = self._document(gmail, message, thread_id, timestamp)
+                        if doc is None:
+                            continue
+                        synced += 1
+                        yield doc
 
-                msg = _call_with_refresh(
-                    _gmail_api_get_message,
-                    self._credentials_path,
-                    msg_id,
-                )
-                payload: dict[str, Any] = msg.get("payload", {})
-                headers: list[dict[str, str]] = payload.get("headers", [])
-
-                from_header = _extract_header(headers, "From")
-                to_header = _extract_header(headers, "To")
-                cc_header = _extract_header(headers, "Cc")
-                subject = _extract_header(headers, "Subject")
-                date_str = _extract_header(headers, "Date")
-                rfc_message_id = _extract_header(headers, "Message-ID")
-
-                body = _decode_body(payload)
-                timestamp = _parse_date(date_str)
-
-                # Raw header values, exactly as Gmail returned them — preserved
-                # so re-normalisation against an updated alias map doesn't need
-                # a re-fetch from the API.
-                participants_raw: list[str] = [
-                    h for h in (from_header, to_header, cc_header) if h
-                ]
-                # Lowercase email addresses, multi-recipient-aware.
-                participants: list[str] = []
-                for header in (from_header, to_header, cc_header):
-                    participants.extend(_normalize_addresses(header))
-
-                label_ids: list[str] = msg.get("labelIds", [])
-                channel = _select_channel(label_ids)
-                thread_id: str | None = msg.get("threadId")
-
-                doc = Document(
-                    doc_id=f"gmail:{msg_id}",
-                    source="gmail",
-                    source_id=msg_id,
-                    doc_type="email",
-                    content=body,
-                    title=subject,
-                    author=from_header,
-                    participants=participants,
-                    participants_raw=participants_raw,
-                    timestamp=timestamp,
-                    thread_id=thread_id,
-                    channel=channel,
-                    # Deep-link straight to the message. ``msg_id`` is Gmail's
-                    # internal hex id, which the ``#all/<id>`` permalink
-                    # resolves directly — so citations have a working URL
-                    # without relying on _hit_url reconstruction at query time.
-                    url=f"https://mail.google.com/mail/u/0/#all/{msg_id}",
-                    metadata={
-                        "message_id": msg_id,
-                        "rfc_message_id": rfc_message_id,
-                        "labels": label_ids,
-                        "snippet": msg.get("snippet", ""),
-                        "history_id": msg.get("historyId", ""),
-                        "size_estimate": msg.get("sizeEstimate", 0),
-                    },
-                )
-                synced += 1
-                yield doc
-
-            next_page: str | None = list_resp.get("nextPageToken")
-            if not next_page:
-                self._last_cursor = None
-                break
-            page_token = next_page
-            self._last_cursor = next_page
+                next_page = page.get("nextPageToken")
+                if not isinstance(next_page, str) or not next_page:
+                    self._last_cursor = None
+                    break
+                page_token = next_page
+                self._last_cursor = next_page
 
         self._items_synced = synced
-        self._last_sync = datetime.now()
+        self._last_sync = datetime.now(UTC)
+
+    def _document(
+        self,
+        gmail: GoogleMcpSession,
+        message: Mapping[str, Any],
+        thread_id: str,
+        timestamp: datetime,
+    ) -> Document | None:
+        msg_id = message.get("id")
+        if not isinstance(msg_id, str) or not msg_id:
+            return None
+
+        names = _display_names(message)
+        sender = _strings([message.get("sender")])
+        to = _strings(message.get("toRecipients"))
+        cc = _strings(message.get("ccRecipients"))
+        from_display = _formatted(sender, names)
+        participants_raw = from_display + _formatted(to, names) + _formatted(cc, names)
+        participants = _addresses(sender + to + cc)
+
+        subject = message.get("subject")
+        snippet = message.get("snippet")
+        labels = _strings(message.get("labelIds"))
+        view_url = message.get("viewUrl")
+        native_thread = message.get("threadId")
+
+        return Document(
+            doc_id=f"gmail:{msg_id}",
+            source="gmail",
+            source_id=msg_id,
+            doc_type="email",
+            content=self._body(gmail, message, msg_id),
+            title=subject if isinstance(subject, str) else "",
+            author=from_display[0] if from_display else "",
+            participants=participants,
+            participants_raw=participants_raw,
+            timestamp=timestamp,
+            thread_id=native_thread if isinstance(native_thread, str) else thread_id,
+            channel=_select_channel(labels),
+            url=(
+                view_url
+                if isinstance(view_url, str) and view_url.startswith("https://")
+                else f"https://mail.google.com/mail/u/0/#all/{msg_id}"
+            ),
+            metadata={
+                "message_id": msg_id,
+                "labels": labels,
+                "snippet": snippet if isinstance(snippet, str) else "",
+                "history_id": str(message.get("historyId") or ""),
+                "size_estimate": message.get("sizeEstimate")
+                if isinstance(message.get("sizeEstimate"), int)
+                else 0,
+            },
+        )
+
+    @staticmethod
+    def _body(gmail: GoogleMcpSession, message: Mapping[str, Any], msg_id: str) -> str:
+        """The message text. A message without a plain-text body is fetched
+        again with its HTML body, which is reduced to text."""
+        body = message.get("plaintextBody")
+        if isinstance(body, str) and body.strip():
+            return body.strip()
+        full = gmail.call(
+            "get_message", {"messageId": msg_id, "messageFormat": "FULL_CONTENT"}
+        )
+        html = full.get("htmlBody")
+        if isinstance(html, str) and html.strip():
+            return html_to_text(html)
+        plain = full.get("plaintextBody")
+        return plain.strip() if isinstance(plain, str) else ""
+
+    # ------------------------------------------------------------------
+    # Mailbox actions (the proactive agent, after the user approves)
+    # ------------------------------------------------------------------
 
     def delete_message(self, msg_id: str) -> None:
-        """Move a message to Trash (recoverable for 30 days).
+        """Move a message to Trash, where Gmail keeps it for 30 days.
 
-        Like sync, a 401 refreshes the token once and retries; a refresh that
-        is impossible raises ``GoogleAuthError``.
+        *msg_id* is the Gmail message id or the document id ``gmail:<id>``.
         """
-        _call_with_refresh(_gmail_api_trash_message, self._credentials_path, msg_id)
+        message_id = _native_id(msg_id, "gmail")
+        with _gmail_mcp(self._credentials_path) as gmail:
+            gmail.call("trash_message", {"messageId": message_id}, read_only=False)
 
     def archive_message(self, msg_id: str) -> None:
-        """Archive a message by removing the INBOX label."""
-        _call_with_refresh(
-            _gmail_api_modify_message,
-            self._credentials_path,
-            msg_id,
-            remove_labels=["INBOX"],
-        )
+        """Archive a message: remove the ``INBOX`` label."""
+        message_id = _native_id(msg_id, "gmail")
+        with _gmail_mcp(self._credentials_path) as gmail:
+            gmail.call(
+                "unlabel_message",
+                {"messageId": message_id, "labelIds": ["INBOX"]},
+                read_only=False,
+            )
 
     def sync_status(self) -> SyncStatus:
         """Return sync progress from the most recent :meth:`sync` call."""
@@ -578,74 +380,3 @@ class GmailConnector(BaseConnector):
             last_sync=self._last_sync,
             cursor=self._last_cursor,
         )
-
-    # ------------------------------------------------------------------
-    # MCP tools
-    # ------------------------------------------------------------------
-
-    def mcp_tools(self) -> list[ToolSpec]:
-        """Expose three MCP tool specs for real-time Gmail queries."""
-        return [
-            ToolSpec(
-                name="gmail_search_emails",
-                description=(
-                    "Search Gmail messages using a query string. "
-                    "Supports the same syntax as the Gmail search box "
-                    "(e.g. 'from:alice subject:report is:unread')."
-                ),
-                parameters={
-                    "type": "object",
-                    "properties": {
-                        "query": {
-                            "type": "string",
-                            "description": "Gmail search query",
-                        },
-                        "max_results": {
-                            "type": "integer",
-                            "description": "Maximum number of emails to return",
-                            "default": 20,
-                        },
-                    },
-                    "required": ["query"],
-                },
-                category="communication",
-            ),
-            ToolSpec(
-                name="gmail_get_thread",
-                description=("Retrieve all messages in a Gmail thread by thread ID."),
-                parameters={
-                    "type": "object",
-                    "properties": {
-                        "thread_id": {
-                            "type": "string",
-                            "description": "Gmail thread ID",
-                        },
-                    },
-                    "required": ["thread_id"],
-                },
-                category="communication",
-            ),
-            ToolSpec(
-                name="gmail_list_unread",
-                description=(
-                    "List unread Gmail messages, optionally filtered by label."
-                ),
-                parameters={
-                    "type": "object",
-                    "properties": {
-                        "label": {
-                            "type": "string",
-                            "description": "Gmail label to filter by (e.g. 'INBOX')",
-                            "default": "INBOX",
-                        },
-                        "max_results": {
-                            "type": "integer",
-                            "description": "Maximum number of messages to return",
-                            "default": 20,
-                        },
-                    },
-                    "required": [],
-                },
-                category="communication",
-            ),
-        ]

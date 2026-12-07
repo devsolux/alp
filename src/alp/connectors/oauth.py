@@ -105,7 +105,13 @@ OAUTH_PROVIDERS: dict[str, OAuthProvider] = {
         token_endpoint="https://oauth2.googleapis.com/token",
         scopes=GOOGLE_ALL_SCOPES,
         setup_url="https://console.cloud.google.com/apis/credentials",
-        setup_hint="Create an OAuth 2.0 Client ID (Desktop app type)",
+        setup_hint=(
+            "Create an OAuth client ID of type Web application with the redirect "
+            'URI http://127.0.0.1:8789/callback and select "Use this client for '
+            'an AI-powered agent". In the same project enable the Gmail, Google '
+            "Drive and Google Calendar APIs, the Gmail, Drive, Calendar and Tasks "
+            "MCP APIs, and the People API"
+        ),
         extra_auth_params={"access_type": "offline", "prompt": "consent"},
         connector_ids=(
             "gdrive",
@@ -208,6 +214,16 @@ class ReconnectRequiredError(RuntimeError):
     def __init__(self, display_name: str, problem: str) -> None:
         super().__init__(f"{problem} Disconnect {display_name} and connect it again.")
         self.display_name = display_name
+
+
+class SetupRequiredError(RuntimeError):
+    """The provider refuses the request until the user changes their setup.
+
+    Reconnecting alone does not help: an API is switched off in the user's
+    cloud project, for example. The message says what to change and is shown
+    to the user as written, like :class:`ReconnectRequiredError`. It never
+    contains a token.
+    """
 
 
 def stored_token(path: str, key: str = "access_token") -> str:

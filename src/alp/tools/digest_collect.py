@@ -506,7 +506,7 @@ class DigestCollectTool(BaseTool):
 
                 sync_kwargs: dict[str, Any] = {"since": since}
                 if unacted_only and source == "gmail":
-                    sync_kwargs["query_extra"] = "is:unread"
+                    sync_kwargs["unread_only"] = True
 
                 for d in connector.sync(**sync_kwargs):
                     if d.doc_id not in seen_ids:

@@ -678,6 +678,11 @@ class StreamableHTTPTransport(MCPTransport):
                 "session_expired",
                 f"MCP server at {where} ended the session; reconnect.",
             )
+        if status == 429:
+            raise MCPTransportError(
+                "rate_limited",
+                f"MCP server at {where} is rate limiting requests (HTTP 429).",
+            )
         raise MCPTransportError(
             "http_status", f"MCP server at {where} returned HTTP {status}"
         )

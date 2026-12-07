@@ -1,6 +1,12 @@
-"""Google Contacts connector — bulk contact sync via the People REST API v1.
+"""Google Contacts connector: contact sync through the People API v1.
 
-Uses OAuth 2.0 tokens stored locally (see :mod:`alp.connectors.oauth`).
+Unlike Gmail, Drive, Calendar and Tasks, Contacts does not use Google's MCP
+server (``people.googleapis.com/mcp/v1``): its ``search_contacts`` tool needs
+a search query, returns at most 30 matches and only their names and email
+addresses, so it cannot list an address book. The connector calls the REST
+endpoint ``people/me/connections`` with the shared Google OAuth token instead.
+A 401 renews the token once (:func:`alp.connectors.oauth.call_with_token_refresh`).
+
 All network calls are isolated in module-level functions (``_gcontacts_api_*``)
 to make them trivially mockable in tests.
 """
@@ -8,23 +14,25 @@ to make them trivially mockable in tests.
 from __future__ import annotations
 
 from collections.abc import Iterator
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
 
 from alp.connectors._stubs import BaseConnector, Document, SyncStatus
-from alp.connectors.google_auth import call_with_refresh, exchange_google_code
+from alp.connectors.google_auth import (
+    exchange_google_code,
+    google_auth_url,
+    google_connected,
+    refresh_google_token,
+)
 from alp.connectors.oauth import (
-    GOOGLE_ALL_SCOPES,
-    build_google_auth_url,
+    call_with_token_refresh,
     delete_tokens,
-    load_tokens,
     resolve_google_credentials,
 )
 from alp.core.config import DEFAULT_CONFIG_DIR
 from alp.core.registry import ConnectorRegistry
-from alp.tools._stubs import ToolSpec
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -135,16 +143,14 @@ def _format_contact(person: dict[str, Any]) -> str:
 
 @ConnectorRegistry.register("gcontacts")
 class GContactsConnector(BaseConnector):
-    """Connector that syncs contacts from Google Contacts via the People API v1.
-
-    Authentication is handled through Google OAuth 2.0.  Tokens are stored
-    locally in a JSON credentials file.
+    """Sync Google Contacts through the People API v1.
 
     Parameters
     ----------
     credentials_path:
-        Path to the JSON file where OAuth tokens are stored.  Defaults to
-        ``~/.alp/connectors/gcontacts.json``.
+        The Google OAuth token file. Defaults to
+        ``<config dir>/connectors/gcontacts.json``, falling back to
+        ``google.json``.
     """
 
     connector_id = "gcontacts"
@@ -156,7 +162,6 @@ class GContactsConnector(BaseConnector):
             credentials_path or _DEFAULT_CREDENTIALS_PATH
         )
         self._items_synced: int = 0
-        self._items_total: int = 0
         self._last_sync: datetime | None = None
         self._last_cursor: str | None = None
 
@@ -165,12 +170,8 @@ class GContactsConnector(BaseConnector):
     # ------------------------------------------------------------------
 
     def is_connected(self) -> bool:
-        """Return ``True`` if a credentials file with a valid access token exists."""
-        tokens = load_tokens(self._credentials_path)
-        if tokens is None:
-            return False
-        # Must have an actual access_token, not just a client_id
-        return bool(tokens.get("access_token"))
+        """Whether an access token is stored (a client ID alone is not a sign-in)."""
+        return google_connected(self._credentials_path)
 
     def disconnect(self) -> None:
         """Delete the stored credentials file."""
@@ -182,16 +183,7 @@ class GContactsConnector(BaseConnector):
         One consent covers every Google connector, so the URL asks for the
         shared scope list, including ``calendar`` and ``gmail.modify``.
         """
-        tokens = load_tokens(self._credentials_path)
-        client_id = ""
-        if tokens:
-            client_id = tokens.get("client_id", "")
-        if not client_id:
-            return "https://console.cloud.google.com/apis/credentials"
-        return build_google_auth_url(
-            client_id=client_id,
-            scopes=GOOGLE_ALL_SCOPES,
-        )
+        return google_auth_url(self._credentials_path)
 
     def handle_callback(self, code: str) -> None:
         """Exchange a Google authorization code for tokens and save them.
@@ -223,18 +215,17 @@ class GContactsConnector(BaseConnector):
         cursor:
             ``nextPageToken`` from a previous sync to resume pagination.
         """
-        tokens = load_tokens(self._credentials_path)
-        if not tokens:
-            return
-        if not tokens.get("access_token"):
-            return
-
         page_token: str | None = cursor
         synced = 0
 
         while True:
-            list_resp = call_with_refresh(
-                _gcontacts_api_list, self._credentials_path, page_token=page_token
+            list_resp = call_with_token_refresh(
+                lambda token, page=page_token: _gcontacts_api_list(
+                    token, page_token=page
+                ),
+                credentials_path=self._credentials_path,
+                display_name=self.display_name,
+                refresh_fn=refresh_google_token,
             )
             connections: list[dict[str, Any]] = list_resp.get("connections", [])
 
@@ -256,10 +247,12 @@ class GContactsConnector(BaseConnector):
                 doc = Document(
                     doc_id=f"gcontacts:{resource_name}",
                     source="gcontacts",
+                    source_id=resource_name,
                     doc_type="contact",
                     content=content,
                     title=display_name,
                     author=primary_email,
+                    timestamp=datetime.now(UTC),
                     metadata={
                         "resource_name": resource_name,
                     },
@@ -275,7 +268,7 @@ class GContactsConnector(BaseConnector):
             self._last_cursor = next_page
 
         self._items_synced = synced
-        self._last_sync = datetime.now()
+        self._last_sync = datetime.now(UTC)
 
     def sync_status(self) -> SyncStatus:
         """Return sync progress from the most recent :meth:`sync` call."""
@@ -285,61 +278,3 @@ class GContactsConnector(BaseConnector):
             last_sync=self._last_sync,
             cursor=self._last_cursor,
         )
-
-    # ------------------------------------------------------------------
-    # MCP tools
-    # ------------------------------------------------------------------
-
-    def mcp_tools(self) -> list[ToolSpec]:
-        """Expose two MCP tool specs for real-time Google Contacts queries."""
-        return [
-            ToolSpec(
-                name="contacts_find",
-                description=(
-                    "Search Google Contacts by name, email, or organization. "
-                    "Returns matching contacts with their email addresses, "
-                    "phone numbers, and organization details."
-                ),
-                parameters={
-                    "type": "object",
-                    "properties": {
-                        "query": {
-                            "type": "string",
-                            "description": (
-                                "Search term to match against contact name, "
-                                "email address, or organization"
-                            ),
-                        },
-                        "max_results": {
-                            "type": "integer",
-                            "description": "Maximum number of contacts to return",
-                            "default": 20,
-                        },
-                    },
-                    "required": ["query"],
-                },
-                category="communication",
-            ),
-            ToolSpec(
-                name="contacts_get_info",
-                description=(
-                    "Retrieve full details for a specific Google Contact by "
-                    "their resource name or email address. Returns all available "
-                    "fields including phone numbers, organization, and title."
-                ),
-                parameters={
-                    "type": "object",
-                    "properties": {
-                        "identifier": {
-                            "type": "string",
-                            "description": (
-                                "Contact resource name (e.g. 'people/c123') "
-                                "or email address"
-                            ),
-                        },
-                    },
-                    "required": ["identifier"],
-                },
-                category="communication",
-            ),
-        ]

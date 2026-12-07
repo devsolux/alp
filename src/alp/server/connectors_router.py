@@ -149,6 +149,8 @@ def _ensure_connectors_registered() -> None:
                 and not mod_name.endswith("oauth")
                 # These register nothing; reloading them would only swap out
                 # their functions under anyone holding (or patching) them.
+                and not mod_name.endswith("google_auth")
+                and not mod_name.endswith("google_mcp")
                 and not mod_name.endswith("embeddings")
                 and not mod_name.endswith("_folder_settings")
                 and not mod_name.endswith("purge")
@@ -385,13 +387,13 @@ def create_connectors_router():
     def _sync_error_message(exc: Exception) -> str:
         """Map common backend exceptions to a short user-facing message.
 
-        A :class:`ReconnectRequiredError` is already written for the user and
-        is shown unchanged.
+        A :class:`ReconnectRequiredError` or :class:`SetupRequiredError` is
+        already written for the user and is shown unchanged.
         """
-        from alp.connectors.oauth import ReconnectRequiredError
+        from alp.connectors.oauth import ReconnectRequiredError, SetupRequiredError
 
         raw = str(exc)
-        if isinstance(exc, ReconnectRequiredError):
+        if isinstance(exc, (ReconnectRequiredError, SetupRequiredError)):
             return raw
         if "401" in raw or "Unauthorized" in raw:
             return "Authentication failed — credentials may have expired."

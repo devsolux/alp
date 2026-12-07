@@ -1,114 +1,113 @@
-"""Google Drive connector — bulk file sync via the Drive REST API v3.
+"""Google Drive connector: file sync through Google's Drive MCP server.
 
-Uses OAuth 2.0 tokens stored locally (see :mod:`alp.connectors.oauth`).
-All network calls are isolated in module-level functions (``_gdrive_api_*``)
-to make them trivially mockable in tests.
+The connector talks to ``drivemcp.googleapis.com`` (see
+:mod:`alp.connectors.google_mcp`) with the shared Google OAuth token:
+
+- ``search_files`` lists the files that are not trashed and not folders,
+  newest change first, 100 a page. After the first sync only files modified
+  since the last one are listed (``modifiedTime > '<since>'``).
+- ``read_file_content`` returns the text of each file Google can read: Google
+  Docs, Sheets and Slides, PDF, Word, Excel, PowerPoint, OpenDocument,
+  PNG and JPEG images, text files and videos with a transcript.
+
+Every file becomes one ``document``, ``gdrive:<file id>``. A file whose
+format Google cannot turn into text is indexed by its title, type and owner.
+All MCP calls go through :func:`_drive_mcp`, which tests replace.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-from datetime import datetime
+import logging
+from collections.abc import Iterator, Mapping
+from datetime import UTC, datetime
 from typing import Any
 
-import httpx
-
-from alp.connectors._stubs import BaseConnector, Document, SyncStatus
-from alp.connectors.google_auth import call_with_refresh, exchange_google_code
-from alp.connectors.oauth import (
-    GOOGLE_ALL_SCOPES,
-    build_google_auth_url,
-    delete_tokens,
-    load_tokens,
-    resolve_google_credentials,
+from alp.connectors._stubs import BaseConnector, Document, SyncStatus, to_utc
+from alp.connectors.google_auth import (
+    exchange_google_code,
+    google_auth_url,
+    google_connected,
 )
+from alp.connectors.google_mcp import GoogleMcpSession, GoogleMcpToolError
+from alp.connectors.oauth import delete_tokens, resolve_google_credentials
 from alp.core.config import DEFAULT_CONFIG_DIR
 from alp.core.registry import ConnectorRegistry
-from alp.tools._stubs import ToolSpec
 
-# ---------------------------------------------------------------------------
-# Constants
-# ---------------------------------------------------------------------------
+logger = logging.getLogger(__name__)
 
-_GDRIVE_API_BASE = "https://www.googleapis.com/drive/v3"
 _DEFAULT_CREDENTIALS_PATH = str(DEFAULT_CONFIG_DIR / "connectors" / "gdrive.json")
+_FILES_PER_PAGE = 100
+_BASE_QUERY = "trashed = false and mimeType != 'application/vnd.google-apps.folder'"
 
-# Map from Google Workspace MIME types to export MIME types
-_EXPORT_MIME_MAP: dict[str, str] = {
-    "application/vnd.google-apps.document": "text/plain",
-    "application/vnd.google-apps.spreadsheet": "text/csv",
-    "application/vnd.google-apps.presentation": "text/plain",
-}
-
-# ---------------------------------------------------------------------------
-# Module-level API functions (easy to patch in tests)
-# ---------------------------------------------------------------------------
-
-
-def _gdrive_api_list_files(
-    token: str,
-    *,
-    page_token: str | None = None,
-) -> dict[str, Any]:
-    """Call the Drive ``files.list`` endpoint.
-
-    Parameters
-    ----------
-    token:
-        OAuth access token.
-    page_token:
-        Pagination token from a previous response's ``nextPageToken``.
-
-    Returns
-    -------
-    dict
-        Raw API response containing ``files`` list and optional
-        ``nextPageToken``.
-    """
-    _fields = "nextPageToken,files(id,name,mimeType,modifiedTime,owners,webViewLink)"
-    params: dict[str, Any] = {
-        "fields": _fields,
-        "pageSize": 100,
-        "orderBy": "modifiedTime desc",
+# The MIME types read_file_content turns into text, as its tool description
+# lists them (text/* and video/* are matched by prefix).
+_READABLE_TYPES = frozenset(
+    {
+        "application/vnd.google-apps.document",
+        "application/vnd.google-apps.presentation",
+        "application/vnd.google-apps.spreadsheet",
+        "application/pdf",
+        "application/msword",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "application/vnd.oasis.opendocument.spreadsheet",
+        "application/vnd.oasis.opendocument.presentation",
+        "application/vnd.oasis.opendocument.text",
+        "application/x-vnd.oasis.opendocument.text",
+        "image/png",
+        "image/jpeg",
+        "image/jpg",
     }
-    if page_token:
-        params["pageToken"] = page_token
+)
+_READABLE_PREFIXES = ("text/", "video/")
 
-    resp = httpx.get(
-        f"{_GDRIVE_API_BASE}/files",
-        headers={"Authorization": f"Bearer {token}"},
-        params=params,
-        timeout=30.0,
+
+def _drive_mcp(credentials_path: str) -> GoogleMcpSession:
+    """Open a session with Google's Drive MCP server."""
+    return GoogleMcpSession(
+        "drive", credentials_path=credentials_path, display_name="Google Drive"
     )
-    resp.raise_for_status()
-    return resp.json()
 
 
-def _gdrive_api_export(token: str, file_id: str, mime_type: str) -> str:
-    """Export a Google Workspace file as plain text or CSV.
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
 
-    Parameters
-    ----------
-    token:
-        OAuth access token.
-    file_id:
-        The Drive file ID to export.
-    mime_type:
-        The target MIME type for the export (e.g. ``"text/plain"``).
 
-    Returns
-    -------
-    str
-        Exported file content as a string.
-    """
-    resp = httpx.get(
-        f"{_GDRIVE_API_BASE}/files/{file_id}/export",
-        headers={"Authorization": f"Bearer {token}"},
-        params={"mimeType": mime_type},
-        timeout=60.0,
-    )
-    resp.raise_for_status()
-    return resp.text
+def _search_query(since: datetime | None) -> str:
+    """The ``search_files`` query: live files, no folders, changed since *since*."""
+    if since is None:
+        return _BASE_QUERY
+    stamp = to_utc(since).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return f"{_BASE_QUERY} and modifiedTime > '{stamp}'"
+
+
+def _readable(mime_type: str) -> bool:
+    return mime_type in _READABLE_TYPES or mime_type.startswith(_READABLE_PREFIXES)
+
+
+def _text(value: Any) -> str:
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _modified(file_meta: Mapping[str, Any]) -> datetime | None:
+    raw = _text(file_meta.get("modifiedTime"))
+    if not raw:
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    return parsed.astimezone(UTC) if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+
+def _metadata_text(title: str, mime_type: str, owner: str) -> str:
+    """What is indexed for a file whose content Google cannot read as text."""
+    lines = [f"Title: {title or '(untitled)'}", f"Type: {mime_type or 'unknown'}"]
+    if owner:
+        lines.append(f"Owner: {owner}")
+    return "\n".join(lines)
 
 
 # ---------------------------------------------------------------------------
@@ -118,16 +117,13 @@ def _gdrive_api_export(token: str, file_id: str, mime_type: str) -> str:
 
 @ConnectorRegistry.register("gdrive")
 class GDriveConnector(BaseConnector):
-    """Connector that syncs files from Google Drive via the REST API v3.
-
-    Authentication is handled through Google OAuth 2.0.  Tokens are stored
-    locally in a JSON credentials file.
+    """Sync Google Drive files through Google's Drive MCP server.
 
     Parameters
     ----------
     credentials_path:
-        Path to the JSON file where OAuth tokens are stored.  Defaults to
-        ``~/.alp/connectors/gdrive.json``.
+        The Google OAuth token file. Defaults to
+        ``<config dir>/connectors/gdrive.json``, falling back to ``google.json``.
     """
 
     connector_id = "gdrive"
@@ -139,7 +135,6 @@ class GDriveConnector(BaseConnector):
             credentials_path or _DEFAULT_CREDENTIALS_PATH
         )
         self._items_synced: int = 0
-        self._items_total: int = 0
         self._last_sync: datetime | None = None
         self._last_cursor: str | None = None
 
@@ -148,33 +143,20 @@ class GDriveConnector(BaseConnector):
     # ------------------------------------------------------------------
 
     def is_connected(self) -> bool:
-        """Return ``True`` if a credentials file with a valid access token exists."""
-        tokens = load_tokens(self._credentials_path)
-        if tokens is None:
-            return False
-        # Must have an actual access_token, not just a client_id
-        return bool(tokens.get("access_token"))
+        """Whether an access token is stored (a client ID alone is not a sign-in)."""
+        return google_connected(self._credentials_path)
 
     def disconnect(self) -> None:
         """Delete the stored credentials file."""
         delete_tokens(self._credentials_path)
 
     def auth_url(self) -> str:
-        """Return a Google OAuth consent URL for all of ``GOOGLE_ALL_SCOPES``.
+        """Return the Google consent URL for every Google connector's scopes.
 
         One consent covers every Google connector, so the URL asks for the
         shared scope list, including ``calendar`` and ``gmail.modify``.
         """
-        tokens = load_tokens(self._credentials_path)
-        client_id = ""
-        if tokens:
-            client_id = tokens.get("client_id", "")
-        if not client_id:
-            return "https://console.cloud.google.com/apis/credentials"
-        return build_google_auth_url(
-            client_id=client_id,
-            scopes=GOOGLE_ALL_SCOPES,
-        )
+        return google_auth_url(self._credentials_path)
 
     def handle_callback(self, code: str) -> None:
         """Exchange a Google authorization code for tokens and save them.
@@ -190,90 +172,106 @@ class GDriveConnector(BaseConnector):
     def sync(
         self,
         *,
-        since: datetime | None = None,  # noqa: ARG002 — reserved for future use
+        since: datetime | None = None,
         cursor: str | None = None,
     ) -> Iterator[Document]:
-        """Yield :class:`Document` objects for Google Drive files.
-
-        Paginates through the files.list API.  Google Workspace files
-        (Docs, Sheets, Slides) are exported as plain text or CSV.
-        Non-exportable files are stored as metadata-only documents.
+        """Yield one ``document`` per Drive file.
 
         Parameters
         ----------
         since:
-            Not yet used (Drive API filtering is done server-side).
+            Only files modified after this time. Naive values are local time.
         cursor:
-            ``nextPageToken`` from a previous sync to resume pagination.
+            A ``search_files`` page token from an interrupted sync with the
+            same *since*.
         """
-        tokens = load_tokens(self._credentials_path)
-        if not tokens:
-            return
-        if not tokens.get("access_token"):
-            return
-
-        page_token: str | None = cursor
+        query = _search_query(since)
+        page_token = cursor
         synced = 0
+        skipped = 0
 
-        while True:
-            list_resp = call_with_refresh(
-                _gdrive_api_list_files, self._credentials_path, page_token=page_token
-            )
-            files: list[dict[str, Any]] = list_resp.get("files", [])
+        with _drive_mcp(self._credentials_path) as drive:
+            while True:
+                arguments: dict[str, Any] = {
+                    "query": query,
+                    "pageSize": _FILES_PER_PAGE,
+                    "orderBy": "modifiedTime desc",
+                    "excludeContentSnippets": True,
+                    "includeRichMetadata": True,
+                }
+                if page_token:
+                    arguments["pageToken"] = page_token
+                page = drive.call("search_files", arguments)
 
-            for file_meta in files:
-                file_id: str = file_meta.get("id", "")
-                if not file_id:
-                    continue
-
-                name: str = file_meta.get("name", "")
-                mime_type: str = file_meta.get("mimeType", "")
-                web_view_link: str | None = file_meta.get("webViewLink")
-
-                # Determine author from first owner
-                owners: list[dict[str, str]] = file_meta.get("owners", [])
-                author: str = owners[0].get("displayName", "") if owners else ""
-
-                # Export Google Workspace types; store metadata for others
-                export_mime = _EXPORT_MIME_MAP.get(mime_type)
-                if export_mime is not None:
+                files = page.get("files")
+                for file_meta in files if isinstance(files, list) else []:
+                    if not isinstance(file_meta, dict):
+                        continue
                     try:
-                        content = call_with_refresh(
-                            _gdrive_api_export,
-                            self._credentials_path,
-                            file_id,
-                            export_mime,
-                        )
-                    except Exception:  # noqa: BLE001
-                        content = f"[File: {name}] ({mime_type})"
-                else:
-                    content = f"[File: {name}] ({mime_type})"
+                        doc = self._document(drive, file_meta)
+                    except GoogleMcpToolError as exc:
+                        # One file Google cannot read must not stop the sync.
+                        # Nothing is indexed in its place, so text indexed
+                        # earlier stays; a later change to the file retries it.
+                        skipped += 1
+                        logger.warning("Google Drive: skipped a file: %s", exc)
+                        continue
+                    if doc is None:
+                        continue
+                    synced += 1
+                    yield doc
 
-                doc = Document(
-                    doc_id=f"gdrive:{file_id}",
-                    source="gdrive",
-                    doc_type="document",
-                    content=content,
-                    title=name,
-                    author=author,
-                    url=web_view_link,
-                    metadata={
-                        "file_id": file_id,
-                        "mime_type": mime_type,
-                    },
-                )
-                synced += 1
-                yield doc
+                next_page = page.get("nextPageToken")
+                if not isinstance(next_page, str) or not next_page:
+                    self._last_cursor = None
+                    break
+                page_token = next_page
+                self._last_cursor = next_page
 
-            next_page: str | None = list_resp.get("nextPageToken")
-            if not next_page:
-                self._last_cursor = None
-                break
-            page_token = next_page
-            self._last_cursor = next_page
-
+        if skipped:
+            logger.warning("Google Drive: %d file(s) could not be read", skipped)
         self._items_synced = synced
-        self._last_sync = datetime.now()
+        self._last_sync = datetime.now(UTC)
+
+    @staticmethod
+    def _document(
+        drive: GoogleMcpSession, file_meta: Mapping[str, Any]
+    ) -> Document | None:
+        file_id = _text(file_meta.get("id"))
+        if not file_id:
+            return None
+        title = _text(file_meta.get("title"))
+        mime_type = _text(file_meta.get("mimeType"))
+        owner = _text(file_meta.get("owner"))
+        author = _text(file_meta.get("ownerName")) or owner
+        view_url = _text(file_meta.get("viewUrl"))
+
+        content = ""
+        if _readable(mime_type):
+            read = drive.call("read_file_content", {"fileId": file_id})
+            if read.get("textFormattingNotSupported") is not True:
+                content = _text(read.get("fileContent"))
+        if not content:
+            content = _metadata_text(title, mime_type, author)
+
+        modified = _modified(file_meta)
+        return Document(
+            doc_id=f"gdrive:{file_id}",
+            source="gdrive",
+            source_id=file_id,
+            doc_type="document",
+            content=content,
+            title=title,
+            author=author,
+            timestamp=modified or datetime.now(UTC),
+            url=view_url if view_url.startswith("https://") else None,
+            metadata={
+                "file_id": file_id,
+                "mime_type": mime_type,
+                "owner": owner,
+                "modified_time": modified.isoformat() if modified else "",
+            },
+        )
 
     def sync_status(self) -> SyncStatus:
         """Return sync progress from the most recent :meth:`sync` call."""
@@ -283,81 +281,3 @@ class GDriveConnector(BaseConnector):
             last_sync=self._last_sync,
             cursor=self._last_cursor,
         )
-
-    # ------------------------------------------------------------------
-    # MCP tools
-    # ------------------------------------------------------------------
-
-    def mcp_tools(self) -> list[ToolSpec]:
-        """Expose three MCP tool specs for real-time Google Drive queries."""
-        return [
-            ToolSpec(
-                name="gdrive_search_files",
-                description=(
-                    "Search Google Drive files using a query string. "
-                    "Supports Drive search operators "
-                    "(e.g. 'name contains \"report\" type:document')."
-                ),
-                parameters={
-                    "type": "object",
-                    "properties": {
-                        "query": {
-                            "type": "string",
-                            "description": "Drive search query",
-                        },
-                        "max_results": {
-                            "type": "integer",
-                            "description": "Maximum number of files to return",
-                            "default": 20,
-                        },
-                    },
-                    "required": ["query"],
-                },
-                category="productivity",
-            ),
-            ToolSpec(
-                name="gdrive_get_document",
-                description=(
-                    "Retrieve the full text content of a Google Drive"
-                    " document by file ID."
-                ),
-                parameters={
-                    "type": "object",
-                    "properties": {
-                        "file_id": {
-                            "type": "string",
-                            "description": "Google Drive file ID",
-                        },
-                    },
-                    "required": ["file_id"],
-                },
-                category="productivity",
-            ),
-            ToolSpec(
-                name="gdrive_list_recent",
-                description=(
-                    "List recently modified Google Drive files, "
-                    "optionally filtered by file type."
-                ),
-                parameters={
-                    "type": "object",
-                    "properties": {
-                        "file_type": {
-                            "type": "string",
-                            "description": (
-                                "Filter by Google Workspace type: "
-                                "'document', 'spreadsheet', or 'presentation'"
-                            ),
-                            "default": "",
-                        },
-                        "max_results": {
-                            "type": "integer",
-                            "description": "Maximum number of files to return",
-                            "default": 20,
-                        },
-                    },
-                    "required": [],
-                },
-                category="productivity",
-            ),
-        ]

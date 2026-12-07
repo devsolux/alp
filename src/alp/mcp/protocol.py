@@ -149,9 +149,10 @@ class MCPTransportError(RuntimeError):
     The message is safe to show to the user: it never contains credentials,
     full URLs or raw upstream response bodies.
 
-    Codes: ``connect_failed``, ``timeout``, ``http_status``, ``redirect``,
-    ``auth_required``, ``oauth_required``, ``auth_rejected``, ``forbidden``,
-    ``session_expired``, ``process_exited``, ``spawn_failed``,
+    Codes: ``connect_failed``, ``timeout``, ``http_status``, ``rate_limited``
+    (HTTP 429), ``redirect``, ``auth_required``, ``oauth_required``,
+    ``auth_rejected``, ``forbidden``, ``session_expired``, ``process_exited``,
+    ``spawn_failed``,
     ``response_too_large``, ``protocol``, ``unsupported_protocol``, ``closed``.
     """
 

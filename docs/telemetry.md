@@ -53,7 +53,8 @@ those answers except the tokens. Each one talks only to its own service:
 
 | Connector | Hosts |
 |---|---|
-| Gmail, Google Drive, Google Calendar, Google Contacts, Google Tasks | `www.googleapis.com`, `gmail.googleapis.com`, `people.googleapis.com`, `tasks.googleapis.com`; sign-in and token refresh at `accounts.google.com` and `oauth2.googleapis.com` |
+| Gmail, Google Drive, Google Calendar, Google Tasks | Google's MCP servers `gmailmcp.googleapis.com`, `drivemcp.googleapis.com`, `calendarmcp.googleapis.com`, `tasksmcp.googleapis.com`; sign-in at `accounts.google.com`, sign-in code exchange and token refresh at `oauth2.googleapis.com` |
+| Google Contacts | `people.googleapis.com` (People API); sign-in and token refresh as above |
 | Gmail (app password) | `imap.gmail.com` (IMAP) |
 | Outlook / Microsoft 365 | `graph.microsoft.com` (Microsoft Graph); sign-in and token refresh at `login.microsoftonline.com` |
 | Email (IMAP) | The IMAP server you enter or the one detected for your provider; never a local or private address |

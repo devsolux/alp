@@ -24,7 +24,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from alp.connectors._stubs import BaseConnector, Document, SyncStatus, to_utc
-from alp.connectors.gmail import _html_to_text
+from alp.connectors.html_text import html_to_text
 from alp.connectors.oauth import (
     MICROSOFT_MAIL_SCOPES,
     MICROSOFT_TOKEN_ENDPOINT,
@@ -178,7 +178,7 @@ def _message_text(message: dict[str, Any]) -> str | None:
     if not isinstance(content, str):
         return ""
     if str(body.get("contentType", "")).lower() == "html":
-        return _html_to_text(content)
+        return html_to_text(content)
     return content.strip()
 
 

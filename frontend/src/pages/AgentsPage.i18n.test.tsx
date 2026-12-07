@@ -74,6 +74,13 @@ describe('formatSyncedCount', () => {
     expect(formatSyncedCount(3, 'contacts', en)).toBe('3 contacts');
   });
 
+  // Google Tasks counts tasks, not generic items.
+  it('counts the tasks of a task source', () => {
+    expect(formatSyncedCount(1, 'tasks', en)).toBe('1 task');
+    expect(formatSyncedCount(5, 'tasks', en)).toBe('5 tasks');
+    expect(formatSyncedCount(5, 'tasks', translator('de'))).toBe('5 Aufgaben');
+  });
+
   it('counts items when the source has no unit of its own', () => {
     expect(formatSyncedCount(2, undefined, en)).toBe('2 items');
     expect(formatSyncedCount(1, 'widgets', en)).toBe('1 item');

@@ -1,203 +1,103 @@
-"""Google Calendar connector — event sync via the Calendar REST API v3.
+"""Google Calendar connector: event sync and RSVPs through Google's Calendar MCP server.
 
-Uses OAuth 2.0 tokens stored locally (see :mod:`alp.connectors.oauth`).
-All network calls are isolated in module-level functions (``_gcal_api_*``)
-to make them trivially mockable in tests.
+The connector talks to ``calendarmcp.googleapis.com`` (see
+:mod:`alp.connectors.google_mcp`) with the shared Google OAuth token:
+
+- ``list_calendars`` lists the calendars the user owns or subscribes to.
+- ``list_events`` lists each calendar's events, recurring events expanded,
+  from *since* (by default one day ago) to a year ahead. Cancelled events
+  are skipped. Each event becomes one ``event`` document,
+  ``gcalendar:<event id>``.
+- ``respond_to_event`` backs :meth:`GCalendarConnector.accept_event` and
+  :meth:`GCalendarConnector.decline_event`, which the proactive agent calls
+  after the user approves.
+
+All MCP calls go through :func:`_calendar_mcp`, which tests replace.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-from datetime import datetime, timedelta
+import logging
+from collections.abc import Iterator, Mapping
+from datetime import UTC, datetime, timedelta, tzinfo
 from typing import Any
-
-import httpx
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from alp.connectors._stubs import BaseConnector, Document, SyncStatus, to_utc
-from alp.connectors.google_auth import call_with_refresh, exchange_google_code
-from alp.connectors.oauth import (
-    GOOGLE_ALL_SCOPES,
-    build_google_auth_url,
-    delete_tokens,
-    load_tokens,
-    resolve_google_credentials,
+from alp.connectors.google_auth import (
+    exchange_google_code,
+    google_auth_url,
+    google_connected,
 )
+from alp.connectors.google_mcp import GoogleMcpSession, GoogleMcpToolError
+from alp.connectors.oauth import delete_tokens, resolve_google_credentials
 from alp.core.config import DEFAULT_CONFIG_DIR
 from alp.core.registry import ConnectorRegistry
-from alp.tools._stubs import ToolSpec
 
-# ---------------------------------------------------------------------------
-# Constants
-# ---------------------------------------------------------------------------
+logger = logging.getLogger(__name__)
 
-_GCAL_API_BASE = "https://www.googleapis.com/calendar/v3"
 _DEFAULT_CREDENTIALS_PATH = str(DEFAULT_CONFIG_DIR / "connectors" / "gcalendar.json")
-
-# ---------------------------------------------------------------------------
-# Module-level API functions (easy to patch in tests)
-# ---------------------------------------------------------------------------
-
-
-def _gcal_api_user_email(token: str) -> str:
-    """Return the authenticated user's email via the Google userinfo endpoint."""
-    try:
-        resp = httpx.get(
-            "https://www.googleapis.com/oauth2/v2/userinfo",
-            headers={"Authorization": f"Bearer {token}"},
-            timeout=10.0,
-        )
-        resp.raise_for_status()
-        return resp.json().get("email", "")
-    except Exception:
-        return ""
+# list_calendars and list_events allow at most 250 items a page.
+_PAGE_SIZE = 250
+# The sync window: from *since* (or a day back) to a year ahead.
+_DEFAULT_LOOKBACK = timedelta(days=1)
+_LOOKAHEAD = timedelta(days=365)
 
 
-def _gcal_api_event_get(token: str, calendar_id: str, event_id: str) -> dict[str, Any]:
-    """Fetch a single calendar event resource."""
-    resp = httpx.get(
-        f"{_GCAL_API_BASE}/calendars/{calendar_id}/events/{event_id}",
-        headers={"Authorization": f"Bearer {token}"},
-        timeout=30.0,
+def _calendar_mcp(credentials_path: str) -> GoogleMcpSession:
+    """Open a session with Google's Calendar MCP server."""
+    return GoogleMcpSession(
+        "calendar", credentials_path=credentials_path, display_name="Google Calendar"
     )
-    resp.raise_for_status()
-    return resp.json()
-
-
-def _gcal_api_event_patch(
-    token: str,
-    calendar_id: str,
-    event_id: str,
-    body: dict[str, Any],
-) -> dict[str, Any]:
-    """Patch a calendar event with a partial update body."""
-    resp = httpx.patch(
-        f"{_GCAL_API_BASE}/calendars/{calendar_id}/events/{event_id}",
-        headers={"Authorization": f"Bearer {token}"},
-        json=body,
-        timeout=30.0,
-    )
-    resp.raise_for_status()
-    return resp.json()
-
-
-def _gcal_api_calendars_list(token: str) -> dict[str, Any]:
-    """Call the Calendar ``calendarList.list`` endpoint.
-
-    Parameters
-    ----------
-    token:
-        OAuth access token.
-
-    Returns
-    -------
-    dict
-        Raw API response containing an ``items`` list of calendar resources.
-    """
-    resp = httpx.get(
-        f"{_GCAL_API_BASE}/users/me/calendarList",
-        headers={"Authorization": f"Bearer {token}"},
-        timeout=30.0,
-    )
-    resp.raise_for_status()
-    return resp.json()
-
-
-def _gcal_api_events_list(
-    token: str,
-    calendar_id: str,
-    *,
-    page_token: str | None = None,
-    time_min: str | None = None,
-) -> dict[str, Any]:
-    """Call the Calendar ``events.list`` endpoint for a single calendar.
-
-    Parameters
-    ----------
-    token:
-        OAuth access token.
-    calendar_id:
-        Calendar identifier (e.g. ``"primary"``).
-    page_token:
-        Pagination token from a previous response's ``nextPageToken``.
-    time_min:
-        Lower bound (exclusive) for an event's end time (RFC3339 timestamp).
-        When omitted the API returns all events.
-
-    Returns
-    -------
-    dict
-        Raw API response containing an ``items`` list and optional
-        ``nextPageToken``.
-    """
-    params: dict[str, Any] = {
-        "singleEvents": "true",
-        "orderBy": "startTime",
-        "maxResults": 250,
-    }
-    if page_token:
-        params["pageToken"] = page_token
-    if time_min:
-        params["timeMin"] = time_min
-
-    resp = httpx.get(
-        f"{_GCAL_API_BASE}/calendars/{calendar_id}/events",
-        headers={"Authorization": f"Bearer {token}"},
-        params=params,
-        timeout=30.0,
-    )
-    resp.raise_for_status()
-    return resp.json()
 
 
 # ---------------------------------------------------------------------------
-# Helper functions
+# Helpers
 # ---------------------------------------------------------------------------
 
 
-def _format_event(event: dict[str, Any]) -> str:
-    """Return a human-readable text representation of a calendar event.
+def _mcp_time(value: datetime) -> str:
+    """A UTC instant as list_events expects it: no offset, ``timeZone`` UTC."""
+    return to_utc(value).strftime("%Y-%m-%dT%H:%M:%S")
 
-    Parameters
-    ----------
-    event:
-        Raw event resource dict from the Calendar API.
 
-    Returns
-    -------
-    str
-        Multi-line formatted text suitable for indexing.
-    """
+def _format_event(event: Mapping[str, Any]) -> str:
+    """Return a human-readable text representation of a calendar event."""
     lines: list[str] = []
 
-    summary = event.get("summary", "(No title)")
+    summary = event.get("summary") or "(No title)"
     lines.append(f"Title: {summary}")
 
-    # When
-    start = event.get("start", {})
-    end = event.get("end", {})
+    start = event.get("start") if isinstance(event.get("start"), dict) else {}
+    end = event.get("end") if isinstance(event.get("end"), dict) else {}
     start_str = start.get("dateTime") or start.get("date", "")
     end_str = end.get("dateTime") or end.get("date", "")
     if start_str or end_str:
         lines.append(f"When: {start_str} – {end_str}")
 
-    # Location
     location = event.get("location", "")
     if location:
         lines.append(f"Location: {location}")
 
-    # Organizer
-    organizer = event.get("organizer", {})
+    organizer = (
+        event.get("organizer") if isinstance(event.get("organizer"), dict) else {}
+    )
     organizer_name = organizer.get("displayName") or organizer.get("email", "")
     if organizer_name:
         lines.append(f"Organizer: {organizer_name}")
 
-    # Attendees
-    attendees: list[dict[str, Any]] = event.get("attendees", [])
+    attendees = _attendees(event)
     if attendees:
-        attendee_names = [a.get("displayName") or a.get("email", "") for a in attendees]
-        lines.append(f"Attendees: {', '.join(attendee_names)}")
+        names = [a.get("displayName") or a.get("email", "") for a in attendees]
+        lines.append(f"Attendees: {', '.join(name for name in names if name)}")
 
-    # Description
+    conference = event.get("conferenceData")
+    if isinstance(conference, dict):
+        video = conference.get("videoEntryPoint")
+        uri = video.get("uri") if isinstance(video, dict) else None
+        if isinstance(uri, str) and uri:
+            lines.append(f"Video call: {uri}")
+
     description = event.get("description", "")
     if description:
         lines.append(f"Description: {description}")
@@ -205,21 +105,55 @@ def _format_event(event: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def _parse_event_timestamp(event: dict[str, Any]) -> datetime:
-    """Extract the start datetime from an event resource.
+def _attendees(event: Mapping[str, Any]) -> list[dict[str, Any]]:
+    attendees = event.get("attendees")
+    if not isinstance(attendees, list):
+        return []
+    return [a for a in attendees if isinstance(a, dict)]
 
-    Falls back to :func:`datetime.now` if the field is missing or unparseable.
+
+def _event_start(event: Mapping[str, Any]) -> datetime:
+    """The event's start as an aware UTC datetime.
+
+    A ``dateTime`` without an offset is read in the event's ``timeZone``; an
+    all-day ``date`` is midnight UTC. Unparseable values read as now.
     """
-    start = event.get("start", {})
-    date_time_str: str = start.get("dateTime", "")
-    date_str: str = start.get("date", "")
-    if not date_time_str and not date_str:
-        return datetime.now()
-    try:
-        # RFC3339; fromisoformat accepts the trailing 'Z'.
-        return datetime.fromisoformat(date_time_str or date_str)
-    except (ValueError, TypeError):
-        return datetime.now()
+    start = event.get("start") if isinstance(event.get("start"), dict) else {}
+    date_time = start.get("dateTime")
+    if isinstance(date_time, str) and date_time:
+        try:
+            parsed = datetime.fromisoformat(date_time)
+        except ValueError:
+            return datetime.now(UTC)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=_zone(start.get("timeZone")))
+        return parsed.astimezone(UTC)
+    date = start.get("date")
+    if isinstance(date, str) and date:
+        try:
+            return datetime.fromisoformat(date).replace(tzinfo=UTC)
+        except ValueError:
+            return datetime.now(UTC)
+    return datetime.now(UTC)
+
+
+def _zone(name: Any) -> tzinfo:
+    if isinstance(name, str) and name:
+        try:
+            return ZoneInfo(name)
+        except (ZoneInfoNotFoundError, ValueError):
+            pass
+    return UTC
+
+
+def _native_id(value: str) -> str:
+    """Accept an event id or the document id ``gcalendar:<id>``; return the id."""
+    value = value.strip()
+    if value.startswith("gcalendar:"):
+        value = value[len("gcalendar:") :]
+    if not value:
+        raise ValueError("A Google Calendar event id is required.")
+    return value
 
 
 # ---------------------------------------------------------------------------
@@ -229,16 +163,14 @@ def _parse_event_timestamp(event: dict[str, Any]) -> datetime:
 
 @ConnectorRegistry.register("gcalendar")
 class GCalendarConnector(BaseConnector):
-    """Connector that syncs events from Google Calendar via the REST API v3.
-
-    Authentication is handled through Google OAuth 2.0.  Tokens are stored
-    locally in a JSON credentials file.
+    """Sync Google Calendar events through Google's Calendar MCP server.
 
     Parameters
     ----------
     credentials_path:
-        Path to the JSON file where OAuth tokens are stored.  Defaults to
-        ``~/.alp/connectors/gcalendar.json``.
+        The Google OAuth token file. Defaults to
+        ``<config dir>/connectors/gcalendar.json``, falling back to
+        ``google.json``.
     """
 
     connector_id = "gcalendar"
@@ -250,7 +182,6 @@ class GCalendarConnector(BaseConnector):
             credentials_path or _DEFAULT_CREDENTIALS_PATH
         )
         self._items_synced: int = 0
-        self._items_total: int = 0
         self._last_sync: datetime | None = None
         self._last_cursor: str | None = None
 
@@ -259,34 +190,20 @@ class GCalendarConnector(BaseConnector):
     # ------------------------------------------------------------------
 
     def is_connected(self) -> bool:
-        """Return ``True`` if a credentials file with a valid access token exists."""
-        tokens = load_tokens(self._credentials_path)
-        if tokens is None:
-            return False
-        # Must have an actual access_token, not just a client_id
-        return bool(tokens.get("access_token"))
+        """Whether an access token is stored (a client ID alone is not a sign-in)."""
+        return google_connected(self._credentials_path)
 
     def disconnect(self) -> None:
         """Delete the stored credentials file."""
         delete_tokens(self._credentials_path)
 
     def auth_url(self) -> str:
-        """Return a Google OAuth consent URL for all of ``GOOGLE_ALL_SCOPES``.
+        """Return the Google consent URL for every Google connector's scopes.
 
-        One consent covers every Google connector. Calendar needs the full
-        ``calendar`` scope (not ``calendar.readonly``) to accept and decline
-        events.
+        Calendar needs the full ``calendar`` scope (not ``calendar.readonly``)
+        to accept and decline events.
         """
-        tokens = load_tokens(self._credentials_path)
-        client_id = ""
-        if tokens:
-            client_id = tokens.get("client_id", "")
-        if not client_id:
-            return "https://console.cloud.google.com/apis/credentials"
-        return build_google_auth_url(
-            client_id=client_id,
-            scopes=GOOGLE_ALL_SCOPES,
-        )
+        return google_auth_url(self._credentials_path)
 
     def handle_callback(self, code: str) -> None:
         """Exchange a Google authorization code for tokens and save them.
@@ -305,154 +222,122 @@ class GCalendarConnector(BaseConnector):
         since: datetime | None = None,
         cursor: str | None = None,  # noqa: ARG002
     ) -> Iterator[Document]:
-        """Yield :class:`Document` objects for Google Calendar events.
-
-        Fetches all calendars from the calendarList endpoint, then paginates
-        through each calendar's events.
+        """Yield one ``event`` document per event in the sync window.
 
         Parameters
         ----------
         since:
-            Only return events starting after this datetime.  Defaults to
-            24 hours ago when ``None``.
+            Start of the window; events that end after it are listed. Defaults
+            to one day ago. Naive values are local time.
         cursor:
             Ignored. A page token belongs to a single calendar, so every sync
             starts from *since* and reports no cursor.
         """
-        tokens = load_tokens(self._credentials_path)
-        if not tokens:
-            return
-        if not tokens.get("access_token"):
-            return
-
-        # Fetch list of calendars. call_with_refresh wraps the token read so
-        # an expired access_token triggers a one-shot refresh + retry instead
-        # of bubbling up a 401.
-        calendars_resp = call_with_refresh(
-            _gcal_api_calendars_list, self._credentials_path
+        now = datetime.now(UTC)
+        window_start = _mcp_time(
+            since if since is not None else now - _DEFAULT_LOOKBACK
         )
-        calendars: list[dict[str, Any]] = calendars_resp.get("items", [])
-
-        # Default to 24 hours ago so we don't dump the entire calendar history
-        if since is None:
-            since = datetime.now() - timedelta(days=1)
-        time_min = to_utc(since).strftime("%Y-%m-%dT%H:%M:%SZ")
-
+        window_end = _mcp_time(now + _LOOKAHEAD)
         synced = 0
 
-        for calendar in calendars:
-            calendar_id: str = calendar.get("id", "")
-            if not calendar_id:
-                continue
-
-            page_token: str | None = None
-
-            while True:
+        with _calendar_mcp(self._credentials_path) as calendar:
+            calendar_ids = self._calendar_ids(calendar)
+            failures: list[GoogleMcpToolError] = []
+            for calendar_id in calendar_ids:
                 try:
-                    events_resp = call_with_refresh(
-                        _gcal_api_events_list,
-                        self._credentials_path,
-                        calendar_id,
-                        page_token=page_token,
-                        time_min=time_min,
-                    )
-                except httpx.HTTPStatusError:
-                    break
-                events: list[dict[str, Any]] = events_resp.get("items", [])
-
-                for event in events:
-                    evt_id: str = event.get("id", "")
-                    if not evt_id:
-                        continue
-
-                    summary: str = event.get("summary", "")
-                    organizer: dict[str, Any] = event.get("organizer", {})
-                    organizer_email: str = organizer.get("email", "")
-                    attendees: list[dict[str, Any]] = event.get("attendees", [])
-                    participant_emails: list[str] = [
-                        a.get("email", "") for a in attendees if a.get("email")
-                    ]
-                    timestamp = _parse_event_timestamp(event)
-                    html_link: str | None = event.get("htmlLink")
-
-                    content = _format_event(event)
-
-                    # Find the self-attendee's response status
-                    self_status = ""
-                    for att in attendees:
-                        if att.get("self"):
-                            self_status = att.get("responseStatus", "")
-                            break
-
-                    doc = Document(
-                        doc_id=f"gcalendar:{evt_id}",
-                        source="gcalendar",
-                        doc_type="event",
-                        content=content,
-                        title=summary,
-                        author=organizer_email,
-                        participants=participant_emails,
-                        timestamp=timestamp,
-                        url=html_link,
-                        metadata={
-                            "calendar_id": calendar_id,
-                            "event_id": evt_id,
-                            "response_status": self_status,
-                        },
-                    )
-                    synced += 1
-                    yield doc
-
-                next_page: str | None = events_resp.get("nextPageToken")
-                if not next_page:
-                    break
-                page_token = next_page
+                    for doc in self._calendar_events(
+                        calendar, calendar_id, window_start, window_end
+                    ):
+                        synced += 1
+                        yield doc
+                except GoogleMcpToolError as exc:
+                    # A subscribed calendar the user may only see as free/busy
+                    # refuses list_events; the other calendars still sync.
+                    failures.append(exc)
+                    logger.warning("Google Calendar: skipped a calendar: %s", exc)
+            if calendar_ids and len(failures) == len(calendar_ids):
+                raise failures[-1]
 
         self._items_synced = synced
-        self._last_sync = datetime.now()
+        self._last_sync = datetime.now(UTC)
 
-    def _get_token(self) -> str:
-        tokens = load_tokens(self._credentials_path)
-        if not tokens:
-            raise RuntimeError("Google Calendar not authenticated")
-        token = tokens.get("access_token", "")
-        if not token:
-            raise RuntimeError("Google Calendar token missing")
-        return token
+    @staticmethod
+    def _calendar_ids(calendar: GoogleMcpSession) -> list[str]:
+        ids: list[str] = []
+        page_token: str | None = None
+        while True:
+            arguments: dict[str, Any] = {"pageSize": _PAGE_SIZE}
+            if page_token:
+                arguments["pageToken"] = page_token
+            page = calendar.call("list_calendars", arguments)
+            calendars = page.get("calendars")
+            for item in calendars if isinstance(calendars, list) else []:
+                calendar_id = item.get("id") if isinstance(item, dict) else None
+                if (
+                    isinstance(calendar_id, str)
+                    and calendar_id
+                    and calendar_id not in ids
+                ):
+                    ids.append(calendar_id)
+            next_page = page.get("nextPageToken")
+            if not isinstance(next_page, str) or not next_page:
+                return ids
+            page_token = next_page
+
+    @staticmethod
+    def _calendar_events(
+        calendar: GoogleMcpSession,
+        calendar_id: str,
+        window_start: str,
+        window_end: str,
+    ) -> Iterator[Document]:
+        page_token: str | None = None
+        while True:
+            arguments: dict[str, Any] = {
+                "calendarId": calendar_id,
+                "startTime": window_start,
+                "endTime": window_end,
+                "timeZone": "UTC",
+                "pageSize": _PAGE_SIZE,
+            }
+            if page_token:
+                arguments["pageToken"] = page_token
+            page = calendar.call("list_events", arguments)
+            events = page.get("events")
+            for event in events if isinstance(events, list) else []:
+                if not isinstance(event, dict) or event.get("status") == "cancelled":
+                    continue
+                doc = _event_document(event, calendar_id)
+                if doc is not None:
+                    yield doc
+            next_page = page.get("nextPageToken")
+            if not isinstance(next_page, str) or not next_page:
+                return
+            page_token = next_page
+
+    # ------------------------------------------------------------------
+    # RSVP (the proactive agent, after the user approves)
+    # ------------------------------------------------------------------
+
+    def _respond(self, event_id: str, calendar_id: str, response: str) -> None:
+        with _calendar_mcp(self._credentials_path) as calendar:
+            calendar.call(
+                "respond_to_event",
+                {
+                    "eventId": _native_id(event_id),
+                    "calendarId": calendar_id or "primary",
+                    "responseStatus": response,
+                },
+                read_only=False,
+            )
 
     def accept_event(self, event_id: str, calendar_id: str = "primary") -> None:
-        """Accept a calendar invite by setting responseStatus to 'accepted'."""
-        token = self._get_token()
-        user_email = _gcal_api_user_email(token)
-        event = _gcal_api_event_get(token, calendar_id, event_id)
-        attendees = event.get("attendees", [])
-        updated = []
-        found = False
-        for att in attendees:
-            if att.get("self") or (user_email and att.get("email") == user_email):
-                att = {**att, "responseStatus": "accepted"}
-                found = True
-            updated.append(att)
-        if not found and user_email:
-            updated.append({"email": user_email, "responseStatus": "accepted"})
-        _gcal_api_event_patch(token, calendar_id, event_id, {"attendees": updated})
+        """Accept an invitation. *event_id* may be ``gcalendar:<id>``."""
+        self._respond(event_id, calendar_id, "accepted")
 
     def decline_event(self, event_id: str, calendar_id: str = "primary") -> None:
-        """Decline a calendar invite by setting responseStatus to 'declined'."""
-        token = self._get_token()
-        user_email = _gcal_api_user_email(token)
-        event = _gcal_api_event_get(token, calendar_id, event_id)
-        attendees = event.get("attendees", [])
-        updated = []
-        found = False
-        for att in attendees:
-            if att.get("self") or (user_email and att.get("email") == user_email):
-                att = {**att, "responseStatus": "declined"}
-                found = True
-            updated.append(att)
-        if not found and user_email:
-            updated.append({"email": user_email, "responseStatus": "declined"})
-        _gcal_api_event_patch(token, calendar_id, event_id, {"attendees": updated})
+        """Decline an invitation. *event_id* may be ``gcalendar:<id>``."""
+        self._respond(event_id, calendar_id, "declined")
 
     def sync_status(self) -> SyncStatus:
         """Return sync progress from the most recent :meth:`sync` call."""
@@ -463,84 +348,38 @@ class GCalendarConnector(BaseConnector):
             cursor=self._last_cursor,
         )
 
-    # ------------------------------------------------------------------
-    # MCP tools
-    # ------------------------------------------------------------------
 
-    def mcp_tools(self) -> list[ToolSpec]:
-        """Expose three MCP tool specs for real-time Google Calendar queries."""
-        return [
-            ToolSpec(
-                name="calendar_get_events_today",
-                description=(
-                    "Retrieve all Google Calendar events scheduled for today. "
-                    "Returns a list of events with title, time, location, "
-                    "and attendees."
-                ),
-                parameters={
-                    "type": "object",
-                    "properties": {
-                        "calendar_id": {
-                            "type": "string",
-                            "description": (
-                                "Calendar ID to query. Defaults to 'primary'."
-                            ),
-                            "default": "primary",
-                        },
-                    },
-                    "required": [],
-                },
-                category="productivity",
-            ),
-            ToolSpec(
-                name="calendar_search_events",
-                description=(
-                    "Search Google Calendar events by keyword. "
-                    "Matches against event titles, descriptions, and locations."
-                ),
-                parameters={
-                    "type": "object",
-                    "properties": {
-                        "query": {
-                            "type": "string",
-                            "description": "Search term to match against event fields",
-                        },
-                        "max_results": {
-                            "type": "integer",
-                            "description": "Maximum number of events to return",
-                            "default": 20,
-                        },
-                        "calendar_id": {
-                            "type": "string",
-                            "description": (
-                                "Calendar ID to search. Defaults to 'primary'."
-                            ),
-                            "default": "primary",
-                        },
-                    },
-                    "required": ["query"],
-                },
-                category="productivity",
-            ),
-            ToolSpec(
-                name="calendar_next_meeting",
-                description=(
-                    "Find the next upcoming meeting on the user's Google Calendar. "
-                    "Returns title, start time, location, and attendees."
-                ),
-                parameters={
-                    "type": "object",
-                    "properties": {
-                        "calendar_id": {
-                            "type": "string",
-                            "description": (
-                                "Calendar ID to query. Defaults to 'primary'."
-                            ),
-                            "default": "primary",
-                        },
-                    },
-                    "required": [],
-                },
-                category="productivity",
-            ),
-        ]
+def _event_document(event: Mapping[str, Any], calendar_id: str) -> Document | None:
+    event_id = event.get("id")
+    if not isinstance(event_id, str) or not event_id:
+        return None
+    organizer = (
+        event.get("organizer") if isinstance(event.get("organizer"), dict) else {}
+    )
+    attendees = _attendees(event)
+    self_status = next(
+        (a.get("responseStatus", "") for a in attendees if a.get("self") is True), ""
+    )
+    summary = event.get("summary")
+    html_link = event.get("htmlLink")
+    return Document(
+        doc_id=f"gcalendar:{event_id}",
+        source="gcalendar",
+        source_id=event_id,
+        doc_type="event",
+        content=_format_event(event),
+        title=summary if isinstance(summary, str) else "",
+        author=str(organizer.get("email") or ""),
+        participants=[
+            str(a["email"]).lower()
+            for a in attendees
+            if isinstance(a.get("email"), str)
+        ],
+        timestamp=_event_start(event),
+        url=html_link if isinstance(html_link, str) and html_link else None,
+        metadata={
+            "calendar_id": calendar_id,
+            "event_id": event_id,
+            "response_status": self_status if isinstance(self_status, str) else "",
+        },
+    )

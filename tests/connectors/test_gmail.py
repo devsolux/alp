@@ -1,813 +1,517 @@
-"""Tests for GmailConnector — OAuth-authenticated Gmail sync connector.
+"""Tests for GmailConnector: Gmail through Google's Gmail MCP server.
 
-All Gmail API calls are mocked; no network access is required.
+The MCP session is replaced with FakeGoogleMcp; no network access is needed.
+Payload shapes follow the ``outputSchema`` of ``search_threads``,
+``get_thread`` and ``get_message`` on ``gmailmcp.googleapis.com``.
 """
 
 from __future__ import annotations
 
-import base64
 import json
-from datetime import UTC
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
-import httpx
 import pytest
 
+import alp.connectors.gmail as gmail_mod
 from alp.connectors._stubs import Document
+from alp.connectors.gmail import GmailConnector
+from alp.connectors.google_mcp import GoogleMcpToolError
+from alp.connectors.oauth import ReconnectRequiredError
 from alp.core.registry import ConnectorRegistry
+from tests.connectors.google_mcp_fake import FakeGoogleMcp
 
 # ---------------------------------------------------------------------------
-# Helpers — fake API payloads
+# Payloads
 # ---------------------------------------------------------------------------
 
-# base64url("Hello world") == "SGVsbG8gd29ybGQ="
-# base64url("Budget reply") == "QnVkZ2V0IHJlcGx5"
 
-_MSG1 = {
-    "id": "msg1",
-    "threadId": "thread1",
-    "labelIds": ["INBOX"],
-    "payload": {
-        "mimeType": "text/plain",
-        "headers": [
-            {"name": "From", "value": "alice@example.com"},
-            {"name": "To", "value": "me@example.com"},
-            {"name": "Subject", "value": "Q3 Planning"},
-            {"name": "Date", "value": "Mon, 01 Jan 2024 10:00:00 +0000"},
+def _message(
+    msg_id: str,
+    *,
+    thread_id: str = "thread1",
+    sender: str = "alice@example.com",
+    to: list[str] | None = None,
+    cc: list[str] | None = None,
+    subject: str = "Q3 Planning",
+    date: str = "2026-11-02T10:00:00Z",
+    labels: list[str] | None = None,
+    body: str | None = "Hello world",
+) -> dict:
+    message = {
+        "id": msg_id,
+        "threadId": thread_id,
+        "sender": sender,
+        "toRecipients": to if to is not None else ["me@example.com"],
+        "ccRecipients": cc or [],
+        "subject": subject,
+        "date": date,
+        "internalDate": "1793613600000",
+        "labelIds": labels if labels is not None else ["INBOX"],
+        "snippet": "Hello",
+        "historyId": "991",
+        "sizeEstimate": 2048,
+        "viewUrl": f"https://mail.google.com/mail/u/0/#all/{msg_id}",
+        "addressDisplayNames": [
+            {"emailAddress": "alice@example.com", "displayName": "Alice Smith"}
         ],
-        "body": {"data": "SGVsbG8gd29ybGQ="},
-    },
-}
-
-_MSG2 = {
-    "id": "msg2",
-    "threadId": "thread2",
-    "labelIds": ["INBOX"],
-    "payload": {
-        "mimeType": "text/plain",
-        "headers": [
-            {"name": "From", "value": "bob@example.com"},
-            {"name": "To", "value": "me@example.com"},
-            {"name": "Subject", "value": "Re: Budget"},
-            {"name": "Date", "value": "Tue, 02 Jan 2024 12:00:00 +0000"},
-        ],
-        "body": {"data": "QnVkZ2V0IHJlcGx5"},
-    },
-}
-
-_LIST_RESPONSE = {
-    "messages": [{"id": "msg1"}, {"id": "msg2"}],
-    # No nextPageToken → single page
-}
+    }
+    if body is not None:
+        message["plaintextBody"] = body
+    return message
 
 
-def _make_credentials(tmp_path: Path) -> Path:
-    """Write a minimal fake credentials file and return its path."""
-    creds = tmp_path / "gmail.json"
-    creds.write_text(
-        json.dumps({"access_token": "fake-access-token"}), encoding="utf-8"
-    )
-    return creds
+def _thread(thread_id: str, *messages: dict) -> dict:
+    return {
+        "id": thread_id,
+        "messageCount": len(messages),
+        "messages": list(messages),
+        "viewUrl": f"https://mail.google.com/mail/u/0/#all/{thread_id}",
+    }
 
 
-# ---------------------------------------------------------------------------
-# Fixtures
-# ---------------------------------------------------------------------------
+def _search(*thread_ids: str, next_page: str | None = None) -> dict:
+    page: dict = {
+        "threads": [{"id": tid} for tid in thread_ids],
+        "resultCountEstimate": str(len(thread_ids)),
+    }
+    if next_page:
+        page["nextPageToken"] = next_page
+    return page
 
 
 @pytest.fixture()
-def connector(tmp_path: Path):
-    """GmailConnector pointing at a tmp credentials path (no file yet)."""
-    from alp.connectors.gmail import GmailConnector  # noqa: PLC0415
-
-    creds_path = str(tmp_path / "gmail.json")
-    return GmailConnector(credentials_path=creds_path)
+def creds(tmp_path: Path) -> str:
+    path = tmp_path / "gmail.json"
+    path.write_text(json.dumps({"access_token": "ya29.token"}), encoding="utf-8")
+    return str(path)
 
 
-# ---------------------------------------------------------------------------
-# Test 1 — not connected without a credentials file
-# ---------------------------------------------------------------------------
+@pytest.fixture()
+def use_fake(monkeypatch: pytest.MonkeyPatch):
+    """Route the connector's MCP session to a FakeGoogleMcp."""
 
+    def install(fake: FakeGoogleMcp) -> FakeGoogleMcp:
+        opened: list[str] = []
 
-def test_not_connected_without_credentials(connector) -> None:
-    """is_connected() returns False when no credentials file exists."""
-    assert connector.is_connected() is False
+        def factory(credentials_path: str) -> FakeGoogleMcp:
+            opened.append(credentials_path)
+            return fake
 
+        monkeypatch.setattr(gmail_mod, "_gmail_mcp", factory)
+        fake.opened = opened  # type: ignore[attr-defined]
+        return fake
 
-def test_only_access_token_key_counts_as_connected(tmp_path: Path) -> None:
-    """A bare ``token`` key is not an OAuth access token."""
-    from alp.connectors.gmail import GmailConnector  # noqa: PLC0415
-
-    creds = tmp_path / "gmail.json"
-    creds.write_text(json.dumps({"token": "fake-access-token"}), encoding="utf-8")
-    assert GmailConnector(credentials_path=str(creds)).is_connected() is False
+    return install
 
 
 # ---------------------------------------------------------------------------
-# Test 2 — auth_type is "oauth"
-# ---------------------------------------------------------------------------
-
-
-def test_auth_type_is_oauth(connector) -> None:
-    """GmailConnector.auth_type must be 'oauth'."""
-    assert connector.auth_type == "oauth"
-
-
-# ---------------------------------------------------------------------------
-# Test 3 — auth_url returns a valid Google consent URL
-# ---------------------------------------------------------------------------
-
-
-def test_auth_url_returns_string(connector) -> None:
-    """auth_url() returns a URL pointing to Google's OAuth endpoint."""
-    url = connector.auth_url()
-    assert isinstance(url, str)
-    assert url.startswith("https://accounts.google.com/o/oauth2/v2/auth")
-    assert "gmail.modify" in url
-
-
-# ---------------------------------------------------------------------------
-# Test 4 — sync yields documents with correct fields (mocked API)
-# ---------------------------------------------------------------------------
-
-
-@patch("alp.connectors.gmail._gmail_api_list_messages")
-@patch("alp.connectors.gmail._gmail_api_get_message")
-def test_sync_yields_documents(
-    mock_get,
-    mock_list,
-    connector,
-    tmp_path: Path,
-) -> None:
-    """sync() yields one Document per message with correct metadata."""
-    # Set up fake credentials so is_connected() returns True
-    creds_path = Path(connector._credentials_path)
-    creds_path.write_text(
-        json.dumps({"access_token": "fake-access-token"}), encoding="utf-8"
-    )
-
-    # Configure mocks
-    mock_list.return_value = _LIST_RESPONSE
-    mock_get.side_effect = lambda token, msg_id: _MSG1 if msg_id == "msg1" else _MSG2
-
-    docs: list[Document] = list(connector.sync())
-
-    assert len(docs) == 2
-
-    # --- Message 1 ---
-    doc1 = next(d for d in docs if d.doc_id == "gmail:msg1")
-    assert doc1.source == "gmail"
-    assert doc1.doc_type == "email"
-    assert doc1.title == "Q3 Planning"
-    assert doc1.author == "alice@example.com"
-    assert doc1.content == "Hello world"
-    assert doc1.thread_id == "thread1"
-    assert "alice@example.com" in doc1.participants
-    # Deep-link permalink to the message must be populated at ingest time
-    # (GH #408) — not left empty for _hit_url to reconstruct later.
-    assert doc1.url == "https://mail.google.com/mail/u/0/#all/msg1"
-
-    # --- Message 2 ---
-    doc2 = next(d for d in docs if d.doc_id == "gmail:msg2")
-    assert doc2.title == "Re: Budget"
-    assert doc2.author == "bob@example.com"
-    assert doc2.content == "Budget reply"
-    assert doc2.thread_id == "thread2"
-    assert doc2.url == "https://mail.google.com/mail/u/0/#all/msg2"
-
-    # Verify the API was called correctly
-    mock_list.assert_called_once()
-    assert mock_get.call_count == 2
-
-
-# ---------------------------------------------------------------------------
-# Test 5 — disconnect removes the credentials file
-# ---------------------------------------------------------------------------
-
-
-def test_disconnect(connector, tmp_path: Path) -> None:
-    """disconnect() deletes the credentials file."""
-    creds_path = Path(connector._credentials_path)
-    creds_path.write_text(
-        json.dumps({"access_token": "fake-access-token"}), encoding="utf-8"
-    )
-    assert connector.is_connected() is True
-
-    connector.disconnect()
-
-    assert not creds_path.exists()
-    assert connector.is_connected() is False
-
-
-# ---------------------------------------------------------------------------
-# Test 6 — mcp_tools returns the three expected tool specs
-# ---------------------------------------------------------------------------
-
-
-def test_mcp_tools(connector) -> None:
-    """mcp_tools() returns exactly 3 tools with the required names."""
-    tools = connector.mcp_tools()
-    names = {t.name for t in tools}
-    assert len(tools) == 3
-    assert "gmail_search_emails" in names
-    assert "gmail_get_thread" in names
-    assert "gmail_list_unread" in names
-
-
-# ---------------------------------------------------------------------------
-# Test 7 — sync passes since as an after: query to the list messages API
-# ---------------------------------------------------------------------------
-
-
-@patch("alp.connectors.gmail._gmail_api_list_messages")
-@patch("alp.connectors.gmail._gmail_api_get_message")
-def test_sync_passes_since_as_query(
-    mock_get,
-    mock_list,
-    connector,
-    tmp_path: Path,
-) -> None:
-    """sync(since=...) passes an after:<epoch> query to _gmail_api_list_messages."""
-    from datetime import datetime  # noqa: PLC0415
-
-    creds_path = Path(connector._credentials_path)
-    creds_path.write_text(
-        json.dumps({"access_token": "fake-access-token"}), encoding="utf-8"
-    )
-
-    mock_list.return_value = {"messages": []}  # no messages needed for this test
-
-    since_dt = datetime(2024, 6, 1, 0, 0, 0, tzinfo=UTC)
-    list(connector.sync(since=since_dt))
-
-    mock_list.assert_called_once()
-    _, call_kwargs = mock_list.call_args
-    assert "query" in call_kwargs
-    assert "after:" in call_kwargs["query"]
-    # Verify the epoch value is correct
-    expected_epoch = int(since_dt.timestamp())
-    assert f"after:{expected_epoch}" in call_kwargs["query"]
-    # No category filter — sent mail and all Gmail tabs should be reachable.
-    assert "category:" not in call_kwargs["query"]
-
-
-# ---------------------------------------------------------------------------
-# Test 8 — sync without since passes an empty query
-# ---------------------------------------------------------------------------
-
-
-@patch("alp.connectors.gmail._gmail_api_list_messages")
-@patch("alp.connectors.gmail._gmail_api_get_message")
-def test_sync_without_since_passes_empty_query(
-    mock_get,
-    mock_list,
-    connector,
-    tmp_path: Path,
-) -> None:
-    """sync() without since= passes an empty query string."""
-    creds_path = Path(connector._credentials_path)
-    creds_path.write_text(
-        json.dumps({"access_token": "fake-access-token"}), encoding="utf-8"
-    )
-
-    mock_list.return_value = {"messages": []}
-
-    list(connector.sync())
-
-    mock_list.assert_called_once()
-    _, call_kwargs = mock_list.call_args
-    # No since= and no hardcoded category filter → empty query.
-    assert call_kwargs.get("query", "") == ""
-
-
-# ---------------------------------------------------------------------------
-# Test 9 — ConnectorRegistry contains "gmail" after import
+# Identity and credentials
 # ---------------------------------------------------------------------------
 
 
 def test_registry() -> None:
-    """GmailConnector can be registered and retrieved via ConnectorRegistry."""
-    from alp.connectors.gmail import GmailConnector  # noqa: PLC0415
-
-    # The registry is cleared before each test by the autouse conftest fixture,
-    # so we imperatively re-register here (same pattern as test_obsidian.py).
+    # The autouse conftest fixture clears the registry before each test.
     ConnectorRegistry.register_value("gmail", GmailConnector)
-    assert ConnectorRegistry.contains("gmail")
-    cls = ConnectorRegistry.get("gmail")
-    assert cls.connector_id == "gmail"
+    assert ConnectorRegistry.get("gmail") is GmailConnector
+    connector = GmailConnector()
+    assert connector.connector_id == "gmail"
+    assert connector.display_name == "Gmail"
+    assert connector.auth_type == "oauth"
+    assert connector.knowledge_sources() == ("gmail",)
+
+
+def test_not_connected_without_credentials(tmp_path: Path) -> None:
+    assert not GmailConnector(
+        credentials_path=str(tmp_path / "gmail.json")
+    ).is_connected()
+
+
+def test_only_an_access_token_counts_as_connected(tmp_path: Path) -> None:
+    path = tmp_path / "gmail.json"
+    path.write_text(json.dumps({"client_id": "cid", "client_secret": "s"}))
+    connector = GmailConnector(credentials_path=str(path))
+    assert connector.is_connected() is False
+
+    path.write_text(json.dumps({"access_token": "ya29.token"}))
+    assert connector.is_connected() is True
+
+
+def test_disconnect_deletes_the_credentials(creds: str) -> None:
+    connector = GmailConnector(credentials_path=creds)
+    connector.disconnect()
+    assert not Path(creds).exists()
+    connector.disconnect()  # idempotent
+
+
+def test_auth_url_without_client_id_opens_the_console(tmp_path: Path) -> None:
+    connector = GmailConnector(credentials_path=str(tmp_path / "gmail.json"))
+    assert connector.auth_url() == "https://console.cloud.google.com/apis/credentials"
+
+
+def test_auth_url_with_client_id_asks_for_every_google_scope(tmp_path: Path) -> None:
+    from urllib.parse import parse_qs, urlsplit
+
+    from alp.connectors.oauth import GOOGLE_ALL_SCOPES
+
+    path = tmp_path / "gmail.json"
+    path.write_text(json.dumps({"client_id": "cid.apps.googleusercontent.com"}))
+    url = GmailConnector(credentials_path=str(path)).auth_url()
+
+    query = parse_qs(urlsplit(url).query)
+    assert url.startswith("https://accounts.google.com/o/oauth2/v2/auth?")
+    assert query["client_id"] == ["cid.apps.googleusercontent.com"]
+    assert query["scope"] == [" ".join(GOOGLE_ALL_SCOPES)]
+
+
+def test_mcp_tools_names_no_tools_alp_cannot_run(creds: str) -> None:
+    """The connector serves no agent tools; Gmail's tools live on Google's
+    MCP server."""
+    assert GmailConnector(credentials_path=creds).mcp_tools() == []
 
 
 # ---------------------------------------------------------------------------
-# Provenance field tests
+# Sync
 # ---------------------------------------------------------------------------
 
-# base64url("Migration body") == "TWlncmF0aW9uIGJvZHk="
-_MSG_RICH = {
-    "id": "msg-rich-1",
-    "threadId": "thread-rich-1",
-    "labelIds": ["SENT", "CATEGORY_PERSONAL"],
-    "snippet": "Quick note on the migration",
-    "historyId": "1234567",
-    "sizeEstimate": 4096,
-    "payload": {
-        "mimeType": "text/plain",
-        "headers": [
-            {"name": "From", "value": "Alice Bose <alice@example.com>"},
+
+def test_sync_yields_one_document_per_message(creds: str, use_fake) -> None:
+    reply = _message(
+        "msg2",
+        sender="Bob <bob@example.com>",
+        to=["alice@example.com"],
+        cc=["Carol@Example.com"],
+        subject="Re: Q3 Planning",
+        date="2026-11-02T12:30:00Z",
+        labels=["SENT"],
+        body="Budget reply",
+    )
+    fake = use_fake(
+        FakeGoogleMcp(
             {
-                "name": "To",
-                "value": "Bob <bob@example.com>, charlie@example.com",
-            },
-            {"name": "Cc", "value": "dana@example.com"},
-            {"name": "Subject", "value": "Migration plan"},
-            {"name": "Date", "value": "Mon, 01 Jan 2024 10:00:00 +0000"},
-            {"name": "Message-ID", "value": "<abc123@mail.example.com>"},
-        ],
-        "body": {"data": "TWlncmF0aW9uIGJvZHk="},
-    },
-}
-
-
-@patch("alp.connectors.gmail._gmail_api_list_messages")
-@patch("alp.connectors.gmail._gmail_api_get_message")
-def test_sync_emits_v1_fields(
-    mock_get,
-    mock_list,
-    connector,
-    tmp_path: Path,
-) -> None:
-    """sync() populates source_id, participants_raw, normalized participants,
-    channel from labels, and Gmail-specific fields in metadata."""
-    creds_path = Path(connector._credentials_path)
-    creds_path.write_text(
-        json.dumps({"access_token": "fake-access-token"}), encoding="utf-8"
-    )
-
-    mock_list.return_value = {"messages": [{"id": "msg-rich-1"}]}
-    mock_get.return_value = _MSG_RICH
-
-    docs: list[Document] = list(connector.sync())
-    assert len(docs) == 1
-    doc = docs[0]
-
-    # source_id is the raw Gmail msg.id (no "gmail:" prefix); doc_id is the
-    # connector-scoped composite key.
-    assert doc.source_id == "msg-rich-1"
-    assert doc.doc_id == "gmail:msg-rich-1"
-
-    # participants_raw preserves From / To / Cc as Gmail returned them.
-    assert doc.participants_raw == [
-        "Alice Bose <alice@example.com>",
-        "Bob <bob@example.com>, charlie@example.com",
-        "dana@example.com",
-    ]
-    # participants extracts and lowercases all addresses, multi-recipient-aware.
-    assert doc.participants == [
-        "alice@example.com",
-        "bob@example.com",
-        "charlie@example.com",
-        "dana@example.com",
-    ]
-
-    # channel comes from the highest-priority system label.
-    assert doc.channel == "SENT"
-
-    # Gmail-specific richness lives in source_metadata.
-    assert doc.metadata["rfc_message_id"] == "<abc123@mail.example.com>"
-    assert doc.metadata["snippet"] == "Quick note on the migration"
-    assert doc.metadata["history_id"] == "1234567"
-    assert doc.metadata["size_estimate"] == 4096
-    assert "SENT" in doc.metadata["labels"]
-    assert "CATEGORY_PERSONAL" in doc.metadata["labels"]
-
-
-@patch("alp.connectors.gmail._gmail_api_list_messages")
-@patch("alp.connectors.gmail._gmail_api_get_message")
-def test_sync_channel_falls_back_to_inbox(
-    mock_get,
-    mock_list,
-    connector,
-    tmp_path: Path,
-) -> None:
-    """When only INBOX is present among system labels, channel == 'INBOX'."""
-    creds_path = Path(connector._credentials_path)
-    creds_path.write_text(
-        json.dumps({"access_token": "fake-access-token"}), encoding="utf-8"
-    )
-
-    mock_list.return_value = _LIST_RESPONSE
-    mock_get.side_effect = lambda token, msg_id: _MSG1 if msg_id == "msg1" else _MSG2
-
-    docs = list(connector.sync())
-    assert all(d.channel == "INBOX" for d in docs)
-
-
-@patch("alp.connectors.gmail._gmail_api_list_messages")
-@patch("alp.connectors.gmail._gmail_api_get_message")
-def test_sync_channel_none_when_no_system_label(
-    mock_get,
-    mock_list,
-    connector,
-    tmp_path: Path,
-) -> None:
-    """A message with only user-defined labels has channel=None."""
-    creds_path = Path(connector._credentials_path)
-    creds_path.write_text(
-        json.dumps({"access_token": "fake-access-token"}), encoding="utf-8"
-    )
-
-    msg_userlabel = {
-        **_MSG1,
-        "id": "msg-user",
-        "labelIds": ["Label_1234", "CATEGORY_FORUMS"],
-    }
-    mock_list.return_value = {"messages": [{"id": "msg-user"}]}
-    mock_get.return_value = msg_userlabel
-
-    docs = list(connector.sync())
-    assert len(docs) == 1
-    assert docs[0].channel is None
-
-
-# ---------------------------------------------------------------------------
-# HTML body stripping
-# ---------------------------------------------------------------------------
-
-
-def test_html_to_text_strips_basic_tags() -> None:
-    """_html_to_text() removes tags but preserves visible text content."""
-    from alp.connectors.gmail import _html_to_text  # noqa: PLC0415
-
-    html = (
-        "<html><body><p>Hello <b>world</b>!</p><p>Second paragraph.</p></body></html>"
-    )
-    text = _html_to_text(html)
-    assert "Hello" in text
-    assert "world" in text
-    assert "Second paragraph" in text
-    assert "<" not in text and ">" not in text
-
-
-def test_html_to_text_drops_script_and_style() -> None:
-    """Content inside <script>/<style>/<head> is stripped, not rendered."""
-    from alp.connectors.gmail import _html_to_text  # noqa: PLC0415
-
-    html = """
-    <html>
-      <head><style>.foo { color: red; }</style><title>Ignore me</title></head>
-      <body>
-        <script>alert('xss')</script>
-        <p>Visible content here.</p>
-      </body>
-    </html>
-    """
-    text = _html_to_text(html)
-    assert "Visible content here" in text
-    assert "color: red" not in text
-    assert "alert" not in text
-    assert "Ignore me" not in text
-
-
-def test_html_to_text_decodes_entities() -> None:
-    """Named and numeric HTML entities are decoded to their characters."""
-    from alp.connectors.gmail import _html_to_text  # noqa: PLC0415
-
-    html = "<p>Tom &amp; Jerry &mdash; 50&nbsp;cents</p>"
-    text = _html_to_text(html)
-    assert "Tom & Jerry" in text
-    assert "—" in text  # &mdash;
-    assert "50" in text and "cents" in text
-
-
-def test_html_to_text_inserts_paragraph_breaks() -> None:
-    """Block-level tags produce newlines so the chunker sees structure."""
-    from alp.connectors.gmail import _html_to_text  # noqa: PLC0415
-
-    html = "<div>line one</div><div>line two</div><div>line three</div>"
-    text = _html_to_text(html)
-    # Each block produces at least one newline boundary.
-    assert text.count("\n") >= 2
-
-
-@patch("alp.connectors.gmail._gmail_api_list_messages")
-@patch("alp.connectors.gmail._gmail_api_get_message")
-def test_sync_strips_html_when_no_text_plain(
-    mock_get,
-    mock_list,
-    connector,
-    tmp_path: Path,
-) -> None:
-    """A multipart message with only text/html yields stripped plain text."""
-    creds_path = Path(connector._credentials_path)
-    creds_path.write_text(
-        json.dumps({"access_token": "fake-access-token"}), encoding="utf-8"
-    )
-
-    html_bytes = (
-        b"<html><body><p>Hello <b>world</b>!</p><p>Second paragraph.</p></body></html>"
-    )
-    html_b64 = base64.urlsafe_b64encode(html_bytes).decode().rstrip("=")
-
-    msg_html = {
-        "id": "msg-html-1",
-        "threadId": "thread-html-1",
-        "labelIds": ["INBOX"],
-        "payload": {
-            "mimeType": "multipart/alternative",
-            "headers": [
-                {"name": "From", "value": "marketer@example.com"},
-                {"name": "To", "value": "me@example.com"},
-                {"name": "Subject", "value": "Marketing"},
-                {"name": "Date", "value": "Mon, 01 Jan 2024 10:00:00 +0000"},
-            ],
-            "parts": [
-                # No text/plain alternative — only text/html.
-                {
-                    "mimeType": "text/html",
-                    "body": {"data": html_b64},
-                },
-            ],
-        },
-    }
-
-    mock_list.return_value = {"messages": [{"id": "msg-html-1"}]}
-    mock_get.return_value = msg_html
-
-    docs = list(connector.sync())
-    assert len(docs) == 1
-    content = docs[0].content
-    assert "Hello" in content
-    assert "world" in content
-    assert "Second paragraph" in content
-    assert "<" not in content and ">" not in content
-
-
-@patch("alp.connectors.gmail._gmail_api_list_messages")
-@patch("alp.connectors.gmail._gmail_api_get_message")
-def test_sync_prefers_text_plain_over_text_html(
-    mock_get,
-    mock_list,
-    connector,
-    tmp_path: Path,
-) -> None:
-    """When both alternatives are present, text/plain wins over text/html."""
-    creds_path = Path(connector._credentials_path)
-    creds_path.write_text(
-        json.dumps({"access_token": "fake-access-token"}), encoding="utf-8"
-    )
-
-    plain_b64 = (
-        base64.urlsafe_b64encode(b"Plain text version preferred.").decode().rstrip("=")
-    )
-    html_b64 = (
-        base64.urlsafe_b64encode(b"<html><body><p>HTML version</p></body></html>")
-        .decode()
-        .rstrip("=")
-    )
-
-    msg_alt = {
-        "id": "msg-alt-1",
-        "threadId": "thread-alt-1",
-        "labelIds": ["INBOX"],
-        "payload": {
-            "mimeType": "multipart/alternative",
-            "headers": [
-                {"name": "From", "value": "alice@example.com"},
-                {"name": "To", "value": "me@example.com"},
-                {"name": "Subject", "value": "Both alternatives"},
-                {"name": "Date", "value": "Mon, 01 Jan 2024 10:00:00 +0000"},
-            ],
-            "parts": [
-                {"mimeType": "text/plain", "body": {"data": plain_b64}},
-                {"mimeType": "text/html", "body": {"data": html_b64}},
-            ],
-        },
-    }
-
-    mock_list.return_value = {"messages": [{"id": "msg-alt-1"}]}
-    mock_get.return_value = msg_alt
-
-    docs = list(connector.sync())
-    assert len(docs) == 1
-    assert docs[0].content == "Plain text version preferred."
-
-
-# ---------------------------------------------------------------------------
-# Auto-refresh on 401
-# ---------------------------------------------------------------------------
-
-
-class _FakeResponse:
-    """Minimal stand-in for httpx.Response used by the refresh test."""
-
-    def __init__(
-        self, *, status_code: int, json_data: dict | None = None, text: str = ""
-    ):
-        self.status_code = status_code
-        self._json = json_data or {}
-        self.text = text
-
-    def json(self):
-        return self._json
-
-    def raise_for_status(self):
-        if self.status_code >= 400:
-            import httpx as _httpx
-
-            raise _httpx.HTTPStatusError(
-                f"HTTP {self.status_code}", request=None, response=self
-            )
-
-
-def _write_full_creds(tmp_path: Path) -> str:
-    """Write a credentials file with a refresh_token and client credentials."""
-    creds_path = tmp_path / "gmail.json"
-    creds_path.write_text(
-        json.dumps(
-            {
-                "access_token": "old-access-token",
-                "refresh_token": "stored-refresh-token",
-                "client_id": "client-id-abc",
-                "client_secret": "client-secret-xyz",
+                "search_threads": _search("thread1"),
+                "get_thread": _thread("thread1", _message("msg1"), reply),
             }
-        ),
-        encoding="utf-8",
+        )
     )
-    return str(creds_path)
 
+    docs = list(GmailConnector(credentials_path=creds).sync())
 
-def test_401_triggers_refresh_and_retries_with_new_token(tmp_path: Path) -> None:
-    """A 401 on a Gmail API call refreshes the token, persists it, and retries."""
-    from alp.connectors import gmail as gmail_mod
-
-    creds_path = _write_full_creds(tmp_path)
-
-    # The first httpx.get returns 401, the second returns 200.
-    get_calls: list[dict] = []
-
-    def fake_get(url, *, headers, params, timeout):
-        get_calls.append({"url": url, "headers": dict(headers), "params": dict(params)})
-        if len(get_calls) == 1:
-            return _FakeResponse(status_code=401, text="unauthorized")
-        return _FakeResponse(status_code=200, json_data={"id": "msg-1", "payload": {}})
-
-    post_calls: list[dict] = []
-
-    def fake_post(url, *, data, timeout):
-        post_calls.append({"url": url, "data": dict(data)})
-        return _FakeResponse(
-            status_code=200,
-            json_data={"access_token": "fresh-access-token", "expires_in": 3599},
-        )
-
-    with (
-        patch.object(gmail_mod.httpx, "get", side_effect=fake_get),
-        patch.object(gmail_mod.httpx, "post", side_effect=fake_post),
-    ):
-        result = gmail_mod._call_with_refresh(
-            gmail_mod._gmail_api_get_message, creds_path, "msg-1"
-        )
-
-    # The retried request must carry the fresh token.
-    assert len(get_calls) == 2
-    assert get_calls[0]["headers"]["Authorization"] == "Bearer old-access-token"
-    assert get_calls[1]["headers"]["Authorization"] == "Bearer fresh-access-token"
-
-    # The refresh hit Google's token endpoint with the stored refresh credentials.
-    assert len(post_calls) == 1
-    assert post_calls[0]["url"] == "https://oauth2.googleapis.com/token"
-    assert post_calls[0]["data"] == {
-        "client_id": "client-id-abc",
-        "client_secret": "client-secret-xyz",
-        "refresh_token": "stored-refresh-token",
-        "grant_type": "refresh_token",
+    assert [d.doc_id for d in docs] == ["gmail:msg1", "gmail:msg2"]
+    first, second = docs
+    assert isinstance(first, Document)
+    assert first.source == "gmail"
+    assert first.source_id == "msg1"
+    assert first.doc_type == "email"
+    assert first.content == "Hello world"
+    assert first.title == "Q3 Planning"
+    assert first.author == "Alice Smith <alice@example.com>"
+    assert first.participants == ["alice@example.com", "me@example.com"]
+    assert first.participants_raw == [
+        "Alice Smith <alice@example.com>",
+        "me@example.com",
+    ]
+    assert first.timestamp == datetime(2026, 11, 2, 10, 0, tzinfo=UTC)
+    assert first.thread_id == "thread1"
+    assert first.channel == "INBOX"
+    assert first.url == "https://mail.google.com/mail/u/0/#all/msg1"
+    assert first.metadata == {
+        "message_id": "msg1",
+        "labels": ["INBOX"],
+        "snippet": "Hello",
+        "history_id": "991",
+        "size_estimate": 2048,
     }
+    assert second.author == "Bob <bob@example.com>"
+    assert second.participants == [
+        "bob@example.com",
+        "alice@example.com",
+        "carol@example.com",
+    ]
+    assert second.channel == "SENT"
 
-    # The new access_token is persisted to the credentials file.
-    on_disk = json.loads(Path(creds_path).read_text(encoding="utf-8"))
-    assert on_disk["access_token"] == "fresh-access-token"
-    assert on_disk["refresh_token"] == "stored-refresh-token"
-    assert on_disk["expires_in"] == 3599
+    assert fake.args_of("search_threads") == [
+        {"pageSize": 50, "view": "THREAD_VIEW_IDS_ONLY"}
+    ]
+    assert fake.args_of("get_thread") == [
+        {"threadId": "thread1", "messageFormat": "PLAIN_TEXT"}
+    ]
+    assert fake.closed is True
+    assert fake.opened == [creds]
+    assert all(read_only for _, _, read_only in fake.calls)
 
-    # And the caller saw the body of the retried request.
-    assert result == {"id": "msg-1", "payload": {}}
 
-
-def test_non_401_status_is_not_refreshed(tmp_path: Path) -> None:
-    """A 500 from Gmail must propagate — only 401 should trigger refresh."""
-    import httpx as _httpx
-
-    from alp.connectors import gmail as gmail_mod
-
-    creds_path = _write_full_creds(tmp_path)
-
-    def fake_get(url, *, headers, params, timeout):
-        return _FakeResponse(status_code=503, text="service unavailable")
-
-    fake_post = patch.object(
-        gmail_mod.httpx,
-        "post",
-        side_effect=AssertionError(
-            "_call_with_refresh must not refresh on non-401 status"
-        ),
+def test_sync_since_asks_from_the_day_before_and_drops_older_messages(
+    creds: str, use_fake
+) -> None:
+    since = datetime(2026, 11, 2, 11, 0, tzinfo=UTC)
+    fake = use_fake(
+        FakeGoogleMcp(
+            {
+                "search_threads": _search("thread1"),
+                "get_thread": _thread(
+                    "thread1",
+                    _message("old", date="2026-11-02T10:59:59Z"),
+                    _message("new", date="2026-11-02T11:00:00Z"),
+                ),
+            }
+        )
     )
 
-    with patch.object(gmail_mod.httpx, "get", side_effect=fake_get), fake_post:
-        with pytest.raises(_httpx.HTTPStatusError):
-            gmail_mod._call_with_refresh(
-                gmail_mod._gmail_api_get_message, creds_path, "msg-1"
-            )
+    docs = list(GmailConnector(credentials_path=creds).sync(since=since))
+
+    assert [d.source_id for d in docs] == ["new"]
+    assert fake.args_of("search_threads")[0]["query"] == "after:2026/11/01"
 
 
-def test_refresh_raises_when_refresh_token_missing(tmp_path: Path) -> None:
-    """Refresh aborts with a clear error when no refresh_token is stored."""
-    from alp.connectors import google_auth
-
-    creds_path = tmp_path / "gmail.json"
-    creds_path.write_text(
-        json.dumps({"access_token": "stale", "client_id": "c", "client_secret": "s"}),
-        encoding="utf-8",
+def test_sync_accepts_a_naive_local_since(creds: str, use_fake) -> None:
+    """The digest passes naive local time; it must not raise TypeError."""
+    since = datetime.now() - timedelta(hours=2)
+    recent = (datetime.now(UTC) - timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    use_fake(
+        FakeGoogleMcp(
+            {
+                "search_threads": _search("thread1"),
+                "get_thread": _thread(
+                    "thread1",
+                    _message("old", date="2020-01-01T00:00:00Z"),
+                    _message("recent", date=recent),
+                ),
+            }
+        )
     )
 
-    with pytest.raises(google_auth.GoogleAuthError, match="refresh_token"):
-        google_auth.refresh_access_token(str(creds_path))
+    docs = list(GmailConnector(credentials_path=creds).sync(since=since))
+
+    assert [d.source_id for d in docs] == ["recent"]
 
 
-def test_sync_recovers_when_list_returns_401(tmp_path: Path) -> None:
-    """An end-to-end sync survives a 401 on messages.list without re-auth.
+def test_sync_unread_only_queries_and_filters_unread(creds: str, use_fake) -> None:
+    fake = use_fake(
+        FakeGoogleMcp(
+            {
+                "search_threads": _search("thread1"),
+                "get_thread": _thread(
+                    "thread1",
+                    _message("read", labels=["INBOX"]),
+                    _message("unread", labels=["INBOX", "UNREAD"]),
+                ),
+            }
+        )
+    )
 
-    Sets up a connector against a creds file with full refresh credentials,
-    has the first list call return 401, the refresh return a new token, and
-    the retried list call return one message stub which is then fetched
-    successfully. Verifies the connector yields the expected Document and
-    that the credentials file is rewritten with the fresh token.
-    """
-    from alp.connectors import gmail as gmail_mod
+    docs = list(GmailConnector(credentials_path=creds).sync(unread_only=True))
 
-    creds_path = _write_full_creds(tmp_path)
-    connector = gmail_mod.GmailConnector(credentials_path=creds_path)
+    assert [d.source_id for d in docs] == ["unread"]
+    assert fake.args_of("search_threads")[0]["query"] == "is:unread"
 
-    list_calls: list[str] = []
 
-    def fake_get(url, *, headers, params, timeout):
-        auth = headers.get("Authorization", "")
-        if "/messages/" in url:
-            # The single get_message call after the retried list call.
-            return _FakeResponse(
-                status_code=200,
-                json_data={
-                    "id": "msg-99",
-                    "threadId": "thread-99",
-                    "labelIds": ["INBOX"],
-                    "payload": {
-                        "mimeType": "text/plain",
-                        "headers": [
-                            {"name": "From", "value": "alice@example.com"},
-                            {"name": "To", "value": "me@example.com"},
-                            {"name": "Subject", "value": "Hi"},
-                            {
-                                "name": "Date",
-                                "value": "Mon, 01 Jan 2024 10:00:00 +0000",
-                            },
-                        ],
-                        "body": {"data": "SGVsbG8="},
-                    },
+def test_sync_skips_spam_and_trash_messages_in_a_thread(creds: str, use_fake) -> None:
+    use_fake(
+        FakeGoogleMcp(
+            {
+                "search_threads": _search("thread1"),
+                "get_thread": _thread(
+                    "thread1",
+                    _message("kept"),
+                    _message("trashed", labels=["TRASH"]),
+                    _message("spam", labels=["SPAM"]),
+                ),
+            }
+        )
+    )
+
+    docs = list(GmailConnector(credentials_path=creds).sync())
+
+    assert [d.source_id for d in docs] == ["kept"]
+
+
+def test_sync_reports_the_page_token_after_the_page(creds: str, use_fake) -> None:
+    fake = use_fake(
+        FakeGoogleMcp(
+            {
+                "search_threads": [
+                    _search("thread1", next_page="page-2"),
+                    _search("thread2"),
+                ],
+                "get_thread": [
+                    _thread("thread1", _message("msg1")),
+                    _thread("thread2", _message("msg2", thread_id="thread2")),
+                ],
+            }
+        )
+    )
+    connector = GmailConnector(credentials_path=creds)
+    cursors: list[str | None] = []
+
+    for _doc in connector.sync():
+        cursors.append(connector.sync_status().cursor)
+
+    # msg1 is yielded before page 2 is requested, so no cursor yet.
+    assert cursors == [None, "page-2"]
+    assert connector.sync_status().cursor is None
+    assert connector.sync_status().items_synced == 2
+    assert fake.args_of("search_threads")[1]["pageToken"] == "page-2"
+
+
+def test_sync_resumes_from_a_cursor(creds: str, use_fake) -> None:
+    fake = use_fake(
+        FakeGoogleMcp({"search_threads": _search(), "get_thread": _thread("unused")})
+    )
+
+    assert list(GmailConnector(credentials_path=creds).sync(cursor="page-7")) == []
+    assert fake.args_of("search_threads")[0]["pageToken"] == "page-7"
+
+
+def test_sync_reads_the_html_body_when_there_is_no_plain_text(
+    creds: str, use_fake
+) -> None:
+    fake = use_fake(
+        FakeGoogleMcp(
+            {
+                "search_threads": _search("thread1"),
+                "get_thread": _thread("thread1", _message("msg1", body="")),
+                "get_message": {
+                    "id": "msg1",
+                    "htmlBody": "<style>p{}</style><p>Sale <b>today</b></p>",
                 },
-            )
-        # /messages list call
-        list_calls.append(auth)
-        if len(list_calls) == 1:
-            return _FakeResponse(status_code=401, text="unauthorized")
-        return _FakeResponse(
-            status_code=200,
-            json_data={"messages": [{"id": "msg-99"}]},
+            }
         )
+    )
 
-    def fake_post(url, *, data, timeout):
-        return _FakeResponse(
-            status_code=200,
-            json_data={"access_token": "fresh-token-after-401", "expires_in": 3599},
+    docs = list(GmailConnector(credentials_path=creds).sync())
+
+    assert docs[0].content == "Sale today"
+    assert fake.args_of("get_message") == [
+        {"messageId": "msg1", "messageFormat": "FULL_CONTENT"}
+    ]
+
+
+@pytest.mark.parametrize(
+    ("labels", "channel"),
+    [
+        (["CATEGORY_UPDATES", "INBOX"], "INBOX"),
+        (["SENT", "INBOX"], "SENT"),
+        (["Label_42", "STARRED"], None),
+    ],
+)
+def test_sync_channel_comes_from_the_system_labels(
+    creds: str, use_fake, labels: list[str], channel: str | None
+) -> None:
+    use_fake(
+        FakeGoogleMcp(
+            {
+                "search_threads": _search("thread1"),
+                "get_thread": _thread("thread1", _message("msg1", labels=labels)),
+            }
         )
+    )
 
-    with (
-        patch.object(gmail_mod.httpx, "get", side_effect=fake_get),
-        patch.object(gmail_mod.httpx, "post", side_effect=fake_post),
-    ):
-        docs: list[Document] = list(connector.sync())
+    (doc,) = GmailConnector(credentials_path=creds).sync()
 
-    assert len(docs) == 1
-    assert docs[0].title == "Hi"
-    assert docs[0].author == "alice@example.com"
-    # First list call carried the stale token; second carried the fresh one.
-    assert list_calls == ["Bearer old-access-token", "Bearer fresh-token-after-401"]
-    # Creds file persisted the new token.
-    on_disk = json.loads(Path(creds_path).read_text(encoding="utf-8"))
-    assert on_disk["access_token"] == "fresh-token-after-401"
+    assert doc.channel == channel
+
+
+def test_sync_falls_back_to_internal_date_and_a_built_url(creds: str, use_fake) -> None:
+    message = _message("msg1", date="")
+    message.pop("viewUrl")
+    use_fake(
+        FakeGoogleMcp(
+            {
+                "search_threads": _search("thread1"),
+                "get_thread": _thread("thread1", message),
+            }
+        )
+    )
+
+    (doc,) = GmailConnector(credentials_path=creds).sync()
+
+    assert doc.timestamp == datetime.fromtimestamp(1793613600, tz=UTC)
+    assert doc.url == "https://mail.google.com/mail/u/0/#all/msg1"
+
+
+def test_sync_raises_errors_instead_of_ending_empty(creds: str, use_fake) -> None:
+    use_fake(
+        FakeGoogleMcp(
+            {
+                "search_threads": ReconnectRequiredError(
+                    "Gmail", "No Gmail access token is stored."
+                )
+            }
+        )
+    )
+
+    with pytest.raises(ReconnectRequiredError):
+        list(GmailConnector(credentials_path=creds).sync())
+
+
+def test_sync_raises_a_tool_error(creds: str, use_fake) -> None:
+    use_fake(
+        FakeGoogleMcp(
+            {
+                "search_threads": _search("thread1"),
+                "get_thread": GoogleMcpToolError("Gmail", "get_thread", "boom"),
+            }
+        )
+    )
+
+    with pytest.raises(GoogleMcpToolError):
+        list(GmailConnector(credentials_path=creds).sync())
+
+
+# ---------------------------------------------------------------------------
+# Mailbox actions
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("given", ["msg-1", "gmail:msg-1", " gmail:msg-1 "])
+def test_delete_message_moves_it_to_trash(creds: str, use_fake, given: str) -> None:
+    fake = use_fake(FakeGoogleMcp({"trash_message": {}}))
+
+    GmailConnector(credentials_path=creds).delete_message(given)
+
+    assert fake.calls == [("trash_message", {"messageId": "msg-1"}, False)]
+    assert fake.closed is True
+
+
+def test_archive_message_removes_the_inbox_label(creds: str, use_fake) -> None:
+    fake = use_fake(FakeGoogleMcp({"unlabel_message": {}}))
+
+    GmailConnector(credentials_path=creds).archive_message("gmail:msg-1")
+
+    assert fake.calls == [
+        ("unlabel_message", {"messageId": "msg-1", "labelIds": ["INBOX"]}, False)
+    ]
+
+
+@pytest.mark.parametrize("given", ["", "gmail:", "   "])
+def test_actions_need_a_message_id(creds: str, use_fake, given: str) -> None:
+    fake = use_fake(FakeGoogleMcp({}))
+    connector = GmailConnector(credentials_path=creds)
+
+    with pytest.raises(ValueError, match="message id"):
+        connector.delete_message(given)
+    with pytest.raises(ValueError, match="message id"):
+        connector.archive_message(given)
+    assert fake.calls == []
 
 
 # ---------------------------------------------------------------------------
 # handle_callback exchanges the code (it used to store it as the access token)
 # ---------------------------------------------------------------------------
+
+
+class _FakeResponse:
+    def __init__(self, status_code: int, json_data: dict) -> None:
+        self.status_code = status_code
+        self._json = json_data
+
+    def json(self) -> dict:
+        return self._json
+
+    def raise_for_status(self) -> None:
+        return None
 
 
 @pytest.fixture()
@@ -830,7 +534,6 @@ def test_handle_callback_exchanges_code_for_every_google_file(
 ) -> None:
     import stat
 
-    from alp.connectors.gmail import GmailConnector
     from alp.connectors.oauth import OAUTH_PROVIDERS, save_client_credentials
 
     save_client_credentials(
@@ -881,8 +584,6 @@ def test_handle_callback_rejects_client_pair_without_network(
     google_connectors_dir: Path,
 ) -> None:
     """A client pair the router did not recognize must not become a token."""
-    from alp.connectors.gmail import GmailConnector
-
     connector = GmailConnector(
         credentials_path=str(google_connectors_dir / "gmail.json")
     )
@@ -899,8 +600,6 @@ def test_handle_callback_rejects_client_pair_without_network(
 def test_handle_callback_without_client_credentials_stores_nothing(
     google_connectors_dir: Path,
 ) -> None:
-    from alp.connectors.gmail import GmailConnector
-
     connector = GmailConnector(
         credentials_path=str(google_connectors_dir / "gmail.json")
     )
@@ -913,69 +612,14 @@ def test_handle_callback_without_client_credentials_stores_nothing(
     assert connector.is_connected() is False
 
 
-def test_archive_message_refreshes_once_after_401(tmp_path: Path) -> None:
-    """The write path shares sync's refresh helper (google_auth)."""
-    from alp.connectors import gmail as gmail_mod
-    from alp.connectors import google_auth
-
-    creds_path = _write_full_creds(tmp_path)
-    seen: list[str] = []
-
-    def fake_modify(token, msg_id, *, add_labels=None, remove_labels=None):
-        seen.append(token)
-        if token == "old-access-token":
-            raise httpx.HTTPStatusError(
-                "HTTP 401", request=None, response=_FakeResponse(status_code=401)
-            )
-        return {"id": msg_id}
-
-    def fake_post(url, *, data, timeout):
-        return _FakeResponse(
-            status_code=200, json_data={"access_token": "fresh", "expires_in": 3599}
-        )
-
-    connector = gmail_mod.GmailConnector(credentials_path=creds_path)
-    with (
-        patch.object(gmail_mod, "_gmail_api_modify_message", side_effect=fake_modify),
-        patch.object(google_auth.httpx, "post", side_effect=fake_post),
+def test_rest_api_helpers_are_gone() -> None:
+    """Gmail goes through gmailmcp.googleapis.com only."""
+    for name in (
+        "_GMAIL_API_BASE",
+        "_gmail_api_list_messages",
+        "_gmail_api_get_message",
+        "_gmail_api_trash_message",
+        "_gmail_api_modify_message",
+        "_decode_body",
     ):
-        connector.archive_message("msg-1")
-
-    assert seen == ["old-access-token", "fresh"]
-    assert json.loads(Path(creds_path).read_text())["access_token"] == "fresh"
-
-
-def test_delete_message_without_refresh_token_raises_google_auth_error(
-    tmp_path: Path,
-) -> None:
-    from alp.connectors import gmail as gmail_mod
-    from alp.connectors.google_auth import GoogleAuthError
-
-    creds_path = tmp_path / "gmail.json"
-    creds_path.write_text(json.dumps({"access_token": "stale"}), encoding="utf-8")
-
-    def unauthorized(token, msg_id):
-        raise httpx.HTTPStatusError(
-            "HTTP 401", request=None, response=_FakeResponse(status_code=401)
-        )
-
-    connector = gmail_mod.GmailConnector(credentials_path=str(creds_path))
-    with (
-        patch.object(gmail_mod, "_gmail_api_trash_message", side_effect=unauthorized),
-        pytest.raises(GoogleAuthError, match="refresh_token"),
-    ):
-        connector.delete_message("msg-1")
-
-
-def test_unused_per_product_scope_constants_are_gone() -> None:
-    """One consent requests GOOGLE_ALL_SCOPES; per-product scopes were dead code."""
-    import importlib
-
-    for module_name, constant in [
-        ("alp.connectors.gmail", "_GMAIL_SCOPE"),
-        ("alp.connectors.gdrive", "_GDRIVE_SCOPE"),
-        ("alp.connectors.gcalendar", "_GCAL_SCOPE"),
-        ("alp.connectors.gcontacts", "_GCONTACTS_SCOPE"),
-    ]:
-        module = importlib.import_module(module_name)
-        assert not hasattr(module, constant), f"{module_name}.{constant}"
+        assert not hasattr(gmail_mod, name), name

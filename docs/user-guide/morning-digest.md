@@ -57,10 +57,13 @@ sources = ["weather", "hackernews", "news_rss"]
 ### 4. Connect your data sources
 
 ```bash
-# Google (one flow covers Gmail, Calendar, Tasks, Contacts, Drive)
+# Google (one sign-in covers Gmail, Calendar, Tasks, Contacts, Drive)
 alp connect gdrive
-# The first time it asks for your OAuth app's Client ID and Client Secret
-# (hidden as you type), then opens the browser sign-in
+# The first time it asks for your OAuth client's Client ID and Client Secret
+# (hidden as you type), then opens the browser sign-in. Set the client up first:
+# Gmail, Calendar and Tasks are read through Google's MCP servers, which need
+# their MCP APIs enabled and the client marked for use by an AI agent
+# (see "Google sign-in" in channels-and-connectors.md)
 
 # Oura Ring (personal access token from https://cloud.ouraring.com/personal-access-tokens)
 alp connect oura
@@ -230,7 +233,7 @@ The desktop and browser apps show an inline audio player when a digest is genera
 
 **"No digest for today"** — Run `alp digest --fresh` to generate one.
 
-**Empty sections** — Check connector status with `alp connect --list`. Google, Spotify and Strava access tokens expire after a few hours and are refreshed automatically. If the service refuses the refresh, the sync asks you to disconnect the source and connect it again.
+**Empty sections** — Check connector status with `alp connect --list`. Google, Spotify and Strava access tokens expire after a few hours and are refreshed automatically. If the service refuses the refresh, the sync asks you to disconnect the source and connect it again. A Google source that fails with HTTP 401 or 403 names what to change in Google Cloud; see [Google sign-in](channels-and-connectors.md#google-sign-in).
 
 **Weather not working** — OpenWeatherMap API keys can take up to 2 hours to activate after creation. Use the format `City,State,Country` (e.g., `Palo Alto,CA,US`).
 

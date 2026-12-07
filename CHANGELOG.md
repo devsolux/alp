@@ -89,6 +89,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - These lookups contact `registry.npmjs.org` and `pypi.org` with the package name only
     (see `docs/telemetry.md`).
 
+- **Google Tasks card** on the Data Sources page. The connector existed but had no card.
+- MCP HTTP transport errors carry the code `rate_limited` for HTTP 429, so a caller can wait
+  and retry instead of treating it as a generic failure.
+- `alp.connectors.oauth.SetupRequiredError`: a provider refused a request until the user
+  changes their setup (an API to enable). Like `ReconnectRequiredError`, its message is shown
+  unchanged.
+
 ### Changed
 
 - Settings → API Keys is gone. Cloud keys live under Settings → Models → Cloud Providers, and
@@ -183,6 +190,46 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   then connect Outlook again. If you connected an Outlook.com, Hotmail or Live address as
   Email (IMAP), disconnect it there and connect it as Outlook.
 
+- **Breaking (Google sources):** Gmail (with Google OAuth), Google Drive, Google Calendar and
+  Google Tasks read through Google's Workspace MCP servers (`gmailmcp.googleapis.com`,
+  `drivemcp.googleapis.com`, `calendarmcp.googleapis.com`, `tasksmcp.googleapis.com`, the
+  `/mcp/v1self` endpoint, which never stops a sync to ask a question) instead of the Gmail,
+  Drive, Calendar and Tasks REST APIs. Google Contacts stays on the People API, because the
+  People MCP server can only search contacts. The OAuth scopes are unchanged.
+  - Gmail reads whole threads and skips Spam and Trash; Trash and Archive (the proactive
+    agent) use `trash_message` and `unlabel_message`.
+  - Google Drive indexes the text of PDFs and Office files too, not only Docs, Sheets and
+    Slides, and indexes a file it can't read by its title, type and owner. After the first
+    sync it asks only for files modified since the last one. A file Google fails to read is
+    skipped and keeps its earlier text.
+  - Google Calendar lists events with recurring events expanded and answers invitations with
+    `respond_to_event`.
+  - Google Tasks indexes open and completed tasks with their list, schedule and deadline.
+  - A 401 renews the access token once. A 401 after that, a 403 and a 429 the retries can't
+    outlast end the sync with a message that says what to change: select **Use this client
+    for an AI-powered agent** on the OAuth client, or enable the product's API and MCP API.
+  - The Google cards and `alp connect` describe the new setup: a **Web application** OAuth
+    client with that option selected, and the MCP APIs enabled. See
+    [Google sign-in](docs/user-guide/channels-and-connectors.md#google-sign-in).
+
+  Upgrade:
+  1. In the Google Cloud project of your OAuth client, enable the Gmail MCP API, Drive MCP
+     API, Calendar MCP API and Tasks MCP API next to the product APIs.
+  2. Open the OAuth client, select **Use this client for an AI-powered agent** and save. If
+     the client is of type Desktop app, create a Web application client instead and add the
+     redirect URIs from the guide.
+  3. Disconnect every Google source on the Data Sources page and connect it again. This
+     re-indexes Drive with the new file types and deletes Google Tasks rows indexed as
+     `gtasks-<id>`; tasks are now `google_tasks:<id>`, with the MCP server's task ids.
+- **Breaking (Python API):** `GmailConnector.sync()` takes `unread_only=True` instead of
+  `query_extra="is:unread"`. `alp.connectors.google_auth` keeps `exchange_google_code`
+  and adds `google_connected`, `google_auth_url` and `refresh_google_token`;
+  `GoogleAuthError`, `current_access_token`, `refresh_access_token` and `call_with_refresh`
+  are gone. Upgrade: call Google APIs through `alp.connectors.oauth.call_with_token_refresh`
+  with `refresh_fn=refresh_google_token`, or through
+  `alp.connectors.google_mcp.GoogleMcpSession`. The HTML-to-text helper of Gmail and Outlook
+  moved to `alp.connectors.html_text.html_to_text`.
+
 ### Removed
 
 - `GET /v1/memory/config`. Upgrade: read the memory context settings from `GET /v1/settings`
@@ -190,9 +237,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   can't start.
 - The executor's fallback that offered every MCP tool to an agent whose toolkit came up empty.
   An agent now gets exactly the MCP tools it is granted.
+- The tool specs the Google connectors listed but nothing implemented: `gmail_search_emails`,
+  `gmail_get_thread`, `gmail_list_unread`, `gdrive_search_files`, `gdrive_get_document`,
+  `gdrive_list_recent`, `calendar_get_events_today`, `calendar_search_events`,
+  `calendar_next_meeting`, `contacts_find` and `contacts_get_info`. `GET /v1/connectors/{id}`
+  lists no `mcp_tools` for these sources.
 
 ### Fixed
 
+- A Google source whose refresh token Google refuses now asks you to disconnect it and
+  connect it again, like the other OAuth sources, instead of failing with "Google token
+  refresh failed". Google Contacts no longer finishes an empty sync without a stored token.
+- The Google Drive, Calendar and Contacts cards asked for a "Desktop app" OAuth client, and
+  the Drive card showed a sample callback address; all Google cards now give the same setup.
 - Data source syncs no longer break when the last sync time and a source's dates are in
   different time zones. News / RSS raised `TypeError` on every incremental sync, GitHub
   notifications sent an invalid `since`, and Obsidian, WhatsApp and Apple Music failed when the

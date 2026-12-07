@@ -1,198 +1,340 @@
-"""Tests for GCalendarConnector — OAuth-authenticated Google Calendar sync connector.
+"""Tests for GCalendarConnector: Google Calendar through Google's Calendar MCP server.
 
-All Calendar API calls are mocked; no network access is required.
+The MCP session is replaced with FakeGoogleMcp; no network access is needed.
+Payload shapes follow the ``outputSchema`` of ``list_calendars``,
+``list_events`` and ``respond_to_event`` on ``calendarmcp.googleapis.com``.
 """
 
 from __future__ import annotations
 
 import json
-from datetime import datetime
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
-from unittest.mock import patch
 
 import pytest
 
-from alp.connectors._stubs import Document
+import alp.connectors.gcalendar as gcal_mod
+from alp.connectors.gcalendar import GCalendarConnector, _event_start
+from alp.connectors.google_mcp import GoogleMcpToolError
+from alp.connectors.oauth import ReconnectRequiredError
 from alp.core.registry import ConnectorRegistry
+from tests.connectors.google_mcp_fake import FakeGoogleMcp
 
-# ---------------------------------------------------------------------------
-# Helpers — fake API payloads
-# ---------------------------------------------------------------------------
-
-_CALENDARS_RESPONSE = {"items": [{"id": "primary", "summary": "My Calendar"}]}
-
-_EVENTS_RESPONSE = {
-    "items": [
+_EVENT = {
+    "id": "evt1",
+    "summary": "Sprint Planning",
+    "description": "Review sprint goals and capacity.",
+    "start": {"dateTime": "2026-11-16T10:00:00Z"},
+    "end": {"dateTime": "2026-11-16T11:00:00Z"},
+    "attendees": [
+        {"email": "Alice@co.com", "displayName": "Alice"},
         {
-            "id": "evt1",
-            "summary": "Sprint Planning",
-            "description": "Review sprint goals and capacity.",
-            "start": {"dateTime": "2024-03-15T10:00:00Z"},
-            "end": {"dateTime": "2024-03-15T11:00:00Z"},
-            "attendees": [
-                {"email": "alice@co.com", "displayName": "Alice"},
-                {"email": "bob@co.com", "displayName": "Bob"},
-            ],
-            "location": "Room 3",
-            "organizer": {"email": "alice@co.com", "displayName": "Alice"},
-            "htmlLink": "https://calendar.google.com/event?eid=evt1",
-        }
+            "email": "bob@co.com",
+            "displayName": "Bob",
+            "self": True,
+            "responseStatus": "needsAction",
+        },
     ],
-    "nextPageToken": None,
+    "location": "Room 3",
+    "organizer": {"email": "alice@co.com", "displayName": "Alice"},
+    "htmlLink": "https://calendar.google.com/event?eid=evt1",
+    "conferenceData": {"videoEntryPoint": {"uri": "https://meet.google.com/abc"}},
 }
 
 
-def _make_credentials(tmp_path: Path) -> Path:
-    """Write a minimal fake credentials file and return its path."""
-    creds = tmp_path / "gcalendar.json"
-    creds.write_text(
-        json.dumps({"access_token": "fake-access-token"}), encoding="utf-8"
+@pytest.fixture(autouse=True)
+def _no_shared_google_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "alp.connectors.oauth._SHARED_GOOGLE_CREDENTIALS_PATH",
+        str(tmp_path / "google_shared.json"),
     )
-    return creds
-
-
-# ---------------------------------------------------------------------------
-# Fixtures
-# ---------------------------------------------------------------------------
 
 
 @pytest.fixture()
-def connector(tmp_path: Path):
-    """GCalendarConnector pointing at a tmp credentials path (no file yet)."""
-    from unittest.mock import patch
-
-    from alp.connectors.gcalendar import GCalendarConnector  # noqa: PLC0415
-
-    creds_path = str(tmp_path / "gcalendar.json")
-    with patch(
-        "alp.connectors.oauth._SHARED_GOOGLE_CREDENTIALS_PATH",
-        str(tmp_path / "google_shared.json"),
-    ):
-        yield GCalendarConnector(credentials_path=creds_path)
+def creds(tmp_path: Path) -> str:
+    path = tmp_path / "gcalendar.json"
+    path.write_text(json.dumps({"access_token": "ya29.token"}), encoding="utf-8")
+    return str(path)
 
 
-# ---------------------------------------------------------------------------
-# Test 1 — not connected without a credentials file
-# ---------------------------------------------------------------------------
+@pytest.fixture()
+def use_fake(monkeypatch: pytest.MonkeyPatch):
+    def install(fake: FakeGoogleMcp) -> FakeGoogleMcp:
+        monkeypatch.setattr(gcal_mod, "_calendar_mcp", lambda _path: fake)
+        return fake
+
+    return install
 
 
-def test_not_connected(connector) -> None:
-    """is_connected() returns False when no credentials file exists."""
+def test_registry_and_identity() -> None:
+    ConnectorRegistry.register_value("gcalendar", GCalendarConnector)
+    assert ConnectorRegistry.get("gcalendar") is GCalendarConnector
+    connector = GCalendarConnector()
+    assert connector.connector_id == "gcalendar"
+    assert connector.display_name == "Google Calendar"
+    assert connector.auth_type == "oauth"
+    assert connector.mcp_tools() == []
+
+
+def test_connection_state_and_disconnect(tmp_path: Path) -> None:
+    path = tmp_path / "gcalendar.json"
+    connector = GCalendarConnector(credentials_path=str(path))
+    assert connector.is_connected() is False
+    assert connector.auth_url() == "https://console.cloud.google.com/apis/credentials"
+    path.write_text(json.dumps({"access_token": "ya29.token"}))
+    assert connector.is_connected() is True
+    connector.disconnect()
+    assert not path.exists()
     assert connector.is_connected() is False
 
 
-# ---------------------------------------------------------------------------
-# Test 2 — auth_url contains calendar.readonly scope
-# ---------------------------------------------------------------------------
-
-
-def test_auth_url(connector) -> None:
-    """auth_url() returns the credentials page when no client_id is stored."""
-    url = connector.auth_url()
-    assert isinstance(url, str)
-    # Without a stored client_id, points to the Cloud Console credentials page
-    assert url == "https://console.cloud.google.com/apis/credentials"
-
-
-# ---------------------------------------------------------------------------
-# Test 3 — sync yields events with correct fields (mocked API)
-# ---------------------------------------------------------------------------
-
-
-@patch("alp.connectors.gcalendar._gcal_api_calendars_list")
-@patch("alp.connectors.gcalendar._gcal_api_events_list")
-def test_sync_yields_events(
-    mock_events,
-    mock_calendars,
-    connector,
-    tmp_path: Path,
-) -> None:
-    """sync() yields one Document per event with correct metadata."""
-    # Set up fake credentials so is_connected() returns True
-    creds_path = Path(connector._credentials_path)
-    creds_path.write_text(
-        json.dumps({"access_token": "fake-access-token"}), encoding="utf-8"
+def test_sync_yields_one_document_per_event(creds: str, use_fake) -> None:
+    fake = use_fake(
+        FakeGoogleMcp(
+            {
+                "list_calendars": {"calendars": [{"id": "primary"}]},
+                "list_events": {"events": [_EVENT]},
+            }
+        )
     )
 
-    # Configure mocks
-    mock_calendars.return_value = _CALENDARS_RESPONSE
-    mock_events.return_value = _EVENTS_RESPONSE
-
-    docs: list[Document] = list(connector.sync())
+    docs = list(GCalendarConnector(credentials_path=creds).sync())
 
     assert len(docs) == 1
-
     doc = docs[0]
     assert doc.doc_id == "gcalendar:evt1"
     assert doc.source == "gcalendar"
+    assert doc.source_id == "evt1"
     assert doc.doc_type == "event"
     assert doc.title == "Sprint Planning"
     assert doc.author == "alice@co.com"
-    assert "alice@co.com" in doc.participants
-    assert "bob@co.com" in doc.participants
-    assert "Room 3" in doc.content
+    assert doc.participants == ["alice@co.com", "bob@co.com"]
+    assert doc.timestamp == datetime(2026, 11, 16, 10, 0, tzinfo=UTC)
     assert doc.url == "https://calendar.google.com/event?eid=evt1"
-
-    # Verify the API was called correctly
-    mock_calendars.assert_called_once()
-    mock_events.assert_called_once()
-
-
-def test_parse_event_timestamp_handles_all_day_events() -> None:
-    """All-day events use their calendar date, not the current wall clock."""
-    from alp.connectors.gcalendar import _parse_event_timestamp  # noqa: PLC0415
-
-    timestamp = _parse_event_timestamp({"start": {"date": "2024-05-26"}})
-
-    assert timestamp == datetime(2024, 5, 26)
-
-
-# ---------------------------------------------------------------------------
-# Test 4 — disconnect removes the credentials file
-# ---------------------------------------------------------------------------
+    assert doc.metadata == {
+        "calendar_id": "primary",
+        "event_id": "evt1",
+        "response_status": "needsAction",
+    }
+    assert doc.content.splitlines() == [
+        "Title: Sprint Planning",
+        "When: 2026-11-16T10:00:00Z – 2026-11-16T11:00:00Z",
+        "Location: Room 3",
+        "Organizer: Alice",
+        "Attendees: Alice, Bob",
+        "Video call: https://meet.google.com/abc",
+        "Description: Review sprint goals and capacity.",
+    ]
+    assert fake.closed is True
+    assert all(read_only for _, _, read_only in fake.calls)
 
 
-def test_disconnect(connector, tmp_path: Path) -> None:
-    """disconnect() deletes the credentials file."""
-    creds_path = Path(connector._credentials_path)
-    creds_path.write_text(
-        json.dumps({"access_token": "fake-access-token"}), encoding="utf-8"
+def test_sync_window_starts_at_since_in_utc(creds: str, use_fake) -> None:
+    fake = use_fake(
+        FakeGoogleMcp(
+            {
+                "list_calendars": {"calendars": [{"id": "primary"}]},
+                "list_events": {"events": []},
+            }
+        )
     )
-    assert connector.is_connected() is True
+    since = datetime(2026, 11, 20, 9, 30, tzinfo=timezone(timedelta(hours=2)))
 
-    connector.disconnect()
+    list(GCalendarConnector(credentials_path=creds).sync(since=since))
 
-    assert not creds_path.exists()
-    assert connector.is_connected() is False
-
-
-# ---------------------------------------------------------------------------
-# Test 5 — mcp_tools returns the three expected tool specs
-# ---------------------------------------------------------------------------
-
-
-def test_mcp_tools(connector) -> None:
-    """mcp_tools() returns exactly 3 tools with the required names."""
-    tools = connector.mcp_tools()
-    names = {t.name for t in tools}
-    assert len(tools) == 3
-    assert "calendar_get_events_today" in names
-    assert "calendar_search_events" in names
-    assert "calendar_next_meeting" in names
+    (args,) = fake.args_of("list_events")
+    assert args["calendarId"] == "primary"
+    assert args["startTime"] == "2026-11-20T07:30:00"
+    assert args["timeZone"] == "UTC"
+    assert args["pageSize"] == 250
+    end = datetime.fromisoformat(args["endTime"]).replace(tzinfo=UTC)
+    assert end - datetime.now(UTC) > timedelta(days=364)
 
 
-# ---------------------------------------------------------------------------
-# Test 6 — ConnectorRegistry contains "gcalendar" after import
-# ---------------------------------------------------------------------------
+def test_sync_accepts_a_naive_local_since(creds: str, use_fake) -> None:
+    fake = use_fake(
+        FakeGoogleMcp(
+            {
+                "list_calendars": {"calendars": [{"id": "primary"}]},
+                "list_events": {"events": []},
+            }
+        )
+    )
+    since = datetime(2026, 11, 20, 9, 30)
+
+    list(GCalendarConnector(credentials_path=creds).sync(since=since))
+
+    expected = since.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S")
+    assert fake.args_of("list_events")[0]["startTime"] == expected
 
 
-def test_registry() -> None:
-    """GCalendarConnector can be registered and retrieved via ConnectorRegistry."""
-    from alp.connectors.gcalendar import GCalendarConnector  # noqa: PLC0415
+def test_sync_without_since_looks_back_one_day(creds: str, use_fake) -> None:
+    fake = use_fake(
+        FakeGoogleMcp(
+            {
+                "list_calendars": {"calendars": [{"id": "primary"}]},
+                "list_events": {"events": []},
+            }
+        )
+    )
 
-    # The registry is cleared before each test by the autouse conftest fixture,
-    # so we imperatively re-register here (same pattern as test_gmail.py).
-    ConnectorRegistry.register_value("gcalendar", GCalendarConnector)
-    assert ConnectorRegistry.contains("gcalendar")
-    cls = ConnectorRegistry.get("gcalendar")
-    assert cls.connector_id == "gcalendar"
+    list(GCalendarConnector(credentials_path=creds).sync())
+
+    start = datetime.fromisoformat(fake.args_of("list_events")[0]["startTime"])
+    lookback = datetime.now(UTC) - start.replace(tzinfo=UTC)
+    assert timedelta(hours=23) < lookback < timedelta(hours=25)
+
+
+def test_sync_pages_calendars_and_events_and_skips_cancelled(
+    creds: str, use_fake
+) -> None:
+    def events(args: dict) -> dict:
+        if args["calendarId"] == "work":
+            return {"events": [{**_EVENT, "id": "w1"}]}
+        if args.get("pageToken") == "e2":
+            return {"events": [{**_EVENT, "id": "p2"}]}
+        return {
+            "events": [
+                {**_EVENT, "id": "p1"},
+                {**_EVENT, "id": "gone", "status": "cancelled"},
+            ],
+            "nextPageToken": "e2",
+        }
+
+    fake = use_fake(
+        FakeGoogleMcp(
+            {
+                "list_calendars": [
+                    {"calendars": [{"id": "primary"}], "nextPageToken": "c2"},
+                    {"calendars": [{"id": "work"}, {"id": "primary"}]},
+                ],
+                "list_events": events,
+            }
+        )
+    )
+    connector = GCalendarConnector(credentials_path=creds)
+
+    docs = list(connector.sync(cursor="ignored"))
+
+    assert [d.source_id for d in docs] == ["p1", "p2", "w1"]
+    assert [d.metadata["calendar_id"] for d in docs] == ["primary", "primary", "work"]
+    assert [a.get("pageToken") for a in fake.args_of("list_calendars")] == [None, "c2"]
+    # Page tokens belong to one calendar, so none is reported as a cursor.
+    assert connector.sync_status().cursor is None
+    assert connector.sync_status().items_synced == 3
+
+
+def test_a_calendar_that_refuses_listing_is_skipped(creds: str, use_fake) -> None:
+    def events(args: dict) -> dict | Exception:
+        if args["calendarId"] == "holidays":
+            return GoogleMcpToolError("Google Calendar", "list_events", "forbidden")
+        return {"events": [_EVENT]}
+
+    use_fake(
+        FakeGoogleMcp(
+            {
+                "list_calendars": {
+                    "calendars": [{"id": "holidays"}, {"id": "primary"}]
+                },
+                "list_events": events,
+            }
+        )
+    )
+
+    docs = list(GCalendarConnector(credentials_path=creds).sync())
+
+    assert [d.doc_id for d in docs] == ["gcalendar:evt1"]
+
+
+def test_sync_fails_when_every_calendar_fails(creds: str, use_fake) -> None:
+    use_fake(
+        FakeGoogleMcp(
+            {
+                "list_calendars": {"calendars": [{"id": "primary"}]},
+                "list_events": GoogleMcpToolError(
+                    "Google Calendar", "list_events", "backend error"
+                ),
+            }
+        )
+    )
+
+    with pytest.raises(GoogleMcpToolError, match="backend error"):
+        list(GCalendarConnector(credentials_path=creds).sync())
+
+
+def test_auth_errors_stop_the_sync(creds: str, use_fake) -> None:
+    use_fake(
+        FakeGoogleMcp(
+            {"list_calendars": ReconnectRequiredError("Google Calendar", "expired")}
+        )
+    )
+
+    with pytest.raises(ReconnectRequiredError):
+        list(GCalendarConnector(credentials_path=creds).sync())
+
+
+@pytest.mark.parametrize(
+    ("start", "expected"),
+    [
+        ({"dateTime": "2026-11-16T10:00:00+02:00"}, datetime(2026, 11, 16, 8, 0)),
+        (
+            {"dateTime": "2026-07-01T09:00:00", "timeZone": "Europe/Berlin"},
+            datetime(2026, 7, 1, 7, 0),
+        ),
+        (
+            {"dateTime": "2026-07-01T09:00:00", "timeZone": "Nowhere/City"},
+            datetime(2026, 7, 1, 9, 0),
+        ),
+        ({"date": "2026-05-26"}, datetime(2026, 5, 26)),
+    ],
+)
+def test_event_start_is_aware_utc(start: dict, expected: datetime) -> None:
+    assert _event_start({"start": start}) == expected.replace(tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    ("method", "status"),
+    [("accept_event", "accepted"), ("decline_event", "declined")],
+)
+def test_rsvp_calls_respond_to_event(
+    creds: str, use_fake, method: str, status: str
+) -> None:
+    fake = use_fake(FakeGoogleMcp({"respond_to_event": {}}))
+    connector = GCalendarConnector(credentials_path=creds)
+
+    getattr(connector, method)("gcalendar:evt1", "work")
+
+    assert fake.calls == [
+        (
+            "respond_to_event",
+            {"eventId": "evt1", "calendarId": "work", "responseStatus": status},
+            False,
+        )
+    ]
+    assert fake.closed is True
+
+
+def test_rsvp_defaults_to_the_primary_calendar(creds: str, use_fake) -> None:
+    fake = use_fake(FakeGoogleMcp({"respond_to_event": {}}))
+
+    GCalendarConnector(credentials_path=creds).accept_event("evt1")
+
+    assert fake.args_of("respond_to_event")[0]["calendarId"] == "primary"
+
+
+def test_rsvp_needs_an_event_id(creds: str, use_fake) -> None:
+    fake = use_fake(FakeGoogleMcp({"respond_to_event": {}}))
+
+    with pytest.raises(ValueError, match="event id is required"):
+        GCalendarConnector(credentials_path=creds).decline_event("gcalendar:")
+    assert fake.calls == []
+
+
+def test_rest_api_helpers_are_gone() -> None:
+    for name in (
+        "_GCAL_API_BASE",
+        "_gcal_api_calendars_list",
+        "_gcal_api_events_list",
+        "_parse_event_timestamp",
+    ):
+        assert not hasattr(gcal_mod, name), name

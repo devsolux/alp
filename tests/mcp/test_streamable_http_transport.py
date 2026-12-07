@@ -357,6 +357,12 @@ class TestFailures:
             _transport(lambda r: httpx.Response(404)).send(MCPRequest(method="x", id=1))
         assert exc_info.value.code == "http_status"
 
+    def test_429_is_rate_limited(self):
+        with pytest.raises(MCPTransportError) as exc_info:
+            _transport(lambda r: httpx.Response(429)).send(MCPRequest(method="x", id=1))
+        assert exc_info.value.code == "rate_limited"
+        assert "HTTP 429" in str(exc_info.value)
+
     def test_connect_error(self):
         def handler(request):
             raise httpx.ConnectError("refused")

@@ -1,28 +1,57 @@
-"""Shared Google OAuth helpers: access token read + one-shot 401 refresh.
+"""OAuth helpers shared by the Google connectors.
 
-All Google connectors (Gmail, Calendar, Contacts, Drive, Tasks) authenticate
-with the same OAuth flow and store identical token payloads at
-``~/.alp/connectors/*.json`` — typically a shared ``google.json`` file
-plus per-product copies. They all need the same refresh-on-401 behavior, so
-the wrapper lives here instead of being duplicated per connector.
+One Google consent covers Gmail, Google Drive, Google Calendar, Google
+Contacts and Google Tasks: the token payload is written to ``google.json``
+and to a copy per connector under ``<config dir>/connectors/`` (see
+``OAUTH_PROVIDERS["google"]``). This module holds what every Google connector
+does the same way with that payload:
 
-Use ``call_with_refresh(api_fn, credentials_path, *args, **kwargs)`` around
-any token-taking API helper. On a 401 the wrapper exchanges the stored
-``refresh_token`` for a new ``access_token``, updates the credentials file,
-and retries the call once. All other status codes propagate.
+- :func:`google_connected`: the cheap, local ``is_connected()`` check.
+- :func:`google_auth_url`: the consent URL for ``GOOGLE_ALL_SCOPES``.
+- :func:`exchange_google_code`: ``handle_callback`` for a CLI-redirect code.
+- :func:`refresh_google_token`: the ``refresh_token`` grant, used as the
+  ``refresh_fn`` of :func:`alp.connectors.oauth.refresh_stored_token` and
+  :func:`alp.connectors.oauth.call_with_token_refresh`. A refresh Google
+  refuses raises :class:`~alp.connectors.oauth.ReconnectRequiredError`.
 """
 
 from __future__ import annotations
 
-import logging
-from collections.abc import Callable
 from typing import Any
 
 import httpx
 
-from alp.connectors.oauth import exchange_code_and_save, load_tokens, save_tokens
+from alp.connectors.oauth import (
+    GOOGLE_ALL_SCOPES,
+    build_google_auth_url,
+    exchange_code_and_save,
+    load_tokens,
+    stored_token,
+)
 
-logger = logging.getLogger(__name__)
+_GOOGLE_TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token"
+_GOOGLE_CREDENTIALS_CONSOLE = "https://console.cloud.google.com/apis/credentials"
+
+
+def google_connected(credentials_path: str) -> bool:
+    """Whether *credentials_path* holds an access token (no network call).
+
+    A file with only ``client_id`` and ``client_secret`` is not a sign-in.
+    """
+    return bool(stored_token(credentials_path))
+
+
+def google_auth_url(credentials_path: str) -> str:
+    """Return the Google consent URL for every Google connector's scopes.
+
+    Without a stored client ID there is nothing to sign in with yet, so the
+    Google Cloud credentials page is returned instead.
+    """
+    tokens = load_tokens(credentials_path)
+    client_id = tokens.get("client_id") if isinstance(tokens, dict) else None
+    if not isinstance(client_id, str) or not client_id.strip():
+        return _GOOGLE_CREDENTIALS_CONSOLE
+    return build_google_auth_url(client_id=client_id.strip(), scopes=GOOGLE_ALL_SCOPES)
 
 
 def exchange_google_code(connector_id: str, code: str, credentials_path: str) -> None:
@@ -45,42 +74,15 @@ def exchange_google_code(connector_id: str, code: str, credentials_path: str) ->
     exchange_code_and_save(connector_id, code, extra_paths=(credentials_path,))
 
 
-_GOOGLE_TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token"
+def refresh_google_token(
+    client_id: str, client_secret: str, refresh_token: str
+) -> dict[str, Any]:
+    """Run Google's ``refresh_token`` grant and return the token response.
 
-
-class GoogleAuthError(RuntimeError):
-    """Raised when Google credentials are missing or refresh-token grant fails."""
-
-
-def current_access_token(credentials_path: str) -> str:
-    """Return the current access token from the credentials file (empty if absent)."""
-    tokens = load_tokens(credentials_path) or {}
-    return tokens.get("access_token", "")
-
-
-def refresh_access_token(credentials_path: str) -> str:
-    """Exchange the stored refresh_token for a fresh access_token and persist it.
-
-    Returns the new access_token. Raises :class:`GoogleAuthError` when the
-    credentials file is missing, lacks a refresh_token / client credentials,
-    or when Google rejects the refresh grant (e.g. the refresh_token has been
-    revoked and the user needs to re-authenticate).
+    Raises ``httpx.HTTPStatusError`` on an error status; Google answers 400
+    ``invalid_grant`` for a refresh token that expired or was revoked.
     """
-    tokens = load_tokens(credentials_path)
-    if not tokens:
-        raise GoogleAuthError(
-            f"No credentials at {credentials_path}; re-run the connector OAuth flow."
-        )
-    refresh_token = tokens.get("refresh_token", "")
-    client_id = tokens.get("client_id", "")
-    client_secret = tokens.get("client_secret", "")
-    if not (refresh_token and client_id and client_secret):
-        raise GoogleAuthError(
-            "Stored Google credentials are missing refresh_token / client_id / "
-            "client_secret; re-run the connector OAuth flow to mint a full token."
-        )
-
-    resp = httpx.post(
+    response = httpx.post(
         _GOOGLE_TOKEN_ENDPOINT,
         data={
             "client_id": client_id,
@@ -90,62 +92,13 @@ def refresh_access_token(credentials_path: str) -> str:
         },
         timeout=30.0,
     )
-    if resp.status_code != 200:
-        raise GoogleAuthError(
-            f"Google token refresh failed ({resp.status_code}): {resp.text[:200]}"
-        )
-    payload = resp.json()
-    new_token = payload.get("access_token", "")
-    if not new_token:
-        raise GoogleAuthError(
-            "Google token refresh returned 200 but no access_token in payload."
-        )
-
-    tokens["access_token"] = new_token
-    if "expires_in" in payload:
-        tokens["expires_in"] = payload["expires_in"]
-    save_tokens(credentials_path, tokens)
-    # Logs only the token lifetime, never the token.
-    # nosemgrep: python-logger-credential-disclosure
-    logger.info(
-        "Refreshed Google access token (expires_in=%s)", payload.get("expires_in")
-    )
-    return new_token
-
-
-def call_with_refresh(
-    api_fn: Callable[..., dict[str, Any]],
-    credentials_path: str,
-    *args: Any,
-    **kwargs: Any,
-) -> dict[str, Any]:
-    """Invoke ``api_fn(token, *args, **kwargs)`` with one-shot 401 auto-refresh.
-
-    Loads the current access token from disk, calls the helper, and if Google
-    returns 401 (the access token has expired or been revoked) uses the stored
-    refresh_token to mint a new access_token, updates the credentials file,
-    and retries the call exactly once.
-
-    Any other ``HTTPStatusError`` is re-raised unchanged — auth-related retries
-    end here; transient 5xx / timeout retries belong further up the stack.
-    """
-    token = current_access_token(credentials_path)
-    try:
-        return api_fn(token, *args, **kwargs)
-    except httpx.HTTPStatusError as exc:
-        if exc.response is None or exc.response.status_code != 401:
-            raise
-        logger.info(
-            "Google returned 401 on %s — refreshing access token and retrying.",
-            getattr(api_fn, "__name__", "<api_fn>"),
-        )
-        new_token = refresh_access_token(credentials_path)
-        return api_fn(new_token, *args, **kwargs)
+    response.raise_for_status()
+    return response.json()
 
 
 __all__ = [
-    "GoogleAuthError",
-    "current_access_token",
-    "refresh_access_token",
-    "call_with_refresh",
+    "exchange_google_code",
+    "google_auth_url",
+    "google_connected",
+    "refresh_google_token",
 ]

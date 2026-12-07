@@ -46,11 +46,11 @@ The UI card `upload` ("Upload / Paste") is not a connector either: it is served 
 | apple_music | Apple Music | apple_music.py | local | apple_music | none | test_apple_music.py |
 | apple_notes | Apple Notes | apple_notes.py | local | apple_notes | notes_search, notes_get_note | test_apple_notes.py |
 | dropbox | Dropbox | dropbox.py | oauth | dropbox | dropbox_search_files, dropbox_get_file, dropbox_list_recent | test_dropbox.py |
-| gcalendar | Google Calendar | gcalendar.py | oauth | gcalendar | calendar_get_events_today, calendar_search_events, calendar_next_meeting | test_gcalendar.py |
-| gcontacts | Google Contacts | gcontacts.py | oauth | gcontacts | contacts_find, contacts_get_info | test_gcontacts.py |
-| gdrive | Google Drive | gdrive.py | oauth | gdrive | gdrive_search_files, gdrive_get_document, gdrive_list_recent | test_gdrive.py |
+| gcalendar | Google Calendar | gcalendar.py | oauth | gcalendar | none | test_gcalendar.py |
+| gcontacts | Google Contacts | gcontacts.py | oauth | gcontacts | none | test_gcontacts.py |
+| gdrive | Google Drive | gdrive.py | oauth | gdrive | none | test_gdrive.py |
 | github_notifications | GitHub Notifications | github_notifications.py | token | github_notifications | none | test_github_notifications.py |
-| gmail | Gmail | gmail.py | oauth | gmail | gmail_search_emails, gmail_get_thread, gmail_list_unread | test_gmail.py, test_gmail_rate_limits.py |
+| gmail | Gmail | gmail.py | oauth | gmail | none | test_gmail.py |
 | gmail_imap | Gmail (IMAP) | gmail_imap.py | oauth | gmail (`indexed_sources=("gmail",)`) | gmail_search_emails, gmail_list_unread | no own file; covered by test_connector_health.py, test_imap.py |
 | google_tasks | Google Tasks | google_tasks.py | oauth | google_tasks | none | test_google_tasks.py |
 | granola | Granola | granola.py | oauth | granola | granola_search_notes, granola_get_note | test_granola.py |
@@ -83,6 +83,9 @@ Apple connectors need only the stdlib. The pipeline's extras are optional:
 - `test_pipeline.py`, `test_pipeline_attachments.py`, `test_chunker.py`
 - `test_store.py`, `test_store_migrations.py`
 - `test_oauth_flow.py`, `test_connectors_router_oauth.py`
+- `test_google_mcp.py` (the shared Google MCP session, against an `httpx.MockTransport`
+  server), `google_mcp_fake.py` (`FakeGoogleMcp`, used by the Google connector tests),
+  `test_html_text.py`
 - `tests/server/test_connectors_router.py`, `tests/server/test_connector_test_isolation.py`
 
 **Live tests:**
@@ -97,15 +100,18 @@ Markers are declared in `pyproject.toml`, and `make test` runs
 **Frontend.** These connectors have a `SOURCE_CATALOG` card in
 `frontend/src/types/connectors.ts`: gmail_imap (with the `gmail` OAuth flow under
 "Advanced"), imap, slack, notion, granola, imessage, obsidian, gdrive, gcalendar, gcontacts,
-apple_notes, apple_calendar, apple_contacts, outlook, dropbox and whatsapp (a folder of chat
-exports). The rest use `GenericConnectPanel`, which has special forms for `news_rss` (feed
+google_tasks, apple_notes, apple_calendar, apple_contacts, outlook, dropbox and whatsapp (a
+folder of chat exports). The four Google cards share `GOOGLE_OAUTH_STEPS`,
+`GOOGLE_OAUTH_TROUBLESHOOTING` and `GOOGLE_OAUTH_FIELDS`; the Gmail OAuth form
+(`GmailOAuthSetup`) shows the same steps. The rest use `GenericConnectPanel`, which has special forms for `news_rss` (feed
 URLs) and `weather` (key plus location). Only `GenericConnectPanel` renders
-`OAuthSetupNotice` (OAuth sources without catalog steps: google_tasks, spotify, strava). It
+`OAuthSetupNotice` (OAuth sources without catalog steps: spotify, strava). It
 shows the provider's `oauth_setup.setup_hint`, or, for a provider listed in
 `OAUTH_SERVER_FLOW_HINTS` (spotify, whose hint names the CLI callback), that text plus the
 `oauth_setup.redirect_uri` the detail endpoint returns for this server. A catalog step with
-`redirectUri: true` (Outlook) shows the server's redirect URI through `useOAuthRedirectUri`;
-the Outlook card never renders `OAuthSetupNotice`.
+`redirectUri: true` (Outlook and the Google cards) shows the server's redirect URI for that
+card through `useOAuthRedirectUri` (`RedirectUriField`); those cards never render
+`OAuthSetupNotice`.
 The agent's Data Sources tab (`ChannelsTab` in `AgentsPage.tsx`) connects through
 `connectAgentSource`, which opens the consent page with `startServerOAuth` when `/connect`
 answers `oauth_required`, as the Data Sources page does.
@@ -113,7 +119,8 @@ answers `oauth_required`, as the Data Sources page does.
 Icons come from `connectorIcon()` in `frontend/src/lib/connector-icons.ts`, shared by the
 Data Sources page and the agent's Data Sources tab (`SourceIcon` in `AgentsPage.tsx`). It
 has no entry for apple_health, apple_music, hackernews, news_rss, github_notifications,
-oura, weather, google_tasks, spotify or strava, so they get the `Link2` fallback. Its
+oura, weather, spotify or strava, so they get the `Link2` fallback (google_tasks has
+`ListChecks`). Its
 `gmail_api` key matches no registered connector.
 
 ## Shared: Google OAuth provider (`oauth.py`, `google_auth.py`)
@@ -122,8 +129,9 @@ oura, weather, google_tasks, spotify or strava, so they get the `Link2` fallback
   - `auth_endpoint`: `https://accounts.google.com/o/oauth2/v2/auth`.
   - `token_endpoint`: `https://oauth2.googleapis.com/token`.
   - `extra_auth_params={"access_type": "offline", "prompt": "consent"}`.
-  - `setup_url`: `https://console.cloud.google.com/apis/credentials`, with the hint
-    "Desktop app type".
+  - `setup_url`: `https://console.cloud.google.com/apis/credentials`. `setup_hint` asks for a
+    **Web application** client with "Use this client for an AI-powered agent" selected and
+    the product and MCP APIs enabled.
 - **Scopes:** `GOOGLE_ALL_SCOPES`, requested once for every Google connector:
   - `openid`, `email`, `profile`
   - `drive.readonly`
@@ -140,43 +148,83 @@ oura, weather, google_tasks, spotify or strava, so they get the `Link2` fallback
     `google.json`.
   - Client credentials can also come from `ALP_GOOGLE_CLIENT_ID` and
     `ALP_GOOGLE_CLIENT_SECRET`, following the `ALP_{PROVIDER}_CLIENT_ID/SECRET` pattern.
-- **Refresh:** `google_auth.call_with_refresh` retries once after a 401, using
-  `refresh_access_token`, which POSTs to `oauth2.googleapis.com/token`. Every Google
-  connector uses it (Gmail imports it as `_call_with_refresh`). A refresh that is refused or
-  impossible raises `google_auth.GoogleAuthError`, not `oauth.ReconnectRequiredError`.
-- **Flows:** the server flow redirects to `<server>/v1/connectors/<id>/oauth/callback`. The
-  CLI flow (`run_connector_oauth`) uses `cli_redirect_uri(OAUTH_PROVIDERS["google"])`,
-  `http://127.0.0.1:8789/callback`. The connectors' `auth_url()` (`build_google_auth_url`,
-  default `oauth._GOOGLE_REDIRECT_URI`) and the exchange of a pasted code
-  (`google_auth.exchange_google_code` → `oauth.exchange_code_and_save`) use the same URI, as
-  Google's token endpoint requires.
+- **`google_auth.py`:** `google_connected(path)` (an access token is stored),
+  `google_auth_url(path)` (consent URL with the stored `client_id`, else the Credentials page),
+  `exchange_google_code(connector_id, code, path)` and `refresh_google_token(client_id,
+  client_secret, refresh_token)`, the `refresh_fn` for `oauth.refresh_stored_token` and
+  `call_with_token_refresh`. A refused or impossible refresh raises
+  `oauth.ReconnectRequiredError`.
+- **Flows:** the server flow redirects to `<server>/v1/connectors/<id>/oauth/callback` (one
+  URI per card). The CLI flow (`run_connector_oauth`) uses
+  `cli_redirect_uri(OAUTH_PROVIDERS["google"])`, `http://127.0.0.1:8789/callback`. The
+  connectors' `auth_url()` (`build_google_auth_url`, default `oauth._GOOGLE_REDIRECT_URI`) and
+  the exchange of a pasted code (`google_auth.exchange_google_code` →
+  `oauth.exchange_code_and_save`) use the same URI, as Google's token endpoint requires.
+
+## Shared: Google Workspace MCP servers (`google_mcp.py`)
+
+Gmail, Drive, Calendar and Tasks call Google's remote MCP servers (Streamable HTTP, stateless,
+OAuth 2.0 bearer token). Reference: <https://developers.google.com/workspace/guides/configure-mcp-servers>
+and the per-product MCP reference pages.
+
+- **Servers** (`GOOGLE_MCP_SERVERS`): `gmailmcp.googleapis.com`, `drivemcp.googleapis.com`,
+  `calendarmcp.googleapis.com`, `tasksmcp.googleapis.com`, each at `/mcp/v1self`. `/mcp/v1`
+  is the same server with form elicitation for write confirmations; ALP's MCP client offers
+  no elicitation and syncs run unattended, so it uses `v1self`. Each entry names the product
+  API and the MCP API for the 403 message. People (`people.googleapis.com/mcp/v1`) is not
+  used: `search_contacts` needs a query and returns 30 matches. Docs, Sheets, Slides and Chat
+  MCP servers exist but are not connectors; Drive's `read_file_content` covers Docs, Sheets
+  and Slides text.
+- **Prerequisites (user setup):** the product API and its MCP API enabled in the OAuth
+  client's project (`gcloud services enable drivemcp.googleapis.com`), and the OAuth client
+  marked "Use this client for an AI-powered agent". Without the mark the servers answer 401
+  `invalid_token` even with a fresh token.
+- **`GoogleMcpSession(server, *, credentials_path, display_name, http_transport=None,
+  sleep=time.sleep)`:** a context manager; connects lazily (`MCPClient` +
+  `StreamableHTTPTransport(token=..., max_message_bytes=32 MiB)`, 120 s timeout). `call(tool,
+  arguments, *, read_only=True)` returns `tool_payload()`: `structuredContent` when it is an
+  object, else the JSON text content, `{}` when empty; `isError` raises
+  `GoogleMcpToolError(product, tool, detail)` with a printable excerpt of at most 300
+  characters.
+  - `MCPAuthError("auth_rejected")` (401): renews the token once
+    (`refresh_stored_token(..., refresh_fn=refresh_google_token, rejected_token=...)`),
+    reconnects and retries; a second 401 raises `ReconnectRequiredError` naming the AI-agent
+    option.
+  - `forbidden` (403): `SetupRequiredError` naming the product API and MCP API to enable.
+  - `MCPTransportError("rate_limited")` (429): read-only calls retry up to 5 times with
+    exponential backoff and jitter (at most 60 s); writes never retry. Then `RuntimeError`
+    "<product> is rate limiting ALP (HTTP 429)…".
+  - Any other `MCPError`: `GoogleMcpToolError`.
+- **Tests:** connector modules expose a factory (`_gmail_mcp`, `_drive_mcp`,
+  `_calendar_mcp`, `_tasks_mcp`) that tests replace with `FakeGoogleMcp`. Payload shapes
+  follow each tool's `outputSchema` from `tools/list`.
 
 ## Per-connector entries
 
 ### gmail
 
 - **Code:** `gmail.py`, `GmailConnector`. Auth via the shared Google provider; credentials in
-  `<cfg>/connectors/gmail.json`, falling back to `google.json`.
-- **Endpoints:** `https://gmail.googleapis.com/gmail/v1/users/me`, using `messages` (list),
-  `messages/{id}?format=full`, `messages/{id}/trash` and `messages/{id}/modify`.
-  - API version: v1, in the path; nothing else is pinned.
-  - Scopes: see the Google provider.
-- **Sync:**
-  - `since` becomes the `after:<epoch>` query. `query_extra` adds operators, which
-    `digest_collect` uses for `is:unread`.
-  - It paginates with `nextPageToken`. `cursor` is used as the first `pageToken`.
-  - Reads are retried with up to 6 attempts of exponential backoff on 429, and on 403 with
-    `rateLimitExceeded` or `userRateLimitExceeded`.
-  - `doc_id` is `gmail:<id>`, with `source_id`, `thread_id` (threadId), `participants` and a
-    `channel` derived from the labels.
-- **Writes:** `delete_message` (trash) and `archive_message` (remove INBOX), called by
-  `src/alp/tools/proactive_tools.py`.
-- **Auth:** `handle_callback(code)` exchanges the code with `exchange_code_and_save`; API
-  calls go through `google_auth.call_with_refresh`, which refreshes once after a 401 and
-  raises `GoogleAuthError` when the refresh is refused.
-- **Docs and UI:** "Gmail" in `channels-and-connectors.md` (written mostly for the app-password
-  path). In the UI it is the "Advanced: Connect with Google OAuth" form on the `gmail_imap`
-  card.
+  `<cfg>/connectors/gmail.json`, falling back to `google.json`. `mcp_tools()` returns `[]`.
+- **Server:** Gmail MCP (`gmailmcp.googleapis.com/mcp/v1self`) through `_gmail_mcp`.
+- **Sync:** `sync(*, since=None, cursor=None, unread_only=False)`.
+  - `search_threads` (`pageSize` 50, `view` `THREAD_VIEW_IDS_ONLY`, `query`, `pageToken`),
+    then `get_thread` (`messageFormat` `PLAIN_TEXT`) per thread. A message without plain text
+    is read again with `get_message` (`FULL_CONTENT`) and its HTML goes through
+    `html_text.html_to_text`.
+  - `since` becomes `after:<UTC date of since − 1 day>` (Gmail's `after:` takes a date);
+    messages older than `since` are dropped. `unread_only` adds `is:unread` and drops read
+    messages (`digest_collect` uses it).
+  - Messages labelled `SPAM` or `TRASH` are skipped.
+  - `cursor` is the `pageToken`; the next token is reported after the page's documents.
+  - `doc_id` is `gmail:<message id>`, with `source_id`, `thread_id`, `participants`
+    (lowercase from, to, cc), `author` "Name <address>" from `addressDisplayNames`, a
+    `channel` derived from the labels and `url` = `viewUrl`.
+- **Writes:** `delete_message` (`trash_message`) and `archive_message` (`unlabel_message`
+  with `INBOX`), both `read_only=False`, called by `src/alp/tools/proactive_tools.py`. They
+  accept an id or `gmail:<id>`.
+- **Auth:** `handle_callback(code)` exchanges the code with `exchange_code_and_save`.
+- **Docs and UI:** "Gmail" and "Google sign-in" in `channels-and-connectors.md`. In the UI it
+  is the "Advanced: Connect with Google OAuth" form on the `gmail_imap` card.
 
 ### gmail_imap
 
@@ -255,8 +303,8 @@ oura, weather, google_tasks, spotify or strava, so they get the `Link2` fallback
   - `410 Gone` or a 4xx with `syncStateNotFound` on a stored link starts a new round.
   - Links are followed only on `https://graph.microsoft.com/v1.0/` (a stored cursor
     elsewhere is ignored; a returned link elsewhere, or a repeated next link, raises).
-  - `@removed` entries and entries without `body` are skipped; HTML bodies go through Gmail's
-    `_html_to_text`.
+  - `@removed` entries and entries without `body` are skipped; HTML bodies go through
+    `html_text.html_to_text`.
   - `doc_id` is `outlook:<internetMessageId>` (the Graph `id` when missing), `source_id` the
     same, `thread_id` = `conversationId`, `url` = `webLink`, `channel="inbox"`,
     `metadata={"graph_id": ...}`; participants from `from`, `toRecipients`, `ccRecipients`.
@@ -275,57 +323,72 @@ oura, weather, google_tasks, spotify or strava, so they get the `Link2` fallback
 - **Code:** `gdrive.py`; Google provider; `<cfg>/connectors/gdrive.json`.
   `handle_callback(code)` exchanges a CLI-redirect code through
   `google_auth.exchange_google_code`, as `gmail` does; it refuses a client pair.
-- **Endpoints:** `https://www.googleapis.com/drive/v3`, using `files` (`pageSize=100`,
-  `orderBy=modifiedTime desc`, `fields=nextPageToken,files(id,name,mimeType,modifiedTime,owners,webViewLink)`)
-  and `files/{id}/export`.
+- **Server:** Drive MCP (`drivemcp.googleapis.com/mcp/v1self`) through `_drive_mcp`.
 - **Sync:**
-  - `since` is ignored, so every sync lists everything.
-  - Google Docs and Slides are exported as `text/plain` and Sheets as `text/csv`. Any other
-    file becomes the placeholder `[File: name] (mime)`.
-  - `doc_id` is `gdrive:<id>`, with `doc_type=document`.
-- **Docs:** "Google Drive".
+  - `search_files` with the Drive query `trashed = false and mimeType !=
+    'application/vnd.google-apps.folder'`, plus `and modifiedTime > '<since UTC>'` when
+    `since` is set; `pageSize` 100, `orderBy` `modifiedTime desc`, `excludeContentSnippets`,
+    `includeRichMetadata`, `pageToken`.
+  - `read_file_content` per file whose type is in `_READABLE_TYPES` (Google Docs, Sheets,
+    Slides, PDF, Office, OpenDocument, RTF, JSON, ...) or starts with `text/` or `video/`.
+    An unreadable type, `textFormattingNotSupported` or empty text gives the metadata text
+    `Title / Type / Owner`. A `GoogleMcpToolError` for one file skips it (logged), so the
+    stored text stays.
+  - `cursor` is the `pageToken`, reported after each page. `doc_id` is `gdrive:<id>`, with
+    `doc_type=document`, `url` = `viewUrl`, `author` = owner name or address, metadata
+    `file_id`, `mime_type`, `owner`, `modified_time`.
+- **Docs:** "Google Drive" and "Google sign-in".
 
 ### gcalendar
 
 - **Code:** `gcalendar.py`; Google provider; `<cfg>/connectors/gcalendar.json`.
   `handle_callback(code)` exchanges a CLI-redirect code through
   `google_auth.exchange_google_code`; it refuses a client pair.
-- **Endpoints:** `https://www.googleapis.com/calendar/v3`.
-  - `users/me/calendarList`.
-  - `calendars/{id}/events` with `singleEvents=true`, `orderBy=startTime`, `maxResults=250`,
-    `timeMin=since` (default now − 1 day) and no `timeMax`.
-  - `PATCH calendars/{id}/events/{eventId}` for accept and decline.
-  - `https://www.googleapis.com/oauth2/v2/userinfo`, which supplies the attendee email for
-    RSVP.
-- **Sync:** `doc_id` is `gcalendar:<eventId>`, with `doc_type=event` (one chunk each).
-  `cursor` is ignored and none is reported: page tokens are per calendar, so every sync starts
-  from `since`.
-- **Writes:** `accept_event`, `decline_event` (used by `proactive_tools`).
-- **Docs:** "Google Calendar".
+- **Server:** Calendar MCP (`calendarmcp.googleapis.com/mcp/v1self`) through `_calendar_mcp`.
+  - `list_calendars` (paged, `pageSize` 250).
+  - `list_events` per calendar: `startTime` = `since` (default now − 1 day) and `endTime` =
+    now + 365 days, both UTC without offset and `timeZone` `UTC`; `pageSize` 250. Recurring
+    events come expanded; `cancelled` ones are skipped.
+  - `respond_to_event` (`eventId`, `calendarId`, `responseStatus`) for accept and decline.
+- **Sync:** `doc_id` is `gcalendar:<eventId>`, with `doc_type=event` (one chunk each),
+  `timestamp` = start (an offset-less `dateTime` read in the event's `timeZone`, an all-day
+  `date` at midnight UTC), metadata `calendar_id`, `event_id`, `response_status` (the `self`
+  attendee's). A `GoogleMcpToolError` for one calendar skips it; the sync raises only when
+  every calendar fails. `cursor` is ignored and none is reported: page tokens are per
+  calendar.
+- **Writes:** `accept_event`, `decline_event` (used by `proactive_tools`), `read_only=False`.
+- **Docs:** "Google Calendar" and "Google sign-in".
 
 ### gcontacts
 
 - **Code:** `gcontacts.py`; Google provider; `<cfg>/connectors/gcontacts.json`.
   `handle_callback(code)` exchanges a CLI-redirect code through
-  `google_auth.exchange_google_code`; it refuses a client pair.
-- **Endpoint:** `https://people.googleapis.com/v1/people/me/connections`, with
-  `personFields=names,emailAddresses,phoneNumbers,organizations` and `pageSize=100`.
+  `google_auth.exchange_google_code`; it refuses a client pair. `mcp_tools()` returns `[]`.
+- **Endpoint:** REST, not MCP (the People MCP server only searches):
+  `https://people.googleapis.com/v1/people/me/connections`, with
+  `personFields=names,emailAddresses,phoneNumbers,organizations` and `pageSize=100`, through
+  `call_with_token_refresh(..., refresh_fn=refresh_google_token)`.
 - **Sync:** `since` is ignored, so every sync is a full listing. `doc_id` is
-  `gcontacts:<resourceName>`, with `doc_type=contact`.
-- **Docs:** "Google Contacts".
+  `gcontacts:<resourceName>`, with `doc_type=contact` and `source_id` = `resourceName`. No
+  stored token raises `ReconnectRequiredError`.
+- **Docs:** "Google Contacts" and "Google sign-in".
 
 ### google_tasks
 
 - **Code:** `google_tasks.py`; Google provider; `<cfg>/connectors/google_tasks.json`.
   `handle_callback(code)` exchanges a CLI-redirect code through
   `google_auth.exchange_google_code`; it refuses a client pair.
-- **Endpoints:** `https://tasks.googleapis.com/tasks/v1`, using `users/@me/lists` and
-  `lists/{id}/tasks` (`showCompleted=true`, `showHidden=false`, `updatedMin=since` normalized
-  to UTC).
-- **Sync:** `doc_id` is `gtasks-<id>`, with no `{source}:` prefix, so `source_id` is the
-  whole `doc_id`.
-- **Docs:** `morning-digest.md` only.
-- **UI:** generic OAuth panel.
+- **Server:** Tasks MCP (`tasksmcp.googleapis.com/mcp/v1self`) through `_tasks_mcp`:
+  `list_task_lists` (`pageSize` 100, for list titles) and `list_tasks` (`filter.state`
+  `ALL`, `pageSize` 100, `pageToken`). The server has no "updated since" filter, so tasks
+  whose `lastModified` is before `since` are dropped client-side.
+- **Sync:** `doc_id` is `google_tasks:<id>` (MCP task ids differ from the REST API's), with
+  `doc_type=task`, `url` = `link`, metadata `task_list`, `task_list_id`, `status`
+  (`completed`/`needsAction`), `due`, `deadline_date`, `scheduled_date`. Deleted tasks are
+  skipped. `cursor` is the `pageToken`, reported after each page.
+- **Docs:** "Google Tasks" and "Google sign-in" in `channels-and-connectors.md`;
+  `morning-digest.md`.
+- **UI:** a catalog card with the shared Google steps.
 - **Live test:** `test_new_connectors_live.py::TestGoogleTasksLive`.
 
 ### notion
@@ -588,20 +651,21 @@ Fixed gaps are removed from this list; `CHANGELOG.md` records them.
 1. **Dropbox has no OAuth provider.** It stores a short-lived generated token (about 4 hours)
    and cannot refresh it. Its change cursor also skips `deleted` entries, so removed files
    stay indexed. No connector removes items deleted at the source.
-2. **No incremental sync** for gdrive, gcontacts, slack and the IMAP family: they re-read
-   everything and rely on the pipeline's hash check.
+2. **No incremental sync** for gcontacts, slack and the IMAP family: they re-read everything
+   and rely on the pipeline's hash check. google_tasks lists every task and filters by
+   `lastModified` locally.
 3. **`SyncScheduler` is never started** outside tests; syncs run on demand.
 4. **Hardcoded API versions likely to need upgrades:**
    - Notion `2022-06-28`; its docs link the 2025-09-03 data-source migration.
    - OpenWeather `data/2.5`.
-   - Gmail and People `v1`, Drive and Calendar `v3`, Tasks `v1`, Dropbox `2`, Strava `v3`,
-     Oura `v2`, Spotify `v1`, Microsoft Graph `v1.0` and Hacker News `v0`, all as URL
-     paths.
+   - People `v1`, Google MCP `/mcp/v1self`, Dropbox `2`, Strava `v3`, Oura `v2`, Spotify
+     `v1`, Microsoft Graph `v1.0` and Hacker News `v0`, all as URL paths.
    - GitHub sends no `X-GitHub-Api-Version` header.
-5. **Google refresh errors are not `ReconnectRequiredError`.** `google_auth.call_with_refresh`
-   raises `GoogleAuthError` ("Google token refresh failed (<status>): <body excerpt>"), so a
-   Google source does not show the "Disconnect … and connect it again" message the other
-   OAuth sources show.
+5. **Google sign-in uses one redirect URI per card.** The server flow redirects to
+   `<server>/v1/connectors/<id>/oauth/callback`, so a client registered from one Google card
+   gets `redirect_uri_mismatch` when connecting from another until that card's URI is added
+   too. The Google MCP servers are also not offered as agent tools: the MCP runtime's HTTP
+   servers take a static bearer token, not a refreshing one.
 6. **`reset_sync_cursor()` only knows `_last_cursor`.** SyncEngine clears the reported cursor
    before each run through `BaseConnector.reset_sync_cursor()`. A connector that reports its
    cursor from another attribute must override it, or reset that attribute at the top of
@@ -611,7 +675,6 @@ Fixed gaps are removed from this list; `CHANGELOG.md` records them.
    hotmail.com and live.com. Other Outlook.com domains (msn.com, country domains) and
    Microsoft 365 custom domains fall back to `imap.<domain>`, and an entered
    `outlook.office365.com` host is tried even though Microsoft refuses password sign-in there.
-8. **Google setup texts disagree.** `channels-and-connectors.md` says to create a "Desktop
-   app" client and register `http://127.0.0.1:8789/callback`; the gdrive card asks for a
-   "Web application" client with the server's callback. `GmailConnector.auth_url()` and
-   `DropboxConnector.auth_url()` build URLs with an empty `client_id` placeholder.
+8. **`DropboxConnector.auth_url()`** builds a URL with an empty `client_id` placeholder.
+9. **The Gmail channel** (`src/alp/channels/gmail.py`) still uses `googleapiclient` and the
+   Gmail REST API, not the Gmail MCP server.

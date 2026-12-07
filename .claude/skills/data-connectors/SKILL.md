@@ -25,7 +25,9 @@ before you change it, then confirm it against the code: the code is the source o
 | `src/alp/connectors/__init__.py` | Imports every connector module so `@ConnectorRegistry.register` runs |
 | `src/alp/core/registry.py` | `ConnectorRegistry` (key = `connector_id`) |
 | `src/alp/connectors/oauth.py` | `OAUTH_PROVIDERS` (google, microsoft, strava, spotify), `GOOGLE_ALL_SCOPES`, token files, code exchange, CLI callback server |
-| `src/alp/connectors/google_auth.py` | `call_with_refresh`: one-shot refresh and retry on a Google 401 |
+| `src/alp/connectors/google_auth.py` | Google sign-in helpers: `google_connected`, `google_auth_url`, `exchange_google_code`, `refresh_google_token` |
+| `src/alp/connectors/google_mcp.py` | `GoogleMcpSession`: Gmail, Drive, Calendar and Tasks through Google's Workspace MCP servers (401 renew, 403 setup error, 429 retry) |
+| `src/alp/connectors/html_text.py` | `html_to_text`, shared by Gmail and Outlook |
 | `sync_engine.py`, `scheduler.py` | Checkpointed sync (`<config dir>/sync_state.db`); `SyncScheduler` exists but nothing in `src/` starts it |
 | `pipeline.py`, `chunker.py`, `embeddings.py` | Dedup, type-aware chunking, optional embedding |
 | `store.py` | `KnowledgeStore` (`<config dir>/knowledge.db`, FTS5, `MIGRATIONS`) |
@@ -107,7 +109,7 @@ before you change it, then confirm it against the code: the code is the source o
      rerank). The `knowledge_sql` and `scan_chunks` tools query `KnowledgeStore` directly.
    - `HybridSearch` (BM25 and cosine, fused with RRF) serves `/api/research` and `alp ask`.
    - Live callers bypass the store: `digest_collect` calls `connector.sync(since=<naive now -
-     hours>)` and passes `query_extra` to Gmail; `proactive_tools` call Gmail
+     hours>)` and passes `unread_only=True` to Gmail; `proactive_tools` call Gmail
      `delete_message`/`archive_message` and Calendar `accept_event`/`decline_event`;
      `get_weather` calls `weather.fetch_weather`.
 7. **Status and disconnect.** `GET /{id}/sync` merges `sync_status()` with the SyncEngine
@@ -167,7 +169,7 @@ Do not document connector tools as agent-callable unless you also register a `Ba
     `thread_id`, `channel`) always win; user-written keys such as Obsidian frontmatter can't
     replace them. Don't use those names for metadata you need.
 - **Untrusted input.** Service content, filenames and user-supplied hosts are data. Strip
-  HTML to text (see Gmail's `_HTMLTextExtractor`). Escape anything rendered as HTML (the OAuth
+  HTML to text (`html_text.html_to_text`). Escape anything rendered as HTML (the OAuth
   result pages use `html.escape`). Reject private addresses and pin DNS for user-chosen
   endpoints (`imap.validate_imap_endpoint`, `news_rss._resolve_host_addresses` with
   `alp.security.ssrf`). Cap response sizes and redirects.
@@ -178,7 +180,8 @@ Do not document connector tools as agent-callable unless you also register a `Ba
   - Persist only through `oauth.save_tokens` or `alp.security.file_utils.secure_write_json`
     (mode 0600) under `<config dir>/connectors/<file>.json`.
   - Never log a token, or a URL or exception text that carries one. `weather.py` redacts
-    `appid` with a logging filter, and `google_auth` logs only `expires_in`.
+    `appid` with a logging filter, and the Google refresh logs nothing from the token
+    response.
   - Keep secrets out of `Document` and `metadata`.
 - **Network.** Every endpoint a connector calls is listed in its catalog entry and is covered
   by `docs/telemetry.md`.
@@ -223,7 +226,8 @@ new dependency version.
    regenerated, never hand-edited.
 8. **Tests.**
    - Tests patch the module-level `_<svc>_api_*` helpers with inline payload dicts. There are
-     no recorded fixture files.
+     no recorded fixture files. The Google MCP connectors patch their `_<product>_mcp`
+     factory with `tests/connectors/google_mcp_fake.FakeGoogleMcp`.
    - Copy payload shapes from the upstream reference, keep them minimal, and include no real
      tokens or personal data.
    - Cover pagination, naive and aware `since`, the 401 refresh path, 429 and 403 handling, and

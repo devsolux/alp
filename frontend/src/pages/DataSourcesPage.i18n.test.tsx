@@ -27,6 +27,7 @@ import { connectorFieldLabel, openSetupLink } from '@/components/setup/connector
 import { SOURCE_CATALOG, type OAuthSetupInfo } from '@/types/connectors';
 import {
   GenericConnectPanel,
+  GmailOAuthSetup,
   OAuthSetupNotice,
   SendBlueSection,
   SetupStepList,
@@ -282,5 +283,76 @@ describe('catalog setup steps', () => {
     expect(html).toContain('Accounts in any organizational directory and personal Microsoft accounts');
     expect(html).toContain(callback);
     expect(html).not.toContain('add the redirect URI below');
+  });
+});
+
+// Google's MCP servers refuse tokens from an OAuth client that is not marked
+// for AI agents, and the client must allow this server's redirect URI. The
+// cards used to ask for a "Desktop app" client or show a sample callback.
+describe('Google OAuth setup', () => {
+  const googleSteps = SOURCE_CATALOG.find((entry) => entry.connector_id === 'google_tasks')!.steps!;
+  const callback = 'http://127.0.0.1:8000/v1/connectors/google_tasks/oauth/callback';
+  const gmailCallback = 'http://127.0.0.1:8000/v1/connectors/gmail/oauth/callback';
+
+  /** The redirect URI element, or undefined. */
+  function codeOf(html: string): string | undefined {
+    return html.match(/<code[^>]*>[^<]*<\/code>/)?.[0];
+  }
+
+  it('shows the server redirect URI under the OAuth client step, before its link', () => {
+    const html = renderIn('en', <SetupStepList steps={googleSteps} redirectUri={callback} />);
+    const items = html.split('<li').slice(1);
+    expect(items).toHaveLength(4);
+    const withUri = items.filter((item) => item.includes(callback));
+    expect(withUri).toHaveLength(1);
+    expect(withUri[0]).toContain('Use this client for an AI-powered agent');
+    expect(withUri[0]).toContain('aria-label="Copy Redirect URI"');
+    const code = codeOf(withUri[0]);
+    expect(code).toContain('dir="ltr"');
+    expect(code).toContain('break-all');
+    expect(withUri[0].indexOf(callback)).toBeLessThan(
+      withUri[0].indexOf('href="https://console.cloud.google.com/apis/credentials"'),
+    );
+  });
+
+  it('translates the Google steps and keeps the console labels in English', () => {
+    const t = translator('de');
+    const html = renderIn('de', <SetupStepList steps={googleSteps} redirectUri={callback} />);
+    for (const step of googleSteps) {
+      expect(t(step.label)).not.toBe(step.label);
+      expect(textOf(html)).toContain(t(step.label));
+    }
+    expect(html).toContain('„Use this client for an AI-powered agent“');
+    expect(textOf(html)).toContain(t('Open API Library'));
+    expect(html).toContain(callback);
+  });
+
+  it('shows the Gmail redirect URI in the Gmail OAuth disclosure', () => {
+    const html = renderIn('en', <GmailOAuthSetup redirectUri={gmailCallback} loading={false} onConnect={() => {}} />);
+    const text = textOf(html);
+    expect(text).toContain('Enable the Gmail API and the Gmail MCP API');
+    expect(text).toContain('Use this client for an AI-powered agent');
+    expect(text).not.toContain('Desktop');
+    expect(html).toContain('href="https://console.cloud.google.com/apis/credentials"');
+    const code = codeOf(html);
+    expect(code).toContain(`>${gmailCallback}</code>`);
+    expect(code).toContain('dir="ltr"');
+    expect(code).toContain('break-all');
+    expect(html).toContain('aria-label="Copy Redirect URI"');
+  });
+
+  it('shows no Gmail address until the server reports one', () => {
+    const html = renderIn('en', <GmailOAuthSetup redirectUri={null} loading={false} onConnect={() => {}} />);
+    expect(html).not.toContain('<code');
+    expect(html).not.toContain('Copy Redirect URI');
+  });
+
+  it('translates the Gmail OAuth hint around its link', () => {
+    const t = translator('de');
+    const html = renderIn('de', <GmailOAuthSetup redirectUri={gmailCallback} loading={false} onConnect={() => {}} />);
+    const text = textOf(html);
+    expect(text).toContain('Aktiviere die Gmail API und die Gmail MCP API');
+    expect(text).toContain(t('Google Cloud Credentials'));
+    expect(html).toContain(`aria-label="${t('Copy {1}', { 1: t('Redirect URI') })}"`);
   });
 });

@@ -172,7 +172,8 @@ function CopyButton({ text, what, className }: { text: string; what: string; cla
 // hardcoded SOURCE_CATALOG entry (no `steps`). Without this, expanding such
 // a connector's "+ Add" card rendered nothing at all: no button, no input,
 // no explanation, just an empty box (e.g. Spotify, Strava, Oura, GitHub
-// Notifications, Google Tasks, Weather, and the Apple/News local sources).
+// Notifications, Weather, and the Apple/News local sources). The Google
+// sources have catalog steps instead.
 // Branches on auth_type using the same primitives the hardcoded catalog
 // entries already use (InlineConnectForm, oauth start+poll).
 // ---------------------------------------------------------------------------
@@ -329,10 +330,7 @@ export function OAuthSetupNotice({ setup }: { setup: OAuthSetupInfo }) {
       {serverFlowHint ? (
         <>
           <p className="mb-1 text-callout text-fg">{t(serverFlowHint)}</p>
-          <div className="mb-1.5 flex items-center gap-2">
-            <code dir="ltr" className={cn(CODE_CLASS, 'min-w-0 break-all')}>{setup.redirect_uri}</code>
-            <CopyButton text={setup.redirect_uri} what={t('Redirect URI')} />
-          </div>
+          <RedirectUriField uri={setup.redirect_uri} className="mb-1.5" />
         </>
       ) : (
         <p className="mb-1.5 text-callout text-fg">{setup.setup_hint}</p>
@@ -340,6 +338,19 @@ export function OAuthSetupNotice({ setup }: { setup: OAuthSetupInfo }) {
       <SetupLink href={setup.setup_url} className="text-footnote">
         {t('Open developer dashboard')} <span aria-hidden="true">→</span>
       </SetupLink>
+    </div>
+  );
+}
+
+/** This server's OAuth redirect URI, which the provider must allow exactly,
+ *  with a button that copies it. Always left to right, and it wraps anywhere
+ *  so a long address fits a narrow window. */
+function RedirectUriField({ uri, className }: { uri: string; className?: string }) {
+  const t = useTranslation();
+  return (
+    <div className={cn('flex items-center gap-2', className)}>
+      <code dir="ltr" className={cn(CODE_CLASS, 'min-w-0 break-all')}>{uri}</code>
+      <CopyButton text={uri} what={t('Redirect URI')} />
     </div>
   );
 }
@@ -606,6 +617,8 @@ function GmailOAuthAdvanced({
   const t = useTranslation();
   const [open, setOpen] = useState(false);
   const regionId = useId();
+  // Asks the server only once the disclosure is open.
+  const redirectUri = useOAuthRedirectUri('gmail', open);
   return (
     <div className="mt-3">
       <button
@@ -625,26 +638,49 @@ function GmailOAuthAdvanced({
       </button>
       {open && (
         <div id={regionId} className={cn(SUBPANEL_CLASS, 'mt-2')}>
-          <p className="mb-2 text-footnote text-fg-2">
-            <LocalizedText
-              message="For developers with an existing Google Cloud project. Enable the Gmail API and create a Desktop OAuth client at {credentials}, then paste the Client ID and Client Secret below."
-              slots={{
-                credentials: <SetupLink href="https://console.cloud.google.com/apis/credentials">{t('Google Cloud Credentials')}</SetupLink>,
-              }}
-            />
-          </p>
-          <InlineConnectForm
-            fields={[
-              { name: 'email', placeholder: 'Client ID', type: 'text' },
-              { name: 'password', placeholder: 'Client Secret', type: 'password' },
-            ]}
-            loading={loading}
-            disabled={disabled}
-            onSubmit={onConnect}
-          />
+          <GmailOAuthSetup redirectUri={redirectUri} loading={loading} disabled={disabled} onConnect={onConnect} />
         </div>
       )}
     </div>
+  );
+}
+
+/** What the Gmail OAuth disclosure asks for: a "Web application" client
+ *  that allows this server's `gmail` redirect URI (shown once it is known)
+ *  and is marked for AI agents, as Gmail's MCP server requires. */
+export function GmailOAuthSetup({
+  redirectUri,
+  loading,
+  disabled = false,
+  onConnect,
+}: {
+  redirectUri: string | null;
+  loading: boolean;
+  disabled?: boolean;
+  onConnect: (req: ConnectRequest) => void;
+}) {
+  const t = useTranslation();
+  return (
+    <>
+      <p className="mb-2 text-footnote text-fg-2">
+        <LocalizedText
+          message={'For developers with an existing Google Cloud project. Enable the Gmail API and the Gmail MCP API, and create a "Web application" OAuth client at {credentials}: add the redirect URI shown here and select "Use this client for an AI-powered agent". Then paste the Client ID and Client Secret below.'}
+          slots={{
+            credentials: <SetupLink href="https://console.cloud.google.com/apis/credentials">{t('Google Cloud Credentials')}</SetupLink>,
+          }}
+        />
+      </p>
+      {redirectUri && <RedirectUriField uri={redirectUri} className="mb-2" />}
+      <InlineConnectForm
+        fields={[
+          { name: 'email', placeholder: 'Client ID', type: 'text' },
+          { name: 'password', placeholder: 'Client Secret', type: 'password' },
+        ]}
+        loading={loading}
+        disabled={disabled}
+        onSubmit={onConnect}
+      />
+    </>
   );
 }
 
@@ -673,10 +709,7 @@ export function SetupStepList({
             <p className="mb-0.5 text-footnote font-semibold text-fg-3">{t('Step {1}', { 1: i + 1 })}</p>
             <p className={cn('text-callout text-fg', (step.url || showUri) && 'mb-1')}>{t(step.label)}</p>
             {showUri && redirectUri && (
-              <div className="flex items-center gap-2">
-                <code dir="ltr" className={cn(CODE_CLASS, 'min-w-0 break-all')}>{redirectUri}</code>
-                <CopyButton text={redirectUri} what={t('Redirect URI')} />
-              </div>
+              <RedirectUriField uri={redirectUri} className={step.url ? 'mb-1' : undefined} />
             )}
             {step.url && (
               <SetupLink href={step.url} className="text-footnote">

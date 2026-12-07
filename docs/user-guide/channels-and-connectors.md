@@ -152,6 +152,17 @@ The fastest way is to use the App Manifest — paste this JSON to configure ever
 | No emails syncing | Check that IMAP is enabled: [Gmail Settings → Forwarding and POP/IMAP](https://mail.google.com/mail/u/0/#settings/fwdandpop) |
 | Only getting recent emails | By default, the last 500 emails are synced. Increase with `max_messages` config |
 
+### Connect with Google OAuth (advanced)
+
+**Advanced: Connect with Google OAuth** on the Gmail card signs in with Google instead of an
+app password. ALP then reads Gmail through Google's Gmail MCP server, and the same sign-in
+connects the other Google sources. See [Google sign-in](#google-sign-in) for the setup.
+
+Gmail through Google OAuth reads mail threads, newest first, and skips Spam and Trash. The
+first sync reads the whole mailbox; later syncs ask only for threads with mail from the day
+before the last sync on. The morning digest reads only unread mail. The proactive agent can
+move a message to Trash or archive it, after you approve.
+
 ### Disconnecting
 
 **Disconnect** on the Data Sources page removes the saved connection and deletes the emails
@@ -162,88 +173,140 @@ so. Disconnect Gmail again to remove the other connection and delete them.
 
 ---
 
-## Google Drive
+## Google sign-in
 
-**What it indexes:** Documents, Sheets, PDFs, and other files from your Drive.
+One Google sign-in connects Gmail (with Google OAuth), Google Drive, Google Calendar, Google
+Contacts and Google Tasks. You create your own OAuth client in Google Cloud once; ALP stores
+its client ID and secret on your device.
+
+ALP reads Gmail, Drive, Calendar and Tasks through Google's remote MCP servers
+(`gmailmcp.googleapis.com`, `drivemcp.googleapis.com`, `calendarmcp.googleapis.com` and
+`tasksmcp.googleapis.com`). Contacts uses the People API, because Google's People MCP server
+can only search contacts, not list them. Google's MCP servers need two things the classic APIs
+don't: the product's **MCP API** must be enabled next to its API, and the OAuth client must be
+marked for use by an AI agent.
 
 ### Setup
 
-1. **Go to Google Cloud Console** and create a project (or use an existing one):
+1. **Create a Google Cloud project**, or select an existing one:
    [Create Project →](https://console.cloud.google.com/projectcreate)
 
-2. **Enable the Google Drive API:**
-   [Enable Drive API →](https://console.cloud.google.com/apis/library/drive.googleapis.com)
+2. **Enable the APIs** in that project:
+   [Open API Library →](https://console.cloud.google.com/apis/library)
 
-3. **Create OAuth credentials:**
+   | Source | Enable |
+   |---|---|
+   | Gmail | Gmail API (`gmail.googleapis.com`) and Gmail MCP API (`gmailmcp.googleapis.com`) |
+   | Google Drive | Google Drive API (`drive.googleapis.com`) and Drive MCP API (`drivemcp.googleapis.com`) |
+   | Google Calendar | Google Calendar API (`calendar-json.googleapis.com`) and Calendar MCP API (`calendarmcp.googleapis.com`) |
+   | Google Tasks | Tasks MCP API (`tasksmcp.googleapis.com`) |
+   | Google Contacts | People API (`people.googleapis.com`) |
+
+   Enable only the rows of the sources you use. You can also enable them with the gcloud CLI,
+   for example `gcloud services enable drive.googleapis.com drivemcp.googleapis.com`.
+
+3. **Set up the consent screen** (Google Auth Platform → Branding and Audience). While the app
+   is in testing, add your Google address under **Test users**.
+   [Open Google Auth Platform →](https://console.cloud.google.com/auth/overview)
+
+4. **Create an OAuth client:**
    [Open Credentials →](https://console.cloud.google.com/apis/credentials)
-   - Click "Create Credentials" → "OAuth 2.0 Client ID"
-   - Choose "Desktop app" as the application type
-   - Copy the **Client ID** and **Client Secret**
+   - Click **Create credentials** → **OAuth client ID**
+   - Choose **Web application** as the application type
+   - Under **Authorized redirect URIs**, add the redirect URI that step 3 of the Google card in
+     ALP shows. It is this server's callback, for example
+     `http://127.0.0.1:8000/v1/connectors/gdrive/oauth/callback`.
+     For `alp connect` in a terminal, also add `http://127.0.0.1:8789/callback`
+   - Select **Use this client for an AI-powered agent**. Google's MCP servers refuse access
+     tokens from a client without it
+   - Click **Create**, then copy the **Client ID** and **Client secret**
 
-4. **Add yourself as a test user** (required while app is unverified):
-   [Open OAuth Consent Screen →](https://console.cloud.google.com/apis/credentials/consent)
-   - Scroll to "Test users" → click "+ Add Users"
-   - Add your Gmail address (e.g. `jonsaadfalcon@gmail.com`)
+5. **Connect in ALP:**
+   - Desktop/Browser: Data Sources → any Google card → paste the Client ID and Client Secret →
+     **Connect**, then approve access on Google's sign-in page. Leave every permission
+     checked; a source whose permission you uncheck can't sync
+   - CLI: `uv run alp connect gdrive` (or `gcalendar`, `gcontacts`, `google_tasks`) asks for
+     the Client ID and Client Secret, then opens the sign-in page in your browser
 
-5. **Add the redirect URI:**
-   [Open Credentials →](https://console.cloud.google.com/apis/credentials)
-   - Click your OAuth Client → Authorized redirect URIs
-   - Add: `http://127.0.0.1:8789/callback`. `alp connect` signs in through this address,
-     and a code you paste into ALP must come from a sign-in that used it
+ALP asks for these permissions: read Drive files (`drive.readonly`), see and respond to
+calendar events (`calendar`), read contacts (`contacts.readonly`), read and organize mail
+(`gmail.modify`), read tasks (`tasks.readonly`), and your name and email address. The
+proactive agent uses the write permissions only after you approve an action: accept or
+decline an invitation, trash or archive a message.
 
-6. **Connect in ALP:**
-   - Desktop/Browser: Data Sources → Google Drive → paste Client ID and Client Secret
-   - Your browser will open Google's consent page → grant read-only access
-   - You'll see "Authorization successful!" → Drive data starts syncing
+Access tokens expire after an hour. ALP renews them with the stored refresh token when a
+Google server refuses one, and asks you to reconnect only when Google refuses the refresh
+token too.
 
 ### Troubleshooting
 
 | Issue | Solution |
 |-------|----------|
-| "Access blocked: app has not completed verification" | Add your email as a test user (step 4 above) |
-| "Error 400: redirect_uri_mismatch" | Add `http://127.0.0.1:8789/callback` as an authorized redirect URI (step 5) |
-| "Error 403: access_denied" | Make sure you selected "Desktop app" when creating the OAuth client |
-| Connected but 0 files | Check that you granted Drive read access in the consent screen. Try reconnecting. |
-| "Google token refresh failed" | ALP refreshes the access token with the stored refresh token, and Google refused it (it expired or was revoked). Disconnect the source and connect it again |
+| "Access blocked: app has not completed verification" | Add your Google address as a test user (step 3) |
+| "Error 400: redirect_uri_mismatch" | Add the exact redirect URI from the Google card to the OAuth client (step 4). Each Google card shows its own address; add the one of the card you connect from |
+| Sync says the MCP server "refused the access token (HTTP 401) even after ALP renewed it" | Open the OAuth client in Google Cloud Console, select **Use this client for an AI-powered agent** and save. Then disconnect the source and connect it again |
+| Sync says "Google refused the … request (HTTP 403)" | Enable the product API and its MCP API (step 2) in the project that owns the OAuth client. If you unchecked the source on Google's sign-in page, disconnect it and connect it again |
+| Sync says Google "is rate limiting ALP (HTTP 429)" | ALP already retried for about a minute. Wait a few minutes and sync again |
+| Sync asks you to disconnect and connect again | Google refused the refresh token: it expired, was revoked, or the client secret changed. Disconnect the source and connect it again |
+
+---
+
+## Google Drive
+
+**What it indexes:** Google Docs, Sheets and Slides, PDFs, Office files and text files in your
+Drive, read through Google's Drive MCP server. Folders and trashed files are skipped. A file
+Google can't turn into text (an image, an archive, a scanned PDF) is indexed by its title,
+type and owner.
+
+**Setup:** [Google sign-in](#google-sign-in), with the Google Drive API and the Drive MCP API
+enabled.
+
+The first sync lists your whole Drive, most recently modified first. Later syncs ask only for
+files modified since the last sync. A file Google fails to read is skipped and keeps the text
+an earlier sync indexed.
+
+| Issue | Solution |
+|-------|----------|
+| Connected but 0 files | Check that you left Drive access checked on Google's sign-in page. Disconnect Drive and connect it again |
+| A file shows only its title | Google returned no text for it. Scanned PDFs and images have none |
 
 ---
 
 ## Google Calendar
 
-**What it indexes:** Events, meetings, and calendar entries.
+**What it indexes:** Events of every calendar you own or subscribe to, from one day before the
+last sync (one day back on the first sync) to a year ahead, read through Google's Calendar
+MCP server. Recurring events are expanded and cancelled events are skipped.
 
-### Setup
-
-Same as Google Drive — use the same Google Cloud project and OAuth client.
-
-1. **Enable the Google Calendar API:**
-   [Enable Calendar API →](https://console.cloud.google.com/apis/library/calendar-json.googleapis.com)
-
-2. Follow steps 3-6 from the Google Drive section above (same Client ID/Secret works)
-
-### Troubleshooting
-
-Same as Google Drive. Additionally:
+**Setup:** [Google sign-in](#google-sign-in), with the Google Calendar API and the Calendar
+MCP API enabled.
 
 | Issue | Solution |
 |-------|----------|
-| Only seeing primary calendar | The connector reads all calendars you have access to |
-| Missing shared calendars | Shared calendars from other users may require additional permissions |
+| A shared calendar is missing | A calendar you can only see as free/busy can't list its events; ALP skips it and syncs the others |
+| Past events are missing | Each sync reads from one day before the last sync. Disconnect and connect Calendar to read from one day back again |
 
 ---
 
 ## Google Contacts
 
-**What it indexes:** People, phone numbers, emails, and contact information.
+**What it indexes:** Your contacts: names, email addresses, phone numbers and organizations,
+read through the People API (`people.googleapis.com`).
 
-### Setup
+**Setup:** [Google sign-in](#google-sign-in), with the People API enabled.
 
-Same as Google Drive — use the same Google Cloud project and OAuth client.
+---
 
-1. **Enable the People API:**
-   [Enable People API →](https://console.cloud.google.com/apis/library/people.googleapis.com)
+## Google Tasks
 
-2. Follow steps 3-6 from the Google Drive section above
+**What it indexes:** Open and completed tasks of all your task lists, with their list,
+schedule, deadline and notes, read through Google's Tasks MCP server. The morning digest shows
+them too.
+
+**Setup:** [Google sign-in](#google-sign-in), with the Tasks MCP API enabled.
+
+The Tasks MCP server has no "changed since" filter, so each sync lists every task and indexes
+the ones modified since the last sync.
 
 ---
 
@@ -798,8 +861,8 @@ can't continue with the saved sign-in (Outlook, Spotify or Strava refuses the re
 pasted Dropbox token expires, or a mail server rejects the app password), the source shows a
 message that ends with "Disconnect … and connect it again." Do that on the Data Sources page;
 disconnecting deletes the source's indexed data, and the next sync indexes it again. A Google
-source whose refresh Google refuses shows "Google token refresh failed"; disconnect and
-connect it the same way.
+source also says what to change in Google Cloud when the cause is the OAuth client or a
+disabled API; see [Google sign-in](#google-sign-in).
 
 ### Where credentials are stored
 
@@ -813,6 +876,9 @@ All credentials are saved locally at `~/.alp/connectors/` with file permissions 
 ├── gdrive.json        # Google Drive OAuth tokens
 ├── gcalendar.json     # Google Calendar OAuth tokens
 ├── gcontacts.json     # Google Contacts OAuth tokens
+├── google_tasks.json  # Google Tasks OAuth tokens
+├── gmail.json         # Gmail OAuth tokens (Connect with Google OAuth)
+├── google.json        # The shared Google sign-in
 ├── slack.json         # Slack user token
 ├── notion.json        # Notion integration token
 ├── granola.json       # Granola API key

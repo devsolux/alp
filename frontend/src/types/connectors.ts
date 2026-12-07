@@ -105,6 +105,46 @@ export const OAUTH_SERVER_FLOW_HINTS: Partial<Record<string, string>> = {
   spotify: 'Create an app and add this redirect URI to it:',
 };
 
+/** Setup steps of every Google card. One Google sign-in connects Gmail,
+ *  Google Drive, Google Calendar, Google Contacts and Google Tasks: the server
+ *  stores the token for each Google connector. Gmail, Drive, Calendar and
+ *  Tasks sync through Google's remote MCP servers, which need each product's
+ *  MCP API enabled and refuse tokens from an OAuth client that is not marked
+ *  for AI agents. Contacts reads the People API. */
+const GOOGLE_OAUTH_STEPS: SetupStep[] = [
+  {
+    label: 'Create a Google Cloud project, or select an existing one.',
+    url: 'https://console.cloud.google.com/projectcreate',
+    urlLabel: 'Create Project',
+  },
+  {
+    label: 'Enable these APIs in that project: Gmail API, Gmail MCP API, Google Drive API, Drive MCP API, Google Calendar API, Calendar MCP API, Tasks MCP API and People API. ALP reads Gmail, Drive, Calendar and Tasks through Google’s MCP servers, which need both APIs.',
+    url: 'https://console.cloud.google.com/apis/library',
+    urlLabel: 'Open API Library',
+  },
+  {
+    label: 'Create an OAuth client ID with application type "Web application". Under "Authorized redirect URIs" add the redirect URI below, select "Use this client for an AI-powered agent" (Google’s MCP servers refuse tokens from other clients), then click "Create".',
+    url: 'https://console.cloud.google.com/apis/credentials',
+    urlLabel: 'Open Credentials',
+    redirectUri: true,
+  },
+  {
+    label: 'Paste the Client ID and Client Secret below and click Connect, then approve access on the Google sign-in page. One sign-in connects Gmail, Google Drive, Google Calendar, Google Contacts and Google Tasks.',
+  },
+];
+
+/** Troubleshooting tips of every Google card. */
+const GOOGLE_OAUTH_TROUBLESHOOTING: string[] = [
+  'Sync fails with HTTP 401 right after you sign in? Select "Use this client for an AI-powered agent" on the OAuth client, then disconnect and connect again.',
+  'Sync fails with HTTP 403? Check that the product API and its MCP API are both enabled in the project that owns the OAuth client.',
+];
+
+/** The OAuth client fields of every Google card. */
+const GOOGLE_OAUTH_FIELDS: NonNullable<ConnectorMeta['inputFields']> = [
+  { name: 'email', placeholder: 'Client ID (e.g. 123456-abc.apps.googleusercontent.com)', type: 'text' },
+  { name: 'password', placeholder: 'Client Secret', type: 'password' },
+];
+
 export const SOURCE_CATALOG: ConnectorMeta[] = [
   // ── Upload / Paste ─────────────────────────────────────────────────
   {
@@ -314,34 +354,13 @@ export const SOURCE_CATALOG: ConnectorMeta[] = [
     display_name: 'Google Drive',
     auth_type: 'oauth',
     icon: 'FolderOpen',
-    description: 'Docs, Sheets, and files',
+    description: 'Docs, Sheets, Slides, PDFs and Office files',
     unitLabel: 'files',
-    steps: [
-      {
-        label: 'Go to Google Cloud Console → create a new project (or select an existing one). Give it any name (e.g. "ALP")',
-        url: 'https://console.cloud.google.com/projectcreate',
-        urlLabel: 'Create Project',
-      },
-      {
-        label: 'Enable the Google Drive API: click the link below, make sure your project is selected at the top, then click "Enable"',
-        url: 'https://console.cloud.google.com/apis/library/drive.googleapis.com',
-        urlLabel: 'Enable Drive API',
-      },
-      {
-        label: 'Create OAuth credentials: go to Credentials (link below) → click "+ Create Credentials" → choose "OAuth client ID" → Application type: "Web application". Under "Authorized redirect URIs" add this server\'s callback (e.g. http://localhost:1313/v1/connectors/gdrive/oauth/callback — match the host/port your ALP server is bound to) → click "Create".',
-        url: 'https://console.cloud.google.com/apis/credentials',
-        urlLabel: 'Open Credentials',
-      },
-      {
-        label: 'A dialog will show your Client ID and Client Secret. Copy both and paste them below, then click Connect — a Google sign-in window opens to finish authorization. (If you miss the dialog, click the download icon next to your OAuth client to see them again.)',
-      },
-    ],
-    inputFields: [
-      { name: 'email', placeholder: 'Client ID (e.g. 123456-abc.apps.googleusercontent.com)', type: 'text' },
-      { name: 'password', placeholder: 'Client Secret', type: 'password' },
-    ],
+    steps: GOOGLE_OAUTH_STEPS,
+    troubleshooting: GOOGLE_OAUTH_TROUBLESHOOTING,
+    inputFields: GOOGLE_OAUTH_FIELDS,
   },
-  // ── PIM (Calendar, Contacts) ───────────────────────────────────────
+  // ── PIM (Calendar, Contacts, Tasks) ────────────────────────────────
   {
     connector_id: 'gcalendar',
     display_name: 'Google Calendar',
@@ -349,30 +368,9 @@ export const SOURCE_CATALOG: ConnectorMeta[] = [
     icon: 'Calendar',
     description: 'Events and meetings',
     unitLabel: 'events',
-    steps: [
-      {
-        label: 'Go to Google Cloud Console → use the same project as Google Drive (or create a new one)',
-        url: 'https://console.cloud.google.com/projectcreate',
-        urlLabel: 'Open Console',
-      },
-      {
-        label: 'Enable the Google Calendar API: click the link below, select your project, then click "Enable"',
-        url: 'https://console.cloud.google.com/apis/library/calendar-json.googleapis.com',
-        urlLabel: 'Enable Calendar API',
-      },
-      {
-        label: 'Go to Credentials → "+ Create Credentials" → "OAuth client ID" → Application type: "Desktop app" → "Create". Copy the Client ID and Client Secret',
-        url: 'https://console.cloud.google.com/apis/credentials',
-        urlLabel: 'Open Credentials',
-      },
-      {
-        label: 'Paste the Client ID and Client Secret below (you can reuse the same OAuth client as Google Drive if you enabled both APIs in the same project)',
-      },
-    ],
-    inputFields: [
-      { name: 'email', placeholder: 'Client ID', type: 'text' },
-      { name: 'password', placeholder: 'Client Secret', type: 'password' },
-    ],
+    steps: GOOGLE_OAUTH_STEPS,
+    troubleshooting: GOOGLE_OAUTH_TROUBLESHOOTING,
+    inputFields: GOOGLE_OAUTH_FIELDS,
   },
   {
     connector_id: 'gcontacts',
@@ -381,30 +379,20 @@ export const SOURCE_CATALOG: ConnectorMeta[] = [
     icon: 'Users',
     description: 'People and contact info',
     unitLabel: 'contacts',
-    steps: [
-      {
-        label: 'Go to Google Cloud Console → use the same project as Google Drive (or create a new one)',
-        url: 'https://console.cloud.google.com/projectcreate',
-        urlLabel: 'Open Console',
-      },
-      {
-        label: 'Enable the People API: click the link below, select your project, then click "Enable"',
-        url: 'https://console.cloud.google.com/apis/library/people.googleapis.com',
-        urlLabel: 'Enable People API',
-      },
-      {
-        label: 'Go to Credentials → "+ Create Credentials" → "OAuth client ID" → Application type: "Desktop app" → "Create". Copy the Client ID and Client Secret',
-        url: 'https://console.cloud.google.com/apis/credentials',
-        urlLabel: 'Open Credentials',
-      },
-      {
-        label: 'Paste the Client ID and Client Secret below',
-      },
-    ],
-    inputFields: [
-      { name: 'email', placeholder: 'Client ID', type: 'text' },
-      { name: 'password', placeholder: 'Client Secret', type: 'password' },
-    ],
+    steps: GOOGLE_OAUTH_STEPS,
+    troubleshooting: GOOGLE_OAUTH_TROUBLESHOOTING,
+    inputFields: GOOGLE_OAUTH_FIELDS,
+  },
+  {
+    connector_id: 'google_tasks',
+    display_name: 'Google Tasks',
+    auth_type: 'oauth',
+    icon: 'ListChecks',
+    description: 'Tasks and to-dos',
+    unitLabel: 'tasks',
+    steps: GOOGLE_OAUTH_STEPS,
+    troubleshooting: GOOGLE_OAUTH_TROUBLESHOOTING,
+    inputFields: GOOGLE_OAUTH_FIELDS,
   },
   {
     connector_id: 'apple_notes',
