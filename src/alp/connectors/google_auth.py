@@ -59,10 +59,10 @@ def exchange_google_code(connector_id: str, code: str, credentials_path: str) ->
 
     The tokens go to every Google credential file and *credentials_path*, like
     the other Google OAuth flows; the Data Sources flow exchanges its codes in
-    ``/oauth/callback`` instead. A ``client_id:client_secret`` pair is not a
-    code: the connectors router handles a pair whose client ID ends in
-    ``.apps.googleusercontent.com`` before it gets here, so any other pair is
-    rejected without a network call.
+    ``/v1/connectors/oauth/google/callback`` instead. A
+    ``client_id:client_secret`` pair is not a code: the connectors router
+    handles a pair whose client ID ends in ``.apps.googleusercontent.com``
+    before it gets here, so any other pair is rejected without a network call.
     """
     code = code.strip()
     if ":" in code:

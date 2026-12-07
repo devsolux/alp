@@ -214,8 +214,9 @@ marked for use by an AI agent.
    - Click **Create credentials** → **OAuth client ID**
    - Choose **Web application** as the application type
    - Under **Authorized redirect URIs**, add the redirect URI that step 3 of the Google card in
-     ALP shows. It is this server's callback, for example
-     `http://127.0.0.1:8000/v1/connectors/gdrive/oauth/callback`.
+     ALP shows. It is this server's Google callback, for example
+     `http://127.0.0.1:8000/v1/connectors/oauth/google/callback`, and every Google card shows
+     the same one, so one OAuth client works from any of them.
      For `alp connect` in a terminal, also add `http://127.0.0.1:8789/callback`
    - Select **Use this client for an AI-powered agent**. Google's MCP servers refuse access
      tokens from a client without it
@@ -243,7 +244,7 @@ token too.
 | Issue | Solution |
 |-------|----------|
 | "Access blocked: app has not completed verification" | Add your Google address as a test user (step 3) |
-| "Error 400: redirect_uri_mismatch" | Add the exact redirect URI from the Google card to the OAuth client (step 4). Each Google card shows its own address; add the one of the card you connect from |
+| "Error 400: redirect_uri_mismatch" | Add the exact redirect URI from step 3 of any Google card to the OAuth client (step 4); all Google cards show the same one. It must match character for character: `127.0.0.1` and `localhost` are different addresses, so open ALP at the address you registered, or add both |
 | Sync says the MCP server "refused the access token (HTTP 401) even after ALP renewed it" | Open the OAuth client in Google Cloud Console, select **Use this client for an AI-powered agent** and save. Then disconnect the source and connect it again |
 | Sync says "Google refused the … request (HTTP 403)" | Enable the product API and its MCP API (step 2) in the project that owns the OAuth client. If you unchecked the source on Google's sign-in page, disconnect it and connect it again |
 | Sync says Google "is rate limiting ALP (HTTP 429)" | ALP already retried for about a minute. Wait a few minutes and sync again |
@@ -594,9 +595,9 @@ your device.
    - Click **Register**
 
 2. **Add the redirect URI:** **Authentication** → **Add a platform** → **Web**, then add
-   the redirect URI ALP shows in step 2 of the Outlook card. It is this server's callback,
-   for example `http://localhost:8000/v1/connectors/outlook/oauth/callback`, and must match
-   the address ALP runs at.
+   the redirect URI ALP shows in step 2 of the Outlook card. It is this server's Microsoft
+   callback, for example `http://localhost:8000/v1/connectors/oauth/microsoft/callback`,
+   and must match the address ALP runs at.
    - The portal refuses `http://127.0.0.1` addresses, which the desktop app uses. Add such
      an address in **Manifest** instead, to `replyUrlsWithType`, or open ALP at
      `http://localhost:<port>` and register the `localhost` address.

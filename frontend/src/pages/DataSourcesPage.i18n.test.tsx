@@ -202,7 +202,7 @@ describe('setup links in the desktop app', () => {
 });
 
 describe('OAuth app setup', () => {
-  const redirectUri = 'http://127.0.0.1:8000/v1/connectors/spotify/oauth/callback';
+  const redirectUri = 'http://127.0.0.1:8000/v1/connectors/oauth/spotify/callback';
   const spotify: OAuthSetupInfo = {
     provider: 'spotify',
     setup_url: 'https://developer.spotify.com/dashboard',
@@ -233,7 +233,7 @@ describe('OAuth app setup', () => {
       provider: 'strava',
       setup_url: 'https://www.strava.com/settings/api',
       setup_hint: 'Create an API Application (callback domain: localhost)',
-      redirect_uri: 'http://127.0.0.1:8000/v1/connectors/strava/oauth/callback',
+      redirect_uri: 'http://127.0.0.1:8000/v1/connectors/oauth/strava/callback',
       has_credentials: false,
     };
     const text = textOf(renderIn('en', <OAuthSetupNotice setup={strava} />));
@@ -244,7 +244,7 @@ describe('OAuth app setup', () => {
 
 describe('catalog setup steps', () => {
   const outlookSteps = SOURCE_CATALOG.find((entry) => entry.connector_id === 'outlook')!.steps!;
-  const callback = 'http://127.0.0.1:8000/v1/connectors/outlook/oauth/callback';
+  const callback = 'http://127.0.0.1:8000/v1/connectors/oauth/microsoft/callback';
 
   it('shows the server redirect URI under the step that asks for it', () => {
     const html = renderIn('en', <SetupStepList steps={outlookSteps} redirectUri={callback} />);
@@ -258,7 +258,7 @@ describe('catalog setup steps', () => {
 
   it('shows no address until the server reports one', () => {
     const html = renderIn('en', <SetupStepList steps={outlookSteps} redirectUri={null} />);
-    expect(html).not.toContain('/oauth/callback');
+    expect(html).not.toContain('/callback');
     expect(html).not.toContain('Copy Redirect URI');
   });
 
@@ -289,10 +289,11 @@ describe('catalog setup steps', () => {
 // Google's MCP servers refuse tokens from an OAuth client that is not marked
 // for AI agents, and the client must allow this server's redirect URI. The
 // cards used to ask for a "Desktop app" client or show a sample callback.
+// Every Google card, the Gmail disclosure included, shows the one Google
+// callback the server reports.
 describe('Google OAuth setup', () => {
   const googleSteps = SOURCE_CATALOG.find((entry) => entry.connector_id === 'google_tasks')!.steps!;
-  const callback = 'http://127.0.0.1:8000/v1/connectors/google_tasks/oauth/callback';
-  const gmailCallback = 'http://127.0.0.1:8000/v1/connectors/gmail/oauth/callback';
+  const callback = 'http://127.0.0.1:8000/v1/connectors/oauth/google/callback';
 
   /** The redirect URI element, or undefined. */
   function codeOf(html: string): string | undefined {
@@ -327,15 +328,15 @@ describe('Google OAuth setup', () => {
     expect(html).toContain(callback);
   });
 
-  it('shows the Gmail redirect URI in the Gmail OAuth disclosure', () => {
-    const html = renderIn('en', <GmailOAuthSetup redirectUri={gmailCallback} loading={false} onConnect={() => {}} />);
+  it('shows the Google redirect URI in the Gmail OAuth disclosure', () => {
+    const html = renderIn('en', <GmailOAuthSetup redirectUri={callback} loading={false} onConnect={() => {}} />);
     const text = textOf(html);
     expect(text).toContain('Enable the Gmail API and the Gmail MCP API');
     expect(text).toContain('Use this client for an AI-powered agent');
     expect(text).not.toContain('Desktop');
     expect(html).toContain('href="https://console.cloud.google.com/apis/credentials"');
     const code = codeOf(html);
-    expect(code).toContain(`>${gmailCallback}</code>`);
+    expect(code).toContain(`>${callback}</code>`);
     expect(code).toContain('dir="ltr"');
     expect(code).toContain('break-all');
     expect(html).toContain('aria-label="Copy Redirect URI"');
@@ -349,7 +350,7 @@ describe('Google OAuth setup', () => {
 
   it('translates the Gmail OAuth hint around its link', () => {
     const t = translator('de');
-    const html = renderIn('de', <GmailOAuthSetup redirectUri={gmailCallback} loading={false} onConnect={() => {}} />);
+    const html = renderIn('de', <GmailOAuthSetup redirectUri={callback} loading={false} onConnect={() => {}} />);
     const text = textOf(html);
     expect(text).toContain('Aktiviere die Gmail API und die Gmail MCP API');
     expect(text).toContain(t('Google Cloud Credentials'));

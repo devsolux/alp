@@ -33,12 +33,11 @@ _instances: dict[str, Any] = {}
 _SYNC_STOP_TIMEOUT_SECONDS = 5.0
 
 # OAuth ``state`` values issued by ``POST /{id}/oauth/start``: state ->
-# ``_OAuthFlow`` (connector, redirect URI, PKCE verifier, monotonic expiry).
-# The provider's browser
-# redirect to the callback carries no API key, so a single-use state is what
-# proves an authenticated client of this server started the flow. Without it,
-# any page could make the server exchange an attacker's authorization code
-# and connect the attacker's account.
+# ``_OAuthFlow`` (provider, connector, redirect URI, PKCE verifier, monotonic
+# expiry). The provider's browser redirect to the callback carries no API key,
+# so a single-use state is what proves an authenticated client of this server
+# started the flow. Without it, any page could make the server exchange an
+# attacker's authorization code and connect the attacker's account.
 _OAUTH_STATE_TTL_SECONDS = 600.0
 
 
@@ -46,6 +45,9 @@ _OAUTH_STATE_TTL_SECONDS = 600.0
 class _OAuthFlow:
     """A sign-in started by ``oauth_start``, kept under its ``state``."""
 
+    # The ``OAuthProvider.name`` whose callback may redeem this state.
+    provider: str
+    # The card the user started the sign-in from.
     connector_id: str
     redirect_uri: str
     # The PKCE verifier for a provider that uses PKCE, else "". It stays in
@@ -59,7 +61,7 @@ _oauth_states_lock = threading.Lock()
 
 
 def _issue_oauth_state(
-    connector_id: str, redirect_uri: str, code_verifier: str = ""
+    provider: str, connector_id: str, redirect_uri: str, code_verifier: str = ""
 ) -> str:
     state = secrets.token_urlsafe(32)
     now = time.monotonic()
@@ -67,6 +69,7 @@ def _issue_oauth_state(
         for key in [k for k, v in _oauth_states.items() if v.expires_at <= now]:
             del _oauth_states[key]
         _oauth_states[state] = _OAuthFlow(
+            provider=provider,
             connector_id=connector_id,
             redirect_uri=redirect_uri,
             code_verifier=code_verifier,
@@ -75,8 +78,8 @@ def _issue_oauth_state(
     return state
 
 
-def _consume_oauth_state(state: str, connector_id: str) -> _OAuthFlow | None:
-    """Return the sign-in *state* names if it is live for *connector_id*.
+def _consume_oauth_state(state: str, provider: str) -> _OAuthFlow | None:
+    """Return the sign-in *state* names if it is live for *provider*.
 
     A state is removed on first use, whatever the outcome.
     """
@@ -86,20 +89,24 @@ def _consume_oauth_state(state: str, connector_id: str) -> _OAuthFlow | None:
         flow = _oauth_states.pop(state, None)
     if flow is None:
         return None
-    if flow.connector_id != connector_id or time.monotonic() >= flow.expires_at:
+    if flow.provider != provider or time.monotonic() >= flow.expires_at:
         return None
     return flow
 
 
-def _oauth_callback_url(request: Request, connector_id: str) -> str:
-    """The redirect URI of this server's OAuth callback for *connector_id*.
+def _oauth_callback_url(request: Request, provider: str) -> str:
+    """The redirect URI of this server's OAuth callback for *provider*.
+
+    One URI per provider, not per connector: one Google sign-in connects every
+    Google source, so an OAuth client registered from one Google card must
+    work from all of them. The ``state`` records which card started the flow.
 
     ``POST /{id}/oauth/start`` sends it to the provider, and
     ``GET /{id}`` reports it so the UI can tell the user which redirect URI
     their OAuth app must allow. One helper keeps the two identical.
     """
     base_url = str(request.base_url).rstrip("/")
-    return f"{base_url}/v1/connectors/{connector_id}/oauth/callback"
+    return f"{base_url}/v1/connectors/oauth/{provider}/callback"
 
 
 def _oauth_result_page(title: str, message: str, *, ok: bool) -> str:
@@ -308,7 +315,7 @@ def create_connectors_router():
 
         save_client_credentials(provider, client_id, client_secret)
         # Cached instances may have resolved a stale credentials path before
-        # these client creds existed; drop them so /oauth/callback rebuilds
+        # these client creds existed; drop them so the OAuth callback rebuilds
         # them against the freshly written files.
         for cid in provider.connector_ids:
             _instances.pop(cid, None)
@@ -582,7 +589,8 @@ def create_connectors_router():
                     "setup_hint": provider.setup_hint,
                     # The UI runs the server flow, so the OAuth app must allow
                     # this redirect URI (``setup_hint`` may describe the CLI's).
-                    "redirect_uri": _oauth_callback_url(request, connector_id),
+                    # It is the provider's, the same on every Google card.
+                    "redirect_uri": _oauth_callback_url(request, provider.name),
                     "has_credentials": has_creds,
                 }
         except Exception:
@@ -641,8 +649,8 @@ def create_connectors_router():
                 # A pasted ``client_id:client_secret`` pair is NOT a completed
                 # OAuth credential — it is the app registration. Persist it and
                 # hand the UI a directive to run the in-process browser consent
-                # flow (/oauth/start → /oauth/callback), which is the only path
-                # that exchanges a code for an access_token. A connector-run
+                # flow (/oauth/start → /oauth/{provider}/callback), which is the
+                # only path that exchanges a code for an access_token. A connector-run
                 # browser and callback server cannot complete inside the bundled
                 # desktop app, so the connector would never connect (issue #512).
                 directive = _maybe_oauth_client_pair(connector_id, req)
@@ -816,8 +824,9 @@ def create_connectors_router():
         """Return the provider's consent URL for this connector.
 
         A JSON call (not a browser navigation) so it carries the client's API
-        key. The URL holds a single-use ``state``; the provider sends the
-        browser back to /v1/connectors/{id}/oauth/callback with it. For a
+        key. The URL holds a single-use ``state``, which records this
+        connector; the provider sends the browser back to the provider's
+        callback, /v1/connectors/oauth/{provider}/callback, with it. For a
         PKCE provider it also holds the code challenge, and the verifier
         stays with the state until the callback redeems the code.
         """
@@ -845,9 +854,11 @@ def create_connectors_router():
             )
 
         client_id, _ = creds
-        callback_url = _oauth_callback_url(request, connector_id)
+        callback_url = _oauth_callback_url(request, provider.name)
         code_verifier, code_challenge = pkce_pair() if provider.pkce else ("", "")
-        state = _issue_oauth_state(connector_id, callback_url, code_verifier)
+        state = _issue_oauth_state(
+            provider.name, connector_id, callback_url, code_verifier
+        )
         return {
             "auth_url": consent_url(
                 provider,
@@ -858,18 +869,21 @@ def create_connectors_router():
             )
         }
 
-    @router.get("/{connector_id}/oauth/callback")
+    @router.get("/oauth/{provider_name}/callback")
     @_serialized_sync
     def oauth_callback(
-        connector_id: str,
+        provider_name: str,
         code: str = "",
         error: str = "",
         state: str = "",
     ):
-        """Handle OAuth callback from the provider.
+        """Handle the OAuth callback from *provider_name*.
 
-        Exempt from API-key auth (the provider's redirect cannot carry it);
-        the single-use ``state`` from ``oauth_start`` authenticates it instead.
+        One callback per provider, whichever card started the sign-in: the
+        ``state`` names that card. Exempt from API-key auth (the provider's
+        redirect cannot carry it); the single-use ``state`` from
+        ``oauth_start`` authenticates it instead, and only a state issued for
+        this provider is accepted.
         """
         from html import escape
 
@@ -886,7 +900,7 @@ def create_connectors_router():
 
         _ensure_connectors_registered()
 
-        flow = _consume_oauth_state(state, connector_id)
+        flow = _consume_oauth_state(state, provider_name)
         if flow is None:
             return HTMLResponse(
                 content=_oauth_result_page(
@@ -898,6 +912,7 @@ def create_connectors_router():
                 status_code=400,
             )
 
+        connector_id = flow.connector_id
         _reject_pending_disconnect(connector_id)
 
         # ``error`` and exception text are attacker-influenced (anyone can open
@@ -961,11 +976,14 @@ def create_connectors_router():
             "client_secret": client_secret,
         }
 
+        # One Google sign-in connects every Google source: the token goes to
+        # each of the provider's credential files.
         for filename in provider.credential_files:
             save_tokens(str(_CONNECTORS_DIR / filename), payload)
 
-        # Clear cached instance so it picks up new credentials
-        _instances.pop(connector_id, None)
+        # Drop the cached instances so they pick up the new credentials.
+        for cid in provider.connector_ids:
+            _instances.pop(cid, None)
 
         _style = "font-family:system-ui;text-align:center;padding:60px"
         return HTMLResponse(

@@ -11,10 +11,14 @@ Sources:
       page, not HTTP 422 from ``request: Request`` being bound as a query
       param under ``from __future__ import annotations`` + a local
       ``Request`` import.
-(C-2) ``GET /oauth/callback`` must read ``request.base_url`` and exchange the
-      code for tokens without crashing (a ``request`` defaulting to ``None``
-      raises ``AttributeError``), persisting the access token to every
-      Google credential file and flipping ``is_connected()`` to True.
+(C-2) ``GET /oauth/{provider}/callback`` must exchange the code for tokens
+      without crashing (a ``request`` defaulting to ``None`` raises
+      ``AttributeError``), persisting the access token to every Google
+      credential file and flipping ``is_connected()`` to True.
+
+Every Google card shares one redirect URI, ``/v1/connectors/oauth/google/
+callback``: one Google sign-in connects every Google source, so an OAuth
+client registered from one card must also work from the others.
 
 All tests are hermetic: the connectors directory, the shared Google
 credentials path, and every Google connector's default credentials path are
@@ -40,6 +44,10 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 _CLIENT_PAIR = "myid-123.apps.googleusercontent.com:GOCSPX-secret"
 _CLIENT_ID = "myid-123.apps.googleusercontent.com"
+
+_GOOGLE_CONNECTORS = ("gdrive", "gcalendar", "gcontacts", "gmail", "google_tasks")
+_GOOGLE_CALLBACK = "/v1/connectors/oauth/google/callback"
+_GOOGLE_REDIRECT_URI = f"http://testserver{_GOOGLE_CALLBACK}"
 
 _ALL_GOOGLE_FILES = (
     "google.json",
@@ -307,21 +315,27 @@ def test_oauth_start_returns_consent_url_with_state(
     query = parse_qs(urlsplit(auth_url).query)
     assert query["client_id"] == [_CLIENT_ID]
     # redirect_uri must point back at OUR in-process callback.
-    assert query["redirect_uri"][0].endswith("/v1/connectors/gdrive/oauth/callback")
+    assert query["redirect_uri"] == [_GOOGLE_REDIRECT_URI]
     assert len(query["state"][0]) >= 32
 
 
 @pytest.mark.parametrize(
-    "connector_id", ["spotify", "strava", "outlook", "google_tasks"]
+    "connector_id,provider",
+    [
+        ("spotify", "spotify"),
+        ("strava", "strava"),
+        ("outlook", "microsoft"),
+        ("google_tasks", "google"),
+    ],
 )
 def test_detail_reports_the_redirect_uri_that_oauth_start_sends(
-    client: TestClient, connector_id: str
+    client: TestClient, connector_id: str, provider: str
 ) -> None:
     """Regression: the UI showed Spotify's CLI redirect URI
     (``http://127.0.0.1:8888/callback``), which the server flow never sends."""
     from urllib.parse import parse_qs, urlsplit
 
-    expected = f"http://testserver/v1/connectors/{connector_id}/oauth/callback"
+    expected = f"http://testserver/v1/connectors/oauth/{provider}/callback"
     before = client.get(f"/v1/connectors/{connector_id}").json()["oauth_setup"]
     assert before["has_credentials"] is False
     assert before["redirect_uri"] == expected
@@ -365,7 +379,7 @@ def test_oauth_callback_exchanges_and_connects(
     state = _start_flow(client)
     with patch.object(oauth_mod, "_exchange_token", return_value=fake_tokens) as ex:
         resp = client.get(
-            "/v1/connectors/gdrive/oauth/callback",
+            _GOOGLE_CALLBACK,
             params={"code": "authcode123", "state": state},
         )
 
@@ -373,9 +387,7 @@ def test_oauth_callback_exchanges_and_connects(
     assert "Connected!" in resp.text
     ex.assert_called_once()
     # The exchange uses the redirect_uri the consent request was built with.
-    assert ex.call_args.args[-1] == (
-        "http://testserver/v1/connectors/gdrive/oauth/callback"
-    )
+    assert ex.call_args.args[-1] == _GOOGLE_REDIRECT_URI
 
     # Access token written to ALL Google credential files.
     for filename in _ALL_GOOGLE_FILES:
@@ -416,7 +428,7 @@ def test_oauth_callback_exchanges_the_code_off_the_event_loop(
     state = _start_flow(client)
     with patch.object(oauth_mod, "_exchange_token", side_effect=exchange):
         resp = client.get(
-            "/v1/connectors/gdrive/oauth/callback",
+            _GOOGLE_CALLBACK,
             params={"code": "authcode123", "state": state},
         )
 
@@ -428,7 +440,7 @@ def test_oauth_callback_error_param_renders_failure(client: TestClient) -> None:
     client.post("/v1/connectors/gdrive/connect", json={"code": _CLIENT_PAIR})
     state = _start_flow(client)
     resp = client.get(
-        "/v1/connectors/gdrive/oauth/callback",
+        _GOOGLE_CALLBACK,
         params={"error": "access_denied", "state": state},
     )
     assert resp.status_code == 400
@@ -448,7 +460,7 @@ def test_oauth_callback_exchange_failure_renders_error(
     state = _start_flow(client)
     with patch.object(oauth_mod, "_exchange_token", side_effect=_boom):
         resp = client.get(
-            "/v1/connectors/gdrive/oauth/callback",
+            _GOOGLE_CALLBACK,
             params={"code": "bad", "state": state},
         )
 
@@ -471,7 +483,7 @@ def test_oauth_callback_rejects_missing_access_token_without_false_success(
         return_value={"refresh_token": "refresh-only"},
     ):
         resp = client.get(
-            "/v1/connectors/spotify/oauth/callback",
+            "/v1/connectors/oauth/spotify/callback",
             params={"code": "bad-payload", "state": state},
         )
 
@@ -503,7 +515,7 @@ def test_oauth_callback_without_a_live_state_exchanges_nothing(
     if state is not None:
         params["state"] = state
     with patch.object(oauth_mod, "_exchange_token") as ex:
-        resp = client.get("/v1/connectors/gdrive/oauth/callback", params=params)
+        resp = client.get(_GOOGLE_CALLBACK, params=params)
 
     assert resp.status_code == 400
     assert "invalid or has expired" in resp.text
@@ -518,11 +530,11 @@ def test_oauth_state_is_single_use(client: TestClient) -> None:
     tokens = {"access_token": "ya29.REAL", "expires_in": 3600}
     with patch.object(oauth_mod, "_exchange_token", return_value=tokens) as ex:
         first = client.get(
-            "/v1/connectors/gdrive/oauth/callback",
+            _GOOGLE_CALLBACK,
             params={"code": "c1", "state": state},
         )
         replay = client.get(
-            "/v1/connectors/gdrive/oauth/callback",
+            _GOOGLE_CALLBACK,
             params={"code": "c2", "state": state},
         )
 
@@ -531,18 +543,22 @@ def test_oauth_state_is_single_use(client: TestClient) -> None:
     ex.assert_called_once()
 
 
-def test_oauth_state_is_bound_to_its_connector(client: TestClient) -> None:
+def test_oauth_state_is_bound_to_its_provider(client: TestClient) -> None:
+    """A Google state is refused at another provider's callback, and spent."""
     import alp.connectors.oauth as oauth_mod
 
     client.post("/v1/connectors/gdrive/connect", json={"code": _CLIENT_PAIR})
+    client.post("/v1/connectors/spotify/connect", json={"code": "id:secret"})
     state = _start_flow(client, "gdrive")
     with patch.object(oauth_mod, "_exchange_token") as ex:
         resp = client.get(
-            "/v1/connectors/gmail/oauth/callback",
+            "/v1/connectors/oauth/spotify/callback",
             params={"code": "c", "state": state},
         )
+        retry = client.get(_GOOGLE_CALLBACK, params={"code": "c", "state": state})
 
     assert resp.status_code == 400
+    assert retry.status_code == 400
     ex.assert_not_called()
 
 
@@ -562,7 +578,7 @@ def test_oauth_state_expires(
     )
     with patch.object(oauth_mod, "_exchange_token") as ex:
         resp = client.get(
-            "/v1/connectors/gdrive/oauth/callback",
+            _GOOGLE_CALLBACK,
             params={"code": "c", "state": state},
         )
 
@@ -570,11 +586,15 @@ def test_oauth_state_expires(
     ex.assert_not_called()
 
 
-@pytest.mark.parametrize("connector_id", ["gdrive", "spotify", "strava"])
+@pytest.mark.parametrize(
+    "connector_id,provider",
+    [("gdrive", "google"), ("spotify", "spotify"), ("strava", "strava")],
+)
 def test_oauth_start_without_pkce_sends_no_challenge_or_verifier(
     client: TestClient,
     hermetic_connectors: Path,
     connector_id: str,
+    provider: str,
 ) -> None:
     """Only a provider with ``pkce`` set (Microsoft) adds PKCE to its flow."""
     from urllib.parse import parse_qs, urlsplit
@@ -591,7 +611,135 @@ def test_oauth_start_without_pkce_sends_no_challenge_or_verifier(
     tokens = {"access_token": "access", "refresh_token": "refresh"}
     with patch.object(oauth_mod, "_exchange_token", return_value=tokens) as ex:
         client.get(
-            f"/v1/connectors/{connector_id}/oauth/callback",
+            f"/v1/connectors/oauth/{provider}/callback",
             params={"code": "authcode", "state": query["state"][0]},
         )
     assert ex.call_args.kwargs["code_verifier"] == ""
+
+
+# ---------------------------------------------------------------------------
+# One redirect URI for every Google card
+# ---------------------------------------------------------------------------
+
+
+def test_every_google_card_reports_the_one_google_redirect_uri(
+    client: TestClient,
+) -> None:
+    """Regression: each Google card showed its own redirect URI, so a client
+    registered from one card failed with ``redirect_uri_mismatch`` on another."""
+    for connector_id in _GOOGLE_CONNECTORS:
+        setup = client.get(f"/v1/connectors/{connector_id}").json()["oauth_setup"]
+        assert setup["provider"] == "google"
+        assert setup["redirect_uri"] == _GOOGLE_REDIRECT_URI, connector_id
+
+
+def test_google_flows_from_gmail_and_drive_send_the_same_redirect_uri(
+    client: TestClient,
+) -> None:
+    from urllib.parse import parse_qs, urlsplit
+
+    client.post("/v1/connectors/gmail/connect", json={"code": _CLIENT_PAIR})
+    sent = []
+    for connector_id in ("gmail", "gdrive"):
+        resp = client.post(f"/v1/connectors/{connector_id}/oauth/start")
+        assert resp.status_code == 200, resp.text
+        sent.append(parse_qs(urlsplit(resp.json()["auth_url"]).query)["redirect_uri"])
+
+    assert sent == [[_GOOGLE_REDIRECT_URI], [_GOOGLE_REDIRECT_URI]]
+
+
+@pytest.mark.parametrize("card", ["gmail", "gdrive"])
+def test_google_callback_connects_every_google_source_from_any_card(
+    client: TestClient, hermetic_connectors: Path, card: str
+) -> None:
+    """The shared callback completes a sign-in started from any Google card,
+    writes the token to every Google credential file and keeps the card that
+    started it with the state."""
+    import alp.connectors.oauth as oauth_mod
+    import alp.server.connectors_router as router_mod
+
+    client.post(f"/v1/connectors/{card}/connect", json={"code": _CLIENT_PAIR})
+    state = _start_flow(client, card)
+    flow = router_mod._oauth_states[state]
+    assert (flow.provider, flow.connector_id) == ("google", card)
+
+    tokens = {"access_token": f"ya29.{card}", "refresh_token": "1//REAL"}
+    with patch.object(oauth_mod, "_exchange_token", return_value=tokens) as ex:
+        resp = client.get(_GOOGLE_CALLBACK, params={"code": "c", "state": state})
+
+    assert resp.status_code == 200, resp.text
+    assert "Connected!" in resp.text
+    assert ex.call_args.args[-1] == _GOOGLE_REDIRECT_URI
+    for filename in _ALL_GOOGLE_FILES:
+        saved = json.loads((hermetic_connectors / filename).read_text())
+        assert saved["access_token"] == f"ya29.{card}", filename
+        assert saved["client_id"] == _CLIENT_ID
+    listing = {
+        c["connector_id"]: c["connected"]
+        for c in client.get("/v1/connectors").json()["connectors"]
+    }
+    assert all(listing[cid] for cid in _GOOGLE_CONNECTORS), listing
+
+
+def test_google_callback_applies_the_starting_cards_disconnect_guard(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The state names the card that started the sign-in. While that card's
+    disconnect waits for its sync to stop, the shared callback writes nothing."""
+    import threading
+
+    import alp.connectors.oauth as oauth_mod
+    import alp.server.connectors_router as router_mod
+    from alp.connectors._stubs import BaseConnector, SyncStatus
+
+    started = threading.Event()
+    released = threading.Event()
+    workers: list[threading.Thread] = []
+
+    class StuckGmail(BaseConnector):
+        connector_id = "gmail"
+        display_name = "Gmail"
+        auth_type = "oauth"
+
+        def is_connected(self) -> bool:
+            return True
+
+        def sync(self, **_kwargs: Any) -> Iterator[Any]:
+            workers.append(threading.current_thread())
+            started.set()
+            released.wait(timeout=5)
+            yield from ()
+
+        def disconnect(self) -> None:
+            pass
+
+        def sync_status(self) -> SyncStatus:
+            return SyncStatus()
+
+    client.post("/v1/connectors/gmail/connect", json={"code": _CLIENT_PAIR})
+    state = _start_flow(client, "gmail")
+    router_mod._instances["gmail"] = StuckGmail()
+    monkeypatch.setattr(router_mod, "_SYNC_STOP_TIMEOUT_SECONDS", 0.05)
+    try:
+        assert client.post("/v1/connectors/gmail/sync").status_code == 200
+        assert started.wait(timeout=2)
+        assert client.post("/v1/connectors/gmail/disconnect").status_code == 409
+        with patch.object(oauth_mod, "_exchange_token") as ex:
+            resp = client.get(_GOOGLE_CALLBACK, params={"code": "c", "state": state})
+    finally:
+        released.set()
+        for worker in workers:
+            worker.join(timeout=5)
+
+    assert resp.status_code == 409
+    assert "'gmail'" in resp.json()["detail"]
+    ex.assert_not_called()
+
+
+def test_the_per_connector_callback_path_is_gone(client: TestClient) -> None:
+    client.post("/v1/connectors/gdrive/connect", json={"code": _CLIENT_PAIR})
+    state = _start_flow(client, "gdrive")
+    resp = client.get(
+        "/v1/connectors/gdrive/oauth/callback", params={"code": "c", "state": state}
+    )
+    assert resp.status_code in (404, 405)

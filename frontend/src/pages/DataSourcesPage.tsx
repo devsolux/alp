@@ -646,8 +646,9 @@ function GmailOAuthAdvanced({
 }
 
 /** What the Gmail OAuth disclosure asks for: a "Web application" client
- *  that allows this server's `gmail` redirect URI (shown once it is known)
- *  and is marked for AI agents, as Gmail's MCP server requires. */
+ *  that allows this server's Google redirect URI (shown once it is known; the
+ *  same on every Google card) and is marked for AI agents, as Gmail's MCP
+ *  server requires. */
 export function GmailOAuthSetup({
   redirectUri,
   loading,

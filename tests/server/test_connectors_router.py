@@ -954,9 +954,9 @@ def test_oauth_callback_escapes_reflected_error(app) -> None:
     with patch.object(
         oauth_mod, "get_client_credentials", lambda _provider: ("cid", "secret")
     ):
-        state = _issue_oauth_state("gdrive", "http://testserver/cb")
+        state = _issue_oauth_state("google", "gdrive", "http://testserver/cb")
     resp = app.get(
-        "/v1/connectors/gdrive/oauth/callback",
+        "/v1/connectors/oauth/google/callback",
         params={"error": payload, "state": state},
     )
 
@@ -980,9 +980,9 @@ def test_oauth_callback_escapes_token_exchange_error(app, monkeypatch) -> None:
     monkeypatch.setattr(oauth_mod, "_exchange_token", fail_exchange)
     from alp.server.connectors_router import _issue_oauth_state
 
-    state = _issue_oauth_state("gdrive", "http://testserver/cb")
+    state = _issue_oauth_state("google", "gdrive", "http://testserver/cb")
     resp = app.get(
-        "/v1/connectors/gdrive/oauth/callback",
+        "/v1/connectors/oauth/google/callback",
         params={"code": "c", "state": state},
     )
 
@@ -990,6 +990,47 @@ def test_oauth_callback_escapes_token_exchange_error(app, monkeypatch) -> None:
     assert "Token Exchange Failed" in resp.text
     assert payload not in resp.text
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in resp.text
+
+
+def test_shared_google_callback_redeems_only_google_states(app) -> None:
+    """Every Google card shares ``/v1/connectors/oauth/google/callback``; a
+    state issued for another provider is refused there, and spent."""
+    import alp.connectors.oauth as oauth_mod
+    from alp.server.connectors_router import _issue_oauth_state
+
+    state = _issue_oauth_state("microsoft", "outlook", "http://testserver/cb")
+    with patch.object(oauth_mod, "_exchange_token") as exchange:
+        wrong = app.get(
+            "/v1/connectors/oauth/google/callback",
+            params={"code": "c", "state": state},
+        )
+        replay = app.get(
+            "/v1/connectors/oauth/microsoft/callback",
+            params={"code": "c", "state": state},
+        )
+
+    assert wrong.status_code == 400
+    assert "invalid or has expired" in wrong.text
+    assert replay.status_code == 400
+    exchange.assert_not_called()
+
+
+def test_every_google_card_shows_the_same_redirect_uri(app) -> None:
+    uris = {
+        connector_id: app.get(f"/v1/connectors/{connector_id}").json()["oauth_setup"][
+            "redirect_uri"
+        ]
+        for connector_id in (
+            "gmail",
+            "gdrive",
+            "gcalendar",
+            "gcontacts",
+            "google_tasks",
+        )
+    }
+    assert set(uris.values()) == {
+        "http://testserver/v1/connectors/oauth/google/callback"
+    }, uris
 
 
 # ---------------------------------------------------------------------------
@@ -1094,7 +1135,7 @@ def test_outlook_connect_runs_the_microsoft_oauth_flow(
     monkeypatch.setattr(oauth_mod, "_CONNECTORS_DIR", tmp_path)
     monkeypatch.delenv("ALP_MICROSOFT_CLIENT_ID", raising=False)
     monkeypatch.delenv("ALP_MICROSOFT_CLIENT_SECRET", raising=False)
-    callback = "http://testserver/v1/connectors/outlook/oauth/callback"
+    callback = "http://testserver/v1/connectors/oauth/microsoft/callback"
 
     # What the card's form sends (connectRequestFromInputs).
     resp = app.post(
@@ -1144,7 +1185,7 @@ def test_outlook_connect_runs_the_microsoft_oauth_flow(
     }
     with patch.object(oauth_mod, "_exchange_token", return_value=tokens) as exchange:
         resp = app.get(
-            "/v1/connectors/outlook/oauth/callback",
+            "/v1/connectors/oauth/microsoft/callback",
             params={"code": "auth-code", "state": query["state"][0]},
         )
     assert resp.status_code == 200, resp.text
@@ -1197,7 +1238,7 @@ def test_outlook_sign_ins_get_their_own_pkce_verifier(
         # Finish the second sign-in first: each state finds its own verifier.
         for query in reversed(starts):
             resp = app.get(
-                "/v1/connectors/outlook/oauth/callback",
+                "/v1/connectors/oauth/microsoft/callback",
                 params={"code": "auth-code", "state": query["state"][0]},
             )
             assert resp.status_code == 200, resp.text

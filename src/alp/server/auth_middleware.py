@@ -14,10 +14,11 @@ from starlette.responses import JSONResponse
 
 logger = logging.getLogger(__name__)
 
-# The OAuth provider redirects the user's browser here, and a browser
-# navigation cannot carry the API key. The route checks the single-use
-# ``state`` issued by the authenticated ``POST .../oauth/start`` instead.
-_OAUTH_CALLBACK_PATH = re.compile(r"/v1/connectors/[^/]+/oauth/callback")
+# The OAuth provider redirects the user's browser here (one callback per
+# provider), and a browser navigation cannot carry the API key. The route
+# checks the single-use ``state`` issued by the authenticated
+# ``POST /v1/connectors/{id}/oauth/start`` instead.
+_OAUTH_CALLBACK_PATH = re.compile(r"/v1/connectors/oauth/[^/]+/callback")
 _WS_AUTH_PROTOCOL = "alp.auth.v1"
 _WS_KEY_PROTOCOL_PREFIX = "alp.key.b64url."
 

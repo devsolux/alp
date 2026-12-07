@@ -156,23 +156,27 @@ class TestOAuthCallbackExemption:
     def _app() -> FastAPI:
         app = _make_app("alp_sk_test123")
 
-        @app.get("/v1/connectors/{connector_id}/oauth/callback")
-        async def callback(connector_id: str):
-            return {"connector": connector_id}
+        @app.get("/v1/connectors/oauth/{provider}/callback")
+        async def callback(provider: str):
+            return {"provider": provider}
 
         @app.post("/v1/connectors/{connector_id}/oauth/start")
         async def start(connector_id: str):
             return {"auth_url": "https://provider.example/auth"}
 
-        @app.get("/v1/connectors/{connector_id}/oauth/callback/{rest:path}")
-        async def nested(connector_id: str, rest: str):
+        @app.get("/v1/connectors/oauth/{provider}/callback/{rest:path}")
+        async def nested(provider: str, rest: str):
             return {"rest": rest}
+
+        @app.get("/v1/connectors/{connector_id}/oauth/callback")
+        async def per_connector(connector_id: str):
+            return {"connector": connector_id}
 
         return app
 
     def test_callback_needs_no_key(self):
         with TestClient(self._app()) as c:
-            resp = c.get("/v1/connectors/gdrive/oauth/callback?code=x&state=y")
+            resp = c.get("/v1/connectors/oauth/google/callback?code=x&state=y")
         assert resp.status_code == 200
 
     def test_start_still_needs_the_key(self):
@@ -182,8 +186,10 @@ class TestOAuthCallbackExemption:
     @pytest.mark.parametrize(
         "path",
         [
-            "/v1/connectors/gdrive/oauth/callback/extra",
-            "/v1/connectors/a/b/oauth/callback",
+            "/v1/connectors/oauth/google/callback/extra",
+            "/v1/connectors/oauth/a/b/callback",
+            # The callback is the provider's; no per-connector path is open.
+            "/v1/connectors/gdrive/oauth/callback",
         ],
     )
     def test_only_the_exact_callback_path_is_open(self, path):

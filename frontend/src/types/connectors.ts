@@ -32,8 +32,9 @@ export interface OAuthSetupInfo {
   /** The provider's one-line setup hint. It can describe the CLI flow; see
    *  `OAUTH_SERVER_FLOW_HINTS`. */
   setup_hint: string;
-  /** This server's OAuth callback, the redirect URI that
-   *  `/oauth/start` sends to the provider. */
+  /** This server's OAuth callback for the provider,
+   *  `/v1/connectors/oauth/{provider}/callback`: the redirect URI that
+   *  `/oauth/start` sends to the provider, the same for every Google card. */
   redirect_uri: string;
   has_credentials: boolean;
 }

@@ -1001,7 +1001,8 @@ def exchange_code_and_save(
     The code must come from a consent page opened with the CLI redirect URI
     (:func:`cli_redirect_uri`), because the token endpoint checks that the
     redirect URI matches. The Data Sources flow exchanges its own codes in
-    ``/v1/connectors/{id}/oauth/callback`` and does not come through here.
+    ``/v1/connectors/oauth/{provider}/callback`` and does not come through
+    here.
 
     A PKCE provider is refused: only the flow that opened the consent page
     holds the verifier its code needs.

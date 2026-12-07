@@ -221,6 +221,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   3. Disconnect every Google source on the Data Sources page and connect it again. This
      re-indexes Drive with the new file types and deletes Google Tasks rows indexed as
      `gtasks-<id>`; tasks are now `google_tasks:<id>`, with the MCP server's task ids.
+- **Breaking (OAuth redirect URIs):** sign-in from the Data Sources page returns to one
+  callback per provider, `<server>/v1/connectors/oauth/<provider>/callback` (`google`,
+  `microsoft`, `spotify`, `strava`), instead of one per card
+  (`<server>/v1/connectors/<id>/oauth/callback`, now gone). All five Google cards show and
+  send the same redirect URI, so an OAuth client registered from one Google card also works
+  when you connect from another; before, that ended in `redirect_uri_mismatch`. The sign-in's
+  single-use `state` still authenticates the callback and records which card started it.
+  `GET /v1/connectors/{id}` reports the new address as `oauth_setup.redirect_uri`.
+  Upgrade: replace the old `…/v1/connectors/<id>/oauth/callback` redirect URIs with the one
+  the card now shows: in your Google OAuth client
+  (`http://127.0.0.1:8000/v1/connectors/oauth/google/callback`, for example), the Azure app
+  registration for Outlook (`…/oauth/microsoft/callback`) and the Spotify app
+  (`…/oauth/spotify/callback`). Strava checks only the callback domain. Connected sources keep
+  working; the new address is needed the next time you connect.
 - **Breaking (Python API):** `GmailConnector.sync()` takes `unread_only=True` instead of
   `query_extra="is:unread"`. `alp.connectors.google_auth` keeps `exchange_google_code`
   and adds `google_connected`, `google_auth_url` and `refresh_google_token`;

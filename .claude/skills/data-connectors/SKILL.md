@@ -57,11 +57,12 @@ before you change it, then confirm it against the code: the code is the source o
      (`_folder_settings.py`), so it survives a restart.
    - `oauth`: a pasted `client_id:client_secret` returns `status: "oauth_required"`, then
      `POST /{id}/oauth/start` builds the consent URL with a single-use `state` (10 min) and
-     `redirect_uri = <server>/v1/connectors/{id}/oauth/callback`. The callback is exempt from
-     API-key auth, so the state is what authenticates it. For a provider with `pkce=True`
-     (Microsoft) the consent URL also carries an `S256` code challenge, and the state keeps
-     the verifier for the exchange. It exchanges the code in a threadpool,
-     checks `require_access_token`, and writes the token payload to every
+     `redirect_uri = <server>/v1/connectors/oauth/{provider}/callback`: one URI per provider,
+     so every Google card shares one, and the state records the card that started the flow.
+     The callback is exempt from API-key auth, so the state is what authenticates it. For
+     a provider with `pkce=True` (Microsoft) the consent URL also carries an `S256` code
+     challenge, and the state keeps the verifier for the exchange. It exchanges the code in
+     a threadpool, checks `require_access_token`, and writes the token payload to every
      `provider.credential_files`. Otherwise `email`+`password` call `connect_with_credentials`
      (IMAP family) and `code`/`token` go to `handle_callback` (the UI always sends `code`).
    - `github_notifications`, `oura`: `set_token`. `weather`: `configure(api_key, location)`.

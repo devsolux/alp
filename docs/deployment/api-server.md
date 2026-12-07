@@ -469,10 +469,14 @@ affected. To reach the server under any other name, configure an API key.
 
 `POST /v1/connectors/{id}/oauth/start` returns `{"auth_url": ...}`, the
 provider's consent URL. The URL carries a single-use `state` that expires
-after 10 minutes. The provider then redirects the browser to
-`GET /v1/connectors/{id}/oauth/callback`. Because a browser redirect cannot
+after 10 minutes and records which connector started the sign-in. The provider
+then redirects the browser to its callback,
+`GET /v1/connectors/oauth/{provider}/callback`, where `{provider}` is `google`,
+`microsoft`, `spotify` or `strava`. Every Google connector shares the `google`
+callback, so one redirect URI serves them all, and `GET /v1/connectors/{id}`
+reports it as `oauth_setup.redirect_uri`. Because a browser redirect cannot
 send the API key, this is the only `/v1` route open without one; it accepts
-only a `state` that the server issued for that connector and has not used.
+only a `state` that the server issued for that provider and has not used.
 
 ## Streaming via SSE
 

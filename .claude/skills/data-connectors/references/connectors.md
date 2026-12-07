@@ -154,8 +154,8 @@ oura, weather, spotify or strava, so they get the `Link2` fallback (google_tasks
   client_secret, refresh_token)`, the `refresh_fn` for `oauth.refresh_stored_token` and
   `call_with_token_refresh`. A refused or impossible refresh raises
   `oauth.ReconnectRequiredError`.
-- **Flows:** the server flow redirects to `<server>/v1/connectors/<id>/oauth/callback` (one
-  URI per card). The CLI flow (`run_connector_oauth`) uses
+- **Flows:** the server flow redirects to `<server>/v1/connectors/oauth/google/callback`, one
+  URI for every Google card (the state records which card started it). The CLI flow (`run_connector_oauth`) uses
   `cli_redirect_uri(OAUTH_PROVIDERS["google"])`, `http://127.0.0.1:8789/callback`. The
   connectors' `auth_url()` (`build_google_auth_url`, default `oauth._GOOGLE_REDIRECT_URI`) and
   the exchange of a pasted code (`google_auth.exchange_google_code` →
@@ -661,11 +661,8 @@ Fixed gaps are removed from this list; `CHANGELOG.md` records them.
    - People `v1`, Google MCP `/mcp/v1self`, Dropbox `2`, Strava `v3`, Oura `v2`, Spotify
      `v1`, Microsoft Graph `v1.0` and Hacker News `v0`, all as URL paths.
    - GitHub sends no `X-GitHub-Api-Version` header.
-5. **Google sign-in uses one redirect URI per card.** The server flow redirects to
-   `<server>/v1/connectors/<id>/oauth/callback`, so a client registered from one Google card
-   gets `redirect_uri_mismatch` when connecting from another until that card's URI is added
-   too. The Google MCP servers are also not offered as agent tools: the MCP runtime's HTTP
-   servers take a static bearer token, not a refreshing one.
+5. **The Google MCP servers are not offered as agent tools:** the MCP runtime's HTTP servers
+   take a static bearer token, not a refreshing one.
 6. **`reset_sync_cursor()` only knows `_last_cursor`.** SyncEngine clears the reported cursor
    before each run through `BaseConnector.reset_sync_cursor()`. A connector that reports its
    cursor from another attribute must override it, or reset that attribute at the top of
