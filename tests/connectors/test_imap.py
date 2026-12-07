@@ -16,7 +16,7 @@ from alp.connectors.imap import (
     resolve_imap_host,
     validate_imap_endpoint,
 )
-from alp.connectors.oauth import load_tokens
+from alp.connectors.oauth import ReconnectRequiredError, load_tokens
 from alp.core.registry import ConnectorRegistry
 
 
@@ -77,8 +77,48 @@ def test_imap_registered() -> None:
 
 def test_resolve_known_provider_host() -> None:
     assert resolve_imap_host("user@gmail.com") == "imap.gmail.com"
-    assert resolve_imap_host("user@outlook.com") == "outlook.office365.com"
     assert resolve_imap_host("user@fastmail.com") == "imap.fastmail.com"
+
+
+_MICROSOFT_ADDRESSES = ["user@outlook.com", "user@Hotmail.com", "user@live.com"]
+
+
+@pytest.mark.parametrize("address", _MICROSOFT_ADDRESSES)
+def test_no_imap_host_is_detected_for_microsoft_addresses(address: str) -> None:
+    """Regression: these addresses were sent to ``outlook.office365.com``,
+    where Microsoft has turned off password sign-in for IMAP."""
+    assert resolve_imap_host(address) == ""
+
+
+@pytest.mark.parametrize("address", _MICROSOFT_ADDRESSES)
+def test_microsoft_address_points_to_the_outlook_source(
+    tmp_path: Path, address: str
+) -> None:
+    creds_path = str(tmp_path / "imap.json")
+    conn = IMAPConnector(credentials_path=creds_path)
+
+    with (
+        patch.object(conn, "_make_imap_client") as make_client,
+        pytest.raises(ValueError, match="Connect the Outlook data source instead"),
+    ):
+        conn.handle_callback(f"{address}:app-password")
+
+    make_client.assert_not_called()
+    assert load_tokens(creds_path) is None
+    assert conn.is_connected() is False
+
+
+def test_microsoft_address_with_an_entered_host_is_tried(tmp_path: Path) -> None:
+    conn = IMAPConnector(credentials_path=str(tmp_path / "imap.json"))
+    client = _authenticated_client()
+
+    with patch.object(conn, "_make_imap_client", return_value=client) as make_client:
+        conn.connect_with_credentials(
+            "user@outlook.com", "app-password", imap_host="imap.example.net"
+        )
+
+    make_client.assert_called_once_with("imap.example.net", 993, "tls")
+    assert conn.is_connected() is True
 
 
 def test_resolve_unknown_domain_falls_back() -> None:
@@ -418,15 +458,80 @@ def test_sync_failed_login_closes_socket_and_marks_disconnected() -> None:
     client = _authenticated_client()
     client.login.side_effect = IMAP4.error("bad credentials")
 
+    # Regression: a rejected login ended the sync with no documents, so the
+    # Data Sources page reported a complete sync.
     with patch.object(conn, "_make_imap_client", return_value=client):
-        assert list(conn.sync()) == []
+        with pytest.raises(ReconnectRequiredError) as raised:
+            list(conn.sync())
 
+    assert "rejected the sign-in" in str(raised.value)
+    assert "Disconnect Email (IMAP) and connect it again." in str(raised.value)
+    assert "bad" not in str(raised.value)
     assert conn.is_connected() is False
     client.logout.assert_called_once()
 
 
+@pytest.mark.parametrize(
+    "error",
+    [OSError("network is unreachable"), IMAP4.abort("socket error: EOF")],
+)
+def test_sync_network_error_fails_without_dropping_the_sign_in(
+    tmp_path: Path, error: Exception
+) -> None:
+    conn = IMAPConnector(credentials_path=str(tmp_path / "imap.json"))
+    _connect(conn)
+    client = _authenticated_client()
+    client.login.side_effect = error
+
+    with patch.object(conn, "_make_imap_client", return_value=client):
+        with pytest.raises(type(error)):
+            list(conn.sync())
+
+    assert conn.is_connected() is True
+
+
+def test_sync_fails_when_the_server_cannot_list_the_inbox() -> None:
+    conn = IMAPConnector(email_address="user@example.org", app_password="pass")
+    client = _authenticated_client()
+    client.uid.return_value = ("NO", [None])
+
+    with patch.object(conn, "_make_imap_client", return_value=client):
+        with pytest.raises(IMAP4.error, match="did not list the INBOX"):
+            list(conn.sync())
+
+    client.logout.assert_called_once()
+
+
+def test_sync_fails_when_a_reconnect_is_refused() -> None:
+    """A dropped connection whose reconnect is refused fails the sync instead
+    of reporting the messages fetched so far as a complete sync."""
+    conn = IMAPConnector(email_address="user@example.org", app_password="pass")
+    first = _authenticated_client()
+
+    def first_uid(command: str, *args):
+        if command == "SEARCH":
+            return "OK", [b"41"]
+        raise OSError("connection dropped")
+
+    first.uid.side_effect = first_uid
+    second = _authenticated_client()
+    second.login.side_effect = IMAP4.error("password changed")
+
+    with patch.object(conn, "_make_imap_client", side_effect=[first, second]):
+        with pytest.raises(ReconnectRequiredError):
+            list(conn.sync())
+
+    first.logout.assert_called_once()
+
+
 def test_generic_imap_does_not_advertise_gmail_tools() -> None:
     assert IMAPConnector().mcp_tools() == []
+
+
+def test_generic_imap_owns_its_source() -> None:
+    """Regression: the router counted and purged ``imap`` rows as ``gmail``."""
+    assert IMAPConnector.indexed_sources == ("imap",)
+    assert IMAPConnector().knowledge_sources() == ("imap",)
 
 
 def test_sync_handles_raw_8bit_headers() -> None:

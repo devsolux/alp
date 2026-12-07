@@ -116,7 +116,7 @@ class TestMCPClient:
                 self.max_active = 0
                 self.lock = threading.Lock()
 
-            def send(self, request):
+            def send(self, request, *, timeout=None):
                 with self.lock:
                     self.active += 1
                     self.max_active = max(self.max_active, self.active)
@@ -149,7 +149,7 @@ class TestMCPClient:
                 self.close_called = threading.Event()
                 self.send_count = 0
 
-            def send(self, request):
+            def send(self, request, *, timeout=None):
                 self.send_count += 1
                 self.send_started.set()
                 self.send_released.wait()
@@ -204,3 +204,39 @@ class TestMCPClient:
         client.close()
 
         assert transport.close.call_count == 2
+
+
+def test_a_change_notice_during_list_tools_is_kept():
+    """A notice that arrives while the pages are read asks for another list."""
+
+    class _PagedTransport:
+        on_notification = None
+
+        def send(self, request, *, timeout=None):
+            cursor = request.params.get("cursor")
+            if cursor is None:
+                # The server changes its tools between page one and two.
+                self.on_notification("notifications/tools/list_changed", {})
+                return MCPResponse(
+                    result={
+                        "tools": [{"name": "a", "inputSchema": {"type": "object"}}],
+                        "nextCursor": "p2",
+                    },
+                    id=request.id,
+                )
+            return MCPResponse(
+                result={"tools": [{"name": "b", "inputSchema": {"type": "object"}}]},
+                id=request.id,
+            )
+
+        def send_notification(self, request):
+            return None
+
+        def close(self):
+            return None
+
+    paged = MCPClient(_PagedTransport())
+    assert [t.name for t in paged.list_tools()] == ["a", "b"]
+    assert paged.tools_changed is True
+    assert paged.consume_tools_changed() is True
+    assert paged.tools_changed is False

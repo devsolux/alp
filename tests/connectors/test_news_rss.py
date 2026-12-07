@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import socket
 import stat
-from datetime import datetime
+from datetime import UTC, datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -163,12 +163,30 @@ def test_sync_filters_by_since(connector):
         "alp.connectors.news_rss._fetch_feed",
         return_value=_SAMPLE_RSS,
     ):
-        # Only items after April 1 12:00 should come through
-        docs = list(connector.sync(since=datetime(2026, 4, 1, 11, 0, 0)))
+        # Only items after April 1 11:00 UTC should come through
+        docs = list(connector.sync(since=datetime(2026, 4, 1, 11, 0, tzinfo=UTC)))
 
     assert len(docs) == 2
     assert docs[0].title == "Article Two"
     assert docs[1].title == "Article Three"
+
+
+@pytest.mark.parametrize(
+    "since",
+    [
+        # The sync engine passes aware UTC; another zone means the same instant.
+        datetime(2026, 4, 1, 13, 0, tzinfo=timezone(timedelta(hours=2))),
+        # The digest collector passes naive local time.
+        datetime(2026, 4, 1, 11, 0, tzinfo=UTC).astimezone().replace(tzinfo=None),
+    ],
+)
+def test_sync_since_accepts_aware_and_naive_values(connector, since):
+    """Incremental syncs used to raise TypeError comparing naive and aware."""
+    with patch("alp.connectors.news_rss._fetch_feed", return_value=_SAMPLE_RSS):
+        docs = list(connector.sync(since=since))
+
+    assert [d.title for d in docs] == ["Article Two", "Article Three"]
+    assert all(d.timestamp.tzinfo is not None for d in docs)
 
 
 def test_disconnect(connector):

@@ -5,7 +5,9 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from pathlib import Path
 
-from alp.connectors.whatsapp import WhatsAppConnector
+import pytest
+
+from alp.connectors.whatsapp import WhatsAppConnector, _parse_messages
 from alp.core.registry import ConnectorRegistry
 
 # ---------------------------------------------------------------------------
@@ -192,3 +194,403 @@ def test_registry_registration() -> None:
     assert cls.connector_id == "whatsapp"
     assert cls.display_name == "WhatsApp"
     assert cls.auth_type == "filesystem"
+
+
+# ---------------------------------------------------------------------------
+# Saved export folder (set_path)
+# ---------------------------------------------------------------------------
+
+
+def test_set_path_saves_the_folder_owner_only_and_reloads_it(tmp_path: Path) -> None:
+    """Regression: nothing could set (or keep) the export folder from the UI."""
+    import json
+    import os
+    import stat
+
+    exports = tmp_path / "exports"
+    exports.mkdir()
+    _write_chat(exports, "WhatsApp Chat with Alice.txt", _CHAT_ALICE)
+    settings = tmp_path / "config" / "connectors" / "whatsapp.json"
+
+    WhatsAppConnector(settings_path=str(settings)).set_path(str(exports))
+
+    assert json.loads(settings.read_text()) == {"path": str(exports.resolve())}
+    if os.name != "nt":
+        assert stat.S_IMODE(settings.stat().st_mode) == 0o600
+    restarted = WhatsAppConnector(settings_path=str(settings))
+    assert restarted.is_connected()
+    assert [doc.title for doc in restarted.sync()] == ["WhatsApp Chat with Alice"]
+
+
+def test_default_settings_live_in_the_config_dir(tmp_path: Path, monkeypatch) -> None:
+    exports = tmp_path / "exports"
+    exports.mkdir()
+    _write_chat(exports, "Chat.txt", _CHAT_ALICE)
+    monkeypatch.setenv("ALP_HOME", str(tmp_path / "home"))
+
+    WhatsAppConnector().set_path(str(exports))
+
+    assert (tmp_path / "home" / "connectors" / "whatsapp.json").is_file()
+    assert WhatsAppConnector().is_connected()
+
+
+def test_set_path_requires_a_chat_export(tmp_path: Path) -> None:
+    settings = tmp_path / "whatsapp.json"
+    conn = WhatsAppConnector(settings_path=str(settings))
+
+    with pytest.raises(ValueError, match=r"No WhatsApp chat exports"):
+        conn.set_path(str(tmp_path))
+
+    assert not settings.exists()
+    assert not conn.is_connected()
+
+
+@pytest.mark.parametrize(
+    ("make_path", "message"),
+    [
+        (lambda root: "", "required"),
+        (lambda root: "exports", "relative"),
+        (lambda root: f"{root}/exports/../exports", "'..'"),
+        (lambda root: f"{root}/missing", "not found"),
+    ],
+)
+def test_set_path_rejects_unusable_paths(tmp_path: Path, make_path, message) -> None:
+    exports = tmp_path / "exports"
+    exports.mkdir()
+    _write_chat(exports, "Chat.txt", _CHAT_ALICE)
+    settings = tmp_path / "whatsapp.json"
+    conn = WhatsAppConnector(settings_path=str(settings))
+
+    with pytest.raises(ValueError, match=message):
+        conn.set_path(make_path(tmp_path))
+
+    assert not settings.exists()
+
+
+def test_disconnect_forgets_the_saved_folder(tmp_path: Path) -> None:
+    """Regression: disconnect was a no-op, so WhatsApp stayed connected."""
+    exports = tmp_path / "exports"
+    exports.mkdir()
+    _write_chat(exports, "Chat.txt", _CHAT_ALICE)
+    settings = tmp_path / "whatsapp.json"
+    conn = WhatsAppConnector(settings_path=str(settings))
+    conn.set_path(str(exports))
+
+    conn.disconnect()
+    conn.disconnect()  # idempotent
+
+    assert not conn.is_connected()
+    assert not settings.exists()
+    assert not WhatsAppConnector(settings_path=str(settings)).is_connected()
+
+
+def test_unset_folder_does_not_read_the_working_directory(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """``Path("")`` is the working directory: an unset folder must read nothing."""
+    _write_chat(tmp_path, "Stray chat.txt", _CHAT_ALICE)
+    monkeypatch.chdir(tmp_path)
+
+    conn = WhatsAppConnector(settings_path=str(tmp_path / "unset.json"))
+
+    assert not conn.is_connected()
+    assert list(conn.sync()) == []
+
+
+@pytest.mark.parametrize("aware", [True, False])
+def test_sync_since_accepts_aware_and_naive_values(tmp_path: Path, aware: bool) -> None:
+    _write_chat(tmp_path, "Work Group.txt", _CHAT_WORK)  # Mar 2024
+    _write_chat(tmp_path, "Old Chat.txt", _CHAT_OLD)  # Jun 2023
+    cutoff = datetime(2024, 1, 1, tzinfo=UTC)
+    since = cutoff if aware else cutoff.replace(tzinfo=None)
+
+    docs = list(WhatsAppConnector(export_path=str(tmp_path)).sync(since=since))
+
+    assert [doc.title for doc in docs] == ["Work Group"]
+
+
+@pytest.fixture
+def new_york_time(monkeypatch):
+    """Run the test with the computer's zone set to America/New_York."""
+    import time
+
+    monkeypatch.setenv("TZ", "America/New_York")
+    time.tzset()
+    yield
+    monkeypatch.undo()
+    time.tzset()
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "1/15/24, 10:30 AM - Alice: Hi",
+        "[15/01/2024, 10:30:00] Alice: Hi",
+        "15.01.24, 10:30 - Alice: Hi",
+    ],
+)
+def test_export_times_are_read_as_local_time(new_york_time, line: str) -> None:
+    """Regression: the phone's wall-clock times were stamped as UTC, which
+    shifted every chat by the UTC offset (five hours in New York)."""
+    [message] = _parse_messages(line)
+
+    assert message.timestamp == datetime(2024, 1, 15, 15, 30, tzinfo=UTC)
+
+
+@pytest.fixture
+def berlin_time(monkeypatch):
+    """Run the test with the computer's zone set to Europe/Berlin (UTC+1)."""
+    import time
+
+    monkeypatch.setenv("TZ", "Europe/Berlin")
+    time.tzset()
+    yield
+    monkeypatch.undo()
+    time.tzset()
+
+
+@pytest.mark.parametrize(
+    "export",
+    [
+        "15/01/2024, 10:30 - Alice: Hi\n",
+        "[15/01/2024, 10:30:00] Alice: Hi\n",
+        "1/15/24, 10:30 AM - Alice: Hi\n",
+    ],
+    ids=["android_24h", "iphone", "android_12h"],
+)
+def test_message_lines_keep_the_time_the_export_shows(
+    tmp_path: Path, berlin_time, export: str
+) -> None:
+    """Regression: the line label was written from the UTC time, so in Berlin
+    ``15/01/2024, 10:30 - Alice: Hi`` was indexed as
+    ``[2024-01-15 09:30] Alice: Hi``. The document timestamp stays UTC."""
+    _write_chat(tmp_path, "Chat.txt", export)
+
+    [doc] = WhatsAppConnector(export_path=str(tmp_path)).sync()
+
+    assert doc.content == "[2024-01-15 10:30] Alice: Hi"
+    assert doc.timestamp == datetime(2024, 1, 15, 9, 30, tzinfo=UTC)
+
+
+def test_naive_since_is_read_as_local_time(tmp_path: Path, berlin_time) -> None:
+    """Regression: a naive ``since`` (the morning digest passes one) was read
+    as UTC while the export times are local, which moved the cutoff by the
+    UTC offset."""
+    _write_chat(tmp_path, "Chat.txt", "15/01/2024, 10:30 - Alice: Hi\n")
+    connector = WhatsAppConnector(export_path=str(tmp_path))
+
+    on_time = list(connector.sync(since=datetime(2024, 1, 15, 10, 30)))
+    later = list(connector.sync(since=datetime(2024, 1, 15, 10, 31)))
+
+    assert [doc.title for doc in on_time] == ["Chat"]
+    assert later == []
+
+
+# ---------------------------------------------------------------------------
+# Export line formats
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def utc_time(monkeypatch):
+    """Run the test with the computer's zone set to UTC."""
+    import time
+
+    monkeypatch.setenv("TZ", "UTC")
+    time.tzset()
+    yield
+    monkeypatch.undo()
+    time.tzset()
+
+
+# Each export holds the same two messages: Alice at 10:30 and Bob at 22:31 on
+# 15 January 2024.  Escapes keep the invisible characters visible here:
+# U+200E is the mark iPhone exports add, U+202F the narrow no-break space and
+# U+00A0 the no-break space before AM/PM.
+_FORMATS = {
+    "android_12h": (
+        "1/15/24, 10:30 AM - Alice: Hi\n1/15/24, 10:31 PM - Bob: See you\n"
+    ),
+    "android_12h_narrow_space": (
+        "1/15/24, 10:30\u202fAM - Alice: Hi\n1/15/24, 10:31\u202fPM - Bob: See you\n"
+    ),
+    "android_24h": (
+        "15/01/2024, 10:30 - Alice: Hi\n15/01/2024, 22:31 - Bob: See you\n"
+    ),
+    "dotted_two_digit_year": (
+        "15.01.24, 10:30 - Alice: Hi\n15.01.24, 22:31 - Bob: See you\n"
+    ),
+    "dotted_four_digit_year": (
+        "15.01.2024, 10:30 - Alice: Hi\n15.01.2024, 22:31 - Bob: See you\n"
+    ),
+    "spanish_meridiem": (
+        "15/1/24, 10:30 a.\u00a0m. - Alice: Hi\n"
+        "15/1/24, 10:31 p.\u00a0m. - Bob: See you\n"
+    ),
+    "year_first": ("2024-01-15, 10:30 - Alice: Hi\n2024-01-15, 22:31 - Bob: See you\n"),
+    "iphone": (
+        "\u200e[15/01/2024, 10:30:00] Alice: Hi\n"
+        "\u200e[15/01/2024, 22:31:00] Bob: \u200eSee you\n"
+    ),
+    "iphone_12h_narrow_space": (
+        "[1/15/24, 10:30:00\u202fAM] Alice: Hi\n"
+        # "~ Bob": someone who is not in your contacts.
+        "[1/15/24, 10:31:00\u202fPM] ~\u202fBob: See you\n"
+    ),
+    "iphone_dotted": (
+        "[15.01.24, 10:30:00] Alice: Hi\n[15.01.24, 22:31:00] Bob: See you\n"
+    ),
+}
+
+
+@pytest.mark.parametrize("export", _FORMATS.values(), ids=_FORMATS.keys())
+def test_reads_every_export_format(tmp_path: Path, utc_time, export: str) -> None:
+    _write_chat(tmp_path, "Chat.txt", export)
+
+    [doc] = WhatsAppConnector(export_path=str(tmp_path)).sync()
+
+    assert (
+        doc.content == "[2024-01-15 10:30] Alice: Hi\n[2024-01-15 22:31] Bob: See you"
+    )
+    assert doc.participants == ["Alice", "Bob"]
+    assert doc.timestamp == datetime(2024, 1, 15, 10, 30, tzinfo=UTC)
+    assert doc.metadata["message_count"] == 2
+
+
+def test_iphone_export_is_no_longer_empty(tmp_path: Path) -> None:
+    """Regression: only the 12-hour Android layout was read, so an iPhone
+    export (bracketed, with U+200E marks) produced no document at all."""
+    _write_chat(
+        tmp_path,
+        "WhatsApp Chat - Trip.txt",
+        "\u200e[15/01/2024, 10:30:00] Trip: \u200eMessages and calls are"
+        " end-to-end encrypted. No one outside of this chat can read them.\n"
+        "[15/01/2024, 10:31:12] Alice: Booked the tickets\n"
+        "[16/01/2024, 08:02:45] Bob: \u200eimage omitted\n",
+    )
+
+    docs = list(WhatsAppConnector(export_path=str(tmp_path)).sync())
+
+    assert [doc.title for doc in docs] == ["WhatsApp Chat - Trip"]
+    assert "Alice: Booked the tickets" in docs[0].content
+    assert {"Alice", "Bob"} <= set(docs[0].participants)
+
+
+@pytest.mark.parametrize(
+    "export",
+    [
+        "1/15/24, 10:30 AM - Messages and calls are end-to-end encrypted.\n"
+        "1/15/24, 10:31 AM - Alice: Packing list:\n"
+        "- passport\n"
+        "\n"
+        "- charger\n"
+        "1/15/24, 10:32 AM - Alice changed the time to 10:30\n"
+        "1/15/24, 10:33 AM - Bob: Got it\n"
+        "thanks\n",
+        "\u200e[15/01/2024, 10:30:00] Trip: \u200eMessages and calls are end-to-end"
+        " encrypted.\n"
+        "[15/01/2024, 10:31:00] Alice: Packing list:\n"
+        "- passport\n"
+        "\n"
+        "- charger\n"
+        "[15/01/2024, 10:33:00] Bob: Got it\n"
+        "thanks\n",
+    ],
+    ids=["android", "iphone"],
+)
+def test_multi_line_messages_stay_with_their_sender(
+    tmp_path: Path, utc_time, export: str
+) -> None:
+    _write_chat(tmp_path, "Chat.txt", export)
+
+    [doc] = WhatsAppConnector(export_path=str(tmp_path)).sync()
+
+    lines = doc.content.splitlines()
+    assert "[2024-01-15 10:31] Alice: Packing list: - passport - charger" in lines
+    assert lines[-1] == "[2024-01-15 10:33] Bob: Got it thanks"
+    # Notices without a sender are not glued to the message above them.
+    assert "changed the time" not in doc.content
+
+
+def test_dated_notices_are_not_messages(utc_time) -> None:
+    messages = _parse_messages(
+        '15/01/2024, 10:30 - Alice created group "Trip"\n'
+        "15/01/2024, 10:31 - Alice added Bob\n"
+        "15/01/2024, 10:32 - Bob: Hi\n"
+    )
+
+    assert [(m.sender, m.text) for m in messages] == [("Bob", "Hi")]
+
+
+# ---------------------------------------------------------------------------
+# Day/month order, chosen once per file
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("export", "expected"),
+    [
+        pytest.param(
+            # Old code read each line on its own: 1/5 as 5 January, 13/5 as 13 May.
+            "1/5/24, 10:00 AM - Alice: Hi\n13/5/24, 10:00 AM - Bob: Hi\n",
+            [(2024, 5, 1), (2024, 5, 13)],
+            id="a-day-above-12-makes-the-whole-file-day-first",
+        ),
+        pytest.param(
+            "5/1/24, 10:00 - Alice: Hi\n5/13/24, 10:00 - Bob: Hi\n",
+            [(2024, 5, 1), (2024, 5, 13)],
+            id="a-day-above-12-makes-the-whole-file-month-first",
+        ),
+        pytest.param(
+            "2/1/24, 10:00 AM - Alice: Hi\n1/2/24, 10:00 AM - Bob: Hi\n",
+            [(2024, 1, 2), (2024, 2, 1)],
+            id="ambiguous-day-first-keeps-date-order",
+        ),
+        pytest.param(
+            "1/2/24, 10:00 - Alice: Hi\n2/1/24, 10:00 - Bob: Hi\n",
+            [(2024, 1, 2), (2024, 2, 1)],
+            id="ambiguous-month-first-keeps-date-order",
+        ),
+        pytest.param(
+            "1/5/24, 10:00 AM - Alice: Hi\n",
+            [(2024, 1, 5)],
+            id="ambiguous-12-hour-slashes-are-month-first",
+        ),
+        pytest.param(
+            "[1/5/24, 10:00:00\u202fAM] Alice: Hi\n",
+            [(2024, 1, 5)],
+            id="ambiguous-12-hour-iphone-is-month-first",
+        ),
+        pytest.param(
+            "1/5/24, 10:00 - Alice: Hi\n",
+            [(2024, 5, 1)],
+            id="ambiguous-24-hour-is-day-first",
+        ),
+        pytest.param(
+            "1.5.24, 10:00 AM - Alice: Hi\n",
+            [(2024, 5, 1)],
+            id="ambiguous-dotted-is-day-first",
+        ),
+        pytest.param(
+            "2024/1/5, 10:00 - Alice: Hi\n",
+            [(2024, 1, 5)],
+            id="year-first",
+        ),
+    ],
+)
+def test_day_month_order_is_chosen_per_file(
+    utc_time, export: str, expected: list[tuple[int, int, int]]
+) -> None:
+    messages = _parse_messages(export)
+
+    assert [m.timestamp.timetuple()[:3] for m in messages if m.timestamp] == expected
+
+
+def test_impossible_time_keeps_the_message_with_its_written_stamp(
+    tmp_path: Path,
+) -> None:
+    _write_chat(tmp_path, "Chat.txt", "1/15/24, 13:30 PM - Alice: Hi\n")
+
+    [doc] = WhatsAppConnector(export_path=str(tmp_path)).sync()
+
+    assert doc.content == "[1/15/24, 13:30 PM] Alice: Hi"

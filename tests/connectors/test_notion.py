@@ -511,3 +511,83 @@ def test_http_search_does_not_filter_out_databases(respx_mock):
 
     assert "filter" not in json.loads(route.calls[0].request.content)
     assert route.calls[0].request.headers["Notion-Version"] == "2022-06-28"
+
+
+# ---------------------------------------------------------------------------
+# handle_callback checks the secret with GET /v1/users/me before saving it
+# (regression: a pasted secret was saved unchecked)
+# ---------------------------------------------------------------------------
+
+_USERS_ME = "https://api.notion.com/v1/users/me"
+
+
+def test_handle_callback_checks_secret_then_saves_it_owner_only(
+    respx_mock, connector
+) -> None:
+    import stat
+
+    route = respx_mock.get(_USERS_ME).respond(
+        200, json={"object": "user", "id": "bot-1", "type": "bot", "bot": {}}
+    )
+
+    connector.handle_callback("  ntn_valid_secret \n")
+
+    request = route.calls[0].request
+    assert request.headers["Authorization"] == "Bearer ntn_valid_secret"
+    assert request.headers["Notion-Version"] == "2022-06-28"
+    path = Path(connector._credentials_path)
+    assert json.loads(path.read_text(encoding="utf-8")) == {"token": "ntn_valid_secret"}
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert connector.is_connected() is True
+
+
+@pytest.mark.parametrize(
+    ("status", "code", "message"),
+    [
+        (401, "unauthorized", "rejected the integration secret"),
+        (403, "restricted_resource", "Read content capability"),
+        (429, "rate_limited", "rate limiting"),
+        (502, "bad_gateway", "HTTP 502"),
+    ],
+)
+def test_handle_callback_refused_secret_keeps_the_saved_one(
+    respx_mock, connector, status: int, code: str, message: str
+) -> None:
+    from alp.connectors.notion import NotionTokenError
+
+    path = Path(connector._credentials_path)
+    path.write_text(json.dumps({"token": "ntn_working"}), encoding="utf-8")
+    respx_mock.get(_USERS_ME).respond(
+        status,
+        json={"object": "error", "status": status, "code": code, "message": "x"},
+    )
+
+    with pytest.raises(NotionTokenError, match=message) as info:
+        connector.handle_callback("ntn_revoked_secret")
+
+    assert "ntn_revoked_secret" not in str(info.value)
+    assert json.loads(path.read_text(encoding="utf-8")) == {"token": "ntn_working"}
+
+
+def test_handle_callback_network_error_saves_nothing(respx_mock, connector) -> None:
+    from alp.connectors.notion import NotionTokenError
+
+    respx_mock.get(_USERS_ME).mock(side_effect=httpx.ConnectError("refused"))
+
+    with pytest.raises(NotionTokenError, match="Could not reach Notion") as info:
+        connector.handle_callback("ntn_secret")
+
+    assert "ntn_secret" not in str(info.value)
+    assert not Path(connector._credentials_path).exists()
+
+
+def test_handle_callback_rejects_empty_secret_without_network(
+    respx_mock, connector
+) -> None:
+    from alp.connectors.notion import NotionTokenError
+
+    with pytest.raises(NotionTokenError, match="secret is required"):
+        connector.handle_callback("   ")
+
+    assert not respx_mock.calls
+    assert not Path(connector._credentials_path).exists()

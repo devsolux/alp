@@ -16,6 +16,7 @@ specific to Claude Code.
 | `rust-workspace` | Rust crates in `rust/` and the PyO3 `alp_rust` bridge: refactors, Clippy fixes, MSRV 1.100 |
 | `dependency-and-runtime-standards` | Adding, upgrading or removing dependencies; editing manifests, toolchain pins, Dockerfiles, CI or installer version checks |
 | `frontend-react` | React 19, TypeScript, Vite, Tailwind 4 and vitest work in `frontend/src` |
+| `data-connectors` | Adding, updating or upgrading the Data Sources connectors in `src/alp/connectors/` (auth, sync, API changes, tests) |
 
 ### Project subagents (`.claude/agents/`)
 
@@ -25,6 +26,7 @@ specific to Claude Code.
 | `tauri-desktop-engineer` | The task touches desktop commands, permissions, packaging or the updater |
 | `frontend-engineer` | A UI feature or fix in `frontend/src` needs implementing and testing |
 | `apple-design-reviewer` | You want a read-only HIG, accessibility and craft review of UI code or screenshots |
+| `connector-engineer` | A connector needs a fix, an upstream API upgrade or a new data source |
 
 Subagents start without this conversation. Give each one the goal, the files involved and
 what you have already ruled out.

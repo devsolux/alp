@@ -13,15 +13,14 @@ from typing import Any
 
 import httpx
 
-from alp.connectors._stubs import BaseConnector, Document, SyncStatus
-from alp.connectors.google_auth import call_with_refresh
+from alp.connectors._stubs import BaseConnector, Document, SyncStatus, to_utc
+from alp.connectors.google_auth import call_with_refresh, exchange_google_code
 from alp.connectors.oauth import (
     GOOGLE_ALL_SCOPES,
     build_google_auth_url,
     delete_tokens,
     load_tokens,
     resolve_google_credentials,
-    save_tokens,
 )
 from alp.core.config import DEFAULT_CONFIG_DIR
 from alp.core.registry import ConnectorRegistry
@@ -32,7 +31,6 @@ from alp.tools._stubs import ToolSpec
 # ---------------------------------------------------------------------------
 
 _GCAL_API_BASE = "https://www.googleapis.com/calendar/v3"
-_GCAL_SCOPE = "https://www.googleapis.com/auth/calendar.readonly"
 _DEFAULT_CREDENTIALS_PATH = str(DEFAULT_CONFIG_DIR / "connectors" / "gcalendar.json")
 
 # ---------------------------------------------------------------------------
@@ -273,7 +271,12 @@ class GCalendarConnector(BaseConnector):
         delete_tokens(self._credentials_path)
 
     def auth_url(self) -> str:
-        """Return a Google OAuth consent URL requesting ``calendar.readonly`` scope."""
+        """Return a Google OAuth consent URL for all of ``GOOGLE_ALL_SCOPES``.
+
+        One consent covers every Google connector. Calendar needs the full
+        ``calendar`` scope (not ``calendar.readonly``) to accept and decline
+        events.
+        """
         tokens = load_tokens(self._credentials_path)
         client_id = ""
         if tokens:
@@ -286,39 +289,21 @@ class GCalendarConnector(BaseConnector):
         )
 
     def handle_callback(self, code: str) -> None:
-        """Handle the OAuth callback.
+        """Exchange a Google authorization code for tokens and save them.
 
-        If *code* looks like a ``client_id:client_secret`` pair (containing
-        ``.apps.googleusercontent.com``), persist the client credentials only.
-        The browser consent + code→token exchange is owned by the in-process
-        server flow (``/v1/connectors/{id}/oauth/start`` → ``/oauth/callback``),
-        which writes the real ``access_token`` to every Google credential file.
-
-        The previous daemon-thread browser flow (its own ``localhost:8789``
-        callback server) failed silently in the bundled desktop context and is
-        intentionally removed here (issue #512).
-
-        Any other *code* is treated as a raw token / auth code.
+        The code must come from a consent page that redirected to the CLI
+        callback (``http://127.0.0.1:8789/callback``); see
+        :func:`~alp.connectors.google_auth.exchange_google_code`. The
+        connector never opens a browser or runs its own callback server: that
+        cannot complete inside the bundled desktop app (issue #512).
         """
-        code = code.strip()
-        if ":" in code and ".apps.googleusercontent.com" in code:
-            client_id, client_secret = code.split(":", 1)
-            save_tokens(
-                self._credentials_path,
-                {
-                    "client_id": client_id.strip(),
-                    "client_secret": client_secret.strip(),
-                },
-            )
-        else:
-            # Raw token or auth code
-            save_tokens(self._credentials_path, {"access_token": code})
+        exchange_google_code(self.connector_id, code, self._credentials_path)
 
     def sync(
         self,
         *,
         since: datetime | None = None,
-        cursor: str | None = None,
+        cursor: str | None = None,  # noqa: ARG002
     ) -> Iterator[Document]:
         """Yield :class:`Document` objects for Google Calendar events.
 
@@ -331,7 +316,8 @@ class GCalendarConnector(BaseConnector):
             Only return events starting after this datetime.  Defaults to
             24 hours ago when ``None``.
         cursor:
-            ``nextPageToken`` from a previous sync to resume pagination.
+            Ignored. A page token belongs to a single calendar, so every sync
+            starts from *since* and reports no cursor.
         """
         tokens = load_tokens(self._credentials_path)
         if not tokens:
@@ -350,7 +336,7 @@ class GCalendarConnector(BaseConnector):
         # Default to 24 hours ago so we don't dump the entire calendar history
         if since is None:
             since = datetime.now() - timedelta(days=1)
-        time_min = since.strftime("%Y-%m-%dT%H:%M:%SZ")
+        time_min = to_utc(since).strftime("%Y-%m-%dT%H:%M:%SZ")
 
         synced = 0
 
@@ -359,7 +345,7 @@ class GCalendarConnector(BaseConnector):
             if not calendar_id:
                 continue
 
-            page_token: str | None = cursor
+            page_token: str | None = None
 
             while True:
                 try:
@@ -419,10 +405,8 @@ class GCalendarConnector(BaseConnector):
 
                 next_page: str | None = events_resp.get("nextPageToken")
                 if not next_page:
-                    self._last_cursor = None
                     break
                 page_token = next_page
-                self._last_cursor = next_page
 
         self._items_synced = synced
         self._last_sync = datetime.now()

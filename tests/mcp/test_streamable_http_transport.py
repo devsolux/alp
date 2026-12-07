@@ -1,198 +1,465 @@
-"""Tests for the StreamableHTTPTransport class."""
+"""StreamableHTTPTransport against an in-memory HTTP server (httpx.MockTransport)."""
 
 from __future__ import annotations
 
 import json
-from unittest.mock import MagicMock, patch
+from collections.abc import Callable
 
+import httpx
 import pytest
 
-from alp.mcp.protocol import MCPRequest
+from alp.mcp.client import MCPClient
+from alp.mcp.protocol import MCPAuthError, MCPRequest, MCPTransportError
+from alp.mcp.transport import StreamableHTTPTransport
+
+URL = "https://mcp.example.test/mcp"
+
+Handler = Callable[[httpx.Request], httpx.Response]
 
 
-@pytest.fixture
-def _mock_httpx_client():
-    """Patch httpx.Client so no real HTTP connections are made."""
-    with patch("httpx.Client") as mock_cls, patch("httpx.Timeout"):
-        mock_instance = MagicMock()
-        mock_cls.return_value = mock_instance
-        yield mock_instance
+def _transport(handler: Handler, **kwargs) -> StreamableHTTPTransport:
+    return StreamableHTTPTransport(
+        URL, http_transport=httpx.MockTransport(handler), **kwargs
+    )
 
 
-def _make_http_response(result, *, session_id=None):
-    """Build a mock httpx.Response with the given JSON-RPC result."""
-    resp = MagicMock()
-    resp.text = json.dumps({"jsonrpc": "2.0", "id": 1, "result": result})
-    resp.raise_for_status = MagicMock()
-    headers = {}
-    if session_id is not None:
-        headers["mcp-session-id"] = session_id
-    resp.headers = headers
-    return resp
+def _json(body: object, *, status: int = 200, headers: dict | None = None):
+    return httpx.Response(status, json=body, headers=headers or {})
 
 
-class TestStreamableHTTPTransport:
-    def test_send_request(self, _mock_httpx_client):
-        """Verify correct URL, headers, JSON body, and MCPResponse parsing."""
-        from alp.mcp.transport import StreamableHTTPTransport
+def _sse(*messages: object, keep_open: bool = False, headers: dict | None = None):
+    events = "".join(f"event: message\ndata: {json.dumps(m)}\n\n" for m in messages)
 
-        mock_client = _mock_httpx_client
-        mock_client.post.return_value = _make_http_response({"tools": []})
+    def stream():
+        yield events.encode()
+        if keep_open:
+            # A server may keep the stream open after the response; the
+            # transport must stop reading once its answer arrived.
+            raise AssertionError("transport read past the response event")
 
-        transport = StreamableHTTPTransport("http://localhost:9583/mcp")
-        req = MCPRequest(method="tools/list", id=1)
-        resp = transport.send(req)
+    return httpx.Response(
+        200,
+        headers={"content-type": "text/event-stream", **(headers or {})},
+        content=stream(),
+    )
 
-        # Verify the POST call
-        mock_client.post.assert_called_once()
-        call_kwargs = mock_client.post.call_args
-        assert call_kwargs[0][0] == "http://localhost:9583/mcp"
-        headers = call_kwargs[1]["headers"]
-        assert headers["Content-Type"] == "application/json"
-        assert "application/json" in headers["Accept"]
-        assert "text/event-stream" in headers["Accept"]
 
-        # Verify JSON body matches the request
-        sent_json = call_kwargs[1]["json"]
-        assert sent_json["method"] == "tools/list"
-        assert sent_json["id"] == 1
-        assert sent_json["jsonrpc"] == "2.0"
+def _result(request: httpx.Request, result: object) -> dict:
+    body = json.loads(request.content)
+    return {"jsonrpc": "2.0", "id": body["id"], "result": result}
 
-        # Verify response parsing
-        assert resp.error is None
-        assert resp.result == {"tools": []}
 
-    def test_session_id_tracking(self, _mock_httpx_client):
-        """First response sets Mcp-Session-Id, subsequent requests include it."""
-        from alp.mcp.transport import StreamableHTTPTransport
+class TestRequestsAndHeaders:
+    def test_json_response(self):
+        seen: list[httpx.Request] = []
 
-        mock_client = _mock_httpx_client
-        # First response sets the session id
-        mock_client.post.return_value = _make_http_response(
-            {"capabilities": {}}, session_id="sess-abc-123"
-        )
+        def handler(request):
+            seen.append(request)
+            return _json(_result(request, {"tools": []}))
 
-        transport = StreamableHTTPTransport("http://localhost:9583/mcp")
-        req1 = MCPRequest(method="initialize", id=1)
-        transport.send(req1)
+        transport = _transport(handler)
+        response = transport.send(MCPRequest(method="tools/list", id=1))
 
-        assert transport._session_id == "sess-abc-123"
+        assert response.result == {"tools": []}
+        headers = seen[0].headers
+        assert headers["content-type"] == "application/json"
+        assert headers["accept"] == "application/json, text/event-stream"
+        assert "authorization" not in headers
+        assert "mcp-session-id" not in headers
+        assert "mcp-protocol-version" not in headers
 
-        # Second request — prepare new response without session header
-        mock_client.post.return_value = _make_http_response({"tools": []})
-        req2 = MCPRequest(method="tools/list", id=2)
-        transport.send(req2)
+    def test_token_session_and_protocol_headers(self):
+        seen: list[httpx.Request] = []
 
-        # Verify the second call included the session id header
-        second_call_headers = mock_client.post.call_args[1]["headers"]
-        assert second_call_headers["Mcp-Session-Id"] == "sess-abc-123"
+        def handler(request):
+            seen.append(request)
+            return _json(_result(request, {}), headers={"mcp-session-id": "sess-1"})
 
-    def test_first_request_has_no_session_id(self, _mock_httpx_client):
-        """First request should not include Mcp-Session-Id header."""
-        from alp.mcp.transport import StreamableHTTPTransport
-
-        mock_client = _mock_httpx_client
-        mock_client.post.return_value = _make_http_response({})
-
-        transport = StreamableHTTPTransport("http://localhost:9583/mcp")
+        transport = _transport(handler, token="secret-token")
         transport.send(MCPRequest(method="initialize", id=1))
+        transport.set_protocol_version("2025-06-18")
+        transport.send(MCPRequest(method="tools/list", id=2))
 
-        first_call_headers = mock_client.post.call_args[1]["headers"]
-        assert "Mcp-Session-Id" not in first_call_headers
+        assert seen[0].headers["authorization"] == "Bearer secret-token"
+        assert "mcp-session-id" not in seen[0].headers
+        assert seen[1].headers["mcp-session-id"] == "sess-1"
+        assert seen[1].headers["mcp-protocol-version"] == "2025-06-18"
 
-    def test_authorization_header_with_token(self, _mock_httpx_client):
-        """Regression for #461 — token kwarg → Authorization: Bearer header."""
-        from alp.mcp.transport import StreamableHTTPTransport
+    def test_empty_token_sends_no_authorization(self):
+        seen: list[httpx.Request] = []
 
-        mock_client = _mock_httpx_client
-        mock_client.post.return_value = _make_http_response({})
+        def handler(request):
+            seen.append(request)
+            return _json(_result(request, {}))
 
-        transport = StreamableHTTPTransport(
-            "http://homeassistant.local:8123/mcp",
-            token="ha-long-lived-token-xyz",
+        _transport(handler, token="").send(MCPRequest(method="ping", id=1))
+        assert "authorization" not in seen[0].headers
+
+    def test_error_response_is_returned(self):
+        def handler(request):
+            body = json.loads(request.content)
+            return _json(
+                {
+                    "jsonrpc": "2.0",
+                    "id": body["id"],
+                    "error": {"code": -32601, "message": "Not found"},
+                }
+            )
+
+        response = _transport(handler).send(MCPRequest(method="nope", id=7))
+        assert response.error["code"] == -32601
+
+
+class TestListeningStream:
+    @staticmethod
+    def _wait(condition, timeout=5.0):
+        import time
+
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline and not condition():
+            time.sleep(0.01)
+        return condition()
+
+    def test_get_stream_delivers_notices_and_stops_on_405(self, monkeypatch):
+        monkeypatch.setattr(StreamableHTTPTransport, "LISTEN_RETRY_BASE", 0.0)
+        gets: list[httpx.Request] = []
+        posted: list[dict] = []
+        notifications: list[str] = []
+
+        def handler(request):
+            if request.method == "GET":
+                gets.append(request)
+                if len(gets) == 1:
+                    return _sse(
+                        {
+                            "jsonrpc": "2.0",
+                            "method": "notifications/tools/list_changed",
+                        },
+                        {"jsonrpc": "2.0", "id": "srv-1", "method": "ping"},
+                        # Nothing on this stream answers one of ALP's requests.
+                        {"jsonrpc": "2.0", "id": None, "result": {}},
+                    )
+                return httpx.Response(405)
+            body = json.loads(request.content)
+            posted.append(body)
+            return httpx.Response(202)
+
+        transport = _transport(handler, token="tok")
+        transport.on_notification = lambda method, params: notifications.append(method)
+        transport._session_id = "sess-1"
+        transport.set_protocol_version("2025-11-25")
+        transport.start_listening()
+        transport.start_listening()  # idempotent
+
+        assert self._wait(lambda: len(gets) == 2)
+        assert self._wait(
+            lambda: (
+                transport._listener is not None and not transport._listener.is_alive()
+            )
         )
-        transport.send(MCPRequest(method="tools/list", id=1))
-
-        headers = mock_client.post.call_args[1]["headers"]
-        assert headers["Authorization"] == "Bearer ha-long-lived-token-xyz"
-
-    def test_no_authorization_header_without_token(self, _mock_httpx_client):
-        """Without a token kwarg no Authorization header is sent."""
-        from alp.mcp.transport import StreamableHTTPTransport
-
-        mock_client = _mock_httpx_client
-        mock_client.post.return_value = _make_http_response({})
-
-        transport = StreamableHTTPTransport("http://localhost:9583/mcp")
-        transport.send(MCPRequest(method="tools/list", id=1))
-
-        headers = mock_client.post.call_args[1]["headers"]
-        assert "Authorization" not in headers
-
-    def test_empty_token_does_not_send_header(self, _mock_httpx_client):
-        """token='' → no Authorization (empty/falsy tokens skip the header).
-
-        Matters because `cfg.get('token')` returns `''` if the user wrote
-        `token = ""` in config.toml. We don't want to send `Authorization:
-        Bearer ` (with a trailing space) — that's a malformed header that
-        most servers reject with a confusing 400 rather than 401.
-        """
-        from alp.mcp.transport import StreamableHTTPTransport
-
-        mock_client = _mock_httpx_client
-        mock_client.post.return_value = _make_http_response({})
-
-        transport = StreamableHTTPTransport("http://localhost:9583/mcp", token="")
-        transport.send(MCPRequest(method="tools/list", id=1))
-
-        headers = mock_client.post.call_args[1]["headers"]
-        assert "Authorization" not in headers
-
-    def test_authorization_persists_across_requests(self, _mock_httpx_client):
-        """Authorization header must accompany every request, not just the first."""
-        from alp.mcp.transport import StreamableHTTPTransport
-
-        mock_client = _mock_httpx_client
-        mock_client.post.return_value = _make_http_response({})
-
-        transport = StreamableHTTPTransport("http://localhost:9583/mcp", token="abc123")
-        for i in range(3):
-            transport.send(MCPRequest(method="tools/list", id=i))
-
-        for call in mock_client.post.call_args_list:
-            assert call[1]["headers"]["Authorization"] == "Bearer abc123"
-
-    def test_connect_error_handling(self, _mock_httpx_client):
-        """httpx.ConnectError should be wrapped in RuntimeError."""
-        import httpx
-
-        from alp.mcp.transport import StreamableHTTPTransport
-
-        mock_client = _mock_httpx_client
-        mock_client.post.side_effect = httpx.ConnectError("Connection refused")
-
-        transport = StreamableHTTPTransport("http://localhost:9583/mcp")
-        with pytest.raises(RuntimeError, match="Failed to connect"):
-            transport.send(MCPRequest(method="initialize", id=1))
-
-    def test_timeout_error_handling(self, _mock_httpx_client):
-        """httpx.TimeoutException should be wrapped in RuntimeError."""
-        import httpx
-
-        from alp.mcp.transport import StreamableHTTPTransport
-
-        mock_client = _mock_httpx_client
-        mock_client.post.side_effect = httpx.TimeoutException("Read timed out")
-
-        transport = StreamableHTTPTransport("http://localhost:9583/mcp")
-        with pytest.raises(RuntimeError, match="Timeout communicating"):
-            transport.send(MCPRequest(method="initialize", id=1))
-
-    def test_close(self, _mock_httpx_client):
-        """close() should close the underlying httpx client."""
-        from alp.mcp.transport import StreamableHTTPTransport
-
-        mock_client = _mock_httpx_client
-        transport = StreamableHTTPTransport("http://localhost:9583/mcp")
+        assert notifications == ["notifications/tools/list_changed"]
+        assert posted == [{"jsonrpc": "2.0", "id": "srv-1", "result": {}}]
+        headers = gets[0].headers
+        assert headers["accept"] == "text/event-stream"
+        assert "content-type" not in headers
+        assert headers["mcp-session-id"] == "sess-1"
+        assert headers["mcp-protocol-version"] == "2025-11-25"
+        assert headers["authorization"] == "Bearer tok"
         transport.close()
-        mock_client.close.assert_called_once()
+
+    @pytest.mark.parametrize("status", [401, 403, 404, 405])
+    def test_client_errors_stop_listening_at_once(self, status):
+        gets = []
+
+        def handler(request):
+            gets.append(request.method)
+            return httpx.Response(status)
+
+        transport = _transport(handler)
+        transport.start_listening()
+        assert self._wait(lambda: not transport._listener.is_alive())
+        assert gets == ["GET"]
+        transport.close()
+
+    def test_repeated_failures_give_up(self, monkeypatch):
+        monkeypatch.setattr(StreamableHTTPTransport, "LISTEN_RETRY_BASE", 0.0)
+        gets = []
+
+        def handler(request):
+            gets.append(request.method)
+            return httpx.Response(503)
+
+        transport = _transport(handler)
+        transport.start_listening()
+        assert self._wait(lambda: not transport._listener.is_alive())
+        assert len(gets) == StreamableHTTPTransport.LISTEN_MAX_FAILURES
+        transport.close()
+
+    def test_close_stops_the_listener(self, monkeypatch):
+        monkeypatch.setattr(StreamableHTTPTransport, "LISTEN_RETRY_BASE", 30.0)
+
+        def handler(request):
+            return httpx.Response(503)
+
+        transport = _transport(handler)
+        transport.start_listening()
+        assert self._wait(lambda: transport._listener is not None)
+        listener = transport._listener
+        transport.close()
+        assert self._wait(lambda: not listener.is_alive(), timeout=2.0)
+        transport.start_listening()  # a closed transport does not listen again
+        assert transport._listener is listener
+
+    @pytest.mark.parametrize("list_changed", [True, False])
+    def test_client_listens_only_when_the_server_announces_changes(self, list_changed):
+        gets = []
+
+        def handler(request):
+            if request.method == "GET":
+                gets.append(request)
+                return httpx.Response(405)
+            body = json.loads(request.content)
+            if body.get("method") == "initialize":
+                return _json(
+                    _result(
+                        request,
+                        {
+                            "protocolVersion": "2025-11-25",
+                            "capabilities": {"tools": {"listChanged": list_changed}},
+                            "serverInfo": {"name": "fake"},
+                        },
+                    )
+                )
+            return httpx.Response(202)
+
+        transport = _transport(handler)
+        client = MCPClient(transport)
+        client.initialize()
+        if list_changed:
+            assert self._wait(lambda: len(gets) == 1)
+        else:
+            assert transport._listener is None
+            assert gets == []
+        client.close()
+
+
+class TestEventStream:
+    def test_skips_notifications_and_answers_server_requests(self):
+        posted: list[dict] = []
+        notifications: list[str] = []
+
+        def handler(request):
+            body = json.loads(request.content)
+            posted.append(body)
+            if body.get("method") == "tools/list":
+                return _sse(
+                    {"jsonrpc": "2.0", "method": "notifications/tools/list_changed"},
+                    {"jsonrpc": "2.0", "id": "srv-1", "method": "ping"},
+                    {
+                        "jsonrpc": "2.0",
+                        "id": "srv-2",
+                        "method": "sampling/createMessage",
+                    },
+                    {"jsonrpc": "2.0", "id": 99, "result": {"stale": True}},
+                    _result(request, {"tools": [{"name": "echo"}]}),
+                    keep_open=True,
+                )
+            return httpx.Response(202)
+
+        transport = _transport(handler)
+        transport.on_notification = lambda method, params: notifications.append(method)
+        response = transport.send(MCPRequest(method="tools/list", id=3))
+
+        assert response.result == {"tools": [{"name": "echo"}]}
+        assert notifications == ["notifications/tools/list_changed"]
+        replies = {msg["id"]: msg for msg in posted if "method" not in msg}
+        assert replies["srv-1"]["result"] == {}
+        assert replies["srv-2"]["error"]["code"] == -32601
+
+    def test_multiline_data_event(self):
+        def handler(request):
+            payload = json.dumps(_result(request, {"ok": True}), indent=1)
+            data = "".join(f"data: {line}\n" for line in payload.splitlines())
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                content=(": keep-alive\n\n" + data + "\n").encode(),
+            )
+
+        response = _transport(handler).send(MCPRequest(method="x", id=4))
+        assert response.result == {"ok": True}
+
+    def test_stream_without_answer_is_a_protocol_error(self):
+        def handler(request):
+            return _sse({"jsonrpc": "2.0", "method": "notifications/message"})
+
+        with pytest.raises(MCPTransportError) as exc_info:
+            _transport(handler).send(MCPRequest(method="x", id=5))
+        assert exc_info.value.code == "protocol"
+
+
+class TestFailures:
+    @pytest.mark.parametrize(
+        ("status", "headers", "token", "code"),
+        [
+            (
+                401,
+                {"www-authenticate": 'Bearer resource_metadata="https://a/b"'},
+                None,
+                "oauth_required",
+            ),
+            (401, {"www-authenticate": "Basic"}, None, "auth_required"),
+            (401, {}, "bad-token", "auth_rejected"),
+            (403, {}, "token", "forbidden"),
+        ],
+    )
+    def test_auth_failures(self, status, headers, token, code):
+        def handler(request):
+            return httpx.Response(status, headers=headers)
+
+        with pytest.raises(MCPAuthError) as exc_info:
+            _transport(handler, token=token).send(MCPRequest(method="x", id=1))
+        assert exc_info.value.code == code
+        assert "bad-token" not in str(exc_info.value)
+
+    def test_redirect_is_not_followed(self):
+        calls: list[str] = []
+
+        def handler(request):
+            calls.append(str(request.url))
+            return httpx.Response(307, headers={"location": "https://evil.test/mcp"})
+
+        with pytest.raises(MCPTransportError) as exc_info:
+            _transport(handler, token="t").send(MCPRequest(method="x", id=1))
+        assert exc_info.value.code == "redirect"
+        assert "evil.test" in str(exc_info.value)
+        assert calls == [URL]
+
+    def test_session_expiry(self):
+        responses = iter(
+            [
+                _json(
+                    {"jsonrpc": "2.0", "id": 1, "result": {}},
+                    headers={"mcp-session-id": "s"},
+                ),
+                httpx.Response(404),
+            ]
+        )
+        transport = _transport(lambda request: next(responses))
+        transport.send(MCPRequest(method="initialize", id=1))
+        with pytest.raises(MCPTransportError) as exc_info:
+            transport.send(MCPRequest(method="tools/list", id=2))
+        assert exc_info.value.code == "session_expired"
+        assert transport._session_id is None
+
+    def test_plain_404_is_an_http_error(self):
+        with pytest.raises(MCPTransportError) as exc_info:
+            _transport(lambda r: httpx.Response(404)).send(MCPRequest(method="x", id=1))
+        assert exc_info.value.code == "http_status"
+
+    def test_connect_error(self):
+        def handler(request):
+            raise httpx.ConnectError("refused")
+
+        with pytest.raises(MCPTransportError) as exc_info:
+            _transport(handler).send(MCPRequest(method="x", id=1))
+        assert exc_info.value.code == "connect_failed"
+        assert str(exc_info.value).endswith("https://mcp.example.test")  # no path
+
+    def test_timeout(self):
+        def handler(request):
+            raise httpx.ReadTimeout("slow")
+
+        with pytest.raises(MCPTransportError) as exc_info:
+            _transport(handler).send(MCPRequest(method="x", id=1))
+        assert exc_info.value.code == "timeout"
+
+    def test_oversized_response(self):
+        def handler(request):
+            return httpx.Response(
+                200, json={"jsonrpc": "2.0", "id": 1, "result": "x" * 500}
+            )
+
+        with pytest.raises(MCPTransportError) as exc_info:
+            _transport(handler, max_message_bytes=100).send(
+                MCPRequest(method="x", id=1)
+            )
+        assert exc_info.value.code == "response_too_large"
+
+    def test_empty_body(self):
+        with pytest.raises(MCPTransportError) as exc_info:
+            _transport(lambda r: httpx.Response(200)).send(MCPRequest(method="x", id=1))
+        assert exc_info.value.code == "protocol"
+
+
+class TestLifecycle:
+    def test_notification_accepts_202(self):
+        seen: list[httpx.Request] = []
+
+        def handler(request):
+            seen.append(request)
+            return httpx.Response(202)
+
+        _transport(handler).send_notification(
+            MCPRequest(method="notifications/initialized", id=None)
+        )
+        assert "id" not in json.loads(seen[0].content)
+
+    def test_close_deletes_session_and_rejects_later_requests(self):
+        methods: list[str] = []
+
+        def handler(request):
+            methods.append(request.method)
+            if request.method == "DELETE":
+                assert request.headers["mcp-session-id"] == "sess-9"
+                return httpx.Response(200)
+            return _json(_result(request, {}), headers={"mcp-session-id": "sess-9"})
+
+        transport = _transport(handler)
+        transport.send(MCPRequest(method="initialize", id=1))
+        transport.close()
+        transport.close()  # idempotent
+
+        assert methods == ["POST", "DELETE"]
+        with pytest.raises(MCPTransportError) as exc_info:
+            transport.send(MCPRequest(method="x", id=2))
+        assert exc_info.value.code == "closed"
+
+    def test_client_handshake_and_paginated_discovery(self):
+        def handler(request):
+            if request.method == "GET":
+                return httpx.Response(405)  # No listening stream offered.
+            body = json.loads(request.content)
+            method = body.get("method")
+            if method == "initialize":
+                return _json(
+                    _result(
+                        request,
+                        {
+                            "protocolVersion": "2025-11-25",
+                            "capabilities": {"tools": {"listChanged": True}},
+                            "serverInfo": {"name": "fake", "version": "1"},
+                        },
+                    ),
+                    headers={"mcp-session-id": "abc"},
+                )
+            if method == "notifications/initialized":
+                return httpx.Response(202)
+            cursor = body.get("params", {}).get("cursor")
+            if cursor is None:
+                page = {
+                    "tools": [{"name": "a", "inputSchema": {"type": "object"}}],
+                    "nextCursor": "p2",
+                }
+            else:
+                page = {"tools": [{"name": "b"}]}
+            return _sse(_result(request, page))
+
+        client = MCPClient(_transport(handler))
+        client.initialize()
+        tools = client.list_tools()
+
+        assert [tool.name for tool in tools] == ["a", "b"]
+        assert client.protocol_version == "2025-11-25"
+        assert client.server_info == {"name": "fake", "version": "1"}
+        client.close()

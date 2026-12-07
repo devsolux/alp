@@ -16,6 +16,7 @@ Typical usage::
 
 from __future__ import annotations
 
+import logging
 import sqlite3
 import threading
 from datetime import UTC, datetime
@@ -41,6 +42,18 @@ CREATE TABLE IF NOT EXISTS sync_state (
 """
 
 _BATCH_SIZE = 100
+
+logger = logging.getLogger(__name__)
+
+
+def _reported_cursor(connector: BaseConnector) -> str | None:
+    """Return the resume position the connector reports, if any."""
+    try:
+        cursor = connector.sync_status().cursor
+    except Exception:  # noqa: BLE001 - a status bug must not fail the sync
+        logger.debug("sync_status() failed for %s", connector.connector_id)
+        return None
+    return cursor if isinstance(cursor, str) and cursor else None
 
 
 class SyncEngine:
@@ -95,6 +108,17 @@ class SyncEngine:
         batched in groups of 100 before being handed to the pipeline; a
         checkpoint is saved after every batch and once more at the end.
 
+        The cursor saved is the one the connector reports in
+        ``sync_status().cursor``: after each ingested batch (every document
+        yielded so far is stored, so resuming there loses nothing) and when the
+        sync completes. A connector that reports ``None`` on completion starts
+        the next sync from ``since``; one that reports a change cursor (Dropbox)
+        continues from it. ``reset_sync_cursor()`` runs first, so a cursor left
+        over from an earlier run on the same instance is never saved. A run
+        that resumed from a saved cursor and failed before yielding anything
+        drops that cursor, so an expired page token cannot block every later
+        sync.
+
         On error the checkpoint is updated with the error message and the
         exception is re-raised so callers can handle it.
         """
@@ -118,9 +142,14 @@ class SyncEngine:
         sync_started_at = datetime.now(tz=UTC).isoformat()
 
         items_ingested = 0
+        docs_seen = 0
         current_cursor: str | None = prior_cursor
 
         try:
+            # The router keeps connector instances across runs and across a
+            # disconnect, so the cursor an earlier run reported is still set
+            # until this run reaches its first page boundary.
+            connector.reset_sync_cursor()
             doc_iter = connector.sync(since=since, cursor=prior_cursor)
 
             batch = []
@@ -128,10 +157,12 @@ class SyncEngine:
                 if cancel_event is not None and cancel_event.is_set():
                     break
                 batch.append(doc)
+                docs_seen += 1
 
                 if len(batch) >= _BATCH_SIZE:
                     items_ingested += self._pipeline.ingest(batch)
                     batch = []
+                    current_cursor = _reported_cursor(connector) or current_cursor
                     # Progress checkpoint: track cursor/items so a later
                     # retry can resume from here, but must NOT advance
                     # last_sync -- this sync hasn't completed yet, and
@@ -149,6 +180,8 @@ class SyncEngine:
                 items_ingested += self._pipeline.ingest(batch)
 
         except Exception as exc:
+            if docs_seen == 0 and prior_cursor is not None:
+                current_cursor = None
             self._save_checkpoint(
                 connector_id,
                 prior_items + items_ingested,
@@ -171,11 +204,12 @@ class SyncEngine:
             return items_ingested
 
         # Final checkpoint on successful completion — clear any previous
-        # error and advance the watermark to when this sync started.
+        # error, advance the watermark to when this sync started and keep the
+        # cursor the connector reports now (None once pagination finished).
         self._save_checkpoint(
             connector_id,
             prior_items + items_ingested,
-            cursor=current_cursor,
+            cursor=_reported_cursor(connector),
             error=None,
             last_sync=sync_started_at,
         )

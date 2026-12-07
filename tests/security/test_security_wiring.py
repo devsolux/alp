@@ -154,9 +154,11 @@ class TestCapabilityPolicyReachesExecutor:
         config = ALPConfig()
         config.agent.context_from_memory = False
         monkeypatch.setattr(ask_module, "_build_tools", lambda *args: [repl])
+        mcp_runtime = MagicMock()
+        mcp_runtime.config_tools.return_value = []
         monkeypatch.setattr(
-            "alp.mcp.loader.load_mcp_tools_from_config",
-            lambda *args, **kwargs: ([], []),
+            "alp.mcp.loader.create_config_runtime",
+            lambda *args, **kwargs: mcp_runtime,
         )
 
         result = ask_module._run_agent(

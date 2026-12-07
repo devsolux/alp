@@ -135,7 +135,7 @@ class TestKnowledgeSearchTool:
         def boom(*args, **kwargs):
             raise OSError("disk full")
 
-        monkeypatch.setattr("alp.tools.knowledge_search.KnowledgeStore", boom)
+        monkeypatch.setattr("alp.connectors.store.KnowledgeStore", boom)
         tool = KnowledgeSearchTool()
         result = tool.execute(query="kubernetes")
         assert result.success is False

@@ -17,7 +17,7 @@ import sys
 from collections.abc import Iterator
 from datetime import datetime
 
-from alp.connectors._stubs import BaseConnector, Document, SyncStatus
+from alp.connectors._stubs import BaseConnector, Document, SyncStatus, to_utc
 from alp.core.registry import ConnectorRegistry
 
 logger = logging.getLogger(__name__)
@@ -210,7 +210,7 @@ class AppleMusicConnector(BaseConnector):
 
             # Apply since filter
             if since is not None and played_date is not None:
-                if played_date <= since:
+                if to_utc(played_date) <= to_utc(since):
                     continue
 
             track_data = {

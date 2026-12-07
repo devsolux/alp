@@ -1,5 +1,6 @@
 import { LocalizedText, useLocale, useTranslation } from '@/lib/i18n';
 import { InlineConnectForm } from '@/components/setup/ConnectorForm';
+import { useOAuthRedirectUri } from '@/components/setup/useOAuthRedirectUri';
 import { localeDirection, logicalArrowKey, relativeTime, type Locale, type Translate } from '@/lib/locale';
 import { useEffect, useState, useCallback, useId, useRef } from 'react';
 import type { KeyboardEvent, ReactNode } from 'react';
@@ -70,13 +71,16 @@ import {
   Copy,
   Pencil,
   Loader2,
+  Plug,
 } from 'lucide-react';
+import { connectorIcon } from '@/lib/connector-icons';
 import { SOURCE_CATALOG } from '@/types/connectors';
 import type { ConnectRequest, SetupStep } from '@/types/connectors';
-import { listConnectors, connectSource } from '@/lib/connectors-api';
+import { listConnectors, connectSource, startServerOAuth } from '@/lib/connectors-api';
 import type { ToolCallInfo } from '@/types';
 import { ToolCallCard } from '@/components/Chat/ToolCallCard';
 import { getAgentSchedule, normalizeAgentSchedule } from '@/lib/agent-schedule';
+import { AgentMcpServersTab } from '@/components/agents/AgentMcpServersTab';
 
 // Class names are joined with template strings in this file, not cn():
 // tailwind-merge reads text-footnote and text-callout as colours and would
@@ -422,15 +426,34 @@ export async function changeAgentModel(agent: ManagedAgent, model: string, t: Tr
   }
 }
 
-/** Connects a data source. Resolves to false, after a toast, when it failed. */
+/**
+ * Connects a data source. Resolves to false, after a toast, when it failed.
+ *
+ * For an OAuth source, the pasted client ID and secret only register the app:
+ * the server answers `oauth_required`, and the token comes from the
+ * provider's consent page. This opens that page, calls `onSignIn` while it
+ * waits, and resolves once the source reports connected, as the Data Sources
+ * page does.
+ */
 export async function connectAgentSource(
   id: string,
   name: string,
   req: ConnectRequest,
   t: Translate,
+  onSignIn?: () => void,
 ): Promise<boolean> {
   try {
-    await connectSource(id, req);
+    const resp = await connectSource(id, req);
+    if (resp.status === 'oauth_required') {
+      onSignIn?.();
+      try {
+        await startServerOAuth(id, resp.oauth_start);
+      } catch (err) {
+        // startServerOAuth's own messages (pop-ups blocked, timed out) are
+        // translation keys; text from the server passes through t() as is.
+        throw err instanceof Error && err.message ? new Error(t(err.message)) : err;
+      }
+    }
     return true;
   } catch (err) {
     reportFailure(
@@ -2110,6 +2133,19 @@ function InteractTab({ agentId, agentStatus, onRunStateChange }: { agentId: stri
 // Channels tab component (data sources)
 // ---------------------------------------------------------------------------
 
+/** A data source's icon in a rounded tile, as on the Data Sources page. */
+export function SourceIcon({ id }: { id: string }) {
+  const Icon = connectorIcon(id);
+  return (
+    <span
+      aria-hidden="true"
+      className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-fill-2 text-fg-2"
+    >
+      <Icon size={16} />
+    </span>
+  );
+}
+
 function ChannelsTab({ agentId }: { agentId: string }) {
   const t = useTranslation();
   const [connectors, setConnectors] = useState<
@@ -2117,6 +2153,8 @@ function ChannelsTab({ agentId }: { agentId: string }) {
   >([]);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  // The source whose provider consent page is open, while ALP waits for it.
+  const [signingInId, setSigningInId] = useState<string | null>(null);
 
   // suppress unused var – agentId reserved for future per-agent source binding
   void agentId;
@@ -2149,7 +2187,7 @@ function ChannelsTab({ agentId }: { agentId: string }) {
       const name = connectors.find((c) => c.connector_id === id)?.display_name
         ?? SOURCE_CATALOG.find((s) => s.connector_id === id)?.display_name
         ?? id;
-      if (!(await connectAgentSource(id, name, req, t))) return;
+      if (!(await connectAgentSource(id, name, req, t, () => setSigningInId(id)))) return;
       setExpandedId(null);
       // Poll for connection status (OAuth flow runs in background thread)
       for (let i = 0; i < 30; i++) {
@@ -2163,6 +2201,7 @@ function ChannelsTab({ agentId }: { agentId: string }) {
     } catch {
       // Polling stopped early; the 10-second refresh still picks up the result.
     } finally {
+      setSigningInId(null);
       setLoading(false);
     }
   };
@@ -2173,14 +2212,6 @@ function ChannelsTab({ agentId }: { agentId: string }) {
   // Merge with SOURCE_CATALOG for icons/descriptions
   const getMeta = (id: string) =>
     SOURCE_CATALOG.find((s) => s.connector_id === id);
-
-  const iconMap: Record<string, string> = {
-    gmail: '\u2709\uFE0F', gmail_imap: '\u2709\uFE0F', slack: '#',
-    imessage: '\uD83D\uDCAC', gdrive: '\uD83D\uDCC1', notion: '\uD83D\uDCC4',
-    obsidian: '\uD83D\uDCC1', granola: '\uD83C\uDF99\uFE0F', gcalendar: '\uD83D\uDCC5',
-    gcontacts: '\uD83D\uDCC7', outlook: '\u2709\uFE0F', apple_notes: '\uD83C\uDF4E',
-    dropbox: '\uD83D\uDCE6', whatsapp: '\uD83D\uDCF1',
-  };
 
   return (
     <div className="p-4">
@@ -2198,7 +2229,7 @@ function ChannelsTab({ agentId }: { agentId: string }) {
               className={`overflow-hidden rounded-md border border-positive/25 bg-fill-1 ${isReconnecting ? 'col-span-full' : ''}`}
             >
               <div className="flex items-center gap-2 px-3.5 py-3">
-                <span aria-hidden="true" className="text-xl">{iconMap[c.connector_id] || '🔗'}</span>
+                <SourceIcon id={c.connector_id} />
                 <div className="min-w-0 flex-1">
                   <div className="text-sm font-semibold text-fg">
                     {c.display_name}
@@ -2222,7 +2253,7 @@ function ChannelsTab({ agentId }: { agentId: string }) {
               {isReconnecting && meta?.steps && (
                 <div className="border-t border-line p-3">
                   <p className="mb-2 text-xs text-caution">{t('Enter your credentials again to reconnect this source.')}</p>
-                  <SetupSteps steps={meta.steps} />
+                  <SetupSteps connectorId={c.connector_id} steps={meta.steps} />
                   {meta.inputFields && (
                     <InlineConnectForm
                       fields={meta.inputFields}
@@ -2230,6 +2261,7 @@ function ChannelsTab({ agentId }: { agentId: string }) {
                       onSubmit={(req) => handleConnect(c.connector_id, req)}
                     />
                   )}
+                  <SignInStatus active={signingInId === c.connector_id} />
                 </div>
               )}
             </li>
@@ -2258,7 +2290,7 @@ function ChannelsTab({ agentId }: { agentId: string }) {
                   }
                   className={`flex w-full items-center gap-2 px-3.5 py-3 text-start transition-colors hover:bg-fill-2 ${INSET_FOCUS}`}
                 >
-                  <span aria-hidden="true" className="text-xl">{iconMap[c.connector_id] || '🔗'}</span>
+                  <SourceIcon id={c.connector_id} />
                   <span className="min-w-0 flex-1">
                     <span className="block text-sm font-semibold text-fg-2">
                       {c.display_name}
@@ -2277,7 +2309,7 @@ function ChannelsTab({ agentId }: { agentId: string }) {
                 {/* Inline setup panel */}
                 {isExpanded && meta?.steps && (
                   <div className="border-t border-line p-3">
-                    <SetupSteps steps={meta.steps} />
+                    <SetupSteps connectorId={c.connector_id} steps={meta.steps} />
                     {meta.inputFields && (
                       <InlineConnectForm
                         fields={meta.inputFields}
@@ -2287,6 +2319,7 @@ function ChannelsTab({ agentId }: { agentId: string }) {
                         }
                       />
                     )}
+                    <SignInStatus active={signingInId === c.connector_id} />
                     <p className="mt-2 text-center text-footnote text-fg-2">
                       <span aria-hidden="true">{'🔒'} </span>
                       {t('Read-only access')} · {t('No data leaves your device')}</p>
@@ -2301,15 +2334,33 @@ function ChannelsTab({ agentId }: { agentId: string }) {
   );
 }
 
-/** Numbered setup steps for a data source, with an optional link per step. */
-function SetupSteps({ steps }: { steps: SetupStep[] }) {
+/** Says that the provider's sign-in page is open while ALP waits for it. The
+ *  live region stays in the page, empty, so screen readers announce the text
+ *  when it appears. */
+export function SignInStatus({ active }: { active: boolean }) {
   const t = useTranslation();
+  return (
+    <p role="status" className="mt-2 text-center text-footnote text-fg-2 empty:mt-0">
+      {active ? t('Opening the sign-in page…') : null}
+    </p>
+  );
+}
+
+/** Numbered setup steps for a data source, with an optional link per step. */
+function SetupSteps({ connectorId, steps }: { connectorId: string; steps: SetupStep[] }) {
+  const t = useTranslation();
+  const redirectUri = useOAuthRedirectUri(connectorId, steps.some((step) => step.redirectUri));
   return (
     <ol className="mb-2 space-y-2">
       {steps.map((step, i) => (
         <li key={i} className="rounded-md border border-line bg-canvas p-2.5">
           <div className="mb-0.5 text-footnote font-semibold text-fg-2">{t('Step {1}', { 1: i + 1 })}</div>
-          <div className={step.url ? 'mb-1 text-xs text-fg' : 'text-xs text-fg'}>{t(step.label)}</div>
+          <div className={step.url || (step.redirectUri && redirectUri) ? 'mb-1 text-xs text-fg' : 'text-xs text-fg'}>{t(step.label)}</div>
+          {step.redirectUri && redirectUri && (
+            <code dir="ltr" className="mb-1 block break-all rounded bg-fill-1 px-1 py-px font-mono text-xs text-fg">
+              {redirectUri}
+            </code>
+          )}
           {step.url && (
             <a
               href={step.url}
@@ -3375,11 +3426,12 @@ function LogsTab({ agentId }: { agentId: string }) {
 // Main page component
 // ---------------------------------------------------------------------------
 
-type DetailTab = 'overview' | 'interact' | 'channels' | 'messaging' | 'tasks' | 'memory' | 'learning' | 'logs';
+export type DetailTab = 'overview' | 'interact' | 'mcp' | 'channels' | 'messaging' | 'tasks' | 'memory' | 'learning' | 'logs';
 
-const DETAIL_TABS = [
+export const DETAIL_TABS = [
   { id: 'interact', label: 'Interact', icon: MessageSquare },
   { id: 'overview', label: 'Overview', icon: Activity },
+  { id: 'mcp', label: 'MCP Server', icon: Plug },
   { id: 'channels', label: 'Data Sources', icon: Database },
   { id: 'messaging', label: 'Messaging Channels', icon: Wifi },
   { id: 'tasks', label: 'Tasks', icon: ListTodo },
@@ -3415,6 +3467,16 @@ export function nextTabIndex(key: string, current: number, count: number): numbe
 }
 
 /**
+ * The tab a key press selects from `active`, in the reading direction of the
+ * interface (Left and Right swap in Arabic), or null for other keys.
+ */
+export function detailTabForKey(key: string, active: DetailTab, direction: 'ltr' | 'rtl'): DetailTab | null {
+  const current = DETAIL_TABS.findIndex((tab) => tab.id === active);
+  const next = nextTabIndex(logicalArrowKey(key, direction), current, DETAIL_TABS.length);
+  return next === null ? null : DETAIL_TABS[next].id;
+}
+
+/**
  * The agent detail tabs. Arrow keys, Home and End move between tabs and
  * select them (automatic activation); only the selected tab is in the Tab order.
  */
@@ -3428,11 +3490,9 @@ export function DetailTabList({
   const t = useTranslation();
   const direction = localeDirection(useLocale());
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-    const current = DETAIL_TABS.findIndex((t) => t.id === active);
-    const next = nextTabIndex(logicalArrowKey(e.key, direction), current, DETAIL_TABS.length);
-    if (next === null) return;
+    const tab = detailTabForKey(e.key, active, direction);
+    if (tab === null) return;
     e.preventDefault();
-    const tab = DETAIL_TABS[next].id;
     onChange(tab);
     document.getElementById(detailTabId(tab))?.focus();
   };
@@ -3825,6 +3885,9 @@ export function AgentsPage() {
 
         {/* Tab: Interact */}
         {detailTab === 'interact' && <InteractTab agentId={selectedAgent.id} agentStatus={selectedAgent.status} onRunStateChange={refresh} />}
+
+        {/* Tab: MCP servers */}
+        {detailTab === 'mcp' && <AgentMcpServersTab agentId={selectedAgent.id} />}
 
         {/* Tab: Channels */}
         {detailTab === 'channels' && (

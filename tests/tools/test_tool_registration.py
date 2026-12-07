@@ -6,6 +6,8 @@ import importlib
 import subprocess
 import sys
 
+import pytest
+
 from alp.core.registry import ToolRegistry
 
 # Every tool name that should be registered after importing the package.
@@ -196,6 +198,33 @@ def test_package_import_registers_knowledge_browser_and_proactive_tools():
                 "'check_permission', 'queue_action'"
                 "}; "
                 "missing = expected - set(ToolRegistry.keys()); "
+                "assert not missing, f'Missing tools: {sorted(missing)}'"
+            ),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize(
+    "first_import",
+    ["alp.connectors", "alp.connectors._stubs", "alp.connectors.weather"],
+)
+def test_every_tool_registers_whatever_is_imported_first(first_import):
+    """``alp.connectors._stubs`` once imported ``alp.tools`` while half-built,
+    so tools that import a connector (``get_weather``) silently failed to load."""
+    expected = sorted(EXPECTED_TOOLS)
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                f"import {first_import}; import alp.tools; "
+                "from alp.core.registry import ToolRegistry; "
+                f"missing = set({expected!r}) - set(ToolRegistry.keys()); "
                 "assert not missing, f'Missing tools: {sorted(missing)}'"
             ),
         ],

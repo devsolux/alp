@@ -163,9 +163,9 @@ _RECORDS = [
         "answer": "The TUI dashboard is powered by the textual library. It includes panels for system status, event stream, telemetry, agent activity, and sessions.",
     },
     {
-        "documents": "MCP Quick-Add Feature:\nThe 'alp add' command provides quick MCP server setup with 8 built-in templates: github, filesystem, slack, postgres, brave-search, memory, puppeteer, and google-maps. Configuration is saved as JSON to ~/.alp/mcp/. Each template includes the server command, arguments, and required environment variables.",
+        "documents": "MCP Quick-Add Feature:\nThe 'alp add' command adds external MCP servers from 10 built-in templates: filesystem, memory, sequential-thinking, everything, fetch, git, time, playwright, brave-search and github, or a custom command or URL. Servers are saved to mcp-servers.json in the ALP home directory, the file [tools.mcp] servers points to. Template packages are pinned to exact versions, and secrets are read from the environment or a hidden prompt.",
         "question": "How many MCP server templates are available via 'alp add' and where is configuration saved?",
-        "answer": "8 MCP server templates are available. Configuration is saved to ~/.alp/mcp/.",
+        "answer": "10 MCP server templates are available. Servers are saved to mcp-servers.json in the ALP home directory.",
     },
     {
         "documents": "Composition Layer Documentation:\nSystemBuilder provides a fluent builder pattern that produces ALPSystem instances. The builder wires together engine, model, agent, tools, telemetry, traces, workflow, sessions, and capability policy. ALPSystem exposes ask() for queries and close() for resource cleanup. The SDK (ALP class) wraps SystemBuilder with a simplified sync API.",

@@ -8,7 +8,7 @@ import pytest
 
 import alp
 from alp.mcp.client import MCPClient
-from alp.mcp.protocol import MCPRequest, MCPResponse
+from alp.mcp.protocol import LATEST_PROTOCOL_VERSION, MCPRequest, MCPResponse
 from alp.tools._stubs import ToolSpec
 
 
@@ -34,7 +34,7 @@ class TestInitialize:
         req = init_call[0][0]
         assert isinstance(req, MCPRequest)
         assert req.method == "initialize"
-        assert req.params["protocolVersion"] == "2025-03-26"
+        assert req.params["protocolVersion"] == LATEST_PROTOCOL_VERSION
         assert req.params["capabilities"] == {}
         assert req.params["clientInfo"]["name"] == "alp"
         assert req.params["clientInfo"]["version"] == alp.__version__
@@ -58,11 +58,29 @@ class TestInitialize:
     def test_stores_capabilities(self, mock_transport):
         """initialize() should store server capabilities."""
         mock_transport.send.return_value = MCPResponse(
-            result={"capabilities": {"tools": {"listChanged": True}}}
+            result={
+                "protocolVersion": "2025-06-18",
+                "capabilities": {"tools": {"listChanged": True}},
+            }
         )
         client = MCPClient(mock_transport)
         client.initialize()
-        assert client._capabilities == {"tools": {"listChanged": True}}
+        assert client.capabilities == {"tools": {"listChanged": True}}
+        assert client.protocol_version == "2025-06-18"
+        mock_transport.set_protocol_version.assert_called_once_with("2025-06-18")
+
+    def test_rejects_unsupported_protocol_version(self, mock_transport):
+        """A server answering with an unknown revision is refused."""
+        from alp.mcp.protocol import MCPTransportError
+
+        mock_transport.send.return_value = MCPResponse(
+            result={"protocolVersion": "1999-01-01", "capabilities": {}}
+        )
+        client = MCPClient(mock_transport)
+        with pytest.raises(MCPTransportError) as exc_info:
+            client.initialize()
+        assert exc_info.value.code == "unsupported_protocol"
+        mock_transport.send_notification.assert_not_called()
 
 
 class TestNotify:

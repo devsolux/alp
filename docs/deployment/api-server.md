@@ -347,6 +347,28 @@ Editable keys: `tools.storage.embedding_model`, `agent.context_from_memory`,
 `tools.storage.context_max_tokens` (128–32768), `speech.backend`, `speech.model`,
 `speech.language`, `speech.tts_backend`, `speech.voice_id` and `speech.voice_speed` (0.5–2).
 
+### `/v1/mcp` — external MCP servers
+
+Manage the servers on the MCP Server page and their attachments to managed agents (see
+[External MCP Servers](../user-guide/mcp-external-servers.md)). Errors are
+`{"detail": {"code": ..., "message": ..., "field": ...}}`; secrets are never returned.
+
+| Request | What it does |
+|---|---|
+| `GET /v1/mcp/policy` | The management mode (`local`, `restricted` or `off`), whether stdio servers are allowed, `allowed_hosts` and the supported auth methods. |
+| `GET /v1/mcp/servers` | Managed servers, then the read-only servers from `config.toml`, each with transport, `active`, health (`status`) and the agents using it. |
+| `POST /v1/mcp/servers` | Creates a server. Body: `{"transport": "stdio", "name", "command", "args", "cwd", "env": [{"name", "value"}]}` or `{"transport": "streamable_http", "name", "url", "auth": "none" \| "bearer", "token": {"action": "replace", "value"}}`, plus optional `include_tools`, `exclude_tools` and `active`. `201`; `409 name_taken`; `403` when the policy forbids it; `422` names the `field`. |
+| `POST /v1/mcp/servers/test` | Tests unsaved values (`{"server": {...}, "server_id"?}`): handshake and tool list, no tool call, nothing saved. |
+| `PUT /v1/mcp/servers/{id}` | Replaces a server's settings (`{"server": {...}, "expected_revision"?}`). A token uses `keep`, `replace` or `clear`; an `env` entry without `value` keeps the saved value, and so does a URL query value sent back as `***`. `409 revision_conflict` when it changed meanwhile. |
+| `PATCH /v1/mcp/servers/{id}` | Renames, activates or deactivates (`{"name"?, "active"?}`). |
+| `DELETE /v1/mcp/servers/{id}` | Deletes the server and every attachment; returns the `detached_agents`. |
+| `POST /v1/mcp/servers/{id}/test` | Tests a saved server and records the result as its health. |
+| `POST /v1/mcp/servers/{id}/refresh` | Reconnects and lists the tools again. |
+| `GET /v1/managed-agents/{id}/mcp-servers` | The agent's attachments with their tools and `effective_state`, the config servers it gets, and whether its type uses tools. |
+| `POST /v1/managed-agents/{id}/mcp-servers` | Creates a server and attaches it in one step (`{"server": {...}, "active"?, "tools"?}`). |
+| `PUT /v1/managed-agents/{id}/mcp-servers/{server_id}` | Attaches (`201`) or updates (`200`): `{"active"?, "tools"?: {"mode": "all" \| "selected", "names": [...]}}`. `409 agent_archived` for archived agents. |
+| `DELETE /v1/managed-agents/{id}/mcp-servers/{server_id}` | Detaches the server from this agent only. |
+
 ### `GET /v1/channels`
 
 List registered channel backends and their connection status.

@@ -10,67 +10,20 @@ caps the total number of facts, and is safe to call from multiple threads.
 from __future__ import annotations
 
 import builtins
-import errno
 import json
 import os
-import sys
 import tempfile
 import threading
 import time
 from abc import ABC, abstractmethod
-from collections.abc import Iterable, Iterator
-from contextlib import contextmanager
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
+from alp.core.file_lock import cross_process_lock
 from alp.core.paths import get_config_dir
 from alp.core.registry import FactStoreRegistry
-
-if sys.platform != "win32":
-    import fcntl
-
-
-_WINDOWS_LOCK_RETRY_SECONDS = 0.01
-_WINDOWS_LOCK_RETRY_ERRNOS = {errno.EACCES, errno.EAGAIN, errno.EDEADLK}
-_WINDOWS_LOCK_RETRY_WINERRORS = {33}  # ERROR_LOCK_VIOLATION
-
-
-def _lock_windows_blocking(
-    file_obj: Any,
-    *,
-    locking_api: Any | None = None,
-    retry_interval: float = _WINDOWS_LOCK_RETRY_SECONDS,
-) -> None:
-    """Acquire the first-byte Windows lock, retrying until it is available.
-
-    ``msvcrt.LK_LOCK`` only retries a fixed number of times before raising.
-    Use the non-blocking operation in our own retry loop so contention never
-    turns an otherwise valid store operation into a spurious failure.
-    """
-    if locking_api is None:
-        import msvcrt as locking_api
-
-    while True:
-        file_obj.seek(0)
-        try:
-            locking_api.locking(file_obj.fileno(), locking_api.LK_NBLCK, 1)
-            return
-        except OSError as exc:
-            if (
-                exc.errno not in _WINDOWS_LOCK_RETRY_ERRNOS
-                and getattr(exc, "winerror", None) not in _WINDOWS_LOCK_RETRY_WINERRORS
-            ):
-                raise
-            time.sleep(retry_interval)
-
-
-def _unlock_windows(file_obj: Any, *, locking_api: Any | None = None) -> None:
-    if locking_api is None:
-        import msvcrt as locking_api
-
-    file_obj.seek(0)
-    locking_api.locking(file_obj.fileno(), locking_api.LK_UNLCK, 1)
 
 
 def _default_fact_path() -> Path:
@@ -94,40 +47,6 @@ _RECALLABLE_FACT_TIERS = frozenset({TRUST_AUTO, TRUST_TRUSTED})
 # happen. Document ingestion does not tag provenance, so an untagged document
 # ("") is recallable there; an untagged fact is not (see above).
 RECALLABLE_TRUST_TIERS = _RECALLABLE_FACT_TIERS | {""}
-
-
-@contextmanager
-def _cross_process_lock(lock_path: Path) -> Iterator[None]:
-    """Hold an exclusive, blocking OS-level lock on *lock_path*.
-
-    ``threading.Lock`` only serializes within one process, so it cannot
-    protect the load -> modify -> flush cycle when two separate
-    ``LocalFactStore`` instances (e.g. in different processes) touch the
-    same file (#755). This blocks until the lock is free rather than
-    failing fast, since callers want to wait their turn, not error out.
-    """
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-    f = open(lock_path, "a+b")
-    try:
-        if sys.platform == "win32":
-            # msvcrt locks a byte range; the file needs at least one byte
-            # for the region at offset 0 to be lockable.
-            f.seek(0, os.SEEK_END)
-            if f.tell() == 0:
-                f.write(b"\0")
-                f.flush()
-            _lock_windows_blocking(f)
-        else:
-            fcntl.flock(f.fileno(), fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            if sys.platform == "win32":
-                _unlock_windows(f)
-            else:
-                fcntl.flock(f.fileno(), fcntl.LOCK_UN)
-    finally:
-        f.close()
 
 
 @dataclass(slots=True)
@@ -323,7 +242,7 @@ class LocalFactStore(FactStore):
         if not text:
             return False
         trust = (trust or "").strip().lower()
-        with self._lock, _cross_process_lock(self._lock_path()):
+        with self._lock, cross_process_lock(self._lock_path()):
             self._sync_from_disk_locked()
             lowered = text.lower()
             duplicate = next(
@@ -363,7 +282,7 @@ class LocalFactStore(FactStore):
         trust = (trust or "").strip().lower()
         if trust not in {TRUST_AUTO, TRUST_TRUSTED, TRUST_UNTRUSTED}:
             raise ValueError(f"Unknown fact trust tier: {trust!r}")
-        with self._lock, _cross_process_lock(self._lock_path()):
+        with self._lock, cross_process_lock(self._lock_path()):
             self._sync_from_disk_locked()
             if not 0 <= index < len(self._facts):
                 return False
@@ -373,7 +292,7 @@ class LocalFactStore(FactStore):
 
     def promote_reviewed(self, index: int, expected_text: str) -> bool:
         """Atomically promote exactly the fact a user reviewed."""
-        with self._lock, _cross_process_lock(self._lock_path()):
+        with self._lock, cross_process_lock(self._lock_path()):
             self._sync_from_disk_locked()
             if not 0 <= index < len(self._facts):
                 return False
@@ -390,7 +309,7 @@ class LocalFactStore(FactStore):
             return list(self._facts)
 
     def clear(self) -> int:
-        with self._lock, _cross_process_lock(self._lock_path()):
+        with self._lock, cross_process_lock(self._lock_path()):
             self._sync_from_disk_locked()
             removed = len(self._facts)
             self._facts = []

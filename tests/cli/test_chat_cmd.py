@@ -774,10 +774,29 @@ class _McpChatAgent(ToolUsingAgent):
         return AgentResult(content=result.content, tool_results=[result], turns=1)
 
 
+class _FakeMcpRuntime:
+    """Stands in for the config-server ``McpRuntime`` that chat creates."""
+
+    def __init__(self, tools=(), *, close_error: BaseException | None = None):
+        self.tools = list(tools)
+        self.allowed_names_calls: list = []
+        self.close_calls = 0
+        self.close_error = close_error
+
+    def config_tools(self, *, allowed_names=None):
+        self.allowed_names_calls.append(allowed_names)
+        return list(self.tools)
+
+    def close(self) -> None:
+        self.close_calls += 1
+        if self.close_error is not None:
+            raise self.close_error
+
+
 class TestChatMcpTools:
     """``alp chat`` loads external MCP tools like ``ask`` and ``serve`` do."""
 
-    def _invoke(self, config, agent, loader):
+    def _invoke(self, config, agent, factory):
         engine = MagicMock()
         engine.engine_id = "mock"
         with (
@@ -792,7 +811,7 @@ class TestChatMcpTools:
                 "alp.cli._runtime_panel.tty_wants_runtime_panel",
                 return_value=False,
             ),
-            patch("alp.mcp.loader.load_mcp_tools_from_config", loader),
+            patch("alp.mcp.loader.create_config_runtime", factory),
         ):
             return CliRunner().invoke(
                 chat,
@@ -808,53 +827,52 @@ class TestChatMcpTools:
         config._config_dir = tmp_path
         return config
 
-    def test_tool_agent_gets_mcp_tools_and_clients_are_closed(self, tmp_path) -> None:
+    def test_tool_agent_gets_mcp_tools_and_runtime_is_closed(self, tmp_path) -> None:
         AgentRegistry.register_value("mcp_chat_agent", _McpChatAgent)
-        client = MagicMock()
-        loader = MagicMock(return_value=([_McpStateTool()], [client]))
+        runtime = _FakeMcpRuntime([_McpStateTool()])
+        factory = MagicMock(return_value=runtime)
         config = self._config(tmp_path)
 
-        result = self._invoke(config, "mcp_chat_agent", loader)
+        result = self._invoke(config, "mcp_chat_agent", factory)
 
         assert result.exit_code == 0, result.output
         assert "kitchen light on" in result.output
-        loader.assert_called_once_with(
-            config.tools.mcp, allowed_names=None, config_dir=tmp_path
-        )
-        client.close.assert_called_once()
+        factory.assert_called_once_with(config.tools.mcp, config_dir=tmp_path)
+        assert runtime.allowed_names_calls == [None]
+        assert runtime.close_calls == 1
 
     def test_configured_tool_names_filter_mcp_tools(self, tmp_path) -> None:
         AgentRegistry.register_value("mcp_chat_agent", _McpChatAgent)
-        loader = MagicMock(return_value=([_McpStateTool()], []))
+        runtime = _FakeMcpRuntime([_McpStateTool()])
         config = self._config(tmp_path, tools="ha_state")
 
-        result = self._invoke(config, "mcp_chat_agent", loader)
+        result = self._invoke(config, "mcp_chat_agent", MagicMock(return_value=runtime))
 
         assert result.exit_code == 0, result.output
-        assert loader.call_args.kwargs["allowed_names"] == {"ha_state"}
+        assert runtime.allowed_names_calls == [{"ha_state"}]
         assert "kitchen light on" in result.output
 
     def test_agent_without_tools_does_not_load_mcp(self, tmp_path) -> None:
         AgentRegistry.register_value("simple_chat_agent", _SimpleChatAgent)
-        loader = MagicMock(return_value=([], []))
+        factory = MagicMock(return_value=_FakeMcpRuntime())
 
-        result = self._invoke(self._config(tmp_path), "simple_chat_agent", loader)
+        result = self._invoke(self._config(tmp_path), "simple_chat_agent", factory)
 
         assert result.exit_code == 0, result.output
-        loader.assert_not_called()
+        factory.assert_not_called()
 
     def test_mcp_failure_does_not_break_chat(self, tmp_path) -> None:
         AgentRegistry.register_value("tool_chat_agent", _ToolChatAgent)
         ToolRegistry.register_value("dangerous_chat", _DangerousChatTool)
-        loader = MagicMock(side_effect=RuntimeError("mcp down"))
+        factory = MagicMock(side_effect=RuntimeError("mcp down"))
         config = self._config(tmp_path, tools="dangerous_chat")
 
-        result = self._invoke(config, "tool_chat_agent", loader)
+        result = self._invoke(config, "tool_chat_agent", factory)
 
         assert result.exit_code == 0, result.output
         assert "MCP tools unavailable" in result.output
 
-    def test_clients_closed_when_agent_construction_fails(self, tmp_path) -> None:
+    def test_runtime_closed_when_agent_construction_fails(self, tmp_path) -> None:
         class _BrokenAgent(_McpChatAgent):
             agent_id = "broken_mcp_agent"
 
@@ -862,47 +880,52 @@ class TestChatMcpTools:
                 raise RuntimeError("agent boom")
 
         AgentRegistry.register_value("broken_mcp_agent", _BrokenAgent)
-        client = MagicMock()
-        loader = MagicMock(return_value=([_McpStateTool()], [client]))
+        runtime = _FakeMcpRuntime([_McpStateTool()])
         closed_before_prompt = []
 
         def first_prompt(*args, **kwargs):
-            closed_before_prompt.append(client.close.called)
+            closed_before_prompt.append(runtime.close_calls)
             return None  # EOF ends the session
 
         with patch("alp.cli.chat_cmd._read_input", side_effect=first_prompt):
-            result = self._invoke(self._config(tmp_path), "broken_mcp_agent", loader)
+            result = self._invoke(
+                self._config(tmp_path),
+                "broken_mcp_agent",
+                MagicMock(return_value=runtime),
+            )
 
         assert result.exit_code == 0, result.output
         assert "failed" in result.output
         # Closed right after the failure, not kept open for the whole session
-        assert closed_before_prompt == [True]
-        client.close.assert_called_once()
+        assert closed_before_prompt == [1]
+        assert runtime.close_calls == 1
 
     @pytest.mark.parametrize(
         "failure", [RuntimeError("terminal failed"), KeyboardInterrupt()]
     )
-    def test_clients_and_memory_close_when_input_aborts(self, tmp_path, failure):
+    def test_runtime_and_memory_close_when_input_aborts(self, tmp_path, failure):
         AgentRegistry.register_value("mcp_chat_agent", _McpChatAgent)
-        client = MagicMock()
+        runtime = _FakeMcpRuntime([_McpStateTool()])
         service = MagicMock()
-        loader = MagicMock(return_value=([_McpStateTool()], [client]))
         with (
             patch("alp.cli.chat_cmd._read_input", side_effect=failure),
             patch("alp.memory.build_memory_service", return_value=service),
         ):
-            result = self._invoke(self._config(tmp_path), "mcp_chat_agent", loader)
+            result = self._invoke(
+                self._config(tmp_path),
+                "mcp_chat_agent",
+                MagicMock(return_value=runtime),
+            )
 
         assert result.exit_code != 0
-        client.close.assert_called_once()
+        assert runtime.close_calls == 1
         service.start.assert_called_once()
         service.stop.assert_called_once()
 
-    def test_clients_close_when_prompt_setup_fails(self, tmp_path):
+    def test_runtime_closes_when_prompt_setup_fails(self, tmp_path):
         AgentRegistry.register_value("mcp_chat_agent", _McpChatAgent)
-        client = MagicMock()
+        runtime = _FakeMcpRuntime([_McpStateTool()])
         service = MagicMock()
-        loader = MagicMock(return_value=([_McpStateTool()], [client]))
         with (
             patch(
                 "alp.prompt.builder.SystemPromptBuilder.build",
@@ -910,20 +933,36 @@ class TestChatMcpTools:
             ),
             patch("alp.memory.build_memory_service", return_value=service),
         ):
-            result = self._invoke(self._config(tmp_path), "mcp_chat_agent", loader)
+            result = self._invoke(
+                self._config(tmp_path),
+                "mcp_chat_agent",
+                MagicMock(return_value=runtime),
+            )
 
         assert result.exit_code != 0
-        client.close.assert_called_once()
+        assert runtime.close_calls == 1
         service.stop.assert_called_once()
 
-    def test_failure_closing_one_client_does_not_skip_other_clients(self, tmp_path):
+    def test_runtime_close_failure_does_not_break_exit(self, tmp_path):
         AgentRegistry.register_value("mcp_chat_agent", _McpChatAgent)
-        first, second = MagicMock(), MagicMock()
-        first.close.side_effect = RuntimeError("close failed")
-        loader = MagicMock(return_value=([_McpStateTool()], [first, second]))
+        runtime = _FakeMcpRuntime(
+            [_McpStateTool()], close_error=RuntimeError("close failed")
+        )
 
-        result = self._invoke(self._config(tmp_path), "mcp_chat_agent", loader)
+        result = self._invoke(
+            self._config(tmp_path), "mcp_chat_agent", MagicMock(return_value=runtime)
+        )
 
         assert result.exit_code == 0, result.output
-        first.close.assert_called_once()
-        second.close.assert_called_once()
+        assert runtime.close_calls == 1
+
+    def test_failure_closing_one_resource_does_not_skip_the_others(self):
+        from alp.cli.chat_cmd import _close_mcp_clients
+
+        first = _FakeMcpRuntime(close_error=RuntimeError("close failed"))
+        second = _FakeMcpRuntime()
+
+        _close_mcp_clients([first, second])
+
+        assert first.close_calls == 1
+        assert second.close_calls == 1

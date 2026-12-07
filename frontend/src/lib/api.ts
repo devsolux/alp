@@ -669,6 +669,7 @@ async function errorDetail(res: Response, fallback: string): Promise<string> {
   try {
     const body = await res.json();
     if (typeof body?.detail === 'string' && body.detail) return body.detail;
+    if (typeof body?.detail?.message === 'string' && body.detail.message) return body.detail.message;
   } catch {
     // Not JSON: use the fallback below.
   }
@@ -1698,4 +1699,438 @@ export async function checkCloudKey(provider: string, apiKey?: string): Promise<
   } catch (e: any) {
     throw new Error(e?.message ?? e ?? 'Could not check the API key');
   }
+}
+
+// ---------------------------------------------------------------------------
+// Structured API errors
+// ---------------------------------------------------------------------------
+
+/**
+ * A failed request to the ALP server. `code` is the stable code from a
+ * structured `detail` ({code, message, field}); `fields` maps each rejected
+ * input to the server's reason, from that detail or from FastAPI's list of
+ * validation errors. `message` is the server's English text.
+ */
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code: string;
+  readonly field: string | null;
+  readonly fields: Readonly<Record<string, string>>;
+
+  constructor(
+    message: string,
+    { status = 0, code = 'error', field = null, fields = {} }: {
+      status?: number;
+      code?: string;
+      field?: string | null;
+      fields?: Record<string, string>;
+    } = {},
+  ) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.code = code;
+    this.field = field;
+    this.fields = fields;
+  }
+}
+
+/**
+ * A FastAPI validation `loc` as an input path, without the request wrapper
+ * and the transport tag: `['body', 'server', 'stdio', 'args', 0]` is `args[0]`,
+ * `['body', 'stdio', 'env', 1, 'name']` is `env[1].name`.
+ */
+export function validationField(loc: unknown): string | null {
+  if (!Array.isArray(loc)) return null;
+  const parts: unknown[] = [...loc];
+  if (parts[0] === 'body') parts.shift();
+  if (parts[0] === 'server') parts.shift();
+  if (parts[0] === 'stdio' || parts[0] === 'streamable_http') parts.shift();
+  let path = '';
+  for (const part of parts) {
+    if (typeof part === 'number') path += `[${part}]`;
+    else if (typeof part === 'string' && part) path += path ? `.${part}` : part;
+    else return null;
+  }
+  return path || null;
+}
+
+/** Reads a failed response into an ApiError. Handles both 422 shapes. */
+export async function readApiError(res: Response, fallback: string): Promise<ApiError> {
+  let body: unknown = null;
+  try {
+    body = await res.json();
+  } catch {
+    // Not JSON: the status-only error below.
+  }
+  const detail = body && typeof body === 'object' ? (body as { detail?: unknown }).detail : undefined;
+  const status = res.status;
+  if (typeof detail === 'string' && detail) return new ApiError(detail, { status });
+  if (Array.isArray(detail)) {
+    const fields: Record<string, string> = {};
+    const messages: string[] = [];
+    for (const item of detail) {
+      const entry = item && typeof item === 'object' ? (item as { loc?: unknown; msg?: unknown }) : {};
+      const msg = typeof entry.msg === 'string' ? entry.msg : '';
+      if (!msg) continue;
+      const field = validationField(entry.loc);
+      if (field && !Object.prototype.hasOwnProperty.call(fields, field)) fields[field] = msg;
+      messages.push(field ? `${field}: ${msg}` : msg);
+    }
+    return new ApiError(messages.join('; ') || fallback, {
+      status,
+      code: 'invalid',
+      field: Object.keys(fields)[0] ?? null,
+      fields,
+    });
+  }
+  if (detail && typeof detail === 'object') {
+    const { code, message, field } = detail as { code?: unknown; message?: unknown; field?: unknown };
+    const text = typeof message === 'string' && message ? message : fallback;
+    const name = typeof field === 'string' && field ? field : null;
+    return new ApiError(text, {
+      status,
+      code: typeof code === 'string' && code ? code : 'error',
+      field: name,
+      fields: name ? { [name]: text } : {},
+    });
+  }
+  return new ApiError(`${fallback} (HTTP ${status})`, { status });
+}
+
+// ---------------------------------------------------------------------------
+// External MCP servers (`/v1/mcp`) and their agent attachments
+// ---------------------------------------------------------------------------
+
+export type McpTransport = 'stdio' | 'streamable_http';
+export type McpHealthState = 'unchecked' | 'connecting' | 'connected' | 'error' | 'inactive';
+export type McpAuth = 'none' | 'bearer';
+
+export interface McpTool {
+  name: string;
+  title: string;
+  description: string;
+}
+
+export interface McpServerStatus {
+  state: McpHealthState;
+  /** Unix seconds. */
+  checked_at: number | null;
+  error_code: string | null;
+  error: string | null;
+  /** Null until the tools are discovered. */
+  tool_count: number | null;
+  tools: McpTool[] | null;
+  skipped_tools: string[];
+  protocol_version: string | null;
+  server_info: { name?: string; version?: string };
+  capabilities: Record<string, boolean>;
+}
+
+export interface McpPolicy {
+  mode: 'local' | 'restricted' | 'off';
+  management_enabled: boolean;
+  stdio_allowed: boolean;
+  allowed_hosts: string[];
+  /** English, for display only. */
+  reason: string;
+  auth_methods: McpAuth[];
+}
+
+export interface McpAgentRef {
+  id: string;
+  name: string;
+  active: boolean;
+}
+
+export interface McpServer {
+  id: string;
+  name: string;
+  source: 'managed' | 'config';
+  read_only: boolean;
+  transport: McpTransport;
+  active: boolean;
+  revision: number | null;
+  include_tools: string[];
+  exclude_tools: string[];
+  status: McpServerStatus;
+  policy_error: { code: string; message: string } | null;
+  created_at?: string;
+  updated_at?: string;
+  // stdio
+  command?: string;
+  /** Null for config servers, whose arguments may hold credentials. */
+  args?: string[] | null;
+  arg_count?: number;
+  cwd?: string | null;
+  env?: { name: string; has_value: boolean }[];
+  // streamable_http
+  /** Display form: query values are masked. */
+  url?: string;
+  auth?: McpAuth;
+  has_token?: boolean;
+  /** Null for config servers. */
+  agents: McpAgentRef[] | null;
+}
+
+/** A write-only secret: keep the saved value, replace it or clear it. */
+export interface McpSecretInput {
+  action: 'keep' | 'replace' | 'clear';
+  value?: string | null;
+}
+
+interface McpServerInputBase {
+  name: string;
+  include_tools?: string[];
+  exclude_tools?: string[];
+  active?: boolean;
+}
+
+export type McpServerInput =
+  | (McpServerInputBase & {
+      transport: 'stdio';
+      command: string;
+      args?: string[];
+      cwd?: string | null;
+      /** `value` omitted keeps the saved value (edit only). */
+      env?: { name: string; value?: string | null }[];
+    })
+  | (McpServerInputBase & {
+      transport: 'streamable_http';
+      url: string;
+      auth?: McpAuth;
+      token?: McpSecretInput;
+    });
+
+export interface McpTestReport {
+  ok: boolean;
+  error_code: string | null;
+  error: string | null;
+  protocol_version: string | null;
+  server_info: { name?: string; version?: string };
+  capabilities: Record<string, boolean>;
+  tools: McpTool[];
+  skipped_tools: string[];
+  duration_ms: number;
+}
+
+export type McpEffectiveState =
+  | 'active'
+  | 'unchecked'
+  | 'attachment_inactive'
+  | 'server_inactive'
+  | 'blocked'
+  | 'unavailable'
+  | 'no_tools'
+  | 'unsupported'
+  | 'opted_out'
+  | 'management_off';
+
+export interface McpAttachmentTool extends McpTool {
+  permitted_by_server: boolean;
+  granted: boolean;
+  /** False for a selected tool the server no longer offers. */
+  available: boolean;
+}
+
+export interface McpToolGrant {
+  mode: 'all' | 'selected';
+  names: string[];
+}
+
+export interface McpAttachment {
+  server_id: string;
+  server_name: string;
+  transport: McpTransport;
+  server_active: boolean;
+  server_status: McpServerStatus;
+  active: boolean;
+  tools_mode: 'all' | 'selected';
+  selected_tools: string[] | null;
+  /** Null until the server's tools are discovered. */
+  tools: McpAttachmentTool[] | null;
+  effective_state: McpEffectiveState;
+  /** English, for display only. */
+  effective_reason: string | null;
+  /** The other agents that use this server. */
+  shared_with: McpAgentRef[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AgentMcpView {
+  agent_id: string;
+  archived: boolean;
+  supports_tools: boolean;
+  mcp_opt_out: boolean;
+  policy: McpPolicy;
+  attachments: McpAttachment[];
+  config_servers: McpServer[];
+}
+
+const UNREACHABLE = 'Could not reach the ALP API. Check the server status and API URL, then retry.';
+
+async function mcpRequest<T>(path: string, init: RequestInit | undefined, fallback: string): Promise<T> {
+  let res: Response;
+  try {
+    res = await apiFetch(path, init);
+  } catch {
+    throw new ApiError(UNREACHABLE, { code: 'unreachable' });
+  }
+  if (!res.ok) throw await readApiError(res, fallback);
+  return res.json() as Promise<T>;
+}
+
+function jsonBody(method: string, body: unknown): RequestInit {
+  return { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
+}
+
+const mcpServerPath = (serverId: string) => `/v1/mcp/servers/${encodeURIComponent(serverId)}`;
+const agentMcpPath = (agentId: string) => `/v1/managed-agents/${encodeURIComponent(agentId)}/mcp-servers`;
+
+export async function fetchMcpPolicy(): Promise<McpPolicy> {
+  return mcpRequest('/v1/mcp/policy', undefined, 'Couldn’t load the MCP policy');
+}
+
+/** Managed servers first, then the read-only servers from config.toml. */
+export async function fetchMcpServers(): Promise<{ servers: McpServer[]; policy: McpPolicy }> {
+  return mcpRequest('/v1/mcp/servers', undefined, 'Couldn’t load the MCP servers');
+}
+
+export async function fetchMcpServer(serverId: string): Promise<McpServer> {
+  return mcpRequest(mcpServerPath(serverId), undefined, 'Couldn’t load the MCP server');
+}
+
+export async function createMcpServer(server: McpServerInput): Promise<McpServer> {
+  return mcpRequest('/v1/mcp/servers', jsonBody('POST', server), 'Couldn’t add the MCP server');
+}
+
+/** Replaces the whole definition. A stale `expectedRevision` fails with `revision_conflict`. */
+export async function replaceMcpServer(
+  serverId: string,
+  server: McpServerInput,
+  expectedRevision: number | null,
+): Promise<McpServer> {
+  const body: { server: McpServerInput; expected_revision?: number } = { server };
+  if (expectedRevision !== null) body.expected_revision = expectedRevision;
+  return mcpRequest(mcpServerPath(serverId), jsonBody('PUT', body), 'Couldn’t save the MCP server');
+}
+
+/** Renames, activates or deactivates a server without touching its connection. */
+export async function patchMcpServer(
+  serverId: string,
+  patch: { name?: string; active?: boolean; expected_revision?: number },
+): Promise<McpServer> {
+  return mcpRequest(mcpServerPath(serverId), jsonBody('PATCH', patch), 'Couldn’t update the MCP server');
+}
+
+export async function deleteMcpServer(
+  serverId: string,
+): Promise<{ deleted: string; detached_agents: McpAgentRef[] }> {
+  return mcpRequest(mcpServerPath(serverId), { method: 'DELETE' }, 'Couldn’t remove the MCP server');
+}
+
+/** Connects to a saved server and lists its tools. Also updates its health. */
+export async function testMcpServer(serverId: string): Promise<McpTestReport> {
+  return mcpRequest(`${mcpServerPath(serverId)}/test`, { method: 'POST' }, 'Couldn’t test the MCP server');
+}
+
+/** Tests unsaved form values; `serverId` lets an edit use the saved secrets. Saves nothing. */
+export async function testMcpServerDraft(server: McpServerInput, serverId?: string): Promise<McpTestReport> {
+  const body: { server: McpServerInput; server_id?: string } = { server };
+  if (serverId) body.server_id = serverId;
+  return mcpRequest('/v1/mcp/servers/test', jsonBody('POST', body), 'Couldn’t test the MCP server');
+}
+
+/** Reconnects and discovers the server's tools now. */
+export async function refreshMcpServer(serverId: string): Promise<McpServer> {
+  return mcpRequest(`${mcpServerPath(serverId)}/refresh`, { method: 'POST' }, 'Couldn’t refresh the MCP server');
+}
+
+export type McpPackageEcosystem = 'npm' | 'pypi';
+export type McpPackageUpdateStatus = 'update_available' | 'major_update' | 'up_to_date' | 'unpinned' | 'error';
+
+/** One server's npm or PyPI package, from an update check. */
+export interface McpPackageUpdate {
+  /** `config` servers come from config.toml or `alp add` and are read-only here. */
+  source: 'managed' | 'config';
+  /** The server id; for a config server, its key such as `config-1`. */
+  id: string;
+  name: string;
+  ecosystem: McpPackageEcosystem;
+  /** Such as `@modelcontextprotocol/server-filesystem`. */
+  package: string;
+  /** The pinned version, or null when the server isn't pinned to one. */
+  current: string | null;
+  /** The newest release old enough to install, or null when unknown. */
+  latest: string | null;
+  status: McpPackageUpdateStatus;
+  /** Why the check failed; only with status `error`. English, for display only. */
+  error?: string;
+  /** Managed servers only: send it back as `expected_revision`. */
+  revision?: number;
+}
+
+export interface McpUpdateCheck {
+  checked_at: string;
+  auto_update: boolean;
+  min_age_days: number;
+  /** Servers that run no npm or PyPI package aren't listed. */
+  servers: McpPackageUpdate[];
+}
+
+/**
+ * Looks up the newest npm and PyPI release of every server's package. It
+ * reaches the public registries, so call it only when someone asks.
+ */
+export async function checkMcpUpdates(): Promise<McpUpdateCheck> {
+  return mcpRequest('/v1/mcp/updates/check', { method: 'POST' }, 'Couldn’t check the MCP servers for updates');
+}
+
+/**
+ * Pins a managed server's package to `version` and returns the server. A
+ * stale `expectedRevision` fails with HTTP 409: check again before retrying.
+ */
+export async function updateMcpServerPackage(
+  serverId: string,
+  version: string,
+  expectedRevision: number | null,
+): Promise<McpServer> {
+  const body: { version: string; expected_revision?: number } = { version };
+  if (expectedRevision !== null) body.expected_revision = expectedRevision;
+  return mcpRequest(`${mcpServerPath(serverId)}/update`, jsonBody('POST', body), 'Couldn’t update the MCP server');
+}
+
+export async function fetchAgentMcpServers(agentId: string): Promise<AgentMcpView> {
+  return mcpRequest(agentMcpPath(agentId), undefined, 'Couldn’t load the agent’s MCP servers');
+}
+
+/** Creates a server and attaches it to the agent in one step. */
+export async function createAgentMcpServer(
+  agentId: string,
+  body: { server: McpServerInput; active?: boolean; tools?: McpToolGrant },
+): Promise<McpAttachment> {
+  return mcpRequest(agentMcpPath(agentId), jsonBody('POST', body), 'Couldn’t add the MCP server');
+}
+
+/** Attaches a server, or updates the attachment. `{}` attaches it active with all tools. */
+export async function attachAgentMcpServer(
+  agentId: string,
+  serverId: string,
+  body: { active?: boolean; tools?: McpToolGrant },
+): Promise<McpAttachment> {
+  return mcpRequest(
+    `${agentMcpPath(agentId)}/${encodeURIComponent(serverId)}`,
+    jsonBody('PUT', body),
+    'Couldn’t update the MCP server for this agent',
+  );
+}
+
+/** Removes the server from this agent only. */
+export async function detachAgentMcpServer(agentId: string, serverId: string): Promise<void> {
+  await mcpRequest(
+    `${agentMcpPath(agentId)}/${encodeURIComponent(serverId)}`,
+    { method: 'DELETE' },
+    'Couldn’t remove the MCP server from this agent',
+  );
 }

@@ -1,6 +1,8 @@
 """Spotify connector — recently played tracks via Spotify Web API.
 
 Uses OAuth2 tokens stored locally. Requires user-read-recently-played scope.
+Spotify access tokens expire after one hour: a 401 refreshes the token once
+with the stored refresh token and retries.
 """
 
 from __future__ import annotations
@@ -14,6 +16,7 @@ from typing import Any
 import httpx
 
 from alp.connectors._stubs import BaseConnector, Document, SyncStatus
+from alp.connectors.oauth import call_with_token_refresh, stored_token
 from alp.core.config import DEFAULT_CONFIG_DIR
 from alp.core.registry import ConnectorRegistry
 
@@ -36,6 +39,24 @@ def _spotify_api_get(
     return resp.json()
 
 
+def _spotify_refresh_token(
+    client_id: str, client_secret: str, refresh_token: str
+) -> dict[str, Any]:
+    """Refresh an expired Spotify access token (authorization code flow).
+
+    The client authenticates with HTTP Basic auth. The response may omit
+    ``refresh_token``, in which case the stored one stays valid.
+    """
+    resp = httpx.post(
+        _SPOTIFY_TOKEN_URL,
+        data={"grant_type": "refresh_token", "refresh_token": refresh_token},
+        auth=(client_id, client_secret),
+        timeout=30.0,
+    )
+    resp.raise_for_status()
+    return resp.json()
+
+
 @ConnectorRegistry.register("spotify")
 class SpotifyConnector(BaseConnector):
     """Sync recently played tracks from Spotify."""
@@ -48,18 +69,8 @@ class SpotifyConnector(BaseConnector):
         self._token_path = Path(token_path)
         self._status = SyncStatus()
 
-    def _load_tokens(self) -> dict[str, str]:
-        return json.loads(self._token_path.read_text(encoding="utf-8"))
-
-    def _get_access_token(self) -> str:
-        return self._load_tokens()["access_token"]
-
     def is_connected(self) -> bool:
-        try:
-            access_token = self._load_tokens().get("access_token")
-        except (OSError, json.JSONDecodeError):
-            return False
-        return isinstance(access_token, str) and bool(access_token.strip())
+        return bool(stored_token(str(self._token_path)))
 
     def disconnect(self) -> None:
         if self._token_path.exists():
@@ -70,6 +81,7 @@ class SpotifyConnector(BaseConnector):
         from urllib.parse import urlencode
 
         from alp.connectors.oauth import (
+            cli_redirect_uri,
             get_client_credentials,
             get_provider_for_connector,
         )
@@ -81,51 +93,39 @@ class SpotifyConnector(BaseConnector):
         if not creds:
             return "https://developer.spotify.com/dashboard"
         client_id, _ = creds
-        redirect_uri = f"http://{provider.callback_host}:{provider.callback_port}{provider.callback_path}"
         params = {
             "client_id": client_id,
-            "redirect_uri": redirect_uri,
+            "redirect_uri": cli_redirect_uri(provider),
             "response_type": "code",
             "scope": " ".join(provider.scopes),
         }
         return f"{provider.auth_endpoint}?{urlencode(params)}"
 
     def handle_callback(self, code: str) -> None:
-        """Exchange authorization code for tokens and save."""
-        from alp.connectors.oauth import (
-            _CONNECTORS_DIR,
-            _exchange_token,
-            get_client_credentials,
-            get_provider_for_connector,
-            require_access_token,
-            save_tokens,
+        """Exchange an authorization code from the CLI redirect and save tokens."""
+        from alp.connectors.oauth import exchange_code_and_save
+
+        exchange_code_and_save(
+            self.connector_id, code, extra_paths=(str(self._token_path),)
         )
 
-        provider = get_provider_for_connector("spotify")
-        creds = get_client_credentials(provider) if provider else None
-        if not provider or not creds:
-            raise RuntimeError("Spotify client credentials not configured")
-        client_id, client_secret = creds
-        redirect_uri = f"http://{provider.callback_host}:{provider.callback_port}{provider.callback_path}"
-        tokens = _exchange_token(provider, code, client_id, client_secret, redirect_uri)
-        access_token = require_access_token(tokens)
-        payload = {
-            "access_token": access_token,
-            "refresh_token": tokens.get("refresh_token", ""),
-            "client_id": client_id,
-            "client_secret": client_secret,
-        }
-        for filename in provider.credential_files:
-            save_tokens(str(_CONNECTORS_DIR / filename), payload)
+    def _api_get(self, endpoint: str, params: dict[str, str]) -> dict[str, Any]:
+        """Call the API with the stored token; refresh once after a 401."""
+        return call_with_token_refresh(
+            lambda token: _spotify_api_get(token, endpoint, params=params),
+            credentials_path=str(self._token_path),
+            display_name=self.display_name,
+            refresh_fn=_spotify_refresh_token,
+        )
 
     def sync(
         self, *, since: datetime | None = None, cursor: str | None = None
     ) -> Iterator[Document]:
-        token = self._get_access_token()
+        # ``timestamp()`` reads a naive ``since`` as local time and converts an
+        # aware one exactly, so both give the right epoch.
         after_ms = int((since or datetime.now() - timedelta(days=1)).timestamp() * 1000)
 
-        data = _spotify_api_get(
-            token,
+        data = self._api_get(
             "me/player/recently-played",
             params={"limit": "50", "after": str(after_ms)},
         )

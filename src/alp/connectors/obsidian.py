@@ -14,7 +14,14 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from alp.connectors._stubs import BaseConnector, Document, SyncStatus
+from alp.connectors._folder_settings import (
+    folder_settings_path,
+    forget_folder,
+    load_folder,
+    save_folder,
+    validate_folder,
+)
+from alp.connectors._stubs import BaseConnector, Document, SyncStatus, to_utc
 from alp.core.registry import ConnectorRegistry
 from alp.tools._stubs import ToolSpec
 
@@ -99,19 +106,37 @@ class ObsidianConnector(BaseConnector):
     Parameters
     ----------
     vault_path:
-        Absolute path to the vault root directory.  An empty string means
-        "not yet configured" — :meth:`is_connected` will return ``False``.
+        Absolute path to the vault root directory.  An empty string loads the
+        folder saved by :meth:`set_path`; with none saved the connector is
+        "not yet configured" and :meth:`is_connected` returns ``False``.
+    settings_path:
+        Where :meth:`set_path` saves the folder.  Defaults to
+        ``<config dir>/connectors/obsidian.json``.
     """
 
     connector_id = "obsidian"
     display_name = "Obsidian / Markdown"
     auth_type = "filesystem"
 
-    def __init__(self, vault_path: str = "") -> None:
-        self._vault_path = vault_path
-        self._connected: bool = bool(vault_path) and Path(vault_path).is_dir()
+    def __init__(self, vault_path: str = "", *, settings_path: str = "") -> None:
+        self._settings_path = (
+            Path(settings_path)
+            if settings_path
+            else folder_settings_path(self.connector_id)
+        )
+        self._vault_path = vault_path or load_folder(self._settings_path)
         self._items_synced: int = 0
         self._items_total: int = 0
+
+    def set_path(self, path: str) -> None:
+        """Read the vault at *path* from now on, and save it for later runs.
+
+        Raises :class:`ValueError` when *path* is not an existing absolute
+        folder or contains ``..``; nothing is saved then.
+        """
+        vault = validate_folder(path)
+        save_folder(self._settings_path, vault)
+        self._vault_path = str(vault)
 
     # ------------------------------------------------------------------
     # BaseConnector interface
@@ -122,9 +147,9 @@ class ObsidianConnector(BaseConnector):
         return bool(self._vault_path) and Path(self._vault_path).is_dir()
 
     def disconnect(self) -> None:
-        """Clear vault_path and mark as disconnected."""
+        """Forget the vault folder, including the saved one."""
         self._vault_path = ""
-        self._connected = False
+        forget_folder(self._settings_path)
 
     def sync(
         self,
@@ -142,6 +167,9 @@ class ObsidianConnector(BaseConnector):
             Not used for this filesystem connector (included for API
             compatibility).
         """
+        if not self._vault_path:
+            # ``Path("")`` is the working directory: never walk it by accident.
+            return
         vault = Path(self._vault_path)
         vault_name = vault.name
 
@@ -159,11 +187,12 @@ class ObsidianConnector(BaseConnector):
 
         self._items_total = len(collected_paths)
         synced = 0
+        since_utc = to_utc(since) if since is not None else None
 
         for fpath in collected_paths:
             # Apply since filter based on mtime
             mtime = datetime.fromtimestamp(fpath.stat().st_mtime, tz=UTC)
-            if since is not None and mtime < since:
+            if since_utc is not None and mtime < since_utc:
                 continue
 
             try:

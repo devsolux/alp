@@ -184,9 +184,11 @@ class IngestionPipeline:
                 "thread_id": namespaced_thread or "",
                 "channel": doc.channel or "",
             }
-            # Merge any extra connector-level metadata (without overwriting
-            # the standard provenance fields set above).
-            parent_meta.update(doc.metadata)
+            # Add the connector-level metadata without overwriting the
+            # provenance fields above: it can carry user-written keys (an
+            # Obsidian note's frontmatter may say ``source:`` or ``url:``).
+            for key, value in doc.metadata.items():
+                parent_meta.setdefault(key, value)
 
             # Normalise the timestamp to a string once.
             if hasattr(doc.timestamp, "isoformat"):

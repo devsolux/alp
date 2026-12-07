@@ -26,7 +26,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from alp.connectors._stubs import BaseConnector, Document, SyncStatus
+from alp.connectors._stubs import BaseConnector, Document, SyncStatus, to_utc
 from alp.core.config import DEFAULT_CONFIG_DIR
 from alp.core.registry import ConnectorRegistry
 
@@ -153,15 +153,7 @@ class AppleHealthConnector(BaseConnector):
             # heart rate, active energy.  The schema uses Apple's CF
             # absolute time (seconds since 2001-01-01).
             cf_epoch = datetime(2001, 1, 1, tzinfo=UTC)
-            since_cf = (
-                (since - cf_epoch).total_seconds()
-                if since and since.tzinfo
-                else (
-                    (since.replace(tzinfo=UTC) - cf_epoch).total_seconds()
-                    if since
-                    else 0
-                )
-            )
+            since_cf = (to_utc(since) - cf_epoch).total_seconds() if since else 0
 
             # Steps
             steps_by_day: dict[str, float] = defaultdict(float)
@@ -219,7 +211,7 @@ class AppleHealthConnector(BaseConnector):
                     elem.clear()
                     continue
 
-                if since and start_dt.replace(tzinfo=None) < since.replace(tzinfo=None):
+                if since and to_utc(start_dt) < to_utc(since):
                     elem.clear()
                     continue
 
@@ -270,7 +262,7 @@ class AppleHealthConnector(BaseConnector):
                     elem.clear()
                     continue
 
-                if since and start_dt.replace(tzinfo=None) < since.replace(tzinfo=None):
+                if since and to_utc(start_dt) < to_utc(since):
                     elem.clear()
                     continue
 

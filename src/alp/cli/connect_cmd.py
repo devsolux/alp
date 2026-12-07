@@ -1,10 +1,142 @@
-"""``alp connect`` -- manage data source connections."""
+"""``alp connect`` -- manage data source connections.
+
+Every connect flow goes through the connector's own methods, the same ones the
+server's ``POST /v1/connectors/{id}/connect`` calls, so the CLI validates and
+stores credentials exactly like Data Sources does:
+
+- OAuth providers (Google, Microsoft, Spotify, Strava): browser consent on
+  localhost.
+- Email (gmail_imap, imap): ``connect_with_credentials``.
+- Pasted credentials (notion, slack, granola, dropbox): ``handle_callback``.
+- Folders (obsidian, whatsapp): ``set_path``, which saves the folder.
+- Token connectors: ``set_token``, or ``configure`` for weather.
+
+``--disconnect`` deletes the credentials, then the indexed data and sync
+checkpoint through :func:`alp.connectors.purge.purge_connector_data`, the
+routine the server's disconnect endpoint uses.
+
+Secrets are read from a hidden prompt or, for scripts, from an environment
+variable named with ``--token-env`` / ``--password-env``; they are never taken
+from the command line.
+"""
 
 from __future__ import annotations
 
+import os
+import sys
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
 import click
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
+
+if TYPE_CHECKING:
+    from alp.connectors.oauth import OAuthProvider
+
+# What each secret prompt asks for. Other connectors get a generic label.
+_SECRET_LABELS: dict[str, str] = {
+    "notion": "Notion internal integration secret (ntn_...)",
+    "slack": "Slack user OAuth token (xoxp-...)",
+    "granola": "Granola API key",
+    "dropbox": "Dropbox access token",
+    "github_notifications": "GitHub personal access token",
+    "oura": "Oura personal access token",
+    "weather": "OpenWeather API key",
+}
+
+# Where to create the credential, matching the Data Sources setup steps.
+_SETUP_HINTS: dict[str, str] = {
+    "notion": "https://www.notion.so/profile/integrations",
+    "slack": "https://api.slack.com/apps (install the app, copy the User OAuth Token)",
+    "granola": "Granola desktop app: Settings > API",
+    "dropbox": (
+        "https://www.dropbox.com/developers/apps/create "
+        "(Settings tab: Generated access token)"
+    ),
+    "gmail_imap": "https://myaccount.google.com/apppasswords",
+    "github_notifications": "https://github.com/settings/tokens",
+    "oura": "https://cloud.ouraring.com/personal-access-tokens",
+    "weather": "https://openweathermap.org/api",
+}
+
+# Only the generic IMAP connector takes a user-chosen server: it checks the
+# address against the public-network policy and pins DNS. Gmail always uses
+# Google's host.
+_USER_HOST_CONNECTORS = frozenset({"imap"})
+
+
+@dataclass(frozen=True, slots=True)
+class ConnectOptions:
+    """Values given on the command line for ``alp connect <source>``."""
+
+    path: str = ""
+    email: str = ""
+    host: str = ""
+    port: int | None = None
+    security: str = ""
+    location: str = ""
+    token_env: str = ""
+    password_env: str = ""
+
+
+_OPTION_FLAGS: dict[str, str] = {
+    "path": "--path",
+    "email": "--email",
+    "host": "--host",
+    "port": "--port",
+    "security": "--security",
+    "location": "--location",
+    "token_env": "--token-env",
+    "password_env": "--password-env",
+}
+
+
+def _interactive() -> bool:
+    """Whether prompts can reach a person (stdin is a terminal)."""
+    return sys.stdin.isatty()
+
+
+def _reject_unused(source: str, options: ConnectOptions, accepted: set[str]) -> None:
+    """Refuse options that the connector's connect flow does not use."""
+    unused = [
+        flag
+        for name, flag in _OPTION_FLAGS.items()
+        if name not in accepted and getattr(options, name) not in ("", None)
+    ]
+    if unused:
+        verb = "does" if len(unused) == 1 else "do"
+        raise click.UsageError(f"{', '.join(unused)} {verb} not apply to {source}.")
+
+
+def _ask_value(label: str, given: str, flag: str) -> str:
+    """Return the option value, or prompt for it when a person is present."""
+    if given.strip():
+        return given.strip()
+    if not _interactive():
+        raise click.UsageError(f"{label} is required: pass {flag}.")
+    return click.prompt(label).strip()
+
+
+def _ask_secret(label: str, env_name: str, env_flag: str) -> str:
+    """Read a secret from the named environment variable or a hidden prompt."""
+    if env_name:
+        value = os.environ.get(env_name, "").strip()
+        if not value:
+            raise click.UsageError(f"{env_flag} {env_name}: the variable is not set.")
+        return value
+    if not _interactive():
+        raise click.UsageError(
+            f"{label} is required: export it and pass {env_flag} NAME."
+        )
+    return click.prompt(label, hide_input=True).strip()
+
+
+def _print_hint(console: Console, source: str) -> None:
+    hint = _SETUP_HINTS.get(source)
+    if hint and _interactive():
+        console.print(f"[dim]Get it at: {escape(hint)}[/dim]")
 
 
 def _list_sources(registry: object) -> None:
@@ -38,133 +170,239 @@ def _list_sources(registry: object) -> None:
 
 
 def _disconnect_source(registry: object, source: str) -> None:
-    """Find and disconnect a registered source connector."""
+    """Disconnect *source*: delete its credentials, indexed data and checkpoint.
+
+    Runs the purge that ``POST /v1/connectors/{id}/disconnect`` runs, so a
+    source another connected connector also writes (Gmail's two connections)
+    is kept. Raises ``click.ClickException`` (exit 1) for an unknown source or
+    a step that fails.
+    """
+    from alp.connectors.purge import connector_sources, purge_connector_data
+
     console = Console()
 
     if not registry.contains(source):  # type: ignore[attr-defined]
-        console.print(f"[red]Unknown source: {source}[/red]")
-        return
+        available = ", ".join(sorted(registry.keys()))  # type: ignore[attr-defined]
+        raise click.ClickException(
+            f"Unknown source: {source}. Available sources: {available}"
+        )
 
     connector_cls = registry.get(source)  # type: ignore[attr-defined]
     try:
         instance = connector_cls()
         instance.disconnect()
-        console.print(f"[green]Disconnected {source}.[/green]")
     except Exception as exc:  # noqa: BLE001
-        console.print(f"[red]Failed to disconnect {source}: {exc}[/red]")
+        raise click.ClickException(f"Could not disconnect {source}: {exc}") from None
+
+    try:
+        purged = purge_connector_data(source, instance)
+    except Exception as exc:  # noqa: BLE001
+        raise click.ClickException(
+            f"Disconnected {source}, but deleting its indexed data failed: {exc}"
+        ) from None
+
+    console.print(
+        f"[green]Disconnected {escape(source)} and deleted its indexed data.[/green]"
+    )
+    kept = [s for s in connector_sources(source, instance) if s not in purged]
+    if kept:
+        console.print(
+            f"[dim]Kept indexed {escape(', '.join(kept))} data: another connected "
+            "source also uses it.[/dim]"
+        )
 
 
-def _connect_source(registry: object, source: str, path: str = "") -> None:
-    """Route connector setup by auth_type."""
+def _accepted_options(source: str, connector_cls: type, instance: object) -> set[str]:
+    """Return the options the connect flow for *source* reads."""
+    from alp.connectors.oauth import get_provider_for_connector
+
+    auth_type = getattr(connector_cls, "auth_type", "")
+    if auth_type == "filesystem":
+        return {"path"}
+    if auth_type == "oauth":
+        if get_provider_for_connector(source) is not None:
+            return set()
+        if hasattr(instance, "connect_with_credentials"):
+            accepted = {"email", "password_env"}
+            if source in _USER_HOST_CONNECTORS:
+                accepted |= {"host", "port", "security"}
+            return accepted
+        return {"token_env"}
+    if auth_type == "token":
+        return {"token_env", "location"} if source == "weather" else {"token_env"}
+    return set()
+
+
+def _connect_filesystem(
+    console: Console, connector_cls: type, source: str, path: str
+) -> None:
+    """Validate the folder with ``set_path``, which also saves it owner-only."""
+    if not path:
+        raise click.UsageError(
+            f"{source} requires a --path argument (e.g. --path ~/vault)."
+        )
+    try:
+        instance = connector_cls()
+    except Exception as exc:  # noqa: BLE001
+        raise click.ClickException(f"Failed to create {source} connector: {exc}")
+    if not hasattr(instance, "set_path"):
+        raise click.ClickException(f"{source} cannot be connected from the CLI.")
+    try:
+        instance.set_path(path)
+    except (ValueError, OSError) as exc:
+        # set_path raises ValueError with a message written for the user.
+        raise click.ClickException(f"Could not connect {source}: {exc}") from None
+    console.print(f"[green]{escape(source)} connected at path: {escape(path)}[/green]")
+
+
+def _connect_oauth_provider(
+    console: Console, source: str, provider: OAuthProvider
+) -> None:
+    """Run the browser consent flow for a connector with an OAuth provider."""
+    from alp.connectors import oauth
+
+    creds = oauth.get_client_credentials(provider)
+    client_id, client_secret = creds if creds else ("", "")
+
+    if not client_id or not client_secret:
+        prefix = f"ALP_{provider.name.upper()}"
+        if not _interactive():
+            raise click.UsageError(
+                f"No {provider.display_name} OAuth client is stored: set "
+                f"{prefix}_CLIENT_ID and {prefix}_CLIENT_SECRET, or run "
+                "`alp connect` in a terminal."
+            )
+        console.print(f"[cyan]First-time setup for {escape(source)}.[/cyan]")
+        console.print(
+            f"[yellow]Create an OAuth app at: {escape(provider.setup_url)}[/yellow]"
+        )
+        console.print(f"[dim]{escape(provider.setup_hint)}[/dim]")
+        client_id = click.prompt("Client ID").strip()
+        client_secret = click.prompt("Client Secret", hide_input=True).strip()
+        oauth.save_client_credentials(provider, client_id, client_secret)
+
+    oauth.run_connector_oauth(source, client_id, client_secret)
+
+
+def _connect_email(
+    console: Console, source: str, instance: object, options: ConnectOptions
+) -> None:
+    """Email address and app password, validated by an IMAP login."""
+    _print_hint(console, source)
+    email = _ask_value("Email address", options.email, "--email")
+    password = _ask_secret("App password", options.password_env, "--password-env")
+    connection: dict[str, object] = {}
+    if source in _USER_HOST_CONNECTORS:
+        if _interactive() and not options.host:
+            console.print(
+                "[dim]The server is detected for common providers; pass --host, "
+                "--port and --security for others.[/dim]"
+            )
+        connection = {
+            "imap_host": options.host,
+            "imap_port": options.port,
+            "imap_security": options.security,
+        }
+    instance.connect_with_credentials(email, password, **connection)  # type: ignore[attr-defined]
+
+
+def _connect_pasted_credential(
+    console: Console, source: str, instance: object, options: ConnectOptions
+) -> None:
+    """A token or API key the connector checks and stores in handle_callback."""
+    _print_hint(console, source)
+    label = _SECRET_LABELS.get(source, f"{source} token")
+    token = _ask_secret(label, options.token_env, "--token-env")
+    instance.handle_callback(token)  # type: ignore[attr-defined]
+
+
+def _connect_token(
+    console: Console, source: str, instance: object, options: ConnectOptions
+) -> None:
+    """Token connectors: ``configure`` for weather, ``set_token`` otherwise."""
+    _print_hint(console, source)
+    label = _SECRET_LABELS.get(source, f"{source} personal access token")
+    if source == "weather":
+        api_key = _ask_secret(label, options.token_env, "--token-env")
+        location = _ask_value(
+            "Location (e.g. San Francisco,CA,US)", options.location, "--location"
+        )
+        instance.configure(api_key=api_key, location=location)  # type: ignore[attr-defined]
+        return
+    if not hasattr(instance, "set_token"):
+        raise click.ClickException(f"{source} cannot be connected from the CLI.")
+    token = _ask_secret(label, options.token_env, "--token-env")
+    instance.set_token(token)  # type: ignore[attr-defined]
+
+
+def _connect_source(
+    registry: object, source: str, options: ConnectOptions | None = None
+) -> None:
+    """Connect *source* with the flow its auth type needs.
+
+    Raises ``click.UsageError`` for missing or inapplicable input and
+    ``click.ClickException`` when the connector refuses the credentials, so a
+    failed connect exits with a non-zero status.
+    """
     console = Console()
+    options = options or ConnectOptions()
 
     if not registry.contains(source):  # type: ignore[attr-defined]
-        console.print(f"[red]Unknown source: {source}[/red]")
-        console.print(
-            "[yellow]Available sources: "
-            + ", ".join(registry.keys())  # type: ignore[attr-defined]
-            + "[/yellow]"
+        available = ", ".join(sorted(registry.keys()))  # type: ignore[attr-defined]
+        raise click.ClickException(
+            f"Unknown source: {source}. Available sources: {available}"
         )
-        return
 
     connector_cls = registry.get(source)  # type: ignore[attr-defined]
     auth_type = getattr(connector_cls, "auth_type", "")
 
     if auth_type == "filesystem":
-        # Filesystem connectors (e.g. Obsidian) need a path
-        if not path:
-            console.print(
-                f"[red]{source} requires a --path argument (e.g. --path ~/vault).[/red]"
-            )
-            return
-        try:
-            instance = connector_cls(vault_path=path)
-        except TypeError:
-            try:
-                instance = connector_cls(path)
-            except Exception as exc:  # noqa: BLE001
-                console.print(f"[red]Failed to create {source} connector: {exc}[/red]")
-                return
+        _reject_unused(source, options, {"path"})
+        _connect_filesystem(console, connector_cls, source, options.path)
+        return
 
-        if instance.is_connected():
-            console.print(f"[green]{source} connected at path: {path}[/green]")
-        else:
-            console.print(
-                f"[red]{source}: path '{path}' does not exist or is not accessible."
-                "[/red]"
-            )
+    try:
+        instance = connector_cls()
+    except Exception as exc:  # noqa: BLE001
+        raise click.ClickException(f"Failed to create {source} connector: {exc}")
+    _reject_unused(source, options, _accepted_options(source, connector_cls, instance))
 
-    elif auth_type == "oauth":
-        # OAuth connectors — auto-open browser + catch callback
-        from alp.connectors.oauth import (
-            get_client_credentials,
-            get_provider_for_connector,
-            run_connector_oauth,
-            save_client_credentials,
+    if auth_type not in ("oauth", "token"):
+        status = "connected" if instance.is_connected() else "disconnected"
+        console.print(f"{escape(source)} status: {status}")
+        return
+
+    if instance.is_connected():
+        console.print(f"[green]{escape(source)} is already connected.[/green]")
+        console.print(
+            "[dim]To replace its credentials, run "
+            f"`alp connect --disconnect {escape(source)}` first.[/dim]"
         )
+        return
 
-        try:
-            instance = connector_cls()
-            if instance.is_connected():
-                console.print(f"[green]{source} is already connected.[/green]")
-                return
+    from alp.connectors.oauth import get_provider_for_connector
 
-            provider = get_provider_for_connector(source)
-            if provider is None:
-                console.print(f"[red]No OAuth provider configured for {source}.[/red]")
-                return
+    provider = get_provider_for_connector(source)
+    try:
+        if auth_type == "token":
+            _connect_token(console, source, instance, options)
+        elif provider is not None:
+            _connect_oauth_provider(console, source, provider)
+        elif hasattr(instance, "connect_with_credentials"):
+            _connect_email(console, source, instance, options)
+        else:
+            _connect_pasted_credential(console, source, instance, options)
+    except click.ClickException:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        # Connector errors are written for users and carry no secrets (the
+        # Data Sources API returns the same text).
+        raise click.ClickException(f"Could not connect {source}: {exc}") from None
 
-            creds = get_client_credentials(provider)
-            client_id = creds[0] if creds else ""
-            client_secret = creds[1] if creds else ""
-
-            if not client_id or not client_secret:
-                console.print(f"[cyan]First-time setup for {source}.[/cyan]")
-                console.print(
-                    f"[yellow]Create an OAuth app at: {provider.setup_url}[/yellow]"
-                )
-                console.print(f"[dim]{provider.setup_hint}[/dim]")
-                client_id = click.prompt("Client ID")
-                client_secret = click.prompt("Client Secret")
-                save_client_credentials(provider, client_id, client_secret)
-
-            run_connector_oauth(source, client_id, client_secret)
-            console.print(f"[green]{source} authorised successfully.[/green]")
-        except Exception as exc:  # noqa: BLE001
-            console.print(f"[red]OAuth flow failed for {source}: {exc}[/red]")
-
-    elif auth_type == "token":
-        # Token-based connectors (e.g. Oura) — prompt for personal access token
-        from pathlib import Path
-
-        from alp.core.config import DEFAULT_CONFIG_DIR
-        from alp.security.file_utils import secure_write_json
-
-        try:
-            instance = connector_cls()
-            if instance.is_connected():
-                console.print(f"[green]{source} is already connected.[/green]")
-                return
-
-            token = click.prompt(f"Enter your {source} personal access token")
-            token_file = Path(DEFAULT_CONFIG_DIR) / "connectors" / f"{source}.json"
-            secure_write_json(token_file, {"token": token})
-            console.print(f"[green]{source} connected successfully.[/green]")
-        except Exception as exc:  # noqa: BLE001
-            console.print(f"[red]Token setup failed for {source}: {exc}[/red]")
-
-    else:
-        # Generic / bridge connectors
-        try:
-            instance = connector_cls()
-            connected = instance.is_connected()
-            status = "connected" if connected else "disconnected"
-            console.print(f"{source} status: {status}")
-        except Exception as exc:  # noqa: BLE001
-            console.print(f"[red]Failed to connect {source}: {exc}[/red]")
+    console.print(f"[green]{escape(source)} connected.[/green]")
 
 
-@click.group(invoke_without_command=True)
+@click.command()
 @click.argument("source", required=False)
 @click.option(
     "--list",
@@ -182,12 +420,54 @@ def _connect_source(registry: object, source: str, path: str = "") -> None:
     "--disconnect",
     "disconnect_source",
     default="",
-    help="Disconnect a source.",
+    help="Disconnect a source and delete what ALP indexed from it.",
 )
 @click.option(
     "--path",
     default="",
-    help="Path for filesystem connectors (e.g., Obsidian vault).",
+    help=(
+        "Folder for obsidian (the vault) or whatsapp (chat exports); "
+        "absolute or starting with ~."
+    ),
+)
+@click.option(
+    "--email",
+    default="",
+    help="Email address for gmail_imap and imap.",
+)
+@click.option(
+    "--host",
+    default="",
+    help="IMAP server for imap (detected for common providers).",
+)
+@click.option(
+    "--port",
+    type=click.IntRange(1, 65535),
+    default=None,
+    help="IMAP port for imap (default 993 for TLS, 143 for STARTTLS).",
+)
+@click.option(
+    "--security",
+    type=click.Choice(["tls", "starttls"]),
+    default=None,
+    help="IMAP connection security for imap (default tls).",
+)
+@click.option(
+    "--location",
+    default="",
+    help='Weather location, e.g. "San Francisco,CA,US".',
+)
+@click.option(
+    "--token-env",
+    default="",
+    metavar="NAME",
+    help="Read the token or API key from this environment variable.",
+)
+@click.option(
+    "--password-env",
+    default="",
+    metavar="NAME",
+    help="Read the app password from this environment variable.",
 )
 @click.pass_context
 def connect(
@@ -197,8 +477,30 @@ def connect(
     trigger_sync: bool,
     disconnect_source: str,
     path: str,
+    email: str,
+    host: str,
+    port: int | None,
+    security: str | None,
+    location: str,
+    token_env: str,
+    password_env: str,
 ) -> None:
-    """Manage data source connections (Gmail, Obsidian, etc.)."""
+    """Manage data source connections (Gmail, Obsidian, etc.).
+
+    \b
+    Examples:
+      alp connect gdrive                 (browser sign-in; one flow for Google)
+      alp connect outlook                (browser sign-in with Microsoft)
+      alp connect notion                 (asks for the integration secret)
+      alp connect gmail_imap --email you@gmail.com
+      alp connect imap --email me@example.com --host imap.example.com
+      alp connect weather --location "Berlin,DE" --token-env OPENWEATHER_KEY
+      alp connect obsidian --path ~/vault
+      alp connect whatsapp --path ~/WhatsApp-exports
+
+    Secrets are never taken from the command line: answer the hidden prompt,
+    or export them and pass --token-env NAME / --password-env NAME.
+    """
     # Lazy imports to avoid top-level side effects
     import alp.connectors  # noqa: F401 — registers all connectors
     from alp.core.registry import ConnectorRegistry
@@ -216,7 +518,20 @@ def connect(
         return
 
     if source:
-        _connect_source(ConnectorRegistry, source, path=path)
+        _connect_source(
+            ConnectorRegistry,
+            source,
+            ConnectOptions(
+                path=path,
+                email=email,
+                host=host,
+                port=port,
+                security=security or "",
+                location=location,
+                token_env=token_env,
+                password_env=password_env,
+            ),
+        )
         return
 
     # No arguments — show help

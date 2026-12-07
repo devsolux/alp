@@ -404,3 +404,209 @@ def test_cancelled_sync_does_not_advance_last_sync(
     cp = engine.get_checkpoint("cancel-watermark")
     assert cp is not None
     assert cp["last_sync"] is None
+
+
+# ---------------------------------------------------------------------------
+# Cursors reported by the connector are saved and passed to the next sync
+# ---------------------------------------------------------------------------
+
+
+class PagedConnector(BaseConnector):
+    """Pages of documents with cursors reported the way real connectors do.
+
+    ``mode="page"`` mirrors Gmail/Drive: after finishing a page the cursor is
+    the next page's token, and ``None`` once pagination is done.
+    ``mode="change"`` mirrors Dropbox: only a completed sync reports a cursor.
+    """
+
+    connector_id = "paged"
+    display_name = "Paged"
+    auth_type = "filesystem"
+
+    def __init__(
+        self,
+        pages: list[list[Document]],
+        *,
+        mode: str = "page",
+        fail_at: int | None = None,
+        reject_cursor: str | None = None,
+    ) -> None:
+        self._pages = pages
+        self._mode = mode
+        self._fail_at = fail_at
+        self._reject_cursor = reject_cursor
+        self._last_cursor: str | None = None
+        self.received_cursors: list[str | None] = []
+
+    def is_connected(self) -> bool:
+        return True
+
+    def disconnect(self) -> None:
+        pass
+
+    def sync(
+        self,
+        *,
+        since: datetime | None = None,
+        cursor: str | None = None,
+    ) -> Iterator[Document]:
+        self.received_cursors.append(cursor)
+        if cursor is not None and cursor == self._reject_cursor:
+            raise RuntimeError("cursor expired")
+        # A change cursor lists changes only; here that is every page again.
+        paged = cursor is not None and self._mode == "page"
+        start = int(cursor.removeprefix("p")) - 1 if paged else 0
+        index = sum(len(page) for page in self._pages[:start])
+        for number, page in enumerate(self._pages[start:], start=start + 1):
+            for doc in page:
+                if index == self._fail_at:
+                    raise RuntimeError("connector exploded mid-sync")
+                index += 1
+                yield doc
+            if self._mode == "page":
+                more = number < len(self._pages)
+                self._last_cursor = f"p{number + 1}" if more else None
+        if self._mode == "change":
+            self._last_cursor = "changes-1"
+
+    def sync_status(self) -> SyncStatus:
+        return SyncStatus(state="idle", cursor=self._last_cursor)
+
+
+def _pages(count: int, size: int = 2) -> list[list[Document]]:
+    return [
+        [_make_doc(f"p{p}-{i}", source="paged") for i in range(size)]
+        for p in range(count)
+    ]
+
+
+def test_page_cursor_is_saved_after_each_batch_and_resumed_after_a_failure(
+    engine: SyncEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("alp.connectors.sync_engine._BATCH_SIZE", 2)
+    pages = _pages(3)
+    failing = PagedConnector(pages, fail_at=5)
+    with pytest.raises(RuntimeError):
+        engine.sync(failing)
+    # Pages 1 and 2 were ingested; the reported cursor points at page 2, so
+    # resuming there loses nothing that the failed run did not store.
+    assert engine.get_checkpoint("paged")["cursor"] == "p2"
+
+    retry = PagedConnector(pages)
+    engine.sync(retry)
+    assert retry.received_cursors == ["p2"]
+    # Pagination finished: the next sync starts from `since` again.
+    assert engine.get_checkpoint("paged")["cursor"] is None
+
+
+def test_change_cursor_is_kept_for_the_next_sync(engine: SyncEngine) -> None:
+    first = PagedConnector(_pages(1), mode="change")
+    engine.sync(first)
+    assert engine.get_checkpoint("paged")["cursor"] == "changes-1"
+
+    second = PagedConnector(_pages(1), mode="change")
+    engine.sync(second)
+    assert second.received_cursors == ["changes-1"]
+
+
+def test_failure_before_any_document_drops_a_stale_cursor(engine: SyncEngine) -> None:
+    engine.sync(PagedConnector(_pages(1), mode="change"))
+
+    stale = PagedConnector(_pages(1), mode="change", reject_cursor="changes-1")
+    with pytest.raises(RuntimeError):
+        engine.sync(stale)
+    checkpoint = engine.get_checkpoint("paged")
+    assert checkpoint["cursor"] is None
+    assert checkpoint["error"] == "cursor expired"
+
+    fresh = PagedConnector(_pages(1), mode="change")
+    engine.sync(fresh)
+    assert fresh.received_cursors == [None]
+
+
+def test_a_broken_sync_status_does_not_fail_the_sync(engine: SyncEngine) -> None:
+    class BrokenStatus(PagedConnector):
+        def sync_status(self) -> SyncStatus:
+            raise RuntimeError("status unavailable")
+
+    assert engine.sync(BrokenStatus(_pages(1))) == 2
+    assert engine.get_checkpoint("paged")["cursor"] is None
+
+
+def test_cursor_of_an_earlier_run_is_not_saved_after_a_disconnect(
+    engine: SyncEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Regression: the router keeps connector instances across a disconnect.
+    A change-cursor connector (Dropbox) still reported the previous run's
+    cursor while the full re-index ran, so the progress checkpoint saved it,
+    and the retry after a failure continued from it and skipped every file the
+    failed run had not reached."""
+    monkeypatch.setattr("alp.connectors.sync_engine._BATCH_SIZE", 2)
+    connector = PagedConnector(_pages(3), mode="change")
+    engine.sync(connector)
+    assert engine.get_checkpoint("paged")["cursor"] == "changes-1"
+
+    engine.reset_checkpoint("paged")  # what the disconnect purge does
+    connector._fail_at = 5
+    with pytest.raises(RuntimeError):
+        engine.sync(connector)
+    assert engine.get_checkpoint("paged")["cursor"] is None
+
+    connector._fail_at = None
+    connector.received_cursors.clear()
+    engine.sync(connector)
+    assert connector.received_cursors == [None]
+    assert engine.get_checkpoint("paged")["cursor"] == "changes-1"
+
+
+def test_page_cursor_of_an_earlier_run_is_not_saved_mid_page(
+    engine: SyncEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A page-token connector (Gmail, Drive) reports its token only at a page
+    boundary; a batch that ends inside the first page must not save the token
+    a failed earlier run left behind."""
+    monkeypatch.setattr("alp.connectors.sync_engine._BATCH_SIZE", 2)
+    connector = PagedConnector(_pages(3, size=4), fail_at=7)
+    with pytest.raises(RuntimeError):
+        engine.sync(connector)
+    assert engine.get_checkpoint("paged")["cursor"] == "p2"
+
+    engine.reset_checkpoint("paged")
+    connector._fail_at = 3  # inside page 1, after one ingested batch
+    connector.received_cursors.clear()
+    with pytest.raises(RuntimeError):
+        engine.sync(connector)
+    assert connector.received_cursors == [None]
+    assert engine.get_checkpoint("paged")["cursor"] is None
+
+
+_LAST_CURSOR_CONNECTORS = [
+    ("alp.connectors.dropbox", "DropboxConnector"),
+    ("alp.connectors.gmail", "GmailConnector"),
+    ("alp.connectors.gdrive", "GDriveConnector"),
+    ("alp.connectors.gcontacts", "GContactsConnector"),
+    ("alp.connectors.granola", "GranolaConnector"),
+    ("alp.connectors.notion", "NotionConnector"),
+]
+
+
+@pytest.mark.parametrize(
+    ("module", "class_name"),
+    _LAST_CURSOR_CONNECTORS,
+    ids=[name for _, name in _LAST_CURSOR_CONNECTORS],
+)
+def test_reset_sync_cursor_clears_the_cursor_sync_status_reports(
+    tmp_path: Path, module: str, class_name: str
+) -> None:
+    """The connectors that report a page or change cursor keep it in
+    ``_last_cursor``, which ``BaseConnector.reset_sync_cursor`` clears."""
+    import importlib
+
+    cls = getattr(importlib.import_module(module), class_name)
+    connector = cls(credentials_path=str(tmp_path / "credentials.json"))
+    connector._last_cursor = "left-by-an-earlier-run"
+    assert connector.sync_status().cursor == "left-by-an-earlier-run"
+
+    connector.reset_sync_cursor()
+
+    assert connector.sync_status().cursor is None

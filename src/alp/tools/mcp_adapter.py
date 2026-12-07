@@ -2,11 +2,60 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from alp.core.types import ToolResult
 from alp.mcp.client import MCPClient
 from alp.tools._stubs import BaseTool, ToolSpec
+
+# Upper bound for the text an MCP tool result contributes to the model's
+# context. Results are untrusted input; the agent sees them as tool output.
+MAX_RESULT_CHARS = 100_000
+
+
+def render_tool_result(result: Any) -> tuple[str, bool]:
+    """Turn an MCP ``tools/call`` result into ``(text, is_error)``.
+
+    Text blocks are joined; images, audio and resource links become short
+    placeholders, embedded text resources are inlined, and
+    ``structuredContent`` is used when the server sent no text.
+    """
+    if not isinstance(result, dict):
+        return "", True
+    parts: list[str] = []
+    content = result.get("content")
+    if isinstance(content, list):
+        for block in content:
+            if not isinstance(block, dict):
+                continue
+            kind = block.get("type")
+            if kind == "text":
+                text = block.get("text")
+                if isinstance(text, str):
+                    parts.append(text)
+            elif kind in {"image", "audio"}:
+                parts.append(f"[{kind} content ({block.get('mimeType', 'unknown')})]")
+            elif kind == "resource_link":
+                parts.append(
+                    f"[resource link: {block.get('name') or ''} "
+                    f"{block.get('uri') or ''}]".strip()
+                )
+            elif kind == "resource":
+                resource = block.get("resource")
+                if isinstance(resource, dict) and isinstance(resource.get("text"), str):
+                    parts.append(resource["text"])
+                elif isinstance(resource, dict):
+                    parts.append(f"[resource: {resource.get('uri', '')}]")
+    if not parts and "structuredContent" in result:
+        try:
+            parts.append(json.dumps(result["structuredContent"], ensure_ascii=False))
+        except (TypeError, ValueError):
+            pass
+    text = "\n".join(parts)
+    if len(text) > MAX_RESULT_CHARS:
+        text = text[:MAX_RESULT_CHARS] + "\n[truncated]"
+    return text, bool(result.get("isError", False))
 
 
 class MCPToolAdapter(BaseTool):
@@ -38,21 +87,18 @@ class MCPToolAdapter(BaseTool):
         """Execute the remote MCP tool and return a ToolResult."""
         try:
             result = self._client.call_tool(self._spec.name, params)
-            content_parts = result.get("content", [])
-            text = "\n".join(
-                p.get("text", "") for p in content_parts if isinstance(p, dict)
-            )
-            return ToolResult(
-                tool_name=self._spec.name,
-                content=text,
-                success=not result.get("isError", False),
-            )
         except Exception as exc:
             return ToolResult(
                 tool_name=self._spec.name,
                 content=f"MCP tool error: {exc}",
                 success=False,
             )
+        text, is_error = render_tool_result(result)
+        return ToolResult(
+            tool_name=self._spec.name,
+            content=text,
+            success=not is_error,
+        )
 
 
 class MCPToolProvider:
@@ -73,4 +119,9 @@ class MCPToolProvider:
         return [MCPToolAdapter(self._client, s) for s in specs]
 
 
-__all__ = ["MCPToolAdapter", "MCPToolProvider"]
+__all__ = [
+    "MAX_RESULT_CHARS",
+    "MCPToolAdapter",
+    "MCPToolProvider",
+    "render_tool_result",
+]

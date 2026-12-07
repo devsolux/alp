@@ -5,10 +5,14 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import Iterator
 from dataclasses import dataclass, field
-from datetime import datetime
-from typing import Any
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any
 
-from alp.tools._stubs import ToolSpec
+if TYPE_CHECKING:
+    # Type-only: importing alp.tools here would load every tool module while
+    # this module is half-initialized, and the tools that import a connector
+    # (weather) would fail to register.
+    from alp.tools._stubs import ToolSpec
 
 
 @dataclass(slots=True)
@@ -53,6 +57,17 @@ class Document:
     channel: str | None = None
 
 
+def to_utc(value: datetime) -> datetime:
+    """Return *value* as an aware UTC datetime.
+
+    ``since`` arrives aware from the sync engine and naive (local time) from
+    callers such as the digest collector; comparing the two raises
+    ``TypeError``. A naive value is read as local time, like
+    :meth:`datetime.astimezone` does.
+    """
+    return value.astimezone(UTC)
+
+
 @dataclass(slots=True)
 class SyncStatus:
     """Progress of a connector's sync operation."""
@@ -75,12 +90,30 @@ class BaseConnector(ABC):
 
     connector_id: str
     display_name: str
-    auth_type: str  # "oauth" | "local" | "bridge" | "filesystem"
+    auth_type: str  # "oauth" | "token" | "local" | "filesystem"
     indexed_sources: tuple[str, ...] = ()
+    # The resume position of the running sync() that sync_status() reports as
+    # ``cursor``. It belongs to one run only: see reset_sync_cursor().
+    _last_cursor: str | None = None
 
     def knowledge_sources(self) -> tuple[str, ...]:
         """Return KnowledgeStore source values owned by this connector."""
         return self.indexed_sources or (self.connector_id,)
+
+    def reset_sync_cursor(self) -> None:
+        """Forget the resume position an earlier :meth:`sync` run reported.
+
+        SyncEngine calls this before every run and checkpoints what
+        ``sync_status().cursor`` reports while the run goes on. Without the
+        reset, a connector that sets its cursor only at a page boundary or at
+        the end would report the previous run's cursor until then, and a run
+        that fails in between would resume from it (after a disconnect, from
+        a position past everything the new run had not reached yet).
+
+        A connector that reports its cursor from another attribute than
+        ``_last_cursor`` overrides this.
+        """
+        self._last_cursor = None
 
     @abstractmethod
     def is_connected(self) -> bool:

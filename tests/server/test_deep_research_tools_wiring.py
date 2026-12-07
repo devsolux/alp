@@ -52,6 +52,18 @@ class _ConfiguredResearchProbe(BaseTool):
         )
 
 
+class _FakeMcpRuntime:
+    """The app's ``McpRuntime``: grants a fixed tool list per agent."""
+
+    def __init__(self, tools: list[BaseTool]) -> None:
+        self.tools = tools
+        self.agents: list[str] = []
+
+    def agent_tools(self, agent: dict) -> list[BaseTool]:
+        self.agents.append(agent["id"])
+        return list(self.tools)
+
+
 class _MCPResearchProbe(BaseTool):
     """MCP-shaped adapter that must be merged into the same toolkit."""
 
@@ -161,8 +173,13 @@ async def test_server_deep_research_merges_and_executes_all_tool_sources(
 ) -> None:
     """Configured and MCP tools reach Deep Research with or without its DB."""
 
+    from alp.agents.deep_research import DeepResearchAgent
+    from alp.core.registry import AgentRegistry
     from alp.server import agent_manager_routes as routes
 
+    # The suite clears registries between tests; MCP discovery only runs for
+    # agent types that are registered as tool-capable.
+    AgentRegistry.register_value("deep_research", DeepResearchAgent)
     start_worker = MagicMock(wraps=routes._start_managed_worker)
     monkeypatch.setattr(routes, "_start_managed_worker", start_worker)
 
@@ -195,11 +212,7 @@ async def test_server_deep_research_merges_and_executes_all_tool_sources(
         channel_backend=None,
         channel_bridge=None,
         knowledge_db_path=str(db_path),
-        _mcp_clients=[object()],
-        _mcp_tools_cache=(
-            [mcp_tool.to_openai_function()],
-            {mcp_tool.spec.name: mcp_tool},
-        ),
+        mcp_runtime=_FakeMcpRuntime([mcp_tool]),
     )
     manager = MagicMock()
     manager.list_messages.return_value = []
@@ -246,6 +259,8 @@ async def test_server_deep_research_merges_and_executes_all_tool_sources(
     if with_knowledge_db:
         expected_names.update(knowledge_names)
 
+    # The runtime decides this agent's MCP grant, once per stream.
+    assert app_state.mcp_runtime.agents == [runtime_agent_id]
     assert set(engine.advertised_names) == expected_names
     assert len(engine.advertised_names) == len(expected_names)
     assert not with_knowledge_db or knowledge_names.issubset(engine.advertised_names)
@@ -304,9 +319,7 @@ async def test_disconnected_research_stream_keeps_tick_until_worker_finishes(
     started = threading.Event()
     release = threading.Event()
     completed = threading.Event()
-    toolkit = SimpleNamespace(
-        instances=[_MCPResearchProbe()], mcp_clients=[], close=MagicMock()
-    )
+    toolkit = SimpleNamespace(instances=[_MCPResearchProbe()], close=MagicMock())
 
     class BlockedResearchAgent:
         def __init__(self, **kwargs):

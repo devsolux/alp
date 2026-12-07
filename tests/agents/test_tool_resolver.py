@@ -267,7 +267,6 @@ def test_mcp_tools_merge_after_native_tools_without_name_collisions() -> None:
     ToolRegistry.register_value("shared", _NativeSharedTool)
     mcp_shared = _MCPSharedTool()
     mcp_only = _MCPOnlyTool()
-    client = object()
 
     resolved = tool_resolver.resolve_agent_tools(
         {
@@ -277,13 +276,14 @@ def test_mcp_tools_merge_after_native_tools_without_name_collisions() -> None:
         engine=object(),
         model="test-model",
         mcp_tools=[mcp_shared, mcp_only, mcp_only],
-        mcp_clients=[client],
     )
 
     assert [tool.spec.name for tool in resolved.instances] == ["shared", "mcp_only"]
     assert isinstance(resolved.by_name["shared"], _NativeSharedTool)
     assert resolved.by_name["mcp_only"] is mcp_only
-    assert resolved.mcp_clients == [client]
+    # MCP connections belong to the process-wide runtime, not the toolkit:
+    # closing a toolkit must never close a shared MCP tool.
+    assert mcp_only not in resolved.owned_resources
     assert [spec["function"]["name"] for spec in resolved.openai_specs] == [
         "shared",
         "mcp_only",
@@ -305,8 +305,31 @@ def test_mcp_tools_can_be_disabled_per_agent() -> None:
         engine=object(),
         model="test-model",
         mcp_tools=_MustNotIterate(),
-        mcp_clients=_MustNotIterate(),
     )
 
     assert [tool.spec.name for tool in resolved.instances] == ["shared"]
-    assert resolved.mcp_clients == []
+
+
+@pytest.mark.parametrize(
+    ("agent_type", "expected"),
+    [
+        pytest.param("monitor_operative", True, id="accepts-tools"),
+        pytest.param("simple", True, id="managed-tool-fallback"),
+        pytest.param("claude_code", False, id="external-program"),
+        pytest.param("", False, id="empty"),
+        pytest.param("no_such_agent_type", False, id="unknown"),
+    ],
+)
+def test_agent_supports_tools(agent_type: str, expected: bool) -> None:
+    """Agents that cannot call tools skip MCP discovery entirely."""
+    from alp.agents.claude_code import ClaudeCodeAgent
+    from alp.agents.monitor_operative import MonitorOperativeAgent
+    from alp.agents.simple import SimpleAgent
+    from alp.core.registry import AgentRegistry
+
+    # The suite clears registries between tests; register what this needs.
+    AgentRegistry.register_value("monitor_operative", MonitorOperativeAgent)
+    AgentRegistry.register_value("simple", SimpleAgent)
+    AgentRegistry.register_value("claude_code", ClaudeCodeAgent)
+
+    assert tool_resolver.agent_supports_tools(agent_type) is expected

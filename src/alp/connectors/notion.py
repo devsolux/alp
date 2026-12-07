@@ -16,7 +16,7 @@ from typing import Any
 
 import httpx
 
-from alp.connectors._stubs import BaseConnector, Document, SyncStatus
+from alp.connectors._stubs import BaseConnector, Document, SyncStatus, to_utc
 from alp.connectors.oauth import delete_tokens, load_tokens, save_tokens
 from alp.core.config import DEFAULT_CONFIG_DIR
 from alp.core.registry import ConnectorRegistry
@@ -42,6 +42,52 @@ def _notion_headers(token: str) -> dict[str, str]:
         "Notion-Version": _NOTION_VERSION,
         "Content-Type": "application/json",
     }
+
+
+class NotionTokenError(ValueError):
+    """A pasted Notion integration secret was refused or could not be checked.
+
+    The message is written for the user and never contains the secret.
+    """
+
+
+def _notion_api_check_token(token: str) -> None:
+    """Check an integration secret with ``GET /v1/users/me`` (its bot user).
+
+    Notion answers 401 ``unauthorized`` for a secret that is not valid and
+    403 ``restricted_resource`` for one whose integration lacks a content
+    capability. Raises :class:`NotionTokenError` for those and for any other
+    failure, so a secret that does not work never reaches disk.
+    """
+    try:
+        resp = httpx.get(
+            f"{_NOTION_API_BASE}/users/me",
+            headers=_notion_headers(token),
+            timeout=30.0,
+        )
+    except httpx.HTTPError as exc:
+        raise NotionTokenError(
+            f"Could not reach Notion to check the secret ({type(exc).__name__})."
+        ) from exc
+    status = resp.status_code
+    if status == 401:
+        raise NotionTokenError(
+            "Notion rejected the integration secret. Copy the current Internal "
+            "Integration Secret from https://www.notion.so/profile/integrations."
+        )
+    if status == 403:
+        raise NotionTokenError(
+            "Notion refused the integration secret (HTTP 403). Give the "
+            "integration the Read content capability."
+        )
+    if status == 429:
+        raise NotionTokenError(
+            "Notion is rate limiting requests (HTTP 429). Wait a minute and try again."
+        )
+    if status >= 400:
+        raise NotionTokenError(
+            f"Could not check the Notion secret: Notion answered HTTP {status}."
+        )
 
 
 def _notion_api_search(
@@ -407,11 +453,17 @@ class NotionConnector(BaseConnector):
         return "https://www.notion.so/my-integrations"
 
     def handle_callback(self, code: str) -> None:
-        """Persist the integration token to the credentials file.
+        """Check the pasted integration secret, then save it.
 
-        The *code* parameter holds the raw token string (pasted by the user).
+        The *code* parameter holds the secret. One ``GET /v1/users/me`` call
+        checks it before anything is written, so a refused secret raises
+        :class:`NotionTokenError` and leaves a saved one in place.
         """
-        save_tokens(self._credentials_path, {"token": code})
+        token = code.strip()
+        if not token:
+            raise NotionTokenError("A Notion integration secret is required.")
+        _notion_api_check_token(token)
+        save_tokens(self._credentials_path, {"token": token})
 
     def sync(
         self,
@@ -458,11 +510,7 @@ class NotionConnector(BaseConnector):
                 # A database row can change independently of its container.
                 # Refresh database contents even when the container is old.
                 if since is not None and obj_type == "page":
-                    # Make since timezone-aware for comparison if needed
-                    since_aware = since
-                    if since.tzinfo is None and timestamp.tzinfo is not None:
-                        since_aware = since.replace(tzinfo=UTC)
-                    if timestamp < since_aware:
+                    if to_utc(timestamp) < to_utc(since):
                         continue
 
                 title = _extract_page_title(item)

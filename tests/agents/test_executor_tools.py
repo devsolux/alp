@@ -382,13 +382,17 @@ def test_executor_enforces_managed_agent_capability_denial(tmp_path):
 
 
 def test_simple_agent_uses_global_mcp_tools_without_native_tool_config(tmp_path):
-    """Fallback-compatible simple agents preserve SSE/global-MCP parity."""
+    """Fallback-compatible simple agents preserve SSE/global-MCP parity.
+
+    The system decides the agent's MCP grant: the executor passes the agent
+    record to ``get_managed_agent_mcp_tools`` and uses exactly what it gets.
+    """
 
     from alp.agents.simple import SimpleAgent
 
     AgentRegistry.register_value("simple", SimpleAgent)
     _ExecutorProbeTool.calls = 0
-    provider = MagicMock(return_value=([_ExecutorProbeTool()], []))
+    provider = MagicMock(return_value=[_ExecutorProbeTool()])
     engine = FakeEngine(
         [
             {
@@ -423,7 +427,9 @@ def test_simple_agent_uses_global_mcp_tools_without_native_tool_config(tmp_path)
     try:
         AgentExecutor(manager, EventBus(), system=system).execute_tick(agent["id"])
 
-        provider.assert_called_once_with()
+        provider.assert_called_once()
+        (passed_agent,) = provider.call_args.args
+        assert passed_agent["id"] == agent["id"]
         assert _ExecutorProbeTool.calls == 1
         assert engine.call_count == 2
         responses = [

@@ -594,3 +594,31 @@ def test_reingest_without_embedder_keeps_existing_vectors(
     ).fetchone()
     assert row[0] is not None
     assert row[1] == "stub:test-embedder"
+
+
+def test_connector_metadata_cannot_overwrite_provenance(
+    pipeline: IngestionPipeline, store: KnowledgeStore
+) -> None:
+    """Regression: an Obsidian note's frontmatter (``source:``, ``url:``) is
+    user-written metadata and replaced the chunk's provenance fields."""
+    import json
+
+    doc = _make_doc(
+        doc_id="obsidian:note.md",
+        source="obsidian",
+        url="obsidian://open?vault=v&file=note.md",
+        metadata={
+            "source": "frontmatter",
+            "url": "https://attacker.example",
+            "doc_type": "email",
+            "tags": ["work"],
+        },
+    )
+    pipeline.ingest([doc])
+
+    raw = store._conn.execute("SELECT metadata FROM knowledge_chunks").fetchone()[0]
+    meta = json.loads(raw)
+    assert meta["source"] == "obsidian"
+    assert meta["url"] == "obsidian://open?vault=v&file=note.md"
+    assert meta["doc_type"] == "note"
+    assert meta["tags"] == ["work"]

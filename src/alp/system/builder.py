@@ -47,7 +47,7 @@ class SystemBuilder:
         self._workflow: bool | None = None
         self._sessions: bool | None = None
         self._speech: bool | None = None
-        self._mcp_clients: list = []
+        self._mcp_runtime: Any = None
         self._mcp_tools: list[BaseTool] = []
 
     def engine(self, key: str) -> SystemBuilder:
@@ -130,13 +130,13 @@ class SystemBuilder:
         return system
 
     def _clear_mcp_discovery_state(self, *, close_clients: bool) -> None:
-        if close_clients:
-            for client in getattr(self, "_mcp_clients", []):
-                try:
-                    client.close()
-                except Exception:
-                    logger.debug("Error closing unowned MCP client", exc_info=True)
-        self._mcp_clients = []
+        runtime = getattr(self, "_mcp_runtime", None)
+        if close_clients and runtime is not None:
+            try:
+                runtime.close()
+            except Exception:
+                logger.debug("Error closing unowned MCP runtime", exc_info=True)
+        self._mcp_runtime = None
         self._mcp_tools = []
 
     def _build(self) -> ALPSystem:
@@ -362,7 +362,9 @@ class SystemBuilder:
         )
         system._learning_orchestrator = learning_orchestrator
         system._skill_few_shot_examples = skill_few_shot_examples
-        system._mcp_clients = list(getattr(self, "_mcp_clients", []))
+        if self._mcp_runtime is not None:
+            self._mcp_runtime.attach_manager(agent_manager)
+        system.mcp_runtime = self._mcp_runtime
         if system.agent_executor is not None:
             system.agent_executor.set_system(system)
         return system
@@ -503,30 +505,20 @@ class SystemBuilder:
         else:
             tools = []
 
-        if config.tools.mcp.enabled and config.tools.mcp.servers:
-            try:
-                from alp.core.config import resolve_mcp_servers
+        # Config-defined MCP servers connect now; UI-managed servers connect
+        # lazily when a managed agent attached to them runs.
+        try:
+            from alp.mcp.loader import create_mcp_runtime
 
-                server_list = resolve_mcp_servers(
-                    config.tools.mcp.servers,
-                    config._config_dir,
-                )
-                for server_cfg in server_list:
-                    try:
-                        external_tools = self._discover_external_mcp(server_cfg)
-                        self._mcp_tools.extend(external_tools)
-                        if tool_names:
-                            external_tools = [
-                                t for t in external_tools if t.spec.name in tool_names
-                            ]
-                        tools.extend(external_tools)
-                    except Exception as exc:
-                        logger.warning(
-                            "Failed to discover external MCP tools: %s",
-                            exc,
-                        )
-            except (OSError, UnicodeError, ValueError, TypeError) as exc:
-                logger.warning("Failed to parse MCP server config: %s", exc)
+            self._mcp_runtime = create_mcp_runtime(config, bind_host=None)
+            external_tools = self._mcp_runtime.config_tools()
+        except Exception as exc:
+            logger.warning("Failed to start MCP servers: %s", exc)
+            external_tools = []
+        self._mcp_tools.extend(external_tools)
+        if tool_names:
+            external_tools = [t for t in external_tools if t.spec.name in tool_names]
+        tools.extend(external_tools)
 
         return tools
 
@@ -674,77 +666,3 @@ class SystemBuilder:
         except Exception as exc:
             logger.warning("Failed to set up learning orchestrator: %s", exc)
             return None
-
-    def _discover_external_mcp(self, server_cfg) -> list[BaseTool]:
-        """Discover tools from an external MCP server configuration.
-
-        Supports both stdio (command + args) and Streamable HTTP (url)
-        transports. Persists MCP clients on ``self._mcp_clients`` so
-        that transports stay alive for runtime tool calls.
-        """
-        import json
-
-        from alp.mcp.client import MCPClient
-        from alp.mcp.transport import StdioTransport, StreamableHTTPTransport
-        from alp.tools.mcp_adapter import MCPToolProvider
-
-        cfg = json.loads(server_cfg) if isinstance(server_cfg, str) else server_cfg
-        name = cfg.get("name", "<unnamed>")
-        url = cfg.get("url")
-        # Bearer token from config — needed by authenticated MCP servers
-        # like Home Assistant. None / empty string skips the header. #461.
-        token = cfg.get("token")
-        command = cfg.get("command", "")
-        args = cfg.get("args", [])
-
-        if url:
-            transport = StreamableHTTPTransport(url=url, token=token)
-        elif command:
-            transport = StdioTransport(command=[command] + args)
-        else:
-            logger.warning(
-                "MCP server '%s' has neither 'url' nor 'command' — skipping",
-                name,
-            )
-            return []
-
-        client = MCPClient(transport)
-        try:
-            client.initialize()
-        except Exception:
-            # Not yet in self._mcp_clients, so nothing else will ever
-            # close it (and the underlying subprocess/connection pool) if
-            # we don't do it here (#753).
-            try:
-                client.close()
-            except Exception as cleanup_exc:
-                # Do not let a cleanup failure mask the original handshake
-                # error; callers need the initialize() failure to diagnose
-                # the server while operators still need the cleanup signal.
-                logger.warning(
-                    "Failed to close MCP client for '%s' after "
-                    "initialization failed: %s",
-                    name,
-                    cleanup_exc,
-                    exc_info=True,
-                )
-            raise
-
-        self._mcp_clients.append(client)
-
-        provider = MCPToolProvider(client)
-        discovered = provider.discover()
-
-        include_tools = set(cfg.get("include_tools", []))
-        exclude_tools = set(cfg.get("exclude_tools", []))
-        if include_tools:
-            discovered = [t for t in discovered if t.spec.name in include_tools]
-        if exclude_tools:
-            discovered = [t for t in discovered if t.spec.name not in exclude_tools]
-
-        logger.info(
-            "Discovered %d tools from MCP server '%s'",
-            len(discovered),
-            name,
-        )
-        return discovered

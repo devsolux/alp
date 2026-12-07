@@ -11,7 +11,9 @@ from alp.core.types import ToolCall
 from alp.mcp.protocol import (
     INTERNAL_ERROR,
     INVALID_PARAMS,
+    LATEST_PROTOCOL_VERSION,
     METHOD_NOT_FOUND,
+    SUPPORTED_PROTOCOL_VERSIONS,
     MCPRequest,
     MCPResponse,
 )
@@ -53,7 +55,7 @@ class MCPServer:
 
     SERVER_NAME = "alp"
     SERVER_VERSION = __version__
-    PROTOCOL_VERSION = "2025-11-25"
+    PROTOCOL_VERSION = LATEST_PROTOCOL_VERSION
 
     def __init__(
         self,
@@ -256,12 +258,25 @@ class MCPServer:
             )
 
     def _handle_initialize(self, req: MCPRequest) -> MCPResponse:
-        """Handle the initialize handshake."""
+        """Handle the initialize handshake.
+
+        Answers with the client's requested revision when ALP supports it,
+        otherwise with the latest one (the client then decides whether to
+        continue), as the MCP lifecycle specifies.
+        """
+        requested = req.params.get("protocolVersion")
+        version = (
+            requested
+            if requested in SUPPORTED_PROTOCOL_VERSIONS
+            else self.PROTOCOL_VERSION
+        )
         return MCPResponse(
             result={
-                "protocolVersion": self.PROTOCOL_VERSION,
+                "protocolVersion": version,
                 "capabilities": {
-                    "tools": {"listChanged": True},
+                    # The tool set is fixed for the server's lifetime, so it
+                    # never sends notifications/tools/list_changed.
+                    "tools": {"listChanged": False},
                 },
                 "serverInfo": {
                     "name": self.SERVER_NAME,

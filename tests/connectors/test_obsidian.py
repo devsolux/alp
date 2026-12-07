@@ -183,3 +183,151 @@ def test_registry() -> None:
     assert ConnectorRegistry.contains("obsidian")
     cls = ConnectorRegistry.get("obsidian")
     assert cls.connector_id == "obsidian"
+
+
+@pytest.mark.parametrize("aware", [True, False])
+def test_sync_since_accepts_aware_and_naive_values(vault: Path, aware: bool) -> None:
+    """A naive ``since`` (digest collector) used to raise TypeError."""
+    import os
+    from datetime import UTC, datetime
+
+    from alp.connectors.obsidian import ObsidianConnector  # noqa: PLC0415
+
+    old = datetime(2020, 1, 1, tzinfo=UTC).timestamp()
+    os.utime(vault / "note2.md", (old, old))
+    cutoff = datetime(2024, 1, 1, tzinfo=UTC)
+    since = cutoff if aware else cutoff.astimezone().replace(tzinfo=None)
+
+    docs = list(ObsidianConnector(vault_path=str(vault)).sync(since=since))
+
+    assert len(docs) == 2
+    assert all("Plain Note" not in d.content for d in docs)
+
+
+# ---------------------------------------------------------------------------
+# Saved vault folder (set_path)
+# ---------------------------------------------------------------------------
+
+
+def test_set_path_saves_the_vault_owner_only_and_reloads_it(
+    vault: Path, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    """Regression: the vault path lived only in the router's memory."""
+    import json
+    import os
+    import stat
+
+    from alp.connectors.obsidian import ObsidianConnector  # noqa: PLC0415
+
+    settings = tmp_path_factory.mktemp("settings") / "connectors" / "obsidian.json"
+    ObsidianConnector(settings_path=str(settings)).set_path(str(vault))
+
+    assert json.loads(settings.read_text()) == {"path": str(vault.resolve())}
+    if os.name != "nt":
+        assert stat.S_IMODE(settings.stat().st_mode) == 0o600
+
+    # A new instance, as after a server restart, reads the saved vault.
+    restarted = ObsidianConnector(settings_path=str(settings))
+    assert restarted.is_connected() is True
+    assert len(list(restarted.sync())) == 3
+
+
+def test_default_settings_live_in_the_config_dir(
+    vault: Path, tmp_path_factory: pytest.TempPathFactory, monkeypatch
+) -> None:
+    from alp.connectors.obsidian import ObsidianConnector  # noqa: PLC0415
+
+    home = tmp_path_factory.mktemp("alp-home")
+    monkeypatch.setenv("ALP_HOME", str(home))
+
+    ObsidianConnector().set_path(str(vault))
+
+    assert (home / "connectors" / "obsidian.json").is_file()
+    assert ObsidianConnector().is_connected() is True
+
+
+def test_set_path_expands_home(tmp_path: Path, monkeypatch) -> None:
+    from alp.connectors.obsidian import ObsidianConnector  # noqa: PLC0415
+
+    (tmp_path / "Vault").mkdir()
+    monkeypatch.setenv("HOME", str(tmp_path))
+    conn = ObsidianConnector(settings_path=str(tmp_path / "obsidian.json"))
+
+    conn.set_path("~/Vault")
+
+    assert conn.is_connected() is True
+    assert conn._vault_path == str((tmp_path / "Vault").resolve())
+
+
+@pytest.mark.parametrize(
+    ("make_path", "message"),
+    [
+        (lambda vault: "", "required"),
+        (lambda vault: "   ", "required"),
+        (lambda vault: "relative/vault", "relative"),
+        (lambda vault: f"{vault}/subdir/..", "'..'"),
+        (lambda vault: f"{vault}/missing", "not found"),
+        (lambda vault: f"{vault}/note1.md", "Not a folder"),
+        (lambda vault: f"{vault}/bad\x00name", "invalid character"),
+    ],
+)
+def test_set_path_rejects_unusable_paths_and_saves_nothing(
+    vault: Path, tmp_path_factory: pytest.TempPathFactory, make_path, message: str
+) -> None:
+    from alp.connectors.obsidian import ObsidianConnector  # noqa: PLC0415
+
+    settings = tmp_path_factory.mktemp("settings") / "obsidian.json"
+    conn = ObsidianConnector(settings_path=str(settings))
+
+    with pytest.raises(ValueError, match=message):
+        conn.set_path(make_path(vault))
+
+    assert not settings.exists()
+    assert conn.is_connected() is False
+
+
+def test_disconnect_forgets_the_saved_vault(
+    vault: Path, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    from alp.connectors.obsidian import ObsidianConnector  # noqa: PLC0415
+
+    settings = tmp_path_factory.mktemp("settings") / "obsidian.json"
+    conn = ObsidianConnector(settings_path=str(settings))
+    conn.set_path(str(vault))
+
+    conn.disconnect()
+    conn.disconnect()  # idempotent
+
+    assert not settings.exists()
+    assert ObsidianConnector(settings_path=str(settings)).is_connected() is False
+
+
+@pytest.mark.parametrize(
+    "content",
+    ['{"path": "relative/vault"}', '{"path": "/a/../b"}', "not json", '["/x"]'],
+)
+def test_unusable_saved_settings_are_ignored(tmp_path: Path, content: str) -> None:
+    from alp.connectors.obsidian import ObsidianConnector  # noqa: PLC0415
+
+    settings = tmp_path / "obsidian.json"
+    settings.write_text(content, encoding="utf-8")
+
+    conn = ObsidianConnector(settings_path=str(settings))
+
+    assert conn.is_connected() is False
+    assert list(conn.sync()) == []
+
+
+def test_unconfigured_sync_does_not_walk_the_working_directory(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """``Path("")`` is the working directory; an unset vault must read nothing."""
+    from alp.connectors.obsidian import ObsidianConnector  # noqa: PLC0415
+
+    (tmp_path / "stray.md").write_text("# Not a vault note\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+
+    conn = ObsidianConnector(settings_path=str(tmp_path / "unset.json"))
+
+    assert conn.is_connected() is False
+    assert list(conn.sync()) == []

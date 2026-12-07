@@ -59,29 +59,30 @@ sources = ["weather", "hackernews", "news_rss"]
 ```bash
 # Google (one flow covers Gmail, Calendar, Tasks, Contacts, Drive)
 alp connect gdrive
-# Paste: <client_id>:<client_secret> — browser opens automatically
+# The first time it asks for your OAuth app's Client ID and Client Secret
+# (hidden as you type), then opens the browser sign-in
 
-# Oura Ring (personal access token)
+# Oura Ring (personal access token from https://cloud.ouraring.com/personal-access-tokens)
 alp connect oura
-# Paste your token from https://cloud.ouraring.com/personal-access-tokens
 
-# Spotify
+# Spotify and Strava (browser sign-in; the first time asks for the app's client ID and secret)
 alp connect spotify
-
-# Strava
 alp connect strava
-```
 
-For Weather, GitHub, and News — save credential files directly:
-
-```bash
-# Weather (OpenWeatherMap — free at https://openweathermap.org/api)
-echo '{"api_key": "YOUR_KEY", "location": "San Francisco,CA,US"}' > ~/.alp/connectors/weather.json
+# Weather (OpenWeatherMap key, free at https://openweathermap.org/api)
+alp connect weather --location "San Francisco,CA,US"
 
 # GitHub notifications (token from https://github.com/settings/tokens)
-echo '{"token": "ghp_YOUR_TOKEN"}' > ~/.alp/connectors/github.json
+alp connect github_notifications
+```
 
-# News RSS (no auth needed — configure your feeds)
+Tokens and keys are asked for at a hidden prompt, and Oura, GitHub and Weather check them
+with the service before they are saved. To script it, export the secret and pass its name, for example
+`alp connect oura --token-env OURA_TOKEN`.
+
+News RSS needs no account. Configure your feeds in a file:
+
+```bash
 cat > ~/.alp/connectors/news_rss.json << 'EOF'
 {"feeds": [
   {"name": "Arxiv CS.AI", "url": "https://rss.arxiv.org/rss/cs.AI"},
@@ -229,7 +230,7 @@ The desktop and browser apps show an inline audio player when a digest is genera
 
 **"No digest for today"** — Run `alp digest --fresh` to generate one.
 
-**Empty sections** — Check connector status with `alp connect --list`. Ensure tokens haven't expired (Google/Spotify tokens expire after 1 hour and are auto-refreshed on next use).
+**Empty sections** — Check connector status with `alp connect --list`. Google, Spotify and Strava access tokens expire after a few hours and are refreshed automatically. If the service refuses the refresh, the sync asks you to disconnect the source and connect it again.
 
 **Weather not working** — OpenWeatherMap API keys can take up to 2 hours to activate after creation. Use the format `City,State,Country` (e.g., `Palo Alto,CA,US`).
 

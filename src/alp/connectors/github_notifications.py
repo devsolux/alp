@@ -14,7 +14,7 @@ from typing import Any
 
 import httpx
 
-from alp.connectors._stubs import BaseConnector, Document, SyncStatus
+from alp.connectors._stubs import BaseConnector, Document, SyncStatus, to_utc
 from alp.core.config import DEFAULT_CONFIG_DIR
 from alp.core.registry import ConnectorRegistry
 
@@ -84,7 +84,8 @@ class GitHubNotificationsConnector(BaseConnector):
         token = self._load_token()
         params: dict[str, str] = {}
         if since is not None:
-            params["since"] = f"{since.isoformat()}Z"
+            # GitHub wants ISO 8601 in UTC: YYYY-MM-DDTHH:MM:SSZ.
+            params["since"] = to_utc(since).strftime("%Y-%m-%dT%H:%M:%SZ")
 
         notifications = _github_api_get(token, params=params)
 

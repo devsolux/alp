@@ -417,46 +417,22 @@ class AgentExecutor:
             except Exception:
                 pass  # Fall back to configured model
 
+        # The system decides the agent's MCP grant (config servers plus its
+        # active attachments). There is deliberately no fallback to other
+        # MCP tools the system happens to hold: that could hand the agent a
+        # server it was never attached to, or one that was just revoked.
         mcp_tools: list[Any] = []
-        mcp_clients: list[Any] = []
         if (
             config.get("mcp_tools", True) is not False
             and self._system is not None
             and (agent_accepts_tools or supports_tool_fallback)
         ):
-            provider = getattr(
-                self._system,
-                "get_managed_agent_mcp_tools",
-                None,
-            )
+            provider = getattr(self._system, "get_managed_agent_mcp_tools", None)
             if callable(provider):
                 try:
-                    mcp_tools, mcp_clients = provider()
+                    mcp_tools = list(provider(agent))
                 except Exception as exc:
                     logger.warning("Managed-agent MCP discovery failed: %s", exc)
-            else:
-                mcp_tools = list(getattr(self._system, "mcp_tools", []) or [])
-                mcp_clients = list(getattr(self._system, "_mcp_clients", []) or [])
-
-            if not mcp_tools:
-                try:
-                    from alp.tools.mcp_adapter import MCPToolAdapter
-
-                    pool = (
-                        getattr(
-                            getattr(self._system, "tool_executor", None),
-                            "_tools",
-                            {},
-                        )
-                        or {}
-                    )
-                    mcp_tools = [
-                        tool
-                        for tool in pool.values()
-                        if isinstance(tool, MCPToolAdapter)
-                    ]
-                except Exception:
-                    mcp_tools = []
 
         resolved_toolkit = resolve_agent_tools(
             agent,
@@ -465,7 +441,6 @@ class AgentExecutor:
             memory_backend=getattr(self._system, "memory_backend", None),
             channel_backend=getattr(self._system, "channel_backend", None),
             mcp_tools=mcp_tools,
-            mcp_clients=mcp_clients,
             knowledge_db_path=getattr(self._system, "knowledge_db_path", None),
             app_config=getattr(self._system, "config", None),
         )
@@ -608,9 +583,6 @@ class AgentExecutor:
         except Exception:
             resolved_toolkit.close()
             raise
-
-        if resolved_toolkit.mcp_clients:
-            agent_instance._mcp_clients = resolved_toolkit.mcp_clients
 
         # Re-apply runtime security after constructor fallbacks and inject the
         # managed UUID into both direct-operation agents and ToolExecutors.

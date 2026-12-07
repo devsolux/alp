@@ -19,7 +19,12 @@ from email.utils import parsedate_to_datetime
 from imaplib import IMAP4
 
 from alp.connectors._stubs import BaseConnector, Document, SyncStatus
-from alp.connectors.oauth import delete_tokens, load_tokens, save_tokens
+from alp.connectors.oauth import (
+    ReconnectRequiredError,
+    delete_tokens,
+    load_tokens,
+    save_tokens,
+)
 from alp.core.config import DEFAULT_CONFIG_DIR
 from alp.core.registry import ConnectorRegistry
 from alp.tools._stubs import ToolSpec
@@ -145,8 +150,15 @@ class GmailIMAPConnector(BaseConnector):
     connector_id = "gmail_imap"
     display_name = "Gmail (IMAP)"
     auth_type = "oauth"  # Reuses credential storage pattern
+    # Gmail over IMAP indexes the same mailbox as the Gmail OAuth connector,
+    # so both write ``source="gmail"``. Subclasses for other providers set
+    # their own: the first entry names the documents and tools they write.
     indexed_sources = ("gmail",)
     _default_imap_host = "imap.gmail.com"
+    # Provider name in tool descriptions, and the web link stored on each
+    # document ("" when the provider has no link that fits every account).
+    _mailbox_label = "Gmail"
+    _mailbox_url = "https://mail.google.com/mail/u/0/#inbox"
 
     def __init__(
         self,
@@ -173,6 +185,10 @@ class GmailIMAPConnector(BaseConnector):
         self._max_messages = max_messages
         self._items_synced = 0
         self._items_total = 0
+
+    def _document_source(self) -> str:
+        """The KnowledgeStore ``source`` and ``doc_id`` prefix of this connector."""
+        return self.knowledge_sources()[0]
 
     def _resolve_credentials(self) -> tuple[str, str]:
         """Return (email, password) — direct args take priority."""
@@ -339,6 +355,23 @@ class GmailIMAPConnector(BaseConnector):
         self._credentials_validated = True
         return imap
 
+    def _open_imap_for_sync(self) -> imaplib.IMAP4:
+        """Open the sync connection; a refused sign-in asks for a reconnect.
+
+        A dropped connection (``IMAP4.abort``), a network error or a DNS
+        error propagates unchanged and leaves the saved sign-in in place.
+        """
+        try:
+            return self._open_imap()
+        except IMAP4.abort:
+            raise
+        except IMAP4.error as exc:
+            self._credentials_validated = False
+            raise ReconnectRequiredError(
+                self.display_name,
+                f"The {self._mailbox_label} server rejected the sign-in.",
+            ) from exc
+
     @staticmethod
     def _close_imap(imap: imaplib.IMAP4 | None) -> None:
         """Best-effort logout for normal, failed, and cancelled syncs."""
@@ -361,14 +394,11 @@ class GmailIMAPConnector(BaseConnector):
         em, pw = self._resolve_credentials()
         if not em or not pw:
             return
+        source = self._document_source()
 
-        try:
-            imap = self._open_imap()
-        except (IMAP4.error, OSError, ValueError) as exc:
-            if isinstance(exc, (IMAP4.error, ValueError)):
-                self._credentials_validated = False
-            logger.error("IMAP login failed: %s", exc)
-            return
+        # Failures raise instead of ending the sync early, so the sync is
+        # reported as failed rather than as complete with nothing new.
+        imap = self._open_imap_for_sync()
 
         synced = 0
         try:
@@ -377,8 +407,9 @@ class GmailIMAPConnector(BaseConnector):
             # safe while avoiding gaps after an interrupted backfill.
             status, data = imap.uid("SEARCH", None, "ALL")
             if status != "OK" or not data or data[0] is None:
-                logger.error("IMAP UID SEARCH ALL failed: %s", status)
-                return
+                raise IMAP4.error(
+                    f"The {self._mailbox_label} server did not list the INBOX."
+                )
             message_uids = data[0].split() if data[0] else []
             self._items_total = len(message_uids)
             ordered = list(reversed(message_uids))
@@ -414,7 +445,7 @@ class GmailIMAPConnector(BaseConnector):
                             consecutive_reconnects,
                             exc,
                         )
-                        break
+                        raise
                     consecutive_reconnects += 1
                     logger.warning(
                         "IMAP connection dropped (%s); reconnecting %d/%d",
@@ -424,11 +455,7 @@ class GmailIMAPConnector(BaseConnector):
                     )
                     self._close_imap(imap)
                     imap = None
-                    try:
-                        imap = self._open_imap()
-                    except (IMAP4.error, OSError, ValueError) as reconnect_exc:
-                        logger.error("IMAP reconnect failed: %s", reconnect_exc)
-                        break
+                    imap = self._open_imap_for_sync()
                     reconnected_uidvalidity = str(getattr(imap, _UIDVALIDITY_ATTRIBUTE))
                     if reconnected_uidvalidity != uidvalidity:
                         logger.error(
@@ -457,8 +484,8 @@ class GmailIMAPConnector(BaseConnector):
                 index += 1
                 consecutive_reconnects = 0
                 yield Document(
-                    doc_id=f"gmail:{message_id}",
-                    source="gmail",
+                    doc_id=f"{source}:{message_id}",
+                    source=source,
                     doc_type="email",
                     content=body,
                     title=subject,
@@ -470,7 +497,7 @@ class GmailIMAPConnector(BaseConnector):
                     ],
                     timestamp=timestamp,
                     thread_id=_decode_header(msg.get("In-Reply-To", "")),
-                    url="https://mail.google.com/mail/u/0/#inbox",
+                    url=self._mailbox_url,
                     metadata={
                         "message_id": message_id,
                         "imap_uid": uid_text,
@@ -489,10 +516,11 @@ class GmailIMAPConnector(BaseConnector):
         )
 
     def mcp_tools(self) -> list[ToolSpec]:
+        prefix = self._document_source()
         return [
             ToolSpec(
-                name="gmail_search_emails",
-                description="Search Gmail messages by keyword.",
+                name=f"{prefix}_search_emails",
+                description=f"Search {self._mailbox_label} messages by keyword.",
                 parameters={
                     "type": "object",
                     "properties": {
@@ -506,8 +534,8 @@ class GmailIMAPConnector(BaseConnector):
                 category="communication",
             ),
             ToolSpec(
-                name="gmail_list_unread",
-                description="List recent unread emails.",
+                name=f"{prefix}_list_unread",
+                description=f"List recent unread {self._mailbox_label} emails.",
                 parameters={
                     "type": "object",
                     "properties": {

@@ -1,231 +1,59 @@
-"""Tests for _discover_external_mcp in SystemBuilder."""
+"""SystemBuilder wiring of the MCP runtime (SDK, ``alp agent run``)."""
 
 from __future__ import annotations
 
 import json
+import sys
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-import pytest
+from alp.core.config import ALPConfig
+from alp.mcp.runtime import McpRuntime
 
-from alp.tools._stubs import ToolSpec
-
-
-def _make_mock_tool(name: str) -> MagicMock:
-    """Create a mock BaseTool with the given name."""
-    tool = MagicMock()
-    tool.spec = ToolSpec(name=name, description=f"Mock {name}")
-    return tool
+FAKE_SERVER = str(Path(__file__).with_name("fake_mcp_server.py"))
 
 
-@pytest.fixture
-def builder():
-    """Create a minimal SystemBuilder instance for testing _discover_external_mcp."""
-    from alp.system import SystemBuilder
-
-    def _minimal_init(self):
-        self._mcp_clients = []
-
-    with patch.object(SystemBuilder, "__init__", _minimal_init):
-        instance = SystemBuilder.__new__(SystemBuilder)
-        instance.__init__()
-        return instance
+def _fake(name: str, tools: str = "echo") -> dict:
+    return {
+        "name": name,
+        "command": sys.executable,
+        "args": [FAKE_SERVER],
+        "env": {"FAKE_MCP_NAME": name, "FAKE_MCP_TOOLS": tools},
+    }
 
 
-# Patch targets: the method uses local imports, so we patch the actual classes
-# in their source modules (which is where the local from-imports resolve to).
-_PATCH_HTTP = "alp.mcp.transport.StreamableHTTPTransport"
-_PATCH_STDIO = "alp.mcp.transport.StdioTransport"
-_PATCH_CLIENT = "alp.mcp.client.MCPClient"
-_PATCH_PROVIDER = "alp.tools.mcp_adapter.MCPToolProvider"
-_PATCH_LOGGER = "alp.system.builder.logger"
-
-
-class TestDiscoverHTTPServer:
-    @patch(_PATCH_PROVIDER)
-    @patch(_PATCH_CLIENT)
-    @patch(_PATCH_HTTP)
-    def test_url_config_uses_http_transport(
-        self, mock_transport_cls, mock_client_cls, mock_provider_cls, builder
-    ):
-        """Config with 'url' should create StreamableHTTPTransport."""
-        mock_tools = [_make_mock_tool("get_entities"), _make_mock_tool("call_service")]
-        mock_provider_cls.return_value.discover.return_value = mock_tools
-
-        cfg = {"name": "ha-mcp", "url": "http://172.16.3.1:9583/mcp"}
-        result = builder._discover_external_mcp(cfg)
-
-        # token=None is forwarded explicitly (#461) so authenticated
-        # MCP servers can use it; missing config field → None → no header.
-        mock_transport_cls.assert_called_once_with(
-            url="http://172.16.3.1:9583/mcp", token=None
+def _resolve(builder, config):
+    with patch("alp.mcp.server.MCPServer") as mcp_server_cls:
+        mcp_server_cls.return_value.get_tools.return_value = []
+        return builder._resolve_tools(
+            config, engine=MagicMock(), model="test-model", memory_backend=None
         )
-        mock_client_cls.return_value.initialize.assert_called_once()
-        assert len(result) == 2
-        assert result[0].spec.name == "get_entities"
-
-
-class TestDiscoverStdioServer:
-    @patch(_PATCH_PROVIDER)
-    @patch(_PATCH_CLIENT)
-    @patch(_PATCH_STDIO)
-    def test_command_config_uses_stdio_transport(
-        self, mock_transport_cls, mock_client_cls, mock_provider_cls, builder
-    ):
-        """Config with 'command' + 'args' should create StdioTransport."""
-        mock_tools = [_make_mock_tool("read_file")]
-        mock_provider_cls.return_value.discover.return_value = mock_tools
-
-        cfg = {"name": "fs-server", "command": "node", "args": ["server.js", "--stdio"]}
-        result = builder._discover_external_mcp(cfg)
-
-        mock_transport_cls.assert_called_once_with(
-            command=["node", "server.js", "--stdio"]
-        )
-        assert len(result) == 1
-        assert result[0].spec.name == "read_file"
-
-
-class TestDiscoverInvalidConfig:
-    @patch(_PATCH_LOGGER)
-    def test_no_url_no_command_returns_empty(self, mock_logger, builder):
-        """Config with neither 'url' nor 'command' should return [] and log warning."""
-        cfg = {"name": "broken-server"}
-        result = builder._discover_external_mcp(cfg)
-
-        assert result == []
-        mock_logger.warning.assert_called_once()
-        assert "neither" in mock_logger.warning.call_args[0][0].lower()
-
-
-class TestToolFiltering:
-    @patch(_PATCH_PROVIDER)
-    @patch(_PATCH_CLIENT)
-    @patch(_PATCH_HTTP)
-    def test_include_tools_filter(
-        self, mock_transport_cls, mock_client_cls, mock_provider_cls, builder
-    ):
-        """include_tools should keep only the listed tools."""
-        mock_tools = [
-            _make_mock_tool("tool1"),
-            _make_mock_tool("tool2"),
-            _make_mock_tool("tool3"),
-        ]
-        mock_provider_cls.return_value.discover.return_value = mock_tools
-
-        cfg = {
-            "name": "filtered",
-            "url": "http://localhost:8080/mcp",
-            "include_tools": ["tool1"],
-        }
-        result = builder._discover_external_mcp(cfg)
-
-        assert len(result) == 1
-        assert result[0].spec.name == "tool1"
-
-    @patch(_PATCH_PROVIDER)
-    @patch(_PATCH_CLIENT)
-    @patch(_PATCH_HTTP)
-    def test_exclude_tools_filter(
-        self, mock_transport_cls, mock_client_cls, mock_provider_cls, builder
-    ):
-        """exclude_tools should remove the listed tools."""
-        mock_tools = [
-            _make_mock_tool("tool1"),
-            _make_mock_tool("tool2"),
-            _make_mock_tool("tool3"),
-        ]
-        mock_provider_cls.return_value.discover.return_value = mock_tools
-
-        cfg = {
-            "name": "filtered",
-            "url": "http://localhost:8080/mcp",
-            "exclude_tools": ["tool2"],
-        }
-        result = builder._discover_external_mcp(cfg)
-
-        names = [t.spec.name for t in result]
-        assert "tool2" not in names
-        assert "tool1" in names
-        assert "tool3" in names
-
-
-class TestClientPersistence:
-    @patch(_PATCH_PROVIDER)
-    @patch(_PATCH_CLIENT)
-    @patch(_PATCH_HTTP)
-    def test_client_stored_in_mcp_clients(
-        self, mock_transport_cls, mock_client_cls, mock_provider_cls, builder
-    ):
-        """After discovery, the MCPClient should be persisted on _mcp_clients."""
-        mock_provider_cls.return_value.discover.return_value = []
-
-        cfg = {"name": "test", "url": "http://localhost:8080/mcp"}
-        builder._discover_external_mcp(cfg)
-
-        assert hasattr(builder, "_mcp_clients")
-        assert len(builder._mcp_clients) == 1
-        assert builder._mcp_clients[0] is mock_client_cls.return_value
-
-    @patch(_PATCH_PROVIDER)
-    @patch(_PATCH_CLIENT)
-    @patch(_PATCH_HTTP)
-    def test_multiple_servers_accumulate_clients(
-        self, mock_transport_cls, mock_client_cls, mock_provider_cls, builder
-    ):
-        """Multiple discover calls should accumulate clients."""
-        mock_provider_cls.return_value.discover.return_value = []
-
-        for i in range(3):
-            cfg = {"name": f"server-{i}", "url": f"http://localhost:{8080 + i}/mcp"}
-            builder._discover_external_mcp(cfg)
-
-        assert len(builder._mcp_clients) == 3
 
 
 def test_builder_retains_full_mcp_pool_for_managed_agents() -> None:
-    """Global primary-agent filters must not trim managed-agent MCP tools."""
-
-    from alp.core.config import ALPConfig
+    """Primary-agent tool filters must not trim the config MCP pool."""
     from alp.system import SystemBuilder
 
     config = ALPConfig()
-    config.tools.mcp.servers = json.dumps(
-        [{"name": "test", "url": "http://localhost:8080/mcp"}]
-    )
-    external = _make_mock_tool("mcp_only")
-    builder = SystemBuilder(config).tools(["native_only"])
-
-    with (
-        patch("alp.mcp.server.MCPServer") as mcp_server_cls,
-        patch.object(
-            builder,
-            "_discover_external_mcp",
-            return_value=[external],
-        ),
-    ):
-        mcp_server_cls.return_value.get_tools.return_value = []
-        primary_tools = builder._resolve_tools(
-            config,
-            engine=MagicMock(),
-            model="test-model",
-            memory_backend=None,
-        )
-
-    assert primary_tools == []
-    assert builder._mcp_tools == [external]
+    config.tools.mcp.servers = json.dumps([_fake("cfg", "echo,mcp_only")])
+    builder = SystemBuilder(config).tools(["echo"])
+    try:
+        primary = _resolve(builder, config)
+        assert [t.spec.name for t in primary] == ["echo"]
+        assert sorted(t.spec.name for t in builder._mcp_tools) == ["echo", "mcp_only"]
+        assert isinstance(builder._mcp_runtime, McpRuntime)
+        assert builder._mcp_runtime.policy.mode == "local"
+    finally:
+        builder._clear_mcp_discovery_state(close_clients=True)
 
 
 def test_builder_wires_security_context_into_internal_mcp_server() -> None:
     """The builder's MCP construction site must not drop dispatch gates."""
-
-    from alp.core.config import ALPConfig
     from alp.system import SystemBuilder
 
     config = ALPConfig()
     config.security.allowed_dirs = ["/sandbox"]
-    policy = object()
-    limiter = object()
-    bus = object()
+    policy, limiter, bus = object(), object(), object()
     builder = SystemBuilder(config)
 
     with patch("alp.mcp.server.MCPServer") as mcp_server_cls:
@@ -239,6 +67,7 @@ def test_builder_wires_security_context_into_internal_mcp_server() -> None:
             capability_policy=policy,
             rate_limiter=limiter,
         )
+    builder._clear_mcp_discovery_state(close_clients=True)
 
     mcp_server_cls.assert_called_once_with(
         bus=bus,
@@ -250,71 +79,39 @@ def test_builder_wires_security_context_into_internal_mcp_server() -> None:
 
 
 def test_builder_global_mcp_disable_prevents_discovery() -> None:
-    """A global MCP disable is honored by every managed-agent entry path."""
-
-    from alp.core.config import ALPConfig
     from alp.system import SystemBuilder
 
     config = ALPConfig()
     config.tools.mcp.enabled = False
-    config.tools.mcp.servers = json.dumps(
-        [{"name": "disabled", "url": "http://localhost:8080/mcp"}]
-    )
+    config.tools.mcp.servers = json.dumps([_fake("disabled")])
     builder = SystemBuilder(config)
-
-    with (
-        patch("alp.mcp.server.MCPServer") as mcp_server_cls,
-        patch.object(builder, "_discover_external_mcp") as discover,
-    ):
-        mcp_server_cls.return_value.get_tools.return_value = []
-        builder._resolve_tools(
-            config,
-            engine=MagicMock(),
-            model="test-model",
-            memory_backend=None,
-        )
-
-    discover.assert_not_called()
+    with patch("alp.mcp.runtime.MCPClient") as client_cls:
+        _resolve(builder, config)
+    client_cls.assert_not_called()
     assert builder._mcp_tools == []
+    assert builder._mcp_runtime.policy.mode == "off"
+    builder._clear_mcp_discovery_state(close_clients=True)
 
 
 def test_builder_resolves_external_file_from_config_directory(tmp_path) -> None:
-    """SystemBuilder consumes file-backed MCP config on the primary path."""
-
-    from alp.core.config import ALPConfig
     from alp.system import SystemBuilder
 
-    server_file = tmp_path / "mcp-servers.json"
-    server_file.write_text(
-        '[{"name": "file-server", "url": "http://localhost:8080/mcp"}]',
-        encoding="utf-8",
-    )
+    (tmp_path / "mcp-servers.json").write_text(json.dumps([_fake("file-server")]))
     config = ALPConfig()
-    config.tools.mcp.servers = server_file.name
+    config.tools.mcp.servers = "mcp-servers.json"
     config._config_dir = tmp_path
     builder = SystemBuilder(config)
-
-    with (
-        patch("alp.mcp.server.MCPServer") as mcp_server_cls,
-        patch.object(builder, "_discover_external_mcp", return_value=[]) as discover,
-    ):
-        mcp_server_cls.return_value.get_tools.return_value = []
-        builder._resolve_tools(
-            config,
-            engine=MagicMock(),
-            model="test-model",
-            memory_backend=None,
-        )
-
-    discover.assert_called_once_with(
-        {"name": "file-server", "url": "http://localhost:8080/mcp"}
-    )
+    try:
+        _resolve(builder, config)
+        assert [t.spec.name for t in builder._mcp_tools] == ["echo"]
+        server = builder._mcp_runtime.config_server("config-1")
+        assert server is not None and server.spec.name == "file-server"
+    finally:
+        builder._clear_mcp_discovery_state(close_clients=True)
 
 
-def test_reused_builder_transfers_only_current_build_mcp_state() -> None:
-    """Each built system exclusively owns its own MCP clients and tools."""
-
-    from alp.core.config import ALPConfig
+def test_reused_builder_gives_each_system_its_own_runtime() -> None:
+    """Each built system exclusively owns its MCP runtime and closes it."""
     from alp.system import SystemBuilder
 
     config = ALPConfig()
@@ -322,18 +119,10 @@ def test_reused_builder_transfers_only_current_build_mcp_state() -> None:
     config.traces.enabled = False
     config.skills.enabled = False
     config.agent_manager.enabled = False
-    config.tools.mcp.servers = json.dumps(
-        [{"name": "test", "url": "http://localhost:8080/mcp"}]
-    )
+    config.tools.mcp.servers = json.dumps([_fake("shared")])
 
     engine = MagicMock(spec=["health", "can_serve", "generate", "list_models", "close"])
     engine.health.return_value = True
-    first_tool = _make_mock_tool("first_mcp_tool")
-    second_tool = _make_mock_tool("second_mcp_tool")
-    first_client = MagicMock()
-    second_client = MagicMock()
-    discoveries = iter([(first_tool, first_client), (second_tool, second_client)])
-
     builder = (
         SystemBuilder(config)
         .engine_instance(engine)
@@ -343,55 +132,49 @@ def test_reused_builder_transfers_only_current_build_mcp_state() -> None:
         .traces(False)
         .speech(False)
     )
+    with patch.object(builder, "_resolve_memory", return_value=None):
+        first = builder.build()
+        first_runtime = first.mcp_runtime
+        assert [t.spec.name for t in first.mcp_tools] == ["echo"]
+        assert builder._mcp_runtime is None and builder._mcp_tools == []
+        first.close()
+        assert first_runtime.closed
 
-    def _discover(_server_cfg):
-        tool, client = next(discoveries)
-        builder._mcp_clients.append(client)
-        return [tool]
+        second = builder.build()
+    try:
+        assert second.mcp_runtime is not first_runtime
+        assert not second.mcp_runtime.closed
+        assert second.mcp_tools[0].execute(text="x").content == "shared:echo:x"
+    finally:
+        second.close()
+    assert second.mcp_runtime.closed
+
+
+def test_failed_build_closes_the_runtime() -> None:
+    from alp.system import SystemBuilder
+
+    config = ALPConfig()
+    config.tools.mcp.servers = json.dumps([_fake("orphan")])
+    builder = SystemBuilder(config)
+    created: list[McpRuntime] = []
+    real_create = __import__("alp.mcp.loader", fromlist=["x"]).create_mcp_runtime
+
+    def _tracking(*args, **kwargs):
+        runtime = real_create(*args, **kwargs)
+        created.append(runtime)
+        return runtime
+
+    def _boom():
+        _resolve(builder, config)
+        raise RuntimeError("later build step failed")
 
     with (
-        patch.object(builder, "_discover_external_mcp", side_effect=_discover),
-        patch.object(builder, "_resolve_memory", return_value=None),
+        patch("alp.mcp.loader.create_mcp_runtime", side_effect=_tracking),
+        patch.object(builder, "_build", side_effect=_boom),
     ):
-        first_system = builder.build()
-        assert first_system.mcp_tools == [first_tool]
-        assert first_system._mcp_clients == [first_client]
-        assert builder._mcp_tools == []
-        assert builder._mcp_clients == []
-        first_system.close()
-
-        second_system = builder.build()
-
-    try:
-        assert second_system.mcp_tools == [second_tool]
-        assert second_system._mcp_clients == [second_client]
-        assert first_client not in second_system._mcp_clients
-        assert builder._mcp_tools == []
-        assert builder._mcp_clients == []
-    finally:
-        second_system.close()
-
-    first_client.close.assert_called_once()
-    second_client.close.assert_called_once()
-
-
-class TestStringConfig:
-    @patch(_PATCH_PROVIDER)
-    @patch(_PATCH_CLIENT)
-    @patch(_PATCH_HTTP)
-    def test_json_string_config_parsed(
-        self, mock_transport_cls, mock_client_cls, mock_provider_cls, builder
-    ):
-        """Config passed as JSON string should be parsed correctly."""
-        import json
-
-        mock_provider_cls.return_value.discover.return_value = []
-
-        cfg_str = json.dumps({"name": "test", "url": "http://localhost:8080/mcp"})
-        builder._discover_external_mcp(cfg_str)
-
-        # token=None is forwarded by the builder (#461) — see comment in
-        # TestDiscoverHTTPServer.test_url_config_uses_http_transport.
-        mock_transport_cls.assert_called_once_with(
-            url="http://localhost:8080/mcp", token=None
-        )
+        try:
+            builder.build()
+        except RuntimeError:
+            pass
+    assert created and created[0].closed
+    assert builder._mcp_runtime is None

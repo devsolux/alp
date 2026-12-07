@@ -2,6 +2,9 @@ export interface SetupStep {
   label: string;
   url?: string;
   urlLabel?: string;
+  /** Show this server's OAuth redirect URI (`OAuthSetupInfo.redirect_uri`)
+   *  under the step, for the user to register with the provider. */
+  redirectUri?: boolean;
 }
 
 export interface ConnectorMeta {
@@ -26,7 +29,12 @@ export interface ConnectorMeta {
 export interface OAuthSetupInfo {
   provider: string;
   setup_url: string;
+  /** The provider's one-line setup hint. It can describe the CLI flow; see
+   *  `OAUTH_SERVER_FLOW_HINTS`. */
   setup_hint: string;
+  /** This server's OAuth callback, the redirect URI that
+   *  `/oauth/start` sends to the provider. */
+  redirect_uri: string;
   has_credentials: boolean;
 }
 
@@ -56,6 +64,13 @@ export interface SyncStatus {
   error: string | null;
 }
 
+/** Response from POST /v1/connectors/{id}/sync. The sync runs in the
+ *  background; GET /v1/connectors/{id}/sync reports its progress. */
+export interface TriggerSyncResponse {
+  connector_id: string;
+  status: 'started' | 'already_syncing' | 'cancelled';
+}
+
 export interface ConnectRequest {
   path?: string;
   token?: string;
@@ -82,6 +97,13 @@ export interface ConnectResponse {
   oauth_start?: string;
   sync_status?: string | null;
 }
+
+/** Setup text, keyed by OAuth provider, for providers whose server hint
+ *  (`OAuthSetupInfo.setup_hint`) names the CLI's redirect URI. The UI runs
+ *  the server flow, so it shows `OAuthSetupInfo.redirect_uri` after the text. */
+export const OAUTH_SERVER_FLOW_HINTS: Partial<Record<string, string>> = {
+  spotify: 'Create an app and add this redirect URI to it:',
+};
 
 export const SOURCE_CATALOG: ConnectorMeta[] = [
   // ── Upload / Paste ─────────────────────────────────────────────────
@@ -277,10 +299,10 @@ export const SOURCE_CATALOG: ConnectorMeta[] = [
         label: 'Find your vault path: open Obsidian → click the vault name in the bottom-left corner → "Manage Vaults" → look at the path shown under your vault name. On macOS this is usually ~/Documents/MyVault or ~/Library/Mobile Documents/iCloud~md~obsidian/Documents/MyVault',
       },
       {
-        label: 'Alternatively, open Finder → navigate to your vault folder (it contains a hidden .obsidian directory). Right-click the folder → "Copy as Pathname" to get the full path',
+        label: 'Alternatively, open your vault folder in Finder (it contains a hidden .obsidian folder). Control-click the folder, hold down Option and choose "Copy … as Pathname" to get the full path',
       },
       {
-        label: 'Paste the full path below. ALP will index all .md files in the vault',
+        label: 'Paste the full path below. ALP indexes the .md, .markdown and .txt files in the vault and skips hidden folders such as .obsidian and .trash',
       },
     ],
     inputFields: [
@@ -404,6 +426,25 @@ export const SOURCE_CATALOG: ConnectorMeta[] = [
     ],
   },
   {
+    connector_id: 'apple_calendar',
+    display_name: 'Apple Calendar',
+    auth_type: 'local',
+    icon: 'Calendar',
+    description: 'macOS Calendar events, from yesterday to a week ahead',
+    unitLabel: 'events',
+    steps: [
+      {
+        label: 'Open the Apple menu () → System Settings → Privacy & Security (in the left sidebar) → scroll down and click "Full Disk Access"',
+      },
+      {
+        label: 'Click the "+" button at the bottom of the list. Navigate to Applications → Utilities → select "Terminal.app" (or iTerm2/Warp if you use those). If you\'re using the desktop app, also add "ALP.app" from Applications',
+      },
+      {
+        label: 'Toggle the switch ON next to each app you added. Close and reopen your terminal (or restart ALP). Apple Calendar will be detected automatically — no credentials needed',
+      },
+    ],
+  },
+  {
     connector_id: 'apple_contacts',
     display_name: 'Apple Contacts',
     auth_type: 'local',
@@ -423,17 +464,23 @@ export const SOURCE_CATALOG: ConnectorMeta[] = [
     ],
   },
   {
+    // Signs in with Microsoft (OAuth, delegated Mail.Read) and reads the
+    // inbox through Microsoft Graph. See src/alp/connectors/outlook.py.
     connector_id: 'outlook',
     display_name: 'Outlook',
     auth_type: 'oauth',
     icon: 'Mail',
-    description: 'Microsoft email and calendar',
+    description: 'Outlook.com and Microsoft 365 email',
     unitLabel: 'emails',
     steps: [
       {
-        label: 'Go to the Azure Portal → App Registrations → click "+ New registration". Name it "ALP", select "Accounts in this organizational directory only", and click Register',
+        label: 'Go to the Azure Portal → App Registrations → click "+ New registration". Name it "ALP", select "Accounts in any organizational directory and personal Microsoft accounts", and click Register',
         url: 'https://portal.azure.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade',
         urlLabel: 'Open Azure App Registrations',
+      },
+      {
+        label: 'In the left sidebar, click "Authentication" → "Add a platform" → "Web" and add the redirect URI below. The portal refuses http://127.0.0.1 addresses: for one of those, open "Manifest" and add it to "replyUrlsWithType" instead',
+        redirectUri: true,
       },
       {
         label: 'In the left sidebar, click "API Permissions" → "Add a permission" → "Microsoft Graph" → "Delegated permissions" → search and check "Mail.Read" → click "Add permissions"',
@@ -444,6 +491,12 @@ export const SOURCE_CATALOG: ConnectorMeta[] = [
       {
         label: 'Go to "Overview" in the left sidebar and copy the "Application (client) ID". Paste both the Client ID and the Client Secret below',
       },
+    ],
+    troubleshooting: [
+      'Microsoft says the redirect URI doesn’t match: add the exact address from step 2 to the app registration, under "Web".',
+      'Microsoft says the app isn’t set up for your account type: under "Authentication", set "Supported account types" to include personal Microsoft accounts.',
+      'Microsoft asks for admin approval: your organization lets only administrators allow "Mail.Read". Ask your IT administrator to grant consent for the app.',
+      'Sync asks you to reconnect: the client secret may have expired. Create a new one, then disconnect Outlook and connect it again.',
     ],
     inputFields: [
       { name: 'email', placeholder: 'Application (client) ID', type: 'text' },
@@ -475,27 +528,31 @@ export const SOURCE_CATALOG: ConnectorMeta[] = [
     ],
   },
   {
+    // Reads chat exports from a folder on this device; it does not use the
+    // WhatsApp Business (Meta Cloud) API. See src/alp/connectors/whatsapp.py.
     connector_id: 'whatsapp',
     display_name: 'WhatsApp',
-    auth_type: 'oauth',
+    auth_type: 'filesystem',
     icon: 'MessageSquare',
-    description: 'WhatsApp messages (Meta Cloud API)',
-    unitLabel: 'messages',
+    description: 'Exported WhatsApp chats',
+    unitLabel: 'chats',
     steps: [
       {
-        label: 'Go to Meta for Developers → click "Create App" → choose "Business" type → fill in your app details and click "Create App"',
-        url: 'https://developers.facebook.com/apps/',
-        urlLabel: 'Open Meta Developer Portal',
+        label: 'In WhatsApp, open a chat and choose Export chat from its menu, without media. Repeat for each chat you want ALP to index',
       },
       {
-        label: 'On the app dashboard, find "WhatsApp" and click "Set up". Follow the prompts to add a WhatsApp test number. Go to "API Setup" and copy the temporary access token',
+        label: 'Put the exported .txt files together in one folder on this computer. Unzip any .zip export first, and name each file after its chat: ALP uses the file name as the chat title',
       },
       {
-        label: 'Copy your "Phone Number ID" (shown on the API Setup page) and the access token. Paste them below separated by a colon — e.g. 123456789:EAABx...',
+        label: 'Paste the full path of that folder below. ALP indexes every .txt file directly inside it, one chat per file',
       },
     ],
+    troubleshooting: [
+      'ALP reads Android and iPhone exports with a 12- or 24-hour clock and dates written with /, . or -, such as "1/15/24, 10:30 AM - Alice: Hi", "15.01.24, 10:30 - Alice: Hi" or "[15/01/2024, 10:30:00] Alice: Hi". A chat whose message lines don’t start with a date and time like these is not indexed.',
+      'ALP needs at least one .txt export in the folder before it can connect.',
+    ],
     inputFields: [
-      { name: 'token', placeholder: 'Phone Number ID:Access Token', type: 'password' },
+      { name: 'path', placeholder: '/Users/you/Documents/WhatsApp', type: 'text' },
     ],
   },
 ];

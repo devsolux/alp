@@ -6,6 +6,7 @@ import logging
 import secrets
 import threading
 import time
+from dataclasses import dataclass
 from functools import wraps
 from typing import TYPE_CHECKING, Any
 
@@ -32,45 +33,73 @@ _instances: dict[str, Any] = {}
 _SYNC_STOP_TIMEOUT_SECONDS = 5.0
 
 # OAuth ``state`` values issued by ``POST /{id}/oauth/start``: state ->
-# (connector_id, redirect_uri, monotonic expiry). The provider's browser
+# ``_OAuthFlow`` (connector, redirect URI, PKCE verifier, monotonic expiry).
+# The provider's browser
 # redirect to the callback carries no API key, so a single-use state is what
 # proves an authenticated client of this server started the flow. Without it,
 # any page could make the server exchange an attacker's authorization code
 # and connect the attacker's account.
 _OAUTH_STATE_TTL_SECONDS = 600.0
-_oauth_states: dict[str, tuple[str, str, float]] = {}
+
+
+@dataclass(frozen=True)
+class _OAuthFlow:
+    """A sign-in started by ``oauth_start``, kept under its ``state``."""
+
+    connector_id: str
+    redirect_uri: str
+    # The PKCE verifier for a provider that uses PKCE, else "". It stays in
+    # this process: the consent URL carries only its challenge.
+    code_verifier: str
+    expires_at: float
+
+
+_oauth_states: dict[str, _OAuthFlow] = {}
 _oauth_states_lock = threading.Lock()
 
 
-def _issue_oauth_state(connector_id: str, redirect_uri: str) -> str:
+def _issue_oauth_state(
+    connector_id: str, redirect_uri: str, code_verifier: str = ""
+) -> str:
     state = secrets.token_urlsafe(32)
     now = time.monotonic()
     with _oauth_states_lock:
-        for key in [k for k, v in _oauth_states.items() if v[2] <= now]:
+        for key in [k for k, v in _oauth_states.items() if v.expires_at <= now]:
             del _oauth_states[key]
-        _oauth_states[state] = (
-            connector_id,
-            redirect_uri,
-            now + _OAUTH_STATE_TTL_SECONDS,
+        _oauth_states[state] = _OAuthFlow(
+            connector_id=connector_id,
+            redirect_uri=redirect_uri,
+            code_verifier=code_verifier,
+            expires_at=now + _OAUTH_STATE_TTL_SECONDS,
         )
     return state
 
 
-def _consume_oauth_state(state: str, connector_id: str) -> str | None:
-    """Return the flow's redirect URI if *state* is live for *connector_id*.
+def _consume_oauth_state(state: str, connector_id: str) -> _OAuthFlow | None:
+    """Return the sign-in *state* names if it is live for *connector_id*.
 
     A state is removed on first use, whatever the outcome.
     """
     if not state:
         return None
     with _oauth_states_lock:
-        entry = _oauth_states.pop(state, None)
-    if entry is None:
+        flow = _oauth_states.pop(state, None)
+    if flow is None:
         return None
-    issued_for, redirect_uri, expires_at = entry
-    if issued_for != connector_id or time.monotonic() >= expires_at:
+    if flow.connector_id != connector_id or time.monotonic() >= flow.expires_at:
         return None
-    return redirect_uri
+    return flow
+
+
+def _oauth_callback_url(request: Request, connector_id: str) -> str:
+    """The redirect URI of this server's OAuth callback for *connector_id*.
+
+    ``POST /{id}/oauth/start`` sends it to the provider, and
+    ``GET /{id}`` reports it so the UI can tell the user which redirect URI
+    their OAuth app must allow. One helper keeps the two identical.
+    """
+    base_url = str(request.base_url).rstrip("/")
+    return f"{base_url}/v1/connectors/{connector_id}/oauth/callback"
 
 
 def _oauth_result_page(title: str, message: str, *, ok: bool) -> str:
@@ -85,16 +114,6 @@ def _oauth_result_page(title: str, message: str, *, ok: bool) -> str:
         "<script>setTimeout(()=>window.close(),3000)</script>"
         "</body></html>"
     )
-
-
-def _knowledge_sources(connector_id: str, connector: Any = None) -> tuple[str, ...]:
-    """Return the KnowledgeStore source values owned by a connector."""
-    if connector is not None and not isinstance(connector, type):
-        getter = getattr(connector, "knowledge_sources", None)
-        if callable(getter):
-            return tuple(getter())
-    explicit = getattr(connector, "indexed_sources", ())
-    return tuple(explicit) if explicit else (connector_id,)
 
 
 def _ensure_connectors_registered() -> None:
@@ -128,9 +147,11 @@ def _ensure_connectors_registered() -> None:
                 and not mod_name.endswith("retriever")
                 and not mod_name.endswith("sync_engine")
                 and not mod_name.endswith("oauth")
-                # Registers nothing; reloading it would only swap out its
-                # functions under anyone holding (or patching) them.
+                # These register nothing; reloading them would only swap out
+                # their functions under anyone holding (or patching) them.
                 and not mod_name.endswith("embeddings")
+                and not mod_name.endswith("_folder_settings")
+                and not mod_name.endswith("purge")
             ):
                 try:
                     importlib.reload(sys.modules[mod_name])
@@ -202,9 +223,10 @@ def create_connectors_router():
         """Build the dict returned by GET /connectors."""
         chunks = 0
         try:
+            from alp.connectors.purge import connector_sources
             from alp.connectors.store import KnowledgeStore
 
-            sources = _knowledge_sources(connector_id, instance)
+            sources = connector_sources(connector_id, instance)
             placeholders = ", ".join("?" for _ in sources)
             with KnowledgeStore() as store:
                 rows = store._conn.execute(
@@ -336,14 +358,10 @@ def create_connectors_router():
                 ),
             )
 
-    def _serialized_async(func):
-        @wraps(func)
-        async def wrapped(*args, **kwargs):
-            with _lifecycle_lock:
-                return await func(*args, **kwargs)
-
-        return wrapped
-
+    # Lifecycle endpoints are plain ``def`` handlers, so FastAPI runs them in
+    # its threadpool: they validate credentials over the network, join sync
+    # workers and open SQLite. Holding this thread lock on the event loop
+    # instead would stall every request while another handler held it.
     def _serialized_sync(func):
         @wraps(func)
         def wrapped(*args, **kwargs):
@@ -364,8 +382,17 @@ def create_connectors_router():
             _sync_state[connector_id] = state
             return True
 
-    def _translate_sync_error(raw: str) -> str:
-        """Map common backend exceptions to a short user-facing message."""
+    def _sync_error_message(exc: Exception) -> str:
+        """Map common backend exceptions to a short user-facing message.
+
+        A :class:`ReconnectRequiredError` is already written for the user and
+        is shown unchanged.
+        """
+        from alp.connectors.oauth import ReconnectRequiredError
+
+        raw = str(exc)
+        if isinstance(exc, ReconnectRequiredError):
+            return raw
         if "401" in raw or "Unauthorized" in raw:
             return "Authentication failed — credentials may have expired."
         if "429" in raw or "Too Many Requests" in raw or "rate limited" in raw.lower():
@@ -452,7 +479,7 @@ def create_connectors_router():
                         },
                     )
                     return
-                error_msg = _translate_sync_error(str(exc))
+                error_msg = _sync_error_message(exc)
                 logger.error("Sync failed for %s: %s", connector_id, error_msg)
                 _publish_sync_state(
                     connector_id,
@@ -485,8 +512,13 @@ def create_connectors_router():
     # Endpoints
     # ------------------------------------------------------------------
 
+    # The read endpoints are plain ``def`` handlers, so FastAPI runs them in
+    # its threadpool: they open SQLite stores and call connector code that may
+    # block (Apple Music's status runs osascript, OAuth setup reads the
+    # keychain), which must not stall the event loop.
+
     @router.get("")
-    async def list_connectors():
+    def list_connectors():
         """List all registered connectors with their connection status."""
         _ensure_connectors_registered()
         results = []
@@ -506,7 +538,7 @@ def create_connectors_router():
         return {"connectors": results}
 
     @router.get("/{connector_id}")
-    async def connector_detail(connector_id: str):
+    def connector_detail(connector_id: str, request: Request):
         """Return detail for a single connector."""
         _ensure_connectors_registered()
         if not ConnectorRegistry.contains(connector_id):
@@ -546,6 +578,9 @@ def create_connectors_router():
                     "provider": provider.name,
                     "setup_url": provider.setup_url,
                     "setup_hint": provider.setup_hint,
+                    # The UI runs the server flow, so the OAuth app must allow
+                    # this redirect URI (``setup_hint`` may describe the CLI's).
+                    "redirect_uri": _oauth_callback_url(request, connector_id),
                     "has_credentials": has_creds,
                 }
         except Exception:
@@ -562,9 +597,16 @@ def create_connectors_router():
         }
 
     @router.post("/{connector_id}/connect")
-    @_serialized_async
-    async def connect_connector(connector_id: str, req: ConnectRequest):
-        """Connect a connector using the supplied credentials."""
+    @_serialized_sync
+    def connect_connector(connector_id: str, req: ConnectRequest):
+        """Connect a connector using the supplied credentials.
+
+        A plain ``def``: FastAPI runs it in its threadpool. Connecting
+        validates credentials over the network (``set_token``,
+        ``configure``, ``handle_callback``, IMAP login), resolves DNS, reads
+        the filesystem and opens SQLite, none of which may block the event
+        loop.
+        """
         _ensure_connectors_registered()
         if not ConnectorRegistry.contains(connector_id):
             raise HTTPException(
@@ -578,12 +620,20 @@ def create_connectors_router():
             auth_type = getattr(instance, "auth_type", "unknown")
 
             if auth_type == "filesystem":
-                # Filesystem connectors accept a vault / directory path.
-                if req.path:
-                    instance._vault_path = req.path
-                    from pathlib import Path
-
-                    instance._connected = Path(req.path).is_dir()
+                # Filesystem connectors read one folder. ``set_path``
+                # validates it (absolute, existing, no ``..``) and saves it
+                # under the config dir, so it survives a restart.
+                if not req.path or not req.path.strip():
+                    raise HTTPException(
+                        status_code=400, detail="A folder path is required"
+                    )
+                set_path = getattr(instance, "set_path", None)
+                if not callable(set_path):
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Connector '{connector_id}' does not take a folder",
+                    )
+                set_path(req.path)
 
             elif auth_type == "oauth":
                 # A pasted ``client_id:client_secret`` pair is NOT a completed
@@ -601,8 +651,6 @@ def create_connectors_router():
                     and req.password
                     and hasattr(instance, "connect_with_credentials")
                 ):
-                    from starlette.concurrency import run_in_threadpool
-
                     connection_options: dict[str, Any] = {}
                     # Only the generic IMAP connector accepts a user-selected
                     # network endpoint. Its connector implementation applies
@@ -613,31 +661,19 @@ def create_connectors_router():
                             "imap_port": req.port,
                             "imap_security": req.security or "",
                         }
-                    await run_in_threadpool(
-                        instance.connect_with_credentials,
+                    instance.connect_with_credentials(
                         req.email,
                         req.password,
                         **connection_options,
                     )
-                elif req.code:
-                    from starlette.concurrency import run_in_threadpool
-
-                    await run_in_threadpool(instance.handle_callback, req.code)
-                elif req.token:
-                    # A credential pasted into the ``token`` field. Connectors
-                    # that accept a pre-existing access token expose ``_token``
-                    # and set it directly (their real OAuth code-exchange runs
-                    # via /oauth/start → /oauth/callback). Connectors that
-                    # persist a manually-supplied credential — the Slack user
-                    # token and the Granola API key — validate inside
-                    # handle_callback, so route through it to guarantee the
-                    # credential is verified before anything touches disk. A
-                    # failed validation raises and is turned into HTTP 400
-                    # below, leaving any existing credential intact.
-                    if hasattr(instance, "_token"):
-                        instance._token = req.token
-                    else:
-                        instance.handle_callback(req.token)
+                elif req.code or req.token:
+                    # A pasted credential (the Notion secret, the Slack user
+                    # token, the Granola API key, a Dropbox access token) or an
+                    # authorization code from the CLI redirect (Google,
+                    # Spotify, Strava). ``handle_callback`` checks it before
+                    # anything touches disk; a refusal raises and becomes
+                    # HTTP 400 below, leaving a saved credential intact.
+                    instance.handle_callback(req.code or req.token)
 
             elif connector_id in {"github_notifications", "oura"}:
                 if not req.token:
@@ -667,16 +703,19 @@ def create_connectors_router():
                     )
                 instance.configure(feeds)
 
-            else:
-                # Generic: try to store token or credentials if the instance
-                # exposes the relevant attributes.
-                if req.token and hasattr(instance, "_token"):
-                    instance._token = req.token
-                if req.email and hasattr(instance, "_email"):
-                    instance._email = req.email
-                if req.password and hasattr(instance, "_password"):
-                    instance._password = req.password
+            elif auth_type == "local":
+                # Apple apps, iMessage and Hacker News take no credential:
+                # ``is_connected()`` below reports whether ALP can read them.
+                pass
 
+            else:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Connector '{connector_id}' cannot be connected here",
+                )
+
+        except HTTPException:
+            raise
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc))
 
@@ -696,8 +735,8 @@ def create_connectors_router():
         }
 
     @router.post("/{connector_id}/disconnect")
-    @_serialized_async
-    async def disconnect_connector(connector_id: str):
+    @_serialized_sync
+    def disconnect_connector(connector_id: str):
         """Disconnect a connector and clear its credentials."""
         _ensure_connectors_registered()
         if not ConnectorRegistry.contains(connector_id):
@@ -740,41 +779,18 @@ def create_connectors_router():
         except Exception as exc:
             raise HTTPException(status_code=500, detail=str(exc))
 
-        # A source can be shared by multiple connector implementations
-        # (Gmail OAuth and Gmail IMAP both write source='gmail'). Preserve it
-        # while another owner is connected; otherwise purge it only after the
-        # in-flight writer has stopped.
-        purge_sources = set(_knowledge_sources(connector_id, instance))
-        for other_id in ConnectorRegistry.keys():
-            if other_id == connector_id:
-                continue
-            other_cls = ConnectorRegistry.get(other_id)
-            shared = purge_sources.intersection(_knowledge_sources(other_id, other_cls))
-            if not shared:
-                continue
-            try:
-                if _get_or_create(other_id).is_connected():
-                    purge_sources.difference_update(shared)
-            except Exception:
-                # If ownership cannot be established safely, retain data.
-                purge_sources.difference_update(shared)
-
+        # Purge only now that the in-flight writer has stopped. The routine is
+        # shared with ``alp connect --disconnect``; it keeps a source another
+        # connected connector also writes (Gmail OAuth and Gmail IMAP both
+        # write source='gmail'), judged by the cached instances here.
         try:
-            from alp.connectors.pipeline import IngestionPipeline
-            from alp.connectors.store import KnowledgeStore
-            from alp.connectors.sync_engine import SyncEngine
+            from alp.connectors.purge import purge_connector_data
 
-            with KnowledgeStore() as store:
-                with SyncEngine(
-                    pipeline=IngestionPipeline(store=store),
-                ) as engine:
-                    old_checkpoint = engine.get_checkpoint(connector_id)
-                    engine.reset_checkpoint(connector_id)
-                    try:
-                        store.delete_by_sources(purge_sources)
-                    except Exception:
-                        engine.restore_checkpoint(connector_id, old_checkpoint)
-                        raise
+            purge_connector_data(
+                connector_id,
+                instance,
+                is_connected=lambda other_id: _get_or_create(other_id).is_connected(),
+            )
         except Exception as exc:  # noqa: BLE001
             logger.exception("Disconnect cleanup failed for %s", connector_id)
             raise HTTPException(
@@ -794,18 +810,20 @@ def create_connectors_router():
         }
 
     @router.post("/{connector_id}/oauth/start")
-    async def oauth_start(connector_id: str, request: Request) -> dict[str, str]:
+    def oauth_start(connector_id: str, request: Request) -> dict[str, str]:
         """Return the provider's consent URL for this connector.
 
         A JSON call (not a browser navigation) so it carries the client's API
         key. The URL holds a single-use ``state``; the provider sends the
-        browser back to /v1/connectors/{id}/oauth/callback with it.
+        browser back to /v1/connectors/{id}/oauth/callback with it. For a
+        PKCE provider it also holds the code challenge, and the verifier
+        stays with the state until the callback redeems the code.
         """
-        from urllib.parse import urlencode
-
         from alp.connectors.oauth import (
+            consent_url,
             get_client_credentials,
             get_provider_for_connector,
+            pkce_pair,
         )
 
         _ensure_connectors_registered()
@@ -825,23 +843,22 @@ def create_connectors_router():
             )
 
         client_id, _ = creds
-        # Build callback URL pointing to our own server
-        base_url = str(request.base_url).rstrip("/")
-        callback_url = f"{base_url}/v1/connectors/{connector_id}/oauth/callback"
-
-        params = {
-            "client_id": client_id,
-            "redirect_uri": callback_url,
-            "response_type": "code",
-            "scope": " ".join(provider.scopes),
-            **provider.extra_auth_params,
-            "state": _issue_oauth_state(connector_id, callback_url),
+        callback_url = _oauth_callback_url(request, connector_id)
+        code_verifier, code_challenge = pkce_pair() if provider.pkce else ("", "")
+        state = _issue_oauth_state(connector_id, callback_url, code_verifier)
+        return {
+            "auth_url": consent_url(
+                provider,
+                client_id,
+                callback_url,
+                state=state,
+                code_challenge=code_challenge,
+            )
         }
-        return {"auth_url": f"{provider.auth_endpoint}?{urlencode(params)}"}
 
     @router.get("/{connector_id}/oauth/callback")
-    @_serialized_async
-    async def oauth_callback(
+    @_serialized_sync
+    def oauth_callback(
         connector_id: str,
         code: str = "",
         error: str = "",
@@ -855,7 +872,6 @@ def create_connectors_router():
         from html import escape
 
         from fastapi.responses import HTMLResponse
-        from starlette.concurrency import run_in_threadpool
 
         from alp.connectors.oauth import (
             _CONNECTORS_DIR,
@@ -868,8 +884,8 @@ def create_connectors_router():
 
         _ensure_connectors_registered()
 
-        redirect_uri = _consume_oauth_state(state, connector_id)
-        if redirect_uri is None:
+        flow = _consume_oauth_state(state, connector_id)
+        if flow is None:
             return HTMLResponse(
                 content=_oauth_result_page(
                     "Authorization Expired",
@@ -911,9 +927,15 @@ def create_connectors_router():
         client_id, client_secret = creds
 
         try:
-            # Synchronous HTTP with a 30 s timeout: keep it off the event loop.
-            tokens = await run_in_threadpool(
-                _exchange_token, provider, code, client_id, client_secret, redirect_uri
+            # Synchronous HTTP with a 30 s timeout; this handler runs in the
+            # threadpool, off the event loop.
+            tokens = _exchange_token(
+                provider,
+                code,
+                client_id,
+                client_secret,
+                flow.redirect_uri,
+                code_verifier=flow.code_verifier,
             )
             access_token = require_access_token(tokens)
         except Exception as exc:
@@ -975,7 +997,7 @@ def create_connectors_router():
         return {"connector_id": connector_id, "status": status}
 
     @router.get("/{connector_id}/sync")
-    async def sync_status(connector_id: str):
+    def sync_status(connector_id: str):
         """Return the current sync status for a connector."""
         _ensure_connectors_registered()
         if not ConnectorRegistry.contains(connector_id):
@@ -1013,7 +1035,9 @@ def create_connectors_router():
                 ) as engine:
                     checkpoint = engine.get_checkpoint(connector_id)
 
-                sources = _knowledge_sources(connector_id, instance)
+                from alp.connectors.purge import connector_sources
+
+                sources = connector_sources(connector_id, instance)
                 placeholders = ", ".join("?" for _ in sources)
                 row = store._conn.execute(
                     "SELECT MIN(timestamp) FROM knowledge_chunks "

@@ -73,7 +73,7 @@ def test_not_connected(connector) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Test 2 — auth_url contains contacts.readonly scope
+# Test 2 — auth_url asks for the shared Google scopes
 # ---------------------------------------------------------------------------
 
 
@@ -83,6 +83,22 @@ def test_auth_url(connector) -> None:
     assert isinstance(url, str)
     # Without a stored client_id, points to the Cloud Console credentials page
     assert url == "https://console.cloud.google.com/apis/credentials"
+
+
+def test_auth_url_requests_all_shared_google_scopes(connector) -> None:
+    """One consent covers every Google connector, including write scopes."""
+    from urllib.parse import parse_qs, urlsplit
+
+    from alp.connectors.oauth import GOOGLE_ALL_SCOPES, save_tokens
+
+    save_tokens(
+        connector._credentials_path, {"client_id": "cid.apps.googleusercontent.com"}
+    )
+    query = parse_qs(urlsplit(connector.auth_url()).query)
+    scopes = query["scope"][0].split(" ")
+    assert scopes == GOOGLE_ALL_SCOPES
+    assert "https://www.googleapis.com/auth/calendar" in scopes
+    assert "https://www.googleapis.com/auth/gmail.modify" in scopes
 
 
 # ---------------------------------------------------------------------------

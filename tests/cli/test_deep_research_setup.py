@@ -181,3 +181,142 @@ def test_detect_token_sources_empty_dir(tmp_path: Path) -> None:
 
     sources = detect_token_sources(connectors_dir=connectors_dir)
     assert len(sources) == 0
+
+
+def _prompt_recorder(answers: list[str]):
+    """Return a fake ``click.prompt`` and the list of calls it records."""
+    calls: list[tuple[str, bool]] = []
+    queue = list(answers)
+
+    def fake_prompt(text, *args, hide_input=False, **kwargs):
+        calls.append((text, hide_input))
+        return queue.pop(0)
+
+    return fake_prompt, calls
+
+
+def test_token_prompt_hides_the_secret_and_asks_for_a_slack_user_token(
+    monkeypatch,
+) -> None:
+    """Regression: the token was echoed while typed, and Slack asked for an
+    ``xoxb-`` bot token that the connector refuses."""
+    from alp.cli import deep_research_setup_cmd as setup
+
+    slack = next(t for t in setup._TOKEN_SOURCES if t["connector_id"] == "slack")
+    assert "xoxp-" in slack["secret_label"]
+    assert "xoxb" not in slack["secret_label"]
+
+    fake_prompt, calls = _prompt_recorder([" xoxp-secret "])
+    monkeypatch.setattr(setup.click, "prompt", fake_prompt)
+    assert setup._prompt_credential(slack) == "xoxp-secret"
+    assert calls == [("Paste your Slack user token (xoxp-...)", True)]
+
+
+def test_mail_prompt_shows_the_address_and_hides_the_app_password(
+    monkeypatch,
+) -> None:
+    from alp.cli import deep_research_setup_cmd as setup
+
+    gmail = next(t for t in setup._TOKEN_SOURCES if t["connector_id"] == "gmail_imap")
+    fake_prompt, calls = _prompt_recorder(["me@example.com", "abcd efgh"])
+    monkeypatch.setattr(setup.click, "prompt", fake_prompt)
+
+    assert setup._prompt_credential(gmail) == "me@example.com:abcd efgh"
+    assert calls == [
+        ("Email address", False),
+        ("Paste your Gmail app password", True),
+    ]
+
+
+def test_rejected_credential_is_reported_without_the_secret(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """A refused token printed a traceback and ended the setup."""
+    import io
+
+    from rich.console import Console
+
+    from alp.cli import deep_research_setup_cmd as setup
+
+    class RejectingConnector:
+        def handle_callback(self, code: str) -> None:
+            raise ValueError(f"token {code} was refused")
+
+    monkeypatch.setattr(setup, "DEFAULT_CONFIG_DIR", tmp_path)
+    monkeypatch.setattr(
+        setup, "_instantiate_connector", lambda *_: RejectingConnector()
+    )
+    confirms = iter([True, False])
+    monkeypatch.setattr(setup.click, "confirm", lambda *a, **k: next(confirms))
+    fake_prompt, _calls = _prompt_recorder(["notion", "ntn_secret"])
+    monkeypatch.setattr(setup.click, "prompt", fake_prompt)
+    out = io.StringIO()
+
+    connected = setup._prompt_connect_sources(Console(file=out, width=200))
+
+    assert connected == []
+    text = out.getvalue()
+    assert "Notion is not connected: token *** was refused" in text
+    assert "ntn_secret" not in text
+
+
+def test_detect_token_sources_needs_a_finished_outlook_sign_in(
+    tmp_path: Path,
+) -> None:
+    """Outlook signs in with Microsoft OAuth: a saved app registration alone
+    (client ID and secret, no access token) is not a connected source."""
+    from alp.cli.deep_research_setup_cmd import detect_token_sources
+
+    connectors_dir = tmp_path / "connectors"
+    connectors_dir.mkdir()
+    creds = connectors_dir / "outlook.json"
+    creds.write_text('{"client_id": "app-id", "client_secret": "app-secret"}')
+    assert detect_token_sources(connectors_dir=connectors_dir) == []
+
+    creds.write_text(
+        '{"access_token": "at", "refresh_token": "rt", '
+        '"client_id": "app-id", "client_secret": "app-secret"}'
+    )
+    ids = [
+        s["connector_id"] for s in detect_token_sources(connectors_dir=connectors_dir)
+    ]
+    assert ids == ["outlook"]
+
+
+def test_outlook_is_not_offered_as_a_pasted_credential(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """Regression: setup asked for an Outlook app password, which Microsoft no
+    longer accepts. It now points to ``alp connect outlook`` instead."""
+    import io
+
+    import click
+    from rich.console import Console
+
+    from alp.cli import deep_research_setup_cmd as setup
+
+    outlook = next(t for t in setup._TOKEN_SOURCES if t["connector_id"] == "outlook")
+    assert "secret_label" not in outlook
+    assert "asks_email" not in outlook
+
+    monkeypatch.setattr(setup, "DEFAULT_CONFIG_DIR", tmp_path)
+    confirms = iter([True, False])
+    monkeypatch.setattr(setup.click, "confirm", lambda *a, **k: next(confirms))
+    offered: list[list[str]] = []
+
+    def fake_prompt(text, *args, type=None, **kwargs):  # noqa: A002
+        if isinstance(type, click.Choice):
+            offered.append(list(type.choices))
+        raise click.Abort()
+
+    monkeypatch.setattr(setup.click, "prompt", fake_prompt)
+    out = io.StringIO()
+
+    try:
+        setup._prompt_connect_sources(Console(file=out, width=200))
+    except click.Abort:
+        pass
+
+    assert "run `alp connect outlook`" in out.getvalue()
+    assert offered and "outlook" not in offered[0]
+    assert "gmail_imap" in offered[0]

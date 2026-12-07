@@ -100,7 +100,12 @@ def hermetic_connectors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path
         # them too so the client-pair-detection tests below are hermetic.
         "alp.connectors.spotify",
         "alp.connectors.strava",
+        "alp.connectors.outlook",
     ]
+    # Importing ``alp.connectors.oauth`` above may be the package's first
+    # import, which registers every connector; reloading would then register
+    # these a second time and raise. Start from an empty registry either way.
+    ConnectorRegistry.clear()
     for name in google_mods:
         module = importlib.import_module(name)
         # Always execute each decorator under the patched config root. Merely
@@ -190,16 +195,30 @@ def test_connect_malformed_client_pair_raises_400(
     assert "CLIENT_ID:CLIENT_SECRET" in resp.json()["detail"]
 
 
-def test_connect_raw_token_still_handled(
-    client: TestClient, hermetic_connectors: Path
+def test_connect_pasted_code_is_exchanged_not_stored_as_token(
+    client: TestClient,
+    hermetic_connectors: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A raw token (not a client pair) still flows through handle_callback."""
-    resp = client.post(
-        "/v1/connectors/gdrive/connect", json={"token": "ya29.raw-access-token"}
+    """A value that is not a client pair goes to handle_callback, which
+    exchanges it as an authorization code. Regression: gdrive stored it as
+    the access token, so Drive showed connected with a token Google refuses.
+    """
+    monkeypatch.delenv("ALP_GOOGLE_CLIENT_ID", raising=False)
+    monkeypatch.delenv("ALP_GOOGLE_CLIENT_SECRET", raising=False)
+
+    with patch("httpx.post", side_effect=AssertionError("no network call")):
+        resp = client.post(
+            "/v1/connectors/gdrive/connect", json={"token": "4/pasted-code"}
+        )
+
+    assert resp.status_code == 400, resp.text
+    assert "client credentials are not configured" in resp.json()["detail"]
+    assert "4/pasted-code" not in resp.json()["detail"]
+    gdrive_file = hermetic_connectors / "gdrive.json"
+    assert not gdrive_file.exists() or "access_token" not in json.loads(
+        gdrive_file.read_text()
     )
-    assert resp.status_code == 200, resp.text
-    saved = json.loads((hermetic_connectors / "gdrive.json").read_text())
-    assert saved.get("access_token") == "ya29.raw-access-token"
 
 
 # ---------------------------------------------------------------------------
@@ -214,7 +233,11 @@ def test_connect_raw_token_still_handled(
 
 @pytest.mark.parametrize(
     "connector_id,credentials_file",
-    [("spotify", "spotify.json"), ("strava", "strava.json")],
+    [
+        ("spotify", "spotify.json"),
+        ("strava", "strava.json"),
+        ("outlook", "outlook.json"),
+    ],
 )
 def test_connect_client_pair_returns_oauth_required_for_non_google_providers(
     client: TestClient,
@@ -288,6 +311,33 @@ def test_oauth_start_returns_consent_url_with_state(
     assert len(query["state"][0]) >= 32
 
 
+@pytest.mark.parametrize(
+    "connector_id", ["spotify", "strava", "outlook", "google_tasks"]
+)
+def test_detail_reports_the_redirect_uri_that_oauth_start_sends(
+    client: TestClient, connector_id: str
+) -> None:
+    """Regression: the UI showed Spotify's CLI redirect URI
+    (``http://127.0.0.1:8888/callback``), which the server flow never sends."""
+    from urllib.parse import parse_qs, urlsplit
+
+    expected = f"http://testserver/v1/connectors/{connector_id}/oauth/callback"
+    before = client.get(f"/v1/connectors/{connector_id}").json()["oauth_setup"]
+    assert before["has_credentials"] is False
+    assert before["redirect_uri"] == expected
+
+    pair = (
+        _CLIENT_PAIR
+        if connector_id == "google_tasks"
+        else f"{connector_id}-client-id:{connector_id}-client-secret"
+    )
+    client.post(f"/v1/connectors/{connector_id}/connect", json={"code": pair})
+    resp = client.post(f"/v1/connectors/{connector_id}/oauth/start")
+    assert resp.status_code == 200, resp.text
+    sent = parse_qs(urlsplit(resp.json()["auth_url"]).query)["redirect_uri"]
+    assert sent == [expected]
+
+
 def test_oauth_start_without_creds_returns_400(client: TestClient) -> None:
     resp = client.post("/v1/connectors/gdrive/oauth/start")
     assert resp.status_code == 400
@@ -341,6 +391,37 @@ def test_oauth_callback_exchanges_and_connects(
     listing = client.get("/v1/connectors").json()["connectors"]
     gdrive = next(c for c in listing if c["connector_id"] == "gdrive")
     assert gdrive["connected"] is True
+
+
+def test_oauth_callback_exchanges_the_code_off_the_event_loop(
+    client: TestClient,
+) -> None:
+    """The token exchange is blocking HTTP with a 30 s timeout."""
+    import asyncio
+
+    import alp.connectors.oauth as oauth_mod
+
+    on_loop: list[bool] = []
+
+    def exchange(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            on_loop.append(False)
+        else:
+            on_loop.append(True)
+        return {"access_token": "ya29.REAL", "expires_in": 3600}
+
+    client.post("/v1/connectors/gdrive/connect", json={"code": _CLIENT_PAIR})
+    state = _start_flow(client)
+    with patch.object(oauth_mod, "_exchange_token", side_effect=exchange):
+        resp = client.get(
+            "/v1/connectors/gdrive/oauth/callback",
+            params={"code": "authcode123", "state": state},
+        )
+
+    assert resp.status_code == 200, resp.text
+    assert on_loop == [False]
 
 
 def test_oauth_callback_error_param_renders_failure(client: TestClient) -> None:
@@ -487,3 +568,30 @@ def test_oauth_state_expires(
 
     assert resp.status_code == 400
     ex.assert_not_called()
+
+
+@pytest.mark.parametrize("connector_id", ["gdrive", "spotify", "strava"])
+def test_oauth_start_without_pkce_sends_no_challenge_or_verifier(
+    client: TestClient,
+    hermetic_connectors: Path,
+    connector_id: str,
+) -> None:
+    """Only a provider with ``pkce`` set (Microsoft) adds PKCE to its flow."""
+    from urllib.parse import parse_qs, urlsplit
+
+    import alp.connectors.oauth as oauth_mod
+
+    pair = _CLIENT_PAIR if connector_id == "gdrive" else "id:secret"
+    client.post(f"/v1/connectors/{connector_id}/connect", json={"code": pair})
+    resp = client.post(f"/v1/connectors/{connector_id}/oauth/start")
+    query = parse_qs(urlsplit(resp.json()["auth_url"]).query)
+    assert "code_challenge" not in query
+    assert "code_challenge_method" not in query
+
+    tokens = {"access_token": "access", "refresh_token": "refresh"}
+    with patch.object(oauth_mod, "_exchange_token", return_value=tokens) as ex:
+        client.get(
+            f"/v1/connectors/{connector_id}/oauth/callback",
+            params={"code": "authcode", "state": query["state"][0]},
+        )
+    assert ex.call_args.kwargs["code_verifier"] == ""

@@ -71,6 +71,29 @@ class _CollidingMCPTool(BaseTool):
         return ToolResult(tool_name=self.spec.name, content="wrong MCP instance")
 
 
+class _FakeMcpRuntime:
+    """The app's ``McpRuntime``: grants a fixed MCP tool list per agent."""
+
+    def __init__(self, tools=(), *, error: BaseException | None = None) -> None:
+        self.tools = list(tools)
+        self.error = error
+        self.agents: list[str] = []
+
+    def agent_tools(self, agent: dict) -> list:
+        self.agents.append(agent["id"])
+        if self.error is not None:
+            raise self.error
+        return list(self.tools)
+
+
+def _register_simple_agent() -> None:
+    """MCP discovery only runs for registered, tool-capable agent types."""
+    from alp.agents.simple import SimpleAgent
+    from alp.core.registry import AgentRegistry
+
+    AgentRegistry.register_value("simple", SimpleAgent)
+
+
 class _ToolCallingEngine:
     """Advertise the toolkit, request one call, then observe its result."""
 
@@ -187,19 +210,16 @@ async def test_sse_advertises_and_executes_the_same_resolved_tool_instance() -> 
 
     _StatefulConfiguredTool.instances.clear()
     ToolRegistry.register_value("stateful_probe", _StatefulConfiguredTool)
+    _register_simple_agent()
 
     colliding_mcp = _CollidingMCPTool()
-    mcp_spec = colliding_mcp.to_openai_function()
+    mcp_runtime = _FakeMcpRuntime([colliding_mcp])
     app_state = SimpleNamespace(
         config=SimpleNamespace(memory_files=None, system_prompt=None),
         memory_backend=None,
         channel_backend=None,
         channel_bridge=None,
-        _mcp_clients=[object()],
-        _mcp_tools_cache=(
-            [mcp_spec],
-            {"stateful_probe": colliding_mcp},
-        ),
+        mcp_runtime=mcp_runtime,
     )
     manager = MagicMock()
     manager.list_messages.return_value = []
@@ -241,6 +261,8 @@ async def test_sse_advertises_and_executes_the_same_resolved_tool_instance() -> 
         body_parts.append(part.decode() if isinstance(part, bytes) else part)
 
     assert engine.turns == 2
+    # The MCP tool was offered by the runtime and lost the name collision.
+    assert mcp_runtime.agents == ["agent-stateful"]
     assert len(_StatefulConfiguredTool.instances) == 1
     configured_instance = _StatefulConfiguredTool.instances[0]
     assert configured_instance.calls == 1
@@ -264,8 +286,8 @@ async def test_sse_mcp_opt_out_skips_discovery(monkeypatch) -> None:
 
     from alp.server import agent_manager_routes as routes
 
-    discovery = MagicMock(side_effect=AssertionError("MCP discovery must not run"))
-    monkeypatch.setattr(routes, "_get_mcp_tools", discovery)
+    _register_simple_agent()
+    mcp_runtime = _FakeMcpRuntime(error=AssertionError("MCP discovery must not run"))
     manager = MagicMock()
     manager.list_messages.return_value = []
     app_state = SimpleNamespace(
@@ -273,6 +295,7 @@ async def test_sse_mcp_opt_out_skips_discovery(monkeypatch) -> None:
         memory_backend=None,
         channel_backend=None,
         channel_bridge=None,
+        mcp_runtime=mcp_runtime,
     )
 
     response = await routes._stream_managed_agent(
@@ -293,7 +316,51 @@ async def test_sse_mcp_opt_out_skips_discovery(monkeypatch) -> None:
     async for _ in response.body_iterator:
         pass
 
-    discovery.assert_not_called()
+    assert mcp_runtime.agents == []
+
+
+@pytest.mark.asyncio
+async def test_sse_mcp_discovery_failure_keeps_the_stream_working() -> None:
+    """An unreachable MCP server must not break the agent's reply."""
+
+    from alp.server import agent_manager_routes as routes
+
+    _register_simple_agent()
+    mcp_runtime = _FakeMcpRuntime(error=RuntimeError("server down"))
+    manager = MagicMock()
+    manager.list_messages.return_value = []
+    app_state = SimpleNamespace(
+        config=SimpleNamespace(memory_files=None, system_prompt=None),
+        memory_backend=None,
+        channel_backend=None,
+        channel_bridge=None,
+        mcp_runtime=mcp_runtime,
+    )
+
+    response = await routes._stream_managed_agent(
+        manager=manager,
+        agent_record={
+            "id": "agent-mcp-down",
+            "name": "MCP down",
+            "agent_type": "simple",
+            "config": {"model": "test-model"},
+        },
+        user_content="Answer directly",
+        message_id="message-mcp-down",
+        engine=_FinalOnlyEngine(),
+        bus=None,
+        app_state=app_state,
+    )
+
+    body = "".join(
+        [
+            part.decode() if isinstance(part, bytes) else part
+            async for part in response.body_iterator
+        ]
+    )
+
+    assert mcp_runtime.agents == ["agent-mcp-down"]
+    assert "data: [DONE]" in body
 
 
 @pytest.mark.asyncio
@@ -396,8 +463,7 @@ async def test_sse_memory_tools_resolve_backend_when_context_injection_is_off(
         memory_backend=None,
         channel_backend=None,
         channel_bridge=None,
-        _mcp_clients=[],
-        _mcp_tools_cache=([], {}),
+        mcp_runtime=_FakeMcpRuntime(),
     )
     engine = _ToolCallingEngine(
         tool_name="memory_store",

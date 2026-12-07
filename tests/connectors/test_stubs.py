@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
-from datetime import datetime
+from datetime import UTC, datetime, timedelta, timezone
 
 from alp.connectors._stubs import (
     Attachment,
@@ -100,3 +100,13 @@ def test_connector_registry() -> None:
 def test_mcp_tools_default_empty() -> None:
     conn = FakeConnector()
     assert conn.mcp_tools() == []
+
+
+def test_to_utc_handles_aware_and_naive_values():
+    from alp.connectors._stubs import to_utc
+
+    plus_two = datetime(2026, 4, 1, 2, 0, tzinfo=timezone(timedelta(hours=2)))
+    assert to_utc(plus_two) == datetime(2026, 4, 1, 0, 0, tzinfo=UTC)
+    assert to_utc(plus_two).tzinfo is UTC
+    naive_local = datetime(2026, 4, 1, 12, 0)
+    assert to_utc(naive_local) == naive_local.astimezone(UTC)

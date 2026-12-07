@@ -724,6 +724,25 @@ If `mount_allowlist_path` is not set, no root restriction is applied. Blocked pa
 
 ---
 
+## MCP servers for managed agents
+
+A managed agent can use tools from external MCP servers. Attach servers on the
+agent's **MCP Server** tab (before **Data Sources**): attach a server from the
+MCP Server page or create one there, choose all of its tools or a selection,
+and deactivate or remove the attachment for this agent alone. The agent gets a
+server's tools only while the attachment and the server are both active, and
+ALP checks that again before every call, so detaching a server also stops a
+run that is already going.
+
+Servers from `config.toml` or `alp add` are offered to every tool-using agent
+automatically. Set `mcp_tools = false` in an agent's config to give it no MCP
+tools at all. Agent types that drive an external program (`claude_code`,
+`opencode`) do not use ALP tools, and archiving an agent removes its
+attachments.
+
+See [External MCP Servers](mcp-external-servers.md) for adding servers,
+tool naming, the deployment policy and security notes.
+
 ## Agent Registration
 
 Agents are registered via the `@AgentRegistry.register()` decorator. This makes them discoverable by name at runtime:

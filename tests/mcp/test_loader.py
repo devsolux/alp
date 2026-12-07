@@ -1,362 +1,260 @@
-"""Regression tests for alp.mcp.loader.load_mcp_tools_from_config.
-
-`alp ask` and `alp serve` both call this shared loader, so
-`config.tools.mcp.servers` reaches both paths and MCP tools are not silently
-dropped (#461).
-"""
+"""Tests for building MCP runtimes from ``[tools.mcp]`` configuration."""
 
 from __future__ import annotations
 
 import json
-from unittest.mock import MagicMock, patch
+import logging
+import sys
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from alp.core.config import ALPConfig
+from alp.mcp.loader import (
+    config_servers_from_config,
+    create_config_runtime,
+    create_mcp_runtime,
+)
+from alp.mcp.secrets import McpSecretStore
 
-def _make_mcp_cfg(*, enabled=True, servers):
-    """Build a duck-typed MCPConfig with enabled flag + servers JSON."""
-    cfg = MagicMock()
-    cfg.enabled = enabled
-    cfg.servers = json.dumps(servers) if not isinstance(servers, str) else servers
-    return cfg
-
-
-def _fake_tool(name):
-    t = MagicMock()
-    t.spec.name = name
-    return t
+FAKE_SERVER = str(Path(__file__).with_name("fake_mcp_server.py"))
 
 
-@pytest.fixture
-def _mock_mcp_stack():
-    """Patch MCPClient / transports / MCPToolProvider so no real I/O happens."""
-    with (
-        patch("alp.mcp.client.MCPClient") as MockClient,
-        patch("alp.mcp.transport.StreamableHTTPTransport") as MockHttp,
-        patch("alp.mcp.transport.StdioTransport") as MockStdio,
-        patch("alp.tools.mcp_adapter.MCPToolProvider") as MockProvider,
-    ):
-        # Default: any provider discovers no tools (per-test overrides as needed)
-        MockProvider.return_value.discover.return_value = []
-        MockClient.return_value.initialize.return_value = None
-        yield {
-            "client": MockClient,
-            "http": MockHttp,
-            "stdio": MockStdio,
-            "provider": MockProvider,
-        }
+def _cfg(servers, *, enabled: bool = True, **extra) -> SimpleNamespace:
+    blob = servers if isinstance(servers, str) else json.dumps(servers)
+    return SimpleNamespace(enabled=enabled, servers=blob, **extra)
 
 
-class TestLoaderEarlyReturns:
-    def test_disabled_returns_empty(self, _mock_mcp_stack):
-        from alp.mcp.loader import load_mcp_tools_from_config
-
-        cfg = _make_mcp_cfg(enabled=False, servers=[{"url": "http://x"}])
-        tools, clients = load_mcp_tools_from_config(cfg)
-        assert tools == []
-        assert clients == []
-        # Critical: when disabled, we don't even instantiate transports
-        _mock_mcp_stack["http"].assert_not_called()
-
-    def test_empty_servers_returns_empty(self, _mock_mcp_stack):
-        from alp.mcp.loader import load_mcp_tools_from_config
-
-        cfg = _make_mcp_cfg(enabled=True, servers=[])
-        tools, clients = load_mcp_tools_from_config(cfg)
-        assert tools == []
-        assert clients == []
-
-    def test_malformed_json_logs_warning_returns_empty(self, _mock_mcp_stack, caplog):
-        from alp.mcp.loader import load_mcp_tools_from_config
-
-        cfg = MagicMock()
-        cfg.enabled = True
-        cfg.servers = "{not valid json"
-        with caplog.at_level("WARNING"):
-            tools, clients = load_mcp_tools_from_config(cfg)
-        assert tools == []
-        assert clients == []
-        assert any("parse MCP servers config" in r.message for r in caplog.records)
+def _fake(name: str, tools: str = "echo", **extra) -> dict:
+    return {
+        "name": name,
+        "command": sys.executable,
+        "args": [FAKE_SERVER],
+        "env": {"FAKE_MCP_NAME": name, "FAKE_MCP_TOOLS": tools},
+        **extra,
+    }
 
 
-class TestLoaderTokenPlumbing:
-    def test_token_passed_to_streamable_http(self, _mock_mcp_stack):
-        """Regression for #461 — token in cfg → StreamableHTTPTransport(token=...)."""
-        from alp.mcp.loader import load_mcp_tools_from_config
+class TestConfigServers:
+    def test_disabled_or_empty_returns_nothing(self, tmp_path):
+        assert config_servers_from_config(_cfg([_fake("a")], enabled=False)) == []
+        assert config_servers_from_config(_cfg("")) == []
 
-        cfg = _make_mcp_cfg(
-            enabled=True,
-            servers=[
-                {
-                    "name": "home-assistant",
-                    "url": "http://homeassistant.local:8123/mcp",
-                    "token": "ha-llat-secret",
-                }
-            ],
+    def test_malformed_json_logs_and_returns_nothing(self, tmp_path, caplog):
+        with caplog.at_level(logging.WARNING):
+            assert config_servers_from_config(_cfg("[{bad"), config_dir=tmp_path) == []
+        assert "Failed to parse MCP servers config" in caplog.text
+
+    def test_keys_names_and_secrets(self, tmp_path):
+        servers = config_servers_from_config(
+            _cfg(
+                [
+                    {"name": "web", "url": "https://mcp.example.com/mcp", "token": "t"},
+                    {"command": "prog", "env": {"KEY": "v"}},
+                ]
+            ),
+            config_dir=tmp_path,
         )
-        load_mcp_tools_from_config(cfg)
-        _mock_mcp_stack["http"].assert_called_once_with(
-            url="http://homeassistant.local:8123/mcp",
-            token="ha-llat-secret",
-        )
-
-    def test_no_token_passes_none(self, _mock_mcp_stack):
-        """Missing token in cfg → token=None (not 'undefined' or KeyError)."""
-        from alp.mcp.loader import load_mcp_tools_from_config
-
-        cfg = _make_mcp_cfg(
-            enabled=True,
-            servers=[{"name": "open", "url": "http://localhost:9583/mcp"}],
-        )
-        load_mcp_tools_from_config(cfg)
-        _mock_mcp_stack["http"].assert_called_once_with(
-            url="http://localhost:9583/mcp",
-            token=None,
-        )
-
-    def test_stdio_server_does_not_get_token_kwarg(self, _mock_mcp_stack):
-        """StdioTransport doesn't take a token (unix-socket auth is OOB)."""
-        from alp.mcp.loader import load_mcp_tools_from_config
-
-        cfg = _make_mcp_cfg(
-            enabled=True,
-            servers=[
-                {"name": "local-mcp", "command": "mcp-server-foo", "args": ["--flag"]}
-            ],
-        )
-        load_mcp_tools_from_config(cfg)
-        _mock_mcp_stack["stdio"].assert_called_once_with(
-            command=["mcp-server-foo", "--flag"]
-        )
-
-
-class TestLoaderFiltering:
-    def test_allowed_names_filter_applied(self, _mock_mcp_stack):
-        """allowed_names limits the returned tools to that set."""
-        from alp.mcp.loader import load_mcp_tools_from_config
-
-        _mock_mcp_stack["provider"].return_value.discover.return_value = [
-            _fake_tool("alpha"),
-            _fake_tool("beta"),
-            _fake_tool("gamma"),
+        assert [(s.key, s.spec.name, s.spec.transport) for s in servers] == [
+            ("config-1", "web", "streamable_http"),
+            ("config-2", "server-2", "stdio"),
         ]
-        cfg = _make_mcp_cfg(
-            enabled=True,
-            servers=[{"name": "x", "url": "http://x"}],
+        assert servers[0].secrets.token == "t"
+        assert servers[0].spec.auth == "bearer"
+        assert servers[1].secrets.env == {"KEY": "v"}
+        assert servers[1].spec.env_keys == ("KEY",)
+
+    def test_invalid_entries_are_skipped_not_fatal(self, tmp_path, caplog):
+        with caplog.at_level(logging.WARNING):
+            servers = config_servers_from_config(
+                _cfg(
+                    [
+                        {"name": "neither"},
+                        {"name": "both", "command": "x", "url": "https://a.example"},
+                        {"name": "bad-url", "url": "ftp://a.example"},
+                        {"name": "ok", "command": "prog"},
+                        {"name": "OK", "command": "dup"},
+                    ]
+                ),
+                config_dir=tmp_path,
+            )
+        assert [s.spec.name for s in servers] == ["ok"]
+        # The key keeps the entry's position so it stays stable across edits
+        # of earlier entries' contents.
+        assert servers[0].key == "config-4"
+        assert "used twice" in caplog.text
+
+    def test_relative_file_resolves_against_config_dir(self, tmp_path):
+        (tmp_path / "servers.json").write_text(json.dumps([_fake("f")]))
+        servers = config_servers_from_config(_cfg("servers.json"), config_dir=tmp_path)
+        assert [s.spec.name for s in servers] == ["f"]
+
+    def test_single_object_file_is_wrapped(self, tmp_path):
+        (tmp_path / "one.json").write_text(json.dumps(_fake("solo")))
+        servers = config_servers_from_config(_cfg("one.json"), config_dir=tmp_path)
+        assert [s.spec.name for s in servers] == ["solo"]
+
+    def test_absolute_file(self, tmp_path):
+        target = tmp_path / "abs.json"
+        target.write_text(json.dumps([_fake("abs")]))
+        servers = config_servers_from_config(
+            _cfg(str(target)), config_dir=tmp_path / "elsewhere"
         )
-        tools, _ = load_mcp_tools_from_config(cfg, allowed_names={"beta"})
-        assert [t.spec.name for t in tools] == ["beta"]
+        assert [s.spec.name for s in servers] == ["abs"]
 
-    def test_include_tools_per_server(self, _mock_mcp_stack):
-        """Per-server include_tools restricts to just those names."""
-        from alp.mcp.loader import load_mcp_tools_from_config
+    def test_missing_file_logs_and_returns_nothing(self, tmp_path, caplog):
+        with caplog.at_level(logging.WARNING):
+            assert (
+                config_servers_from_config(_cfg("missing.json"), config_dir=tmp_path)
+                == []
+            )
+        assert "Failed to parse MCP servers config" in caplog.text
 
-        _mock_mcp_stack["provider"].return_value.discover.return_value = [
-            _fake_tool("alpha"),
-            _fake_tool("beta"),
-        ]
-        cfg = _make_mcp_cfg(
-            enabled=True,
-            servers=[{"name": "x", "url": "http://x", "include_tools": ["alpha"]}],
-        )
-        tools, _ = load_mcp_tools_from_config(cfg)
-        assert [t.spec.name for t in tools] == ["alpha"]
-
-    def test_exclude_tools_per_server(self, _mock_mcp_stack):
-        """Per-server exclude_tools drops the named tools."""
-        from alp.mcp.loader import load_mcp_tools_from_config
-
-        _mock_mcp_stack["provider"].return_value.discover.return_value = [
-            _fake_tool("alpha"),
-            _fake_tool("beta"),
-        ]
-        cfg = _make_mcp_cfg(
-            enabled=True,
-            servers=[{"name": "x", "url": "http://x", "exclude_tools": ["alpha"]}],
-        )
-        tools, _ = load_mcp_tools_from_config(cfg)
-        assert [t.spec.name for t in tools] == ["beta"]
-
-
-class TestLoaderClientLifetime:
-    def test_returns_live_clients_for_caller_to_hold(self, _mock_mcp_stack):
-        """Critical lifetime contract — caller must hold `clients` so
-        the transports' httpx sessions stay open. (#461 adversarial
-        review caught this.) The list returned MUST contain a client
-        per successfully-initialized server."""
-        from alp.mcp.loader import load_mcp_tools_from_config
-
-        cfg = _make_mcp_cfg(
-            enabled=True,
-            servers=[
-                {"name": "s1", "url": "http://x1"},
-                {"name": "s2", "url": "http://x2"},
-            ],
-        )
-        _, clients = load_mcp_tools_from_config(cfg)
-        assert len(clients) == 2
-
-
-class TestLoaderFailureIsolation:
-    def test_one_server_failure_doesnt_abort_others(self, _mock_mcp_stack, caplog):
-        """When one server's initialize() raises, the loader logs and
-        moves on — the remaining servers still contribute tools."""
-        from alp.mcp.loader import load_mcp_tools_from_config
-
-        # First initialize() raises, second succeeds
-        bad_client = MagicMock()
-        bad_client.initialize.side_effect = RuntimeError("can't reach server")
-        good_client = MagicMock()
-        good_client.initialize.return_value = None
-        _mock_mcp_stack["client"].side_effect = [bad_client, good_client]
-        _mock_mcp_stack["provider"].return_value.discover.return_value = [
-            _fake_tool("survivor")
-        ]
-
-        cfg = _make_mcp_cfg(
-            enabled=True,
-            servers=[
-                {"name": "broken", "url": "http://broken"},
-                {"name": "working", "url": "http://working"},
-            ],
-        )
-        with caplog.at_level("WARNING"):
-            tools, clients = load_mcp_tools_from_config(cfg)
-        assert [t.spec.name for t in tools] == ["survivor"]
-        assert len(clients) == 1
-        assert any("broken" in r.message for r in caplog.records)
-
-    def test_failed_initialize_closes_the_client(self, _mock_mcp_stack, caplog):
-        """Regression for #753: a client whose initialize() fails must
-        still be closed.
-
-        A failed handshake leaves the client out of the returned list, so
-        nothing the caller holds would ever call ``close()`` on it, leaking
-        the underlying StdioTransport subprocess or StreamableHTTPTransport
-        connection pool.
-        """
-        from alp.mcp.loader import load_mcp_tools_from_config
-
-        bad_client = MagicMock()
-        bad_client.initialize.side_effect = RuntimeError("handshake failed")
-        _mock_mcp_stack["client"].return_value = bad_client
-
-        cfg = _make_mcp_cfg(
-            enabled=True,
-            servers=[{"name": "broken", "url": "http://broken"}],
-        )
-        with caplog.at_level("WARNING"):
-            tools, clients = load_mcp_tools_from_config(cfg)
-
-        assert clients == []
-        bad_client.close.assert_called_once()
-
-    def test_cleanup_failure_does_not_mask_initialize_error(
-        self, _mock_mcp_stack, caplog
-    ):
-        """The handshake remains the reported discovery failure if close fails."""
-        from alp.mcp.loader import load_mcp_tools_from_config
-
-        bad_client = MagicMock()
-        bad_client.initialize.side_effect = RuntimeError("handshake failed")
-        bad_client.close.side_effect = RuntimeError("cleanup failed")
-        _mock_mcp_stack["client"].return_value = bad_client
-        cfg = _make_mcp_cfg(
-            enabled=True,
-            servers=[{"name": "broken", "url": "http://broken"}],
+    def test_relative_path_cannot_escape_config_dir(self, tmp_path):
+        outside = tmp_path / "outside.json"
+        outside.write_text(json.dumps([_fake("x")]))
+        home = tmp_path / "home"
+        home.mkdir()
+        assert (
+            config_servers_from_config(_cfg("../outside.json"), config_dir=home) == []
         )
 
-        with caplog.at_level("WARNING"):
-            tools, clients = load_mcp_tools_from_config(cfg)
+    def test_default_config_dir_is_the_alp_home(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("alp.core.paths.get_config_dir", lambda: tmp_path)
+        (tmp_path / "servers.json").write_text(json.dumps([_fake("home")]))
+        servers = config_servers_from_config(_cfg("servers.json"))
+        assert [s.spec.name for s in servers] == ["home"]
 
-        assert tools == []
-        assert clients == []
-        bad_client.close.assert_called_once()
-        messages = [record.getMessage() for record in caplog.records]
-        assert any("cleanup failed" in message for message in messages)
-        assert any(
-            "Failed to discover MCP tools" in message and "handshake failed" in message
-            for message in messages
+    def test_relative_cwd_resolves_against_config_dir(self, tmp_path):
+        (tmp_path / "work").mkdir()
+        servers = config_servers_from_config(
+            _cfg([{"name": "c", "command": "prog", "cwd": "work"}]),
+            config_dir=tmp_path,
         )
+        assert servers[0].spec.cwd == str((tmp_path / "work").resolve())
 
 
-class TestLoaderServersFile:
-    """``servers`` may name a JSON file, as documented and as SystemBuilder does."""
-
-    _SERVER = {"name": "ha", "url": "https://ha.example/api/mcp", "token": "t"}
-
-    def _write(self, path, data):
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(data), encoding="utf-8")
-        return path
-
-    def test_relative_file_resolved_against_config_dir(self, _mock_mcp_stack, tmp_path):
-        from alp.mcp.loader import load_mcp_tools_from_config
-
-        self._write(tmp_path / "mcp-servers.json", [self._SERVER])
-        cfg = _make_mcp_cfg(servers="mcp-servers.json")
-
-        load_mcp_tools_from_config(cfg, config_dir=tmp_path)
-
-        _mock_mcp_stack["http"].assert_called_once_with(
-            url="https://ha.example/api/mcp", token="t"
+class TestConfigRuntime:
+    def test_connects_and_exposes_upstream_names(self, tmp_path):
+        runtime = create_config_runtime(
+            _cfg([_fake("one", "echo,reverse")]), config_dir=tmp_path
         )
+        try:
+            tools = runtime.config_tools()
+            assert sorted(t.spec.name for t in tools) == ["echo", "reverse"]
+            result = next(t for t in tools if t.spec.name == "echo").execute(text="hi")
+            assert result.success
+            assert result.content == "one:echo:hi"
+            assert runtime.status("config-1").state == "connected"
+        finally:
+            runtime.close()
+        assert runtime.live_clients() == []
 
-    def test_absolute_file_path(self, _mock_mcp_stack, tmp_path):
-        from alp.mcp.loader import load_mcp_tools_from_config
+    def test_allowed_names_and_server_filters(self, tmp_path):
+        runtime = create_config_runtime(
+            _cfg(
+                [
+                    _fake("a", "echo,keep,drop", exclude_tools=["drop"]),
+                    _fake("b", "other,only", include_tools=["only"]),
+                ]
+            ),
+            config_dir=tmp_path,
+        )
+        try:
+            names = sorted(t.spec.name for t in runtime.config_tools())
+            assert names == ["echo", "keep", "only"]
+            allowed = runtime.config_tools(allowed_names={"keep", "only"})
+            assert sorted(t.spec.name for t in allowed) == ["keep", "only"]
+        finally:
+            runtime.close()
 
-        path = self._write(tmp_path / "elsewhere" / "servers.json", [self._SERVER])
-        cfg = _make_mcp_cfg(servers=str(path))
+    def test_one_failing_server_does_not_hide_others(self, tmp_path, caplog):
+        broken = _fake("broken")
+        broken["env"]["FAKE_MCP_EXIT"] = "init"
+        with caplog.at_level(logging.WARNING):
+            runtime = create_config_runtime(
+                _cfg([broken, _fake("good")]), config_dir=tmp_path
+            )
+        try:
+            assert [t.spec.name for t in runtime.config_tools()] == ["echo"]
+            assert runtime.status("config-1").state == "error"
+            assert runtime.status("config-1").error_code == "process_exited"
+            assert runtime.status("config-2").state == "connected"
+            assert "unavailable" in caplog.text
+        finally:
+            runtime.close()
 
-        load_mcp_tools_from_config(cfg, config_dir=tmp_path / "config")
+    def test_duplicate_tool_names_across_config_servers_first_wins(self, tmp_path):
+        runtime = create_config_runtime(
+            _cfg([_fake("first"), _fake("second")]), config_dir=tmp_path
+        )
+        try:
+            tools = runtime.config_tools()
+            assert [t.spec.name for t in tools] == ["echo"]
+            assert tools[0].execute(text="x").content == "first:echo:x"
+        finally:
+            runtime.close()
 
-        _mock_mcp_stack["http"].assert_called_once()
+    def test_without_connect_nothing_starts_until_used(self, tmp_path):
+        runtime = create_config_runtime(
+            _cfg([_fake("lazy")]), config_dir=tmp_path, connect=False
+        )
+        try:
+            assert runtime.live_clients() == []
+            assert [t.spec.name for t in runtime.config_tools()] == ["echo"]
+            assert len(runtime.live_clients()) == 1
+        finally:
+            runtime.close()
 
-    def test_single_server_object_in_file_is_wrapped(self, _mock_mcp_stack, tmp_path):
-        from alp.mcp.loader import load_mcp_tools_from_config
 
-        self._write(tmp_path / "one.json", self._SERVER)
-        cfg = _make_mcp_cfg(servers="one.json")
+class TestFullRuntime:
+    def _config(self, **mcp) -> ALPConfig:
+        config = ALPConfig()
+        for key, value in mcp.items():
+            setattr(config.tools.mcp, key, value)
+        return config
 
-        load_mcp_tools_from_config(cfg, config_dir=tmp_path)
+    @pytest.mark.parametrize(
+        ("bind_host", "mode"),
+        [(None, "local"), ("127.0.0.1", "local"), ("0.0.0.0", "restricted")],
+    )
+    def test_policy_follows_bind_host(self, tmp_path, bind_host, mode):
+        runtime = create_mcp_runtime(
+            self._config(),
+            bind_host=bind_host,
+            secret_store=McpSecretStore(tmp_path / "s.json"),
+        )
+        assert runtime.policy.mode == mode
+        runtime.close()
 
-        _mock_mcp_stack["http"].assert_called_once()
+    def test_config_servers_are_not_restricted_by_policy(self, tmp_path):
+        """config.toml is operator configuration; stdio works on any bind."""
+        config = self._config(servers=json.dumps([_fake("op")]))
+        config._config_dir = tmp_path
+        runtime = create_mcp_runtime(
+            config,
+            bind_host="0.0.0.0",
+            secret_store=McpSecretStore(tmp_path / "s.json"),
+        )
+        try:
+            assert runtime.policy.mode == "restricted"
+            assert [t.spec.name for t in runtime.config_tools()] == ["echo"]
+        finally:
+            runtime.close()
 
-    def test_default_config_dir_is_the_alp_home(
-        self, _mock_mcp_stack, tmp_path, monkeypatch
-    ):
-        from alp.mcp.loader import load_mcp_tools_from_config
+    def test_owner_collects_orphaned_secrets(self, tmp_path):
+        from alp.agents.manager import AgentManager
+        from alp.mcp.specs import ServerSecrets
 
-        monkeypatch.setenv("ALP_HOME", str(tmp_path))
-        self._write(tmp_path / "mcp-servers.json", [self._SERVER])
-        cfg = _make_mcp_cfg(servers="mcp-servers.json")
-
-        load_mcp_tools_from_config(cfg)
-
-        _mock_mcp_stack["http"].assert_called_once()
-
-    def test_missing_file_logs_warning_returns_empty(
-        self, _mock_mcp_stack, tmp_path, caplog
-    ):
-        from alp.mcp.loader import load_mcp_tools_from_config
-
-        cfg = _make_mcp_cfg(servers="missing.json")
-        with caplog.at_level("WARNING"):
-            tools, clients = load_mcp_tools_from_config(cfg, config_dir=tmp_path)
-
-        assert (tools, clients) == ([], [])
-        assert any("parse MCP servers config" in r.message for r in caplog.records)
-        _mock_mcp_stack["http"].assert_not_called()
-
-    def test_relative_path_cannot_escape_config_dir(
-        self, _mock_mcp_stack, tmp_path, caplog
-    ):
-        from alp.mcp.loader import load_mcp_tools_from_config
-
-        self._write(tmp_path / "outside.json", [self._SERVER])
-        cfg = _make_mcp_cfg(servers="../outside.json")
-        with caplog.at_level("WARNING"):
-            tools, _ = load_mcp_tools_from_config(cfg, config_dir=tmp_path / "config")
-
-        assert tools == []
-        _mock_mcp_stack["http"].assert_not_called()
+        store = McpSecretStore(tmp_path / "s.json")
+        store.put("orphan.1", ServerSecrets(token="x"))
+        manager = AgentManager(str(tmp_path / "agents.db"))
+        try:
+            runtime = create_mcp_runtime(
+                self._config(), manager=manager, secret_store=store, owner=True
+            )
+            runtime.close()
+        finally:
+            manager.close()
+        assert store.get("orphan.1").is_empty()

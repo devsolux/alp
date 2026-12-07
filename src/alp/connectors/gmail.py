@@ -24,14 +24,13 @@ from alp.connectors._stubs import BaseConnector, Document, SyncStatus
 from alp.connectors.google_auth import (
     call_with_refresh as _call_with_refresh,
 )
+from alp.connectors.google_auth import exchange_google_code
 from alp.connectors.oauth import (
     GOOGLE_ALL_SCOPES,
     build_google_auth_url,
     delete_tokens,
     load_tokens,
-    refresh_google_token,
     resolve_google_credentials,
-    save_tokens,
 )
 from alp.core.config import DEFAULT_CONFIG_DIR
 from alp.core.registry import ConnectorRegistry
@@ -44,7 +43,6 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 _GMAIL_API_BASE = "https://gmail.googleapis.com/gmail/v1/users/me"
-_GMAIL_SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
 _DEFAULT_CREDENTIALS_PATH = str(DEFAULT_CONFIG_DIR / "connectors" / "gmail.json")
 
 # Token refresh is delegated to the shared google_auth helper so Calendar,
@@ -415,12 +413,13 @@ class GmailConnector(BaseConnector):
         )
 
     def handle_callback(self, code: str) -> None:
-        """Handle the OAuth callback by persisting the authorization code.
+        """Exchange a Google authorization code for tokens and save them.
 
-        In a full implementation this would exchange the code for tokens.
-        For now the code is saved directly as the access token.
+        The code must come from a consent page that redirected to the CLI
+        callback (``http://127.0.0.1:8789/callback``); see
+        :func:`~alp.connectors.google_auth.exchange_google_code`.
         """
-        save_tokens(self._credentials_path, {"access_token": code})
+        exchange_google_code(self.connector_id, code, self._credentials_path)
 
     def sync(
         self,
@@ -554,52 +553,21 @@ class GmailConnector(BaseConnector):
         self._items_synced = synced
         self._last_sync = datetime.now()
 
-    def _current_token(self) -> str:
-        """Return the cached access token (may be expired)."""
-        tokens = load_tokens(self._credentials_path)
-        if not tokens:
-            raise RuntimeError("Gmail not authenticated")
-        return tokens.get("access_token") or ""
-
-    def _refresh_token(self) -> str:
-        """Refresh the access token using the stored refresh token.
-
-        Raises ``RuntimeError`` if refresh fails (typically because the
-        refresh token has been revoked — user must re-authorise).
-        """
-        new = refresh_google_token(self._credentials_path)
-        if not new:
-            raise RuntimeError(
-                "Gmail token refresh failed — re-run `alp connect gmail`"
-            )
-        return new
-
-    def _call_with_refresh(self, fn: Any, *args: Any, **kwargs: Any) -> Any:
-        """Invoke a ``_gmail_api_*`` function with auto-refresh on 401.
-
-        Tries with the cached token first.  If the call raises an
-        ``httpx.HTTPStatusError`` with a 401, refresh the access token
-        once and retry.  Any other failure propagates unchanged.
-        """
-        import httpx
-
-        token = self._current_token()
-        try:
-            return fn(token, *args, **kwargs)
-        except httpx.HTTPStatusError as exc:
-            if exc.response.status_code != 401:
-                raise
-            token = self._refresh_token()
-            return fn(token, *args, **kwargs)
-
     def delete_message(self, msg_id: str) -> None:
-        """Move a message to Trash (recoverable for 30 days)."""
-        self._call_with_refresh(_gmail_api_trash_message, msg_id)
+        """Move a message to Trash (recoverable for 30 days).
+
+        Like sync, a 401 refreshes the token once and retries; a refresh that
+        is impossible raises ``GoogleAuthError``.
+        """
+        _call_with_refresh(_gmail_api_trash_message, self._credentials_path, msg_id)
 
     def archive_message(self, msg_id: str) -> None:
         """Archive a message by removing the INBOX label."""
-        self._call_with_refresh(
-            _gmail_api_modify_message, msg_id, remove_labels=["INBOX"]
+        _call_with_refresh(
+            _gmail_api_modify_message,
+            self._credentials_path,
+            msg_id,
+            remove_labels=["INBOX"],
         )
 
     def sync_status(self) -> SyncStatus:

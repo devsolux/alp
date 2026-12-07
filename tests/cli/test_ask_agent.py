@@ -554,11 +554,14 @@ def test_ask_resolves_mcp_servers_file_against_config_dir(tmp_path, monkeypatch)
     AgentRegistry.register_value("mcp_config_dir_agent", _ConfirmingAgent)
     seen = {}
 
-    def fake_loader(mcp_cfg, **kwargs):
+    def fake_create_config_runtime(mcp_cfg, **kwargs):
+        seen["mcp_cfg"] = mcp_cfg
         seen.update(kwargs)
         raise _StopAfterMcpLoad
 
-    monkeypatch.setattr("alp.mcp.loader.load_mcp_tools_from_config", fake_loader)
+    monkeypatch.setattr(
+        "alp.mcp.loader.create_config_runtime", fake_create_config_runtime
+    )
     config = ALPConfig()
     config._config_dir = tmp_path
 
@@ -576,6 +579,7 @@ def test_ask_resolves_mcp_servers_file_against_config_dir(tmp_path, monkeypatch)
         )
 
     assert seen["config_dir"] == tmp_path
+    assert seen["mcp_cfg"] is config.tools.mcp
 
 
 @pytest.mark.parametrize(

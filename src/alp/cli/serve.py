@@ -390,16 +390,18 @@ def serve(
     # (which would re-discover the engine, re-resolve tools, re-open the channel,
     # etc.). See the scheduler block near the bottom of this function (#263).
     resolved_tools: list = []
+    # One runtime owns every external MCP connection of this server. Config
+    # servers connect now; UI-managed servers connect when an agent attached
+    # to them runs. The bind address selects the management policy.
     managed_mcp_tools: list = []
-    mcp_clients: list = []
+    mcp_runtime = None
     try:
-        from alp.mcp.loader import load_mcp_tools_from_config
+        from alp.mcp.loader import create_mcp_runtime
 
-        managed_mcp_tools, mcp_clients = load_mcp_tools_from_config(
-            config.tools.mcp, config_dir=config._config_dir
-        )
+        mcp_runtime = create_mcp_runtime(config, bind_host=bind_host)
+        managed_mcp_tools = mcp_runtime.config_tools()
     except Exception as exc:
-        logger.warning("Managed-agent MCP tools failed to load: %s", exc)
+        logger.warning("MCP runtime failed to start: %s", exc)
 
     if agent_key:
         try:
@@ -475,10 +477,6 @@ def serve(
                     rate_limiter=sec.rate_limiter,
                     agent_id=agent_key,
                 )
-                # Pin MCP transports to the agent's lifetime so HTTP
-                # connections don't close mid-request (#461).
-                if mcp_clients:
-                    agent._mcp_clients = mcp_clients
         except Exception as exc:
             import traceback
 
@@ -548,7 +546,7 @@ def serve(
             tools=_channel_tools,
             mcp_tools=managed_mcp_tools,
             memory_backend=memory_backend,
-            _mcp_clients=mcp_clients,
+            mcp_runtime=mcp_runtime,
             capability_policy=sec.capability_policy,
             audit_logger=sec.audit_logger,
             rate_limiter=sec.rate_limiter,
@@ -600,6 +598,11 @@ def serve(
             agent_manager = AgentManager(db_path=am_db, clear_stale_running=True)
         except Exception as exc:
             logger.debug("Agent manager init failed: %s", exc)
+    if mcp_runtime is not None and agent_manager is not None:
+        mcp_runtime.attach_manager(agent_manager)
+        # This server owns the MCP secret file: drop secrets an interrupted
+        # write left without a catalog row.
+        mcp_runtime.collect_secret_garbage()
 
     # Set up agent scheduler for cron/interval agents
     agent_scheduler = None
@@ -681,7 +684,7 @@ def serve(
                 rate_limiter=sec.rate_limiter,
                 agent_manager=agent_manager,
                 agent_executor=executor,
-                _mcp_clients=mcp_clients,
+                mcp_runtime=mcp_runtime,
             )
             executor.set_system(system)
 
@@ -781,8 +784,8 @@ def serve(
         speech_backend=speech_backend,
         agent_manager=agent_manager,
         agent_scheduler=agent_scheduler,
-        mcp_tools=managed_mcp_tools,
-        mcp_clients=mcp_clients,
+        mcp_runtime=mcp_runtime,
+        bind_host=bind_host,
         capability_policy=sec.capability_policy,
         rate_limiter=sec.rate_limiter,
         audit_logger=sec.audit_logger,

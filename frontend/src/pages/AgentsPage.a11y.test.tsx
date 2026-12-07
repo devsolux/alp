@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/lib/store', () => ({ useAppStore: vi.fn() }));
 
-import { AgentCard, DetailTabList, ToolsPicker, nextTabIndex } from './AgentsPage';
+import { AgentCard, DETAIL_TABS, DetailTabList, SourceIcon, ToolsPicker, detailTabForKey, nextTabIndex } from './AgentsPage';
 import type { ManagedAgent, ToolInfo } from '@/lib/api';
 
 const noop = () => {};
@@ -73,11 +73,43 @@ describe('DetailTabList', () => {
 
     expect(html).toContain('role="tablist"');
     expect(html).toContain('aria-label="Agent sections"');
-    expect(html.match(/role="tab"/g)).toHaveLength(8);
+    expect(html.match(/role="tab"/g)).toHaveLength(9);
     expect(html.match(/aria-selected="true"/g)).toHaveLength(1);
     expect(html).toMatch(/id="agent-detail-tab-logs"[^>]*aria-selected="true"[^>]*tabindex="0"/);
-    expect(html.match(/tabindex="-1"/g)).toHaveLength(7);
-    expect(html.match(/aria-controls="agent-detail-panel"/g)).toHaveLength(8);
+    expect(html.match(/tabindex="-1"/g)).toHaveLength(8);
+    expect(html.match(/aria-controls="agent-detail-panel"/g)).toHaveLength(9);
+  });
+
+  it('puts MCP Server directly before Data Sources', () => {
+    const html = renderToStaticMarkup(<DetailTabList active="mcp" onChange={noop} />);
+    const labels = [...html.matchAll(/<button[^>]*role="tab"[^>]*>(?:<svg.*?<\/svg>)?([^<]*)<\/button>/g)].map(([, label]) => label);
+
+    expect(labels).toEqual([
+      'Interact', 'Overview', 'MCP Server', 'Data Sources', 'Messaging Channels', 'Tasks', 'Memory', 'Learning', 'Logs',
+    ]);
+    expect(html).toMatch(/id="agent-detail-tab-mcp"[^>]*aria-selected="true"[^>]*tabindex="0"/);
+    expect(DETAIL_TABS.map((tab) => tab.id).indexOf('mcp')).toBe(DETAIL_TABS.map((tab) => tab.id).indexOf('channels') - 1);
+  });
+});
+
+describe('detailTabForKey', () => {
+  it('reaches the MCP Server tab with the arrow keys', () => {
+    expect(detailTabForKey('ArrowRight', 'overview', 'ltr')).toBe('mcp');
+    expect(detailTabForKey('ArrowRight', 'mcp', 'ltr')).toBe('channels');
+    expect(detailTabForKey('ArrowLeft', 'channels', 'ltr')).toBe('mcp');
+    expect(detailTabForKey('ArrowLeft', 'mcp', 'ltr')).toBe('overview');
+  });
+
+  it('follows the reading direction in right-to-left languages', () => {
+    expect(detailTabForKey('ArrowLeft', 'overview', 'rtl')).toBe('mcp');
+    expect(detailTabForKey('ArrowRight', 'mcp', 'rtl')).toBe('overview');
+  });
+
+  it('jumps to the ends and ignores other keys', () => {
+    expect(detailTabForKey('Home', 'mcp', 'ltr')).toBe('interact');
+    expect(detailTabForKey('End', 'mcp', 'ltr')).toBe('logs');
+    expect(detailTabForKey('ArrowRight', 'logs', 'ltr')).toBe('interact');
+    expect(detailTabForKey('Enter', 'mcp', 'ltr')).toBeNull();
   });
 });
 
@@ -173,5 +205,18 @@ describe('ToolsPicker', () => {
     expect(html).toMatch(/role="group" aria-labelledby="[^"]+"/);
     expect(html).toContain('1</span> of 2 selected');
     expect(html).not.toContain('imessage');
+  });
+});
+
+describe('SourceIcon', () => {
+  it('draws the Data Sources icon, hidden from assistive tech, not an emoji', () => {
+    // Regression: the Data Sources tab kept its own emoji map, which missed
+    // Apple Calendar, Apple Contacts and IMAP and drifted from the icons on
+    // the Data Sources page.
+    for (const id of ['apple_calendar', 'imap', 'slack', 'unknown_source']) {
+      const html = renderToStaticMarkup(<SourceIcon id={id} />);
+      expect(html).toMatch(/^<span aria-hidden="true"[^>]*><svg /);
+      expect(html).not.toMatch(/\p{Extended_Pictographic}|#<\/span>/u);
+    }
   });
 });

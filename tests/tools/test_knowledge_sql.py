@@ -145,7 +145,7 @@ def test_default_store_unavailable(monkeypatch) -> None:
     def boom(*args, **kwargs):
         raise OSError("disk full")
 
-    monkeypatch.setattr("alp.tools.knowledge_sql.KnowledgeStore", boom)
+    monkeypatch.setattr("alp.connectors.store.KnowledgeStore", boom)
     tool = KnowledgeSQLTool()
     result = tool.execute(query="SELECT COUNT(*) FROM knowledge_chunks")
     assert not result.success

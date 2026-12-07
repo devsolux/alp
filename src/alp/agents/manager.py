@@ -13,6 +13,7 @@ import threading
 import time
 import uuid
 from functools import wraps
+from types import EllipsisType
 from typing import Any
 from uuid import uuid4
 
@@ -101,6 +102,48 @@ CREATE TABLE IF NOT EXISTS agent_learning_log (
 );
 """
 
+# UI-managed MCP servers and their per-agent grants. Secrets are not stored
+# here: ``secret_ref`` points into alp.mcp.secrets. ``revision`` increases on
+# every change to a server's connection settings or active state, so a
+# discovery started before the change can tell that its result is stale.
+_CREATE_MCP_SERVERS = """\
+CREATE TABLE IF NOT EXISTS mcp_servers (
+    id          TEXT PRIMARY KEY,
+    name        TEXT NOT NULL,
+    transport   TEXT NOT NULL CHECK (transport IN ('stdio', 'streamable_http')),
+    config_json TEXT NOT NULL DEFAULT '{}',
+    secret_ref  TEXT,
+    active      INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+    revision    INTEGER NOT NULL DEFAULT 1,
+    created_at  REAL NOT NULL,
+    updated_at  REAL NOT NULL
+);
+"""
+
+_CREATE_MCP_SERVER_NAME_INDEX = """\
+CREATE UNIQUE INDEX IF NOT EXISTS idx_mcp_servers_name
+    ON mcp_servers (name COLLATE NOCASE);
+"""
+
+# ``tool_selection`` NULL grants every tool the server's filters permit; a
+# JSON array (possibly empty) grants exactly those tools.
+_CREATE_AGENT_MCP_BINDINGS = """\
+CREATE TABLE IF NOT EXISTS agent_mcp_bindings (
+    agent_id       TEXT NOT NULL REFERENCES managed_agents(id) ON DELETE CASCADE,
+    server_id      TEXT NOT NULL REFERENCES mcp_servers(id) ON DELETE CASCADE,
+    active         INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+    tool_selection TEXT,
+    created_at     REAL NOT NULL,
+    updated_at     REAL NOT NULL,
+    PRIMARY KEY (agent_id, server_id)
+);
+"""
+
+_CREATE_AGENT_MCP_BINDINGS_SERVER_INDEX = """\
+CREATE INDEX IF NOT EXISTS idx_agent_mcp_bindings_server
+    ON agent_mcp_bindings (server_id);
+"""
+
 # Schema history, oldest first. Append new steps; never edit released ones
 # (see alp.core.sqlite_migrations).
 MIGRATIONS = (
@@ -116,7 +159,38 @@ MIGRATIONS = (
             _CREATE_LEARNING_LOG,
         ),
     ),
+    Migration(
+        2,
+        "MCP server catalog and per-agent MCP server grants",
+        execute_all(
+            _CREATE_MCP_SERVERS,
+            _CREATE_MCP_SERVER_NAME_INDEX,
+            _CREATE_AGENT_MCP_BINDINGS,
+            _CREATE_AGENT_MCP_BINDINGS_SERVER_INDEX,
+        ),
+    ),
 )
+
+# MCP catalog updates use ``...`` for "leave unchanged": unlike a module-level
+# object() sentinel it stays the same object if this module is reloaded.
+
+
+class McpCatalogError(Exception):
+    """A catalog operation failed; *code* is stable for API responses."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+class McpNotFound(McpCatalogError):
+    """The MCP server, agent or binding does not exist."""
+
+
+class McpConflict(McpCatalogError):
+    """The request conflicts with the catalog's current state."""
+
 
 # Rolling summary fed back into the next tick's prompt, so it stays bounded.
 # The findings the UI/CLI show come from here, so it must hold a full research
@@ -276,12 +350,31 @@ class AgentManager:
         self._conn.execute(
             f"UPDATE managed_agents SET {', '.join(sets)} WHERE id = ?", vals
         )
+        if kwargs.get("status") == "archived":
+            # Same rule as delete_agent: archiving drops MCP grants, in the
+            # same transaction as the status change.
+            self._conn.execute(
+                "DELETE FROM agent_mcp_bindings WHERE agent_id = ?", (agent_id,)
+            )
         self._conn.commit()
         return self.get_agent(agent_id)  # type: ignore[return-value]
 
     @_db_locked
     def delete_agent(self, agent_id: str) -> None:
-        self._set_status(agent_id, "archived")
+        """Archive an agent and drop its MCP server grants in one transaction.
+
+        An archived agent never runs again with MCP access; if it is resumed
+        later, its MCP servers must be attached again.
+        """
+        with self._conn:
+            self._conn.execute(
+                "UPDATE managed_agents SET status = 'archived', updated_at = ? "
+                "WHERE id = ?",
+                (time.time(), agent_id),
+            )
+            self._conn.execute(
+                "DELETE FROM agent_mcp_bindings WHERE agent_id = ?", (agent_id,)
+            )
 
     @_db_locked
     def pause_agent(self, agent_id: str) -> None:
@@ -576,6 +669,360 @@ class AgentManager:
             if config.get("channel") == channel_id:
                 return binding
         return None
+
+    # ── MCP server catalog ────────────────────────────────────────
+
+    @staticmethod
+    def _row_to_mcp_server(row: sqlite3.Row) -> dict[str, Any]:
+        raw = row["config_json"]
+        return {
+            "id": row["id"],
+            "name": row["name"],
+            "transport": row["transport"],
+            "config": json.loads(raw) if raw else {},
+            "secret_ref": row["secret_ref"],
+            "active": bool(row["active"]),
+            "revision": int(row["revision"]),
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    @staticmethod
+    def _row_to_mcp_binding(row: sqlite3.Row) -> dict[str, Any]:
+        raw = row["tool_selection"]
+        selection = None
+        if raw is not None:
+            try:
+                parsed = json.loads(raw)
+            except (json.JSONDecodeError, TypeError):
+                parsed = []
+            selection = [str(n) for n in parsed] if isinstance(parsed, list) else []
+        return {
+            "agent_id": row["agent_id"],
+            "server_id": row["server_id"],
+            "active": bool(row["active"]),
+            "tool_selection": selection,
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    def _name_conflict(self, name: str, exclude_id: str | None = None) -> bool:
+        row = self._conn.execute(
+            "SELECT id FROM mcp_servers WHERE name = ? COLLATE NOCASE", (name,)
+        ).fetchone()
+        return row is not None and row["id"] != exclude_id
+
+    def _require_attachable_agent(self, agent_id: str) -> None:
+        row = self._conn.execute(
+            "SELECT status FROM managed_agents WHERE id = ?", (agent_id,)
+        ).fetchone()
+        if row is None:
+            raise McpNotFound("agent_not_found", "Agent not found")
+        if row["status"] == "archived":
+            raise McpConflict(
+                "agent_archived", "Archived agents cannot use MCP servers"
+            )
+
+    @staticmethod
+    def _selection_json(tool_selection: list[str] | None) -> str | None:
+        if tool_selection is None:
+            return None
+        return json.dumps(sorted(dict.fromkeys(tool_selection)))
+
+    @_db_locked
+    def list_mcp_servers(self) -> list[dict[str, Any]]:
+        rows = self._conn.execute(
+            "SELECT * FROM mcp_servers ORDER BY name COLLATE NOCASE"
+        ).fetchall()
+        return [self._row_to_mcp_server(r) for r in rows]
+
+    @_db_locked
+    def get_mcp_server(self, server_id: str) -> dict[str, Any] | None:
+        row = self._conn.execute(
+            "SELECT * FROM mcp_servers WHERE id = ?", (server_id,)
+        ).fetchone()
+        return self._row_to_mcp_server(row) if row else None
+
+    @_db_locked
+    def mcp_secret_refs(self) -> set[str]:
+        rows = self._conn.execute(
+            "SELECT secret_ref FROM mcp_servers WHERE secret_ref IS NOT NULL"
+        ).fetchall()
+        return {r["secret_ref"] for r in rows}
+
+    @_db_locked
+    def create_mcp_server(
+        self,
+        *,
+        server_id: str,
+        name: str,
+        transport: str,
+        config: dict[str, Any],
+        secret_ref: str | None = None,
+        active: bool = True,
+        attach_agent_id: str | None = None,
+        binding_active: bool = True,
+        tool_selection: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Insert a server, optionally attaching it to an agent atomically."""
+        now = time.time()
+        with self._conn:
+            if self._name_conflict(name):
+                raise McpConflict(
+                    "name_taken", f"An MCP server named {name!r} already exists"
+                )
+            if attach_agent_id is not None:
+                self._require_attachable_agent(attach_agent_id)
+            self._conn.execute(
+                "INSERT INTO mcp_servers (id, name, transport, config_json,"
+                " secret_ref, active, revision, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)",
+                (
+                    server_id,
+                    name,
+                    transport,
+                    json.dumps(config),
+                    secret_ref,
+                    int(active),
+                    now,
+                    now,
+                ),
+            )
+            if attach_agent_id is not None:
+                self._conn.execute(
+                    "INSERT INTO agent_mcp_bindings (agent_id, server_id, active,"
+                    " tool_selection, created_at, updated_at)"
+                    " VALUES (?, ?, ?, ?, ?, ?)",
+                    (
+                        attach_agent_id,
+                        server_id,
+                        int(binding_active),
+                        self._selection_json(tool_selection),
+                        now,
+                        now,
+                    ),
+                )
+        return self.get_mcp_server(server_id)  # type: ignore[return-value]
+
+    @_db_locked
+    def update_mcp_server(
+        self,
+        server_id: str,
+        *,
+        expected_revision: int | None = None,
+        name: str | None = None,
+        config: dict[str, Any] | None = None,
+        secret_ref: str | None | EllipsisType = ...,
+        active: bool | None = None,
+    ) -> tuple[dict[str, Any], str | None]:
+        """Update a server; return ``(server, replaced_secret_ref)``.
+
+        Connection settings, secrets and the active flag bump ``revision``; a
+        rename alone does not. With *expected_revision*, a concurrent change
+        raises :class:`McpConflict` instead of being overwritten.
+        """
+        with self._conn:
+            current = self._conn.execute(
+                "SELECT * FROM mcp_servers WHERE id = ?", (server_id,)
+            ).fetchone()
+            if current is None:
+                raise McpNotFound("server_not_found", "MCP server not found")
+            if (
+                expected_revision is not None
+                and int(current["revision"]) != expected_revision
+            ):
+                raise McpConflict(
+                    "revision_conflict",
+                    "The MCP server was changed elsewhere; reload and try again",
+                )
+            sets: list[str] = []
+            vals: list[Any] = []
+            bump = False
+            if name is not None and name != current["name"]:
+                if self._name_conflict(name, exclude_id=server_id):
+                    raise McpConflict(
+                        "name_taken", f"An MCP server named {name!r} already exists"
+                    )
+                sets.append("name = ?")
+                vals.append(name)
+            if config is not None:
+                encoded = json.dumps(config)
+                if encoded != current["config_json"]:
+                    sets.append("config_json = ?")
+                    vals.append(encoded)
+                    bump = True
+            replaced_ref: str | None = None
+            if secret_ref is not ... and secret_ref != current["secret_ref"]:
+                sets.append("secret_ref = ?")
+                vals.append(secret_ref)
+                replaced_ref = current["secret_ref"]
+                bump = True
+            if active is not None and int(active) != int(current["active"]):
+                sets.append("active = ?")
+                vals.append(int(active))
+                bump = True
+            if sets:
+                if bump:
+                    sets.append("revision = revision + 1")
+                sets.append("updated_at = ?")
+                vals.append(time.time())
+                vals.append(server_id)
+                self._conn.execute(
+                    f"UPDATE mcp_servers SET {', '.join(sets)} WHERE id = ?", vals
+                )
+        return self.get_mcp_server(server_id), replaced_ref  # type: ignore[return-value]
+
+    @_db_locked
+    def delete_mcp_server(self, server_id: str) -> tuple[dict[str, Any], list[str]]:
+        """Delete a server and every grant of it; return it and the agent ids."""
+        with self._conn:
+            row = self._conn.execute(
+                "SELECT * FROM mcp_servers WHERE id = ?", (server_id,)
+            ).fetchone()
+            if row is None:
+                raise McpNotFound("server_not_found", "MCP server not found")
+            agent_ids = [
+                r["agent_id"]
+                for r in self._conn.execute(
+                    "SELECT agent_id FROM agent_mcp_bindings WHERE server_id = ?"
+                    " ORDER BY agent_id",
+                    (server_id,),
+                ).fetchall()
+            ]
+            self._conn.execute(
+                "DELETE FROM agent_mcp_bindings WHERE server_id = ?", (server_id,)
+            )
+            self._conn.execute("DELETE FROM mcp_servers WHERE id = ?", (server_id,))
+        return self._row_to_mcp_server(row), agent_ids
+
+    @_db_locked
+    def list_mcp_bindings(
+        self, *, agent_id: str | None = None, server_id: str | None = None
+    ) -> list[dict[str, Any]]:
+        query = "SELECT * FROM agent_mcp_bindings"
+        clauses: list[str] = []
+        params: list[Any] = []
+        if agent_id is not None:
+            clauses.append("agent_id = ?")
+            params.append(agent_id)
+        if server_id is not None:
+            clauses.append("server_id = ?")
+            params.append(server_id)
+        if clauses:
+            query += " WHERE " + " AND ".join(clauses)
+        query += " ORDER BY created_at, server_id"
+        rows = self._conn.execute(query, params).fetchall()
+        return [self._row_to_mcp_binding(r) for r in rows]
+
+    @_db_locked
+    def get_mcp_binding(self, agent_id: str, server_id: str) -> dict[str, Any] | None:
+        row = self._conn.execute(
+            "SELECT * FROM agent_mcp_bindings WHERE agent_id = ? AND server_id = ?",
+            (agent_id, server_id),
+        ).fetchone()
+        return self._row_to_mcp_binding(row) if row else None
+
+    @_db_locked
+    def upsert_mcp_binding(
+        self,
+        agent_id: str,
+        server_id: str,
+        *,
+        active: bool | None = None,
+        tool_selection: list[str] | None | EllipsisType = ...,
+    ) -> tuple[dict[str, Any], bool]:
+        """Attach a server to an agent or update the attachment.
+
+        Returns ``(binding, created)``. A new attachment is active and grants
+        every permitted tool unless told otherwise.
+        """
+        now = time.time()
+        with self._conn:
+            self._require_attachable_agent(agent_id)
+            if (
+                self._conn.execute(
+                    "SELECT 1 FROM mcp_servers WHERE id = ?", (server_id,)
+                ).fetchone()
+                is None
+            ):
+                raise McpNotFound("server_not_found", "MCP server not found")
+            existing = self._conn.execute(
+                "SELECT * FROM agent_mcp_bindings WHERE agent_id = ? AND server_id = ?",
+                (agent_id, server_id),
+            ).fetchone()
+            if existing is None:
+                selection = None if tool_selection is ... else tool_selection
+                self._conn.execute(
+                    "INSERT INTO agent_mcp_bindings (agent_id, server_id, active,"
+                    " tool_selection, created_at, updated_at)"
+                    " VALUES (?, ?, ?, ?, ?, ?)",
+                    (
+                        agent_id,
+                        server_id,
+                        int(True if active is None else active),
+                        self._selection_json(selection),
+                        now,
+                        now,
+                    ),
+                )
+                created = True
+            else:
+                sets = ["updated_at = ?"]
+                vals: list[Any] = [now]
+                if active is not None:
+                    sets.append("active = ?")
+                    vals.append(int(active))
+                if tool_selection is not ...:
+                    sets.append("tool_selection = ?")
+                    vals.append(self._selection_json(tool_selection))
+                vals.extend([agent_id, server_id])
+                self._conn.execute(
+                    f"UPDATE agent_mcp_bindings SET {', '.join(sets)}"
+                    " WHERE agent_id = ? AND server_id = ?",
+                    vals,
+                )
+                created = False
+        return self.get_mcp_binding(agent_id, server_id), created  # type: ignore[return-value]
+
+    @_db_locked
+    def delete_mcp_binding(self, agent_id: str, server_id: str) -> bool:
+        with self._conn:
+            cur = self._conn.execute(
+                "DELETE FROM agent_mcp_bindings WHERE agent_id = ? AND server_id = ?",
+                (agent_id, server_id),
+            )
+        return cur.rowcount > 0
+
+    @_db_locked
+    def mcp_grant_state(self, agent_id: str, server_id: str) -> dict[str, Any] | None:
+        """Return the live grant of *server_id* to *agent_id*, or ``None``.
+
+        A grant exists only while the agent is not archived, the attachment
+        and the server are active, and both rows exist. Callers check this
+        immediately before every tool call.
+        """
+        row = self._conn.execute(
+            "SELECT s.*, b.tool_selection AS b_tool_selection"
+            " FROM agent_mcp_bindings b"
+            " JOIN mcp_servers s ON s.id = b.server_id"
+            " JOIN managed_agents a ON a.id = b.agent_id"
+            " WHERE b.agent_id = ? AND b.server_id = ?"
+            " AND b.active = 1 AND s.active = 1 AND a.status != 'archived'",
+            (agent_id, server_id),
+        ).fetchone()
+        if row is None:
+            return None
+        server = self._row_to_mcp_server(row)
+        raw = row["b_tool_selection"]
+        selection = None
+        if raw is not None:
+            try:
+                parsed = json.loads(raw)
+            except (json.JSONDecodeError, TypeError):
+                parsed = []
+            selection = [str(n) for n in parsed] if isinstance(parsed, list) else []
+        server["tool_selection"] = selection
+        return server
 
     # ── Templates ─────────────────────────────────────────────────
 

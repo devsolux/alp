@@ -26,7 +26,7 @@ if TYPE_CHECKING:
     from alp.channels._stubs import BaseChannel
     from alp.learning._stubs import RouterPolicy
     from alp.learning.learning_orchestrator import LearningOrchestrator
-    from alp.mcp.client import MCPClient
+    from alp.mcp.runtime import McpRuntime
     from alp.mcp.server import MCPServer
     from alp.operators.manager import OperatorManager
     from alp.sandbox.runner import ContainerRunner
@@ -85,7 +85,8 @@ class ALPSystem:
     speech_backend: SpeechBackend | None = None
     skill_manager: SkillManager | None = None
     _learning_orchestrator: LearningOrchestrator | None = None
-    _mcp_clients: list[MCPClient] = field(default_factory=list)
+    # Owns this process's MCP connections (config and managed servers).
+    mcp_runtime: McpRuntime | None = None
     # Keep newly added fields after every pre-existing positional field so
     # older positional ALPSystem(...) calls retain their original meaning.
     mcp_tools: list[BaseTool] = field(default_factory=list)
@@ -293,13 +294,22 @@ class ALPSystem:
 
         channel_bridge.on_message(_on_channel_message)
 
+    def get_managed_agent_mcp_tools(self, agent: dict[str, Any]) -> list[BaseTool]:
+        """Return exactly the MCP tools the managed *agent* may use."""
+        if self.mcp_runtime is not None:
+            return self.mcp_runtime.agent_tools(agent)
+        config = agent.get("config") or {}
+        if isinstance(config, dict) and config.get("mcp_tools", True) is False:
+            return []
+        return list(self.mcp_tools)
+
     def _close_mcp_clients(self) -> None:
-        """Close all persistent MCP client connections."""
-        for client in self._mcp_clients:
+        """Close the MCP runtime and its connections."""
+        if self.mcp_runtime is not None:
             try:
-                client.close()
+                self.mcp_runtime.close()
             except Exception:
-                logger.debug("Error closing MCP client", exc_info=True)
+                logger.debug("Error closing MCP runtime", exc_info=True)
 
     def close(self) -> None:
         """Release resources."""

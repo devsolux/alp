@@ -11,6 +11,7 @@ from datetime import UTC
 from pathlib import Path
 from unittest.mock import patch
 
+import httpx
 import pytest
 
 from alp.connectors._stubs import Document
@@ -802,3 +803,179 @@ def test_sync_recovers_when_list_returns_401(tmp_path: Path) -> None:
     # Creds file persisted the new token.
     on_disk = json.loads(Path(creds_path).read_text(encoding="utf-8"))
     assert on_disk["access_token"] == "fresh-token-after-401"
+
+
+# ---------------------------------------------------------------------------
+# handle_callback exchanges the code (it used to store it as the access token)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture()
+def google_connectors_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    import alp.connectors.oauth as oauth_mod
+
+    conn_dir = tmp_path / "connectors"
+    conn_dir.mkdir()
+    monkeypatch.setattr(oauth_mod, "_CONNECTORS_DIR", conn_dir)
+    monkeypatch.setattr(
+        oauth_mod, "_SHARED_GOOGLE_CREDENTIALS_PATH", str(conn_dir / "google.json")
+    )
+    monkeypatch.delenv("ALP_GOOGLE_CLIENT_ID", raising=False)
+    monkeypatch.delenv("ALP_GOOGLE_CLIENT_SECRET", raising=False)
+    return conn_dir
+
+
+def test_handle_callback_exchanges_code_for_every_google_file(
+    google_connectors_dir: Path,
+) -> None:
+    import stat
+
+    from alp.connectors.gmail import GmailConnector
+    from alp.connectors.oauth import OAUTH_PROVIDERS, save_client_credentials
+
+    save_client_credentials(
+        OAUTH_PROVIDERS["google"], "cid.apps.googleusercontent.com", "csecret"
+    )
+    posts: list[dict] = []
+
+    def fake_post(url, *, data, headers, timeout):
+        posts.append({"url": url, "data": dict(data)})
+        return _FakeResponse(
+            status_code=200,
+            json_data={
+                "access_token": "ya29.exchanged",
+                "refresh_token": "1//refresh",
+                "expires_in": 3599,
+                "token_type": "Bearer",
+            },
+        )
+
+    connector = GmailConnector(
+        credentials_path=str(google_connectors_dir / "gmail.json")
+    )
+    with patch("httpx.post", side_effect=fake_post):
+        connector.handle_callback(" 4/auth-code ")
+
+    assert posts == [
+        {
+            "url": "https://oauth2.googleapis.com/token",
+            "data": {
+                "code": "4/auth-code",
+                "redirect_uri": "http://127.0.0.1:8789/callback",
+                "grant_type": "authorization_code",
+                "client_id": "cid.apps.googleusercontent.com",
+                "client_secret": "csecret",
+            },
+        }
+    ]
+    for filename in OAUTH_PROVIDERS["google"].credential_files:
+        path = google_connectors_dir / filename
+        stored = json.loads(path.read_text(encoding="utf-8"))
+        assert stored["access_token"] == "ya29.exchanged"
+        assert stored["refresh_token"] == "1//refresh"
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert connector.is_connected() is True
+
+
+def test_handle_callback_rejects_client_pair_without_network(
+    google_connectors_dir: Path,
+) -> None:
+    """A client pair the router did not recognize must not become a token."""
+    from alp.connectors.gmail import GmailConnector
+
+    connector = GmailConnector(
+        credentials_path=str(google_connectors_dir / "gmail.json")
+    )
+    with (
+        patch("httpx.post", side_effect=AssertionError("no network call")),
+        pytest.raises(ValueError, match="authorization code"),
+    ):
+        connector.handle_callback("my-client-id:my-client-secret")
+
+    assert list(google_connectors_dir.iterdir()) == []
+    assert connector.is_connected() is False
+
+
+def test_handle_callback_without_client_credentials_stores_nothing(
+    google_connectors_dir: Path,
+) -> None:
+    from alp.connectors.gmail import GmailConnector
+
+    connector = GmailConnector(
+        credentials_path=str(google_connectors_dir / "gmail.json")
+    )
+    with (
+        patch("httpx.post", side_effect=AssertionError("no network call")),
+        pytest.raises(RuntimeError, match="client credentials are not configured"),
+    ):
+        connector.handle_callback("4/auth-code")
+
+    assert connector.is_connected() is False
+
+
+def test_archive_message_refreshes_once_after_401(tmp_path: Path) -> None:
+    """The write path shares sync's refresh helper (google_auth)."""
+    from alp.connectors import gmail as gmail_mod
+    from alp.connectors import google_auth
+
+    creds_path = _write_full_creds(tmp_path)
+    seen: list[str] = []
+
+    def fake_modify(token, msg_id, *, add_labels=None, remove_labels=None):
+        seen.append(token)
+        if token == "old-access-token":
+            raise httpx.HTTPStatusError(
+                "HTTP 401", request=None, response=_FakeResponse(status_code=401)
+            )
+        return {"id": msg_id}
+
+    def fake_post(url, *, data, timeout):
+        return _FakeResponse(
+            status_code=200, json_data={"access_token": "fresh", "expires_in": 3599}
+        )
+
+    connector = gmail_mod.GmailConnector(credentials_path=creds_path)
+    with (
+        patch.object(gmail_mod, "_gmail_api_modify_message", side_effect=fake_modify),
+        patch.object(google_auth.httpx, "post", side_effect=fake_post),
+    ):
+        connector.archive_message("msg-1")
+
+    assert seen == ["old-access-token", "fresh"]
+    assert json.loads(Path(creds_path).read_text())["access_token"] == "fresh"
+
+
+def test_delete_message_without_refresh_token_raises_google_auth_error(
+    tmp_path: Path,
+) -> None:
+    from alp.connectors import gmail as gmail_mod
+    from alp.connectors.google_auth import GoogleAuthError
+
+    creds_path = tmp_path / "gmail.json"
+    creds_path.write_text(json.dumps({"access_token": "stale"}), encoding="utf-8")
+
+    def unauthorized(token, msg_id):
+        raise httpx.HTTPStatusError(
+            "HTTP 401", request=None, response=_FakeResponse(status_code=401)
+        )
+
+    connector = gmail_mod.GmailConnector(credentials_path=str(creds_path))
+    with (
+        patch.object(gmail_mod, "_gmail_api_trash_message", side_effect=unauthorized),
+        pytest.raises(GoogleAuthError, match="refresh_token"),
+    ):
+        connector.delete_message("msg-1")
+
+
+def test_unused_per_product_scope_constants_are_gone() -> None:
+    """One consent requests GOOGLE_ALL_SCOPES; per-product scopes were dead code."""
+    import importlib
+
+    for module_name, constant in [
+        ("alp.connectors.gmail", "_GMAIL_SCOPE"),
+        ("alp.connectors.gdrive", "_GDRIVE_SCOPE"),
+        ("alp.connectors.gcalendar", "_GCAL_SCOPE"),
+        ("alp.connectors.gcontacts", "_GCONTACTS_SCOPE"),
+    ]:
+        module = importlib.import_module(module_name)
+        assert not hasattr(module, constant), f"{module_name}.{constant}"

@@ -1,5 +1,5 @@
 import { apiFetch, isTauri, openExternalUrl } from './api';
-import type { ConnectorInfo, SyncStatus, ConnectRequest, ConnectResponse } from '../types/connectors';
+import type { ConnectorInfo, SyncStatus, ConnectRequest, ConnectResponse, TriggerSyncResponse } from '../types/connectors';
 
 // ---------------------------------------------------------------------------
 // Connectors API
@@ -190,7 +190,9 @@ export async function getSyncStatus(id: string): Promise<SyncStatus> {
   return res.json();
 }
 
-export async function triggerSync(id: string): Promise<{ connector_id: string; chunks_indexed: number; status: string }> {
+/** Starts a background sync. The response says only whether it started;
+ *  `getSyncStatus` reports what it indexed. */
+export async function triggerSync(id: string): Promise<TriggerSyncResponse> {
   const res = await apiFetch(`/v1/connectors/${encodeURIComponent(id)}/sync`, {
     method: 'POST',
   });

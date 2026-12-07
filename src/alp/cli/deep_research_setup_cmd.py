@@ -14,8 +14,10 @@ from typing import Any
 
 import click
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
+from alp.connectors.oauth import stored_token
 from alp.connectors.pipeline import IngestionPipeline
 from alp.connectors.store import KnowledgeStore
 from alp.connectors.sync_engine import SyncEngine
@@ -97,31 +99,35 @@ _TOKEN_SOURCES = [
         "connector_id": "gmail_imap",
         "display_name": "Gmail (IMAP)",
         "creds_file": "gmail_imap.json",
-        "prompt_label": "email:app_password",
+        "secret_label": "Gmail app password",
+        "asks_email": True,
     },
     {
+        # Signs in through the browser (Microsoft OAuth), so it is detected
+        # here but connected with ``alp connect outlook``.
         "connector_id": "outlook",
         "display_name": "Outlook / Microsoft 365",
         "creds_file": "outlook.json",
-        "prompt_label": "email:app_password",
+        "sign_in": "alp connect outlook",
     },
     {
         "connector_id": "slack",
         "display_name": "Slack",
+        # Slack data sources read with a user token; bot tokens are refused.
         "creds_file": "slack.json",
-        "prompt_label": "Bot token (xoxb-...)",
+        "secret_label": "Slack user token (xoxp-...)",
     },
     {
         "connector_id": "notion",
         "display_name": "Notion",
         "creds_file": "notion.json",
-        "prompt_label": "Integration token (ntn_...)",
+        "secret_label": "Notion integration token (ntn_...)",
     },
     {
         "connector_id": "granola",
         "display_name": "Granola",
         "creds_file": "granola.json",
-        "prompt_label": "API key (grn_...)",
+        "secret_label": "Granola API key (grn_...)",
     },
 ]
 
@@ -144,6 +150,9 @@ def detect_token_sources(
             continue
         if not data or not any(v for v in data.values() if v):
             continue
+        if "sign_in" in ts and not stored_token(str(creds_file)):
+            # App registration saved, but the sign-in never finished.
+            continue
         sources.append(
             {
                 "connector_id": ts["connector_id"],
@@ -155,15 +164,37 @@ def detect_token_sources(
     return sources
 
 
+def _prompt_credential(source: dict[str, Any]) -> str:
+    """Ask for *source*'s credential without echoing the secret part.
+
+    Mail sources ask for the address first (shown) and return the
+    ``email:app_password`` form their ``handle_callback`` expects.
+    """
+    email = click.prompt("Email address").strip() if source.get("asks_email") else ""
+    secret = click.prompt(
+        f"Paste your {source['secret_label']}", hide_input=True
+    ).strip()
+    return f"{email}:{secret}" if email else secret
+
+
 def _prompt_connect_sources(console: Console) -> list[dict[str, Any]]:
     """Interactively prompt the user to connect token-based sources."""
     connected: list[dict[str, Any]] = []
     cdir = DEFAULT_CONFIG_DIR / "connectors"
     cdir.mkdir(parents=True, exist_ok=True)
 
+    for ts in _TOKEN_SOURCES:
+        if "sign_in" in ts and not stored_token(str(cdir / ts["creds_file"])):
+            console.print(
+                f"[dim]{escape(ts['display_name'])} signs in through the browser: "
+                f"run `{escape(ts['sign_in'])}`.[/dim]"
+            )
+
     while True:
         unconnected = [
-            ts for ts in _TOKEN_SOURCES if not (cdir / ts["creds_file"]).exists()
+            ts
+            for ts in _TOKEN_SOURCES
+            if "sign_in" not in ts and not (cdir / ts["creds_file"]).exists()
         ]
         if not unconnected:
             console.print("[dim]All token sources already connected.[/dim]")
@@ -184,11 +215,19 @@ def _prompt_connect_sources(console: Console) -> list[dict[str, Any]]:
         )
 
         ts = next(t for t in unconnected if t["connector_id"] == choice)
-        token = click.prompt(f"Paste your {ts['prompt_label']}")
+        credential = _prompt_credential(ts)
 
         connector = _instantiate_connector(choice, {})
-        connector.handle_callback(token.strip())
-        console.print(f"  [green]{ts['display_name']}: connected![/green]")
+        try:
+            connector.handle_callback(credential)
+        except Exception as exc:  # noqa: BLE001 - report it and offer the list again
+            message = str(exc).replace(credential, "***") if credential else str(exc)
+            console.print(
+                f"  [red]{escape(ts['display_name'])} is not connected: "
+                f"{escape(message)}[/red]"
+            )
+            continue
+        console.print(f"  [green]{escape(ts['display_name'])}: connected![/green]")
 
         connected.append(
             {

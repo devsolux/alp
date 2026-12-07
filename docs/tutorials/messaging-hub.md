@@ -104,22 +104,16 @@ The `think` tool lets the agent reason internally before committing to a categor
 
 === "Slack"
 
-    1. Add the Slack MCP server to your configuration:
-
-        ```bash title="Terminal"
-        alp add slack
-        ```
-
-    2. Set your credentials in `.env` (gitignored):
+    1. Set your credentials in `.env` (gitignored):
 
         ```bash title=".env"
         SLACK_BOT_TOKEN=xoxb-...
         SLACK_APP_TOKEN=xapp-...
         ```
 
-    3. Invite the bot to the target Slack channel in the Slack workspace settings.
+    2. Invite the bot to the target Slack channel in the Slack workspace settings.
 
-    4. Run the script in live channel mode:
+    3. Run the script in live channel mode:
 
         ```bash title="Terminal"
         python examples/messaging_hub/smart_inbox.py --channel slack
@@ -148,7 +142,7 @@ The `think` tool lets the agent reason internally before committing to a categor
     alp channel status
     ```
 
-    Each channel requires its own environment variables. Run `alp add <channel>` where available to auto-generate the configuration template.
+    Each channel requires its own environment variables, listed in its tab above.
 
 !!! warning "Live channel mode"
     Live channel mode requires channel credentials and the corresponding channel subsystem to be running. Use `--demo` to verify the triage logic before connecting to a real channel.

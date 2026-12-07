@@ -14,14 +14,13 @@ from typing import Any
 import httpx
 
 from alp.connectors._stubs import BaseConnector, Document, SyncStatus
-from alp.connectors.google_auth import call_with_refresh
+from alp.connectors.google_auth import call_with_refresh, exchange_google_code
 from alp.connectors.oauth import (
     GOOGLE_ALL_SCOPES,
     build_google_auth_url,
     delete_tokens,
     load_tokens,
     resolve_google_credentials,
-    save_tokens,
 )
 from alp.core.config import DEFAULT_CONFIG_DIR
 from alp.core.registry import ConnectorRegistry
@@ -32,7 +31,6 @@ from alp.tools._stubs import ToolSpec
 # ---------------------------------------------------------------------------
 
 _GDRIVE_API_BASE = "https://www.googleapis.com/drive/v3"
-_GDRIVE_SCOPE = "https://www.googleapis.com/auth/drive.readonly"
 _DEFAULT_CREDENTIALS_PATH = str(DEFAULT_CONFIG_DIR / "connectors" / "gdrive.json")
 
 # Map from Google Workspace MIME types to export MIME types
@@ -162,7 +160,11 @@ class GDriveConnector(BaseConnector):
         delete_tokens(self._credentials_path)
 
     def auth_url(self) -> str:
-        """Return a Google OAuth consent URL requesting ``drive.readonly`` scope."""
+        """Return a Google OAuth consent URL for all of ``GOOGLE_ALL_SCOPES``.
+
+        One consent covers every Google connector, so the URL asks for the
+        shared scope list, including ``calendar`` and ``gmail.modify``.
+        """
         tokens = load_tokens(self._credentials_path)
         client_id = ""
         if tokens:
@@ -175,36 +177,15 @@ class GDriveConnector(BaseConnector):
         )
 
     def handle_callback(self, code: str) -> None:
-        """Handle the OAuth callback.
+        """Exchange a Google authorization code for tokens and save them.
 
-        If *code* looks like a ``client_id:client_secret`` pair (containing
-        ``.apps.googleusercontent.com``), persist the client credentials only.
-        The actual browser consent + code→token exchange is owned by the
-        in-process server flow (``/v1/connectors/{id}/oauth/start`` →
-        ``/oauth/callback``), which writes the real ``access_token`` to every
-        Google credential file.
-
-        The connector never opens a browser or runs its own callback server:
-        such a background flow cannot complete inside the bundled desktop app,
-        so the connector would never gain an access token (issue #512).
-
-        Any other *code* is treated as a raw token / auth code.
+        The code must come from a consent page that redirected to the CLI
+        callback (``http://127.0.0.1:8789/callback``); see
+        :func:`~alp.connectors.google_auth.exchange_google_code`. The connector
+        never opens a browser or runs its own callback server: that cannot
+        complete inside the bundled desktop app (issue #512).
         """
-        code = code.strip()
-        # A pasted client_id:client_secret pair is the app registration, not a
-        # completed credential — persist it and let the server flow finish auth.
-        if ":" in code and ".apps.googleusercontent.com" in code:
-            client_id, client_secret = code.split(":", 1)
-            save_tokens(
-                self._credentials_path,
-                {
-                    "client_id": client_id.strip(),
-                    "client_secret": client_secret.strip(),
-                },
-            )
-        else:
-            # Raw token or auth code
-            save_tokens(self._credentials_path, {"access_token": code})
+        exchange_google_code(self.connector_id, code, self._credentials_path)
 
     def sync(
         self,

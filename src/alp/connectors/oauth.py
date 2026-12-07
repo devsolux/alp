@@ -1,20 +1,31 @@
 """Shared OAuth 2.0 helpers for all connectors.
 
 Provides:
-- ``OAuthProvider`` registry with configs for Google, Strava, Spotify
+- ``OAuthProvider`` registry with configs for Google, Microsoft, Strava, Spotify
 - Generic ``run_connector_oauth()`` that opens browser + catches callback
+- ``exchange_code_and_save()`` for an authorization code from the CLI redirect
+- ``consent_url()`` and ``pkce_pair()``: the consent URL, with a PKCE challenge
+  for providers that use one
+- ``call_with_token_refresh()``: one refresh and one retry after a 401
+- ``ReconnectRequiredError`` for credentials that can no longer be refreshed
 - URL builder, token persistence, and token cleanup utilities
 """
 
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
+import secrets
+import threading
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
+
+import httpx
 
 from alp.core import open_browser
 from alp.core.config import DEFAULT_CONFIG_DIR
@@ -34,7 +45,7 @@ _CONNECTORS_DIR = DEFAULT_CONFIG_DIR / "connectors"
 class OAuthProvider:
     """Configuration for an OAuth 2.0 provider."""
 
-    name: str  # "google", "strava", "spotify"
+    name: str  # "google", "microsoft", "strava", "spotify"
     display_name: str
     auth_endpoint: str
     token_endpoint: str
@@ -50,6 +61,11 @@ class OAuthProvider:
     connector_ids: tuple[str, ...] = ()
     # Filenames in ~/.alp/connectors/ to save tokens to
     credential_files: tuple[str, ...] = ()
+    # Proof Key for Code Exchange (RFC 7636): every consent URL carries an
+    # S256 code challenge, and the code exchange sends the matching verifier.
+    # Only the flow that started a sign-in holds the verifier, so a code
+    # caught in transit cannot be redeemed by anyone else.
+    pkce: bool = False
 
 
 # Combined scopes for all Google connectors so a single OAuth consent
@@ -66,6 +82,19 @@ GOOGLE_ALL_SCOPES: list[str] = [
     # can trash and label-modify (archive) emails after user approval.
     "https://www.googleapis.com/auth/gmail.modify",
     "https://www.googleapis.com/auth/tasks.readonly",
+]
+
+# Microsoft identity platform v2.0 endpoints. ``common`` accepts work or school
+# accounts and personal Microsoft accounts (Outlook.com, Hotmail, Live).
+MICROSOFT_AUTH_ENDPOINT = (
+    "https://login.microsoftonline.com/common/oauth2/v2.0/authorize"
+)
+MICROSOFT_TOKEN_ENDPOINT = "https://login.microsoftonline.com/common/oauth2/v2.0/token"
+# Delegated Microsoft Graph permission to read the signed-in user's mail, plus
+# ``offline_access``: without it the token response has no refresh token.
+MICROSOFT_MAIL_SCOPES: list[str] = [
+    "offline_access",
+    "https://graph.microsoft.com/Mail.Read",
 ]
 
 OAUTH_PROVIDERS: dict[str, OAuthProvider] = {
@@ -93,6 +122,31 @@ OAUTH_PROVIDERS: dict[str, OAuthProvider] = {
             "gmail.json",
             "google_tasks.json",
         ),
+    ),
+    "microsoft": OAuthProvider(
+        name="microsoft",
+        display_name="Microsoft",
+        auth_endpoint=MICROSOFT_AUTH_ENDPOINT,
+        token_endpoint=MICROSOFT_TOKEN_ENDPOINT,
+        scopes=MICROSOFT_MAIL_SCOPES,
+        setup_url=(
+            "https://portal.azure.com/#view/"
+            "Microsoft_AAD_RegisteredApps/ApplicationsListBlade"
+        ),
+        setup_hint=(
+            "Register a Web app for any organizational directory and personal "
+            "Microsoft accounts, add the delegated Microsoft Graph permission "
+            "Mail.Read, create a client secret, and add the redirect URI "
+            "http://localhost:8789/callback"
+        ),
+        # Microsoft accepts plain-http redirect URIs only for localhost, and its
+        # portal refuses http://127.0.0.1, so the CLI flow registers localhost.
+        callback_host="localhost",
+        extra_auth_params={"response_mode": "query", "prompt": "select_account"},
+        connector_ids=("outlook",),
+        credential_files=("outlook.json",),
+        # Microsoft recommends PKCE for confidential (client secret) apps too.
+        pkce=True,
     ),
     "strava": OAuthProvider(
         name="strava",
@@ -127,6 +181,163 @@ def get_provider_for_connector(connector_id: str) -> OAuthProvider | None:
         if connector_id in provider.connector_ids:
             return provider
     return None
+
+
+def cli_redirect_uri(provider: OAuthProvider) -> str:
+    """Return the localhost redirect URI the CLI flow registers for *provider*."""
+    return (
+        f"http://{provider.callback_host}:{provider.callback_port}"
+        f"{provider.callback_path}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# Expired credentials
+# ---------------------------------------------------------------------------
+
+
+class ReconnectRequiredError(RuntimeError):
+    """The stored credential no longer works and cannot be refreshed.
+
+    The message is shown to the user as written: it says what failed and asks
+    them to disconnect the source and connect it again. It never contains a
+    token. The Data Sources sync status shows it unchanged instead of the
+    generic messages it derives from other errors.
+    """
+
+    def __init__(self, display_name: str, problem: str) -> None:
+        super().__init__(f"{problem} Disconnect {display_name} and connect it again.")
+        self.display_name = display_name
+
+
+def stored_token(path: str, key: str = "access_token") -> str:
+    """Return the non-empty string stored under *key* in *path*, else ``""``.
+
+    Never raises: a missing, unreadable or malformed file reads as no token.
+    """
+    tokens = load_tokens(path)
+    if not isinstance(tokens, dict):
+        return ""
+    value = tokens.get(key)
+    return value.strip() if isinstance(value, str) else ""
+
+
+_refresh_locks: dict[str, threading.Lock] = {}
+_refresh_locks_guard = threading.Lock()
+
+
+def _refresh_lock(path: str) -> threading.Lock:
+    with _refresh_locks_guard:
+        return _refresh_locks.setdefault(str(Path(path).resolve()), threading.Lock())
+
+
+def refresh_stored_token(
+    credentials_path: str,
+    *,
+    display_name: str,
+    refresh_fn: Callable[[str, str, str], dict[str, Any]],
+    rejected_token: str,
+) -> str:
+    """Exchange the stored refresh token for a new access token and persist it.
+
+    *refresh_fn(client_id, client_secret, refresh_token)* runs the provider's
+    ``refresh_token`` grant and returns the token response; it raises
+    ``httpx.HTTPStatusError`` on an error status.
+
+    Refreshes of one file are serialized. If another caller already replaced
+    *rejected_token* (the token the API refused), its new token is returned
+    without a second refresh: providers such as Strava invalidate the old
+    refresh token as soon as they issue a new one.
+
+    Raises :class:`ReconnectRequiredError` when no refresh token or client
+    credentials are stored, or when the provider refuses the refresh (HTTP 400
+    or 401, for example ``invalid_grant``). Server errors and transport errors
+    propagate unchanged, since a later sync can succeed.
+    """
+    with _refresh_lock(credentials_path):
+        tokens = load_tokens(credentials_path)
+        if not isinstance(tokens, dict):
+            tokens = {}
+        current = tokens.get("access_token")
+        if isinstance(current, str) and current.strip() not in ("", rejected_token):
+            return current.strip()
+
+        refresh_token = tokens.get("refresh_token")
+        client_id = tokens.get("client_id")
+        client_secret = tokens.get("client_secret")
+        if not (
+            isinstance(refresh_token, str)
+            and refresh_token
+            and isinstance(client_id, str)
+            and client_id
+            and isinstance(client_secret, str)
+            and client_secret
+        ):
+            raise ReconnectRequiredError(
+                display_name,
+                f"The {display_name} access token has expired or was revoked, "
+                "and no refresh token is stored to renew it.",
+            )
+
+        try:
+            response = refresh_fn(client_id, client_secret, refresh_token)
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code not in (400, 401):
+                raise
+            raise ReconnectRequiredError(
+                display_name,
+                f"{display_name} refused the stored refresh token: it has "
+                "expired or was revoked.",
+            ) from None
+
+        access_token = require_access_token(response)
+        tokens["access_token"] = access_token
+        # Strava returns a new refresh token with every refresh and invalidates
+        # the old one; Spotify may omit it, and then the stored one stays valid.
+        new_refresh = response.get("refresh_token")
+        if isinstance(new_refresh, str) and new_refresh.strip():
+            tokens["refresh_token"] = new_refresh.strip()
+        for key in ("token_type", "expires_in", "expires_at"):
+            if key in response:
+                tokens[key] = response[key]
+        save_tokens(credentials_path, tokens)
+        return access_token
+
+
+def call_with_token_refresh[T](
+    api_fn: Callable[[str], T],
+    *,
+    credentials_path: str,
+    display_name: str,
+    refresh_fn: Callable[[str, str, str], dict[str, Any]],
+) -> T:
+    """Call ``api_fn(access_token)``; after a 401, refresh once and call again.
+
+    The access token is read from *credentials_path*. A 401 runs
+    :func:`refresh_stored_token`, which persists the new tokens, and retries
+    the call exactly once. Every other ``httpx.HTTPStatusError`` (403, 429,
+    5xx) propagates unchanged, as does an error from the retried call.
+
+    Raises :class:`ReconnectRequiredError` when no access token is stored or
+    the token cannot be refreshed.
+    """
+    token = stored_token(credentials_path)
+    if not token:
+        raise ReconnectRequiredError(
+            display_name, f"No {display_name} access token is stored."
+        )
+    try:
+        return api_fn(token)
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code != 401:
+            raise
+    new_token = refresh_stored_token(
+        credentials_path,
+        display_name=display_name,
+        refresh_fn=refresh_fn,
+        rejected_token=token,
+    )
+    return api_fn(new_token)
 
 
 # ---------------------------------------------------------------------------
@@ -181,7 +392,11 @@ def save_client_credentials(
 _SHARED_GOOGLE_CREDENTIALS_PATH: str = str(_CONNECTORS_DIR / "google.json")
 
 _GOOGLE_AUTH_ENDPOINT = "https://accounts.google.com/o/oauth2/v2/auth"
-_DEFAULT_REDIRECT_URI = "http://localhost:8789/callback"
+# The loopback redirect of the CLI flow (``alp connect``), which also listens
+# on it. A Google consent URL built here and the exchange of its code in
+# :func:`exchange_code_and_save` must name the same URI, or the token
+# endpoint refuses the code with ``redirect_uri_mismatch``.
+_GOOGLE_REDIRECT_URI = cli_redirect_uri(OAUTH_PROVIDERS["google"])
 _DEFAULT_SCOPES: list[str] = ["openid", "email", "profile"]
 
 
@@ -192,7 +407,7 @@ _DEFAULT_SCOPES: list[str] = ["openid", "email", "profile"]
 
 def build_google_auth_url(
     client_id: str,
-    redirect_uri: str = _DEFAULT_REDIRECT_URI,
+    redirect_uri: str = _GOOGLE_REDIRECT_URI,
     scopes: list[str] | None = None,
 ) -> str:
     """Build a Google OAuth2 consent URL.
@@ -202,8 +417,8 @@ def build_google_auth_url(
     client_id:
         The OAuth 2.0 client ID from the Google Cloud Console.
     redirect_uri:
-        Where Google should redirect after consent. Defaults to the local
-        callback server at ``http://localhost:8789/callback``.
+        Where Google should redirect after consent. Defaults to the CLI
+        callback, ``http://127.0.0.1:8789/callback``.
     scopes:
         List of OAuth scopes to request.  Defaults to
         ``["openid", "email", "profile"]``.
@@ -289,61 +504,6 @@ def delete_tokens(path: str) -> None:
         p.unlink()
 
 
-def refresh_google_token(path: str) -> str | None:
-    """Refresh a Google access token using the stored refresh token.
-
-    Reads the credentials file at *path*, exchanges its ``refresh_token``
-    (plus ``client_id``/``client_secret``) for a new ``access_token``
-    against Google's OAuth token endpoint, persists the refreshed payload
-    back to *path*, and returns the new access token.
-
-    Returns ``None`` if any required field is missing or the refresh call
-    fails (network error or Google returns a non-2xx response — typically
-    ``invalid_grant`` when the refresh token has been revoked).
-    """
-    import httpx
-
-    tokens = load_tokens(path)
-    if not tokens:
-        return None
-    refresh_token = tokens.get("refresh_token")
-    client_id = tokens.get("client_id")
-    client_secret = tokens.get("client_secret")
-    if not (refresh_token and client_id and client_secret):
-        return None
-
-    try:
-        resp = httpx.post(
-            "https://oauth2.googleapis.com/token",
-            data={
-                "client_id": client_id,
-                "client_secret": client_secret,
-                "refresh_token": refresh_token,
-                "grant_type": "refresh_token",
-            },
-            timeout=15.0,
-        )
-    except httpx.HTTPError:
-        return None
-    if resp.status_code >= 400:
-        return None
-
-    body = resp.json()
-    new_access = body.get("access_token")
-    if not new_access:
-        return None
-
-    tokens.update(
-        {
-            "access_token": new_access,
-            "token_type": body.get("token_type", tokens.get("token_type", "Bearer")),
-            "expires_in": body.get("expires_in", tokens.get("expires_in", 3600)),
-        }
-    )
-    save_tokens(path, tokens)
-    return new_access
-
-
 # ---------------------------------------------------------------------------
 # Token exchange & full OAuth flow
 # ---------------------------------------------------------------------------
@@ -353,7 +513,7 @@ def exchange_google_token(
     code: str,
     client_id: str,
     client_secret: str,
-    redirect_uri: str = _DEFAULT_REDIRECT_URI,
+    redirect_uri: str = _GOOGLE_REDIRECT_URI,
 ) -> dict[str, Any]:
     """Exchange an authorization code for access + refresh tokens.
 
@@ -398,7 +558,7 @@ def run_oauth_flow(
     client_secret: str,
     scopes: list[str],
     credentials_path: str,
-    redirect_uri: str = _DEFAULT_REDIRECT_URI,
+    redirect_uri: str = _GOOGLE_REDIRECT_URI,
 ) -> dict[str, Any]:
     """Run the full OAuth flow: browser consent, callback, token exchange.
 
@@ -423,7 +583,7 @@ def run_oauth_flow(
     credentials_path:
         Where to persist the resulting tokens.
     redirect_uri:
-        Local callback URI.  Defaults to ``http://localhost:8789/callback``.
+        Local callback URI.  Defaults to ``http://127.0.0.1:8789/callback``.
 
     Returns
     -------
@@ -631,14 +791,67 @@ def _wait_for_callback_code(
     return auth_code[0]
 
 
+def pkce_challenge(verifier: str) -> str:
+    """The S256 code challenge for *verifier*: BASE64URL(SHA256(verifier)).
+
+    RFC 7636 section 4.2; the base64url encoding has no ``=`` padding.
+    """
+    digest = hashlib.sha256(verifier.encode("ascii")).digest()
+    return base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+
+
+def pkce_pair() -> tuple[str, str]:
+    """A fresh PKCE code verifier and its S256 code challenge.
+
+    The verifier is 86 characters of ``[A-Za-z0-9_-]`` (64 random bytes),
+    inside RFC 7636's 43 to 128 unreserved characters.
+    """
+    verifier = secrets.token_urlsafe(64)
+    return verifier, pkce_challenge(verifier)
+
+
+def consent_url(
+    provider: OAuthProvider,
+    client_id: str,
+    redirect_uri: str,
+    *,
+    state: str = "",
+    code_challenge: str = "",
+) -> str:
+    """The provider's consent URL for an authorization-code sign-in.
+
+    *code_challenge* comes from :func:`pkce_pair`; the caller keeps the
+    verifier for the code exchange.
+    """
+    params: dict[str, str] = {
+        "client_id": client_id,
+        "redirect_uri": redirect_uri,
+        "response_type": "code",
+        "scope": " ".join(provider.scopes),
+        **provider.extra_auth_params,
+    }
+    if state:
+        params["state"] = state
+    if code_challenge:
+        params["code_challenge"] = code_challenge
+        params["code_challenge_method"] = "S256"
+    return f"{provider.auth_endpoint}?{urlencode(params)}"
+
+
 def _exchange_token(
     provider: OAuthProvider,
     code: str,
     client_id: str,
     client_secret: str,
     redirect_uri: str,
+    *,
+    code_verifier: str = "",
 ) -> dict[str, Any]:
-    """Exchange an authorization *code* for tokens using *provider* config."""
+    """Exchange an authorization *code* for tokens using *provider* config.
+
+    *code_verifier* is the PKCE verifier of the sign-in that produced *code*;
+    the token endpoint refuses the code without it.
+    """
     import httpx
 
     data: dict[str, str] = {
@@ -646,6 +859,8 @@ def _exchange_token(
         "redirect_uri": redirect_uri,
         "grant_type": "authorization_code",
     }
+    if code_verifier:
+        data["code_verifier"] = code_verifier
     headers: dict[str, str] = {}
 
     if provider.token_auth == "basic":
@@ -694,20 +909,11 @@ def run_connector_oauth(
             f"Set them up at: {provider.setup_url}"
         )
 
-    redirect_uri = (
-        f"http://{provider.callback_host}:{provider.callback_port}"
-        f"{provider.callback_path}"
+    redirect_uri = cli_redirect_uri(provider)
+    code_verifier, code_challenge = pkce_pair() if provider.pkce else ("", "")
+    auth_url = consent_url(
+        provider, client_id, redirect_uri, code_challenge=code_challenge
     )
-
-    # Build auth URL
-    params: dict[str, str] = {
-        "client_id": client_id,
-        "redirect_uri": redirect_uri,
-        "response_type": "code",
-        "scope": " ".join(provider.scopes),
-        **provider.extra_auth_params,
-    }
-    auth_url = f"{provider.auth_endpoint}?{urlencode(params)}"
 
     # Open browser and wait for callback
     open_browser(auth_url)
@@ -717,22 +923,92 @@ def run_connector_oauth(
         path=provider.callback_path,
     )
 
-    # Exchange code for tokens
-    tokens = _exchange_token(provider, code, client_id, client_secret, redirect_uri)
-    access_token = require_access_token(tokens)
+    tokens = _exchange_token(
+        provider,
+        code,
+        client_id,
+        client_secret,
+        redirect_uri,
+        code_verifier=code_verifier,
+    )
+    save_provider_tokens(provider, tokens, client_id, client_secret)
+    return tokens
 
-    # Build payload with client credentials included (needed for refresh)
+
+def save_provider_tokens(
+    provider: OAuthProvider,
+    tokens: dict[str, Any],
+    client_id: str,
+    client_secret: str,
+    *,
+    extra_paths: tuple[str, ...] = (),
+) -> None:
+    """Persist a token response to every credential file of *provider*.
+
+    The client credentials are stored next to the tokens because refreshing
+    needs them. *extra_paths* adds files outside the provider's list, such as
+    a connector built with a custom credentials path.
+    """
     payload = {
-        "access_token": access_token,
+        "access_token": require_access_token(tokens),
         "refresh_token": tokens.get("refresh_token", ""),
         "token_type": tokens.get("token_type", "Bearer"),
         "expires_in": tokens.get("expires_in", 3600),
         "client_id": client_id,
         "client_secret": client_secret,
     }
+    paths = [str(_CONNECTORS_DIR / filename) for filename in provider.credential_files]
+    for path in extra_paths:
+        if path not in paths:
+            paths.append(path)
+    for path in paths:
+        save_tokens(path, payload)
 
-    # Save to all credential files for this provider
-    for filename in provider.credential_files:
-        save_tokens(str(_CONNECTORS_DIR / filename), payload)
 
+def pkce_sign_in_hint(provider: OAuthProvider, connector_id: str) -> str:
+    """Why a pasted authorization code is refused for a PKCE provider."""
+    return (
+        f"{provider.display_name} sign-in uses PKCE, so a pasted authorization "
+        "code cannot be redeemed. Sign in from the Data Sources page or run "
+        f"`alp connect {connector_id}`."
+    )
+
+
+def exchange_code_and_save(
+    connector_id: str,
+    code: str,
+    *,
+    extra_paths: tuple[str, ...] = (),
+) -> dict[str, Any]:
+    """Exchange an authorization *code* for *connector_id* and save the tokens.
+
+    The code must come from a consent page opened with the CLI redirect URI
+    (:func:`cli_redirect_uri`), because the token endpoint checks that the
+    redirect URI matches. The Data Sources flow exchanges its own codes in
+    ``/v1/connectors/{id}/oauth/callback`` and does not come through here.
+
+    A PKCE provider is refused: only the flow that opened the consent page
+    holds the verifier its code needs.
+    """
+    provider = get_provider_for_connector(connector_id)
+    if provider is None:
+        raise ValueError(f"No OAuth provider configured for '{connector_id}'")
+    if provider.pkce:
+        raise ValueError(pkce_sign_in_hint(provider, connector_id))
+    code = code.strip()
+    if not code:
+        raise ValueError("An authorization code is required")
+    creds = get_client_credentials(provider)
+    if not creds:
+        raise RuntimeError(
+            f"{provider.display_name} client credentials are not configured. "
+            f"Create them at {provider.setup_url}"
+        )
+    client_id, client_secret = creds
+    tokens = _exchange_token(
+        provider, code, client_id, client_secret, cli_redirect_uri(provider)
+    )
+    save_provider_tokens(
+        provider, tokens, client_id, client_secret, extra_paths=extra_paths
+    )
     return tokens

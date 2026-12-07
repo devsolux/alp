@@ -168,7 +168,7 @@ def test_disconnect_purges_previously_ingested_content(app) -> None:
 
 
 def test_disconnect_cancels_inflight_sync_before_purge(app) -> None:
-    from alp.connectors._stubs import Document, SyncStatus
+    from alp.connectors._stubs import BaseConnector, Document, SyncStatus
     from alp.connectors.store import KnowledgeStore
     from alp.server.connectors_router import _instances
 
@@ -176,7 +176,7 @@ def test_disconnect_cancels_inflight_sync_before_purge(app) -> None:
     released = threading.Event()
     disconnect_called = threading.Event()
 
-    class BlockingConnector:
+    class BlockingConnector(BaseConnector):
         connector_id = "obsidian"
         indexed_sources = ("obsidian",)
 
@@ -242,7 +242,7 @@ def test_disconnect_timeout_preserves_source_and_guards_reconnect(
     monkeypatch,
     tmp_path,
 ) -> None:
-    from alp.connectors._stubs import SyncStatus
+    from alp.connectors._stubs import BaseConnector, SyncStatus
     from alp.server import connectors_router
     from alp.server.connectors_router import _instances
 
@@ -251,7 +251,7 @@ def test_disconnect_timeout_preserves_source_and_guards_reconnect(
     sync_thread: threading.Thread | None = None
     disconnect_called = threading.Event()
 
-    class StuckConnector:
+    class StuckConnector(BaseConnector):
         connector_id = "obsidian"
         indexed_sources = ("obsidian",)
         auth_type = "filesystem"
@@ -324,7 +324,7 @@ def test_disconnect_prevents_sync_start_racing_checkpoint_read(
     monkeypatch,
 ) -> None:
     """Disconnect waits for an in-progress start decision, then purges it."""
-    from alp.connectors._stubs import Document, SyncStatus
+    from alp.connectors._stubs import BaseConnector, Document, SyncStatus
     from alp.connectors.sync_engine import SyncEngine
     from alp.server.connectors_router import _instances
 
@@ -347,7 +347,7 @@ def test_disconnect_prevents_sync_start_racing_checkpoint_read(
 
     monkeypatch.setattr(SyncEngine, "get_checkpoint", gated_get_checkpoint)
 
-    class RacingConnector:
+    class RacingConnector(BaseConnector):
         connector_id = "obsidian"
         indexed_sources = ("obsidian",)
 
@@ -563,6 +563,9 @@ def test_connect_granola_invalid_key_returns_400_keeps_existing(
     from alp.connectors.granola import GranolaConnector, GranolaKeyError
     from alp.server.connectors_router import _instances
 
+    # Without a registered class the router reloads the connector modules,
+    # which undoes the patch below and sent the key to the real Granola API.
+    _register("granola", GranolaConnector)
     creds = tmp_path / "granola.json"
     creds.write_text(json.dumps({"token": "grl_real_existing_key"}))
     _instances["granola"] = GranolaConnector(credentials_path=str(creds))
@@ -583,6 +586,131 @@ def test_connect_granola_invalid_key_returns_400_keeps_existing(
         assert json.loads(creds.read_text())["token"] == "grl_real_existing_key"
     finally:
         _instances.pop("granola", None)
+
+
+def _register(connector_id: str, cls: type) -> None:
+    """Register *cls* so the router does not reload connector modules.
+
+    A reload re-executes each module and would undo a monkeypatch on its
+    module-level API helpers.
+    """
+    from alp.core.registry import ConnectorRegistry
+
+    if not ConnectorRegistry.contains(connector_id):
+        ConnectorRegistry.register_value(connector_id, cls)
+
+
+def test_connect_notion_token_is_checked_and_saved(
+    app, tmp_path: Path, monkeypatch
+) -> None:
+    """Regression: a Notion secret sent as ``token`` went into the private
+    ``_token`` attribute: never checked, never saved, gone after a restart."""
+    from alp.connectors.notion import NotionConnector
+    from alp.server.connectors_router import _instances
+
+    _register("notion", NotionConnector)
+    creds = tmp_path / "notion.json"
+    checked: list[str] = []
+    monkeypatch.setattr("alp.connectors.notion._notion_api_check_token", checked.append)
+    instance = NotionConnector(credentials_path=str(creds))
+    instance.sync = lambda **_kwargs: iter(())
+    _instances["notion"] = instance
+    try:
+        resp = app.post("/v1/connectors/notion/connect", json={"token": "ntn_pasted"})
+
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["connected"] is True
+        assert checked == ["ntn_pasted"]
+        assert instance._token == ""
+        assert json.loads(creds.read_text()) == {"token": "ntn_pasted"}
+        assert NotionConnector(credentials_path=str(creds)).is_connected() is True
+    finally:
+        _instances.pop("notion", None)
+
+
+def test_connect_dropbox_refused_token_returns_400_and_saves_nothing(
+    app, tmp_path: Path, monkeypatch
+) -> None:
+    """Regression: a pasted Dropbox token was saved without a check."""
+    from alp.connectors.dropbox import DropboxConnector, DropboxTokenError
+    from alp.server.connectors_router import _instances
+
+    _register("dropbox", DropboxConnector)
+    creds = tmp_path / "dropbox.json"
+
+    def refuse(token: str) -> None:
+        raise DropboxTokenError("The Dropbox access token has expired.")
+
+    monkeypatch.setattr("alp.connectors.dropbox._dropbox_api_check_token", refuse)
+    sync_called = False
+
+    def sync(**_kwargs):
+        nonlocal sync_called
+        sync_called = True
+        return iter(())
+
+    instance = DropboxConnector(credentials_path=str(creds))
+    instance.sync = sync
+    _instances["dropbox"] = instance
+    try:
+        resp = app.post("/v1/connectors/dropbox/connect", json={"code": "sl.expired"})
+
+        assert resp.status_code == 400
+        assert resp.json()["detail"] == "The Dropbox access token has expired."
+        assert not creds.exists()
+        assert sync_called is False
+    finally:
+        _instances.pop("dropbox", None)
+
+
+def test_connect_never_writes_private_connector_fields(app) -> None:
+    """Regression: a fallback branch set ``_token``, ``_email`` and
+    ``_password`` on any connector that had them, bypassing its own checks."""
+    from alp.connectors._stubs import SyncStatus
+    from alp.server.connectors_router import _instances
+
+    class LocalSource:
+        display_name = "Local source"
+        auth_type = "local"
+
+        def __init__(self) -> None:
+            self._token = ""
+            self._email = ""
+            self._password = ""
+
+        def is_connected(self) -> bool:
+            return False
+
+        def sync_status(self) -> SyncStatus:
+            return SyncStatus()
+
+    class UnroutedTokenSource(LocalSource):
+        auth_type = "token"
+
+    _register("private_fields_local", LocalSource)
+    _register("private_fields_token", UnroutedTokenSource)
+    local = _instances["private_fields_local"] = LocalSource()
+    unrouted = _instances["private_fields_token"] = UnroutedTokenSource()
+    body = {"token": "t0ken", "email": "me@example.com", "password": "pw"}
+    try:
+        local_resp = app.post("/v1/connectors/private_fields_local/connect", json=body)
+        unrouted_resp = app.post(
+            "/v1/connectors/private_fields_token/connect", json=body
+        )
+
+        assert local_resp.status_code == 200, local_resp.text
+        assert local_resp.json()["status"] == "pending"
+        assert unrouted_resp.status_code == 400
+        assert "cannot be connected here" in unrouted_resp.json()["detail"]
+        for instance in (local, unrouted):
+            assert (instance._token, instance._email, instance._password) == (
+                "",
+                "",
+                "",
+            )
+    finally:
+        _instances.pop("private_fields_local", None)
+        _instances.pop("private_fields_token", None)
 
 
 @pytest.mark.parametrize(
@@ -828,3 +956,571 @@ def test_oauth_callback_escapes_token_exchange_error(app, monkeypatch) -> None:
     assert "Token Exchange Failed" in resp.text
     assert payload not in resp.text
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in resp.text
+
+
+# ---------------------------------------------------------------------------
+# Mail connectors own their KnowledgeStore source
+# ---------------------------------------------------------------------------
+
+
+def _count_chunks(source: str) -> int:
+    from alp.connectors.store import KnowledgeStore
+
+    with KnowledgeStore() as store:
+        row = store._conn.execute(
+            "SELECT COUNT(*) FROM knowledge_chunks WHERE source = ?", (source,)
+        ).fetchone()
+    return int(row[0])
+
+
+@pytest.mark.parametrize(
+    ("connector_id", "module", "class_name"),
+    [
+        ("outlook", "alp.connectors.outlook", "OutlookConnector"),
+        ("imap", "alp.connectors.imap", "IMAPConnector"),
+    ],
+)
+def test_mail_connector_counts_and_purges_its_own_source(
+    app, tmp_path: Path, connector_id: str, module: str, class_name: str
+) -> None:
+    """Regression: outlook and imap counted ``gmail`` chunks as theirs, and
+    disconnecting them purged ``gmail`` and left their own rows behind."""
+    import importlib
+
+    from alp.connectors._stubs import SyncStatus
+    from alp.connectors.store import KnowledgeStore
+    from alp.server.connectors_router import _instances
+
+    class Disconnected:
+        indexed_sources = ("gmail",)
+
+        def is_connected(self):
+            return False
+
+        def sync_status(self):
+            return SyncStatus()
+
+    connector_cls = getattr(importlib.import_module(module), class_name)
+    _instances[connector_id] = connector_cls(
+        credentials_path=str(tmp_path / f"{connector_id}.json")
+    )
+    # No Gmail connector is connected, so nothing keeps ``gmail`` rows alive
+    # except the mail connector no longer claiming them.
+    _instances["gmail"] = Disconnected()
+    _instances["gmail_imap"] = Disconnected()
+    try:
+        with KnowledgeStore() as store:
+            for index in range(2):
+                store.store(
+                    content=f"{connector_id} message {index}",
+                    source=connector_id,
+                    doc_type="email",
+                    doc_id=f"{connector_id}:<m{index}@example.org>",
+                )
+            store.store(
+                content="gmail message that is not theirs",
+                source="gmail",
+                doc_type="email",
+                doc_id=f"gmail:<kept-{connector_id}@example.org>",
+            )
+        gmail_before = _count_chunks("gmail")
+
+        listed = {
+            c["connector_id"]: c for c in app.get("/v1/connectors").json()["connectors"]
+        }
+        assert listed[connector_id]["chunks"] == 2
+
+        response = app.post(f"/v1/connectors/{connector_id}/disconnect")
+        assert response.status_code == 200, response.text
+        assert _count_chunks(connector_id) == 0
+        assert _count_chunks("gmail") == gmail_before
+    finally:
+        with KnowledgeStore() as store:
+            store.delete_by_sources({connector_id, "gmail"})
+        for key in (connector_id, "gmail", "gmail_imap"):
+            _instances.pop(key, None)
+
+
+# ---------------------------------------------------------------------------
+# Outlook signs in with Microsoft Graph OAuth
+# ---------------------------------------------------------------------------
+
+
+def test_outlook_connect_runs_the_microsoft_oauth_flow(
+    app, tmp_path: Path, monkeypatch
+) -> None:
+    """The Outlook card posts its Application (client) ID and secret the way
+    every OAuth card does. That used to reach an IMAP login with the secret as
+    an app password; now it registers the app and runs Microsoft's consent."""
+    from urllib.parse import parse_qs, urlsplit
+
+    import alp.connectors.oauth as oauth_mod
+    from alp.connectors.outlook import OutlookConnector
+
+    monkeypatch.setattr(oauth_mod, "_CONNECTORS_DIR", tmp_path)
+    monkeypatch.delenv("ALP_MICROSOFT_CLIENT_ID", raising=False)
+    monkeypatch.delenv("ALP_MICROSOFT_CLIENT_SECRET", raising=False)
+    callback = "http://testserver/v1/connectors/outlook/oauth/callback"
+
+    # What the card's form sends (connectRequestFromInputs).
+    resp = app.post(
+        "/v1/connectors/outlook/connect",
+        json={
+            "email": "app-client-id",
+            "password": "app-secret",
+            "token": "app-client-id:app-secret",
+            "code": "app-client-id:app-secret",
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["status"] == "oauth_required"
+    assert resp.json()["oauth_start"] == "/v1/connectors/outlook/oauth/start"
+    saved = json.loads((tmp_path / "outlook.json").read_text())
+    assert saved == {"client_id": "app-client-id", "client_secret": "app-secret"}
+
+    detail = app.get("/v1/connectors/outlook").json()
+    assert detail["auth_type"] == "oauth"
+    assert detail["connected"] is False
+    assert detail["oauth_setup"]["provider"] == "microsoft"
+    assert detail["oauth_setup"]["redirect_uri"] == callback
+    assert detail["oauth_setup"]["has_credentials"] is True
+
+    resp = app.post("/v1/connectors/outlook/oauth/start")
+    assert resp.status_code == 200, resp.text
+    auth_url = urlsplit(resp.json()["auth_url"])
+    query = parse_qs(auth_url.query)
+    assert f"{auth_url.scheme}://{auth_url.netloc}{auth_url.path}" == (
+        "https://login.microsoftonline.com/common/oauth2/v2.0/authorize"
+    )
+    assert query["client_id"] == ["app-client-id"]
+    assert query["response_type"] == ["code"]
+    assert query["scope"] == ["offline_access https://graph.microsoft.com/Mail.Read"]
+    assert query["redirect_uri"] == [callback]
+    assert "app-secret" not in resp.json()["auth_url"]
+    # PKCE: the consent URL carries only the S256 challenge; the verifier
+    # stays with the single-use state until the callback redeems the code.
+    assert query["code_challenge_method"] == ["S256"]
+    challenge = query["code_challenge"][0]
+
+    tokens = {
+        "access_token": "graph-access",
+        "refresh_token": "graph-refresh",
+        "token_type": "Bearer",
+        "expires_in": 3599,
+    }
+    with patch.object(oauth_mod, "_exchange_token", return_value=tokens) as exchange:
+        resp = app.get(
+            "/v1/connectors/outlook/oauth/callback",
+            params={"code": "auth-code", "state": query["state"][0]},
+        )
+    assert resp.status_code == 200, resp.text
+    assert "Connected!" in resp.text
+    provider, code, client_id, client_secret, redirect_uri = exchange.call_args.args
+    assert provider.name == "microsoft"
+    assert (code, client_id, client_secret, redirect_uri) == (
+        "auth-code",
+        "app-client-id",
+        "app-secret",
+        callback,
+    )
+    verifier = exchange.call_args.kwargs["code_verifier"]
+    assert oauth_mod.pkce_challenge(verifier) == challenge
+    assert verifier not in auth_url.geturl()
+
+    saved = json.loads((tmp_path / "outlook.json").read_text())
+    assert saved["access_token"] == "graph-access"
+    assert saved["refresh_token"] == "graph-refresh"
+    assert saved["client_secret"] == "app-secret"
+    assert OutlookConnector(
+        credentials_path=str(tmp_path / "outlook.json")
+    ).is_connected()
+
+
+def test_outlook_sign_ins_get_their_own_pkce_verifier(
+    app, tmp_path: Path, monkeypatch
+) -> None:
+    """Two sign-ins in flight each redeem their code with their own verifier."""
+    from urllib.parse import parse_qs, urlsplit
+
+    import alp.connectors.oauth as oauth_mod
+
+    monkeypatch.setattr(oauth_mod, "_CONNECTORS_DIR", tmp_path)
+    oauth_mod.save_client_credentials(
+        oauth_mod.OAUTH_PROVIDERS["microsoft"], "app-client-id", "app-secret"
+    )
+    starts = [
+        parse_qs(
+            urlsplit(
+                app.post("/v1/connectors/outlook/oauth/start").json()["auth_url"]
+            ).query
+        )
+        for _ in range(2)
+    ]
+    assert starts[0]["code_challenge"] != starts[1]["code_challenge"]
+
+    tokens = {"access_token": "graph-access", "refresh_token": "graph-refresh"}
+    with patch.object(oauth_mod, "_exchange_token", return_value=tokens) as exchange:
+        # Finish the second sign-in first: each state finds its own verifier.
+        for query in reversed(starts):
+            resp = app.get(
+                "/v1/connectors/outlook/oauth/callback",
+                params={"code": "auth-code", "state": query["state"][0]},
+            )
+            assert resp.status_code == 200, resp.text
+    redeemed = [call.kwargs["code_verifier"] for call in exchange.call_args_list]
+    assert [oauth_mod.pkce_challenge(v) for v in redeemed] == [
+        starts[1]["code_challenge"][0],
+        starts[0]["code_challenge"][0],
+    ]
+
+
+def test_outlook_refuses_a_pasted_authorization_code(
+    app, tmp_path: Path, monkeypatch
+) -> None:
+    """A bare code arrives without the PKCE verifier its sign-in kept."""
+    import alp.connectors.oauth as oauth_mod
+    from alp.connectors.outlook import OutlookConnector
+    from alp.server.connectors_router import _instances
+
+    monkeypatch.setattr(oauth_mod, "_CONNECTORS_DIR", tmp_path)
+    path = tmp_path / "outlook.json"
+    _instances["outlook"] = OutlookConnector(credentials_path=str(path))
+    try:
+        with patch("httpx.post") as post:
+            resp = app.post(
+                "/v1/connectors/outlook/connect", json={"code": "M.C507_BAY.2.U.code"}
+            )
+        assert resp.status_code == 400, resp.text
+        assert "PKCE" in resp.json()["detail"]
+        assert "alp connect outlook" in resp.json()["detail"]
+        post.assert_not_called()
+        assert not path.exists()
+        # The detail endpoint reports no consent URL it could not honor.
+        assert app.get("/v1/connectors/outlook").json()["auth_url"] is None
+    finally:
+        _instances.pop("outlook", None)
+
+
+def test_outlook_no_longer_takes_an_email_and_app_password(
+    app, tmp_path: Path, monkeypatch
+) -> None:
+    """Regression: an address and app password went to an IMAP login. Without
+    a client pair nothing is stored, nothing signs in and no sync starts."""
+    import alp.connectors.oauth as oauth_mod
+    from alp.connectors.outlook import OutlookConnector
+    from alp.server.connectors_router import _instances
+
+    monkeypatch.setattr(oauth_mod, "_CONNECTORS_DIR", tmp_path)
+    path = tmp_path / "outlook.json"
+    _instances["outlook"] = OutlookConnector(credentials_path=str(path))
+    try:
+        resp = app.post(
+            "/v1/connectors/outlook/connect",
+            json={"email": "me@outlook.com", "password": "app-pass"},
+        )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["connected"] is False
+        assert resp.json()["status"] == "pending"
+        assert resp.json()["sync_status"] is None
+        assert not path.exists()
+        assert not (tmp_path / "outlook.json").exists()
+    finally:
+        _instances.pop("outlook", None)
+
+
+def test_imap_refuses_an_outlook_address_with_a_pointer_to_outlook(
+    app, tmp_path: Path
+) -> None:
+    """Email (IMAP) no longer picks ``outlook.office365.com`` for Outlook.com,
+    Hotmail and Live addresses: the answer names the Outlook source, and
+    nothing is stored or synced."""
+    from alp.connectors.imap import IMAPConnector
+    from alp.server.connectors_router import _instances
+
+    path = tmp_path / "imap.json"
+    connector = IMAPConnector(credentials_path=str(path))
+    _instances["imap"] = connector
+    try:
+        with patch.object(connector, "_make_imap_client") as make_client:
+            resp = app.post(
+                "/v1/connectors/imap/connect",
+                json={"email": "me@hotmail.com", "password": "app-pass"},
+            )
+        assert resp.status_code == 400, resp.text
+        assert "Connect the Outlook data source instead" in resp.json()["detail"]
+        assert "app-pass" not in resp.text
+        make_client.assert_not_called()
+        assert not path.exists()
+    finally:
+        _instances.pop("imap", None)
+
+
+# ---------------------------------------------------------------------------
+# Filesystem connectors: a validated folder, saved under the config dir
+# ---------------------------------------------------------------------------
+
+
+def _filesystem_source(kind: str, root: Path) -> Path:
+    folder = root / f"{kind}-folder"
+    folder.mkdir()
+    if kind == "whatsapp":
+        (folder / "WhatsApp Chat with Alice.txt").write_text(
+            "1/15/24, 10:30 AM - Alice: Hey, how are you?\n", encoding="utf-8"
+        )
+    else:
+        (folder / "note.md").write_text("# Note\n\nBody.\n", encoding="utf-8")
+    return folder
+
+
+@pytest.mark.parametrize("connector_id", ["obsidian", "whatsapp"])
+def test_connect_filesystem_connector_saves_folder_across_restart(
+    app, tmp_path: Path, monkeypatch, connector_id: str
+) -> None:
+    """Regression: WhatsApp could not be connected from the UI (the router set
+    ``_vault_path``), and neither folder survived a server restart."""
+    from alp.core.registry import ConnectorRegistry
+    from alp.server.connectors_router import _ensure_connectors_registered, _instances
+
+    home = tmp_path / "alp-home"
+    monkeypatch.setenv("ALP_HOME", str(home))
+    folder = _filesystem_source(connector_id, tmp_path)
+    _ensure_connectors_registered()
+    instance = ConnectorRegistry.get(connector_id)()
+    instance.sync = lambda **_kwargs: iter(())
+    _instances[connector_id] = instance
+    settings = home / "connectors" / f"{connector_id}.json"
+    try:
+        response = app.post(
+            f"/v1/connectors/{connector_id}/connect", json={"path": str(folder)}
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["connected"] is True
+        assert json.loads(settings.read_text()) == {"path": str(folder.resolve())}
+        if os.name != "nt":
+            assert stat.S_IMODE(settings.stat().st_mode) == 0o600
+
+        # A restart drops every cached instance; the new one reads the folder.
+        _instances.pop(connector_id)
+        assert app.get(f"/v1/connectors/{connector_id}").json()["connected"] is True
+
+        assert app.post(f"/v1/connectors/{connector_id}/disconnect").status_code == 200
+        assert not settings.exists()
+        _instances.pop(connector_id)
+        assert app.get(f"/v1/connectors/{connector_id}").json()["connected"] is False
+    finally:
+        _instances.pop(connector_id, None)
+
+
+@pytest.mark.parametrize("connector_id", ["obsidian", "whatsapp"])
+@pytest.mark.parametrize(
+    ("make_path", "message"),
+    [
+        (lambda folder: None, "A folder path is required"),
+        (lambda folder: "  ", "A folder path is required"),
+        (lambda folder: "relative/folder", "relative"),
+        (lambda folder: f"{folder}/../{folder.name}", "'..'"),
+        (lambda folder: f"{folder}/missing", "Folder not found"),
+    ],
+)
+def test_connect_filesystem_connector_rejects_unusable_paths(
+    app, tmp_path: Path, monkeypatch, connector_id: str, make_path, message: str
+) -> None:
+    from alp.server.connectors_router import _instances
+
+    home = tmp_path / "alp-home"
+    monkeypatch.setenv("ALP_HOME", str(home))
+    folder = _filesystem_source(connector_id, tmp_path)
+    _instances.pop(connector_id, None)
+    try:
+        response = app.post(
+            f"/v1/connectors/{connector_id}/connect",
+            json={"path": make_path(folder)},
+        )
+        assert response.status_code == 400
+        assert message in response.json()["detail"]
+        assert not (home / "connectors" / f"{connector_id}.json").exists()
+        assert app.get(f"/v1/connectors/{connector_id}").json()["connected"] is False
+    finally:
+        _instances.pop(connector_id, None)
+
+
+def test_connect_whatsapp_reports_a_folder_without_exports(
+    app, tmp_path: Path, monkeypatch
+) -> None:
+    from alp.server.connectors_router import _instances
+
+    monkeypatch.setenv("ALP_HOME", str(tmp_path / "alp-home"))
+    _instances.pop("whatsapp", None)
+    try:
+        response = app.post(
+            "/v1/connectors/whatsapp/connect", json={"path": str(tmp_path)}
+        )
+        assert response.status_code == 400
+        assert "No WhatsApp chat exports" in response.json()["detail"]
+    finally:
+        _instances.pop("whatsapp", None)
+
+
+# ---------------------------------------------------------------------------
+# Connect must not block the event loop
+# ---------------------------------------------------------------------------
+
+
+def _on_event_loop() -> bool:
+    import asyncio
+
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    return True
+
+
+@pytest.mark.parametrize(
+    ("connector_id", "method", "payload"),
+    [
+        ("github_notifications", "set_token", {"token": "test-token"}),
+        ("oura", "set_token", {"token": "test-token"}),
+        (
+            "weather",
+            "configure",
+            {"token": "test-key", "config": {"location": "Boston,US"}},
+        ),
+        (
+            "news_rss",
+            "configure",
+            {"config": {"feeds": [{"url": "https://example.com/feed.xml"}]}},
+        ),
+        ("obsidian", "set_path", {"path": "/vault"}),
+        ("whatsapp", "set_path", {"path": "/exports"}),
+    ],
+)
+def test_connect_runs_validation_off_the_event_loop(
+    app, connector_id: str, method: str, payload: dict
+) -> None:
+    """Regression: ``set_token`` and ``configure`` (HTTP, DNS) ran on the loop."""
+    from alp.core.registry import ConnectorRegistry
+    from alp.server.connectors_router import _ensure_connectors_registered, _instances
+
+    calls: list[bool] = []
+
+    def record(*_args, **_kwargs) -> None:
+        calls.append(_on_event_loop())
+
+    _ensure_connectors_registered()
+    instance = ConnectorRegistry.get(connector_id)()
+    setattr(instance, method, record)
+    instance.is_connected = lambda: False
+    _instances[connector_id] = instance
+    try:
+        response = app.post(f"/v1/connectors/{connector_id}/connect", json=payload)
+        assert response.status_code == 200, response.text
+        assert calls == [False]
+    finally:
+        _instances.pop(connector_id, None)
+
+
+def test_disconnect_runs_off_the_event_loop(app) -> None:
+    """Disconnect joins the sync worker (up to 5 s), deletes credentials and
+    purges SQLite rows; it shares the lifecycle lock with connect, which now
+    validates in a worker thread. None of that may hold up the event loop."""
+    from alp.connectors._stubs import SyncStatus
+    from alp.server.connectors_router import _instances
+
+    calls: list[bool] = []
+
+    class RecordingConnector:
+        indexed_sources = ("obsidian",)
+
+        def is_connected(self):
+            return False
+
+        def disconnect(self):
+            calls.append(_on_event_loop())
+
+        def sync_status(self):
+            return SyncStatus()
+
+    _instances["obsidian"] = RecordingConnector()
+    try:
+        response = app.post("/v1/connectors/obsidian/disconnect")
+        assert response.status_code == 200, response.text
+        assert calls == [False]
+    finally:
+        _instances.pop("obsidian", None)
+
+
+def test_read_endpoints_run_off_the_event_loop(app) -> None:
+    """Regression: listing, detail and sync status were ``async def`` handlers
+    that called ``is_connected()`` and ``sync_status()`` on the event loop.
+    Apple Music's status runs osascript with a 10 s timeout."""
+    from alp.connectors._stubs import SyncStatus
+    from alp.server.connectors_router import _instances
+
+    calls: dict[str, list[bool]] = {"is_connected": [], "sync_status": []}
+
+    class RecordingConnector:
+        connector_id = "obsidian"
+        display_name = "Obsidian"
+        auth_type = "local"
+        indexed_sources = ("obsidian",)
+
+        def is_connected(self):
+            calls["is_connected"].append(_on_event_loop())
+            return False
+
+        def sync_status(self):
+            calls["sync_status"].append(_on_event_loop())
+            return SyncStatus()
+
+        def mcp_tools(self):
+            return []
+
+    _instances["obsidian"] = RecordingConnector()
+    try:
+        assert app.get("/v1/connectors").status_code == 200
+        assert app.get("/v1/connectors/obsidian").status_code == 200
+        assert app.get("/v1/connectors/obsidian/sync").status_code == 200
+    finally:
+        _instances.pop("obsidian", None)
+    assert calls["is_connected"] and not any(calls["is_connected"])
+    assert calls["sync_status"] and not any(calls["sync_status"])
+
+
+def test_reconnect_required_error_is_shown_unchanged(app, monkeypatch) -> None:
+    """A credential that cannot be refreshed reaches the user as written, not
+    as one of the generic messages derived from words like "Unauthorized"."""
+    from alp.connectors._stubs import SyncStatus
+    from alp.connectors.oauth import ReconnectRequiredError
+    from alp.connectors.sync_engine import SyncEngine
+    from alp.server.connectors_router import _instances
+
+    class ExpiredConnector:
+        connector_id = "strava"
+        display_name = "Strava"
+        auth_type = "oauth"
+
+        def is_connected(self):
+            return True
+
+        def sync_status(self):
+            return SyncStatus()
+
+    error = ReconnectRequiredError("Strava", "Strava says Unauthorized.")
+
+    def fail_sync(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(SyncEngine, "sync", fail_sync)
+    _instances["strava"] = ExpiredConnector()
+    try:
+        assert app.post("/v1/connectors/strava/sync").status_code == 200
+        for _ in range(200):
+            state = app.get("/v1/connectors/strava/sync").json()
+            if state.get("state") == "error":
+                break
+            time.sleep(0.01)
+        assert state["error"] == str(error)
+        assert "Disconnect Strava and connect it again." in state["error"]
+    finally:
+        _instances.pop("strava", None)

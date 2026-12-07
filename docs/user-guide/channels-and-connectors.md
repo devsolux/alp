@@ -138,7 +138,7 @@ The fastest way is to use the App Manifest — paste this JSON to configure ever
    - Copy the 16-character password (e.g. `qpde kebj evhy zljc`)
 
 3. **Connect in ALP:**
-   - Desktop/Browser: Agents → your agent → Channels tab → Gmail → Reconnect
+   - Desktop/Browser: Data Sources → Gmail → Reconnect
    - CLI: `uv run alp connect gmail_imap`
    - Enter your email address and the app password
 
@@ -148,6 +148,7 @@ The fastest way is to use the App Manifest — paste this JSON to configure ever
 |-------|----------|
 | "App Passwords" page not available | Enable 2-Factor Authentication first |
 | Login failed | Make sure you're using the app password, not your regular Google password |
+| Sync says "The Gmail server rejected the sign-in" | The app password was revoked or your Google password changed. Create a new app password, then disconnect Gmail and connect it again |
 | No emails syncing | Check that IMAP is enabled: [Gmail Settings → Forwarding and POP/IMAP](https://mail.google.com/mail/u/0/#settings/fwdandpop) |
 | Only getting recent emails | By default, the last 500 emails are synced. Increase with `max_messages` config |
 
@@ -187,10 +188,11 @@ so. Disconnect Gmail again to remove the other connection and delete them.
 5. **Add the redirect URI:**
    [Open Credentials →](https://console.cloud.google.com/apis/credentials)
    - Click your OAuth Client → Authorized redirect URIs
-   - Add: `http://localhost:8789/callback`
+   - Add: `http://127.0.0.1:8789/callback`. `alp connect` signs in through this address,
+     and a code you paste into ALP must come from a sign-in that used it
 
 6. **Connect in ALP:**
-   - Desktop/Browser: Agents → Channels tab → Google Drive → paste Client ID and Client Secret
+   - Desktop/Browser: Data Sources → Google Drive → paste Client ID and Client Secret
    - Your browser will open Google's consent page → grant read-only access
    - You'll see "Authorization successful!" → Drive data starts syncing
 
@@ -199,10 +201,10 @@ so. Disconnect Gmail again to remove the other connection and delete them.
 | Issue | Solution |
 |-------|----------|
 | "Access blocked: app has not completed verification" | Add your email as a test user (step 4 above) |
-| "Error 400: redirect_uri_mismatch" | Add `http://localhost:8789/callback` as an authorized redirect URI (step 5) |
+| "Error 400: redirect_uri_mismatch" | Add `http://127.0.0.1:8789/callback` as an authorized redirect URI (step 5) |
 | "Error 403: access_denied" | Make sure you selected "Desktop app" when creating the OAuth client |
 | Connected but 0 files | Check that you granted Drive read access in the consent screen. Try reconnecting. |
-| Token expired | Access tokens expire after 1 hour. Reconnect to get a new one. (Auto-refresh coming soon.) |
+| "Google token refresh failed" | ALP refreshes the access token with the stored refresh token, and Google refused it (it expired or was revoked). Disconnect the source and connect it again |
 
 ---
 
@@ -249,10 +251,13 @@ Same as Google Drive — use the same Google Cloud project and OAuth client.
 
 Slack serves two purposes in ALP:
 
-- **Data source** — indexes channel messages, DMs, and threads so your agent can search them
-- **Messaging channel** — lets you DM your agent directly in Slack
+- **Data source** — indexes channel messages, DMs, and threads so your agent can search them.
+  It uses a **User OAuth Token** (`xoxp-...`), which sees everything you can see in Slack.
+- **Messaging channel** — lets you DM your agent directly in Slack. It uses a **Bot Token**
+  (`xoxb-...`) and an **App-Level Token** (`xapp-...`).
 
-We recommend creating **one Slack app** that handles both. The App Manifest below includes all scopes needed.
+We recommend creating **one Slack app** that handles both. The App Manifest below requests the
+user scopes for the data source and the bot scopes for the messaging channel.
 
 ### Quick Setup (App Manifest — recommended)
 
@@ -275,6 +280,13 @@ We recommend creating **one Slack app** that handles both. The App Manifest belo
        },
        "oauth_config": {
            "scopes": {
+               "user": [
+                   "channels:read", "channels:history",
+                   "groups:read", "groups:history",
+                   "im:read", "im:history",
+                   "mpim:read", "mpim:history",
+                   "users:read"
+               ],
                "bot": [
                    "channels:read", "channels:history", "channels:join",
                    "groups:read", "groups:history",
@@ -297,7 +309,9 @@ We recommend creating **one Slack app** that handles both. The App Manifest belo
 
 5. **Install the app:** Install App → Install to Workspace → Authorize
 
-6. **Copy the Bot Token:** Go to OAuth & Permissions → copy the **Bot User OAuth Token** (`xoxb-...`)
+6. **Copy the tokens:** Go to OAuth & Permissions and copy
+   - the **User OAuth Token** (`xoxp-...`) for the data source, and
+   - the **Bot User OAuth Token** (`xoxb-...`) for the messaging channel.
 
 7. **Create an App-Level Token (for DMs):**
    - Go to Basic Information → App-Level Tokens → Generate Token
@@ -308,7 +322,12 @@ We recommend creating **one Slack app** that handles both. The App Manifest belo
    - Go to Basic Information → Display Information
    - Upload the [ALP icon](https://github.com/devsolux/alp/blob/main/assets/alp-slack-icon.jpg)
 
-### Required Bot Token Scopes (reference)
+### Required scopes (reference)
+
+**User Token Scopes** (data source): `channels:read`, `channels:history`, `groups:read`,
+`groups:history`, `im:read`, `im:history`, `mpim:read`, `mpim:history`, `users:read`.
+
+**Bot Token Scopes** (messaging channel):
 
 | Scope | Purpose |
 |-------|---------|
@@ -331,8 +350,10 @@ We recommend creating **one Slack app** that handles both. The App Manifest belo
 ### Connecting in ALP
 
 **As a data source** (read channel messages):
-- Desktop/Browser: Data Sources → Slack → paste the bot token (`xoxb-...`)
+- Desktop/Browser: Data Sources → Slack → paste the **user** token (`xoxp-...`)
 - CLI: `uv run alp connect slack`
+- ALP rejects a bot token (`xoxb-...`) here: a bot can't read your DMs or channels it was not
+  invited to.
 
 **As a messaging channel** (DM your agent):
 - Desktop/Browser: Data Sources → Messaging Channels → Slack → Set Up
@@ -347,20 +368,25 @@ We recommend creating **one Slack app** that handles both. The App Manifest belo
 ### Important Notes
 
 - **Reinstall after scope changes:** Every time you add new scopes or change event subscriptions, you MUST reinstall the app.
-- **App-Level Token vs Bot Token:** The Bot Token (`xoxb-`) is for API calls. The App Token (`xapp-`) is for Socket Mode. You need both for DMs to work.
-- **Channel visibility:** The bot can only read channels it's been added to. Invite it with `/invite @ALP` in each channel you want indexed.
+- **Which token where:** The User Token (`xoxp-`) is for the data source. The Bot Token
+  (`xoxb-`) and the App Token (`xapp-`, Socket Mode) are for the messaging channel; you need
+  both for DMs to work.
+- **Channel visibility:** The data source indexes every channel, private channel, DM and group
+  DM your user can see. The bot answers only in DMs and in channels it has been invited to
+  (`/invite @ALP`).
 - **Thread replies:** If you reply in a thread, the bot sees it. New top-level messages also work.
 
 ### Troubleshooting
 
 | Issue | Solution |
 |-------|----------|
-| "not_allowed_token_type" | Use the **Bot** token (`xoxb-...`), not a user token (`xoxp-`) or session token (`xoxe-`) |
+| "Bot tokens (xoxb-) can't read DMs" (data source) | Paste the **User OAuth Token** (`xoxp-...`) from OAuth & Permissions |
+| "not_allowed_token_type" (messaging channel) | Use the **Bot** token (`xoxb-...`), not a user token (`xoxp-`) or session token (`xoxe-`) |
 | "Sending messages to this app has been turned off" | Go to App Home → enable "Messages Tab" → check "Allow users to send messages from the messages tab" |
 | Bot doesn't respond to DMs | Make sure Socket Mode is enabled, `message.im` event is subscribed, and the app was reinstalled after changes |
 | "missing_scope" error | Add the missing scope in OAuth & Permissions → Reinstall the app |
 | Bot not visible in Slack | Go to Install App → Reinstall to Workspace |
-| No messages found (data source) | The bot can only see channels it's been added to. Invite it: `/invite @ALP` in the channel |
+| No messages found (data source) | Check that the user token has all the user scopes above, then reinstall the app and paste the new token |
 | Socket Mode connects but no events received | Verify `message.im` is in the manifest's `bot_events`, reinstall the app |
 
 ---
@@ -390,13 +416,18 @@ See [Notion's API upgrade guide](https://developers.notion.com/guides/get-starte
    - Repeat for each page or database
 
 3. **Connect in ALP:**
-   - Desktop/Browser: Agents → Channels tab → Notion → paste the token
+   - Desktop/Browser: Data Sources → Notion → paste the token
    - CLI: `uv run alp connect notion`
+
+   ALP checks the secret with Notion (one request for the integration's own bot user) before
+   it saves it.
 
 ### Troubleshooting
 
 | Issue | Solution |
 |-------|----------|
+| "Notion rejected the integration secret" | Copy the current Internal Integration Secret from the integration's page and paste all of it |
+| "Notion refused the integration secret (HTTP 403)" | Turn on the integration's **Read content** capability, then connect again |
 | 0 pages found | You must explicitly share pages with the integration (step 2). The integration can only see pages you've connected. |
 | Missing database content | Share the database page itself, not just individual entries |
 | Token expired | Notion integration tokens don't expire. If it stops working, regenerate at the integrations page. |
@@ -412,7 +443,7 @@ See [Notion's API upgrade guide](https://developers.notion.com/guides/get-starte
 1. **Open the Granola desktop app** → Settings → API
 2. **Copy your API key** (starts with `grn_`)
 3. **Connect in ALP:**
-   - Desktop/Browser: Agents → Channels tab → Granola → paste the key
+   - Desktop/Browser: Data Sources → Granola → paste the key
    - CLI: `uv run alp connect granola`
 
 ### Troubleshooting
@@ -471,41 +502,101 @@ Same as Apple Notes — requires Full Disk Access.
 
 ## Outlook / Microsoft 365
 
-**What it indexes:** Email messages via IMAP.
+**What it indexes:** Email in your Outlook inbox, read through Microsoft Graph.
+
+ALP signs in with Microsoft (OAuth 2.0 authorization code flow) and asks for two
+permissions: the delegated Microsoft Graph permission **Mail.Read** (read your mail) and
+**offline_access** (keep a refresh token, so ALP can stay signed in). It works with work
+or school accounts (Microsoft 365) and personal accounts (Outlook.com, Hotmail, Live).
+Microsoft has turned off app passwords and basic authentication for IMAP on most of these
+accounts, so ALP no longer uses IMAP for Outlook.
+
+Each sign-in uses PKCE (Proof Key for Code Exchange), as Microsoft recommends: the
+sign-in link carries a one-time challenge, and only the ALP process that opened the link
+can redeem the code Microsoft sends back. Finish a sign-in where you started it, on the
+Data Sources page, an agent's **Data Sources** tab or `alp connect outlook`. ALP doesn't
+accept a pasted authorization code for Outlook.
 
 ### Setup
 
-1. **Enable 2-Factor Authentication** on your Microsoft account:
-   [Open Microsoft Security →](https://account.microsoft.com/security)
+You register your own app with Microsoft once; ALP stores its client ID and secret on
+your device.
 
-2. **Generate an App Password:**
-   - Go to Security → Advanced security options → App passwords
-   - Create a new app password
+1. **Register an app:**
+   [Open Azure App Registrations →](https://portal.azure.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade)
+   - Click **+ New registration** and name it (e.g. "ALP")
+   - Under **Supported account types**, choose **Accounts in any organizational directory
+     and personal Microsoft accounts**. ALP signs in through Microsoft's `common`
+     endpoint, which needs this setting
+   - Click **Register**
 
-3. **Connect in ALP:**
-   - Desktop/Browser: Agents → Channels tab → Outlook → enter email + app password
-   - CLI: `uv run alp connect outlook`
+2. **Add the redirect URI:** **Authentication** → **Add a platform** → **Web**, then add
+   the redirect URI ALP shows in step 2 of the Outlook card. It is this server's callback,
+   for example `http://localhost:8000/v1/connectors/outlook/oauth/callback`, and must match
+   the address ALP runs at.
+   - The portal refuses `http://127.0.0.1` addresses, which the desktop app uses. Add such
+     an address in **Manifest** instead, to `replyUrlsWithType`, or open ALP at
+     `http://localhost:<port>` and register the `localhost` address.
+   - For `alp connect outlook` in a terminal, also add `http://localhost:8789/callback`.
+
+3. **Allow reading mail:** **API permissions** → **Add a permission** → **Microsoft
+   Graph** → **Delegated permissions** → check **Mail.Read** → **Add permissions**.
+
+4. **Create a client secret:** **Certificates & secrets** → **New client secret** →
+   **Add**, then copy its **Value** at once; it is shown only once.
+
+5. **Connect in ALP:**
+   - Desktop/Browser: Data Sources → Outlook → paste the **Application (client) ID** (from
+     **Overview**) and the secret → **Connect**. A Microsoft sign-in window opens; sign in
+     and accept the permissions.
+   - CLI: `uv run alp connect outlook` asks for the client ID and secret (or reads
+     `ALP_MICROSOFT_CLIENT_ID` and `ALP_MICROSOFT_CLIENT_SECRET`) and opens the sign-in page
+     in your browser.
+
+### How it syncs
+
+The first sync reads the whole inbox, newest first, with a Graph delta query
+(`GET /me/mailFolders/inbox/messages/delta`). Each later sync asks Graph only for mail that
+arrived or changed since the last one. Mail deleted or moved out of the inbox stays in
+ALP's index until you disconnect Outlook. Only the inbox is synced.
+
+Access tokens expire after a short time; ALP refreshes them with the stored refresh token.
+If Microsoft refuses the refresh token (it was revoked, or the client secret expired), the
+sync asks you to disconnect Outlook and connect it again.
 
 ### Troubleshooting
 
 | Issue | Solution |
 |-------|----------|
-| Login failed | Use the app password, not your regular Microsoft password |
-| "Authentication failed" | Some Microsoft 365 organizations disable IMAP. Check with your IT admin. |
+| Microsoft says the redirect URI doesn't match | Add the exact address from step 2 of the Outlook card to the app registration, under **Web** |
+| Microsoft says the app isn't set up for your account type | Under **Authentication**, set **Supported account types** to include personal Microsoft accounts |
+| Microsoft asks for admin approval | Your organization lets only administrators allow **Mail.Read**. Ask your IT administrator to grant consent for the app |
+| Sync asks you to disconnect Outlook and connect it again | The refresh token was revoked or the client secret expired. Create a new secret if needed, then disconnect Outlook and connect it again |
 | Only getting Inbox | Currently only the Inbox folder is synced |
 
 ---
 
 ## Obsidian
 
-**What it indexes:** Markdown files from your Obsidian vault.
+**What it indexes:** The `.md`, `.markdown` and `.txt` files in your Obsidian vault, or in
+any folder of Markdown notes. Hidden folders such as `.obsidian`, `.trash` and `.git` are
+skipped.
 
 ### Setup
 
-1. Find your Obsidian vault folder (the folder containing the `.obsidian` directory)
+1. Find your Obsidian vault folder (the folder containing the `.obsidian` directory). In
+   Finder, Control-click the folder, hold down Option and choose **Copy … as Pathname**.
 2. **Connect in ALP:**
-   - Desktop/Browser: Agents → Channels tab → Obsidian → paste the vault path
+   - Desktop/Browser: Data Sources → Obsidian → paste the vault path
    - CLI: `uv run alp connect obsidian --path /path/to/vault`
+
+ALP saves the folder in `~/.alp/connectors/obsidian.json` (owner-only), so it is still
+connected after a restart. **Disconnect** forgets the folder and deletes the indexed notes;
+your files are never changed.
+
+A note's frontmatter (`tags:`, `aliases:` and so on) is kept with the note. Frontmatter keys
+that ALP uses itself, such as `source:` or `url:`, can't replace where a search result came
+from.
 
 ### Troubleshooting
 
@@ -514,6 +605,35 @@ Same as Apple Notes — requires Full Disk Access.
 | "Not connected" | Double-check the path exists and contains a `.obsidian` folder |
 | Missing files | Only `.md`, `.markdown`, and `.txt` files are indexed. Binary files and images are skipped. |
 | Slow sync for large vaults | Vaults with 1000+ files may take a minute to sync |
+
+---
+
+## WhatsApp
+
+**What it indexes:** Chats you export from WhatsApp as text files, one document per chat.
+WhatsApp has no API for personal chats, so ALP reads the exports you save.
+
+### Setup
+
+1. **Export a chat** on your phone, without media:
+   - Android: open the chat → ⋮ → More → **Export chat** → **Without media**
+   - iPhone: open the chat → tap the contact or group name → **Export Chat** → **Without Media**
+2. Unzip the export if your phone zipped it, and put the `.txt` files directly in one folder
+   on this computer (subfolders are not read).
+3. **Connect in ALP:**
+   - Desktop/Browser: Data Sources → WhatsApp → paste the folder path
+   - CLI: `uv run alp connect whatsapp --path ~/WhatsApp-exports`
+
+ALP saves the folder in `~/.alp/connectors/whatsapp.json` (owner-only). Export a chat again
+and sync to pick up newer messages. Message times are read in this computer's time zone.
+
+### Troubleshooting
+
+| Issue | Solution |
+|-------|----------|
+| "No WhatsApp chat exports" when connecting | The folder must contain the exported `.txt` files, not the zip |
+| A chat is missing or empty | ALP reads Android and iPhone exports with a 12- or 24-hour clock and dates written with `/`, `.` or `-`, such as `1/15/24, 10:30 AM - Alice: Hi`, `15.01.24, 10:30 - Alice: Hi` and `[15/01/2024, 10:30:00] Alice: Hi`. Check that each message line in the `.txt` file starts with a date and time like these. WhatsApp's own notices ("Messages and calls are end-to-end encrypted", "Alice added Bob") are skipped |
+| Dates have day and month swapped | ALP picks the order once per chat. A day above 12 settles it; otherwise ALP uses the order that keeps the messages in date order. If both orders do, dates with slashes and AM/PM (`1/5/24, 10:30 AM`, the US layout) are read month first and all others day first. A short chat from the first 12 days of a month can be read the wrong way: export more of it so a day above 12 appears |
 
 ---
 
@@ -529,20 +649,107 @@ Same as Apple Notes — requires Full Disk Access.
 
 2. **Set permissions:**
    - Under Permissions tab, enable `files.metadata.read` and `files.content.read`
+     (`account_info.read`, which ALP uses to check the token, must stay on)
 
 3. **Generate an access token:**
    - Go to Settings tab → "Generated access token" → Generate
 
 4. **Connect in ALP:**
-   - Desktop/Browser: Agents → Channels tab → Dropbox → paste the token
+   - Desktop/Browser: Data Sources → Dropbox → paste the token
    - CLI: `uv run alp connect dropbox`
+
+   ALP checks the token with Dropbox (one request for the token's own account) before it
+   saves it.
 
 ### Troubleshooting
 
 | Issue | Solution |
 |-------|----------|
-| "Invalid access token" | Dropbox short-lived tokens expire after 4 hours. Generate a new one. |
+| "Dropbox rejected the access token" or "has expired" when connecting | Generate a new token on the Settings tab and paste all of it |
+| Connecting says the app "lacks the account_info.read permission" | Turn on `account_info.read` on the Permissions tab, then generate a new token |
+| Sync says the stored access token "has expired or was revoked" | Generated access tokens are short-lived (about 4 hours) and can't be refreshed. Generate a new one, then disconnect Dropbox and connect it again |
+| Sync failed with "Rate limited" | Dropbox limits how fast files can be downloaded. Wait a minute and sync again; files indexed earlier keep their text |
 | Missing files | Check that you enabled the correct permissions (step 2) |
+
+---
+
+## Email (IMAP)
+
+**What it indexes:** Messages in the Inbox of any IMAP mailbox (Fastmail, iCloud, Yahoo, GMX,
+your company's mail server and so on).
+
+### Setup
+
+1. Enable IMAP with your provider and create an **app password** (most providers refuse your
+   normal password for IMAP when two-factor authentication is on).
+2. **Connect in ALP:**
+   - Desktop/Browser: Data Sources → Email (IMAP) → enter your email address and app password
+   - CLI: `uv run alp connect imap`
+
+ALP detects the server for common providers (Gmail, iCloud, Yahoo, Fastmail, AOL, Zoho, GMX).
+Microsoft has turned off password sign-in for IMAP on most Outlook.com, Hotmail and Live
+accounts, so ALP detects no server for these addresses: connect
+[Outlook / Microsoft 365](#outlook-microsoft-365) instead, which signs in with Microsoft.
+For any other provider, also enter the IMAP host, the port and the connection security:
+**TLS** (usually port 993) or **STARTTLS** (usually port 143). ALP never connects without
+encryption and refuses local or private addresses as the IMAP host.
+
+### Troubleshooting
+
+| Issue | Solution |
+|-------|----------|
+| Login failed | Use an app password, and check that IMAP is enabled in your provider's settings |
+| "Connect the Outlook data source instead" | Outlook.com, Hotmail and Live mail signs in with Microsoft: use [Outlook / Microsoft 365](#outlook-microsoft-365) |
+| Sync says "The IMAP server rejected the sign-in" | The app password was revoked or changed. Create a new one, then disconnect Email (IMAP) and connect it again |
+| Can't reach the server | Enter the host, port and security from your provider's IMAP help page |
+| Only getting Inbox | Currently only the Inbox folder is synced |
+
+---
+
+## Apple Calendar
+
+**What it indexes:** Events from the macOS Calendar app, from one day back to seven days ahead.
+It includes every account the Calendar app shows (iCloud, Google, Exchange and local
+calendars).
+
+### Setup (macOS only)
+
+1. Open System Settings → Privacy & Security → **Full Disk Access**.
+2. Add the app that runs ALP: the ALP desktop app, or your terminal (Terminal, iTerm2, Warp)
+   for `alp serve` and the CLI. Turn the switch on.
+3. Restart that app. Apple Calendar is then detected on the Data Sources page; no credentials
+   are needed.
+
+ALP opens the Calendar database read-only and never changes your calendars.
+
+### Troubleshooting
+
+| Issue | Solution |
+|-------|----------|
+| "Not connected" | Grant Full Disk Access to the app that runs ALP, then restart it |
+| Events missing | Open the Calendar app once so it finishes syncing its accounts |
+
+---
+
+## Apple Contacts
+
+**What it indexes:** Contacts from the macOS Contacts app: names, organizations and job
+titles, email addresses, phone numbers, birthdays and notes.
+
+### Setup (macOS only)
+
+1. Open System Settings → Privacy & Security → **Full Disk Access**.
+2. Add the app that runs ALP (the desktop app, or your terminal) and turn the switch on.
+3. Restart that app. Apple Contacts is then detected on the Data Sources page; no credentials
+   are needed.
+
+ALP opens the Contacts database read-only.
+
+### Troubleshooting
+
+| Issue | Solution |
+|-------|----------|
+| "Not connected" | Grant Full Disk Access to the app that runs ALP, then restart it |
 
 ---
 
@@ -554,7 +761,45 @@ Same as Apple Notes — requires Full Disk Access.
 |-------|----------|
 | "Connected — not synced yet" | The connector authenticated but hasn't synced. Click **Sync Now** in **Data Sources**, or run `uv run alp deep-research-setup --skip-chat`. |
 | Data seems stale | Connectors sync on demand. Click **Sync Now** in **Data Sources**, or run the setup command. |
-| Want to reset a connector | Click "Reconnect" in the Channels tab, or delete the credential file at `~/.alp/connectors/{connector}.json` |
+| Want to reset a connector | Click "Reconnect" on the Data Sources page, or delete the credential file at `~/.alp/connectors/{connector}.json` |
+
+### Connecting from the command line
+
+`alp connect <source>` connects a data source without the app. It asks for what the source
+needs; the mail sources, Slack, Notion, Granola, Dropbox, Oura, GitHub notifications and
+Weather check it with the service before it is saved. Secrets are never taken as arguments: type them at the hidden
+prompt, or export them and pass the variable's name.
+
+```bash
+uv run alp connect notion                       # asks for the integration secret
+uv run alp connect gmail_imap --email you@gmail.com --password-env GMAIL_APP_PASSWORD
+uv run alp connect imap --email me@example.com --host imap.example.com --security starttls
+uv run alp connect weather --location "Berlin,DE" --token-env OPENWEATHER_KEY
+uv run alp connect obsidian --path ~/vault
+uv run alp connect --list                       # what is connected
+uv run alp connect --disconnect notion          # forget it and delete what ALP indexed
+```
+
+`--disconnect` does what **Disconnect** on the Data Sources page does: it deletes the saved
+credentials, the indexed content and the sync position, so the next connect indexes the source
+again. A source that two connections share (Gmail with an app password and with Google OAuth)
+keeps its data until both are disconnected. Disconnect on the Data Sources page while
+`alp serve` is syncing that source; the server stops the sync first.
+
+Google, Outlook, Spotify and Strava open a browser sign-in. The first time, ALP asks for the
+client ID and client secret of the OAuth app you created. `alp connect` exits with status `1` when
+the service refuses the credentials and `2` when an option is missing or doesn't apply to
+that source, so scripts can tell what went wrong.
+
+### When a source asks you to reconnect
+
+Google, Outlook, Spotify and Strava refresh their access tokens automatically. When a sync
+can't continue with the saved sign-in (Outlook, Spotify or Strava refuses the refresh, a
+pasted Dropbox token expires, or a mail server rejects the app password), the source shows a
+message that ends with "Disconnect … and connect it again." Do that on the Data Sources page;
+disconnecting deletes the source's indexed data, and the next sync indexes it again. A Google
+source whose refresh Google refuses shows "Google token refresh failed"; disconnect and
+connect it the same way.
 
 ### Where credentials are stored
 
@@ -563,12 +808,17 @@ All credentials are saved locally at `~/.alp/connectors/` with file permissions 
 ```
 ~/.alp/connectors/
 ├── gmail_imap.json    # Gmail email + app password
+├── imap.json          # Email (IMAP) address, app password and server
+├── outlook.json       # Outlook (Microsoft) OAuth tokens and app client ID and secret
 ├── gdrive.json        # Google Drive OAuth tokens
 ├── gcalendar.json     # Google Calendar OAuth tokens
 ├── gcontacts.json     # Google Contacts OAuth tokens
-├── slack.json         # Slack bot token
+├── slack.json         # Slack user token
 ├── notion.json        # Notion integration token
 ├── granola.json       # Granola API key
-├── outlook.json       # Outlook email + app password
-└── dropbox.json       # Dropbox access token
+├── dropbox.json       # Dropbox access token
+├── spotify.json       # Spotify OAuth tokens
+├── strava.json        # Strava OAuth tokens
+├── obsidian.json      # Obsidian vault folder
+└── whatsapp.json      # WhatsApp export folder
 ```

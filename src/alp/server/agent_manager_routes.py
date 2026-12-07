@@ -14,6 +14,7 @@ from alp.agents.tool_resolver import (
     BROWSER_SUB_TOOLS as _BROWSER_SUB_TOOLS,
 )
 from alp.agents.tool_resolver import (
+    agent_supports_tools,
     build_deep_research_tools,
     resolve_agent_tools,
 )
@@ -31,7 +32,6 @@ except ImportError:
 
 logger = logging.getLogger("alp.server.agent_manager")
 _MEMORY_BACKEND_LOCK_SETUP = threading.Lock()
-_MCP_LOCK_SETUP = threading.Lock()
 
 
 def _get_runtime_event_bus(runtime: Any = None) -> Any:
@@ -200,48 +200,6 @@ def _get_or_create_memory_backend(app_state: Any, config: Any = None) -> Any:
         return backend
 
 
-def _mcp_state_lock(app_state: Any, attr: str) -> threading.Lock:
-    """Return a named per-runtime MCP lock, creating it atomically."""
-
-    lock = getattr(app_state, attr, None)
-    if lock is not None:
-        return lock
-    with _MCP_LOCK_SETUP:
-        lock = getattr(app_state, attr, None)
-        if lock is None:
-            lock = threading.Lock()
-            setattr(app_state, attr, lock)
-    return lock
-
-
-def _register_mcp_client(app_state: Any, client: Any) -> bool:
-    """Publish a client before blocking I/O so shutdown can interrupt it."""
-
-    lock = _mcp_state_lock(app_state, "_mcp_clients_lock")
-    with lock:
-        if getattr(app_state, "_managed_runtime_stopping", False):
-            return False
-        clients = getattr(app_state, "_mcp_clients", None)
-        if not isinstance(clients, list):
-            clients = list(clients or [])
-            app_state._mcp_clients = clients
-        clients.append(client)
-        return True
-
-
-def _unregister_mcp_client(app_state: Any, client: Any) -> None:
-    """Remove a client that failed discovery or exposed no usable tools."""
-
-    lock = _mcp_state_lock(app_state, "_mcp_clients_lock")
-    with lock:
-        clients = getattr(app_state, "_mcp_clients", None)
-        if isinstance(clients, list):
-            try:
-                clients.remove(client)
-            except ValueError:
-                pass
-
-
 class _LightweightSystem:
     """Minimal system facade for the executor — avoids rebuilding the
     full ALPSystem (which picks a random model from Ollama)."""
@@ -266,8 +224,6 @@ class _LightweightSystem:
         # backend is configured and active.
         self.memory_backend = _get_or_create_memory_backend(runtime, config)
         self.channel_backend = None
-        self.mcp_tools: list[Any] = []
-        self._mcp_clients: list[Any] = []
         self.knowledge_db_path = None
         if runtime is not None:
             self.channel_backend = getattr(runtime, "channel_backend", None) or getattr(
@@ -275,22 +231,17 @@ class _LightweightSystem:
             )
             self.knowledge_db_path = getattr(runtime, "knowledge_db_path", None)
 
-    def get_managed_agent_mcp_tools(self) -> tuple[list[Any], list[Any]]:
-        """Lazily discover MCP tools only after the agent allows them."""
+    def get_managed_agent_mcp_tools(self, agent: dict[str, Any]) -> list[Any]:
+        """Return exactly the MCP tools *agent* may use (see McpRuntime)."""
 
-        if self.mcp_tools:
-            return self.mcp_tools, self._mcp_clients
         if self._runtime is None:
-            return [], []
+            return []
+        from alp.server.mcp_routes import get_mcp_runtime
 
-        runtime_tools = list(getattr(self._runtime, "mcp_tools", []) or [])
-        if runtime_tools:
-            self.mcp_tools = runtime_tools
-        else:
-            _, adapters = _get_mcp_tools(self._runtime)
-            self.mcp_tools = list(adapters.values())
-        self._mcp_clients = list(getattr(self._runtime, "_mcp_clients", []) or [])
-        return self.mcp_tools, self._mcp_clients
+        mcp_runtime = get_mcp_runtime(self._runtime)
+        if mcp_runtime is None:
+            return []
+        return mcp_runtime.agent_tools(agent)
 
 
 def _make_lightweight_system(
@@ -628,172 +579,6 @@ def _merge_tool_call_fragments(
             entry["function"]["arguments"] += fn["arguments"]
 
 
-def _get_mcp_tools(app_state: Any) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Return (openai_tools_list, mcp_adapters_by_name).
-
-    Lazily discovers MCP tools from config and caches them on ``app_state``
-    so that subsequent requests reuse the same connections.
-    """
-    lock = _mcp_state_lock(app_state, "_mcp_discovery_lock")
-    with lock:
-        return _get_mcp_tools_locked(app_state)
-
-
-def _get_mcp_tools_locked(
-    app_state: Any,
-) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Discover MCP tools while the runtime's discovery lock is held."""
-
-    if getattr(app_state, "_managed_runtime_stopping", False):
-        return [], {}
-
-    cached = getattr(app_state, "_mcp_tools_cache", None)
-    if cached is not None:
-        return cached
-
-    preloaded = list(getattr(app_state, "mcp_tools", []) or [])
-    if preloaded:
-        adapters_by_name: dict[str, Any] = {}
-        for tool in preloaded:
-            spec = getattr(tool, "spec", None)
-            if spec is not None and spec.name not in adapters_by_name:
-                adapters_by_name[spec.name] = tool
-        openai_tools = [
-            {
-                "type": "function",
-                "function": {
-                    "name": tool.spec.name,
-                    "description": tool.spec.description,
-                    "parameters": tool.spec.parameters,
-                },
-            }
-            for tool in adapters_by_name.values()
-        ]
-        app_state._mcp_tools_cache = (openai_tools, adapters_by_name)
-        return app_state._mcp_tools_cache
-
-    from alp.core.config import load_config, resolve_mcp_servers
-
-    openai_tools: list[dict[str, Any]] = []
-    adapters_by_name: dict[str, Any] = {}
-
-    try:
-        app_config = load_config()
-    except Exception as exc:
-        logger.warning("Failed to load config for MCP discovery: %s", exc)
-        return openai_tools, adapters_by_name
-
-    if not app_config.tools.mcp.enabled or not app_config.tools.mcp.servers:
-        return openai_tools, adapters_by_name
-
-    from alp.mcp.client import MCPClient
-    from alp.mcp.transport import StdioTransport, StreamableHTTPTransport
-    from alp.tools.mcp_adapter import MCPToolProvider
-
-    try:
-        server_list = resolve_mcp_servers(
-            app_config.tools.mcp.servers,
-            app_config._config_dir,
-        )
-    except (OSError, UnicodeError, ValueError, TypeError) as exc:
-        logger.warning("Failed to parse MCP server config: %s", exc)
-        return openai_tools, adapters_by_name
-
-    for server_cfg in server_list:
-        cfg = server_cfg
-        name = cfg.get("name", "<unnamed>")
-        url = cfg.get("url")
-        # Bearer token from config — mirrors the builder.py fix for #461.
-        token = cfg.get("token")
-        command = cfg.get("command", "")
-        args = cfg.get("args", [])
-
-        client = None
-        try:
-            if url:
-                transport = StreamableHTTPTransport(url=url, token=token)
-            elif command:
-                transport = StdioTransport(command=[command] + args)
-            else:
-                logger.warning(
-                    "MCP server '%s' has neither 'url' nor 'command' — skipping",
-                    name,
-                )
-                continue
-
-            client = MCPClient(transport)
-            if not _register_mcp_client(app_state, client):
-                client.close()
-                client = None
-                break
-            client.initialize()
-
-            provider = MCPToolProvider(client)
-            discovered = provider.discover()
-
-            # Per-server tool filtering
-            include_tools = set(cfg.get("include_tools", []))
-            exclude_tools = set(cfg.get("exclude_tools", []))
-            if include_tools:
-                discovered = [t for t in discovered if t.spec.name in include_tools]
-            if exclude_tools:
-                discovered = [t for t in discovered if t.spec.name not in exclude_tools]
-
-            staged: list[tuple[Any, Any]] = []
-            staged_names = set(adapters_by_name)
-            for adapter in discovered:
-                spec = adapter.spec
-                if spec.name in staged_names:
-                    continue
-                staged.append((adapter, spec))
-                staged_names.add(spec.name)
-
-            for adapter, spec in staged:
-                openai_tools.append(
-                    {
-                        "type": "function",
-                        "function": {
-                            "name": spec.name,
-                            "description": spec.description,
-                            "parameters": spec.parameters,
-                        },
-                    }
-                )
-                adapters_by_name[spec.name] = adapter
-
-            if not staged:
-                client.close()
-                _unregister_mcp_client(app_state, client)
-            client = None
-
-            logger.info(
-                "Discovered %d MCP tools from server '%s'",
-                len(staged),
-                name,
-            )
-        except Exception as exc:
-            if client is not None:
-                try:
-                    client.close()
-                except Exception:
-                    logger.debug("Failed to close unusable MCP client", exc_info=True)
-                else:
-                    _unregister_mcp_client(app_state, client)
-            logger.warning(
-                "Failed to discover MCP tools from '%s': %s",
-                name,
-                exc,
-            )
-
-    if openai_tools:
-        clients_lock = _mcp_state_lock(app_state, "_mcp_clients_lock")
-        with clients_lock:
-            if not getattr(app_state, "_managed_runtime_stopping", False):
-                app_state._mcp_tools_cache = (openai_tools, adapters_by_name)
-                return openai_tools, adapters_by_name
-    return [], {}
-
-
 def _sse_chunk(chunk_id: str, model: str, content: str) -> str:
     """Build a single SSE content chunk."""
     import json as _json
@@ -910,12 +695,23 @@ async def _stream_managed_agent(
     # Resolve one live toolkit for every managed-agent path.  The same
     # instances are advertised to the model and used for execution below.
     agent_type = agent_record.get("agent_type", "")
-    mcp_adapters: dict[str, Any] = {}
-    mcp_clients: list[Any] = []
-    if app_state is not None and config.get("mcp_tools", True) is not False:
+    mcp_tools: list[Any] = []
+    if (
+        app_state is not None
+        and config.get("mcp_tools", True) is not False
+        and agent_supports_tools(agent_type)
+    ):
         try:
-            _, mcp_adapters = _get_mcp_tools(app_state)
-            mcp_clients = list(getattr(app_state, "_mcp_clients", []))
+            import asyncio
+
+            from alp.server.mcp_routes import get_mcp_runtime
+
+            mcp_runtime = get_mcp_runtime(app_state)
+            if mcp_runtime is not None:
+                # Connecting may spawn a process or wait on the network.
+                mcp_tools = await asyncio.to_thread(
+                    mcp_runtime.agent_tools, agent_record
+                )
         except Exception as exc:
             logger.warning(
                 "Failed to get MCP tools for managed agent: %s",
@@ -933,8 +729,7 @@ async def _stream_managed_agent(
         model=model,
         memory_backend=memory_backend,
         channel_backend=channel_backend,
-        mcp_tools=mcp_adapters.values(),
-        mcp_clients=mcp_clients,
+        mcp_tools=mcp_tools,
         knowledge_db_path=getattr(app_state, "knowledge_db_path", None),
         app_config=app_config,
     )
@@ -1007,8 +802,6 @@ async def _stream_managed_agent(
                     interactive=True,
                     confirm_callback=lambda _prompt: True,
                 )
-                if resolved_toolkit.mcp_clients:
-                    dr_agent._mcp_clients = resolved_toolkit.mcp_clients
 
                 # Wrap the executor to capture tool calls
                 original_execute = dr_agent._executor.execute
@@ -2335,13 +2128,15 @@ def create_agent_manager_router(
     def list_tools(request: Request):
         items = build_tools_list()
         try:
-            mcp_tools, _ = _get_mcp_tools(request.app.state)
-            for tool in mcp_tools:
-                fn = tool.get("function", {})
+            from alp.server.mcp_routes import get_mcp_runtime
+
+            mcp_runtime = get_mcp_runtime(request.app.state)
+            config_tools = mcp_runtime.config_tools() if mcp_runtime else []
+            for tool in config_tools:
                 items.append(
                     {
-                        "name": fn.get("name", ""),
-                        "description": fn.get("description", ""),
+                        "name": tool.spec.name,
+                        "description": tool.spec.description,
                         "category": "mcp",
                         "source": "mcp",
                         "requires_credentials": False,

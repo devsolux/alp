@@ -24,9 +24,12 @@ import { LanguageProvider } from '@/lib/i18n';
 import { relativeTime, translator, type Locale, type Translate, type TranslationValues } from '@/lib/locale';
 import type { ChannelBinding } from '@/lib/api';
 import { connectorFieldLabel, openSetupLink } from '@/components/setup/connector-ui';
+import { SOURCE_CATALOG, type OAuthSetupInfo } from '@/types/connectors';
 import {
   GenericConnectPanel,
+  OAuthSetupNotice,
   SendBlueSection,
+  SetupStepList,
   SyncStatusDisplay,
   UploadForm,
   connectStageText,
@@ -194,5 +197,90 @@ describe('setup links in the desktop app', () => {
       translator('de'),
     );
     await vi.waitFor(() => expect(toastError).toHaveBeenCalledWith('Der Link konnte nicht geöffnet werden.'));
+  });
+});
+
+describe('OAuth app setup', () => {
+  const redirectUri = 'http://127.0.0.1:8000/v1/connectors/spotify/oauth/callback';
+  const spotify: OAuthSetupInfo = {
+    provider: 'spotify',
+    setup_url: 'https://developer.spotify.com/dashboard',
+    // The provider hint describes the CLI flow's callback server.
+    setup_hint: 'Create an app, add redirect URI: http://127.0.0.1:8888/callback',
+    redirect_uri: redirectUri,
+    has_credentials: false,
+  };
+
+  // Regression: the card told people to register the CLI's callback, which
+  // the server flow never sends, so Spotify rejected the sign-in.
+  it('names the server’s redirect URI for Spotify, not the CLI callback', () => {
+    const html = renderIn('en', <OAuthSetupNotice setup={spotify} />);
+    expect(textOf(html)).toContain(`Create an app and add this redirect URI to it:${redirectUri}`);
+    expect(html).toContain('aria-label="Copy Redirect URI"');
+    expect(html).not.toContain('8888');
+  });
+
+  it('translates the Spotify setup text', () => {
+    const t = translator('de');
+    const html = renderIn('de', <OAuthSetupNotice setup={spotify} />);
+    expect(textOf(html)).toContain(t('Create an app and add this redirect URI to it:'));
+    expect(html).toContain(`aria-label="${t('Copy {1}', { 1: t('Redirect URI') })}"`);
+  });
+
+  it('keeps the provider’s own hint where it fits the server flow', () => {
+    const strava: OAuthSetupInfo = {
+      provider: 'strava',
+      setup_url: 'https://www.strava.com/settings/api',
+      setup_hint: 'Create an API Application (callback domain: localhost)',
+      redirect_uri: 'http://127.0.0.1:8000/v1/connectors/strava/oauth/callback',
+      has_credentials: false,
+    };
+    const text = textOf(renderIn('en', <OAuthSetupNotice setup={strava} />));
+    expect(text).toContain('Create an API Application (callback domain: localhost)');
+    expect(text).not.toContain('redirect URI');
+  });
+});
+
+describe('catalog setup steps', () => {
+  const outlookSteps = SOURCE_CATALOG.find((entry) => entry.connector_id === 'outlook')!.steps!;
+  const callback = 'http://127.0.0.1:8000/v1/connectors/outlook/oauth/callback';
+
+  it('shows the server redirect URI under the step that asks for it', () => {
+    const html = renderIn('en', <SetupStepList steps={outlookSteps} redirectUri={callback} />);
+    const items = html.split('<li').slice(1);
+    const withUri = items.filter((item) => item.includes(callback));
+    expect(withUri).toHaveLength(1);
+    expect(withUri[0]).toContain('add the redirect URI below');
+    expect(withUri[0]).toContain('aria-label="Copy Redirect URI"');
+    expect(withUri[0]).toContain('dir="ltr"');
+  });
+
+  it('shows no address until the server reports one', () => {
+    const html = renderIn('en', <SetupStepList steps={outlookSteps} redirectUri={null} />);
+    expect(html).not.toContain('/oauth/callback');
+    expect(html).not.toContain('Copy Redirect URI');
+  });
+
+  // Regression: the card said only the 12-hour Android layout was read, while
+  // the parser also reads iPhone, 24-hour and dotted-date exports.
+  it('names the WhatsApp export layouts the parser reads, in every language', () => {
+    const tips = SOURCE_CATALOG.find((entry) => entry.connector_id === 'whatsapp')!.troubleshooting!;
+    const layouts = tips.find((tip) => tip.includes('Alice: Hi'))!;
+    expect(layouts).toContain('[15/01/2024, 10:30:00] Alice: Hi');
+    expect(layouts).toContain('15.01.24, 10:30 - Alice: Hi');
+    expect(layouts).not.toContain('not indexed yet');
+    for (const locale of ['tr', 'de', 'fr', 'it', 'nl', 'ru', 'ar'] as const) {
+      const translated = translator(locale)(layouts);
+      expect(translated).not.toBe(layouts);
+      expect(translated).toContain('[15/01/2024, 10:30:00] Alice: Hi');
+    }
+  });
+
+  it('translates the Outlook steps and keeps the address as is', () => {
+    const html = renderIn('de', <SetupStepList steps={outlookSteps} redirectUri={callback} />);
+    expect(html).toContain('Weiterleitungs-URI');
+    expect(html).toContain('Accounts in any organizational directory and personal Microsoft accounts');
+    expect(html).toContain(callback);
+    expect(html).not.toContain('add the redirect URI below');
   });
 });

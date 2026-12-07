@@ -9,10 +9,14 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from alp.connectors.store import KnowledgeStore
 from alp.core.registry import ToolRegistry
 from alp.core.types import ToolResult
 from alp.tools._stubs import BaseTool, ToolSpec
+
+if TYPE_CHECKING:
+    # alp.connectors.store imports alp.tools.storage, which loads this package:
+    # a module-level import fails when alp.connectors is imported first.
+    from alp.connectors.store import KnowledgeStore
 
 if TYPE_CHECKING:
     from alp.connectors.retriever import TwoStageRetriever
@@ -98,6 +102,8 @@ class KnowledgeSearchTool(BaseTool):
             # Built with no arguments (the server, ``alp ask`` and the SDK
             # instantiate registry tools that way): use the default store,
             # the one Data Sources and uploads write to.
+            from alp.connectors.store import KnowledgeStore
+
             try:
                 self._store = KnowledgeStore()
             except Exception:

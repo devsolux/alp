@@ -20,9 +20,29 @@ from typing import Any
 
 import httpx
 
-from alp.connectors.oauth import load_tokens, save_tokens
+from alp.connectors.oauth import exchange_code_and_save, load_tokens, save_tokens
 
 logger = logging.getLogger(__name__)
+
+
+def exchange_google_code(connector_id: str, code: str, credentials_path: str) -> None:
+    """``handle_callback`` for the Google connectors: exchange a CLI-redirect code.
+
+    The tokens go to every Google credential file and *credentials_path*, like
+    the other Google OAuth flows; the Data Sources flow exchanges its codes in
+    ``/oauth/callback`` instead. A ``client_id:client_secret`` pair is not a
+    code: the connectors router handles a pair whose client ID ends in
+    ``.apps.googleusercontent.com`` before it gets here, so any other pair is
+    rejected without a network call.
+    """
+    code = code.strip()
+    if ":" in code:
+        raise ValueError(
+            "Expected a Google authorization code. To sign in with your own "
+            "OAuth client, enter its Client ID (ending in "
+            ".apps.googleusercontent.com) and Client Secret."
+        )
+    exchange_code_and_save(connector_id, code, extra_paths=(credentials_path,))
 
 
 _GOOGLE_TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token"

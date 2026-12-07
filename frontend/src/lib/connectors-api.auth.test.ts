@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
+import type { TriggerSyncResponse } from '../types/connectors';
 
 // Every call in connectors-api.ts must go through apiFetch() (not a bare
 // fetch()) so the Bearer auth header is attached when ALP_API_KEY is set.
@@ -142,9 +143,13 @@ describe('connectors-api sends the Bearer auth header', () => {
   });
 
   it('triggerSync', async () => {
-    fetchMock.mockResolvedValue(okJson({}));
+    fetchMock.mockResolvedValue(okJson({ connector_id: 'gmail', status: 'started' }));
     const { triggerSync } = await freshConnectorsApi();
-    await triggerSync('gmail');
+    // POST /sync only starts the background sync: it reports no counts.
+    // Regression: the type promised a `chunks_indexed` the server never sends.
+    expectTypeOf(triggerSync).returns.resolves.toEqualTypeOf<TriggerSyncResponse>();
+    expectTypeOf<TriggerSyncResponse>().not.toHaveProperty('chunks_indexed');
+    expect(await triggerSync('gmail')).toEqual({ connector_id: 'gmail', status: 'started' });
     expect(authHeaderSent()).toBe('Bearer sk-local-123');
   });
 

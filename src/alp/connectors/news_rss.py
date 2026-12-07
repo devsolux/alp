@@ -18,7 +18,7 @@ import socket
 import xml.etree.ElementTree as ET
 from collections.abc import Iterator
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any
@@ -26,7 +26,7 @@ from urllib.parse import urljoin, urlparse
 
 import httpx
 
-from alp.connectors._stubs import BaseConnector, Document, SyncStatus
+from alp.connectors._stubs import BaseConnector, Document, SyncStatus, to_utc
 from alp.core.config import DEFAULT_CONFIG_DIR
 from alp.core.registry import ConnectorRegistry
 
@@ -278,17 +278,20 @@ def _parse_rss_items(xml_text: str, max_items: int = 5) -> list[dict[str, str]]:
 
 
 def _parse_pub_date(date_str: str) -> datetime | None:
-    """Best-effort parse of an RSS pubDate or Atom updated timestamp."""
+    """Best-effort parse of an RSS pubDate or Atom updated timestamp.
+
+    Returns an aware datetime; a date without a zone is read as UTC.
+    """
     if not date_str:
         return None
     try:
-        return parsedate_to_datetime(date_str)
+        parsed = parsedate_to_datetime(date_str)
     except (ValueError, TypeError):
-        pass
-    try:
-        return datetime.fromisoformat(date_str.replace("Z", "+00:00"))
-    except (ValueError, TypeError):
-        return None
+        try:
+            parsed = datetime.fromisoformat(date_str.replace("Z", "+00:00"))
+        except (ValueError, TypeError):
+            return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 
 
 @ConnectorRegistry.register("news_rss")
@@ -343,6 +346,7 @@ class NewsRSSConnector(BaseConnector):
     ) -> Iterator[Document]:
         """Yield Documents for recent items across all configured feeds."""
         feeds = self._load_config()
+        since_utc = to_utc(since) if since is not None else None
 
         for feed in feeds:
             feed_name = feed.get("name", "Unknown Feed")
@@ -360,7 +364,7 @@ class NewsRSSConnector(BaseConnector):
                 pub_dt = _parse_pub_date(item["pubDate"])
 
                 # Filter by since if the date is parseable
-                if since and pub_dt and pub_dt.replace(tzinfo=None) < since:
+                if since_utc and pub_dt and pub_dt < since_utc:
                     continue
 
                 title = item["title"] or "Untitled"
@@ -372,7 +376,7 @@ class NewsRSSConnector(BaseConnector):
                     doc_type="article",
                     content=item["description"],
                     title=title,
-                    timestamp=pub_dt or datetime.now(),
+                    timestamp=pub_dt or datetime.now(UTC),
                     url=item["link"] or None,
                     metadata={"feed_name": feed_name},
                 )

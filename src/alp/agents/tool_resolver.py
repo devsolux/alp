@@ -125,7 +125,6 @@ class ResolvedAgentTools:
     instances: list[Any] = field(default_factory=list)
     extra_specs: list[dict[str, Any]] = field(default_factory=list)
     advertised_specs: list[dict[str, Any]] = field(default_factory=list)
-    mcp_clients: list[Any] = field(default_factory=list)
     owned_resources: list[Any] = field(default_factory=list, repr=False)
     _closed: bool = field(default=False, init=False, repr=False)
     _finalizer: weakref.finalize = field(init=False, repr=False)
@@ -160,7 +159,7 @@ class ResolvedAgentTools:
         return specs
 
     def close(self) -> None:
-        """Close request-local resources without touching shared MCP clients."""
+        """Close request-local resources; MCP connections belong to the runtime."""
 
         if self._closed:
             return
@@ -172,6 +171,27 @@ class ResolvedAgentTools:
 
     def __exit__(self, *exc_info: object) -> None:
         self.close()
+
+
+def agent_supports_tools(agent_type: str) -> bool:
+    """Whether a managed agent type can call tools during its runs.
+
+    Agent types that drive an external program (``claude_code``,
+    ``opencode``) do not; MCP discovery is skipped for them.
+    """
+    from alp.core.registry import AgentRegistry
+
+    try:
+        import alp.agents  # noqa: F401
+    except Exception:
+        pass
+    if not agent_type or not AgentRegistry.contains(agent_type):
+        return False
+    agent_cls = AgentRegistry.get(agent_type)
+    return bool(
+        getattr(agent_cls, "accepts_tools", False)
+        or getattr(agent_cls, "supports_managed_tool_fallback", False)
+    )
 
 
 def ensure_registries_populated() -> None:
@@ -321,16 +341,15 @@ def resolve_agent_tools(
     memory_backend: Any = None,
     channel_backend: Any = None,
     mcp_tools: Iterable[Any] = (),
-    mcp_clients: Iterable[Any] = (),
     knowledge_db_path: str | Path | None = None,
     app_config: Any = None,
 ) -> ResolvedAgentTools:
     """Resolve the effective live toolkit for a managed agent.
 
     Resolution is stable and first-wins: agent-type grants take precedence
-    over configured registry tools, which take precedence over MCP adapters.
-    ``config["mcp_tools"] = false`` excludes MCP adapters from this agent;
-    process-wide runtimes may still own connections used by other agents.
+    over configured registry tools, which take precedence over MCP tools.
+    *mcp_tools* must already be the agent's grant (``McpRuntime.agent_tools``);
+    ``config["mcp_tools"] = false`` still excludes them here.
     """
 
     ensure_registries_populated()
@@ -466,7 +485,6 @@ def resolve_agent_tools(
         instances=instances,
         extra_specs=extra_specs,
         advertised_specs=advertised_specs,
-        mcp_clients=list(mcp_clients) if use_mcp else [],
         owned_resources=owned_resources,
     )
 
@@ -501,6 +519,7 @@ def resolve_tool_specs(tool_config: Any) -> list[dict[str, Any]]:
 __all__ = [
     "BROWSER_SUB_TOOLS",
     "ResolvedAgentTools",
+    "agent_supports_tools",
     "build_deep_research_tools",
     "ensure_registries_populated",
     "instantiate_registered_tool",

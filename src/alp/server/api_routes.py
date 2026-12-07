@@ -1309,6 +1309,13 @@ def include_all_routes(app) -> None:
 
     app.include_router(settings_router)
 
+    from alp.server.mcp_routes import (  # noqa: PLC0415
+        create_agent_mcp_router,
+        create_mcp_router,
+    )
+
+    app.include_router(create_mcp_router())
+
     # Agent Manager routes (if available)
     try:
         if hasattr(app.state, "agent_manager") and app.state.agent_manager:
@@ -1328,6 +1335,7 @@ def include_all_routes(app) -> None:
             app.include_router(global_r)
             app.include_router(tools_r)
             app.include_router(sendblue_r)
+            app.include_router(create_agent_mcp_router())
     except ImportError:
         pass
 

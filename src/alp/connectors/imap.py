@@ -6,10 +6,7 @@ import imaplib
 import ipaddress
 import socket
 import ssl
-from collections.abc import Iterator
-from datetime import datetime
 
-from alp.connectors._stubs import Document
 from alp.connectors.gmail_imap import (
     _IMAP_TIMEOUT_SECONDS,
     _SECURITY_STARTTLS,
@@ -24,9 +21,6 @@ _DEFAULT_CREDENTIALS_PATH = str(DEFAULT_CONFIG_DIR / "connectors" / "imap.json")
 _PROVIDER_HOSTS = {
     "gmail.com": "imap.gmail.com",
     "googlemail.com": "imap.gmail.com",
-    "outlook.com": "outlook.office365.com",
-    "hotmail.com": "outlook.office365.com",
-    "live.com": "outlook.office365.com",
     "icloud.com": "imap.mail.me.com",
     "me.com": "imap.mail.me.com",
     "yahoo.com": "imap.mail.yahoo.com",
@@ -35,6 +29,17 @@ _PROVIDER_HOSTS = {
     "zoho.com": "imap.zoho.com",
     "gmx.com": "imap.gmx.com",
 }
+
+# Microsoft has turned off password sign-in (basic authentication, app
+# passwords) for IMAP on most Outlook.com, Hotmail and Live accounts, so no
+# IMAP server is detected for these addresses: the Outlook source signs in with
+# Microsoft and reads the mail through Microsoft Graph instead.
+_MICROSOFT_MAIL_DOMAINS = frozenset({"outlook.com", "hotmail.com", "live.com"})
+_MICROSOFT_ADDRESS_MESSAGE = (
+    "Microsoft has turned off password sign-in for IMAP on most Outlook.com, "
+    "Hotmail and Live accounts. Connect the Outlook data source instead: it "
+    "signs in with Microsoft."
+)
 
 _BLOCKED_HOSTNAMES = frozenset(
     {
@@ -182,10 +187,21 @@ class _PinnedIMAP4SSL(imaplib.IMAP4_SSL):
         return self.ssl_context.wrap_socket(sock, server_hostname=self.host)
 
 
+def _email_domain(email_address: str) -> str:
+    """The lowercased domain of *email_address*, or ``""`` without an ``@``."""
+    if "@" not in email_address:
+        return ""
+    return email_address.rsplit("@", 1)[-1].strip().lower()
+
+
 def resolve_imap_host(email_address: str) -> str:
-    """Resolve the IMAP host for an email address from its domain."""
-    domain = email_address.rsplit("@", 1)[-1].lower() if "@" in email_address else ""
-    if not domain:
+    """Resolve the IMAP host for an email address from its domain.
+
+    Returns ``""`` when no host can be detected: an address without a domain,
+    or an Outlook.com, Hotmail or Live address (see ``_MICROSOFT_MAIL_DOMAINS``).
+    """
+    domain = _email_domain(email_address)
+    if not domain or domain in _MICROSOFT_MAIL_DOMAINS:
         return ""
     return _PROVIDER_HOSTS.get(domain, f"imap.{domain}")
 
@@ -196,7 +212,11 @@ class IMAPConnector(GmailIMAPConnector):
 
     connector_id = "imap"
     display_name = "Email (IMAP)"
+    indexed_sources = ("imap",)
     _default_imap_host = ""
+    _mailbox_label = "IMAP"
+    # A generic mailbox must not link every result to Gmail.
+    _mailbox_url = ""
 
     def __init__(
         self,
@@ -224,6 +244,34 @@ class IMAPConnector(GmailIMAPConnector):
 
     def _host_for_email(self, email_address: str) -> str:
         return resolve_imap_host(email_address)
+
+    def connect_with_credentials(
+        self,
+        email_address: str,
+        app_password: str,
+        *,
+        imap_host: str = "",
+        imap_port: int | None = None,
+        imap_security: str = "",
+    ) -> None:
+        """Validate and save the mailbox, as the Gmail (IMAP) connector does.
+
+        An Outlook.com, Hotmail or Live address without a host is refused
+        before any network call, with a pointer to the Outlook source. A host
+        the user enters is always tried.
+        """
+        if (
+            not imap_host.strip()
+            and _email_domain(email_address) in _MICROSOFT_MAIL_DOMAINS
+        ):
+            raise ValueError(_MICROSOFT_ADDRESS_MESSAGE)
+        super().connect_with_credentials(
+            email_address,
+            app_password,
+            imap_host=imap_host,
+            imap_port=imap_port,
+            imap_security=imap_security,
+        )
 
     def _make_imap_client(self, host: str, port: int, security: str) -> imaplib.IMAP4:
         """Connect only to a DNS-pinned, globally routable endpoint."""
@@ -263,19 +311,6 @@ class IMAPConnector(GmailIMAPConnector):
         if last_error is not None:
             raise last_error
         raise OSError(f"Unable to connect to IMAP host '{normalized_host}'")
-
-    def sync(
-        self,
-        *,
-        since: datetime | None = None,
-        cursor: str | None = None,
-    ) -> Iterator[Document]:
-        for doc in super().sync(since=since, cursor=cursor):
-            doc.source = self.connector_id
-            doc.doc_id = doc.doc_id.replace("gmail:", f"{self.connector_id}:", 1)
-            # A generic mailbox must not link every result to Gmail.
-            doc.url = ""
-            yield doc
 
     def mcp_tools(self) -> list:
         """Do not expose Gmail-branded live tools for non-Gmail mailboxes."""

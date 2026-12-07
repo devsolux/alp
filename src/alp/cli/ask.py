@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import json as json_mod
 import logging
 import sys
@@ -349,7 +350,17 @@ def _build_tools(
     return tools
 
 
-def _run_agent(
+def _run_agent(*args, **kwargs):
+    """Instantiate and run an agent, returning the AgentResult.
+
+    Resources opened for the run (the MCP runtime and its server
+    connections) are closed when it ends, whether it succeeds or fails.
+    """
+    with contextlib.ExitStack() as cleanup:
+        return _run_agent_body(*args, cleanup=cleanup, **kwargs)
+
+
+def _run_agent_body(
     agent_name: str,
     query_text: str,
     engine,
@@ -363,8 +374,9 @@ def _run_agent(
     rate_limiter=None,
     memory_files_config=None,
     no_context: bool = False,
+    *,
+    cleanup: contextlib.ExitStack,
 ):
-    """Instantiate and run an agent, returning the AgentResult."""
     # Import agents to trigger registration
     import alp.agents  # noqa: F401
     from alp.agents._stubs import AgentContext
@@ -391,12 +403,12 @@ def _run_agent(
     # MCP tools from config.tools.mcp.servers. Loaded regardless of
     # tool_names — if the caller passed --tools, the loader filters MCP
     # tools to those names; otherwise every MCP tool is included.
-    from alp.mcp.loader import load_mcp_tools_from_config
+    from alp.mcp.loader import create_config_runtime
 
-    mcp_tools, mcp_clients = load_mcp_tools_from_config(
-        config.tools.mcp,
-        allowed_names=set(tool_names) if tool_names else None,
-        config_dir=config._config_dir,
+    mcp_runtime = create_config_runtime(config.tools.mcp, config_dir=config._config_dir)
+    cleanup.callback(mcp_runtime.close)
+    mcp_tools = mcp_runtime.config_tools(
+        allowed_names=set(tool_names) if tool_names else None
     )
     if mcp_tools:
         # Dedup against registry tools by spec.name — first occurrence wins
@@ -509,12 +521,8 @@ def _run_agent(
         rate_limiter=rate_limiter,
         agent_id=agent_name,
     )
-    # Hold MCP transports alive for the agent's lifetime — without this
-    # reference they'd be garbage-collected when this function returns
-    # and the underlying HTTP connections would close mid-execution (#461
-    # adversarial review caught this).
-    if mcp_clients:
-        agent._mcp_clients = mcp_clients
+    # Hold the MCP runtime (and its transports) for the agent's lifetime.
+    agent._mcp_runtime = mcp_runtime
     if skill_manager is not None:
         agent._skill_manager = skill_manager
     ctx = AgentContext()

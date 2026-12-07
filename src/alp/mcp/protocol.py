@@ -6,6 +6,17 @@ import json
 from dataclasses import dataclass, field
 from typing import Any
 
+# Protocol revisions. ALP's client requests the latest one and accepts a server
+# that answers with any revision listed here; the server side answers with the
+# latest. The differences between them do not affect tool listing or calls.
+LATEST_PROTOCOL_VERSION = "2025-11-25"
+SUPPORTED_PROTOCOL_VERSIONS = (
+    "2025-11-25",
+    "2025-06-18",
+    "2025-03-26",
+    "2024-11-05",
+)
+
 # Error codes per JSON-RPC 2.0 / MCP spec
 PARSE_ERROR = -32700
 INVALID_REQUEST = -32600
@@ -132,8 +143,33 @@ class MCPError(Exception):
         return f"MCPError({self.code}): {self.message}"
 
 
+class MCPTransportError(RuntimeError):
+    """A connection-level MCP failure with a stable, machine-readable *code*.
+
+    The message is safe to show to the user: it never contains credentials,
+    full URLs or raw upstream response bodies.
+
+    Codes: ``connect_failed``, ``timeout``, ``http_status``, ``redirect``,
+    ``auth_required``, ``oauth_required``, ``auth_rejected``, ``forbidden``,
+    ``session_expired``, ``process_exited``, ``spawn_failed``,
+    ``response_too_large``, ``protocol``, ``unsupported_protocol``, ``closed``.
+    """
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+class MCPAuthError(MCPTransportError):
+    """The server refused the request for lack of (valid) credentials."""
+
+
 __all__ = [
     "INTERNAL_ERROR",
+    "LATEST_PROTOCOL_VERSION",
+    "MCPAuthError",
+    "MCPTransportError",
+    "SUPPORTED_PROTOCOL_VERSIONS",
     "INVALID_PARAMS",
     "INVALID_REQUEST",
     "MCPError",

@@ -39,6 +39,55 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   See [API server](docs/deployment/api-server.md).
 - Kokoro voices `ff_siwis`, `if_sara`, `im_nicola`, `ef_dora`, `em_alex`, `pf_dora`, `pm_alex`,
   `hf_alpha` and `hm_omega`, and the OpenAI voices `ash`, `coral` and `sage`.
+- **MCP Server page.** A new sidebar item above Data Sources manages external MCP servers:
+  stdio programs (command and arguments, working directory, environment variables) and
+  Streamable HTTP endpoints (URL, optional bearer token). Each server shows Active/Inactive,
+  its health and tool count, and has Edit, Remove, Activate/Deactivate, **Test connection**
+  (handshake and tool list, no tool call, nothing saved) and **Refresh tools**. Servers from
+  `config.toml` are listed read-only.
+- **MCP Server tab on each managed agent**, before Data Sources: attach existing servers or
+  create and attach one, pick all tools or a selection (an empty selection grants none),
+  deactivate or remove an attachment for this agent only, and edit a shared server with the
+  affected agents shown. Agents get a managed server's tools only through an active
+  attachment to an active server, checked again before every call. Their tools are named
+  `mcp_<server id>_<tool>`, so two servers can offer the same tool name.
+- `/v1/mcp/servers` (list, create, edit, rename/activate, delete, test, refresh, draft test),
+  `/v1/mcp/policy` and `/v1/managed-agents/{id}/mcp-servers` behind the usual API
+  authentication. Secrets are write-only (`keep` / `replace` / `clear`) and never returned.
+- `[tools.mcp] management` (`auto`, `local`, `restricted`, `off`) and `allowed_hosts`. On a
+  server reachable from the network (`auto` with a non-loopback bind), the UI can't start
+  programs and can reach only public HTTPS hosts or the hosts you allow.
+- `alp add` templates `memory`, `sequential-thinking`, `everything`, `fetch`, `git`, `time`
+  and `playwright`, custom servers (`--command`, `--url`), `--list`, `--remove`, `--replace`,
+  `--as`, `--test`, `--cwd`, `--include-tool` and `--exclude-tool`.
+- MCP client: protocol revisions 2025-11-25, 2025-06-18, 2025-03-26 and 2024-11-05, paginated
+  tool lists, `notifications/tools/list_changed`, server `ping`, SSE replies with
+  notifications, ending the HTTP session on close, and text, image, audio, resource and
+  structured tool results.
+- **MCP tool lists update on their own.** A `notifications/tools/list_changed` triggers a
+  background re-list right away, also while no agent is running (stdio servers' notices and
+  `ping`s are handled as they arrive, not at the next request), and the MCP Server page shows
+  the new tools. Streamable HTTP servers that announce changes get a listening `GET` event
+  stream; servers that answer 405 are not asked again. A list older than 5 minutes is
+  re-listed in the background instead of delaying the agent, for config servers too. A
+  re-list that fails on a running server keeps the previous tools and retries after 30
+  seconds instead of disconnecting it.
+- **MCP package updates.** ALP reads the npm or PyPI package an `npx`/`uvx` server runs and
+  offers the newest eligible release: final, not deprecated or yanked, at least
+  `[tools.mcp] update_min_age_days` (default 3) days old, and a major update only when you
+  confirm it (date-based versions and releases within `0.0` never count as major; PyPI
+  post-releases count as final). Servers that run a git, file or URL source, a local
+  archive, an npm alias, or another registry or index (a launcher option, or
+  `NPM_CONFIG_REGISTRY`, `UV_INDEX_URL` and similar in the server's environment) are left
+  alone. An update restarts the server, so a tool call running at that moment fails.
+  - **Check for Updates** on the MCP Server page, and **Update to …** per UI-managed server
+    (`POST /v1/mcp/updates/check`, `POST /v1/mcp/servers/{id}/update`).
+  - `alp add --update [NAME]` with `--check`, `--major` and `--yes` for config servers; the
+    MCP Server page shows the command, with `--major` for a major update.
+  - `[tools.mcp] auto_update` (off by default): `alp serve` applies same-major updates to
+    pinned packages once a day and logs major ones.
+  - These lookups contact `registry.npmjs.org` and `pypi.org` with the package name only
+    (see `docs/telemetry.md`).
 
 ### Changed
 
@@ -62,15 +111,176 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `alp.tools.storage.embeddings`, and pass `host=` where you passed `base_url=`.
 - **Breaking (Python API):** `alp.speech.tts.available_voices()` returns `VoiceInfo` objects
   (`id`, `name`, `language`, `gender`) instead of strings. Upgrade: read `.id`.
+- **Breaking (`alp add`):** servers are saved to the file `[tools.mcp] servers` names
+  (`mcp-servers.json` in the ALP home directory, owner-only), which ALP reads; before, they
+  went to `~/.alp/mcp/<name>.json`, which nothing loaded. `--key` and `--args` are gone:
+  secrets come from `--env NAME` / `--token-env NAME` or a hidden prompt, and arguments follow
+  the name (`alp add filesystem ~/Documents`). The archived `slack`, `postgres`,
+  `puppeteer` and `google-maps` templates are gone, `brave-search` uses
+  `@brave/brave-search-mcp-server`, and `github` uses GitHub's hosted server. Templates pin
+  an exact version: the newest release in the major line the template was tested with that
+  is at least `update_min_age_days` old, or the tested release with `--offline` or when the
+  registry can't be reached. Upgrade: add each server again with `alp add`, then delete
+  `~/.alp/mcp/`.
+- ALP's own MCP server (`MCPServer`) advertises `tools.listChanged: false`: its tool set is
+  fixed, and it never sent the notification it promised.
+- **Breaking:** stdio MCP servers start with a minimal environment (`PATH`, `HOME`, locale,
+  temp directory, proxy and CA bundle variables) plus their configured `env`, instead of
+  ALP's whole environment. Upgrade: list the variables a server needs under its `env` (or
+  `alp add --env NAME`).
+- MCP HTTP connections no longer follow redirects, refuse responses over 8 MB, and report
+  missing, rejected or OAuth-only authentication with a clear error instead of a generic
+  failure. Tool calls are never retried automatically.
+- **Breaking (Python API):** `alp.mcp.loader.load_mcp_tools_from_config` is replaced by
+  `create_config_runtime` / `create_mcp_runtime`, which return an `McpRuntime` that owns the
+  connections (`config_tools()`, `agent_tools(agent)`, `close()`). `create_app` takes
+  `mcp_runtime=` and `bind_host=` instead of `mcp_tools=` and `mcp_clients=`;
+  `resolve_agent_tools` and `ResolvedAgentTools` lose `mcp_clients`; `ALPSystem` has
+  `mcp_runtime` instead of `_mcp_clients`; `StreamableHTTPTransport` and `StdioTransport`
+  take new keyword arguments. Upgrade: create a runtime with
+  `create_mcp_runtime(config, bind_host=...)` and close it when done.
+
+- **Breaking (`alp connect`):** it connects every data source the Data Sources page can,
+  with options instead of credential files: `--email`, `--password-env`, `--host`, `--port`
+  and `--security` for mail, `--token-env` for tokens and API keys, `--location` for Weather
+  and `--path` for Obsidian and WhatsApp. Secrets come only from a hidden prompt or the named
+  environment variable. It checks credentials before saving them and exits with `1` when the
+  service refuses them and `2` when an option is missing or doesn't apply, instead of
+  printing the error and exiting `0`. GitHub notifications and Weather are now saved where
+  those connectors read them (`github.json`, and `weather.json` with `api_key` and
+  `location`). Upgrade: scripts that call `alp connect` should check its exit status.
+- Email (IMAP) now counts, syncs and deletes its own indexed mail instead of Gmail's:
+  disconnecting it used to delete Gmail's mail and leave its own. Upgrade: if you
+  disconnected Email (IMAP) before, call `POST /v1/connectors/imap/disconnect` once, or
+  connect and disconnect it on the Data Sources page, to delete the mail it left behind.
+- **Breaking (Outlook / Microsoft 365):** the Outlook data source signs in with Microsoft
+  (OAuth 2.0, the delegated Microsoft Graph permission `Mail.Read` plus `offline_access`) and
+  reads the inbox with Microsoft Graph delta queries, instead of IMAP with an app password,
+  which Microsoft has turned off for most work, school and Outlook.com accounts. After the
+  first sync, each sync fetches only new and changed mail. The Data Sources card asks for the
+  Application (client) ID and client secret of an app you register in Azure and shows the
+  redirect URI to add to it; `alp connect outlook` opens the Microsoft sign-in (client
+  credentials from a prompt or `ALP_MICROSOFT_CLIENT_ID` / `ALP_MICROSOFT_CLIENT_SECRET`),
+  and `alp deep-research-setup` points to it instead of asking for an app password. Each
+  sign-in uses PKCE (RFC 7636, `S256`): the consent link carries a one-time code challenge,
+  and only the sign-in that opened it holds the verifier Microsoft needs to redeem the code,
+  so a pasted authorization code is refused. ALP refreshes the access token; when Microsoft
+  refuses the refresh token, the sync fails with "Outlook / Microsoft 365 refused the stored
+  refresh token: it has expired or was revoked. Disconnect Outlook / Microsoft 365 and
+  connect it again." Outlook's mail count and **Disconnect** now cover Outlook's own mail;
+  the IMAP version counted and deleted Gmail's and left its own.
+  The Outlook source connects to `graph.microsoft.com` and `login.microsoftonline.com`
+  instead of `outlook.office365.com`, and Email (IMAP) no longer picks
+  `outlook.office365.com` for Outlook.com, Hotmail and Live addresses: without a host you
+  enter, it refuses them and points to the Outlook source. In Python, `OutlookConnector` no
+  longer extends `GmailIMAPConnector` and takes only `credentials_path=`, and its
+  `auth_url()` and `handle_callback()` refuse with a pointer to those two sign-ins.
+  Upgrade: disconnect Outlook on the Data Sources page (or
+  `POST /v1/connectors/outlook/disconnect`), which deletes the saved app password and the
+  mail indexed over IMAP, including mail an earlier Outlook disconnect left behind; register
+  an app as described in
+  [Outlook / Microsoft 365](docs/user-guide/channels-and-connectors.md#outlook-microsoft-365);
+  then connect Outlook again. If you connected an Outlook.com, Hotmail or Live address as
+  Email (IMAP), disconnect it there and connect it as Outlook.
 
 ### Removed
 
 - `GET /v1/memory/config`. Upgrade: read the memory context settings from `GET /v1/settings`
   and the backend from `GET /v1/memory/stats`, which answers `503` with the cause when memory
   can't start.
+- The executor's fallback that offered every MCP tool to an agent whose toolkit came up empty.
+  An agent now gets exactly the MCP tools it is granted.
 
 ### Fixed
 
+- Data source syncs no longer break when the last sync time and a source's dates are in
+  different time zones. News / RSS raised `TypeError` on every incremental sync, GitHub
+  notifications sent an invalid `since`, and Obsidian, WhatsApp and Apple Music failed when the
+  morning digest asked for recent items. Google Calendar, Granola, Notion and Apple Health no
+  longer shift their sync window by your UTC offset.
+- Connector syncs now save the position a connector reports. An interrupted sync resumes from
+  the last stored page instead of starting over, and Dropbox fetches only what changed since
+  its last sync. A saved position the service no longer accepts is dropped after one failed
+  sync, so the next sync starts over. Google Calendar no longer reuses one calendar's page
+  token for the others.
+- An agent's **Data Sources** tab stopped after you entered an OAuth app's client ID and
+  secret: Google Drive, Google Calendar, Google Contacts and Outlook never opened the
+  provider's sign-in page and stayed unconnected. The tab now opens the sign-in page, as the
+  **Data Sources** page does, says so while it waits, and shows the source as connected once
+  you approve access.
+- The Slack data-source guide asked for a bot token (`xoxb-`), which the connector rejects; it
+  now explains the user token (`xoxp-`) and its scopes. The connector guides point to the
+  **Data Sources** page instead of the old Channels tab, and Email (IMAP), Apple Calendar and
+  Apple Contacts have setup sections.
+- A mail sync (Gmail with an app password, Email (IMAP)) whose sign-in the server rejected
+  finished as if nothing were new. It now fails with "The … server rejected the
+  sign-in. Disconnect … and connect it again." A server that won't list the Inbox, or a
+  reconnect that fails mid-sync, also fails the sync instead of reporting it complete, and a
+  network or DNS error no longer marks the mailbox disconnected.
+- A Dropbox download that hit a rate limit, a server error or a network error replaced the
+  file's indexed text with its name. The sync now fails and keeps the text; only a file
+  Dropbox can't serve is indexed by name. An expired pasted Dropbox token asks you to
+  reconnect instead of indexing every file as a placeholder.
+- Strava and Spotify refresh expired access tokens (Strava never called its refresh and
+  Spotify had none), and a refused refresh asks you to reconnect. Strava read only the first
+  50 activities since the last sync and shifted activity times by the athlete's UTC offset;
+  it now reads every page and uses the UTC start time.
+- The Data Sources page could stall the whole server: listing sources, their details and sync
+  status, connecting, disconnecting and the OAuth callback ran blocking work (Apple Music's
+  status check, keychain reads, credential checks over the network) on the event loop. A
+  "reconnect" message is now shown as written instead of a generic "Authentication failed".
+- The Obsidian vault and the WhatsApp export folder are saved
+  (`~/.alp/connectors/obsidian.json` and `whatsapp.json`, owner-only) and survive a restart.
+  The WhatsApp card asked for Meta Cloud API credentials, so WhatsApp could not be connected
+  from the app; it now asks for the folder of chat exports. WhatsApp message times are read
+  in this computer's time zone instead of as UTC.
+- WhatsApp read only the 12-hour Android export layout (`1/15/24, 10:30 AM - Alice: Hi`), so
+  iPhone exports (`[15/01/2024, 10:30:00] Alice: Hi`), 24-hour exports and dotted dates
+  (`15.01.24, 10:30`) came out empty. It now reads all of them, including the invisible marks
+  iPhone adds and the narrow space before AM/PM, and skips WhatsApp's own notices instead of
+  gluing them to the message above. The day/month order is chosen once per chat instead of
+  per line, which had mixed the two within one chat. To index the chats that came out empty,
+  disconnect WhatsApp and connect it again with the same folder: a plain sync skips chats
+  with no message since the last sync.
+- An Obsidian note's frontmatter could replace the `source` and `url` of its search results.
+  Connector metadata now never overwrites those fields. The Obsidian card says which files are
+  indexed (`.md`, `.markdown`, `.txt`, hidden folders skipped) and how to copy a path in
+  Finder.
+- OAuth setup on the Data Sources page shows the redirect URI to register for this server; the
+  Spotify hint named the CLI's `127.0.0.1:8888` callback. Apple Calendar has its own card, and
+  the agent's Data Sources tab uses the same icons as the Data Sources page.
+- `alp deep-research-setup` showed tokens and app passwords as you typed them, asked Slack for
+  a bot token the connector refuses, and stopped with a traceback when a credential was
+  refused. It now hides secrets, asks for the email address separately and for a Slack user
+  token (`xoxp-`), and offers the list again after a refusal.
+- Depending on import order, the weather, digest and knowledge tools (`get_weather`,
+  `digest_collect`, `knowledge_search`, `knowledge_sql`, `scan_chunks`) could silently fail to
+  register.
+- `handle_callback` of Gmail, Google Drive, Google Calendar and Google Contacts saved the
+  authorization code as the access token, so the source showed connected with a token Google
+  refuses; it now exchanges the code for tokens. Google Tasks had no `handle_callback` and
+  refused a pasted code with "does not use OAuth"; it now exchanges it the same way. Drive,
+  Calendar and Contacts no longer take a `client_id:client_secret` pair there; the Data
+  Sources page and `POST /v1/connectors/{id}/connect` still do. Their `auth_url()` and the
+  code exchange now both use `http://127.0.0.1:8789/callback`; before, the consent URL named
+  `http://localhost:8789/callback` and Google refused the exchange with
+  `redirect_uri_mismatch`. Upgrade: if you registered the `localhost` address as the docs
+  said, add `http://127.0.0.1:8789/callback` to your Google OAuth client.
+- `alp connect --disconnect` deleted only the credentials: the indexed content stayed
+  searchable and the sync position made a later connect resume where the old one stopped. It
+  now runs the same purge as **Disconnect** on the Data Sources page, keeps a source another
+  connected connection shares (Gmail's two), and exits with `1` when the source is unknown or
+  a step fails instead of printing the error and exiting `0`. Upgrade: to delete what an
+  earlier CLI disconnect left behind, run `alp connect --disconnect <source>` again or connect
+  and disconnect the source on the Data Sources page.
+- Notion and Dropbox saved a pasted secret or token without checking it, so a mistyped or
+  expired one showed as connected until the first sync failed. Connecting now checks it with
+  one request (Notion `GET /v1/users/me`, Dropbox `users/get_current_account`), shows why it
+  was refused without repeating it, and keeps the saved one.
+- `POST /v1/connectors/notion/connect` with the secret in `token` (instead of `code`) kept it
+  in memory only: unchecked, and gone after a restart. The endpoint no longer sets a
+  connector's private fields; every pasted credential goes through the connector's own check
+  and is saved, and a connector without a connect route answers `400`.
 - The `dense`, `faiss` and `hybrid` memory backends failed to start from `alp serve` and other
   entry points, which passed them arguments they don't take. One factory
   (`alp.tools.storage.factory.create_memory_backend`) now builds memory backends everywhere,
@@ -84,6 +294,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and the dev proxy answers `503` with a short JSON reason and logs one line per outage
   instead of a stack trace per request. The proxy targets `127.0.0.1`, so `localhost`
   resolving to `::1` no longer breaks it.
+- `[tools.mcp] servers` entries ignored `env` for stdio servers; it now applies, and `cwd` sets
+  the working directory.
+- `alp ask` never closed its MCP connections, and `alp chat` leaked them when tool discovery
+  failed. Closing a stdio MCP server now also closes its output pipes.
+- Archiving an agent by setting its status (not only through delete) now removes its MCP
+  server attachments too.
 
 ### Security
 
@@ -95,6 +311,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The desktop webview may also save three speech keys in the keychain: `DEEPGRAM_API_KEY`,
   `CARTESIA_API_KEY` and `ELEVENLABS_API_KEY`. Like the others, they are fixed names the shell
   checks, and the webview can't read them back. No capability or CSP changed.
+- MCP server tokens, environment values and URL query strings (which often carry API keys)
+  set in the UI are stored owner-only in `~/.alp/mcp-secrets.json`, referenced from
+  `agents.db`, and never returned by the API, logged, traced or shown to a model. Server URLs
+  are listed with query values masked (`?api_key=***`), and config-file servers with origin
+  and program name only.
+- On a network-reachable `alp serve` the MCP Server page can't start programs or reach
+  private, loopback, link-local or metadata addresses (`[tools.mcp] management`).
 
 ## [1.0.0] - 2026-12-04
 

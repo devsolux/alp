@@ -37,11 +37,12 @@ class TestServerTitle:
 
 
 class TestListChanged:
-    def test_tools_capability_list_changed_true(self, server):
+    def test_tools_capability_does_not_promise_change_notices(self, server):
+        # The tool set is fixed, so the server never sends list_changed.
         req = MCPRequest(method="initialize", id=1)
         resp = server.handle(req)
         caps = resp.result["capabilities"]
-        assert caps["tools"]["listChanged"] is True
+        assert caps["tools"]["listChanged"] is False
 
 
 class TestAnnotations:

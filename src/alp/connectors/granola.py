@@ -17,7 +17,7 @@ from typing import Any
 
 import httpx
 
-from alp.connectors._stubs import BaseConnector, Document, SyncStatus
+from alp.connectors._stubs import BaseConnector, Document, SyncStatus, to_utc
 from alp.connectors.oauth import delete_tokens, load_tokens, save_tokens
 from alp.core.config import DEFAULT_CONFIG_DIR
 from alp.core.registry import ConnectorRegistry
@@ -316,9 +316,7 @@ class GranolaConnector(BaseConnector):
         # Granola API requires ISO 8601 with Z suffix (not +00:00).
         created_after: str | None = None
         if since is not None:
-            if since.tzinfo is not None:
-                since = since.replace(tzinfo=None)
-            created_after = since.strftime("%Y-%m-%dT%H:%M:%SZ")
+            created_after = to_utc(since).strftime("%Y-%m-%dT%H:%M:%SZ")
 
         page_cursor: str | None = cursor
         synced = 0

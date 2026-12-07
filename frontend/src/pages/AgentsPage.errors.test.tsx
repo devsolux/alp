@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   unbindAgentChannel: vi.fn(),
   triggerLearning: vi.fn(),
   connectSource: vi.fn(),
+  startServerOAuth: vi.fn(),
 }));
 
 vi.mock('sonner', () => ({ toast: mocks.toast }));
@@ -22,9 +23,11 @@ vi.mock('@/lib/api', async (importOriginal) => ({
 vi.mock('@/lib/connectors-api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/connectors-api')>()),
   connectSource: mocks.connectSource,
+  startServerOAuth: mocks.startServerOAuth,
 }));
 
 import {
+  SignInStatus,
   ToolsPicker,
   changeAgentModel,
   connectAgentSource,
@@ -82,6 +85,7 @@ beforeEach(() => {
     mocks.unbindAgentChannel,
     mocks.triggerLearning,
     mocks.connectSource,
+    mocks.startServerOAuth,
   ]) {
     mock.mockReset();
   }
@@ -210,6 +214,65 @@ describe('Agent actions report their failures', () => {
     expect(description).toBe(
       'The Client ID is malformed. Check the details you entered and that the ALP server is running, then choose Connect again.',
     );
+  });
+
+  // Regression: the agent's Data Sources tab posted the OAuth client ID and
+  // secret, ignored `oauth_required` and never opened the consent page, so
+  // Google sources and Outlook stayed unconnected there.
+  it('opens the provider’s sign-in page when an OAuth source asks for it', async () => {
+    mocks.connectSource.mockResolvedValue({
+      connector_id: 'outlook',
+      connected: false,
+      status: 'oauth_required',
+      oauth_start: '/v1/connectors/outlook/oauth/start',
+    });
+    mocks.startServerOAuth.mockResolvedValue(undefined);
+    const onSignIn = vi.fn();
+
+    await expect(
+      connectAgentSource('outlook', 'Outlook', { code: 'id:secret' }, en, onSignIn),
+    ).resolves.toBe(true);
+
+    expect(mocks.connectSource).toHaveBeenCalledWith('outlook', { code: 'id:secret' });
+    expect(mocks.startServerOAuth).toHaveBeenCalledWith('outlook', '/v1/connectors/outlook/oauth/start');
+    expect(onSignIn).toHaveBeenCalledOnce();
+    expect(mocks.toast.error).not.toHaveBeenCalled();
+  });
+
+  it('does not open a sign-in page for a source that connected at once', async () => {
+    mocks.connectSource.mockResolvedValue({ connector_id: 'notion', connected: true, status: 'connected' });
+    const onSignIn = vi.fn();
+
+    await expect(connectAgentSource('notion', 'Notion', { token: 't' }, en, onSignIn)).resolves.toBe(true);
+
+    expect(mocks.startServerOAuth).not.toHaveBeenCalled();
+    expect(onSignIn).not.toHaveBeenCalled();
+  });
+
+  it('reports a sign-in that timed out, in the reader’s language', async () => {
+    mocks.connectSource.mockResolvedValue({
+      connector_id: 'gdrive',
+      connected: false,
+      status: 'oauth_required',
+      oauth_start: '/v1/connectors/gdrive/oauth/start',
+    });
+    mocks.startServerOAuth.mockRejectedValue(new Error('Authorization timed out — please try again.'));
+
+    await expect(
+      connectAgentSource('gdrive', 'Google Drive', { code: 'id:secret' }, bracketing),
+    ).resolves.toBe(false);
+
+    const [title, description] = shownError();
+    expect(title).toBe('[Couldn’t connect Google Drive]');
+    expect(description).toContain('[Authorization timed out — please try again.]');
+  });
+
+  it('says the sign-in page is open only while it waits', () => {
+    expect(renderToStaticMarkup(<SignInStatus active />)).toContain('Opening the sign-in page…');
+    const idle = renderToStaticMarkup(<SignInStatus active={false} />);
+    // The live region stays in the page, empty, so the text is announced when it appears.
+    expect(idle).toContain('role="status"');
+    expect(idle).not.toContain('Opening the sign-in page');
   });
 
   it('reports a failed Slack setup', async () => {

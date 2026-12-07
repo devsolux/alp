@@ -23,12 +23,11 @@ import {
 } from '../lib/api';
 import type { ChannelBinding, ManagedAgent, MemoryStats, MemorySearchResult } from '../lib/api';
 import {
-  Loader2, Brain, Search, FolderOpen, FileText,
-  Mail, Hash, MessageCircle, CalendarDays, Contact, StickyNote, BookText,
-  Package, Upload, Link2, PhoneCall, Smartphone, Check, ChevronDown, ChevronRight,
-  Copy, Plus, X,
+  Loader2, Brain, Search, FolderOpen, FileText, Hash, Upload, Smartphone,
+  Check, ChevronDown, ChevronRight, Copy, Plus, X,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
+import { connectorIcon } from '@/lib/connector-icons';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
@@ -42,7 +41,8 @@ import {
 } from '@/components/setup/connector-ui';
 import type { DataSourcesTab } from '@/components/setup/connector-ui';
 import { FIELD_CLASS, InlineConnectForm, LABEL_CLASS } from '@/components/setup/ConnectorForm';
-import { SOURCE_CATALOG } from '../types/connectors';
+import { useOAuthRedirectUri } from '@/components/setup/useOAuthRedirectUri';
+import { OAUTH_SERVER_FLOW_HINTS, SOURCE_CATALOG } from '../types/connectors';
 import type { ConnectRequest, ConnectorMeta, SyncStatus, OAuthSetupInfo } from '../types/connectors';
 import { listConnectors, connectSource, disconnectSourceUntilComplete, getConnector, getSyncStatus, triggerSync, startServerOAuth } from '../lib/connectors-api';
 
@@ -302,15 +302,7 @@ export function GenericConnectPanel({
 
   return (
     <div>
-      {oauthSetup && !oauthSetup.has_credentials && (
-        <div className={cn(SUBPANEL_CLASS, 'mb-2.5')}>
-          <p className="mb-0.5 text-footnote font-semibold text-fg-2">{t('Setup required')}</p>
-          <p className="mb-1.5 text-callout text-fg">{oauthSetup.setup_hint}</p>
-          <SetupLink href={oauthSetup.setup_url} className="text-footnote">
-            {t('Open developer dashboard')} <span aria-hidden="true">→</span>
-          </SetupLink>
-        </div>
-      )}
+      {oauthSetup && !oauthSetup.has_credentials && <OAuthSetupNotice setup={oauthSetup} />}
       <p className={cn(HINT_CLASS, 'mb-2.5')}>{t('Paste the Client ID and Client Secret from the app you created above.')}</p>
       <InlineConnectForm
         fields={[
@@ -321,6 +313,33 @@ export function GenericConnectPanel({
         disabled={disabled}
         onSubmit={onConnect}
       />
+    </div>
+  );
+}
+
+/** What to set up in the provider's developer dashboard before connecting.
+ *  The UI runs the server's OAuth flow, so where the provider's own hint
+ *  names the CLI's redirect URI, it shows the server's instead. */
+export function OAuthSetupNotice({ setup }: { setup: OAuthSetupInfo }) {
+  const t = useTranslation();
+  const serverFlowHint = OAUTH_SERVER_FLOW_HINTS[setup.provider];
+  return (
+    <div className={cn(SUBPANEL_CLASS, 'mb-2.5')}>
+      <p className="mb-0.5 text-footnote font-semibold text-fg-2">{t('Setup required')}</p>
+      {serverFlowHint ? (
+        <>
+          <p className="mb-1 text-callout text-fg">{t(serverFlowHint)}</p>
+          <div className="mb-1.5 flex items-center gap-2">
+            <code dir="ltr" className={cn(CODE_CLASS, 'min-w-0 break-all')}>{setup.redirect_uri}</code>
+            <CopyButton text={setup.redirect_uri} what={t('Redirect URI')} />
+          </div>
+        </>
+      ) : (
+        <p className="mb-1.5 text-callout text-fg">{setup.setup_hint}</p>
+      )}
+      <SetupLink href={setup.setup_url} className="text-footnote">
+        {t('Open developer dashboard')} <span aria-hidden="true">→</span>
+      </SetupLink>
     </div>
   );
 }
@@ -560,31 +579,7 @@ export function UploadForm({ onDone }: { onDone?: () => void }) {
   );
 }
 
-// ---------------------------------------------------------------------------
-// Icon map
-// ---------------------------------------------------------------------------
-
-const iconMap: Record<string, LucideIcon> = {
-  gmail: Mail,
-  gmail_imap: Mail,
-  gmail_api: Mail,
-  outlook: Mail,
-  slack: Hash,
-  imessage: MessageCircle,
-  whatsapp: PhoneCall,
-  gdrive: FolderOpen,
-  dropbox: Package,
-  notion: BookText,
-  obsidian: FileText,
-  apple_notes: StickyNote,
-  granola: FileText,
-  gcalendar: CalendarDays,
-  gcontacts: Contact,
-  apple_contacts: Contact,
-  upload: Upload,
-};
-
-const SourceIcon = ({ id }: { id: string }) => <IconTile icon={iconMap[id] ?? Link2} />;
+const SourceIcon = ({ id }: { id: string }) => <IconTile icon={connectorIcon(id)} />;
 
 // The Gmail card unifies the OAuth (`gmail`) and IMAP (`gmail_imap`) backend
 // connectors — both should resolve to the gmail_imap catalog entry so the
@@ -654,22 +649,44 @@ function GmailOAuthAdvanced({
 }
 
 /** Numbered setup steps from a catalog entry. */
-function SetupSteps({ steps }: { steps: NonNullable<ConnectorMeta['steps']> }) {
+function SetupSteps({ connectorId, steps }: { connectorId: string; steps: NonNullable<ConnectorMeta['steps']> }) {
+  const redirectUri = useOAuthRedirectUri(connectorId, steps.some((step) => step.redirectUri));
+  return <SetupStepList steps={steps} redirectUri={redirectUri} />;
+}
+
+/** Numbered setup steps. A step marked `redirectUri` shows this server's
+ *  OAuth callback, which the provider must allow, once it is known. */
+export function SetupStepList({
+  steps,
+  redirectUri,
+}: {
+  steps: NonNullable<ConnectorMeta['steps']>;
+  redirectUri: string | null;
+}) {
   const t = useTranslation();
   return (
     <ol className="mb-2 flex flex-col gap-2">
-      {steps.map((step, i) => (
-        <li key={i} className={SUBPANEL_CLASS}>
-          <p className="mb-0.5 text-footnote font-semibold text-fg-3">{t('Step {1}', { 1: i + 1 })}</p>
-          <p className={cn('text-callout text-fg', step.url && 'mb-1')}>{t(step.label)}</p>
-          {step.url && (
-            <SetupLink href={step.url} className="text-footnote">
-              {/* Some catalog labels already end in an arrow. */}
-              {t((step.urlLabel || 'Open').replace(/\s*→\s*$/, ''))} <span aria-hidden="true">→</span>
-            </SetupLink>
-          )}
-        </li>
-      ))}
+      {steps.map((step, i) => {
+        const showUri = Boolean(step.redirectUri && redirectUri);
+        return (
+          <li key={i} className={SUBPANEL_CLASS}>
+            <p className="mb-0.5 text-footnote font-semibold text-fg-3">{t('Step {1}', { 1: i + 1 })}</p>
+            <p className={cn('text-callout text-fg', (step.url || showUri) && 'mb-1')}>{t(step.label)}</p>
+            {showUri && redirectUri && (
+              <div className="flex items-center gap-2">
+                <code dir="ltr" className={cn(CODE_CLASS, 'min-w-0 break-all')}>{redirectUri}</code>
+                <CopyButton text={redirectUri} what={t('Redirect URI')} />
+              </div>
+            )}
+            {step.url && (
+              <SetupLink href={step.url} className="text-footnote">
+                {/* Some catalog labels already end in an arrow. */}
+                {t((step.urlLabel || 'Open').replace(/\s*→\s*$/, ''))} <span aria-hidden="true">→</span>
+              </SetupLink>
+            )}
+          </li>
+        );
+      })}
     </ol>
   );
 }
@@ -1335,7 +1352,7 @@ function DataSourcesSection() {
 
                 {isExpanded && c.connector_id !== 'upload' && meta?.steps && (
                   <div id={setupPanelId} className="border-t border-line p-3">
-                    <SetupSteps steps={meta.steps} />
+                    <SetupSteps connectorId={c.connector_id} steps={meta.steps} />
                     {meta?.inputFields && (
                       <InlineConnectForm
                         fields={meta.inputFields}

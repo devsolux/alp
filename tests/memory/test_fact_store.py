@@ -9,6 +9,7 @@ import time
 
 import pytest
 
+from alp.core.file_lock import cross_process_lock, lock_windows_blocking
 from alp.core.registry import FactStoreRegistry
 from alp.memory.store import (
     TRUST_AUTO,
@@ -16,8 +17,6 @@ from alp.memory.store import (
     TRUST_UNTRUSTED,
     FactStore,
     LocalFactStore,
-    _cross_process_lock,
-    _lock_windows_blocking,
     create_fact_store,
     load_configured_facts,
 )
@@ -229,7 +228,7 @@ def test_multiprocess_clear_and_add_are_serialized(tmp_path):
     # Hold the actual OS lock until both processes are contending for it.
     # Releasing it lets the operations run in either valid serialized order.
     lock_path = path.with_suffix(path.suffix + ".lock")
-    with _cross_process_lock(lock_path):
+    with cross_process_lock(lock_path):
         clear_process.start()
         add_process.start()
         assert clear_ready.wait(timeout=10)
@@ -269,7 +268,7 @@ def test_windows_lock_retries_transient_contention(tmp_path):
     with lock_path.open("w+b") as lock_file:
         lock_file.write(b"\0")
         lock_file.flush()
-        _lock_windows_blocking(
+        lock_windows_blocking(
             lock_file,
             locking_api=locking_api,
             retry_interval=0,
@@ -291,7 +290,7 @@ def test_windows_lock_does_not_hide_unexpected_errors(tmp_path):
         lock_file.write(b"\0")
         lock_file.flush()
         with pytest.raises(OSError, match="invalid argument"):
-            _lock_windows_blocking(
+            lock_windows_blocking(
                 lock_file,
                 locking_api=BrokenWindowsLock(),
                 retry_interval=0,
@@ -433,7 +432,7 @@ def test_set_trust_promotes_quarantined_fact(tmp_path):
     assert fact.trusted_for_recall is True
 
 
-def test_set_trust_waits_for_cross_process_lock(tmp_path):
+def test_set_trust_waits_forcross_process_lock(tmp_path):
     path = tmp_path / "trust-race.jsonl"
     LocalFactStore(path).add("review me", trust=TRUST_UNTRUSTED)
     context = multiprocessing.get_context("spawn")
@@ -443,7 +442,7 @@ def test_set_trust_waits_for_cross_process_lock(tmp_path):
         args=(str(path), ready),
     )
 
-    with _cross_process_lock(path.with_suffix(path.suffix + ".lock")):
+    with cross_process_lock(path.with_suffix(path.suffix + ".lock")):
         process.start()
         assert ready.wait(timeout=10)
         time.sleep(0.1)

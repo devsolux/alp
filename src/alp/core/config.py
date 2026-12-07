@@ -812,7 +812,21 @@ class MCPConfig:
     """MCP (Model Context Protocol) settings."""
 
     enabled: bool = True
-    servers: str = ""  # JSON list of MCP server configs
+    servers: str = ""  # JSON list of MCP server configs (inline or a file path)
+    # Who may add servers from the web UI and what they may reach:
+    # auto (local on a loopback bind, restricted otherwise), local,
+    # restricted (no commands, public HTTPS only) or off.
+    management: str = "auto"
+    # Restricted mode: hosts managed HTTP servers may connect to
+    # ("mcp.example.com", "*.example.com"). Empty = any public HTTPS host.
+    allowed_hosts: list[str] = field(default_factory=list)
+    # While `alp serve` runs, move pinned npx/uvx server packages to the
+    # newest release in the same major line once a day. Asks the npm and
+    # PyPI registries (docs/telemetry.md). Off by default.
+    auto_update: bool = False
+    # A release must be at least this many days old before ALP pins it, so a
+    # broken or compromised release can be pulled first. 0 to 365.
+    update_min_age_days: int = 3
 
 
 _MAX_EXTERNAL_JSON_BYTES = 4 * 1024 * 1024
@@ -2155,6 +2169,20 @@ max_facts = 1000              # cap on stored facts
 
 [tools.mcp]
 enabled = true
+# External MCP servers: add them on the MCP Server page, with `alp add`, or
+# list them here (inline JSON or a path to a JSON file).
+# servers = "mcp-servers.json"
+# Who may manage servers from the web UI: auto, local, restricted or off.
+# auto = local when the server listens on loopback, restricted otherwise
+# (restricted: no local commands, public HTTPS endpoints only).
+management = "auto"
+# Restricted mode only: hosts managed HTTP servers may reach.
+# allowed_hosts = ["mcp.example.com", "*.example.org"]
+# Move pinned npx/uvx server packages to the newest release in the same
+# major line once a day while `alp serve` runs (asks npm and PyPI).
+auto_update = false
+# A release must be this many days old before ALP pins it (0 to 365).
+update_min_age_days = 3
 
 # [tools.browser]
 # headless = true

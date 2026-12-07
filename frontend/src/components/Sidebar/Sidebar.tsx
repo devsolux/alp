@@ -12,6 +12,7 @@ import {
   Bot,
   ScrollText,
   Database,
+  Plug,
   SquarePen,
   Cloud,
   X,
@@ -26,9 +27,10 @@ import { cn } from '../../lib/utils';
 import { AppIcon } from '../AppIcon';
 import { Kbd } from '../ui/kbd';
 
-const PRIMARY_NAV: { path: string; icon: LucideIcon; label: string }[] = [
+export const PRIMARY_NAV: { path: string; icon: LucideIcon; label: string }[] = [
   { path: '/', icon: MessageSquare, label: 'Chat' },
   { path: '/agents', icon: Bot, label: 'Agents' },
+  { path: '/mcp-servers', icon: Plug, label: 'MCP Server' },
   { path: '/data-sources', icon: Database, label: 'Data Sources' },
   { path: '/dashboard', icon: BarChart3, label: 'Dashboard' },
   { path: '/logs', icon: ScrollText, label: 'Logs' },

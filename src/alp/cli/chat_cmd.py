@@ -33,19 +33,23 @@ def _load_mcp_tools(
 ) -> tuple[list, list]:
     """Load external MCP tools for chat the same way ``ask``/``serve`` do.
 
-    Returns ``(new_tools, clients)``; callers must keep ``clients`` alive for
-    the session and close them on exit.  Never fatal: chat keeps working with
-    its built-in tools when an MCP server is unreachable.
+    Returns ``(new_tools, resources)``; callers must keep ``resources`` (the
+    MCP runtime) alive for the session and close them on exit.  Never fatal:
+    chat keeps working with its built-in tools when an MCP server is
+    unreachable.
     """
+    runtime = None
     try:
-        from alp.mcp.loader import load_mcp_tools_from_config
+        from alp.mcp.loader import create_config_runtime
 
-        mcp_tools, mcp_clients = load_mcp_tools_from_config(
-            config.tools.mcp,
-            allowed_names=set(tool_names) if tool_names else None,
-            config_dir=config._config_dir,
+        runtime = create_config_runtime(config.tools.mcp, config_dir=config._config_dir)
+        mcp_clients = [runtime]
+        mcp_tools = runtime.config_tools(
+            allowed_names=set(tool_names) if tool_names else None
         )
     except Exception as exc:
+        if runtime is not None:
+            _close_mcp_clients([runtime])
         console.print(f"[yellow]MCP tools unavailable: {escape(str(exc))}[/yellow]")
         return [], []
 

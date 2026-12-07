@@ -198,7 +198,7 @@ alp channel list
 ```
 
 !!! warning "Channel credentials"
-    Live channel output requires channel-specific credentials. Run `alp add slack` (or the relevant provider) to set up the MCP server and credential store, then configure environment variables in your `.env` file before starting the scheduler daemon.
+    Live channel output requires channel-specific credentials. Set the channel's environment variables in your `.env` file (see [Messaging Hub](messaging-hub.md#setting-up-real-channels)) before starting the scheduler daemon.
 
 ## Customization Tips
 

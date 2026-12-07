@@ -31,11 +31,44 @@ ALP only opens a connection for something you set up or asked for:
 | Cloud speech engines: OpenAI, Deepgram, Cartesia or ElevenLabs, with the audio you dictate or the reply text read aloud | Only when you pick that engine, or **Automatic** dictation or spoken replies fall back to it, and its key is saved | Pick Whisper and Kokoro, which run on this device, or remove the key |
 | Settings voice lists: Cartesia's or ElevenLabs' voice-list endpoint with the key saved for it | When you pick that engine under Settings → Spoken Replies; answers are cached for 10 minutes. Kokoro's and OpenAI's voices are built in | Pick Kokoro or OpenAI, or remove the key |
 | Tools, connectors and channels (web search, Gmail, Slack, Telegram and the rest) | Only once you enable and configure them | Disable the tool, connector or channel |
+| External MCP servers: the URLs you enter on the MCP Server page or in `[tools.mcp] servers`, and the programs you configure there (which may connect anywhere, including `npx`/`uvx` package downloads on first start) | Config servers when a command or `alp serve` starts; managed servers when an attached agent runs or you choose **Test connection** or **Refresh tools** | Deactivate or remove the server, set `[tools.mcp] management = "off"`, or `[tools.mcp] enabled = false` ([External MCP Servers](user-guide/mcp-external-servers.md)) |
+| MCP package registries: `registry.npmjs.org` and `pypi.org/pypi/<package>/json`, asked for the release list of the npm or PyPI package an `npx`/`uvx` MCP server runs (only the package name is sent) | When `alp add` adds a template, when you run `alp add --update` or choose **Check for Updates** on the MCP Server page, and once a day while `alp serve` runs with `[tools.mcp] auto_update = true` | `alp add --offline` pins the template's tested release; the check runs only when you ask; `auto_update` is off by default ([External MCP Servers](user-guide/mcp-external-servers.md#package-updates)) |
 | CLI update notice: `https://pypi.org/pypi/alp/json` | After some commands, at most once a day | `ALP_NO_UPDATE_CHECK=1`, `CI=true`, or `[updates] auto_update = false` |
 | Desktop update check: the `desktop-latest` manifest on GitHub | At launch and every 30 minutes | Settings → Updates → Auto-update ([Desktop Auto-Update](desktop-auto-update.md)) |
 
 The update checks send an ordinary HTTPS request with no identifier, and they download nothing
 until you choose to install.
+
+### Data source connectors
+
+A connector only connects after you connect it on the **Data Sources** page or with
+`alp connect`, and then only when it syncs or an agent uses one of its tools. The mail
+connectors that sign in with an app password, Slack, Notion, Granola, Dropbox, Oura, GitHub
+notifications and Weather also make one call when you connect them, to check the credentials
+before they are saved (an IMAP sign-in or a small test request: Notion `GET /v1/users/me` and
+Dropbox `POST /2/users/get_current_account`, which read only the token's own account), on the
+Data Sources page and in `alp connect` alike. The OAuth connectors (Google, Outlook, Spotify,
+Strava) instead exchange the sign-in code for tokens at their provider. ALP keeps nothing from
+those answers except the tokens. Each one talks only to its own service:
+
+| Connector | Hosts |
+|---|---|
+| Gmail, Google Drive, Google Calendar, Google Contacts, Google Tasks | `www.googleapis.com`, `gmail.googleapis.com`, `people.googleapis.com`, `tasks.googleapis.com`; sign-in and token refresh at `accounts.google.com` and `oauth2.googleapis.com` |
+| Gmail (app password) | `imap.gmail.com` (IMAP) |
+| Outlook / Microsoft 365 | `graph.microsoft.com` (Microsoft Graph); sign-in and token refresh at `login.microsoftonline.com` |
+| Email (IMAP) | The IMAP server you enter or the one detected for your provider; never a local or private address |
+| Slack | `slack.com` |
+| Notion | `api.notion.com` |
+| Granola | `public-api.granola.ai` |
+| Dropbox | `api.dropboxapi.com`, `content.dropboxapi.com` |
+| GitHub notifications | `api.github.com` |
+| Spotify | `api.spotify.com`; sign-in and token refresh at `accounts.spotify.com` |
+| Strava | `www.strava.com` |
+| Oura | `api.ouraring.com` |
+| Weather | `api.openweathermap.org` |
+| Hacker News | `hacker-news.firebaseio.com` |
+| News / RSS | The feed URLs you add; never a local or private address |
+| Apple Notes, Apple Calendar, Apple Contacts, Apple Health, Apple Music, iMessage, Obsidian, WhatsApp | None: they read files on this Mac |
 
 The desktop app's webview can only reach the ALP server and Ollama on this machine: its content
 security policy allows `localhost` and `127.0.0.1`, and no remote host. Setup's connection

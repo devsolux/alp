@@ -13,7 +13,7 @@ from typing import Any
 import httpx
 
 from alp.connectors._stubs import BaseConnector, Document, SyncStatus
-from alp.connectors.google_auth import call_with_refresh
+from alp.connectors.google_auth import call_with_refresh, exchange_google_code
 from alp.connectors.oauth import load_tokens, resolve_google_credentials
 from alp.core.config import DEFAULT_CONFIG_DIR
 from alp.core.registry import ConnectorRegistry
@@ -68,6 +68,15 @@ class GoogleTasksConnector(BaseConnector):
     def disconnect(self) -> None:
         if self._credentials_path.exists():
             self._credentials_path.unlink()
+
+    def handle_callback(self, code: str) -> None:
+        """Exchange a Google authorization code for tokens and save them.
+
+        The code must come from a consent page that redirected to the CLI
+        callback (``http://127.0.0.1:8789/callback``); see
+        :func:`~alp.connectors.google_auth.exchange_google_code`.
+        """
+        exchange_google_code(self.connector_id, code, str(self._credentials_path))
 
     def sync(
         self, *, since: datetime | None = None, cursor: str | None = None

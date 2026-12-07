@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from alp.cli.serve import _resolve_allowed_tools, _resolve_server_cors_origins
@@ -83,12 +85,19 @@ def _repopulate_cli_registries() -> None:
     from alp.core.registry import AgentRegistry, MemoryRegistry, ToolRegistry
 
     if not AgentRegistry.keys():
+        # Reload only the modules that register agent types. Reloading the
+        # others (the manager, the executor) would replace their exception
+        # classes while other test modules still hold the old ones.
         for mod_name in list(sys.modules):
-            if mod_name.startswith("alp.agents.") and not mod_name.endswith("_stubs"):
-                try:
-                    importlib.reload(sys.modules[mod_name])
-                except Exception:
-                    pass
+            if not mod_name.startswith("alp.agents.") or mod_name.endswith("_stubs"):
+                continue
+            module = sys.modules[mod_name]
+            source = getattr(module, "__file__", None)
+            try:
+                if source and "AgentRegistry.register" in Path(source).read_text():
+                    importlib.reload(module)
+            except Exception:
+                pass
 
     if not ToolRegistry.keys():
         for mod_name in list(sys.modules):

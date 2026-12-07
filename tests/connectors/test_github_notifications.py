@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime, timedelta, timezone
 from unittest.mock import patch
 
 import pytest
@@ -75,6 +75,24 @@ def test_is_connected_no_file(tmp_path):
 
     c = GitHubNotificationsConnector(token_path=str(tmp_path / "missing.json"))
     assert c.is_connected() is False
+
+
+@pytest.mark.parametrize(
+    "since",
+    [
+        datetime(2026, 4, 1, 0, 0, tzinfo=UTC),
+        datetime(2026, 4, 1, 2, 0, tzinfo=timezone(timedelta(hours=2))),
+        datetime(2026, 4, 1, 0, 0, tzinfo=UTC).astimezone().replace(tzinfo=None),
+    ],
+)
+def test_since_is_sent_as_utc(connector, since):
+    """An aware ``since`` used to become ``...+00:00Z``, which GitHub rejects."""
+    with patch(
+        "alp.connectors.github_notifications._github_api_get", return_value=[]
+    ) as api:
+        list(connector.sync(since=since))
+
+    assert api.call_args.kwargs["params"] == {"since": "2026-04-01T00:00:00Z"}
 
 
 def test_sync_yields_documents(connector):

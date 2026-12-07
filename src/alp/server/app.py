@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import pathlib
@@ -149,6 +150,24 @@ class _NoCacheStaticFiles(StaticFiles):
         await super().__call__(scope, receive, _send_with_headers)
 
 
+def _start_mcp_auto_update(app: FastAPI):
+    """Start the daily MCP package update when ``[tools.mcp] auto_update`` is on."""
+    config = getattr(app.state, "config", None)
+    mcp_cfg = getattr(getattr(config, "tools", None), "mcp", None)
+    if mcp_cfg is None or not mcp_cfg.enabled or not mcp_cfg.auto_update:
+        return None
+    from alp.mcp.updates import McpAutoUpdater
+    from alp.server.mcp_routes import get_mcp_runtime
+
+    runtime = get_mcp_runtime(app.state)
+    if runtime is None:
+        return None
+    updater = McpAutoUpdater(runtime, config)
+    updater.start()
+    logger.info("MCP package auto-update is on (checks once a day)")
+    return updater
+
+
 def create_app(
     engine,
     model: str,
@@ -165,8 +184,8 @@ def create_app(
     speech_backend=None,
     agent_manager=None,
     agent_scheduler=None,
-    mcp_tools=None,
-    mcp_clients=None,
+    mcp_runtime=None,
+    bind_host: str | None = None,
     capability_policy=None,
     rate_limiter=None,
     audit_logger=None,
@@ -245,9 +264,13 @@ def create_app(
 
     @asynccontextmanager
     async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        updater = _start_mcp_auto_update(_app)
         try:
             yield
         finally:
+            if updater is not None:
+                # Stop it before the hooks close the MCP runtime it uses.
+                await asyncio.to_thread(updater.stop)
             for hook in shutdown_hooks:
                 await hook()
 
@@ -311,10 +334,13 @@ def create_app(
     app.state.capability_policy = capability_policy
     app.state.rate_limiter = rate_limiter
     app.state.audit_logger = audit_logger
-    app.state.mcp_tools = list(mcp_tools or [])
-    app.state._mcp_discovery_lock = threading.Lock()
-    app.state._mcp_clients_lock = threading.Lock()
-    app.state._mcp_clients = list(mcp_clients or [])
+    # One MCP runtime owns every external MCP connection of this process
+    # (config-defined and UI-managed servers). ``bind_host`` selects the
+    # management policy when the runtime is created lazily; ``None`` means the
+    # bind address is unknown and is treated as network-reachable.
+    app.state.mcp_runtime = mcp_runtime
+    app.state.mcp_bind_host = bind_host
+    app.state._mcp_runtime_lock = threading.Lock()
     app.state._managed_worker_lock = threading.Lock()
     app.state._managed_workers: set[threading.Thread] = set()
     app.state._managed_runtime_stopping = False
@@ -375,13 +401,13 @@ def create_app(
 
         # Give normal work a brief chance to finish before cancellation.
         _join_workers(timeout=_MANAGED_SHUTDOWN_GRACE_SECONDS)
-        with app.state._mcp_clients_lock:
-            mcp_clients_to_close = list(app.state._mcp_clients)
-        for client in mcp_clients_to_close:
+        with app.state._mcp_runtime_lock:
+            runtime_to_close = app.state.mcp_runtime
+        if runtime_to_close is not None:
             try:
-                client.close()
+                runtime_to_close.close()
             except Exception:
-                logger.debug("MCP client shutdown failed", exc_info=True)
+                logger.debug("MCP runtime shutdown failed", exc_info=True)
 
         # Transport closure interrupts blocked MCP reads. Drain the workers a
         # second time so shutdown does not return while they still own runtime

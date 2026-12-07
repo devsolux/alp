@@ -481,18 +481,34 @@ sends the audio you dictate, or the reply text it reads, to its provider.
 
 ### `[tools.mcp]` — MCP (Model Context Protocol)
 
-Controls the MCP server and external MCP tool provider integration. The MCP adapter supports protocol version 2025-11-25.
+Controls ALP's connections to external MCP servers. ALP speaks MCP protocol
+revisions 2025-11-25, 2025-06-18, 2025-03-26 and 2024-11-05 over stdio and
+Streamable HTTP. Most servers are added on the **MCP Server** page or with
+`alp add`; see [External MCP servers](../user-guide/mcp-external-servers.md).
 
 ```toml
 [tools.mcp]
 enabled = true
-# servers = ""  # JSON list of external MCP server configs
+# servers = "mcp-servers.json"   # inline JSON or a path to a JSON file
+management = "auto"
+# allowed_hosts = ["mcp.example.com", "*.example.org"]
+auto_update = false               # daily same-major package updates in `alp serve`
+update_min_age_days = 3           # a release must be this old before ALP pins it
 ```
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `enabled` | bool | `true` | Whether to enable the MCP adapter for exposing and consuming tools via MCP. |
-| `servers` | string | `""` | JSON-encoded list of external MCP server configuration objects. |
+| `enabled` | bool | `true` | Turns external MCP servers on. `false` disconnects config servers and turns management off. |
+| `servers` | string | `""` | Operator-defined servers: inline JSON or a path (relative to the ALP home directory) to a JSON file. They are offered to every tool-using agent and are read-only in the web UI. |
+| `management` | string | `"auto"` | Who may manage servers from the web UI. `auto` is `local` when `alp serve` listens on loopback and `restricted` otherwise. `local` allows commands (stdio) and any HTTP endpoint. `restricted` allows only public HTTPS endpoints and no commands. `off` hides management and keeps managed servers disconnected. |
+| `allowed_hosts` | list of strings | `[]` | Restricted mode only: the hosts managed HTTP servers may reach. `*.example.com` matches subdomains. When set, only these hosts are allowed. |
+| `auto_update` | bool | `false` | While `alp serve` runs, check the npm and PyPI packages of `npx`/`uvx` servers once a day and move pinned ones to the newest release in the same major line (UI-managed servers and the servers file; not inline `servers`). Contacts `registry.npmjs.org` and `pypi.org`. See [Package updates](../user-guide/mcp-external-servers.md#package-updates). |
+| `update_min_age_days` | int | `3` | How many days old a release must be before `alp add`, `alp add --update`, **Check for Updates** or `auto_update` pins it, so a broken or compromised release can be pulled first. `0` to `365`; another value logs a warning and uses `3`. |
+
+Each entry of `servers` is an object with `name`, then either `command`
+(with optional `args`, `cwd` and `env`) for a stdio server or `url` (with an
+optional `token` for a bearer token) for a Streamable HTTP server. Optional
+`include_tools` and `exclude_tools` lists filter the server's tools.
 
 ---
 
