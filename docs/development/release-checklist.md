@@ -72,8 +72,10 @@ See [Local Workflow & Releases](workflow.md#cutting-a-release).
 
 1. `make github-push GITHUB_COMMIT_MSG='chore: release <version>'`
 2. `make github-release-dry-run`, and wait for it to pass.
-3. `make github-release`: tags `v<version>`; PyPI, the docs site and the desktop edge build.
-4. `make github-release-desktop`: tags `desktop-v<version>`. The workflow publishes the release
+3. `make github-secrets-check`, and wait for it to pass. It confirms the updater key matches the
+   app's public key and that the Apple ID can log in to the notary service.
+4. `make github-release`: tags `v<version>`; PyPI, the docs site and the desktop edge build.
+5. `make github-release-desktop`: tags `desktop-v<version>`. The workflow publishes the release
    once every platform's signed update checks out, and points the `desktop-latest` channel at
    it. Then confirm the update on one machine with the previous release installed (see
    [Desktop auto-update](../desktop-auto-update.md#verifying-a-release)).

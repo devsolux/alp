@@ -93,7 +93,7 @@ GUARD_STAGED_SECRETS = \
         git-check github-check github-auth git-init git-main require-repo require-main \
         require-origin require-clean github-initial-commit github-repo-create github-remote-ssh \
         github-public github-verify github-pull github-push github-bootstrap \
-        github-release-dry-run github-release github-release-desktop
+        github-release-dry-run github-secrets-check github-release github-release-desktop
 
 help: ## List targets
 	@grep -hE '^[a-zA-Z0-9_-]+:.*## ' $(MAKEFILE_LIST) | \
@@ -518,6 +518,19 @@ github-release-dry-run: github-check require-main require-origin ## Build and va
 	fi; \
 	gh workflow run pypi-publish.yml --repo "$(GITHUB_FULL)" --ref main -f dry_run=true; \
 	echo "Started the release dry run for $$(git rev-parse --short HEAD). Watch it with: gh run watch --repo $(GITHUB_FULL)"
+
+# Repository secrets cannot be read back. release-secrets.yml signs a sample with the updater key
+# and checks it against the app's public key, and logs in to Apple's notary service, so a changed
+# secret is confirmed before a release tag. It builds and publishes nothing.
+github-secrets-check: github-check require-main require-origin ## Check the release secrets on GitHub (updater key, Apple ID) without building
+	@$(STRICT); \
+	git fetch --quiet origin main; \
+	if [ "$$(git rev-parse HEAD)" != "$$(git rev-parse refs/remotes/origin/main)" ]; then \
+		echo "error: main and origin/main differ; the check would run another commit's public key. Run: make github-push"; \
+		exit 1; \
+	fi; \
+	gh workflow run release-secrets.yml --repo "$(GITHUB_FULL)" --ref main; \
+	echo "Started the release secrets check. Watch it with: gh run watch --repo $(GITHUB_FULL)"
 
 # Tags the pushed main with <prefix><version>, the version from the manifests (make versions),
 # and pushes the tag. Refuses unless main is clean and equal to origin/main, and never moves or

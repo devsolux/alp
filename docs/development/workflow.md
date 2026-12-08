@@ -204,9 +204,11 @@ update. See [Desktop auto-update](../desktop-auto-update.md).
 2. Dry run on GitHub: `make github-release-dry-run` starts `pypi-publish.yml` with `dry_run`. It
    builds the web UI and the wheel and validates them; the only upload is to TestPyPI, and only
    when a `TEST_PYPI_API_TOKEN` secret exists.
-3. Work through the [release checklist](release-checklist.md).
-4. `make github-release` tags the pushed `main` as `v1.0.0` and pushes the tag.
-5. `make github-release-desktop` tags it as `desktop-v1.0.0`. The workflow checks that the tag
+3. Check the release secrets: `make github-secrets-check` starts `release-secrets.yml`. See
+   [Checking the secrets](#checking-the-secrets).
+4. Work through the [release checklist](release-checklist.md).
+5. `make github-release` tags the pushed `main` as `v1.0.0` and pushes the tag.
+6. `make github-release-desktop` tags it as `desktop-v1.0.0`. The workflow checks that the tag
    matches `tauri.conf.json`, builds and verifies every platform, publishes the release and
    points the `desktop-latest` update channel at it. A stable release needs the updater key
    (`TAURI_SIGNING_PRIVATE_KEY`); see [Desktop signing](#desktop-signing).
@@ -242,6 +244,27 @@ bundle. On a stable build it also checks every update signature against the publ
 `tauri.conf.json` (`frontend/src-tauri/scripts/verify-updater-signature.mjs`), so an updater
 key from another key pair fails the build before anything is published.
 [Downloads](../downloads.md#verify-a-download) shows how users check a bundle.
+
+### Checking the secrets
+
+Repository secrets cannot be read back, and edge builds never use the updater key, so a wrong
+secret would otherwise first show up in a stable release. After changing one, check it:
+
+```bash
+make github-secrets-check
+```
+
+It starts `release-secrets.yml` on the pushed `main`, which builds and publishes nothing:
+
+| Job | Passes when |
+|---|---|
+| Updater signing key | `TAURI_SIGNING_PRIVATE_KEY` and its password sign a sample, and the signature verifies against `plugins.updater.pubkey` |
+| Apple notarization login | `APPLE_ID`, `APPLE_PASSWORD` and `APPLE_TEAM_ID` log in to Apple's notary service with a read-only `notarytool history` call. With none of them set it only reports that; with the Apple ID but no `APPLE_CERTIFICATE` it warns that releases still skip notarization |
+
+Follow it with `gh run watch --repo devsolux/alp`. The Apple job runs the same
+`scripts/ci/apple-notary-preflight.sh` that `desktop.yml` runs before a notarized build, so its
+errors name the cause the same way: a regular password instead of an app-specific one, a team
+the Apple ID does not belong to, or an agreement the account holder has not accepted.
 
 ---
 

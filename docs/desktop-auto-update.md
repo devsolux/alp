@@ -137,6 +137,9 @@ npx tauri signer generate -w ~/.tauri/alp-desktop-updater.key
 2. Put the content of `~/.tauri/alp-desktop-updater.key.pub` in `plugins.updater.pubkey`.
 3. Keep a backup of the private key and its password outside GitHub. Repository secrets cannot
    be read back, and a lost key means no installed app can take another update.
+4. Push, then run `make github-secrets-check`: it signs a sample with the two secrets on GitHub
+   and verifies it against the public key (see
+   [Checking the secrets](development/workflow.md#checking-the-secrets)).
 
 To check a signed file against the key in `tauri.conf.json`:
 

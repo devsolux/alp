@@ -359,6 +359,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   updates no installed app accepts. The run also warns when `APPLE_ID`, `APPLE_PASSWORD`
   or `APPLE_TEAM_ID` is set without `APPLE_CERTIFICATE`: Apple notarizes only apps signed
   with a Developer ID certificate. See [Desktop auto-update](docs/desktop-auto-update.md).
+- **`make github-secrets-check` checks the release secrets on GitHub.** It starts the manual
+  `release-secrets.yml` workflow on the pushed `main`, which builds and publishes nothing:
+  it signs a sample with `TAURI_SIGNING_PRIVATE_KEY` and verifies it against the app's
+  public key, and logs in to Apple's notary service with `APPLE_ID`, `APPLE_PASSWORD` and
+  `APPLE_TEAM_ID`. The Apple check is now `scripts/ci/apple-notary-preflight.sh`, shared
+  with the preflight `desktop.yml` runs before a notarized build. See
+  [Checking the secrets](docs/development/workflow.md#checking-the-secrets).
 
 ### Changed
 
