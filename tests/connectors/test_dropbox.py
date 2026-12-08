@@ -73,10 +73,12 @@ def test_not_connected(connector) -> None:
 
 
 def test_auth_url(connector) -> None:
-    """auth_url() returns a Dropbox OAuth URL."""
-    url = connector.auth_url()
-    assert isinstance(url, str)
-    assert "dropbox" in url.lower()
+    """Regression: auth_url() built an OAuth URL with an empty client_id.
+
+    Dropbox has no OAuth provider in ALP; the user generates an access token
+    in the App Console, so the URL is the console.
+    """
+    assert connector.auth_url() == "https://www.dropbox.com/developers/apps"
 
 
 # ---------------------------------------------------------------------------
@@ -140,18 +142,22 @@ def test_disconnect(connector, tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Test 5 — mcp_tools returns the three expected tool specs
+# Test 5 — agent_tools: read tools only (the app has no write scope)
 # ---------------------------------------------------------------------------
 
 
-def test_mcp_tools(connector) -> None:
-    """mcp_tools() returns exactly 3 tools with the required names."""
-    tools = connector.mcp_tools()
-    names = {t.name for t in tools}
-    assert len(tools) == 3
-    assert "dropbox_search_files" in names
-    assert "dropbox_get_file" in names
-    assert "dropbox_list_recent" in names
+def test_agent_tools_and_their_writes_flags(connector, respx_mock) -> None:
+    tools = connector.agent_tools()
+
+    assert [(t.spec.name, t.writes) for t in tools] == [
+        ("dropbox_search", False),
+        ("dropbox_list_folder", False),
+        ("dropbox_read_file", False),
+        ("dropbox_upload_text", True),
+        ("dropbox_create_folder", True),
+    ]
+    # Listing the tools makes no network call.
+    assert not respx_mock.calls
 
 
 # ---------------------------------------------------------------------------
@@ -501,3 +507,582 @@ def test_handle_callback_network_error_saves_nothing(respx_mock, connector) -> N
         connector.handle_callback("sl.token")
 
     assert not Path(connector._credentials_path).exists()
+
+
+# ---------------------------------------------------------------------------
+# Size cap, streamed downloads and missing scopes
+# ---------------------------------------------------------------------------
+
+_DOWNLOAD_URL = "https://content.dropboxapi.com/2/files/download"
+
+
+@patch("alp.connectors.dropbox._dropbox_api_download")
+@patch("alp.connectors.dropbox._dropbox_api_list_folder")
+def test_large_text_files_are_indexed_by_name(mock_list, mock_download, connector):
+    """Regression: every text file was downloaded whole, however large."""
+    _with_token(connector)
+    mock_list.return_value = {
+        "entries": [
+            {
+                "name": "huge.log",
+                "path_lower": "/huge.log",
+                ".tag": "file",
+                "server_modified": "2024-03-15T10:00:00Z",
+                "size": 50 * 1024 * 1024,
+            }
+        ],
+        "has_more": False,
+        "cursor": "c",
+    }
+
+    (doc,) = list(connector.sync())
+
+    assert doc.content == "[File: huge.log]"
+    mock_download.assert_not_called()
+
+
+def test_download_reads_at_most_max_bytes(respx_mock) -> None:
+    from alp.connectors.dropbox import _dropbox_api_download
+
+    route = respx_mock.post(_DOWNLOAD_URL).respond(200, content=b"a" * 10_000)
+
+    text = _dropbox_api_download("sl.t", "/Notes/café.md", max_bytes=1000)
+
+    assert text == "a" * 1000
+    headers = route.calls[0].request.headers
+    assert headers["Authorization"] == "Bearer sl.t"
+    # ASCII-only JSON in the header, as Dropbox requires.
+    assert headers["Dropbox-API-Arg"] == '{"path": "/Notes/caf\\u00e9.md"}'
+
+
+def test_download_error_keeps_the_json_error(respx_mock) -> None:
+    import httpx
+
+    from alp.connectors.dropbox import _dropbox_api_download
+
+    respx_mock.post(_DOWNLOAD_URL).respond(
+        409, json={"error_summary": "path/not_found/..", "error": {".tag": "path"}}
+    )
+
+    with pytest.raises(httpx.HTTPStatusError) as info:
+        _dropbox_api_download("sl.t", "/missing.md")
+    assert info.value.response.json()["error_summary"] == "path/not_found/.."
+
+
+@patch("alp.connectors.dropbox._dropbox_api_list_folder")
+def test_missing_scope_names_the_permission(mock_list, connector) -> None:
+    """Regression: a 401 missing_scope said the token had expired."""
+    import httpx
+
+    from alp.connectors.oauth import ReconnectRequiredError
+
+    _with_token(connector)
+    request = httpx.Request("POST", "https://api.dropboxapi.com/2/files/list_folder")
+    response = httpx.Response(
+        401,
+        request=request,
+        json={
+            "error_summary": "missing_scope/.",
+            "error": {".tag": "missing_scope", "required_scope": "files.content.read"},
+        },
+    )
+    mock_list.side_effect = httpx.HTTPStatusError(
+        "401", request=request, response=response
+    )
+
+    with pytest.raises(ReconnectRequiredError, match="files.content.read") as info:
+        list(connector.sync())
+    assert "expired" not in str(info.value)
+
+
+# ---------------------------------------------------------------------------
+# Agent tools
+# ---------------------------------------------------------------------------
+
+
+def _tool(connector, name: str):
+    return next(t for t in connector.agent_tools() if t.spec.name == name)
+
+
+def test_search_tool(respx_mock, connector) -> None:
+    _with_token(connector)
+    route = respx_mock.post("https://api.dropboxapi.com/2/files/search_v2").respond(
+        200,
+        json={
+            "matches": [
+                {
+                    "match_type": {".tag": "filename"},
+                    "metadata": {
+                        ".tag": "metadata",
+                        "metadata": {
+                            ".tag": "file",
+                            "name": "Budget.csv",
+                            "path_display": "/Finance/Budget.csv",
+                            "path_lower": "/finance/budget.csv",
+                            "server_modified": "2026-11-01T08:00:00Z",
+                            "size": 2048,
+                        },
+                    },
+                }
+            ],
+            "has_more": False,
+        },
+    )
+
+    result = _tool(connector, "dropbox_search").execute(
+        query="budget", path="/Finance/", limit=5
+    )
+
+    assert result.success, result.content
+    assert json.loads(route.calls[0].request.content) == {
+        "query": "budget",
+        "options": {"max_results": 5, "path": "/Finance"},
+    }
+    assert json.loads(result.content) == {
+        "results": [
+            {
+                "name": "Budget.csv",
+                "path": "/Finance/Budget.csv",
+                "type": "file",
+                "size": 2048,
+                "modified": "2026-11-01T08:00:00Z",
+            }
+        ],
+        "has_more": False,
+    }
+
+
+def test_list_folder_tool_lists_one_level(respx_mock, connector) -> None:
+    _with_token(connector)
+    route = respx_mock.post("https://api.dropboxapi.com/2/files/list_folder").respond(
+        200,
+        json={
+            "entries": [
+                {".tag": "folder", "name": "Finance", "path_display": "/Finance"},
+                {".tag": "deleted", "name": "old.txt", "path_display": "/old.txt"},
+            ],
+            "has_more": True,
+            "cursor": "more-1",
+        },
+    )
+
+    result = _tool(connector, "dropbox_list_folder").execute(path="/", limit=2)
+
+    assert result.success, result.content
+    assert json.loads(route.calls[0].request.content) == {
+        "path": "",
+        "recursive": False,
+        "limit": 2,
+    }
+    assert json.loads(result.content) == {
+        "entries": [{"name": "Finance", "path": "/Finance", "type": "folder"}],
+        "cursor": "more-1",
+    }
+
+
+def test_list_folder_tool_continues_from_a_cursor(respx_mock, connector) -> None:
+    _with_token(connector)
+    route = respx_mock.post(
+        "https://api.dropboxapi.com/2/files/list_folder/continue"
+    ).respond(200, json={"entries": [], "has_more": False, "cursor": "end"})
+
+    result = _tool(connector, "dropbox_list_folder").execute(cursor="more-1")
+
+    assert result.success, result.content
+    assert json.loads(route.calls[0].request.content) == {"cursor": "more-1"}
+    assert json.loads(result.content)["cursor"] is None
+
+
+def test_read_file_tool(respx_mock, connector) -> None:
+    _with_token(connector)
+    respx_mock.post(_DOWNLOAD_URL).respond(200, content=b"# Todo\n- call Ana\n")
+
+    result = _tool(connector, "dropbox_read_file").execute(path="/Notes/todo.md")
+
+    assert result.success, result.content
+    assert result.content == "Path: /Notes/todo.md\n\n# Todo\n- call Ana\n"
+
+
+def test_read_file_tool_refuses_binary_files(respx_mock, connector) -> None:
+    _with_token(connector)
+    respx_mock.post(_DOWNLOAD_URL).respond(200, content=b"\x89PNG\r\n\x1a\n\x00\x00")
+
+    result = _tool(connector, "dropbox_read_file").execute(path="/photo.png")
+
+    assert not result.success
+    assert "not a text file" in result.content
+
+
+@pytest.mark.parametrize("path", ["", "/", "Notes/todo.md", "/bad\npath"])
+def test_read_file_tool_bad_paths(respx_mock, connector, path) -> None:
+    _with_token(connector)
+    result = _tool(connector, "dropbox_read_file").execute(path=path)
+    assert not result.success
+    assert not respx_mock.calls
+
+
+def test_read_file_tool_reports_dropbox_errors(respx_mock, connector) -> None:
+    _with_token(connector)
+    respx_mock.post(_DOWNLOAD_URL).respond(
+        409, json={"error_summary": "path/not_found/.."}
+    )
+
+    result = _tool(connector, "dropbox_read_file").execute(path="/missing.md")
+
+    assert not result.success
+    assert "path/not_found" in result.content
+
+
+def test_tool_error_never_echoes_a_400_body(respx_mock, connector) -> None:
+    _with_token(connector, "sl.secret-token")
+    respx_mock.post("https://api.dropboxapi.com/2/files/search_v2").respond(
+        400, text='Invalid "Authorization": "Bearer sl.secret-token"'
+    )
+
+    result = _tool(connector, "dropbox_search").execute(query="x")
+
+    assert not result.success
+    assert "HTTP 400" in result.content
+    assert "sl.secret-token" not in result.content
+
+
+def test_tool_with_an_expired_token_asks_to_reconnect(respx_mock, connector) -> None:
+    _with_token(connector)
+    respx_mock.post("https://api.dropboxapi.com/2/files/search_v2").respond(
+        401, json={"error": {".tag": "expired_access_token"}}
+    )
+
+    result = _tool(connector, "dropbox_search").execute(query="x")
+
+    assert not result.success
+    assert "Disconnect Dropbox and connect it again." in result.content
+
+
+# ---------------------------------------------------------------------------
+# Write tools: upload a text file, create a folder
+# ---------------------------------------------------------------------------
+
+_UPLOAD_URL = "https://content.dropboxapi.com/2/files/upload"
+_CREATE_FOLDER_URL = "https://api.dropboxapi.com/2/files/create_folder_v2"
+
+
+def _file_meta(path: str, size: int) -> dict:
+    return {
+        "name": path.rsplit("/", 1)[-1],
+        "id": "id:a4ayc_80_OEAAAAAAAAAXw",
+        "path_display": path,
+        "path_lower": path.lower(),
+        "server_modified": "2026-12-01T09:00:00Z",
+        "size": size,
+    }
+
+
+def _missing_scope_error(url: str) -> Exception:
+    import httpx
+
+    request = httpx.Request("POST", url)
+    response = httpx.Response(
+        401,
+        request=request,
+        json={
+            "error_summary": "missing_scope/..",
+            "error": {".tag": "missing_scope", "required_scope": "files.content.write"},
+        },
+    )
+    return httpx.HTTPStatusError("HTTP 401", request=request, response=response)
+
+
+def test_upload_request_adds_with_autorename(respx_mock) -> None:
+    from alp.connectors.dropbox import _dropbox_api_upload
+
+    route = respx_mock.post(_UPLOAD_URL).respond(
+        200, json=_file_meta("/Notes/todo.md", 6)
+    )
+
+    meta = _dropbox_api_upload("sl.pasted-token", "/Notes/todo.md", b"- milk")
+
+    request = route.calls[0].request
+    assert request.headers["Authorization"] == "Bearer sl.pasted-token"
+    assert request.headers["Content-Type"] == "application/octet-stream"
+    assert json.loads(request.headers["Dropbox-API-Arg"]) == {
+        "path": "/Notes/todo.md",
+        "mode": "add",
+        "autorename": True,
+    }
+    assert request.content == b"- milk"
+    assert meta["path_display"] == "/Notes/todo.md"
+
+
+def test_upload_request_overwrites_when_asked(respx_mock) -> None:
+    from alp.connectors.dropbox import _dropbox_api_upload
+
+    route = respx_mock.post(_UPLOAD_URL).respond(200, json=_file_meta("/é.md", 1))
+
+    _dropbox_api_upload("sl.pasted-token", "/é.md", b"x", overwrite=True)
+
+    header = route.calls[0].request.headers["Dropbox-API-Arg"]
+    # Dropbox wants ASCII-only JSON in the header.
+    assert header.isascii()
+    assert json.loads(header) == {
+        "path": "/é.md",
+        "mode": "overwrite",
+        "autorename": False,
+    }
+
+
+def test_create_folder_request(respx_mock) -> None:
+    from alp.connectors.dropbox import _dropbox_api_create_folder
+
+    route = respx_mock.post(_CREATE_FOLDER_URL).respond(
+        200,
+        json={"metadata": {"name": "Ideas", "path_display": "/Notes/Ideas"}},
+    )
+
+    result = _dropbox_api_create_folder("sl.pasted-token", "/Notes/Ideas")
+
+    assert json.loads(route.calls[0].request.content) == {
+        "path": "/Notes/Ideas",
+        "autorename": False,
+    }
+    assert result["metadata"]["path_display"] == "/Notes/Ideas"
+
+
+@patch("alp.connectors.dropbox._dropbox_api_upload")
+def test_upload_text_tool(mock_upload, connector) -> None:
+    _with_token(connector)
+    mock_upload.return_value = _file_meta("/Notes/todo.md", 7)
+
+    result = _tool(connector, "dropbox_upload_text").execute(
+        path="/Notes/todo.md", content="- milk\n"
+    )
+
+    assert result.success, result.content
+    mock_upload.assert_called_once_with(
+        "sl.pasted-token", "/Notes/todo.md", b"- milk\n", overwrite=False
+    )
+    assert json.loads(result.content) == {
+        "name": "todo.md",
+        "path": "/Notes/todo.md",
+        "type": "file",
+        "size": 7,
+        "modified": "2026-12-01T09:00:00Z",
+    }
+    assert result.metadata["writes"] is True
+
+
+@patch("alp.connectors.dropbox._dropbox_api_upload")
+def test_upload_text_tool_reports_an_autorenamed_file(mock_upload, connector) -> None:
+    _with_token(connector)
+    mock_upload.return_value = _file_meta("/Notes/todo (1).md", 3)
+
+    result = _tool(connector, "dropbox_upload_text").execute(
+        path="/Notes/todo.md", content="new"
+    )
+
+    assert result.success, result.content
+    body = json.loads(result.content)
+    assert body["path"] == "/Notes/todo (1).md"
+    assert "saved it as /Notes/todo (1).md" in body["note"]
+
+
+@patch("alp.connectors.dropbox._dropbox_api_upload")
+def test_upload_text_tool_overwrite(mock_upload, connector) -> None:
+    _with_token(connector)
+    mock_upload.return_value = _file_meta("/Notes/todo.md", 3)
+
+    result = _tool(connector, "dropbox_upload_text").execute(
+        path="/Notes/todo.md", content="new", overwrite=True
+    )
+
+    assert result.success, result.content
+    assert mock_upload.call_args.kwargs == {"overwrite": True}
+    assert "note" not in json.loads(result.content)
+
+
+@patch("alp.connectors.dropbox._dropbox_api_upload")
+def test_upload_text_tool_caps_content_at_one_mib(mock_upload, connector) -> None:
+    _with_token(connector)
+    mock_upload.return_value = _file_meta("/big.txt", 1024 * 1024)
+
+    # Exactly 1 MiB once encoded is accepted; one byte more is refused, and
+    # the cap counts UTF-8 bytes, not characters.
+    assert (
+        _tool(connector, "dropbox_upload_text")
+        .execute(path="/big.txt", content="a" * (1024 * 1024))
+        .success
+    )
+    for content in ("a" * (1024 * 1024 + 1), "é" * (512 * 1024 + 1)):
+        result = _tool(connector, "dropbox_upload_text").execute(
+            path="/big.txt", content=content
+        )
+        assert not result.success
+        assert "1 MiB" in result.content
+    assert mock_upload.call_count == 1
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "",
+        "/",
+        "Notes/todo.md",
+        "/Notes/",
+        "/Notes/../secrets.txt",
+        "/../todo.md",
+        "/Notes/./todo.md",
+        "/Notes//todo.md",
+        "/bad\npath.md",
+        "id:a4ayc_80_OEAAAAAAAAAXw",
+    ],
+)
+@patch("alp.connectors.dropbox._dropbox_api_upload")
+def test_upload_text_tool_refuses_bad_paths(mock_upload, connector, path) -> None:
+    _with_token(connector)
+
+    result = _tool(connector, "dropbox_upload_text").execute(path=path, content="x")
+
+    assert not result.success
+    mock_upload.assert_not_called()
+
+
+@pytest.mark.parametrize("content", [None, 5, ["x"]])
+@patch("alp.connectors.dropbox._dropbox_api_upload")
+def test_upload_text_tool_needs_string_content(mock_upload, connector, content):
+    _with_token(connector)
+
+    result = _tool(connector, "dropbox_upload_text").execute(
+        path="/a.txt", content=content
+    )
+
+    assert not result.success
+    assert "'content' must be a string" in result.content
+    mock_upload.assert_not_called()
+
+
+@patch("alp.connectors.dropbox._dropbox_api_upload")
+def test_upload_text_tool_without_write_permission(mock_upload, connector) -> None:
+    _with_token(connector)
+    mock_upload.side_effect = _missing_scope_error(_UPLOAD_URL)
+
+    result = _tool(connector, "dropbox_upload_text").execute(
+        path="/Notes/todo.md", content="x"
+    )
+
+    assert not result.success
+    assert "missing_scope" in result.content
+    assert "files.content.write" in result.content
+    assert "Permissions tab" in result.content
+    assert "generate a new access token" in result.content
+    # A tool error, not a broken connection: sync keeps working with the token.
+    assert "tool failed" not in result.content
+
+
+@patch("alp.connectors.dropbox._dropbox_api_upload")
+def test_upload_text_tool_with_an_expired_token_asks_to_reconnect(
+    mock_upload, connector
+) -> None:
+    import httpx
+
+    _with_token(connector)
+    request = httpx.Request("POST", _UPLOAD_URL)
+    mock_upload.side_effect = httpx.HTTPStatusError(
+        "HTTP 401",
+        request=request,
+        response=httpx.Response(
+            401, request=request, json={"error": {".tag": "expired_access_token"}}
+        ),
+    )
+
+    result = _tool(connector, "dropbox_upload_text").execute(path="/a.txt", content="x")
+
+    assert not result.success
+    assert "Disconnect Dropbox and connect it again." in result.content
+
+
+@pytest.mark.parametrize("status", [403, 429])
+@patch("alp.connectors.dropbox._dropbox_api_upload")
+def test_upload_text_tool_reports_403_and_429(mock_upload, connector, status) -> None:
+    _with_token(connector)
+    mock_upload.side_effect = _status_error(status)
+
+    result = _tool(connector, "dropbox_upload_text").execute(path="/a.txt", content="x")
+
+    assert not result.success
+    assert f"HTTP {status}" in result.content
+
+
+@patch("alp.connectors.dropbox._dropbox_api_create_folder")
+def test_create_folder_tool(mock_create, connector) -> None:
+    _with_token(connector)
+    mock_create.return_value = {
+        "metadata": {
+            "name": "Ideas",
+            "id": "id:a4ayc_80_OEAAAAAAAAAYa",
+            "path_display": "/Notes/Ideas",
+            "path_lower": "/notes/ideas",
+        }
+    }
+
+    result = _tool(connector, "dropbox_create_folder").execute(path="/Notes/Ideas/")
+
+    assert result.success, result.content
+    mock_create.assert_called_once_with("sl.pasted-token", "/Notes/Ideas")
+    assert json.loads(result.content) == {
+        "name": "Ideas",
+        "path": "/Notes/Ideas",
+        "type": "folder",
+    }
+
+
+@pytest.mark.parametrize("path", ["", "/", "Ideas", "/Notes/../Ideas", "/a/./b"])
+@patch("alp.connectors.dropbox._dropbox_api_create_folder")
+def test_create_folder_tool_refuses_bad_paths(mock_create, connector, path) -> None:
+    _with_token(connector)
+
+    result = _tool(connector, "dropbox_create_folder").execute(path=path)
+
+    assert not result.success
+    mock_create.assert_not_called()
+
+
+def test_create_folder_tool_reports_a_taken_name(respx_mock, connector) -> None:
+    _with_token(connector)
+    respx_mock.post(_CREATE_FOLDER_URL).respond(
+        409,
+        json={
+            "error_summary": "path/conflict/folder/..",
+            "error": {
+                ".tag": "path",
+                "path": {".tag": "conflict", "conflict": {".tag": "folder"}},
+            },
+        },
+    )
+
+    result = _tool(connector, "dropbox_create_folder").execute(path="/Notes")
+
+    assert not result.success
+    assert "path/conflict/folder" in result.content
+
+
+@patch("alp.connectors.dropbox._dropbox_api_create_folder")
+def test_create_folder_tool_without_write_permission(mock_create, connector) -> None:
+    _with_token(connector)
+    mock_create.side_effect = _missing_scope_error(_CREATE_FOLDER_URL)
+
+    result = _tool(connector, "dropbox_create_folder").execute(path="/Notes/Ideas")
+
+    assert not result.success
+    assert "missing_scope" in result.content
+    assert "files.content.write" in result.content
+
+
+def test_write_tools_never_call_delete_move_or_share_endpoints(connector) -> None:
+    import inspect
+
+    from alp.connectors import dropbox
+
+    source = inspect.getsource(dropbox)
+    for endpoint in ("files/delete", "files/permanently_delete", "files/move"):
+        assert endpoint not in source
+    assert "files/copy" not in source
+    assert "sharing/" not in source

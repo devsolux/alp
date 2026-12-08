@@ -33,11 +33,11 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from alp.connectors._folder_settings import (
     folder_settings_path,
@@ -47,8 +47,17 @@ from alp.connectors._folder_settings import (
     validate_folder,
 )
 from alp.connectors._stubs import BaseConnector, Document, SyncStatus, to_utc
+from alp.connectors.agent_tools import (
+    ConnectorTool,
+    ConnectorToolError,
+    bounded_int,
+    optional_str,
+    require_str,
+)
 from alp.core.registry import ConnectorRegistry
-from alp.tools._stubs import ToolSpec
+
+if TYPE_CHECKING:
+    from alp.tools._stubs import BaseTool
 
 logger = logging.getLogger(__name__)
 
@@ -227,6 +236,29 @@ def _parse_messages(raw: str) -> list[_Message]:
     return messages
 
 
+def _message_json(message: _Message) -> dict[str, str]:
+    """A message for a tool result, with the time the export shows."""
+    return {
+        "time": (
+            message.wall_time.strftime("%Y-%m-%d %H:%M")
+            if message.wall_time
+            else message.stamp
+        ),
+        "sender": message.sender,
+        "text": message.text,
+    }
+
+
+def _date_param(params: Mapping[str, Any], key: str) -> date | None:
+    value = optional_str(params, key, max_len=40)
+    if value is None:
+        return None
+    try:
+        return date.fromisoformat(value[:10])
+    except ValueError:
+        raise ConnectorToolError(f"'{key}' must be a date like 2026-01-31.") from None
+
+
 # ---------------------------------------------------------------------------
 # WhatsAppConnector
 # ---------------------------------------------------------------------------
@@ -352,62 +384,206 @@ class WhatsAppConnector(BaseConnector):
         )
 
     # ------------------------------------------------------------------
-    # MCP tools
+    # Agent tools (read only: the exports are files on this computer)
     # ------------------------------------------------------------------
 
-    def mcp_tools(self) -> list[ToolSpec]:
-        """Expose two MCP tool specs for real-time WhatsApp queries."""
-        return [
-            ToolSpec(
-                name="whatsapp_search_messages",
-                description=(
-                    "Search WhatsApp messages by keyword or sender name. "
-                    "Returns matching messages with sender and timestamp."
-                ),
-                parameters={
-                    "type": "object",
-                    "properties": {
-                        "query": {
-                            "type": "string",
-                            "description": "Search query string",
-                        },
-                        "max_results": {
-                            "type": "integer",
-                            "description": "Maximum number of messages to return",
-                            "default": 20,
-                        },
-                    },
-                    "required": ["query"],
-                },
-                category="knowledge",
+    def agent_tools(self) -> list[BaseTool]:
+        """Search and read the chat exports. No file is read here."""
+
+        def tool(
+            name: str,
+            description: str,
+            handler: Any,
+            properties: dict[str, Any] | None = None,
+            required: tuple[str, ...] = (),
+        ) -> ConnectorTool:
+            parameters: dict[str, Any] = {
+                "type": "object",
+                "properties": properties or {},
+                "additionalProperties": False,
+            }
+            if required:
+                parameters["required"] = list(required)
+            return ConnectorTool(
+                connector_id=self.connector_id,
+                connector_name=self.display_name,
+                name=name,
+                description=description,
+                handler=handler,
+                parameters=parameters,
+            )
+
+        chat = {
+            "type": "string",
+            "description": (
+                "Chat name as whatsapp_list_chats returns it (the export file "
+                "name without .txt); a unique part of it is enough."
             ),
-            ToolSpec(
-                name="whatsapp_get_chat",
-                description=(
-                    "Retrieve the full message history for a specific WhatsApp chat "
-                    "by chat name (the export filename without the .txt extension)."
-                ),
-                parameters={
-                    "type": "object",
-                    "properties": {
-                        "chat_name": {
-                            "type": "string",
-                            "description": (
-                                "Name of the chat (matches the .txt filename, "
-                                "e.g. 'WhatsApp Chat with Alice')"
-                            ),
-                        },
-                        "max_results": {
-                            "type": "integer",
-                            "description": "Maximum number of messages to return",
-                            "default": 50,
-                        },
+        }
+        return [
+            tool(
+                "whatsapp_list_chats",
+                "List the exported WhatsApp chats with their message counts, "
+                "participants and first and last message times.",
+                self._tool_list_chats,
+            ),
+            tool(
+                "whatsapp_search_messages",
+                "Search the exported WhatsApp messages for text (case-insensitive), "
+                "newest first, optionally in one chat, from one sender or "
+                "between dates. Times are as the export shows them.",
+                self._tool_search_messages,
+                {
+                    "query": {"type": "string", "description": "Text to find."},
+                    "chat": chat,
+                    "sender": {
+                        "type": "string",
+                        "description": "Only messages whose sender name contains this.",
                     },
-                    "required": ["chat_name"],
+                    "since": {
+                        "type": "string",
+                        "description": "On or after this date (YYYY-MM-DD).",
+                    },
+                    "until": {
+                        "type": "string",
+                        "description": "On or before this date (YYYY-MM-DD).",
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "description": "Maximum messages (default 20, at most 100).",
+                    },
                 },
-                category="knowledge",
+                ("query",),
+            ),
+            tool(
+                "whatsapp_read_chat",
+                "Read the most recent messages of one exported WhatsApp chat, "
+                "oldest first.",
+                self._tool_read_chat,
+                {
+                    "chat": chat,
+                    "before": {
+                        "type": "string",
+                        "description": (
+                            "Only messages before this date (YYYY-MM-DD), to "
+                            "page back through a long chat."
+                        ),
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "description": "Maximum messages (default 50, at most 300).",
+                    },
+                },
+                ("chat",),
             ),
         ]
+
+    def _export_files(self) -> list[Path]:
+        if self._export_path is None or not self._export_path.is_dir():
+            raise ConnectorToolError(
+                "The WhatsApp export folder is not set or no longer exists."
+            )
+        return sorted(self._export_path.glob("*.txt"))
+
+    def _find_chat(self, name: str) -> Path:
+        """Return the export whose name is *name*, or the one that contains it."""
+        files = self._export_files()
+        wanted = name.casefold().removesuffix(".txt")
+        exact = [path for path in files if path.stem.casefold() == wanted]
+        if exact:
+            return exact[0]
+        partial = [path for path in files if wanted in path.stem.casefold()]
+        if len(partial) == 1:
+            return partial[0]
+        if partial:
+            names = ", ".join(path.stem for path in partial[:20])
+            raise ConnectorToolError(
+                f"{len(partial)} chats match {name!r}: {names}. Use the full name."
+            )
+        names = ", ".join(path.stem for path in files[:50]) or "none"
+        raise ConnectorToolError(f"No chat matches {name!r}. Chats: {names}.")
+
+    @staticmethod
+    def _read_export(path: Path) -> list[_Message]:
+        try:
+            raw = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            raise ConnectorToolError(
+                f"Could not read the chat {path.stem!r}."
+            ) from None
+        return _parse_messages(raw)
+
+    def _tool_list_chats(self, **_params: Any) -> dict[str, Any]:
+        chats = []
+        for path in self._export_files():
+            messages = self._read_export(path)
+            stamped = [m.wall_time for m in messages if m.wall_time is not None]
+            chats.append(
+                {
+                    "chat": path.stem,
+                    "messages": len(messages),
+                    "participants": sorted({m.sender for m in messages}),
+                    "first": min(stamped).strftime("%Y-%m-%d %H:%M")
+                    if stamped
+                    else None,
+                    "last": max(stamped).strftime("%Y-%m-%d %H:%M")
+                    if stamped
+                    else None,
+                }
+            )
+        return {"chats": chats}
+
+    def _tool_search_messages(self, **params: Any) -> dict[str, Any]:
+        query = require_str(params, "query", max_len=500).casefold()
+        chat = optional_str(params, "chat", max_len=500)
+        sender = (optional_str(params, "sender", max_len=200) or "").casefold()
+        since = _date_param(params, "since")
+        until = _date_param(params, "until")
+        limit = bounded_int(params, "limit", default=20, low=1, high=100)
+
+        files = [self._find_chat(chat)] if chat else self._export_files()
+        found: list[tuple[str, _Message]] = []
+        for path in files:
+            for message in self._read_export(path):
+                if query not in message.text.casefold() and query not in (
+                    message.sender.casefold()
+                ):
+                    continue
+                if sender and sender not in message.sender.casefold():
+                    continue
+                day = message.wall_time.date() if message.wall_time else None
+                if (since or until) and day is None:
+                    continue
+                if since and day < since or until and day > until:
+                    continue
+                found.append((path.stem, message))
+        # Newest first; a message with an unreadable time sorts last.
+        found.sort(key=lambda item: item[1].wall_time or datetime.min, reverse=True)
+        return {
+            "total_matches": len(found),
+            "messages": [
+                {"chat": name, **_message_json(message)}
+                for name, message in found[:limit]
+            ],
+        }
+
+    def _tool_read_chat(self, **params: Any) -> dict[str, Any]:
+        path = self._find_chat(require_str(params, "chat", max_len=500))
+        before = _date_param(params, "before")
+        limit = bounded_int(params, "limit", default=50, low=1, high=300)
+        messages = self._read_export(path)
+        if before is not None:
+            messages = [
+                m
+                for m in messages
+                if m.wall_time is not None and m.wall_time.date() < before
+            ]
+        recent = messages[-limit:]
+        return {
+            "chat": path.stem,
+            "total_messages": len(messages),
+            "messages": [_message_json(message) for message in recent],
+        }
 
     # ------------------------------------------------------------------
     # Internal helpers

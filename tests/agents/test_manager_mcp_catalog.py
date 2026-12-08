@@ -170,29 +170,33 @@ def test_archiving_an_agent_drops_its_grants(manager, archive):
     agent = manager.create_agent("A", "simple")
     other = manager.create_agent("B", "simple")
     _server(manager)
-    manager.upsert_mcp_binding(agent["id"], "s1")
+    manager.upsert_mcp_binding(agent["id"], "s1", active=False)
     manager.upsert_mcp_binding(other["id"], "s1")
+    assert manager.mcp_grant_state(other["id"], "s1") is not None
     if archive == "delete_agent":
         manager.delete_agent(agent["id"])
     else:
         manager.update_agent(agent["id"], status="archived")
-    assert manager.list_mcp_bindings(agent_id=agent["id"]) == []
+    assert manager.mcp_grant_state(agent["id"], "s1") is None
     assert manager.get_mcp_binding(other["id"], "s1") is not None
-    # An archived agent cannot be given access again.
+    # An archived agent's settings cannot change.
     with pytest.raises(McpConflict) as excinfo:
         manager.upsert_mcp_binding(agent["id"], "s1")
     assert _code(excinfo) == "agent_archived"
-    # Resuming does not bring access back; it must be attached again.
+    # A resumed agent keeps the server it turned off.
     manager.resume_agent(agent["id"])
     assert manager.mcp_grant_state(agent["id"], "s1") is None
-    manager.upsert_mcp_binding(agent["id"], "s1")
+    manager.upsert_mcp_binding(agent["id"], "s1", active=True)
     assert manager.mcp_grant_state(agent["id"], "s1") is not None
 
 
 def test_grant_state_requires_every_condition(manager):
     agent = manager.create_agent("A", "simple")
     _server(manager)
-    assert manager.mcp_grant_state(agent["id"], "s1") is None
+    # Every active server is granted by default, with every tool.
+    default = manager.mcp_grant_state(agent["id"], "s1")
+    assert default["id"] == "s1"
+    assert default["tool_selection"] is None
     manager.upsert_mcp_binding(agent["id"], "s1", tool_selection=["echo"])
     grant = manager.mcp_grant_state(agent["id"], "s1")
     assert grant["id"] == "s1"

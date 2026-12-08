@@ -2,23 +2,34 @@
 
 Uses OAuth2 tokens stored locally. Requires user-read-recently-played scope.
 Spotify access tokens expire after one hour: a 401 refreshes the token once
-with the stored refresh token and retries.
+with the stored refresh token and retries. Agents get one read tool, the
+recently played tracks; that scope allows nothing else (no top items, no
+playback state or control).
 """
 
 from __future__ import annotations
 
 import json
 from collections.abc import Iterator
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx
 
-from alp.connectors._stubs import BaseConnector, Document, SyncStatus
+from alp.connectors._stubs import BaseConnector, Document, SyncStatus, to_utc
+from alp.connectors.agent_tools import (
+    ConnectorTool,
+    ConnectorToolError,
+    bounded_int,
+    optional_str,
+)
 from alp.connectors.oauth import call_with_token_refresh, stored_token
 from alp.core.config import DEFAULT_CONFIG_DIR
 from alp.core.registry import ConnectorRegistry
+
+if TYPE_CHECKING:
+    from alp.tools._stubs import BaseTool
 
 _SPOTIFY_API_BASE = "https://api.spotify.com/v1"
 _SPOTIFY_TOKEN_URL = "https://accounts.spotify.com/api/token"
@@ -37,6 +48,25 @@ def _spotify_api_get(
     )
     resp.raise_for_status()
     return resp.json()
+
+
+def _played_at(value: object) -> datetime | None:
+    """Parse a ``played_at`` such as ``2026-04-01T08:30:00.123Z`` as aware UTC."""
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed.astimezone(UTC) if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+
+def _artists(track: dict[str, Any]) -> str:
+    return ", ".join(
+        str(artist.get("name", ""))
+        for artist in track.get("artists") or []
+        if isinstance(artist, dict) and artist.get("name")
+    )
 
 
 def _spotify_refresh_token(
@@ -130,16 +160,12 @@ class SpotifyConnector(BaseConnector):
             params={"limit": "50", "after": str(after_ms)},
         )
 
-        for item in data.get("items", []):
-            track = item.get("track", {})
+        for item in data.get("items") or []:
+            track = item.get("track") if isinstance(item, dict) else None
+            if not isinstance(track, dict):
+                continue  # A removed track comes back as null.
             played_at = item.get("played_at", "")
-            artists = ", ".join(a["name"] for a in track.get("artists", []))
-
-            ts = (
-                datetime.fromisoformat(played_at.replace("Z", "+00:00"))
-                if played_at
-                else datetime.now()
-            )
+            artists = _artists(track)
 
             yield Document(
                 doc_id=f"spotify-{track.get('id', '')}-{played_at}",
@@ -148,17 +174,85 @@ class SpotifyConnector(BaseConnector):
                 content=json.dumps(item),
                 title=f"{track.get('name', 'Unknown')} — {artists}",
                 author=artists,
-                timestamp=ts,
-                url=track.get("external_urls", {}).get("spotify", ""),
+                timestamp=_played_at(played_at) or datetime.now(UTC),
+                url=(track.get("external_urls") or {}).get("spotify", ""),
                 metadata={
                     "track_name": track.get("name", ""),
-                    "album": track.get("album", {}).get("name", ""),
+                    "album": (track.get("album") or {}).get("name", ""),
                     "duration_ms": track.get("duration_ms", 0),
                 },
             )
 
         self._status.state = "idle"
-        self._status.last_sync = datetime.now()
+        self._status.last_sync = datetime.now(UTC)
 
     def sync_status(self) -> SyncStatus:
         return self._status
+
+    # ------------------------------------------------------------------
+    # Agent tools (user-read-recently-played allows only this read)
+    # ------------------------------------------------------------------
+
+    def agent_tools(self) -> list[BaseTool]:
+        return [
+            ConnectorTool(
+                connector_id=self.connector_id,
+                connector_name=self.display_name,
+                name="spotify_recently_played",
+                description=(
+                    "List the tracks the user played most recently on Spotify, "
+                    "newest first: when, track, artists, album, length and link. "
+                    "Spotify keeps only the last 50 plays."
+                ),
+                handler=self._tool_recently_played,
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "limit": {
+                            "type": "integer",
+                            "description": "Maximum tracks (default 20, at most 50).",
+                        },
+                        "before": {
+                            "type": "string",
+                            "description": (
+                                "Only plays before this ISO 8601 time, to page "
+                                "back from the oldest play of a previous call."
+                            ),
+                        },
+                    },
+                    "additionalProperties": False,
+                },
+            )
+        ]
+
+    def _tool_recently_played(self, **params: Any) -> dict[str, Any]:
+        limit = bounded_int(params, "limit", default=20, low=1, high=50)
+        query = {"limit": str(limit)}
+        before = optional_str(params, "before", max_len=60)
+        if before is not None:
+            try:
+                moment = datetime.fromisoformat(before.replace("Z", "+00:00"))
+            except ValueError:
+                raise ConnectorToolError(
+                    "'before' must be an ISO 8601 time like 2026-04-01T08:30:00Z."
+                ) from None
+            # A time without a zone is the user's local time.
+            query["before"] = str(int(to_utc(moment).timestamp() * 1000))
+        data = self._api_get("me/player/recently-played", params=query)
+        plays = []
+        for item in data.get("items") or []:
+            track = item.get("track") if isinstance(item, dict) else None
+            if not isinstance(track, dict):
+                continue
+            played = _played_at(item.get("played_at"))
+            plays.append(
+                {
+                    "played_at": played.isoformat() if played else None,
+                    "track": track.get("name", ""),
+                    "artists": _artists(track),
+                    "album": (track.get("album") or {}).get("name", ""),
+                    "duration_ms": track.get("duration_ms"),
+                    "url": (track.get("external_urls") or {}).get("spotify"),
+                }
+            )
+        return {"plays": plays}

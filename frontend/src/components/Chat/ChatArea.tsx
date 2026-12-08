@@ -15,11 +15,12 @@ import { cn } from '../../lib/utils';
 import { AppIcon } from '../AppIcon';
 import { Kbd } from '../ui/kbd';
 
-const SOURCES_BANNER_KEY = 'alp-sources-banner-dismissed';
+// The stored key keeps its original name, so a dismissed banner stays dismissed.
+const CONNECTORS_BANNER_KEY = 'alp-sources-banner-dismissed';
 
 function readBannerDismissed(): boolean {
   try {
-    return localStorage.getItem(SOURCES_BANNER_KEY) === '1';
+    return localStorage.getItem(CONNECTORS_BANNER_KEY) === '1';
   } catch {
     return false;
   }
@@ -109,13 +110,13 @@ export function ChatArea() {
   }, [activeId, messages, streamState.isStreaming, isCurrentChatStreaming, voiceOutputEnabled, voiceAutoplay]);
   const currentStreamContent = isCurrentChatStreaming ? streamState.content : '';
 
-  // Check if any data sources are connected
-  const [hasConnectedSources, setHasConnectedSources] = useState<boolean | null>(null);
+  // Check if any connectors are connected
+  const [hasConnectedConnectors, setHasConnectedConnectors] = useState<boolean | null>(null);
   const [bannerDismissed, setBannerDismissed] = useState(readBannerDismissed);
   const dismissBanner = () => {
     setBannerDismissed(true);
     try {
-      localStorage.setItem(SOURCES_BANNER_KEY, '1');
+      localStorage.setItem(CONNECTORS_BANNER_KEY, '1');
     } catch {
       // Storage unavailable: the banner stays hidden for this session.
     }
@@ -140,8 +141,8 @@ export function ChatArea() {
 
   useEffect(() => {
     listConnectors()
-      .then((list) => setHasConnectedSources(list.some((c) => c.connected)))
-      .catch(() => setHasConnectedSources(null));
+      .then((list) => setHasConnectedConnectors(list.some((c) => c.connected)))
+      .catch(() => setHasConnectedConnectors(null));
   }, []);
 
   useEffect(() => {
@@ -219,8 +220,8 @@ export function ChatArea() {
         </button>
       </header>
 
-      {/* Data sources banner */}
-      {hasConnectedSources === false && !bannerDismissed && !isEmpty && (
+      {/* Connectors banner */}
+      {hasConnectedConnectors === false && !bannerDismissed && !isEmpty && (
         <div className="mx-auto mt-3 flex w-full max-w-[var(--chat-max-width)] shrink-0 px-4">
           <div className="flex w-full items-center gap-3 rounded-lg border border-line bg-fill-1 px-3 py-2.5 text-sm">
             <Database size={16} className="shrink-0 text-tint" aria-hidden="true" />
@@ -229,7 +230,7 @@ export function ChatArea() {
             </span>
             <button
               type="button"
-              onClick={() => navigate('/data-sources')}
+              onClick={() => navigate('/connectors')}
               className="shrink-0 rounded-md bg-tint px-3 py-1 text-callout font-medium text-on-tint hover:bg-tint-hover"
             >
               {t('Connect')}
@@ -277,19 +278,19 @@ export function ChatArea() {
             </button>
 
             <div className="flex flex-wrap justify-center gap-2">
-              {hasConnectedSources !== true && (
+              {hasConnectedConnectors !== true && (
                 <button
                   type="button"
-                  onClick={() => navigate('/data-sources')}
+                  onClick={() => navigate('/connectors')}
                   className="inline-flex items-center gap-2 rounded-lg border border-line px-3.5 py-2 text-sm text-fg-2 transition-colors hover:bg-fill-1 hover:text-fg"
                 >
                   <Database size={15} className="text-fg-3" aria-hidden="true" />
-                  {t('Connect Data Sources')}
+                  {t('Set Up Connectors')}
                 </button>
               )}
               <button
                 type="button"
-                onClick={() => { navigate('/data-sources'); setTimeout(() => window.dispatchEvent(new CustomEvent('switch-tab', { detail: 'messaging' })), 100); }}
+                onClick={() => { navigate('/connectors'); setTimeout(() => window.dispatchEvent(new CustomEvent('switch-tab', { detail: 'messaging' })), 100); }}
                 className="inline-flex items-center gap-2 rounded-lg border border-line px-3.5 py-2 text-sm text-fg-2 transition-colors hover:bg-fill-1 hover:text-fg"
               >
                 <MessageSquare size={15} className="text-fg-3" aria-hidden="true" />

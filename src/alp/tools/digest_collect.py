@@ -202,7 +202,8 @@ def _format_google_tasks(doc: Document) -> str:
 def _format_slack(doc: Document) -> str:
     """Format a Slack message document."""
     author = doc.author or "Unknown"
-    channel = doc.metadata.get("channel", "")
+    # The connector sets the channel name on the document, not in metadata.
+    channel = doc.channel or ""
     ago = _time_ago(doc.timestamp)
     snippet = doc.content[:150].replace("\n", " ").strip()
     content_preview = snippet if doc.content else ""
@@ -294,12 +295,14 @@ def _format_apple_music(doc: Document) -> str:
 
 def _format_weather(doc: Document) -> str:
     """Format a weather document."""
-    data = _parse_content_json(doc)
     if doc.doc_type == "current":
-        temp = data.get("temp_f", "?")
-        cond = data.get("conditions", "?")
-        humidity = data.get("humidity", "?")
-        return f"[weather] Current: {temp}°F, {cond}, humidity {humidity}%"
+        # The connector keeps the readings in metadata; its content is text.
+        temp = doc.metadata.get("temp")
+        cond = doc.metadata.get("conditions") or "?"
+        humidity = doc.metadata.get("humidity")
+        temp_text = "?" if temp is None else f"{temp}"
+        humidity_text = "?" if humidity is None else f"{humidity}"
+        return f"[weather] Current: {temp_text}°F, {cond}, humidity {humidity_text}%"
     if doc.doc_type == "forecast":
         return f"[weather] Forecast: {doc.content[:200]}"
     return f"[weather] {doc.title}"

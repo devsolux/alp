@@ -18,7 +18,7 @@ desktop webview.
 | Path | Contents |
 |---|---|
 | `src/main.tsx`, `src/App.tsx` | Bootstrap, routing, first-run gating (`isTauri()`) |
-| `src/pages/` | Route pages: Chat, Agents, Dashboard, Data sources and others |
+| `src/pages/` | Route pages: Chat, Agents, Dashboard, Connectors and others |
 | `src/components/` | Feature components (`Chat/`, `Dashboard/`, `Sidebar/`, `setup/`), the command palette, modals |
 | `src/components/ui/` | Base UI primitives in shadcn style (button, dialog, input, select, tooltip, sonner). Reuse them before writing new ones |
 | `src/lib/api.ts` | The single client for the ALP server (auth headers, endpoints) and Tauri `invoke()` wrappers |

@@ -41,7 +41,7 @@
     ],
     "category": "Utility",
     "shortDescription": "Local-first AI agents on your own hardware",
-    "longDescription": "ALP runs agents on your own hardware and calls a cloud model only when you configure one. The desktop app brings chat, agents and data sources together with energy, cost and trace views in one native window, and starts the local server for you.",
+    "longDescription": "ALP runs agents on your own hardware and calls a cloud model only when you configure one. The desktop app brings chat, agents and connectors together with energy, cost and trace views in one native window, and starts the local server for you.",
     "macOS": {
       "entitlements": "Entitlements.plist",
       "minimumSystemVersion": "10.15",

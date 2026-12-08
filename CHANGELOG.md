@@ -39,18 +39,81 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   See [API server](docs/deployment/api-server.md).
 - Kokoro voices `ff_siwis`, `if_sara`, `im_nicola`, `ef_dora`, `em_alex`, `pf_dora`, `pm_alex`,
   `hf_alpha` and `hm_omega`, and the OpenAI voices `ash`, `coral` and `sage`.
-- **MCP Server page.** A new sidebar item above Data Sources manages external MCP servers:
+- **Agents use your connectors.** Every tool-using managed agent gets the live tools of every
+  connected connector, to read and change data in the service itself (create a reminder,
+  draft an email, update a spreadsheet, append to a note), plus `connectors_search` over
+  everything the connectors synced. Each tool says whether it only reads or changes data,
+  and requires the `tool:invoke` capability. No connector tool sends a message to other
+  people: agents create drafts. An agent's **Connectors** tab lists the tools and turns them
+  off for that agent (agent config `connector_tools = false`).
+- **Google agent tools.** Every connected Google source gives agents the live tools of its
+  Google Workspace MCP server, read from the server at most every 5 minutes and named
+  `gmail_*`, `gdrive_*`, `gcalendar_*`, `gtasks_*`, `gpeople_*`, `gchat_*`, `gdocs_*`,
+  `gsheets_*` and `gslides_*`. Tools that send, reply to, forward or share are never offered,
+  nor Gmail's `create_filter`.
+- **Google Chat connector.** Indexes the messages of your Chat spaces, group chats and direct
+  messages through Google's Chat MCP server, all history on the first sync and new messages
+  after that.
+- **Google Docs, Google Sheets and Google Slides connectors.** They give agents those
+  products' tools and sync nothing; Google Drive already indexes their text. The Connectors
+  page shows such tools-only connectors without **Sync**, and
+  `POST /v1/connectors/{id}/sync` answers `400` for them.
+- **Apple Reminders connector.** Indexes every reminder, open and completed, of every list.
+  Agents can list lists, search, create and update reminders, and complete or reopen them.
+- **Apple Mail connector.** Indexes the Inbox and Sent mailboxes of every account in Mail
+  (the first sync covers 90 days). Agents can search and read mail, save drafts and mark
+  messages read or flagged; ALP never sends mail.
+- **iCloud Drive connector.** Indexes the text, Markdown, CSV, PDF and Word files that are
+  downloaded to this Mac and skips the ones only in iCloud. Agents can list, search and read
+  files and write text files inside iCloud Drive, replacing a file only when they ask to.
+- **Apple agent tools:** Notes (search, read, create), Calendar (upcoming, search,
+  calendars, create an event), Contacts (search, read), iMessage (search, read a
+  conversation; no sending), Music (search, now playing, play, pause) and Health (a daily
+  summary). Each Apple card says which macOS permissions it needs: Full Disk Access to read
+  an app's database, Automation to control Reminders, Mail, Music, or Calendar and Notes when
+  an agent adds to them.
+- **Agent tools for the other connectors**, all named after the connector:
+  - Slack, Hacker News, Oura, Strava, Spotify, Granola and WhatsApp: read tools (channels,
+    threads, users; stories; daily summaries; activities; recently played; notes; chats).
+  - Notion: search, read pages, query databases, create a page and append text.
+  - Obsidian: search, list and read notes, create a note and append to one. Paths stay inside
+    the vault and only `.md` files are written; a note is overwritten only on request.
+  - Outlook: search, list and read mail and folders; save a new, reply or reply-all draft;
+    mark read or unread, move and flag a message.
+  - Dropbox: search, list and read files; save a text file of up to 1 MB and create a folder.
+  - Gmail (app password) and Email (IMAP): list mailboxes, search and read (leaving mail
+    unread), mark read or unread, flag, move and archive, in any mailbox.
+  - GitHub notifications: list, and mark a notification read.
+  - Weather (current and forecast) and News / RSS (feeds, latest items, search).
+
+  No tool sends or forwards a message, deletes mail or files permanently, or shares a file.
+  Each connector's section in the [guide](docs/user-guide/channels-and-connectors.md) lists
+  its tools.
+- **Grouped Connectors page.** The page (formerly Data Sources) shows Google, Apple and
+  External connectors in their own sections, each with how many are connected; connected
+  cards come first. A connected card's **Agent tools** disclosure lists its tools and marks
+  each one **Reads** or **Changes data**. Connectors that only give tools say so and offer
+  no sync. Every card says what it reads, the digest sources included: GitHub Notifications,
+  Oura Ring and Weather show where to create the token or key and ask for it on the card, and
+  Hacker News connects with one click. On an agent's **Connectors** tab, Spotify, Strava and
+  News / RSS point to the Connectors page, where they are set up.
+- **`find_tools` and `call_tool`.** When an agent's connector and MCP tools are more than
+  `[tools] max_advertised_tools` (new, default 40), the model sees these two tools instead of
+  each one: `find_tools` returns the best matches for keywords with their input schemas, and
+  `call_tool` runs one by name. `call_tool` requires every capability of the tools it can run.
+- **MCP Server page.** A new sidebar item above Connectors manages external MCP servers:
   stdio programs (command and arguments, working directory, environment variables) and
   Streamable HTTP endpoints (URL, optional bearer token). Each server shows Active/Inactive,
   its health and tool count, and has Edit, Remove, Activate/Deactivate, **Test connection**
   (handshake and tool list, no tool call, nothing saved) and **Refresh tools**. Servers from
   `config.toml` are listed read-only.
-- **MCP Server tab on each managed agent**, before Data Sources: attach existing servers or
-  create and attach one, pick all tools or a selection (an empty selection grants none),
-  deactivate or remove an attachment for this agent only, and edit a shared server with the
-  affected agents shown. Agents get a managed server's tools only through an active
-  attachment to an active server, checked again before every call. Their tools are named
-  `mcp_<server id>_<tool>`, so two servers can offer the same tool name.
+- **MCP Server tab on each managed agent**, before Connectors. Every active server gives
+  every tool-using agent all the tools its filters permit; the tab lists every server and
+  turns one off for this agent, picks a selection of its tools (an empty selection grants
+  none) or resets to that default, creates a server, and edits a shared server with the
+  affected agents shown. The agent's settings and the server's state are checked again
+  before every call. Their tools are named `mcp_<server id>_<tool>`, so two servers can
+  offer the same tool name. An archived agent uses no server and keeps its settings.
 - `/v1/mcp/servers` (list, create, edit, rename/activate, delete, test, refresh, draft test),
   `/v1/mcp/policy` and `/v1/managed-agents/{id}/mcp-servers` behind the usual API
   authentication. Secrets are write-only (`keep` / `replace` / `clear`) and never returned.
@@ -89,7 +152,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - These lookups contact `registry.npmjs.org` and `pypi.org` with the package name only
     (see `docs/telemetry.md`).
 
-- **Google Tasks card** on the Data Sources page. The connector existed but had no card.
+- **Google Tasks card** on the Connectors page. The connector existed but had no card.
 - MCP HTTP transport errors carry the code `rate_limited` for HTTP 429, so a caller can wait
   and retry instead of treating it as a generic failure.
 - `alp.connectors.oauth.SetupRequiredError`: a provider refused a request until the user
@@ -98,6 +161,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- The default skill index (`[skills] index_repo`) is `https://github.com/devsolux/skills.git`.
+- **Breaking:** Apple connectors (Notes, Calendar, Contacts, Health, Music, Reminders, Mail,
+  iCloud Drive), iMessage and Hacker News connect only when you connect them. They used to
+  count as connected as soon as their data was on the Mac, which would now give every agent
+  their tools, writing ones included, and added them to the morning digest. **Connect** on
+  the card, or `alp connect <id>`, turns one on and says what to fix when ALP can't read it
+  (Full Disk Access, an app that isn't installed, no data found); **Disconnect** turns it off
+  and deletes what ALP indexed. `alp deep-research-setup` turns on the Mac apps you agree to
+  ingest. Upgrade: click **Connect** (or run `alp connect <id>`) on each of these you want to
+  keep using; what ALP already indexed stays and needs no re-indexing.
+- **Breaking (web UI):** "Data Sources" is now **Connectors** everywhere: the sidebar item,
+  the page, the agent's tab and the setup texts. The page moved from `/data-sources` to
+  `/connectors`, with no redirect. Upgrade: update bookmarks to `/connectors`.
 - Settings → API Keys is gone. Cloud keys live under Settings → Models → Cloud Providers, and
   the Tavily key under Settings → Tools. Saved keys stay where they are; nothing to migrate.
 - Settings → About moved to the top of Get Started, as one centred header with the version, a
@@ -147,7 +223,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   take new keyword arguments. Upgrade: create a runtime with
   `create_mcp_runtime(config, bind_host=...)` and close it when done.
 
-- **Breaking (`alp connect`):** it connects every data source the Data Sources page can,
+- **Breaking (`alp connect`):** it connects every connector the Connectors page can,
   with options instead of credential files: `--email`, `--password-env`, `--host`, `--port`
   and `--security` for mail, `--token-env` for tokens and API keys, `--location` for Weather
   and `--path` for Obsidian and WhatsApp. Secrets come only from a hidden prompt or the named
@@ -159,12 +235,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Email (IMAP) now counts, syncs and deletes its own indexed mail instead of Gmail's:
   disconnecting it used to delete Gmail's mail and leave its own. Upgrade: if you
   disconnected Email (IMAP) before, call `POST /v1/connectors/imap/disconnect` once, or
-  connect and disconnect it on the Data Sources page, to delete the mail it left behind.
-- **Breaking (Outlook / Microsoft 365):** the Outlook data source signs in with Microsoft
-  (OAuth 2.0, the delegated Microsoft Graph permission `Mail.Read` plus `offline_access`) and
+  connect and disconnect it on the Connectors page, to delete the mail it left behind.
+- **Breaking (Outlook / Microsoft 365):** the Outlook connector signs in with Microsoft
+  (OAuth 2.0, the delegated Microsoft Graph permission `Mail.ReadWrite` plus `offline_access`,
+  which lets agents draft, flag and move mail; ALP never sends mail) and
   reads the inbox with Microsoft Graph delta queries, instead of IMAP with an app password,
   which Microsoft has turned off for most work, school and Outlook.com accounts. After the
-  first sync, each sync fetches only new and changed mail. The Data Sources card asks for the
+  first sync, each sync fetches only new and changed mail. The Connectors card asks for the
   Application (client) ID and client secret of an app you register in Azure and shows the
   redirect URI to add to it; `alp connect outlook` opens the Microsoft sign-in (client
   credentials from a prompt or `ALP_MICROSOFT_CLIENT_ID` / `ALP_MICROSOFT_CLIENT_SECRET`),
@@ -182,7 +259,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   enter, it refuses them and points to the Outlook source. In Python, `OutlookConnector` no
   longer extends `GmailIMAPConnector` and takes only `credentials_path=`, and its
   `auth_url()` and `handle_callback()` refuse with a pointer to those two sign-ins.
-  Upgrade: disconnect Outlook on the Data Sources page (or
+  Upgrade: disconnect Outlook on the Connectors page (or
   `POST /v1/connectors/outlook/disconnect`), which deletes the saved app password and the
   mail indexed over IMAP, including mail an earlier Outlook disconnect left behind; register
   an app as described in
@@ -197,7 +274,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Drive, Calendar and Tasks REST APIs. Google Contacts stays on the People API, because the
   People MCP server can only search contacts. The Gmail messaging channel stays on the Gmail
   REST API, because the Gmail MCP server sends mail only after the user approves each
-  message. The OAuth scopes are unchanged.
+  message.
+  - The Google sign-in asks for the scopes of the agent tools and no longer for full
+    Calendar access: `gmail.readonly`, `gmail.compose`, `gmail.modify`; `drive.readonly`,
+    `drive.file`; `documents`, `spreadsheets`, `presentations` and their `.readonly` scopes;
+    `calendar.calendarlist.readonly`, `calendar.events.freebusy`,
+    `calendar.events.readonly`, `calendar.events`; `chat.spaces.readonly`,
+    `chat.memberships.readonly`, `chat.messages.readonly`, `chat.users.readstate`,
+    `chat.users.spacesettings`; `tasks.readonly`, `tasks`; `contacts.readonly`,
+    `directory.readonly`. One sign-in connects nine sources.
   - Gmail reads whole threads and skips Spam and Trash; Trash and Archive (the proactive
     agent) use `trash_message` and `unlabel_message`.
   - Google Drive indexes the text of PDFs and Office files too, not only Docs, Sheets and
@@ -216,17 +301,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
   Upgrade:
   1. In the Google Cloud project of your OAuth client, enable the Gmail MCP API, Drive MCP
-     API, Calendar MCP API and Tasks MCP API next to the product APIs.
+     API, Calendar MCP API and Tasks MCP API next to the product APIs, and for the new
+     sources the Google Chat, Docs, Sheets and Slides APIs with their MCP APIs
+     (`chatmcp`, `docsmcp`, `sheetsmcp`, `slidesmcp`).
   2. Open the OAuth client, select **Use this client for an AI-powered agent** and save. If
-     the client is of type Desktop app, create a Web application client instead and add the
-     redirect URIs from the guide.
-  3. Disconnect every Google source on the Data Sources page and connect it again. This
+     Google doesn't let you change it on that client, or the client is of type Desktop app,
+     create a Web application client with it selected and add the redirect URIs from the
+     guide.
+  3. Disconnect every Google source on the Connectors page and connect it again, so the
+     sign-in grants the new scopes; until then, agent tools that need them answer 403. This
      re-indexes Drive with the new file types and deletes Google Tasks rows indexed as
-     `gtasks-<id>`; tasks are now `google_tasks:<id>`, with the MCP server's task ids.
-- **Breaking (OAuth redirect URIs):** sign-in from the Data Sources page returns to one
+     `gtasks-<id>`; tasks are now `google_tasks:<id>`, with the MCP server's task ids. The
+     same sign-in connects Google Chat, Docs, Sheets and Slides.
+- **Breaking (OAuth redirect URIs):** sign-in from the Connectors page returns to one
   callback per provider, `<server>/v1/connectors/oauth/<provider>/callback` (`google`,
   `microsoft`, `spotify`, `strava`), instead of one per card
-  (`<server>/v1/connectors/<id>/oauth/callback`, now gone). All five Google cards show and
+  (`<server>/v1/connectors/<id>/oauth/callback`, now gone). All nine Google cards show and
   send the same redirect URI, so an OAuth client registered from one Google card also works
   when you connect from another; before, that ended in `redirect_uri_mismatch`. The sign-in's
   single-use `state` still authenticates the callback and records which card started it.
@@ -252,12 +342,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and the backend from `GET /v1/memory/stats`, which answers `503` with the cause when memory
   can't start.
 - The executor's fallback that offered every MCP tool to an agent whose toolkit came up empty.
-  An agent now gets exactly the MCP tools it is granted.
+  An agent now gets exactly the MCP tools its **MCP Server** tab allows.
 - The tool specs the Google connectors listed but nothing implemented: `gmail_search_emails`,
   `gmail_get_thread`, `gmail_list_unread`, `gdrive_search_files`, `gdrive_get_document`,
   `gdrive_list_recent`, `calendar_get_events_today`, `calendar_search_events`,
-  `calendar_next_meeting`, `contacts_find` and `contacts_get_info`. `GET /v1/connectors/{id}`
-  lists no `mcp_tools` for these sources.
+  `calendar_next_meeting`, `contacts_find` and `contacts_get_info`. The Google agent tools
+  replace them.
+- `alp.connectors.oauth.resolve_google_credentials`: each Google connector reads only its own
+  token file.
+- **Breaking:** the `calendar_upcoming` and `calendar_search` tools
+  (`alp.tools.apple_calendar`). Agents get `apple_calendar_upcoming` and
+  `apple_calendar_search` while Apple Calendar is connected. Upgrade: remove
+  `calendar_upcoming` and `calendar_search` from any agent's tool list in your config.
+- **Breaking (Python API and HTTP API):** `BaseConnector.mcp_tools()` and the `mcp_tools`
+  field of `GET /v1/connectors/{id}`. The specs listed tools nothing ran
+  (`slack_search_messages`, `notion_get_page`, `dropbox_get_file`, `outlook_list_unread`,
+  `granola_get_note`, `imessage_search_messages`, `whatsapp_get_chat` and others). Upgrade:
+  implement `agent_tools()`, which returns runnable `ConnectorTool`s, and read the `tools`
+  list (`name`, `description`, `writes`) and `syncs` from the detail endpoint.
 
 ### Fixed
 
@@ -266,7 +368,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   refresh failed". Google Contacts no longer finishes an empty sync without a stored token.
 - The Google Drive, Calendar and Contacts cards asked for a "Desktop app" OAuth client, and
   the Drive card showed a sample callback address; all Google cards now give the same setup.
-- Data source syncs no longer break when the last sync time and a source's dates are in
+- Connector syncs no longer break when the last sync time and a source's dates are in
   different time zones. News / RSS raised `TypeError` on every incremental sync, GitHub
   notifications sent an invalid `since`, and Obsidian, WhatsApp and Apple Music failed when the
   morning digest asked for recent items. Google Calendar, Granola, Notion and Apple Health no
@@ -276,14 +378,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   its last sync. A saved position the service no longer accepts is dropped after one failed
   sync, so the next sync starts over. Google Calendar no longer reuses one calendar's page
   token for the others.
-- An agent's **Data Sources** tab stopped after you entered an OAuth app's client ID and
+- An agent's **Connectors** tab stopped after you entered an OAuth app's client ID and
   secret: Google Drive, Google Calendar, Google Contacts and Outlook never opened the
   provider's sign-in page and stayed unconnected. The tab now opens the sign-in page, as the
-  **Data Sources** page does, says so while it waits, and shows the source as connected once
+  **Connectors** page does, says so while it waits, and shows the source as connected once
   you approve access.
-- The Slack data-source guide asked for a bot token (`xoxb-`), which the connector rejects; it
+- The Slack connector guide asked for a bot token (`xoxb-`), which the connector rejects; it
   now explains the user token (`xoxp-`) and its scopes. The connector guides point to the
-  **Data Sources** page instead of the old Channels tab, and Email (IMAP), Apple Calendar and
+  **Connectors** page instead of the old Channels tab, and Email (IMAP), Apple Calendar and
   Apple Contacts have setup sections.
 - A mail sync (Gmail with an app password, Email (IMAP)) whose sign-in the server rejected
   finished as if nothing were new. It now fails with "The … server rejected the
@@ -298,7 +400,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Spotify had none), and a refused refresh asks you to reconnect. Strava read only the first
   50 activities since the last sync and shifted activity times by the athlete's UTC offset;
   it now reads every page and uses the UTC start time.
-- The Data Sources page could stall the whole server: listing sources, their details and sync
+- The Connectors page could stall the whole server: listing sources, their details and sync
   status, connecting, disconnecting and the OAuth callback ran blocking work (Apple Music's
   status check, keychain reads, credential checks over the network) on the event loop. A
   "reconnect" message is now shown as written instead of a generic "Authentication failed".
@@ -319,9 +421,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Connector metadata now never overwrites those fields. The Obsidian card says which files are
   indexed (`.md`, `.markdown`, `.txt`, hidden folders skipped) and how to copy a path in
   Finder.
-- OAuth setup on the Data Sources page shows the redirect URI to register for this server; the
+- OAuth setup on the Connectors page shows the redirect URI to register for this server; the
   Spotify hint named the CLI's `127.0.0.1:8888` callback. Apple Calendar has its own card, and
-  the agent's Data Sources tab uses the same icons as the Data Sources page.
+  the agent's Connectors tab uses the same icons as the Connectors page.
 - `alp deep-research-setup` showed tokens and app passwords as you typed them, asked Slack for
   a bot token the connector refuses, and stopped with a traceback when a credential was
   refused. It now hides secrets, asks for the email address separately and for a Slack user
@@ -333,19 +435,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   authorization code as the access token, so the source showed connected with a token Google
   refuses; it now exchanges the code for tokens. Google Tasks had no `handle_callback` and
   refused a pasted code with "does not use OAuth"; it now exchanges it the same way. Drive,
-  Calendar and Contacts no longer take a `client_id:client_secret` pair there; the Data
-  Sources page and `POST /v1/connectors/{id}/connect` still do. Their `auth_url()` and the
+  Calendar and Contacts no longer take a `client_id:client_secret` pair there; the
+  Connectors page and `POST /v1/connectors/{id}/connect` still do. Their `auth_url()` and the
   code exchange now both use `http://127.0.0.1:8789/callback`; before, the consent URL named
   `http://localhost:8789/callback` and Google refused the exchange with
   `redirect_uri_mismatch`. Upgrade: if you registered the `localhost` address as the docs
   said, add `http://127.0.0.1:8789/callback` to your Google OAuth client.
 - `alp connect --disconnect` deleted only the credentials: the indexed content stayed
   searchable and the sync position made a later connect resume where the old one stopped. It
-  now runs the same purge as **Disconnect** on the Data Sources page, keeps a source another
+  now runs the same purge as **Disconnect** on the Connectors page, keeps a source another
   connected connection shares (Gmail's two), and exits with `1` when the source is unknown or
   a step fails instead of printing the error and exiting `0`. Upgrade: to delete what an
   earlier CLI disconnect left behind, run `alp connect --disconnect <source>` again or connect
-  and disconnect the source on the Data Sources page.
+  and disconnect the source on the Connectors page.
 - Notion and Dropbox saved a pasted secret or token without checking it, so a mistyped or
   expired one showed as connected until the first sync failed. Connecting now checks it with
   one request (Notion `GET /v1/users/me`, Dropbox `users/get_current_account`), shows why it
@@ -371,8 +473,69 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the working directory.
 - `alp ask` never closed its MCP connections, and `alp chat` leaked them when tool discovery
   failed. Closing a stdio MCP server now also closes its output pipes.
-- Archiving an agent by setting its status (not only through delete) now removes its MCP
-  server attachments too.
+- An agent archived by setting its status (not only through delete) could still use its MCP
+  servers. An archived agent now uses none, and keeps its MCP settings for when you restore
+  it.
+- Slack syncs failed silently. A failed `auth.test` let a sync go on with an empty workspace
+  name, which re-keyed and duplicated every message; a refused token or channel list ended as
+  a successful sync of 0 messages; and an HTTP error skipped a channel. Each now fails the
+  sync with the reason. A channel the token lacks a scope for is skipped and the sync then
+  fails naming the scope. Member names are read past the first page, and each sync after the
+  first reads only messages posted since the last one (the digest too).
+- Notion indexed only the first 100 blocks of a long page; it now reads them all and waits
+  out rate limits (HTTP 429). A missing or refused secret fails the sync and asks you to
+  reconnect instead of syncing nothing.
+- GitHub notifications synced only the first 50 notifications and linked to `api.github.com`;
+  it now reads every page and links to the page on github.com. Requests name GitHub API
+  version `2022-11-28`. The docs asked for a fine-grained token, which GitHub's notifications
+  API refuses; they now ask for a classic token with the `notifications` scope.
+- Dropbox downloaded text files of any size whole; files over 2 MB are now indexed by name.
+  A token without a permission the sync needs names that permission instead of saying the
+  token expired.
+- Granola listed its first page forever when the API reported more notes without a new
+  cursor; the sync now fails instead.
+- An Obsidian note deleted during a sync failed the whole sync; it is now skipped.
+- Apple Calendar, Contacts, Notes and iMessage synced nothing, without saying why, when macOS
+  refused access (no Full Disk Access); they now fail with the reason. A sync time without a
+  time zone is read as local time. Apple Calendar's search treated `%` and `_` as wildcards.
+- iMessage lost the text of messages macOS stores only in their formatted form
+  (`attributedBody`). Upgrade (optional): disconnect and connect iMessage to index them.
+- Apple Music ran a script for up to 10 seconds whenever its connection state was shown,
+  found the library only on English Macs, and a sync while Music was closed reported success
+  with nothing; it now checks a file, finds the library by kind and fails with a message.
+- Apple Health opened the Health database read-write; it now opens it read-only, groups days
+  in this Mac's time zone and stores times with a time zone. Upgrade (optional): disconnect
+  and connect Apple Health to re-index its days.
+- Apple Contacts failed to report whether it was connected when macOS refused access to its
+  accounts folder (no Full Disk Access).
+- In processes that imported ALP's MCP client first, as the CLI does, no Google connector
+  was registered: `alp connect` and `alp connect --list` did not know Gmail, Drive or the
+  other Google sources. They now register in every process.
+- The morning digest never showed a Slack message's channel, and showed the current weather
+  as "?°F".
+- Gmail (app password) and Email (IMAP) ignored the last sync time, so every sync and the
+  morning digest read the whole Inbox and the digest showed old mail. Each sync after the
+  first now reads only mail that arrived since the last one. Bodies in other character sets
+  than UTF-8 came out garbled, HTML-only mail kept its markup, and a text attachment could be
+  taken for the body. A mailbox replaced during a sync (new UIDVALIDITY) ended the sync as a
+  success; it now fails. Participants are the sender's and recipients' addresses, and the
+  thread is the thread's first message. Email (IMAP) also detects MSN and country
+  Outlook.com, Hotmail and Live domains (`hotmail.co.uk`, `outlook.de` and so on) and refuses
+  `outlook.office365.com` and `imap-mail.outlook.com` as the host. Upgrade (optional): to
+  re-index mail synced before, disconnect and connect Gmail (app password) or Email (IMAP).
+- News / RSS skipped a failing feed without a word, reported success when every feed failed,
+  stopped the whole sync on a feed that wasn't XML, kept HTML in summaries and took an Atom
+  feed's first link, often its `self` link. A failing feed is now named in the status, and
+  the sync fails only when every feed does.
+- Oura read only the first page of each kind of data, kept one sleep period per day (a nap
+  replaced the night), could miss today's data, and a revoked token did not ask you to
+  reconnect.
+- Spotify stopped on a removed track or an artist without a name. Hacker News, Weather,
+  Spotify and Oura stored times without a time zone. Strava results link to the activity.
+- A Google source you disconnected showed as connected again in a new session (after a
+  restart, in `alp connect --list`), because it fell back to the token in the shared
+  `google.json`. Each Google source now reads only its own token, so disconnecting one leaves
+  the others connected and the disconnected one stays disconnected.
 
 ### Security
 

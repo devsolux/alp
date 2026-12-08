@@ -34,7 +34,7 @@ import {
   SyncStatusDisplay,
   UploadForm,
   connectStageText,
-} from './DataSourcesPage';
+} from './ConnectorsPage';
 
 afterEach(() => {
   vi.clearAllMocks();
@@ -66,7 +66,7 @@ function stubTranslator(rows: Record<string, string>): Translate {
   });
 }
 
-describe('Data Sources localization', () => {
+describe('Connectors localization', () => {
   // The upload tabs go through the translator (a loop variable named `t`
   // would shadow it and leave them in English).
   it('translates the upload tabs', () => {
@@ -94,6 +94,28 @@ describe('Data Sources localization', () => {
     const labels = [...html.matchAll(/<label[^>]*>([^<]*)<\/label>/g)].map(([, label]) => label);
     expect(labels).toEqual([t('Client ID'), t('Client Secret')]);
     expect(labels).not.toContain(t('Email address'));
+  });
+
+  // A local connector is connected only after this click; Apple apps may
+  // ask for access, and a web source such as Hacker News needs no account.
+  it.each([
+    ['apple_health', 'Apple Health', 'Apple Health reads data directly from this device. Grant access if prompted, then connect.'],
+    ['hackernews', 'Hacker News', 'Hacker News needs no account. Click Connect to turn it on.'],
+  ])('offers Connect for the local connector %s', (connectorId, name, hint) => {
+    const html = renderIn(
+      'en',
+      <GenericConnectPanel
+        connectorId={connectorId}
+        displayName={name}
+        authType="local"
+        loading={false}
+        onConnect={() => {}}
+        onOAuthStart={() => {}}
+      />,
+    );
+    expect(textOf(html)).toContain(hint);
+    expect(html).toMatch(new RegExp(`<button[^>]*>Connect ${name}</button>`));
+    expect(html).not.toContain('<input');
   });
 
   it('separates the sync time from its label', () => {

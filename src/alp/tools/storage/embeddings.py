@@ -1,7 +1,7 @@
 """Text embedding models for semantic search.
 
 One embedding model serves the whole app: the dense memory backends, the
-knowledge store behind Data Sources, research and ``alp ask``. It is the Ollama
+knowledge store behind Connectors, research and ``alp ask``. It is the Ollama
 model named by ``[tools.storage] embedding_model``, reached at the Ollama
 address the chat engine uses. :func:`embedder_from_config` builds it.
 

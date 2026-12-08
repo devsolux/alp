@@ -111,7 +111,7 @@ class TestKnowledgeSearchTool:
         """Built with no arguments, the tool searches the default store.
 
         The server, ``alp ask`` and the SDK instantiate registry tools
-        without arguments, while Data Sources and uploads write to the
+        without arguments, while Connectors and uploads write to the
         default ``KnowledgeStore()``. The tool must not answer "No knowledge
         store configured." while the documents are there.
         """

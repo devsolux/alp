@@ -2,10 +2,11 @@ import type { MouseEvent } from 'react';
 import { toast } from 'sonner';
 import { isTauri, openExternalUrl } from '@/lib/api';
 import { translator, type Translate } from '@/lib/locale';
-import type { ConnectRequest, ConnectorMeta } from '@/types/connectors';
+import { SOURCE_CATALOG, connectorGroup } from '@/types/connectors';
+import type { ConnectRequest, ConnectorGroup, ConnectorMeta } from '@/types/connectors';
 
 /*
- * Pure helpers for the connector setup UI on the Data Sources and Agents
+ * Pure helpers for the connector setup UI on the Connectors and Agents
  * pages. They live outside the components so vitest can test them in Node.
  */
 
@@ -159,17 +160,17 @@ export function tabIndexForKey(key: string, current: number, count: number): num
   }
 }
 
-export const DATA_SOURCES_TABS = ['sources', 'messaging', 'memory'] as const;
-export type DataSourcesTab = (typeof DATA_SOURCES_TABS)[number];
+export const CONNECTORS_PAGE_TABS = ['connectors', 'messaging', 'memory'] as const;
+export type ConnectorsPageTab = (typeof CONNECTORS_PAGE_TABS)[number];
 
 /**
  * The tab named by a `switch-tab` window event. ChatArea dispatches
  * `new CustomEvent('switch-tab', { detail: 'messaging' })` after it navigates
- * to the Data Sources page.
+ * to the Connectors page.
  */
-export function parseDataSourcesTab(detail: unknown): DataSourcesTab | null {
-  return typeof detail === 'string' && (DATA_SOURCES_TABS as readonly string[]).includes(detail)
-    ? (detail as DataSourcesTab)
+export function parseConnectorsPageTab(detail: unknown): ConnectorsPageTab | null {
+  return typeof detail === 'string' && (CONNECTORS_PAGE_TABS as readonly string[]).includes(detail)
+    ? (detail as ConnectorsPageTab)
     : null;
 }
 
@@ -179,12 +180,136 @@ export function parseDataSourcesTab(detail: unknown): DataSourcesTab | null {
  * retrying on every render would hammer a server that is down.
  */
 export function shouldAutoCreateAgent(state: {
-  tab: DataSourcesTab;
+  tab: ConnectorsPageTab;
   hasAgent: boolean;
   creating: boolean;
   failed: boolean;
 }): boolean {
   return state.tab === 'messaging' && !state.hasAgent && !state.creating && !state.failed;
+}
+
+// ---------------------------------------------------------------------------
+// Connector sections
+// ---------------------------------------------------------------------------
+
+/** What the Connectors tab needs to know about a connector. */
+export interface ConnectorCardData {
+  connector_id: string;
+  display_name: string;
+  connected: boolean;
+  chunks: number;
+  auth_type: string;
+  /** False for a tools-only connector: it has no sync. */
+  syncs: boolean;
+}
+
+/** The sections of the Connectors tab, in order. Google and Apple are brand
+ *  names and stay in English. */
+export const CONNECTOR_GROUPS: ReadonlyArray<{ id: ConnectorGroup; label: string }> = [
+  { id: 'google', label: 'Google' },
+  { id: 'apple', label: 'Apple' },
+  { id: 'external', label: 'External' },
+];
+
+/** The Upload / Paste card. It has no backend connector, so it is never
+ *  connected and the External section always lists it. */
+export const UPLOAD_CARD: ConnectorCardData = {
+  connector_id: 'upload',
+  display_name: 'Upload / Paste',
+  connected: false,
+  chunks: 0,
+  auth_type: 'local',
+  syncs: false,
+};
+
+/**
+ * Whether a connector connects with a bare Connect click: a `local`
+ * connector, such as an Apple app, iMessage or Hacker News, that takes no
+ * credential. The click posts an empty request; the server stores the
+ * opt-in, or answers 400 with what to fix first (Full Disk Access, an app
+ * it can't find). Until then the connector is not connected and gives
+ * agents no tools. RSS asks for its feeds instead, and Upload / Paste has
+ * its own form.
+ */
+export function connectsWithoutCredentials(
+  connectorId: string,
+  authType: string,
+  meta?: { inputFields?: readonly unknown[] },
+): boolean {
+  return authType === 'local'
+    && connectorId !== 'news_rss'
+    && connectorId !== UPLOAD_CARD.connector_id
+    && !meta?.inputFields?.length;
+}
+
+/**
+ * Folds the OAuth (`gmail`) and IMAP (`gmail_imap`) Gmail connectors into
+ * one card. IMAP is the default flow (no Google Cloud setup); OAuth lives
+ * behind the card's "Advanced" disclosure. When both are connected, the one
+ * with more indexed chunks stays, so its sync state shows.
+ */
+export function unifyGmail<T extends Pick<ConnectorCardData, 'connector_id' | 'connected' | 'chunks'>>(
+  connectors: readonly T[],
+): T[] {
+  const gmail = connectors.find((c) => c.connector_id === 'gmail');
+  const gmailImap = connectors.find((c) => c.connector_id === 'gmail_imap');
+  if (!gmail || !gmailImap) return [...connectors];
+  let dropId = 'gmail';
+  if (gmail.connected && !gmailImap.connected) dropId = 'gmail_imap';
+  else if (gmail.connected && gmailImap.connected) dropId = gmail.chunks >= gmailImap.chunks ? 'gmail_imap' : 'gmail';
+  return connectors.filter((c) => c.connector_id !== dropId);
+}
+
+/** One section of the Connectors tab. `total` counts the connectors that
+ *  can be connected, so it leaves out the Upload / Paste card. */
+export interface ConnectorSection<T> {
+  group: ConnectorGroup;
+  label: string;
+  connected: T[];
+  available: T[];
+  total: number;
+}
+
+/** A connector's place in the catalog; the catalog's order is the order on
+ *  screen. Gmail OAuth shares the Gmail card's place. */
+function catalogIndex(connectorId: string): number {
+  const id = connectorId === 'gmail' ? 'gmail_imap' : connectorId;
+  return SOURCE_CATALOG.findIndex((meta) => meta.connector_id === id);
+}
+
+/**
+ * The Google, Apple and External sections of the Connectors tab. Each lists
+ * its connected cards first, then the available ones, both in catalog order;
+ * connectors the catalog doesn't know follow by name. The Upload / Paste card
+ * ends the External section. Expects the Gmail connectors already unified
+ * (see `unifyGmail`).
+ */
+export function connectorSections<T extends ConnectorCardData>(
+  connectors: readonly T[],
+  upload: T,
+  locale = 'en',
+): ConnectorSection<T>[] {
+  const ordered = connectors
+    .filter((c) => c.connector_id !== upload.connector_id)
+    .map((c) => ({ c, index: catalogIndex(c.connector_id) }))
+    .sort((a, b) => {
+      if (a.index >= 0 && b.index >= 0) return a.index - b.index;
+      if (a.index >= 0) return -1;
+      if (b.index >= 0) return 1;
+      return a.c.display_name.localeCompare(b.c.display_name, locale);
+    })
+    .map(({ c }) => c);
+  return CONNECTOR_GROUPS.map(({ id, label }) => {
+    const members = ordered.filter((c) => connectorGroup(c.connector_id) === id);
+    const available = members.filter((c) => !c.connected);
+    return {
+      group: id,
+      label,
+      connected: members.filter((c) => c.connected),
+      available: id === connectorGroup(upload.connector_id) ? [...available, upload] : available,
+      total: members.length,
+    };
+  });
 }
 
 // ---------------------------------------------------------------------------

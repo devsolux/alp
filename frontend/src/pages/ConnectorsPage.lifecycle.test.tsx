@@ -3,7 +3,8 @@ import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('../lib/store', () => ({ useAppStore: vi.fn() }));
 
-import { SyncStatusDisplay, disconnectDescription } from './DataSourcesPage';
+import { SyncStatusDisplay, disconnectDescription } from './ConnectorsPage';
+import { translator } from '@/lib/locale';
 import type { SyncStatus } from '../types/connectors';
 
 const baseStatus: SyncStatus = {
@@ -32,7 +33,7 @@ describe('connector lifecycle status', () => {
     const html = renderStatus({ ...baseStatus, state: 'stopping' });
 
     expect(html).toContain('Disconnect pending');
-    expect(html).toContain('cleaned up before this source disconnects');
+    expect(html).toContain('cleaned up before this connector disconnects');
     expect(html).not.toContain('<button');
   });
 
@@ -67,4 +68,35 @@ describe('disconnect confirmation', () => {
     const text = disconnectDescription('gmail_imap', 'Gmail', 'emails', ['gmail_imap']);
     expect(text).toContain('ALP deletes the emails it indexed from Gmail');
   });
+
+  // A tools-only connector indexed nothing, so the dialog must not promise
+  // to delete indexed data.
+  it('says a tools-only connector only loses its connection and tools', () => {
+    const text = disconnectDescription('gdocs', 'Google Docs', 'items', ['gdocs'], translator('en'), { syncs: false });
+    expect(text).toBe(
+      'ALP deletes the saved Google Docs connection, and agents can no longer use its tools. Nothing changes in Google Docs itself.',
+    );
+    expect(text).not.toContain('indexed');
+  });
+
+  it('translates the tools-only text', () => {
+    const t = translator('de');
+    const text = disconnectDescription('gdocs', 'Google Docs', 'items', ['gdocs'], t, { syncs: false });
+    expect(text).toContain('Google Docs');
+    expect(text).not.toContain('agents can no longer');
+  });
+
+  // A local connector keeps no credential: disconnecting turns off its agent
+  // tools and deletes ALP's copy, never the app's own data.
+  it('says a local connector loses its agent tools and indexed copy, and the app keeps its data', () => {
+    const text = disconnectDescription('apple_notes', 'Apple Notes', 'notes', ['apple_notes'], translator('en'), { local: true });
+    expect(text).toBe(
+      'ALP turns off the agent tools of Apple Notes and deletes the copy of the notes it indexed. The data in Apple Notes itself stays as it is. You can connect again later, but indexing starts over.',
+    );
+    const german = disconnectDescription('apple_notes', 'Apple Notes', 'notes', ['apple_notes'], translator('de'), { local: true });
+    expect(german).toContain('Apple Notes');
+    expect(german).toContain('Notizen');
+    expect(german).not.toContain('turns off');
+  });
 });
+

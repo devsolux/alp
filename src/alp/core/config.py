@@ -956,6 +956,9 @@ class ToolsConfig:
     browser: BrowserConfig = field(default_factory=BrowserConfig)
     weather: WeatherToolConfig = field(default_factory=WeatherToolConfig)
     enabled: str = ""  # comma-separated default tools
+    # An agent's connector and MCP tools beyond this many are reached through
+    # find_tools/call_tool instead of being advertised one by one.
+    max_advertised_tools: int = 40
 
 
 @dataclass
@@ -1522,7 +1525,7 @@ class SkillsConfig:
     auto_discover: bool = True
     auto_sync: bool = False
     nudge_interval: int = 15
-    index_repo: str = "https://github.com/alp/skill-index.git"
+    index_repo: str = "https://github.com/devsolux/skills.git"
     index_dir: str = field(
         default_factory=lambda: str(get_config_dir() / "skill-index")
     )
@@ -2155,6 +2158,12 @@ max_turns = 10
 # system_prompt = ""           # Inline system prompt
 # system_prompt_path = ""      # Path to system prompt file
 context_from_memory = true
+
+[tools]
+# Agents get the tools of every connected connector and every active MCP
+# server. Beyond this many, the model finds and runs them through two tools
+# (find_tools, call_tool) instead of seeing each one. 0 always does that.
+max_advertised_tools = 40
 
 [tools.storage]
 default_backend = "sqlite"

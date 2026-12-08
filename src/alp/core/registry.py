@@ -154,7 +154,7 @@ class TTSRegistry(RegistryBase[Any]):
 
 
 class ConnectorRegistry(RegistryBase[Any]):
-    """Registry for data source connectors (Gmail, Slack, etc.)."""
+    """Registry for connectors (Gmail, Slack, etc.)."""
 
 
 class MinerRegistry(RegistryBase[Any]):

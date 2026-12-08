@@ -161,6 +161,12 @@ def _ensure_connectors_registered() -> None:
                 and not mod_name.endswith("embeddings")
                 and not mod_name.endswith("_folder_settings")
                 and not mod_name.endswith("purge")
+                and not mod_name.endswith("html_text")
+                and not mod_name.endswith("_apple")
+                and not mod_name.endswith("_local_access")
+                # A reload would define a second ConnectorTool class next to
+                # the one live tools were built from.
+                and not mod_name.endswith("agent_tools")
             ):
                 try:
                     importlib.reload(sys.modules[mod_name])
@@ -253,6 +259,7 @@ def create_connectors_router():
             "auth_type": getattr(instance, "auth_type", "unknown"),
             "connected": instance.is_connected(),
             "chunks": chunks,
+            "syncs": bool(getattr(instance, "syncs", True)),
         }
 
     def _maybe_oauth_client_pair(
@@ -542,6 +549,7 @@ def create_connectors_router():
                         "display_name": key,
                         "auth_type": "unknown",
                         "connected": False,
+                        "syncs": True,
                     }
                 )
         return {"connectors": results}
@@ -565,12 +573,24 @@ def create_connectors_router():
         except (NotImplementedError, Exception):
             pass
 
-        # Serialise MCP tool names only (ToolSpec objects are not JSON-safe).
-        mcp_tools = []
-        try:
-            mcp_tools = [t.name for t in instance.mcp_tools()]
-        except Exception:
-            pass
+        # The live tools agents get while the connector is connected. Listing
+        # them may contact the service once (Google's MCP servers; cached).
+        tools: list[dict[str, Any]] = []
+        if instance.is_connected():
+            try:
+                for tool in instance.agent_tools():
+                    spec = tool.spec
+                    tools.append(
+                        {
+                            "name": spec.name,
+                            "description": spec.description,
+                            "writes": bool(spec.metadata.get("writes", False)),
+                        }
+                    )
+            except Exception:
+                logger.warning(
+                    "Could not list the agent tools of %s", connector_id, exc_info=True
+                )
 
         # Include OAuth provider setup info if applicable
         oauth_setup = None
@@ -602,7 +622,8 @@ def create_connectors_router():
             "auth_type": getattr(instance, "auth_type", "unknown"),
             "connected": instance.is_connected(),
             "auth_url": auth_url,
-            "mcp_tools": mcp_tools,
+            "syncs": bool(getattr(instance, "syncs", True)),
+            "tools": tools,
             "oauth_setup": oauth_setup,
         }
 
@@ -714,9 +735,14 @@ def create_connectors_router():
                 instance.configure(feeds)
 
             elif auth_type == "local":
-                # Apple apps, iMessage and Hacker News take no credential:
-                # ``is_connected()`` below reports whether ALP can read them.
-                pass
+                # Apple apps, iMessage, iCloud Drive and Hacker News take no
+                # credential, so this click is the user's opt-in. It is
+                # stored, then checked: when ALP can't read the connector the
+                # opt-in is deleted again and the 400 says what to fix
+                # (Full Disk Access, a missing app or database).
+                from alp.connectors._local_access import connect_local
+
+                connect_local(connector_id, instance)
 
             else:
                 raise HTTPException(
@@ -732,9 +758,10 @@ def create_connectors_router():
         # Auto-trigger a full backfill on a successful connect. Routed
         # through the same _start_sync helper that POST /sync uses so the
         # connection's progress is visible to GET /{id}/sync polling
-        # immediately — the user shouldn't have to click "Sync Now".
+        # immediately — the user shouldn't have to click "Sync Now". A
+        # tools-only connector (``syncs = False``) has nothing to index.
         sync_status: str | None = None
-        if instance.is_connected():
+        if instance.is_connected() and getattr(instance, "syncs", True):
             sync_status = _start_sync(connector_id, instance)
 
         return {
@@ -1012,6 +1039,14 @@ def create_connectors_router():
             raise HTTPException(
                 status_code=400,
                 detail=f"Connector '{connector_id}' is not connected",
+            )
+        if not getattr(inst, "syncs", True):
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"{getattr(inst, 'display_name', connector_id)} only gives "
+                    "agents tools; it has nothing to sync"
+                ),
             )
         status = _start_sync(connector_id, inst)
         return {"connector_id": connector_id, "status": status}

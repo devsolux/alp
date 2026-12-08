@@ -246,8 +246,6 @@ DEFAULT_TOOL_CAPABILITIES: dict[str, list[str]] = {
     "browser_screenshot": [Capability.NETWORK_FETCH],
     "browser_type": [Capability.NETWORK_FETCH],
     "calculator": [],
-    "calendar_search": [Capability.FILE_READ],
-    "calendar_upcoming": [Capability.FILE_READ],
     "cancel_scheduled_task": [Capability.SCHEDULE_CREATE],
     "channel_list": [Capability.SYSTEM_ADMIN],
     "channel_send": [Capability.CHANNEL_SEND],

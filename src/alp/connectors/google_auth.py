@@ -1,10 +1,12 @@
 """OAuth helpers shared by the Google connectors.
 
-One Google consent covers Gmail, Google Drive, Google Calendar, Google
-Contacts and Google Tasks: the token payload is written to ``google.json``
-and to a copy per connector under ``<config dir>/connectors/`` (see
-``OAUTH_PROVIDERS["google"]``). This module holds what every Google connector
-does the same way with that payload:
+One Google consent covers Gmail, Google Drive, Docs, Sheets, Slides,
+Calendar, Chat, Contacts and Tasks: the token payload is written to
+``google.json`` and to a copy per connector under ``<config dir>/connectors/``
+(see ``OAUTH_PROVIDERS["google"]``). Each connector reads only its own copy,
+so disconnecting one deletes its file and it stays disconnected; the shared
+``google.json`` keeps the OAuth client for the next sign-in. This module
+holds what every Google connector does the same way with that payload:
 
 - :func:`google_connected`: the cheap, local ``is_connected()`` check.
 - :func:`google_auth_url`: the consent URL for ``GOOGLE_ALL_SCOPES``.
@@ -58,7 +60,7 @@ def exchange_google_code(connector_id: str, code: str, credentials_path: str) ->
     """``handle_callback`` for the Google connectors: exchange a CLI-redirect code.
 
     The tokens go to every Google credential file and *credentials_path*, like
-    the other Google OAuth flows; the Data Sources flow exchanges its codes in
+    the other Google OAuth flows; the Connectors page flow exchanges its codes in
     ``/v1/connectors/oauth/google/callback`` instead. A
     ``client_id:client_secret`` pair is not a code: the connectors router
     handles a pair whose client ID ends in ``.apps.googleusercontent.com``

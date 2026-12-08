@@ -378,6 +378,19 @@ alp ask --router heuristic "Hello"
 
 ---
 
+### `[tools]` — Agent Tools
+
+```toml
+[tools]
+enabled = ["code_interpreter", "web_search", "file_read", "shell_exec"]
+max_advertised_tools = 40
+```
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `enabled` | string or list | `""` | Default tools of agents that name none. |
+| `max_advertised_tools` | integer | `40` | Every tool-using agent gets the tools of every connected connector and every active MCP server. When an agent has more of those than this, the model sees two tools instead, `find_tools` (search them by keywords, with their input schemas) and `call_tool` (run one by name), plus `connectors_search`. `0` always uses `find_tools` and `call_tool`. |
+
 ### `[tools.storage]` — Storage Backend
 
 Controls the storage backend used for document memory and context injection, and the automatic long-term memory service. Whether retrieved context is injected into prompts is set by `agent.context_from_memory`.

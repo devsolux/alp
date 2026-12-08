@@ -355,15 +355,44 @@ def _status_json(status: ServerStatus, *, active: bool) -> dict[str, Any]:
 
 
 def _agent_refs(manager: Any, server_id: str) -> list[dict[str, Any]]:
+    """The tool-using agents that get *server_id*'s tools.
+
+    Every such agent does, unless its own attachment row turned the server
+    off (``active`` false). ``implicit`` is true for an agent without a row.
+    """
+    from alp.agents.tool_resolver import agent_supports_tools
+
+    bindings = {
+        binding["agent_id"]: binding
+        for binding in manager.list_mcp_bindings(server_id=server_id)
+    }
     refs: list[dict[str, Any]] = []
-    for binding in manager.list_mcp_bindings(server_id=server_id):
-        agent = manager.get_agent(binding["agent_id"])
-        if agent is None or agent["status"] == "archived":
+    for agent in manager.list_agents():
+        if not agent_supports_tools(agent.get("agent_type", "")):
             continue
+        binding = bindings.get(agent["id"])
         refs.append(
-            {"id": agent["id"], "name": agent["name"], "active": binding["active"]}
+            {
+                "id": agent["id"],
+                "name": agent["name"],
+                "active": binding["active"] if binding is not None else True,
+                "implicit": binding is None,
+            }
         )
     return refs
+
+
+def _default_binding(agent_id: str, server_id: str) -> dict[str, Any]:
+    """The grant an agent has to a server it has no own row for."""
+    return {
+        "agent_id": agent_id,
+        "server_id": server_id,
+        "active": True,
+        "tool_selection": None,
+        "created_at": None,
+        "updated_at": None,
+        "implicit": True,
+    }
 
 
 def _managed_server_json(
@@ -664,7 +693,10 @@ def create_mcp_router() -> APIRouter:
             # The catalog row is gone; the orphaned secret is removed by the
             # next startup's cleanup.
             logger.warning("Failed to delete MCP server secret", exc_info=True)
-        return {"deleted": server_id, "detached_agents": agents}
+        return {
+            "deleted": server_id,
+            "detached_agents": [ref for ref in agents if ref["active"]],
+        }
 
     @router.post("/servers/{server_id}/test")
     def test_server(server_id: str, request: Request):
@@ -877,13 +909,18 @@ def _attachment_json(
         "server_active": row["active"],
         "server_status": _status_json(status, active=row["active"]),
         "active": binding["active"],
+        # True when the agent has no own row: the default grant of an active
+        # server (on, every permitted tool).
+        "implicit": bool(binding.get("implicit", False)),
         "tools_mode": "all" if selection is None else "selected",
         "selected_tools": selection,
         "tools": tools,
         "effective_state": state,
         "effective_reason": reason,
         "shared_with": [
-            ref for ref in _agent_refs(manager, row["id"]) if ref["id"] != agent["id"]
+            ref
+            for ref in _agent_refs(manager, row["id"])
+            if ref["id"] != agent["id"] and ref["active"]
         ],
         "created_at": binding["created_at"],
         "updated_at": binding["updated_at"],
@@ -907,12 +944,22 @@ def create_agent_mcp_router() -> APIRouter:
         from alp.agents.tool_resolver import agent_supports_tools
 
         supports_tools = agent_supports_tools(agent.get("agent_type", ""))
+        # Every managed server, with the agent's own row where it has one
+        # and the default grant (on, all permitted tools) where it has not.
+        bindings = {
+            binding["server_id"]: binding
+            for binding in manager.list_mcp_bindings(agent_id=agent["id"])
+        }
         attachments = [
             item
-            for binding in manager.list_mcp_bindings(agent_id=agent["id"])
+            for row in manager.list_mcp_servers()
             if (
                 item := _attachment_json(
-                    runtime, manager, agent, binding, supports_tools=supports_tools
+                    runtime,
+                    manager,
+                    agent,
+                    bindings.get(row["id"]) or _default_binding(agent["id"], row["id"]),
+                    supports_tools=supports_tools,
                 )
             )
             is not None
@@ -1001,8 +1048,14 @@ def create_agent_mcp_router() -> APIRouter:
     def detach(agent_id: str, server_id: str, request: Request):
         manager = _manager(request)
         _agent(manager, agent_id)
+        # Removes the agent's own row: the server is back to the default
+        # grant (on, every permitted tool).
         if not manager.delete_mcp_binding(agent_id, server_id):
-            raise _error(404, "attachment_not_found", "The server is not attached")
+            raise _error(
+                404,
+                "attachment_not_found",
+                "This agent has no own settings for the server",
+            )
         return {"detached": server_id, "agent_id": agent_id}
 
     return router

@@ -7,7 +7,7 @@ A stateless fake of a Google Workspace MCP endpoint answers through
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -19,9 +19,12 @@ from alp.connectors.google_mcp import (
     GOOGLE_MCP_SERVERS,
     GoogleMcpSession,
     GoogleMcpToolError,
+    agent_result,
+    google_agent_tools,
     tool_payload,
 )
 from alp.connectors.oauth import ReconnectRequiredError, SetupRequiredError
+from tests.connectors.google_mcp_fake import FakeGoogleMcp, mcp_tool
 
 ToolHandler = Callable[[str, dict[str, Any], str | None], tuple[int, dict[str, Any]]]
 
@@ -39,11 +42,23 @@ def _refused(status: int, text: str) -> tuple[int, dict[str, Any]]:
 
 
 class FakeGoogleMcpServer:
-    """Answers ``initialize``, notifications and ``tools/call`` like Google's
-    stateless servers (no ``Mcp-Session-Id``)."""
+    """Answers ``initialize``, notifications, ``tools/list`` and
+    ``tools/call`` like Google's stateless servers (no ``Mcp-Session-Id``).
 
-    def __init__(self, handler: ToolHandler) -> None:
+    *tools* answers ``tools/list`` (with *list_status* for the HTTP status of
+    each answer, used one per request, then 200).
+    """
+
+    def __init__(
+        self,
+        handler: ToolHandler,
+        *,
+        tools: list[dict[str, Any]] | None = None,
+        list_status: list[int] | None = None,
+    ) -> None:
         self._handler = handler
+        self._tools = tools or []
+        self._list_status = list(list_status or [])
         self.requests: list[tuple[str, str | None, httpx.URL]] = []
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
@@ -64,6 +79,18 @@ class FakeGoogleMcpServer:
                         "capabilities": {"tools": {"listChanged": False}},
                         "serverInfo": {"name": "StatelessServer", "version": "ESF"},
                     },
+                },
+            )
+        if method == "tools/list":
+            status = self._list_status.pop(0) if self._list_status else 200
+            if status != 200:
+                return httpx.Response(status, json={"error": "refused"})
+            return httpx.Response(
+                200,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": body["id"],
+                    "result": {"tools": self._tools},
                 },
             )
         assert method == "tools/call"
@@ -114,11 +141,31 @@ def test_servers_use_the_self_mode_endpoints() -> None:
     assert {key: server.url for key, server in GOOGLE_MCP_SERVERS.items()} == {
         "gmail": "https://gmailmcp.googleapis.com/mcp/v1self",
         "drive": "https://drivemcp.googleapis.com/mcp/v1self",
+        "docs": "https://docsmcp.googleapis.com/mcp/v1self",
+        "sheets": "https://sheetsmcp.googleapis.com/mcp/v1self",
+        "slides": "https://slidesmcp.googleapis.com/mcp/v1self",
         "calendar": "https://calendarmcp.googleapis.com/mcp/v1self",
+        "chat": "https://chatmcp.googleapis.com/mcp/v1self",
         "tasks": "https://tasksmcp.googleapis.com/mcp/v1self",
+        # People serves MCP from the People API, at /mcp/v1 only.
+        "people": "https://people.googleapis.com/mcp/v1",
     }
     for server in GOOGLE_MCP_SERVERS.values():
         assert server.url.startswith(f"https://{server.mcp_api}/")
+
+
+def test_every_server_has_its_own_tool_prefix() -> None:
+    assert {key: s.tool_prefix for key, s in GOOGLE_MCP_SERVERS.items()} == {
+        "gmail": "gmail",
+        "drive": "gdrive",
+        "docs": "gdocs",
+        "sheets": "gsheets",
+        "slides": "gslides",
+        "calendar": "gcalendar",
+        "chat": "gchat",
+        "tasks": "gtasks",
+        "people": "gpeople",
+    }
 
 
 def test_unknown_server_is_rejected(tmp_path: Path) -> None:
@@ -270,6 +317,11 @@ def test_refused_refresh_asks_to_reconnect(
             None,
         ),
         ("tasks", ["tasksmcp.googleapis.com"], "tasks.googleapis.com"),
+        ("docs", ["docsmcp.googleapis.com", "docs.googleapis.com"], None),
+        ("sheets", ["sheetsmcp.googleapis.com", "sheets.googleapis.com"], None),
+        ("slides", ["slidesmcp.googleapis.com", "slides.googleapis.com"], None),
+        ("chat", ["chatmcp.googleapis.com", "chat.googleapis.com"], None),
+        ("people", ["Google People API (people.googleapis.com)"], "MCP API"),
     ],
 )
 def test_403_says_which_apis_to_enable(
@@ -424,3 +476,406 @@ def test_refresh_google_token_raises_on_invalid_grant(respx_mock) -> None:
     )
     with pytest.raises(httpx.HTTPStatusError):
         refresh_google_token("cid", "secret", "1//revoked")
+
+
+# ---------------------------------------------------------------------------
+# list_tools
+# ---------------------------------------------------------------------------
+
+
+def test_list_tools_returns_validated_specs(tmp_path: Path) -> None:
+    server = FakeGoogleMcpServer(
+        lambda *_: pytest.fail("no call expected"),
+        tools=[
+            mcp_tool("search_threads", read_only=True),
+            {"name": "bad_schema", "inputSchema": {"type": "array"}},
+        ],
+    )
+    creds = _credentials(tmp_path, access_token="ya29.current")
+    with _session(server, creds) as session:
+        specs = session.list_tools()
+
+    assert [spec.name for spec in specs] == ["search_threads"]
+    assert specs[0].metadata["annotations"] == {"readOnlyHint": True}
+    assert [m for m, _, _ in server.requests if m == "tools/list"] == ["tools/list"]
+
+
+def test_list_tools_renews_the_token_after_a_401(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        google_mcp,
+        "refresh_google_token",
+        lambda *_: {"access_token": "ya29.fresh", "expires_in": 3599},
+    )
+    server = FakeGoogleMcpServer(
+        lambda *_: pytest.fail("no call expected"),
+        tools=[mcp_tool("list_events", read_only=True)],
+        list_status=[401],
+    )
+    creds = _credentials(
+        tmp_path,
+        access_token="ya29.stale",
+        refresh_token="1//refresh",
+        client_id="cid",
+        client_secret="secret",
+    )
+    with _session(server, creds, product="calendar") as session:
+        specs = session.list_tools()
+
+    assert [spec.name for spec in specs] == ["list_events"]
+    listed_with = [auth for m, auth, _ in server.requests if m == "tools/list"]
+    assert listed_with == ["Bearer ya29.stale", "Bearer ya29.fresh"]
+
+
+# ---------------------------------------------------------------------------
+# Agent tools (google_agent_tools)
+# ---------------------------------------------------------------------------
+
+_GMAIL_TOOLS = [
+    mcp_tool(
+        "search_threads",
+        read_only=True,
+        description="Search Gmail threads.",
+        properties={"query": {"type": "string"}},
+    ),
+    mcp_tool("create_draft", read_only=False),
+    # No annotation: the name decides.
+    mcp_tool("get_message"),
+    mcp_tool("trash_message"),
+    # Never offered: they message other people or need a scope ALP lacks.
+    mcp_tool("send_message", read_only=False),
+    mcp_tool("reply", read_only=False),
+    mcp_tool("forward", read_only=False),
+    mcp_tool("share_file", read_only=False),
+    mcp_tool("create_filter", read_only=False),
+    # Not a usable connector tool name.
+    mcp_tool("x" * 70, read_only=True),
+]
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+@pytest.fixture()
+def clock(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Clock]:
+    fake = _Clock()
+    monkeypatch.setattr(google_mcp, "_clock", fake)
+    google_mcp.clear_agent_tool_cache()
+    yield fake
+    google_mcp.clear_agent_tool_cache()
+
+
+def _gmail_tools(fake: FakeGoogleMcp, path: str = "/creds/gmail.json") -> list:
+    return google_agent_tools(
+        "gmail",
+        credentials_path=path,
+        connector_id="gmail",
+        connector_name="Gmail",
+        session_factory=lambda _path: fake,
+    )
+
+
+def test_drive_never_offers_request_access(clock: _Clock) -> None:
+    # request_access emails the file's owner: a message to another person.
+    fake = FakeGoogleMcp(
+        tools=[
+            mcp_tool("search_files", read_only=True),
+            mcp_tool("request_access", read_only=False),
+        ]
+    )
+    tools = google_agent_tools(
+        "drive",
+        credentials_path="/creds/gdrive.json",
+        connector_id="gdrive",
+        connector_name="Google Drive",
+        session_factory=lambda _path: fake,
+    )
+    assert [tool.spec.name for tool in tools] == ["gdrive_search_files"]
+
+
+def test_agent_tools_are_named_flagged_and_filtered(clock: _Clock) -> None:
+    fake = FakeGoogleMcp(tools=_GMAIL_TOOLS)
+
+    tools = {tool.spec.name: tool for tool in _gmail_tools(fake)}
+
+    assert sorted(tools) == [
+        "gmail_create_draft",
+        "gmail_get_message",
+        "gmail_search_threads",
+        "gmail_trash_message",
+    ]
+    assert {name: tool.writes for name, tool in tools.items()} == {
+        "gmail_create_draft": True,
+        "gmail_get_message": False,
+        "gmail_search_threads": False,
+        "gmail_trash_message": True,
+    }
+    search = tools["gmail_search_threads"].spec
+    assert search.description == "[Gmail] Search Gmail threads."
+    assert search.parameters["properties"] == {"query": {"type": "string"}}
+    assert search.category == "connector"
+    assert search.metadata["connector_id"] == "gmail"
+    assert search.metadata["readOnlyHint"] is True
+    assert tools["gmail_trash_message"].spec.metadata["destructiveHint"] is True
+
+
+def test_agent_tool_names_follow_the_connector_tool_alphabet(clock: _Clock) -> None:
+    fake = FakeGoogleMcp(
+        tools=[mcp_tool("List-Events", read_only=True), mcp_tool("list_events")]
+    )
+    tools = google_agent_tools(
+        "calendar",
+        credentials_path="/creds/gcalendar.json",
+        connector_id="gcalendar",
+        connector_name="Google Calendar",
+        session_factory=lambda _path: fake,
+    )
+    # Both normalize to one name; the first wins.
+    assert [tool.spec.name for tool in tools] == ["gcalendar_list_events"]
+
+
+def test_tool_list_is_cached_for_five_minutes(clock: _Clock) -> None:
+    fake = FakeGoogleMcp(tools=_GMAIL_TOOLS)
+
+    first = _gmail_tools(fake)
+    clock.now += 299
+    second = _gmail_tools(fake)
+    assert fake.list_calls == 1
+    assert [t.spec.name for t in first] == [t.spec.name for t in second]
+
+    clock.now += 2
+    _gmail_tools(fake)
+    assert fake.list_calls == 2
+
+
+def test_tool_lists_are_cached_per_credentials_file(clock: _Clock) -> None:
+    fake = FakeGoogleMcp(tools=_GMAIL_TOOLS)
+    _gmail_tools(fake, "/a/gmail.json")
+    _gmail_tools(fake, "/b/gmail.json")
+    assert fake.list_calls == 2
+
+
+def test_failed_listing_returns_nothing_and_backs_off(
+    clock: _Clock, caplog: pytest.LogCaptureFixture
+) -> None:
+    failing = FakeGoogleMcp(
+        tools=ReconnectRequiredError("Gmail", "No Gmail access token is stored.")
+    )
+    with caplog.at_level("WARNING", logger="alp.connectors.google_mcp"):
+        assert _gmail_tools(failing) == []
+    assert "Could not list the Gmail MCP tools" in caplog.text
+
+    working = FakeGoogleMcp(tools=_GMAIL_TOOLS)
+    clock.now += 59
+    assert _gmail_tools(working) == []
+    assert working.list_calls == 0
+
+    clock.now += 2
+    assert len(_gmail_tools(working)) == 4
+    assert working.list_calls == 1
+
+
+def test_failed_refresh_keeps_the_last_good_list(clock: _Clock) -> None:
+    _gmail_tools(FakeGoogleMcp(tools=_GMAIL_TOOLS))
+    clock.now += 301
+
+    failing = FakeGoogleMcp(tools=RuntimeError("connection reset"))
+    assert len(_gmail_tools(failing)) == 4
+    clock.now += 30
+    assert len(_gmail_tools(failing)) == 4
+    assert failing.list_calls == 1
+
+
+def test_listing_failure_logs_no_token(
+    tmp_path: Path, clock: _Clock, caplog: pytest.LogCaptureFixture
+) -> None:
+    server = FakeGoogleMcpServer(lambda *_: pytest.fail("no call"), list_status=[500])
+    creds = _credentials(tmp_path, access_token="ya29.secret-token")
+
+    with caplog.at_level("DEBUG"):
+        tools = google_agent_tools(
+            "drive",
+            credentials_path=creds,
+            connector_id="gdrive",
+            connector_name="Google Drive",
+            session_factory=lambda path: _session(server, path, product="drive"),
+        )
+
+    assert tools == []
+    assert "Google Drive" in caplog.text
+    assert "ya29" not in caplog.text
+
+
+def test_agent_tool_call_returns_the_payload(clock: _Clock) -> None:
+    fake = FakeGoogleMcp(
+        {"search_threads": {"threads": [{"id": "t1"}], "nextPageToken": "p2"}},
+        tools=_GMAIL_TOOLS,
+    )
+    tool = next(t for t in _gmail_tools(fake) if t.spec.name == "gmail_search_threads")
+
+    result = tool.execute(query="from:alice", pageToken=None)
+
+    assert result.success is True
+    assert json.loads(result.content) == {
+        "threads": [{"id": "t1"}],
+        "nextPageToken": "p2",
+    }
+    assert result.metadata == {"connector_id": "gmail", "writes": False}
+    # The upstream name is called; a null argument is left out.
+    assert fake.calls == [("search_threads", {"query": "from:alice"}, True)]
+    assert fake.closed is True
+
+
+def test_write_tools_are_never_retried_after_a_429(clock: _Clock) -> None:
+    fake = FakeGoogleMcp({"trash_message": {}}, tools=_GMAIL_TOOLS)
+    tool = next(t for t in _gmail_tools(fake) if t.spec.name == "gmail_trash_message")
+
+    result = tool.execute(messageId="m1")
+
+    assert result.success is True
+    assert result.content == "{}"
+    assert fake.calls == [("trash_message", {"messageId": "m1"}, False)]
+
+
+@pytest.mark.parametrize(
+    ("result", "expected"),
+    [
+        ({"content": [{"type": "text", "text": '{"a": 1}'}]}, '{"a": 1}'),
+        (
+            {"content": [{"type": "text", "text": "# Notes\n\nPlain."}]},
+            "# Notes\n\nPlain.",
+        ),
+        (
+            {"content": [{"type": "image", "data": "AAAA", "mimeType": "image/png"}]},
+            "[image content not shown]",
+        ),
+        ({"content": []}, "Done."),
+    ],
+)
+def test_agent_tool_results_without_structured_content(
+    clock: _Clock, result: dict, expected: str
+) -> None:
+    fake = FakeGoogleMcp({"get_message": result}, tools=_GMAIL_TOOLS)
+    tool = next(t for t in _gmail_tools(fake) if t.spec.name == "gmail_get_message")
+    assert tool.execute(messageId="m1").content == expected
+
+
+def test_agent_tool_error_reaches_the_model(clock: _Clock) -> None:
+    fake = FakeGoogleMcp(
+        {
+            "get_message": {
+                "content": [{"type": "text", "text": "Message not found.\x1b[0m"}],
+                "isError": True,
+            }
+        },
+        tools=_GMAIL_TOOLS,
+    )
+    tool = next(t for t in _gmail_tools(fake) if t.spec.name == "gmail_get_message")
+
+    result = tool.execute(messageId="missing")
+
+    assert result.success is False
+    assert result.content == "Gmail refused get_message: Message not found. [0m"
+
+
+def test_agent_tool_protocol_error_reaches_the_model(clock: _Clock) -> None:
+    fake = FakeGoogleMcp(
+        {"get_message": GoogleMcpToolError("Gmail", "get_message", "Invalid params")},
+        tools=_GMAIL_TOOLS,
+    )
+    tool = next(t for t in _gmail_tools(fake) if t.spec.name == "gmail_get_message")
+
+    result = tool.execute(messageId=1)
+
+    assert result.success is False
+    assert result.content == "Gmail MCP tool get_message failed: Invalid params"
+
+
+def test_agent_tool_reconnect_error_is_shown_as_written(clock: _Clock) -> None:
+    fake = FakeGoogleMcp(
+        {"get_message": ReconnectRequiredError("Gmail", "Google refused.")},
+        tools=_GMAIL_TOOLS,
+    )
+    tool = next(t for t in _gmail_tools(fake) if t.spec.name == "gmail_get_message")
+
+    result = tool.execute(messageId="m1")
+
+    assert result.success is False
+    assert "Disconnect Gmail and connect it again." in result.content
+
+
+def test_agent_tool_call_renews_the_token_after_a_401(
+    tmp_path: Path, clock: _Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """End to end through GoogleMcpSession and the HTTP transport."""
+    monkeypatch.setattr(
+        google_mcp,
+        "refresh_google_token",
+        lambda *_: {"access_token": "ya29.fresh", "expires_in": 3599},
+    )
+
+    def handler(tool, arguments, auth):
+        if auth == "Bearer ya29.stale":
+            return _refused(401, "Request had invalid authentication credentials.")
+        return _ok({"tasks": [{"id": "t1", "title": "Ship it"}]})
+
+    server = FakeGoogleMcpServer(
+        handler, tools=[mcp_tool("list_tasks", read_only=True)]
+    )
+    creds = _credentials(
+        tmp_path,
+        access_token="ya29.stale",
+        refresh_token="1//refresh",
+        client_id="cid",
+        client_secret="secret",
+    )
+    tools = google_agent_tools(
+        "tasks",
+        credentials_path=creds,
+        connector_id="google_tasks",
+        connector_name="Google Tasks",
+        session_factory=lambda path: _session(server, path, product="tasks"),
+    )
+    # This fake answers tools/list whatever the token; only the call refuses it.
+    assert [t.spec.name for t in tools] == ["gtasks_list_tasks"]
+
+    result = tools[0].execute()
+
+    assert result.success is True
+    assert json.loads(result.content) == {"tasks": [{"id": "t1", "title": "Ship it"}]}
+    assert server.calls() == ["Bearer ya29.stale", "Bearer ya29.fresh"]
+    assert json.loads(Path(creds).read_text())["access_token"] == "ya29.fresh"
+
+
+def test_agent_result_prefers_structured_content() -> None:
+    assert agent_result(
+        "Gmail",
+        "get_thread",
+        {"structuredContent": {"id": "t1"}, "content": [{"type": "text", "text": "x"}]},
+    ) == {"id": "t1"}
+
+
+def test_google_connectors_register_when_alp_mcp_is_imported_first() -> None:
+    # Regression: importing alp.mcp first (as `alp add` and the CLI do) loaded
+    # alp.tools, every connector and this module while alp.mcp.client was
+    # half-initialized. The ImportError was swallowed, so no Google connector
+    # registered for the whole process.
+    import subprocess
+    import sys
+
+    code = (
+        "import sys, alp.mcp, alp.connectors\n"
+        "from alp.core.registry import ConnectorRegistry\n"
+        "wanted = {'gmail', 'gdrive', 'gcalendar', 'gchat', 'gdocs'}\n"
+        "sys.exit(0 if wanted <= set(ConnectorRegistry.keys()) else 1)\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, timeout=120
+    )
+    assert result.returncode == 0, result.stderr

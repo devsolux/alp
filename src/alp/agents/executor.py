@@ -434,6 +434,18 @@ class AgentExecutor:
                 except Exception as exc:
                     logger.warning("Managed-agent MCP discovery failed: %s", exc)
 
+        # Every connected connector's live tools, unless the agent opted out.
+        connector_tools: list[Any] = []
+        if config.get("connector_tools", True) is not False and (
+            agent_accepts_tools or supports_tool_fallback
+        ):
+            from alp.connectors.agent_tools import agent_connector_tools
+
+            connector_tools = agent_connector_tools(
+                agent,
+                knowledge_db_path=getattr(self._system, "knowledge_db_path", None),
+            )
+
         resolved_toolkit = resolve_agent_tools(
             agent,
             engine=engine,
@@ -441,6 +453,7 @@ class AgentExecutor:
             memory_backend=getattr(self._system, "memory_backend", None),
             channel_backend=getattr(self._system, "channel_backend", None),
             mcp_tools=mcp_tools,
+            connector_tools=connector_tools,
             knowledge_db_path=getattr(self._system, "knowledge_db_path", None),
             app_config=getattr(self._system, "config", None),
         )

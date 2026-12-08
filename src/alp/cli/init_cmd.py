@@ -495,8 +495,10 @@ sources = ["hackernews", "news_rss"]
         toml_content = target.read_text(encoding="utf-8")
         console.print(
             "[green]Morning Digest config added.[/green] "
-            "Run [bold]alp connect gdrive[/bold] to connect "
-            "Google services, then [bold]alp digest --fresh[/bold]."
+            "Run [bold]alp connect gdrive[/bold] for Google and "
+            "[bold]alp connect hackernews[/bold] (and "
+            "[bold]alp connect imessage[/bold] on a Mac), then "
+            "[bold]alp digest --fresh[/bold]."
         )
 
     console.print("[green]Config written successfully.[/green]")

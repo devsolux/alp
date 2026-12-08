@@ -23,9 +23,7 @@ client registered from one card must also work from the others.
 All tests are hermetic: the connectors directory, the shared Google
 credentials path, and every Google connector's default credentials path are
 redirected to ``tmp_path`` so the suite neither depends on nor pollutes
-``~/.alp/connectors`` (a real source of spurious failures — see the
-verifier note on ``resolve_google_credentials`` silently substituting the
-shared file when the caller-supplied path does not yet exist on disk).
+``~/.alp/connectors``.
 """
 
 from __future__ import annotations
@@ -45,7 +43,17 @@ from fastapi.testclient import TestClient  # noqa: E402
 _CLIENT_PAIR = "myid-123.apps.googleusercontent.com:GOCSPX-secret"
 _CLIENT_ID = "myid-123.apps.googleusercontent.com"
 
-_GOOGLE_CONNECTORS = ("gdrive", "gcalendar", "gcontacts", "gmail", "google_tasks")
+_GOOGLE_CONNECTORS = (
+    "gdrive",
+    "gcalendar",
+    "gcontacts",
+    "gmail",
+    "google_tasks",
+    "gchat",
+    "gdocs",
+    "gsheets",
+    "gslides",
+)
 _GOOGLE_CALLBACK = "/v1/connectors/oauth/google/callback"
 _GOOGLE_REDIRECT_URI = f"http://testserver{_GOOGLE_CALLBACK}"
 
@@ -56,6 +64,10 @@ _ALL_GOOGLE_FILES = (
     "gcontacts.json",
     "gmail.json",
     "google_tasks.json",
+    "gchat.json",
+    "gdocs.json",
+    "gsheets.json",
+    "gslides.json",
 )
 
 
@@ -103,6 +115,10 @@ def hermetic_connectors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path
         "alp.connectors.gcontacts",
         "alp.connectors.gmail",
         "alp.connectors.google_tasks",
+        "alp.connectors.gchat",
+        "alp.connectors.gdocs",
+        "alp.connectors.gsheets",
+        "alp.connectors.gslides",
         # Non-Google OAuth providers (Spotify, Strava) derive their default
         # credentials path from DEFAULT_CONFIG_DIR the same way -- reload
         # them too so the client-pair-detection tests below are hermetic.
@@ -159,9 +175,7 @@ def _start_flow(client: TestClient, connector_id: str = "gdrive") -> str:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    "connector_id", ["gdrive", "gcalendar", "gcontacts", "gmail", "google_tasks"]
-)
+@pytest.mark.parametrize("connector_id", _GOOGLE_CONNECTORS)
 def test_connect_client_pair_returns_oauth_required_no_browser(
     client: TestClient, hermetic_connectors: Path, connector_id: str
 ) -> None:

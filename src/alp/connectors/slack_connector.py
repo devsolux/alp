@@ -13,18 +13,33 @@ All network calls are isolated in module-level functions
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterator
+import re
+import time
+from collections.abc import Iterator, Mapping
 from datetime import UTC, datetime
-from typing import Any
-from urllib.parse import urlencode
+from typing import TYPE_CHECKING, Any
 
 import httpx
 
-from alp.connectors._stubs import BaseConnector, Document, SyncStatus
-from alp.connectors.oauth import delete_tokens, load_tokens, save_tokens
+from alp.connectors._stubs import BaseConnector, Document, SyncStatus, to_utc
+from alp.connectors.agent_tools import (
+    ConnectorTool,
+    ConnectorToolError,
+    bounded_int,
+    optional_str,
+    require_str,
+)
+from alp.connectors.oauth import (
+    ReconnectRequiredError,
+    delete_tokens,
+    save_tokens,
+    stored_token,
+)
 from alp.core.config import DEFAULT_CONFIG_DIR
 from alp.core.registry import ConnectorRegistry
-from alp.tools._stubs import ToolSpec
+
+if TYPE_CHECKING:
+    from alp.tools._stubs import BaseTool
 
 logger = logging.getLogger(__name__)
 
@@ -33,15 +48,27 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 _SLACK_API_BASE = "https://slack.com/api"
-_SLACK_AUTH_ENDPOINT = "https://slack.com/oauth/v2/authorize"
-# User Token Scopes — Slack distinguishes user_scope (xoxp-) from scope
-# (xoxb-) on the OAuth authorize URL. We only request user scopes; passed
-# via ``user_scope`` so the install grants a User OAuth Token.
+# Where the user creates the Slack app and copies its User OAuth Token.
+_SLACK_APPS_URL = "https://api.slack.com/apps"
+# The User Token Scopes the Slack app needs (the token is a user token,
+# ``xoxp-``). The Connectors page steps list the same scopes.
 _SLACK_USER_SCOPES = (
     "channels:read,channels:history,groups:read,groups:history,"
     "im:read,im:history,mpim:read,mpim:history,users:read"
 )
 _DEFAULT_CREDENTIALS_PATH = str(DEFAULT_CONFIG_DIR / "connectors" / "slack.json")
+_ALL_CONVERSATION_TYPES = ("public_channel", "private_channel", "mpim", "im")
+# Longest wait honored from a 429's Retry-After header.
+_MAX_RETRY_WAIT = 30.0
+
+# ``error`` codes Slack answers (HTTP 200, ``ok: false``) for a token that no
+# longer works; only a new token helps.
+_SLACK_AUTH_ERRORS = frozenset(
+    {"invalid_auth", "not_authed", "token_revoked", "token_expired", "account_inactive"}
+)
+# ``conversations.history`` errors that concern one conversation only: the
+# sync skips that conversation and goes on.
+_SKIPPABLE_HISTORY_ERRORS = frozenset({"channel_not_found", "not_in_channel"})
 
 # ---------------------------------------------------------------------------
 # Module-level API functions (easy to patch in tests)
@@ -52,32 +79,21 @@ def _slack_api_conversations_list(
     token: str,
     *,
     cursor: str = "",
+    types: str = ",".join(_ALL_CONVERSATION_TYPES),
+    limit: int | None = None,
 ) -> dict[str, Any]:
     """Call the Slack ``conversations.list`` endpoint.
 
-    Parameters
-    ----------
-    token:
-        OAuth access token.
-    cursor:
-        Pagination cursor from a previous response's ``next_cursor``.
-
-    Returns
-    -------
-    dict
-        Raw API response containing ``channels`` list and ``response_metadata``.
+    The default *types* cover every conversation type the user can see —
+    public and private channels, multi-person DMs and 1:1 DMs — so a
+    "connect and sync" flow indexes everything without the user picking
+    channels.
     """
-    # Include every conversation type the bot can list — public + private
-    # channels, multi-person DMs, and 1:1 DMs — so a "connect and sync"
-    # flow indexes everything the token has access to without the user
-    # picking channels (matches Gmail's connect-and-go behavior).
-    params: dict[str, str] = {
-        "types": "public_channel,private_channel,mpim,im",
-        "exclude_archived": "true",
-    }
+    params: dict[str, str] = {"types": types, "exclude_archived": "true"}
     if cursor:
         params["cursor"] = cursor
-
+    if limit is not None:
+        params["limit"] = str(limit)
     return _slack_api_with_retry("conversations.list", token, params)
 
 
@@ -86,44 +102,55 @@ def _slack_api_conversations_history(
     channel_id: str,
     *,
     cursor: str = "",
+    oldest: str = "",
+    latest: str = "",
+    limit: int | None = None,
 ) -> dict[str, Any]:
     """Call the Slack ``conversations.history`` endpoint.
 
-    Parameters
-    ----------
-    token:
-        OAuth access token.
-    channel_id:
-        The Slack channel ID to retrieve history for.
-    cursor:
-        Pagination cursor from a previous response's ``next_cursor``.
-
-    Returns
-    -------
-    dict
-        Raw API response containing ``messages`` list and ``has_more`` flag.
+    *oldest* and *latest* are Slack timestamps (Unix seconds as a string):
+    only messages after *oldest* and before *latest* are returned.
     """
     params: dict[str, str] = {"channel": channel_id}
     if cursor:
         params["cursor"] = cursor
-
+    if oldest:
+        params["oldest"] = oldest
+    if latest:
+        params["latest"] = latest
+    if limit is not None:
+        params["limit"] = str(limit)
     return _slack_api_with_retry("conversations.history", token, params)
 
 
-def _slack_api_users_list(token: str) -> dict[str, Any]:
-    """Call the Slack ``users.list`` endpoint.
+def _slack_api_conversations_replies(
+    token: str,
+    channel_id: str,
+    thread_ts: str,
+    *,
+    cursor: str = "",
+    limit: int | None = None,
+) -> dict[str, Any]:
+    """Call ``conversations.replies``: a thread's parent message and replies."""
+    params: dict[str, str] = {"channel": channel_id, "ts": thread_ts}
+    if cursor:
+        params["cursor"] = cursor
+    if limit is not None:
+        params["limit"] = str(limit)
+    return _slack_api_with_retry("conversations.replies", token, params)
 
-    Parameters
-    ----------
-    token:
-        OAuth access token.
 
-    Returns
-    -------
-    dict
-        Raw API response containing ``members`` list.
-    """
-    return _slack_api_with_retry("users.list", token)
+def _slack_api_users_list(token: str, *, cursor: str = "") -> dict[str, Any]:
+    """Call the Slack ``users.list`` endpoint (one page of ``members``)."""
+    params: dict[str, str] = {}
+    if cursor:
+        params["cursor"] = cursor
+    return _slack_api_with_retry("users.list", token, params)
+
+
+def _slack_api_users_info(token: str, user_id: str) -> dict[str, Any]:
+    """Call ``users.info`` for one user (scope ``users:read``)."""
+    return _slack_api_with_retry("users.info", token, {"user": user_id})
 
 
 def _slack_api_auth_test(token: str) -> dict[str, Any]:
@@ -136,44 +163,49 @@ def _slack_api_auth_test(token: str) -> dict[str, Any]:
     return _slack_api_with_retry("auth.test", token)
 
 
+def _retry_after_seconds(resp: httpx.Response) -> float:
+    """The wait a 429 asks for, between 1 second and ``_MAX_RETRY_WAIT``."""
+    try:
+        wait = float(resp.headers.get("Retry-After", "5"))
+    except ValueError:
+        wait = 5.0
+    return max(1.0, min(_MAX_RETRY_WAIT, wait))
+
+
 def _slack_api_with_retry(
     method: str,
     token: str,
     params: dict[str, str] | None = None,
     max_retries: int = 3,
-    http_method: str = "GET",
 ) -> dict[str, Any]:
-    """Call a Slack API method with automatic retry on rate limits."""
-    import time as _time
+    """Call a Slack API method, retrying on rate limits.
 
+    Honors ``Retry-After`` on HTTP 429 (at most ``_MAX_RETRY_WAIT`` seconds)
+    and retries an ``ok: false`` ``ratelimited`` answer. The last 429 raises
+    :class:`httpx.HTTPStatusError`; the last ``ratelimited`` answer is
+    returned for :func:`_slack_ok` to raise.
+    """
     for attempt in range(max_retries + 1):
-        if http_method == "POST":
-            resp = httpx.post(
-                f"{_SLACK_API_BASE}/{method}",
-                headers={"Authorization": f"Bearer {token}"},
-                json=params or {},
-                timeout=30.0,
-            )
-        else:
-            resp = httpx.get(
-                f"{_SLACK_API_BASE}/{method}",
-                headers={"Authorization": f"Bearer {token}"},
-                params=params or {},
-                timeout=30.0,
-            )
-        if resp.status_code == 429:
-            retry_after = int(resp.headers.get("Retry-After", "5"))
-            if attempt < max_retries:
-                _time.sleep(retry_after)
-                continue
+        resp = httpx.get(
+            f"{_SLACK_API_BASE}/{method}",
+            headers={"Authorization": f"Bearer {token}"},
+            params=params or {},
+            timeout=30.0,
+        )
+        if resp.status_code == 429 and attempt < max_retries:
+            time.sleep(_retry_after_seconds(resp))
+            continue
         resp.raise_for_status()
         data = resp.json()
-        if not data.get("ok") and data.get("error") == "ratelimited":
-            if attempt < max_retries:
-                _time.sleep(5)
-                continue
+        if not isinstance(data, dict):
+            raise RuntimeError(
+                f"Slack {method} returned a response that is not an object"
+            )
+        if data.get("error") == "ratelimited" and attempt < max_retries:
+            time.sleep(5)
+            continue
         return data
-    return {}
+    raise AssertionError("unreachable")  # pragma: no cover
 
 
 # ---------------------------------------------------------------------------
@@ -187,6 +219,43 @@ class SlackTokenError(ValueError):
     Surfaced via :class:`SyncStatus.error` so the UI can render the actual
     reason (e.g. ``xoxb-`` bot token rejected) instead of an empty sync.
     """
+
+
+class SlackAPIError(RuntimeError):
+    """Slack answered ``ok: false`` with an error code other than an auth error."""
+
+    def __init__(self, method: str, error: str, needed: str = "") -> None:
+        if error == "ratelimited":
+            message = f"Slack is rate limiting {method} (HTTP 429). Try again later."
+        elif error == "missing_scope":
+            message = (
+                f"Slack {method} needs the {needed or 'a missing'} scope. Add it "
+                "to the Slack app's User Token Scopes (ALP needs "
+                f"{_SLACK_USER_SCOPES.replace(',', ', ')}), reinstall the app "
+                "and connect Slack again with the new User OAuth Token."
+            )
+        else:
+            message = f"Slack {method} failed: {error}."
+        super().__init__(message)
+        self.method = method
+        self.error = error
+        self.needed = needed
+
+
+def _slack_ok(method: str, resp: Mapping[str, Any]) -> Mapping[str, Any]:
+    """Return *resp* when Slack answered ``ok: true``; raise otherwise.
+
+    An auth error raises :class:`ReconnectRequiredError`: a user token cannot
+    be refreshed. Any other error raises :class:`SlackAPIError`.
+    """
+    if resp.get("ok") is True:
+        return resp
+    error = str(resp.get("error") or "unknown_error")
+    if error in _SLACK_AUTH_ERRORS:
+        raise ReconnectRequiredError(
+            "Slack", f"Slack refused the stored User OAuth Token ({error})."
+        )
+    raise SlackAPIError(method, error, str(resp.get("needed") or ""))
 
 
 _USER_TOKEN_PREFIX = "xoxp-"
@@ -231,21 +300,23 @@ def _build_user_map(members: list[dict[str, Any]]) -> dict[str, dict[str, str]]:
 
 
 def _ts_to_datetime(ts: str) -> datetime:
-    """Convert a Slack timestamp string (e.g. '1710500000.000100') to datetime."""
-    if not ts:
-        return datetime.now()
+    """Convert a Slack timestamp string (e.g. '1710500000.000100') to aware UTC."""
     try:
         return datetime.fromtimestamp(float(ts), tz=UTC)
-    except (ValueError, OSError):
-        return datetime.now()
+    except (TypeError, ValueError, OverflowError, OSError):
+        return datetime.now(UTC)
 
 
-def _team_domain_from_auth(auth_resp: dict[str, Any]) -> str:
+def _slack_ts(value: datetime) -> str:
+    """A datetime (naive = local time) as a Slack timestamp string."""
+    return f"{to_utc(value).timestamp():.6f}"
+
+
+def _team_domain_from_auth(auth_resp: Mapping[str, Any]) -> str:
     """Derive the workspace subdomain ('acme' from 'https://acme.slack.com/').
 
-    Falls back to the ``team_id`` so doc_ids stay non-empty when the
-    workspace ``url`` is missing — losing the workspace breaks permalinks
-    but lets ingestion continue.
+    Falls back to the ``team_id`` when the workspace ``url`` is missing:
+    the permalinks then lose the workspace, but doc_ids stay non-empty.
     """
     workspace_url: str = (auth_resp.get("url") or "").rstrip("/")
     if workspace_url:
@@ -269,6 +340,73 @@ def _slack_archive_url(team_domain: str, channel_id: str, ts: str) -> str:
     return f"https://slack.com/archives/{channel_id}/p{ts_clean}"
 
 
+def _channel_type(channel: Mapping[str, Any]) -> str:
+    if channel.get("is_im"):
+        return "im"
+    if channel.get("is_mpim"):
+        return "mpim"
+    if channel.get("is_private"):
+        return "private_channel"
+    return "public_channel"
+
+
+# ---------------------------------------------------------------------------
+# Agent tool helpers
+# ---------------------------------------------------------------------------
+
+_SLACK_ID_RE = re.compile(r"^[A-Za-z0-9]{1,40}$")
+_SLACK_TS_RE = re.compile(r"^\d{1,12}\.\d{1,8}$")
+
+
+def _id_arg(params: Mapping[str, Any], key: str) -> str:
+    value = require_str(params, key, max_len=40)
+    if not _SLACK_ID_RE.match(value):
+        raise ConnectorToolError(f"'{key}' must be a Slack ID such as C0123ABCD.")
+    return value
+
+
+def _ts_arg(params: Mapping[str, Any], key: str) -> str:
+    value = require_str(params, key, max_len=24)
+    if not _SLACK_TS_RE.match(value):
+        raise ConnectorToolError(
+            f"'{key}' must be a Slack message timestamp such as 1710500000.000100."
+        )
+    return value
+
+
+def _time_arg(params: Mapping[str, Any], key: str) -> str:
+    """An optional ISO 8601 argument as a Slack timestamp, ``""`` when absent."""
+    raw = optional_str(params, key, max_len=64)
+    if not raw:
+        return ""
+    try:
+        return _slack_ts(datetime.fromisoformat(raw))
+    except ValueError:
+        raise ConnectorToolError(
+            f"'{key}' must be an ISO 8601 time such as 2026-12-01T09:00:00Z."
+        ) from None
+
+
+def _message_summary(msg: Mapping[str, Any]) -> dict[str, Any]:
+    ts = str(msg.get("ts") or "")
+    summary: dict[str, Any] = {
+        "ts": ts,
+        "time": _ts_to_datetime(ts).isoformat() if ts else None,
+        "user": msg.get("user") or msg.get("bot_id") or "",
+        "text": msg.get("text") or "",
+    }
+    for key in ("thread_ts", "reply_count", "subtype"):
+        if msg.get(key):
+            summary[key] = msg[key]
+    return summary
+
+
+def _next_cursor(resp: Mapping[str, Any]) -> str | None:
+    meta = resp.get("response_metadata")
+    cursor = meta.get("next_cursor") if isinstance(meta, Mapping) else None
+    return cursor if isinstance(cursor, str) and cursor else None
+
+
 # ---------------------------------------------------------------------------
 # SlackConnector
 # ---------------------------------------------------------------------------
@@ -278,14 +416,14 @@ def _slack_archive_url(team_domain: str, channel_id: str, ts: str) -> str:
 class SlackConnector(BaseConnector):
     """Connector that syncs channel message history from Slack via the Web API.
 
-    Authentication is handled through Slack OAuth 2.0.  Tokens are stored
-    locally in a JSON credentials file.
+    Authentication is a pasted Slack User OAuth Token, stored locally in a
+    JSON credentials file.
 
     Parameters
     ----------
     credentials_path:
-        Path to the JSON file where OAuth tokens are stored.  Defaults to
-        ``~/.alp/connectors/slack.json``.
+        Path to the JSON file where the token is stored.  Defaults to
+        ``<config dir>/connectors/slack.json``.
     """
 
     connector_id = "slack"
@@ -299,8 +437,7 @@ class SlackConnector(BaseConnector):
         self._last_sync: datetime | None = None
         self._last_cursor: str | None = None
         # Surfaced via sync_status().error so the UI can render the actual
-        # failure reason (typically a bot-token-rejection) instead of a
-        # silent "synced 0 messages".
+        # failure reason (typically a bot-token-rejection).
         self._last_error: str | None = None
 
     # ------------------------------------------------------------------
@@ -308,29 +445,21 @@ class SlackConnector(BaseConnector):
     # ------------------------------------------------------------------
 
     def is_connected(self) -> bool:
-        """Return ``True`` if a credentials file with a valid token exists."""
-        tokens = load_tokens(self._credentials_path)
-        if tokens is None:
-            return False
-        return bool(tokens)
+        """Return ``True`` if the credentials file holds a token."""
+        return bool(stored_token(self._credentials_path, "token"))
 
     def disconnect(self) -> None:
         """Delete the stored credentials file."""
         delete_tokens(self._credentials_path)
 
     def auth_url(self) -> str:
-        """Return a Slack OAuth consent URL requesting user-token scopes.
+        """Return the page where the user creates the Slack app.
 
-        Uses ``user_scope`` (not ``scope``) so the install grants a User
-        OAuth Token (``xoxp-``) — bot tokens (``xoxb-``) can't see human-
-        to-human DMs and are rejected by :func:`handle_callback`.
+        Slack has no OAuth provider in ALP: the user installs their own app
+        with the User Token Scopes in ``_SLACK_USER_SCOPES`` and pastes its
+        User OAuth Token (``xoxp-``), which :meth:`handle_callback` checks.
         """
-        params = {
-            "client_id": "",  # placeholder — real client_id from config
-            "user_scope": _SLACK_USER_SCOPES,
-            "redirect_uri": "http://localhost:8789/callback",
-        }
-        return f"{_SLACK_AUTH_ENDPOINT}?{urlencode(params)}"
+        return _SLACK_APPS_URL
 
     def handle_callback(self, code: str) -> None:
         """Validate and persist a supplied User OAuth Token.
@@ -365,11 +494,56 @@ class SlackConnector(BaseConnector):
         save_tokens(self._credentials_path, {"token": code})
         self._last_error = None
 
+    def _token(self) -> str:
+        """The stored user token; raises when there is none or it is a bot's."""
+        token = stored_token(self._credentials_path, "token")
+        if not token:
+            raise ReconnectRequiredError(
+                self.display_name, "No Slack User OAuth Token is stored."
+            )
+        try:
+            _validate_user_token(token)
+        except SlackTokenError as exc:
+            # The messages are fixed strings that never quote the token.
+            raise ReconnectRequiredError(self.display_name, str(exc)) from None
+        return token
+
+    def _list_users(self, token: str) -> dict[str, dict[str, str]]:
+        """Every workspace member, following ``users.list`` pagination."""
+        members: list[dict[str, Any]] = []
+        cursor = ""
+        seen: set[str] = set()
+        while True:
+            resp = _slack_ok("users.list", _slack_api_users_list(token, cursor=cursor))
+            members.extend(resp.get("members") or [])
+            cursor = _next_cursor(resp) or ""
+            if not cursor or cursor in seen:
+                break
+            seen.add(cursor)
+        return _build_user_map(members)
+
+    def _list_conversations(self, token: str) -> list[dict[str, Any]]:
+        """Every conversation the user can see, following pagination."""
+        channels: list[dict[str, Any]] = []
+        cursor = ""
+        seen: set[str] = set()
+        while True:
+            resp = _slack_ok(
+                "conversations.list",
+                _slack_api_conversations_list(token, cursor=cursor),
+            )
+            channels.extend(resp.get("channels") or [])
+            cursor = _next_cursor(resp) or ""
+            if not cursor or cursor in seen:
+                break
+            seen.add(cursor)
+        return channels
+
     def sync(
         self,
         *,
-        since: datetime | None = None,  # noqa: ARG002 — reserved for future use
-        cursor: str | None = None,  # noqa: ARG002 — reserved for future use
+        since: datetime | None = None,
+        cursor: str | None = None,  # noqa: ARG002 — every run lists from the start
     ) -> Iterator[Document]:
         """Yield :class:`Document` objects for every accessible Slack message.
 
@@ -379,88 +553,46 @@ class SlackConnector(BaseConnector):
         enumerate every conversation first (so the per-type count can
         be logged up front), then stream history for each one.
 
+        Raises :class:`ReconnectRequiredError` for a missing, bot or refused
+        token and :class:`SlackAPIError` or :class:`httpx.HTTPStatusError`
+        for other failures. A conversation Slack reports as not found or
+        not joined is skipped. A conversation that needs a scope the token
+        lacks is skipped too, and the run raises once every other
+        conversation has been yielded.
+
         Parameters
         ----------
         since:
-            Not yet used (reserved for incremental sync).
+            Only messages posted after this time (naive values are local
+            time), passed to ``conversations.history`` as ``oldest``.
         cursor:
-            Not yet used (reserved for pagination resumption).
+            Not used: a run always walks every conversation.
         """
-        tokens = load_tokens(self._credentials_path)
-        if not tokens:
-            return
-
-        token: str = tokens.get("token", tokens.get("access_token", ""))
-        if not token:
-            return
-
-        # Reject bot tokens up front so the user sees the actual reason
-        # for an empty sync instead of every API call coming back
-        # missing_scope / 0 messages.
         try:
-            _validate_user_token(token)
-        except SlackTokenError as exc:
+            token = self._token()
+        except ReconnectRequiredError as exc:
             self._last_error = str(exc)
-            # SlackTokenError messages are fixed strings that never quote the token.
-            # nosemgrep: python-logger-credential-disclosure
-            logger.warning("Slack sync rejected token: %s", exc)
-            return
+            raise
+        oldest = _slack_ts(since) if since is not None else ""
 
-        # Step 0: resolve workspace context — the subdomain is needed for
-        # message permalinks and is the only piece of state that doesn't
-        # come back from conversations.history. Done once per sync.
-        try:
-            auth_resp = _slack_api_auth_test(token)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("Slack auth.test failed: %s", exc)
-            auth_resp = {}
-        if not auth_resp.get("ok", True):
-            err = str(auth_resp.get("error", "auth_failed"))
-            self._last_error = f"Slack auth.test failed: {err}"
-            logger.warning("Slack auth.test returned not-ok: %s", err)
-            return
-
+        # Step 0: resolve workspace context — the subdomain is part of every
+        # doc_id and permalink, so a failure here must stop the run (an empty
+        # domain would re-key every message).
+        auth_resp = _slack_ok("auth.test", _slack_api_auth_test(token))
         team_domain: str = _team_domain_from_auth(auth_resp)
         team_id: str = auth_resp.get("team_id", "") or ""
         workspace_name: str = auth_resp.get("team", "") or ""
         workspace_url: str = auth_resp.get("url", "") or ""
 
         # Step 1: build user map (so DMs render with peer names, not IDs)
-        users_resp = _slack_api_users_list(token)
-        members: list[dict[str, Any]] = users_resp.get("members", [])
-        user_map = _build_user_map(members)
+        user_map = self._list_users(token)
 
         # Step 2: enumerate every conversation up front so we can log a
-        # per-type summary before fetching history. Pagination over
-        # conversations.list is cheap relative to history fetch and gives
-        # the user (and the logs) immediate signal about what the token
-        # can actually see.
-        all_channels: list[dict[str, Any]] = []
-        channels_cursor = ""
-        while True:
-            channels_resp = _slack_api_conversations_list(token, cursor=channels_cursor)
-            if not channels_resp.get("ok", True):
-                err = str(channels_resp.get("error", "list_failed"))
-                self._last_error = f"Slack conversations.list failed: {err}"
-                logger.warning("Slack conversations.list returned not-ok: %s", err)
-                return
-            all_channels.extend(channels_resp.get("channels", []))
-            channels_cursor = (
-                channels_resp.get("response_metadata", {}).get("next_cursor", "") or ""
-            )
-            if not channels_cursor:
-                break
-
+        # per-type summary before fetching history.
+        all_channels = self._list_conversations(token)
         counts = {"public_channel": 0, "private_channel": 0, "im": 0, "mpim": 0}
         for c in all_channels:
-            if c.get("is_im"):
-                counts["im"] += 1
-            elif c.get("is_mpim"):
-                counts["mpim"] += 1
-            elif c.get("is_private"):
-                counts["private_channel"] += 1
-            else:
-                counts["public_channel"] += 1
+            counts[_channel_type(c)] += 1
         logger.info(
             "Slack: Found %d public channels, %d private channels, "
             "%d DMs, %d group DMs",
@@ -472,13 +604,12 @@ class SlackConnector(BaseConnector):
 
         # Step 3: fetch history per channel and yield Documents.
         synced = 0
+        missing_scopes: dict[str, SlackAPIError] = {}
         for channel in all_channels:
             chan_id: str = channel.get("id", "")
-            is_private: bool = channel.get("is_private", False)
-            is_im: bool = channel.get("is_im", False)
-            is_mpim: bool = channel.get("is_mpim", False)
             if not chan_id:
                 continue
+            is_im: bool = bool(channel.get("is_im", False))
 
             # Display name: IMs have no ``name`` field — render as
             # ``dm-<peer-name>`` so result chips show something readable.
@@ -491,41 +622,36 @@ class SlackConnector(BaseConnector):
             else:
                 chan_name = raw_name or chan_id
 
-            channel_type = (
-                "im"
-                if is_im
-                else "mpim"
-                if is_mpim
-                else "private_channel"
-                if is_private
-                else "public_channel"
-            )
+            channel_type = _channel_type(channel)
 
             history_cursor = ""
+            seen_cursors: set[str] = set()
             while True:
-                try:
-                    history_resp = _slack_api_conversations_history(
-                        token, chan_id, cursor=history_cursor
-                    )
-                except Exception as exc:  # noqa: BLE001
-                    logger.debug(
-                        "Slack history fetch failed for %s (%s): %s",
-                        chan_name,
-                        chan_id,
-                        exc,
-                    )
-                    break
-                if not history_resp.get("ok", True):
-                    # User token shouldn't hit not_in_channel, but if a
-                    # scope was revoked mid-sync we skip the channel rather
-                    # than abort the whole sync.
-                    logger.debug(
-                        "Slack history not-ok for %s (%s): %s",
-                        chan_name,
-                        chan_id,
-                        history_resp.get("error"),
-                    )
-                    break
+                history_resp = _slack_api_conversations_history(
+                    token, chan_id, cursor=history_cursor, oldest=oldest
+                )
+                if history_resp.get("ok") is not True:
+                    error = str(history_resp.get("error") or "")
+                    if error in _SKIPPABLE_HISTORY_ERRORS:
+                        logger.info(
+                            "Slack: skipping %s (%s): %s", chan_name, chan_id, error
+                        )
+                        break
+                    if error == "missing_scope":
+                        exc = SlackAPIError(
+                            "conversations.history",
+                            error,
+                            str(history_resp.get("needed") or ""),
+                        )
+                        missing_scopes.setdefault(exc.needed, exc)
+                        logger.warning(
+                            "Slack: skipping %s (%s): missing scope %s",
+                            chan_name,
+                            chan_id,
+                            exc.needed or "?",
+                        )
+                        break
+                    _slack_ok("conversations.history", history_resp)
                 messages: list[dict[str, Any]] = history_resp.get("messages", [])
 
                 for msg in messages:
@@ -548,21 +674,12 @@ class SlackConnector(BaseConnector):
                     author_name: str = user_info.get("name", user_id)
                     author_email: str = user_info.get("email", "")
 
-                    timestamp = _ts_to_datetime(ts)
-                    url = _slack_archive_url(team_domain, chan_id, ts)
-
-                    # Participants: lowercase email when we have
-                    # one, else the display name — matches the Gmail
-                    # connector's contract (one identity per participant)
-                    # so cross-source queries work.
+                    # Participants: lowercase email when we have one, else
+                    # the display name — one identity per participant, as
+                    # in the Gmail connector, so cross-source queries work.
                     canonical = (author_email or author_name).lower()
                     participants = [canonical] if canonical else []
                     participants_raw = [user_id] if user_id else []
-
-                    # Encode workspace into doc_id so research_loop can
-                    # rebuild a workspace-qualified permalink from
-                    # source + document_id alone.
-                    doc_id = f"slack:{team_domain}:{chan_id}:{ts}"
 
                     # Channel rows get ``#name``; DM rows get
                     # ``DM with <peer>`` (more useful than ``#dm-alice``
@@ -572,8 +689,11 @@ class SlackConnector(BaseConnector):
                     else:
                         title = f"#{chan_name}"
 
-                    doc = Document(
-                        doc_id=doc_id,
+                    # The workspace is part of the doc_id so research_loop
+                    # can rebuild a workspace-qualified permalink from
+                    # source + document_id alone.
+                    yield Document(
+                        doc_id=f"slack:{team_domain}:{chan_id}:{ts}",
                         source="slack",
                         doc_type="message",
                         content=text,
@@ -581,10 +701,10 @@ class SlackConnector(BaseConnector):
                         author=author_email or author_name,
                         participants=participants,
                         participants_raw=participants_raw,
-                        timestamp=timestamp,
+                        timestamp=_ts_to_datetime(ts),
                         thread_id=thread_ts,
                         channel=chan_name,
-                        url=url,
+                        url=_slack_archive_url(team_domain, chan_id, ts),
                         metadata={
                             "channel_id": chan_id,
                             "channel_name": chan_name,
@@ -598,19 +718,24 @@ class SlackConnector(BaseConnector):
                         },
                     )
                     synced += 1
-                    yield doc
 
-                next_history_cursor: str = (
-                    history_resp.get("response_metadata", {}).get("next_cursor", "")
-                    or ""
-                )
-                if not history_resp.get("has_more") or not next_history_cursor:
+                next_history_cursor = _next_cursor(history_resp) or ""
+                if (
+                    not history_resp.get("has_more")
+                    or not next_history_cursor
+                    or next_history_cursor in seen_cursors
+                ):
                     break
+                seen_cursors.add(next_history_cursor)
                 history_cursor = next_history_cursor
 
         self._items_synced = synced
-        self._last_sync = datetime.now()
         self._last_cursor = None
+        if missing_scopes:
+            first = next(iter(missing_scopes.values()))
+            self._last_error = str(first)
+            raise first
+        self._last_sync = datetime.now(UTC)
         self._last_error = None
 
     def sync_status(self) -> SyncStatus:
@@ -624,83 +749,251 @@ class SlackConnector(BaseConnector):
         )
 
     # ------------------------------------------------------------------
-    # MCP tools
+    # Agent tools (read only: the token has no write or search scope)
     # ------------------------------------------------------------------
 
-    def mcp_tools(self) -> list[ToolSpec]:
-        """Expose three MCP tool specs for real-time Slack queries."""
+    def _api(self, method: str, call: Any) -> Mapping[str, Any]:
+        """Run *call(token)* for a tool; Slack errors become tool errors."""
+        token = self._token()
+        try:
+            return _slack_ok(method, call(token))
+        except SlackAPIError as exc:
+            raise ConnectorToolError(str(exc)) from None
+
+    def _tool_list_channels(self, **params: Any) -> dict[str, Any]:
+        raw_types = optional_str(params, "types", max_len=200)
+        types = (
+            [t.strip() for t in raw_types.split(",") if t.strip()]
+            if raw_types
+            else list(_ALL_CONVERSATION_TYPES)
+        )
+        unknown = [t for t in types if t not in _ALL_CONVERSATION_TYPES]
+        if unknown or not types:
+            raise ConnectorToolError(
+                "'types' is a comma-separated list of: "
+                + ", ".join(_ALL_CONVERSATION_TYPES)
+                + "."
+            )
+        limit = bounded_int(params, "limit", default=100, low=1, high=500)
+        cursor = optional_str(params, "cursor", max_len=500) or ""
+        resp = self._api(
+            "conversations.list",
+            lambda token: _slack_api_conversations_list(
+                token, cursor=cursor, types=",".join(types), limit=limit
+            ),
+        )
+        channels: list[dict[str, Any]] = []
+        for channel in resp.get("channels") or []:
+            if not isinstance(channel, Mapping) or not channel.get("id"):
+                continue
+            entry: dict[str, Any] = {
+                "id": channel["id"],
+                "name": channel.get("name") or "",
+                "type": _channel_type(channel),
+            }
+            if channel.get("is_im"):
+                entry["user"] = channel.get("user") or ""
+            if "is_member" in channel:
+                entry["is_member"] = bool(channel.get("is_member"))
+            topic = channel.get("topic")
+            if isinstance(topic, Mapping) and topic.get("value"):
+                entry["topic"] = topic["value"]
+            if isinstance(channel.get("num_members"), int):
+                entry["num_members"] = channel["num_members"]
+            channels.append(entry)
+        return {"channels": channels, "next_cursor": _next_cursor(resp)}
+
+    def _tool_read_channel(self, **params: Any) -> dict[str, Any]:
+        channel_id = _id_arg(params, "channel_id")
+        limit = bounded_int(params, "limit", default=20, low=1, high=200)
+        oldest = _time_arg(params, "oldest")
+        latest = _time_arg(params, "latest")
+        cursor = optional_str(params, "cursor", max_len=500) or ""
+        resp = self._api(
+            "conversations.history",
+            lambda token: _slack_api_conversations_history(
+                token,
+                channel_id,
+                cursor=cursor,
+                oldest=oldest,
+                latest=latest,
+                limit=limit,
+            ),
+        )
+        messages = [
+            _message_summary(m)
+            for m in resp.get("messages") or []
+            if isinstance(m, Mapping)
+        ]
+        return {
+            "channel_id": channel_id,
+            "messages": messages,
+            "has_more": bool(resp.get("has_more")),
+            "next_cursor": _next_cursor(resp),
+        }
+
+    def _tool_read_thread(self, **params: Any) -> dict[str, Any]:
+        channel_id = _id_arg(params, "channel_id")
+        thread_ts = _ts_arg(params, "thread_ts")
+        limit = bounded_int(params, "limit", default=50, low=1, high=200)
+        cursor = optional_str(params, "cursor", max_len=500) or ""
+        resp = self._api(
+            "conversations.replies",
+            lambda token: _slack_api_conversations_replies(
+                token, channel_id, thread_ts, cursor=cursor, limit=limit
+            ),
+        )
+        messages = [
+            _message_summary(m)
+            for m in resp.get("messages") or []
+            if isinstance(m, Mapping)
+        ]
+        return {
+            "channel_id": channel_id,
+            "thread_ts": thread_ts,
+            "messages": messages,
+            "has_more": bool(resp.get("has_more")),
+            "next_cursor": _next_cursor(resp),
+        }
+
+    def _tool_get_user(self, **params: Any) -> dict[str, Any]:
+        user_id = _id_arg(params, "user_id")
+        resp = self._api(
+            "users.info", lambda token: _slack_api_users_info(token, user_id)
+        )
+        user = resp.get("user")
+        if not isinstance(user, Mapping):
+            raise ConnectorToolError(f"Slack returned no user for {user_id}.")
+        profile = (
+            user.get("profile") if isinstance(user.get("profile"), Mapping) else {}
+        )
+        result: dict[str, Any] = {
+            "id": user.get("id") or user_id,
+            "name": user.get("name") or "",
+            "real_name": user.get("real_name") or profile.get("real_name") or "",
+            "display_name": profile.get("display_name") or "",
+        }
+        for key in ("title", "email"):
+            if profile.get(key):
+                result[key] = profile[key]
+        if user.get("tz"):
+            result["tz"] = user["tz"]
+        result["is_bot"] = bool(user.get("is_bot"))
+        result["deleted"] = bool(user.get("deleted"))
+        return result
+
+    def agent_tools(self) -> list[BaseTool]:
+        """Live read tools: channels, channel history, threads and users.
+
+        No tool posts (it would message other people) and none searches:
+        Slack's ``search.messages`` needs the ``search:read`` scope, which
+        ALP's app does not request; ``connectors_search`` covers what the
+        sync indexed.
+        """
+        cursor_param = {
+            "type": "string",
+            "description": "next_cursor from an earlier call, for the next page.",
+        }
+
+        def tool(name: str, description: str, handler: Any, parameters: Any) -> Any:
+            return ConnectorTool(
+                connector_id=self.connector_id,
+                connector_name=self.display_name,
+                name=name,
+                description=description,
+                handler=handler,
+                parameters=parameters,
+            )
+
         return [
-            ToolSpec(
-                name="slack_search_messages",
-                description=(
-                    "Search Slack messages using a query string. "
-                    "Returns matching messages across all accessible channels."
-                ),
-                parameters={
-                    "type": "object",
-                    "properties": {
-                        "query": {
-                            "type": "string",
-                            "description": "Search query string",
-                        },
-                        "max_results": {
-                            "type": "integer",
-                            "description": "Maximum number of messages to return",
-                            "default": 20,
-                        },
-                    },
-                    "required": ["query"],
-                },
-                category="communication",
-            ),
-            ToolSpec(
-                name="slack_get_thread",
-                description=(
-                    "Retrieve all messages in a Slack thread by channel ID "
-                    "and thread timestamp."
-                ),
-                parameters={
-                    "type": "object",
-                    "properties": {
-                        "channel_id": {
-                            "type": "string",
-                            "description": "Slack channel ID",
-                        },
-                        "thread_ts": {
-                            "type": "string",
-                            "description": (
-                                "Thread timestamp (ts of the parent message)"
-                            ),
-                        },
-                    },
-                    "required": ["channel_id", "thread_ts"],
-                },
-                category="communication",
-            ),
-            ToolSpec(
-                name="slack_list_channels",
-                description=(
-                    "List accessible Slack channels, optionally filtered by type."
-                ),
-                parameters={
+            tool(
+                "slack_list_channels",
+                "List the Slack conversations the user can see: channels, "
+                "private channels, group DMs and DMs, with their IDs.",
+                self._tool_list_channels,
+                {
                     "type": "object",
                     "properties": {
                         "types": {
                             "type": "string",
                             "description": (
-                                "Comma-separated channel types to include "
-                                "(e.g. 'public_channel,private_channel')"
+                                "Comma-separated types to include: public_channel, "
+                                "private_channel, mpim, im. Default: all."
                             ),
-                            "default": "public_channel,private_channel",
                         },
-                        "max_results": {
+                        "limit": {
                             "type": "integer",
-                            "description": "Maximum number of channels to return",
-                            "default": 100,
+                            "description": "Maximum results (default 100, max 500).",
                         },
+                        "cursor": cursor_param,
                     },
-                    "required": [],
                 },
-                category="communication",
+            ),
+            tool(
+                "slack_read_channel",
+                "Read the recent messages of a Slack channel or DM, newest "
+                "first. Messages with reply_count have a thread: read it with "
+                "slack_read_thread.",
+                self._tool_read_channel,
+                {
+                    "type": "object",
+                    "properties": {
+                        "channel_id": {
+                            "type": "string",
+                            "description": "Conversation ID from slack_list_channels.",
+                        },
+                        "limit": {
+                            "type": "integer",
+                            "description": "Maximum results (default 20, max 200).",
+                        },
+                        "oldest": {
+                            "type": "string",
+                            "description": "Only messages after this ISO 8601 time.",
+                        },
+                        "latest": {
+                            "type": "string",
+                            "description": "Only messages before this ISO 8601 time.",
+                        },
+                        "cursor": cursor_param,
+                    },
+                    "required": ["channel_id"],
+                },
+            ),
+            tool(
+                "slack_read_thread",
+                "Read a Slack thread: the parent message and its replies.",
+                self._tool_read_thread,
+                {
+                    "type": "object",
+                    "properties": {
+                        "channel_id": {
+                            "type": "string",
+                            "description": "Conversation ID of the thread.",
+                        },
+                        "thread_ts": {
+                            "type": "string",
+                            "description": "ts of the thread's parent message.",
+                        },
+                        "limit": {
+                            "type": "integer",
+                            "description": "Maximum results (default 50, max 200).",
+                        },
+                        "cursor": cursor_param,
+                    },
+                    "required": ["channel_id", "thread_ts"],
+                },
+            ),
+            tool(
+                "slack_get_user",
+                "Look up a Slack user by ID (the 'user' of a message): name, "
+                "display name, title and time zone.",
+                self._tool_get_user,
+                {
+                    "type": "object",
+                    "properties": {
+                        "user_id": {"type": "string", "description": "Slack user ID."},
+                    },
+                    "required": ["user_id"],
+                },
             ),
         ]

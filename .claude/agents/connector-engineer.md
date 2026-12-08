@@ -1,8 +1,8 @@
 ---
 name: connector-engineer
 description: >-
-  Data-source connector engineer for ALP (src/alp/connectors, the /v1/connectors router, the
-  KnowledgeStore pipeline and the Data Sources page in frontend/src). Use to add, upgrade,
+  Connector engineer for ALP (src/alp/connectors, the /v1/connectors router, the
+  KnowledgeStore pipeline and the Connectors page in frontend/src). Use to add, upgrade,
   debug or remove a connector: an upstream API or version change (Gmail, Notion-Version,
   Slack scopes), an OAuth flow or scope change, a sync, cursor or dedup bug, or a
   KnowledgeStore schema change. Returns a tested change with docs and changelog updates.
@@ -63,7 +63,7 @@ How you work:
    ```bash
    LANGUAGE=en uv run pytest tests/connectors/test_<module>.py -q
    LANGUAGE=en uv run pytest tests/server/test_connectors_router.py tests/connectors/test_connectors_router_oauth.py -q
-   cd frontend && npx vitest run src/pages/DataSourcesPage.i18n.test.tsx src/lib/i18n.test.tsx
+   cd frontend && npx vitest run src/pages/ConnectorsPage.i18n.test.tsx src/lib/i18n.test.tsx
    ```
 
    Then run `make lint test`, plus `make frontend` if `frontend/` changed and `make docs` if
@@ -76,8 +76,8 @@ Hard limits:
 - Do not commit, push or tag unless the brief asks.
 - Do not edit lockfiles or generated output (`src/alp/server/static/`, `frontend/dist/`).
 - Do not add network calls without an opt-in path and coverage in `docs/telemetry.md`.
-- Do not describe `mcp_tools()` names as agent-callable tools. They are metadata unless a
-  `BaseTool` is registered for them.
+- Connector tools for agents are `ConnectorTool`s from `agent_tools()` (see the skill's
+  "Agent tools" section). Never add a tool that sends a message to other people.
 
 Reply with these sections:
 

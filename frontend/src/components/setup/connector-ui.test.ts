@@ -10,14 +10,19 @@ const toastError = vi.hoisted(() => vi.fn());
 vi.mock('sonner', () => ({ toast: { error: toastError } }));
 
 import {
+  UPLOAD_CARD,
   connectorFieldLabel,
+  connectorSections,
+  connectsWithoutCredentials,
   connectRequestFromInputs,
   requiredFieldsFilled,
   openSetupLink,
-  parseDataSourcesTab,
+  parseConnectorsPageTab,
   shouldAutoCreateAgent,
   syncProgress,
   tabIndexForKey,
+  unifyGmail,
+  type ConnectorCardData,
 } from './connector-ui';
 import { SOURCE_CATALOG } from '@/types/connectors';
 
@@ -133,17 +138,118 @@ describe('tabIndexForKey', () => {
   });
 });
 
-describe('parseDataSourcesTab', () => {
+describe('parseConnectorsPageTab', () => {
   // ChatArea opens the Messaging tab with this event.
   it('accepts the tab ids the page knows', () => {
-    expect(parseDataSourcesTab('messaging')).toBe('messaging');
-    expect(parseDataSourcesTab('memory')).toBe('memory');
+    expect(parseConnectorsPageTab('connectors')).toBe('connectors');
+    expect(parseConnectorsPageTab('messaging')).toBe('messaging');
+    expect(parseConnectorsPageTab('memory')).toBe('memory');
   });
 
-  it('rejects anything else', () => {
-    expect(parseDataSourcesTab('settings')).toBeNull();
-    expect(parseDataSourcesTab(undefined)).toBeNull();
-    expect(parseDataSourcesTab({ tab: 'messaging' })).toBeNull();
+  it('rejects anything else, the old tab id included', () => {
+    expect(parseConnectorsPageTab('sources')).toBeNull();
+    expect(parseConnectorsPageTab('settings')).toBeNull();
+    expect(parseConnectorsPageTab(undefined)).toBeNull();
+    expect(parseConnectorsPageTab({ tab: 'messaging' })).toBeNull();
+  });
+});
+
+function card(connector_id: string, overrides: Partial<ConnectorCardData> = {}): ConnectorCardData {
+  return { connector_id, display_name: connector_id, connected: false, chunks: 0, auth_type: 'oauth', syncs: true, ...overrides };
+}
+
+const ids = (cards: ConnectorCardData[]) => cards.map((c) => c.connector_id);
+
+describe('unifyGmail', () => {
+  it('shows the IMAP card when neither Gmail connector is connected', () => {
+    expect(ids(unifyGmail([card('gmail'), card('gmail_imap'), card('slack')]))).toEqual(['gmail_imap', 'slack']);
+  });
+
+  it('shows whichever Gmail connector is connected', () => {
+    expect(ids(unifyGmail([card('gmail', { connected: true }), card('gmail_imap')]))).toEqual(['gmail']);
+    expect(ids(unifyGmail([card('gmail'), card('gmail_imap', { connected: true })]))).toEqual(['gmail_imap']);
+  });
+
+  it('keeps the one with more indexed chunks when both are connected', () => {
+    expect(ids(unifyGmail([card('gmail', { connected: true, chunks: 2 }), card('gmail_imap', { connected: true, chunks: 9 })])))
+      .toEqual(['gmail_imap']);
+    expect(ids(unifyGmail([card('gmail', { connected: true, chunks: 9 }), card('gmail_imap', { connected: true, chunks: 2 })])))
+      .toEqual(['gmail']);
+  });
+});
+
+describe('connectorSections', () => {
+  const list = [
+    card('slack', { display_name: 'Slack' }),
+    card('apple_notes', { auth_type: 'local', connected: true }),
+    card('weather', { display_name: 'Weather', auth_type: 'token' }),
+    card('gdocs', { connected: true, syncs: false }),
+    card('imessage', { auth_type: 'local' }),
+    card('gmail_imap'),
+    card('gdrive', { connected: true }),
+    card('apple_reminders', { auth_type: 'local' }),
+    card('spotify', { display_name: 'Spotify' }),
+  ];
+
+  it('groups Google, Apple and External in that order', () => {
+    const sections = connectorSections(list, UPLOAD_CARD);
+    expect(sections.map((section) => [section.group, section.label])).toEqual([
+      ['google', 'Google'],
+      ['apple', 'Apple'],
+      ['external', 'External'],
+    ]);
+  });
+
+  it('lists connected cards first, then available ones, in catalog order', () => {
+    const [google, apple] = connectorSections(list, UPLOAD_CARD);
+    expect(ids(google.connected)).toEqual(['gdrive', 'gdocs']);
+    expect(ids(google.available)).toEqual(['gmail_imap']);
+    expect(ids(apple.connected)).toEqual(['apple_notes']);
+    expect(ids(apple.available)).toEqual(['imessage', 'apple_reminders']);
+  });
+
+  it('counts what can be connected in each section', () => {
+    const [google, apple, external] = connectorSections(list, UPLOAD_CARD);
+    expect([google.connected.length, google.total]).toEqual([2, 3]);
+    expect([apple.connected.length, apple.total]).toEqual([1, 3]);
+    // The Upload / Paste card can't be connected, so it isn't counted.
+    expect([external.connected.length, external.total]).toEqual([0, 3]);
+  });
+
+  it('lists the External cards in catalog order and ends with Upload / Paste', () => {
+    const external = connectorSections(list, UPLOAD_CARD)[2];
+    expect(ids(external.available)).toEqual(['slack', 'spotify', 'weather', 'upload']);
+  });
+
+  // A connector the catalog doesn't know is external, after the known ones
+  // and by name.
+  it('puts unknown connectors in External after the catalog ones, by name', () => {
+    const external = connectorSections([
+      card('zulip', { display_name: 'Zulip' }),
+      card('weather', { display_name: 'Weather', auth_type: 'token' }),
+      card('acme_crm', { display_name: 'Acme CRM' }),
+      card('slack', { display_name: 'Slack' }),
+    ], UPLOAD_CARD)[2];
+    expect(ids(external.available)).toEqual(['slack', 'weather', 'acme_crm', 'zulip', 'upload']);
+  });
+
+  it('gives the Gmail OAuth connector the Gmail card’s place', () => {
+    const [google] = connectorSections([card('gdrive'), card('gmail', { connected: true })], UPLOAD_CARD);
+    expect(ids(google.connected)).toEqual(['gmail']);
+    expect(ids(google.available)).toEqual(['gdrive']);
+  });
+
+  it('leaves a section empty when the server offers none of its connectors', () => {
+    const [google, apple, external] = connectorSections([card('slack')], UPLOAD_CARD);
+    expect([google.total, google.connected.length, google.available.length]).toEqual([0, 0, 0]);
+    expect(apple.total).toBe(0);
+    expect(ids(external.available)).toEqual(['slack', 'upload']);
+  });
+
+  it('lists the Upload / Paste card once, even if the server lists it', () => {
+    const external = connectorSections([card('upload')], UPLOAD_CARD)[2];
+    expect(ids(external.available)).toEqual(['upload']);
+    expect(external.total).toBe(0);
   });
 });
 
@@ -161,7 +267,7 @@ describe('shouldAutoCreateAgent', () => {
   });
 
   it('does nothing on other tabs, while creating, or when an assistant exists', () => {
-    expect(shouldAutoCreateAgent({ ...base, tab: 'sources' })).toBe(false);
+    expect(shouldAutoCreateAgent({ ...base, tab: 'connectors' })).toBe(false);
     expect(shouldAutoCreateAgent({ ...base, creating: true })).toBe(false);
     expect(shouldAutoCreateAgent({ ...base, hasAgent: true })).toBe(false);
   });
@@ -195,5 +301,29 @@ describe('openSetupLink', () => {
     await vi.waitFor(() =>
       expect(toastError).toHaveBeenCalledWith('Only https links can be opened from the desktop app.'),
     );
+  });
+});
+
+describe('connectsWithoutCredentials', () => {
+  // A local connector is connected only after its Connect click.
+  it.each(['apple_notes', 'apple_reminders', 'imessage', 'hackernews'])('offers a bare Connect for %s', (id) => {
+    expect(connectsWithoutCredentials(id, 'local', SOURCE_CATALOG.find((meta) => meta.connector_id === id))).toBe(true);
+  });
+
+  it('sends the Weather card’s key as the token and its place as config', () => {
+    const fields = SOURCE_CATALOG.find((meta) => meta.connector_id === 'weather')?.inputFields ?? [];
+    expect(connectRequestFromInputs(fields, { token: 'owm-key', location: 'Boston,US' })).toEqual({
+      token: 'owm-key',
+      code: 'owm-key',
+      config: { location: 'Boston,US' },
+    });
+  });
+
+  it('leaves forms to connectors that ask for something', () => {
+    expect(connectsWithoutCredentials('news_rss', 'local')).toBe(false);
+    expect(connectsWithoutCredentials(UPLOAD_CARD.connector_id, UPLOAD_CARD.auth_type)).toBe(false);
+    expect(connectsWithoutCredentials('slack', 'oauth')).toBe(false);
+    expect(connectsWithoutCredentials('obsidian', 'filesystem')).toBe(false);
+    expect(connectsWithoutCredentials('custom', 'local', { inputFields: [{ name: 'path' }] })).toBe(false);
   });
 });

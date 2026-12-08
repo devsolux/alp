@@ -331,3 +331,228 @@ def test_unconfigured_sync_does_not_walk_the_working_directory(
 
     assert conn.is_connected() is False
     assert list(conn.sync()) == []
+
+
+def test_file_removed_during_sync_is_skipped(vault: Path, monkeypatch) -> None:
+    """Regression: a note deleted between the walk and its stat() failed the
+    whole sync with FileNotFoundError."""
+    from alp.connectors import obsidian
+    from alp.connectors.obsidian import ObsidianConnector  # noqa: PLC0415
+
+    real = obsidian._iter_text_files
+
+    def with_a_vanished_file(root: Path):
+        yield root / "gone.md"
+        yield from real(root)
+
+    monkeypatch.setattr(obsidian, "_iter_text_files", with_a_vanished_file)
+
+    docs = list(ObsidianConnector(vault_path=str(vault)).sync())
+
+    assert len(docs) == 3
+
+
+# ---------------------------------------------------------------------------
+# Agent tools
+# ---------------------------------------------------------------------------
+
+
+def _connector(vault: Path, tmp_path_factory: pytest.TempPathFactory):
+    from alp.connectors.obsidian import ObsidianConnector  # noqa: PLC0415
+
+    settings = tmp_path_factory.mktemp("settings") / "obsidian.json"
+    return ObsidianConnector(vault_path=str(vault), settings_path=str(settings))
+
+
+@pytest.fixture()
+def tools(vault: Path, tmp_path_factory: pytest.TempPathFactory):
+    conn = _connector(vault, tmp_path_factory)
+    return {t.spec.name: t for t in conn.agent_tools()}
+
+
+def test_agent_tools_names_and_writes(tools) -> None:
+    assert [(name, tool.writes) for name, tool in tools.items()] == [
+        ("obsidian_search_notes", False),
+        ("obsidian_list_notes", False),
+        ("obsidian_read_note", False),
+        ("obsidian_create_note", True),
+        ("obsidian_append_note", True),
+    ]
+
+
+def test_search_matches_names_and_text(tools) -> None:
+    import json
+
+    result = tools["obsidian_search_notes"].execute(query="nested")
+    assert result.success, result.content
+    hits = json.loads(result.content)["results"]
+    assert [h["path"] for h in hits] == ["subdir/deep.md"]
+    assert "Nested file content" in hits[0]["snippet"]
+
+    by_name = json.loads(tools["obsidian_search_notes"].execute(query="note2").content)
+    assert [h["path"] for h in by_name["results"]] == ["note2.md"]
+
+
+def test_search_every_word_must_match_and_skips_hidden(tools, vault: Path) -> None:
+    import json
+
+    (vault / ".obsidian" / "secret.md").write_text("theme body", encoding="utf-8")
+    result = tools["obsidian_search_notes"].execute(query="body first")
+    hits = json.loads(result.content)["results"]
+    assert [h["path"] for h in hits] == ["note1.md"]
+    nothing = tools["obsidian_search_notes"].execute(query="theme")
+    assert json.loads(nothing.content)["results"] == []
+
+
+def test_search_in_a_folder(tools) -> None:
+    import json
+
+    result = tools["obsidian_search_notes"].execute(query="note", folder="subdir")
+    assert [h["path"] for h in json.loads(result.content)["results"]] == [
+        "subdir/deep.md"
+    ]
+
+
+def test_list_notes_newest_first(tools, vault: Path) -> None:
+    import json
+    import os
+
+    os.utime(vault / "note2.md", (4_000_000_000, 4_000_000_000))
+    data = json.loads(tools["obsidian_list_notes"].execute(limit=2).content)
+    assert data["total"] == 3
+    assert [n["path"] for n in data["notes"]][0] == "note2.md"
+    assert len(data["notes"]) == 2
+
+
+def test_read_note(tools) -> None:
+    result = tools["obsidian_read_note"].execute(path="subdir/deep")
+    assert result.success, result.content
+    assert result.content.startswith("Path: subdir/deep.md\n")
+    assert result.content.endswith("Nested file content.\n")
+
+
+@pytest.mark.parametrize(
+    ("path", "message"),
+    [
+        ("../outside.md", "'..'"),
+        ("subdir/../../outside.md", "'..'"),
+        ("/etc/passwd", "relative to the vault"),
+        ("~/notes.md", "relative to the vault"),
+        (".obsidian/config.json", "hidden"),
+        ("missing.md", "No note"),
+        ("image.png", "No note"),
+        ("bad\x00name.md", "invalid character"),
+    ],
+)
+def test_read_note_refuses_paths_outside_the_vault(tools, path, message) -> None:
+    result = tools["obsidian_read_note"].execute(path=path)
+    assert not result.success
+    assert message in result.content
+
+
+def test_read_note_refuses_a_symlink_out_of_the_vault(
+    tools, vault: Path, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    outside = tmp_path_factory.mktemp("outside")
+    (outside / "secret.md").write_text("private", encoding="utf-8")
+    (vault / "link.md").symlink_to(outside / "secret.md")
+    (vault / "linkdir").symlink_to(outside, target_is_directory=True)
+
+    for path in ("link.md", "linkdir/secret.md"):
+        result = tools["obsidian_read_note"].execute(path=path)
+        assert not result.success
+        assert "outside the vault" in result.content
+        assert "private" not in result.content
+
+
+def test_create_note(tools, vault: Path) -> None:
+    result = tools["obsidian_create_note"].execute(
+        path="Projects/2026.12.08 Plan", content="# Plan\n"
+    )
+
+    assert result.success, result.content
+    created = vault / "Projects" / "2026.12.08 Plan.md"
+    assert created.read_text(encoding="utf-8") == "# Plan\n"
+
+
+def test_create_note_never_overwrites_unless_asked(tools, vault: Path) -> None:
+    result = tools["obsidian_create_note"].execute(path="note2.md", content="new")
+    assert not result.success
+    assert "already exists" in result.content
+    assert "Plain Note" in (vault / "note2.md").read_text(encoding="utf-8")
+
+    replaced = tools["obsidian_create_note"].execute(
+        path="note2.md", content="new", overwrite=True
+    )
+    assert replaced.success, replaced.content
+    assert (vault / "note2.md").read_text(encoding="utf-8") == "new"
+
+
+@pytest.mark.parametrize(
+    ("path", "message"),
+    [
+        ("notes.txt", ".md"),
+        ("../escape.md", "'..'"),
+        (".trash/x.md", "hidden"),
+    ],
+)
+def test_create_note_refuses(tools, vault: Path, path, message) -> None:
+    result = tools["obsidian_create_note"].execute(path=path, content="x")
+    assert not result.success
+    assert message in result.content
+    assert not (vault.parent / "escape.md").exists()
+
+
+def test_create_note_refuses_a_symlinked_folder_out_of_the_vault(
+    tools, vault: Path, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    outside = tmp_path_factory.mktemp("outside")
+    (vault / "linkdir").symlink_to(outside, target_is_directory=True)
+
+    result = tools["obsidian_create_note"].execute(path="linkdir/new.md", content="x")
+
+    assert not result.success
+    assert "outside the vault" in result.content
+    assert list(outside.iterdir()) == []
+
+
+def test_create_note_bad_arguments(tools) -> None:
+    result = tools["obsidian_create_note"].execute(path="a.md", content=5)
+    assert not result.success
+    assert "'content'" in result.content
+    flag = tools["obsidian_create_note"].execute(
+        path="a.md", content="x", overwrite="yes"
+    )
+    assert not flag.success
+    assert "true or false" in flag.content
+
+
+def test_append_note(tools, vault: Path) -> None:
+    (vault / "log.md").write_text("first", encoding="utf-8")
+
+    result = tools["obsidian_append_note"].execute(path="log", text="- second")
+
+    assert result.success, result.content
+    assert (vault / "log.md").read_text(encoding="utf-8") == "first\n- second\n"
+
+
+def test_append_note_needs_an_existing_md_note(tools) -> None:
+    missing = tools["obsidian_append_note"].execute(path="new.md", text="x")
+    assert not missing.success
+    assert "obsidian_create_note" in missing.content
+
+    txt = tools["obsidian_append_note"].execute(path="notes.txt", text="x")
+    assert not txt.success
+    assert ".md" in txt.content
+
+
+def test_tools_without_a_vault(tmp_path: Path) -> None:
+    from alp.connectors.obsidian import ObsidianConnector  # noqa: PLC0415
+
+    conn = ObsidianConnector(settings_path=str(tmp_path / "unset.json"))
+    tool = next(t for t in conn.agent_tools() if t.spec.name == "obsidian_list_notes")
+
+    result = tool.execute()
+
+    assert not result.success
+    assert "No Obsidian vault" in result.content

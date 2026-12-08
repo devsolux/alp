@@ -1,4 +1,4 @@
-"""Base types for data source connectors."""
+"""Base types for connectors."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ if TYPE_CHECKING:
     # Type-only: importing alp.tools here would load every tool module while
     # this module is half-initialized, and the tools that import a connector
     # (weather) would fail to register.
-    from alp.tools._stubs import ToolSpec
+    from alp.tools._stubs import BaseTool
 
 
 @dataclass(slots=True)
@@ -81,17 +81,21 @@ class SyncStatus:
 
 
 class BaseConnector(ABC):
-    """Abstract base for data source connectors.
+    """Abstract base for connectors.
 
     Each connector knows how to authenticate with a service, bulk-sync
-    its data as ``Document`` objects, and optionally expose MCP tools
-    for real-time agent queries.
+    its data as ``Document`` objects, and optionally give agents live
+    tools (:meth:`agent_tools`, see :mod:`alp.connectors.agent_tools`).
     """
 
     connector_id: str
     display_name: str
     auth_type: str  # "oauth" | "token" | "local" | "filesystem"
     indexed_sources: tuple[str, ...] = ()
+    # False for a connector that only gives agents tools (Google Docs): it
+    # indexes nothing, so the router never starts a sync for it and its
+    # sync() yields nothing.
+    syncs: bool = True
     # The resume position of the running sync() that sync_status() reports as
     # ``cursor``. It belongs to one run only: see reset_sync_cursor().
     _last_cursor: str | None = None
@@ -127,7 +131,7 @@ class BaseConnector(ABC):
     def sync(
         self, *, since: datetime | None = None, cursor: str | None = None
     ) -> Iterator[Document]:
-        """Yield documents from the data source.
+        """Yield documents from the connector.
 
         If *since* is given, only return items created/modified after that time.
         If *cursor* is given, resume from a previous checkpoint.
@@ -137,6 +141,17 @@ class BaseConnector(ABC):
     def sync_status(self) -> SyncStatus:
         """Return current sync progress."""
 
+    def local_setup_problem(self) -> str | None:
+        """Return what keeps ALP from reading this connector's data, or None.
+
+        Connecting a ``local`` connector stores the user's opt-in, then calls
+        this and refuses with the message when there is one. Local connectors
+        override it to name, without a network call, what the user must fix
+        first: Full Disk Access, an app that is not installed, no database
+        found, or a computer that is not a Mac. The default finds nothing.
+        """
+        return None
+
     def auth_url(self) -> str:
         """Generate an OAuth consent URL.  Only relevant for auth_type='oauth'."""
         raise NotImplementedError(f"{self.connector_id} does not use OAuth")
@@ -145,6 +160,11 @@ class BaseConnector(ABC):
         """Handle the OAuth callback.  Only relevant for auth_type='oauth'."""
         raise NotImplementedError(f"{self.connector_id} does not use OAuth")
 
-    def mcp_tools(self) -> list[ToolSpec]:
-        """Return MCP tool specs for real-time agent queries.  Optional."""
+    def agent_tools(self) -> list[BaseTool]:
+        """Return the live tools this connector gives agents while connected.
+
+        Each is a :class:`alp.connectors.agent_tools.ConnectorTool`; see that
+        module for the contract. Called on every agent turn, so it must be
+        cheap. The default is none.
+        """
         return []

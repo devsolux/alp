@@ -373,7 +373,7 @@ def test_delete_reports_affected_agents_and_removes_secret(api):
     response = api.client.delete(f"/v1/mcp/servers/{server['id']}")
     assert response.status_code == 200
     assert response.json()["detached_agents"] == [
-        {"id": agent["id"], "name": "A", "active": True}
+        {"id": agent["id"], "name": "A", "active": True, "implicit": False}
     ]
     assert api.store.get(ref).is_empty()
     assert api.client.get(f"/v1/mcp/servers/{server['id']}").status_code == 404
@@ -533,12 +533,48 @@ def test_attach_select_tools_and_detach(api):
         f"/v1/managed-agents/{other['id']}/mcp-servers/{server['id']}", json={}
     )
     shared = api.client.put(base, json={"active": True}).json()
-    assert shared["shared_with"] == [{"id": other["id"], "name": "B", "active": True}]
+    assert shared["shared_with"] == [
+        {"id": other["id"], "name": "B", "active": True, "implicit": False}
+    ]
+    assert shared["implicit"] is False
 
+    # Removing the agent's own row restores the default: on, every tool.
     assert api.client.delete(base).status_code == 200
     assert api.client.delete(base).status_code == 404
-    assert _attachments(api, agent["id"])["attachments"] == []
+    [default] = _attachments(api, agent["id"])["attachments"]
+    assert default["server_id"] == server["id"]
+    assert default["implicit"] is True
+    assert default["active"] is True
+    assert default["tools_mode"] == "all"
     assert len(_attachments(api, other["id"])["attachments"]) == 1
+
+
+def test_every_server_is_listed_for_an_agent_without_rows(api):
+    first = api.create(api.stdio("First"))
+    second = api.create(api.stdio("Second"))
+    agent = api.manager.create_agent("A", "simple")
+    other = api.manager.create_agent("B", "simple")
+    view = _attachments(api, agent["id"])
+    assert {a["server_id"] for a in view["attachments"]} == {first["id"], second["id"]}
+    assert all(a["implicit"] and a["active"] for a in view["attachments"])
+    # Turning a server off for one agent leaves it on for the others.
+    api.client.put(
+        f"/v1/managed-agents/{other['id']}/mcp-servers/{first['id']}",
+        json={"active": False},
+    )
+    shared = {
+        a["server_id"]: a["shared_with"]
+        for a in _attachments(api, agent["id"])["attachments"]
+    }
+    assert shared[first["id"]] == []
+    assert shared[second["id"]] == [
+        {"id": other["id"], "name": "B", "active": True, "implicit": True}
+    ]
+    others = {
+        a["server_id"]: (a["active"], a["implicit"])
+        for a in _attachments(api, other["id"])["attachments"]
+    }
+    assert others == {first["id"]: (False, False), second["id"]: (True, True)}
 
 
 def test_create_and_attach_in_one_request(api):

@@ -1,5 +1,5 @@
 import { apiFetch, isTauri, openExternalUrl } from './api';
-import type { ConnectorInfo, SyncStatus, ConnectRequest, ConnectResponse, TriggerSyncResponse } from '../types/connectors';
+import type { ConnectorInfo, ConnectorTool, SyncStatus, ConnectRequest, ConnectResponse, TriggerSyncResponse } from '../types/connectors';
 
 // ---------------------------------------------------------------------------
 // Connectors API
@@ -20,6 +20,14 @@ export async function getConnector(id: string): Promise<ConnectorInfo> {
   const res = await apiFetch(`/v1/connectors/${encodeURIComponent(id)}`);
   if (!res.ok) throw new Error(`Failed to get connector ${id}: ${res.status}`);
   return res.json();
+}
+
+/** The live tools agents get from a connector while it is connected. Asking
+ *  can make the server contact the service once, so call it only when the
+ *  tools are shown. */
+export async function getConnectorTools(id: string): Promise<ConnectorTool[]> {
+  const info = await getConnector(id);
+  return info.tools ?? [];
 }
 
 export async function connectSource(id: string, req: ConnectRequest): Promise<ConnectResponse> {

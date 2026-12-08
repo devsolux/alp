@@ -214,3 +214,29 @@ describe('connectors-api sends the Bearer auth header', () => {
     }
   });
 });
+
+// Apple apps, iMessage and Hacker News take no credential: Connect posts an
+// empty request, and the server stores the opt-in or says what to fix.
+describe('connecting a local connector', () => {
+  it('posts a request with no fields', async () => {
+    fetchMock.mockResolvedValueOnce(okJson({ connector_id: 'apple_notes', connected: true, status: 'connected' }));
+    const { connectSource } = await freshConnectorsApi();
+
+    await connectSource('apple_notes', {});
+
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toContain('/v1/connectors/apple_notes/connect');
+    expect(init.method).toBe('POST');
+    expect(init.body).toBe('{}');
+  });
+
+  it('reports the server’s reason as written', async () => {
+    const detail = 'ALP can’t read Notes. Give the app that runs ALP Full Disk Access, then try again.';
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ detail }), { status: 400, headers: { 'Content-Type': 'application/json' } }),
+    );
+    const { connectSource } = await freshConnectorsApi();
+
+    await expect(connectSource('apple_notes', {})).rejects.toThrow(new Error(detail));
+  });
+});

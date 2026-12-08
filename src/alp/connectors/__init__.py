@@ -1,4 +1,5 @@
-"""Data source connectors for Deep Research."""
+"""Connectors: outside services ALP syncs into the KnowledgeStore and gives agents
+tools for (see :mod:`alp.connectors.agent_tools`)."""
 
 from alp.connectors._stubs import (
     Attachment,
@@ -140,5 +141,40 @@ except ImportError:
 
 try:
     import alp.connectors.news_rss  # noqa: F401
+except ImportError:
+    pass
+
+try:
+    import alp.connectors.gchat  # noqa: F401
+except ImportError:
+    pass
+
+try:
+    import alp.connectors.gdocs  # noqa: F401
+except ImportError:
+    pass
+
+try:
+    import alp.connectors.gsheets  # noqa: F401
+except ImportError:
+    pass
+
+try:
+    import alp.connectors.gslides  # noqa: F401
+except ImportError:
+    pass
+
+try:
+    import alp.connectors.apple_reminders  # noqa: F401
+except ImportError:
+    pass
+
+try:
+    import alp.connectors.apple_mail  # noqa: F401
+except ImportError:
+    pass
+
+try:
+    import alp.connectors.icloud_drive  # noqa: F401
 except ImportError:
     pass

@@ -117,7 +117,7 @@ export function embeddingModelDescription(t: Translate, model: EmbeddingModelOpt
 
 /** How much of the knowledge index the current model has embedded. */
 export function coverageText(t: Translate, coverage: EmbeddingCoverage): string {
-  if (coverage.total === 0) return t('Nothing indexed yet. Knowledge from data sources appears here.');
+  if (coverage.total === 0) return t('Nothing indexed yet. Knowledge from connectors appears here.');
   if (coverage.current === coverage.total) {
     return t.plural(coverage.total, 'The only passage uses this model.', 'All {1} passages use this model.');
   }

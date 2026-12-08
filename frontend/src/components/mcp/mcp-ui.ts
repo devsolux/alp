@@ -571,14 +571,6 @@ export function policyNotice(
 // Agent attachments
 // ---------------------------------------------------------------------------
 
-/** Managed servers the agent doesn't use yet, by name. Config servers can't be attached. */
-export function attachableServers(servers: McpServer[], attachments: Pick<McpAttachment, 'server_id'>[]): McpServer[] {
-  const attached = new Set(attachments.map((item) => item.server_id));
-  return servers
-    .filter((server) => server.source === 'managed' && !attached.has(server.id))
-    .sort((a, b) => a.name.localeCompare(b.name));
-}
-
 /** The tool choice an attachment saved. */
 export function toolChoiceOf(attachment: Pick<McpAttachment, 'tools_mode' | 'selected_tools'>): McpToolGrant {
   return { mode: attachment.tools_mode, names: attachment.tools_mode === 'selected' ? [...(attachment.selected_tools ?? [])] : [] };

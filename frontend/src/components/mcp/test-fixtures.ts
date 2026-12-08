@@ -111,6 +111,7 @@ export function attachment(overrides: Partial<McpAttachment> = {}): McpAttachmen
     server_active: true,
     server_status: mcpStatus({ state: 'connected', tool_count: 2 }),
     active: true,
+    implicit: false,
     tools_mode: 'all',
     selected_tools: null,
     tools: [

@@ -4,7 +4,7 @@ The ALP app is the same interface in the desktop app and in the browser at the a
 serve` prints. It has three areas:
 
 - **Sidebar** (left). It shows the model in use and where it runs, then the main sections
-  (Chat, Agents, Data Sources, Dashboard, Logs). Below those are your chats grouped by date,
+  (Chat, Agents, Connectors, Dashboard, Logs). Below those are your chats grouped by date,
   and at the bottom Get Started and Settings. Hide it with the panel button at its top. In a
   narrow window it starts hidden and floats over the chat. Get Started opens with ALP's
   version, what ALP is and links to the repository and the changelog, then whether the server

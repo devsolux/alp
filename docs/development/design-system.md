@@ -86,7 +86,7 @@ sizes, so `cn('text-footnote', 'text-fg-2')` keeps both classes. Add any new siz
     Toasts appear at the top centre, below the toolbar, so they never cover the composer.
   - Never use `window.alert` or `window.confirm`.
 - **One primary action.** A view has at most one or two `default` buttons. Repeated row
-  actions, such as Sync Now on every data source, use `outline`. An empty state that offers
+  actions, such as Sync Now on every connector, use `outline`. An empty state that offers
   the primary action hides the same button in the page header.
 - **Streaming.** Announce the start and the end of a reply through a polite live region,
   never every token. Stop is always available: the stop button, Esc in the composer, or ⌘.

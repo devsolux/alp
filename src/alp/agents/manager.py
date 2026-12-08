@@ -350,30 +350,24 @@ class AgentManager:
         self._conn.execute(
             f"UPDATE managed_agents SET {', '.join(sets)} WHERE id = ?", vals
         )
-        if kwargs.get("status") == "archived":
-            # Same rule as delete_agent: archiving drops MCP grants, in the
-            # same transaction as the status change.
-            self._conn.execute(
-                "DELETE FROM agent_mcp_bindings WHERE agent_id = ?", (agent_id,)
-            )
+        # Archiving keeps the agent's own MCP rows: an archived agent has no
+        # MCP grant (mcp_grant_state), and a resumed one keeps the servers it
+        # turned off instead of falling back to every active server.
         self._conn.commit()
         return self.get_agent(agent_id)  # type: ignore[return-value]
 
     @_db_locked
     def delete_agent(self, agent_id: str) -> None:
-        """Archive an agent and drop its MCP server grants in one transaction.
+        """Archive an agent.
 
-        An archived agent never runs again with MCP access; if it is resumed
-        later, its MCP servers must be attached again.
+        An archived agent has no MCP grant and no connector tools. Its own
+        MCP rows stay, so a resumed agent keeps the servers it turned off.
         """
         with self._conn:
             self._conn.execute(
                 "UPDATE managed_agents SET status = 'archived', updated_at = ? "
                 "WHERE id = ?",
                 (time.time(), agent_id),
-            )
-            self._conn.execute(
-                "DELETE FROM agent_mcp_bindings WHERE agent_id = ?", (agent_id,)
             )
 
     @_db_locked
@@ -997,17 +991,20 @@ class AgentManager:
     def mcp_grant_state(self, agent_id: str, server_id: str) -> dict[str, Any] | None:
         """Return the live grant of *server_id* to *agent_id*, or ``None``.
 
-        A grant exists only while the agent is not archived, the attachment
-        and the server are active, and both rows exist. Callers check this
+        Every active server is granted to every agent that is not archived,
+        with all its permitted tools. The agent's own attachment row, when it
+        has one, narrows that: an inactive row turns the server off for the
+        agent and a tool selection limits the tools. Callers check this
         immediately before every tool call.
         """
         row = self._conn.execute(
             "SELECT s.*, b.tool_selection AS b_tool_selection"
-            " FROM agent_mcp_bindings b"
-            " JOIN mcp_servers s ON s.id = b.server_id"
-            " JOIN managed_agents a ON a.id = b.agent_id"
-            " WHERE b.agent_id = ? AND b.server_id = ?"
-            " AND b.active = 1 AND s.active = 1 AND a.status != 'archived'",
+            " FROM mcp_servers s"
+            " JOIN managed_agents a ON a.id = ?"
+            " LEFT JOIN agent_mcp_bindings b"
+            " ON b.server_id = s.id AND b.agent_id = a.id"
+            " WHERE s.id = ? AND s.active = 1 AND a.status != 'archived'"
+            " AND (b.agent_id IS NULL OR b.active = 1)",
             (agent_id, server_id),
         ).fetchone()
         if row is None:

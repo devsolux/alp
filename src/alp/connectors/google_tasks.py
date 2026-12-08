@@ -9,7 +9,9 @@ The connector talks to ``tasksmcp.googleapis.com`` (see
   the first sync the tasks last modified before *since* are dropped here.
 
 Each task becomes one ``task`` document, ``google_tasks:<task id>``. Task ids
-from the MCP server are not those of the Google Tasks REST API.
+from the MCP server are not those of the Google Tasks REST API. Agents get
+the server's own tools (``gtasks_<tool>``, see
+:func:`~alp.connectors.google_mcp.google_agent_tools`).
 All MCP calls go through :func:`_tasks_mcp`, which tests replace.
 """
 
@@ -18,7 +20,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Iterator, Mapping
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from alp.connectors._stubs import BaseConnector, Document, SyncStatus, to_utc
 from alp.connectors.google_auth import (
@@ -26,10 +28,13 @@ from alp.connectors.google_auth import (
     google_auth_url,
     google_connected,
 )
-from alp.connectors.google_mcp import GoogleMcpSession
-from alp.connectors.oauth import delete_tokens, resolve_google_credentials
+from alp.connectors.google_mcp import GoogleMcpSession, google_agent_tools
+from alp.connectors.oauth import delete_tokens
 from alp.core.config import DEFAULT_CONFIG_DIR
 from alp.core.registry import ConnectorRegistry
+
+if TYPE_CHECKING:
+    from alp.tools._stubs import BaseTool
 
 logger = logging.getLogger(__name__)
 
@@ -86,8 +91,7 @@ class GoogleTasksConnector(BaseConnector):
     ----------
     credentials_path:
         The Google OAuth token file. Defaults to
-        ``<config dir>/connectors/google_tasks.json``, falling back to
-        ``google.json``.
+        ``<config dir>/connectors/google_tasks.json``.
     """
 
     connector_id = "google_tasks"
@@ -95,9 +99,7 @@ class GoogleTasksConnector(BaseConnector):
     auth_type = "oauth"
 
     def __init__(self, credentials_path: str = "") -> None:
-        self._credentials_path = resolve_google_credentials(
-            credentials_path or _DEFAULT_CREDENTIALS_PATH
-        )
+        self._credentials_path = credentials_path or _DEFAULT_CREDENTIALS_PATH
         self._items_synced: int = 0
         self._last_sync: datetime | None = None
         self._last_cursor: str | None = None
@@ -122,6 +124,18 @@ class GoogleTasksConnector(BaseConnector):
         :func:`~alp.connectors.google_auth.exchange_google_code`.
         """
         exchange_google_code(self.connector_id, code, self._credentials_path)
+
+    def agent_tools(self) -> list[BaseTool]:
+        """The Tasks MCP server's tools (``gtasks_<tool>``) while connected."""
+        if not self.is_connected():
+            return []
+        return google_agent_tools(
+            "tasks",
+            credentials_path=self._credentials_path,
+            connector_id=self.connector_id,
+            connector_name=self.display_name,
+            session_factory=lambda path: _tasks_mcp(path),
+        )
 
     def sync(
         self, *, since: datetime | None = None, cursor: str | None = None

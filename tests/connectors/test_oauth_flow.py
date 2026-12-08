@@ -82,6 +82,10 @@ _GOOGLE_CODE_CONNECTORS = [
     # Regression: Google Tasks had no handle_callback, so a pasted code was
     # answered with "google_tasks does not use OAuth".
     ("google_tasks", "alp.connectors.google_tasks", "GoogleTasksConnector"),
+    ("gchat", "alp.connectors.gchat", "GChatConnector"),
+    ("gdocs", "alp.connectors.gdocs", "GDocsConnector"),
+    ("gsheets", "alp.connectors.gsheets", "GSheetsConnector"),
+    ("gslides", "alp.connectors.gslides", "GSlidesConnector"),
 ]
 
 
@@ -237,6 +241,14 @@ _GOOGLE_CONSENT_CONNECTORS = [
     ("gcalendar", "alp.connectors.gcalendar", "GCalendarConnector"),
     ("gcontacts", "alp.connectors.gcontacts", "GContactsConnector"),
     ("gmail", "alp.connectors.gmail", "GmailConnector"),
+    ("gchat", "alp.connectors.gchat", "GChatConnector"),
+    ("gdocs", "alp.connectors.gdocs", "GDocsConnector"),
+]
+
+# Every Google connector, for the checks that apply to all of them.
+_ALL_GOOGLE_CONNECTORS = [
+    *_GOOGLE_CODE_CONNECTORS,
+    ("gmail", "alp.connectors.gmail", "GmailConnector"),
 ]
 
 
@@ -279,6 +291,111 @@ def test_google_consent_url_and_code_exchange_use_one_redirect_uri(
     assert consent["redirect_uri"] == exchange["redirect_uri"]
     assert consent["redirect_uri"] == [cli_redirect_uri(OAUTH_PROVIDERS["google"])]
     assert consent["redirect_uri"] == ["http://127.0.0.1:8789/callback"]
+
+
+# ---------------------------------------------------------------------------
+# One Google sign-in: scopes, connectors and credential files
+# ---------------------------------------------------------------------------
+
+
+def test_one_google_sign_in_covers_every_google_connector() -> None:
+    from alp.connectors.oauth import OAUTH_PROVIDERS
+
+    provider = OAUTH_PROVIDERS["google"]
+    ids = [connector_id for connector_id, _, _ in _ALL_GOOGLE_CONNECTORS]
+    assert sorted(provider.connector_ids) == sorted(ids)
+    assert sorted(provider.credential_files) == sorted(
+        ["google.json", *(f"{connector_id}.json" for connector_id in ids)]
+    )
+
+
+def test_google_scopes_are_the_ones_the_mcp_tools_need() -> None:
+    """Google's per-server scope lists, minus the scopes of tools ALP never
+    offers (create_filter, Chat's send_message), plus contacts.readonly for
+    the Contacts sync."""
+    from alp.connectors.oauth import GOOGLE_ALL_SCOPES
+
+    prefix = "https://www.googleapis.com/auth/"
+    assert GOOGLE_ALL_SCOPES[:3] == ["openid", "email", "profile"]
+    assert {s.removeprefix(prefix) for s in GOOGLE_ALL_SCOPES[3:]} == {
+        "gmail.readonly",
+        "gmail.compose",
+        "gmail.modify",
+        "drive.readonly",
+        "drive.file",
+        "documents.readonly",
+        "documents",
+        "spreadsheets.readonly",
+        "spreadsheets",
+        "presentations.readonly",
+        "presentations",
+        "calendar.calendarlist.readonly",
+        "calendar.events.freebusy",
+        "calendar.events.readonly",
+        "calendar.events",
+        "chat.spaces.readonly",
+        "chat.memberships.readonly",
+        "chat.messages.readonly",
+        "chat.users.readstate",
+        "chat.users.spacesettings",
+        "tasks.readonly",
+        "tasks",
+        "contacts.readonly",
+        "directory.readonly",
+    }
+    assert all(s.startswith(prefix) for s in GOOGLE_ALL_SCOPES[3:])
+    assert len(set(GOOGLE_ALL_SCOPES)) == len(GOOGLE_ALL_SCOPES)
+    # Nothing calls the Calendar REST API any more, and nothing may send.
+    for dropped in ("calendar", "chat.messages.create", "gmail.settings.basic"):
+        assert f"{prefix}{dropped}" not in GOOGLE_ALL_SCOPES
+
+
+@pytest.mark.parametrize(
+    ("connector_id", "module", "class_name"), _ALL_GOOGLE_CONNECTORS
+)
+def test_a_disconnected_google_source_stays_disconnected(
+    google_connectors_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    connector_id: str,
+    module: str,
+    class_name: str,
+) -> None:
+    """Regression: a Google connector without its own token file fell back to
+    the shared google.json, so a source the user disconnected was connected
+    again for every new instance (after a restart, for the agent tools)."""
+    import importlib
+    import json
+
+    from alp.connectors.oauth import OAUTH_PROVIDERS, save_provider_tokens
+
+    mod = importlib.import_module(module)
+    monkeypatch.setattr(
+        mod,
+        "_DEFAULT_CREDENTIALS_PATH",
+        str(google_connectors_dir / f"{connector_id}.json"),
+    )
+    if hasattr(getattr(mod, class_name), "default_credentials_path"):
+        monkeypatch.setattr(
+            getattr(mod, class_name),
+            "default_credentials_path",
+            str(google_connectors_dir / f"{connector_id}.json"),
+        )
+    save_provider_tokens(
+        OAUTH_PROVIDERS["google"],
+        {"access_token": "ya29.shared", "refresh_token": "1//r"},
+        "cid.apps.googleusercontent.com",
+        "csecret",
+    )
+    connector = getattr(mod, class_name)()
+    assert connector.is_connected() is True
+
+    connector.disconnect()
+
+    assert not (google_connectors_dir / f"{connector_id}.json").exists()
+    shared = json.loads((google_connectors_dir / "google.json").read_text())
+    assert shared["access_token"] == "ya29.shared"
+    assert getattr(mod, class_name)().is_connected() is False
+    assert getattr(mod, class_name)().agent_tools() == []
 
 
 # ---------------------------------------------------------------------------
@@ -434,7 +551,7 @@ def test_token_refresh_without_refresh_token_asks_to_reconnect(
     message = str(info.value)
     assert message.endswith("Disconnect Svc and connect it again.")
     assert "no refresh token" in message
-    # The Data Sources status maps any "401" to a generic message, and a token
+    # The Connectors page status maps any "401" to a generic message, and a token
     # must never reach an error message.
     assert "401" not in message
     assert "pasted-secret" not in message

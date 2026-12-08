@@ -68,20 +68,51 @@ class OAuthProvider:
     pkce: bool = False
 
 
-# Combined scopes for all Google connectors so a single OAuth consent
-# authorises Drive, Calendar, Contacts, Gmail, and Tasks at once.
+_GOOGLE_SCOPE = "https://www.googleapis.com/auth/"
+
+# Every Google connector shares one consent, so this is the union of the
+# scopes Google lists for each Workspace MCP server whose tools ALP uses
+# (https://developers.google.com/workspace/guides/configure-mcp-servers) and
+# the People API's contacts.readonly for the Google Contacts sync. Left out:
+# gmail.settings.basic (only Gmail's create_filter, which ALP does not offer)
+# and chat.messages.create (only Chat's send_message, which is not on the
+# /mcp/v1self endpoint and would message other people).
 GOOGLE_ALL_SCOPES: list[str] = [
     "openid",
     "email",
+    # Also grants userinfo.profile, which People's get_user_profile reads.
     "profile",
-    "https://www.googleapis.com/auth/drive.readonly",
-    # calendar (not .readonly) so the proactive agent can accept/decline events.
-    "https://www.googleapis.com/auth/calendar",
-    "https://www.googleapis.com/auth/contacts.readonly",
-    # gmail.modify (a superset of gmail.readonly) so the proactive agent
-    # can trash and label-modify (archive) emails after user approval.
-    "https://www.googleapis.com/auth/gmail.modify",
-    "https://www.googleapis.com/auth/tasks.readonly",
+    # Gmail
+    f"{_GOOGLE_SCOPE}gmail.readonly",
+    f"{_GOOGLE_SCOPE}gmail.compose",
+    f"{_GOOGLE_SCOPE}gmail.modify",
+    # Drive, and the Docs, Sheets and Slides servers, which open files by
+    # their Drive ID
+    f"{_GOOGLE_SCOPE}drive.readonly",
+    f"{_GOOGLE_SCOPE}drive.file",
+    f"{_GOOGLE_SCOPE}documents.readonly",
+    f"{_GOOGLE_SCOPE}documents",
+    f"{_GOOGLE_SCOPE}spreadsheets.readonly",
+    f"{_GOOGLE_SCOPE}spreadsheets",
+    f"{_GOOGLE_SCOPE}presentations.readonly",
+    f"{_GOOGLE_SCOPE}presentations",
+    # Calendar
+    f"{_GOOGLE_SCOPE}calendar.calendarlist.readonly",
+    f"{_GOOGLE_SCOPE}calendar.events.freebusy",
+    f"{_GOOGLE_SCOPE}calendar.events.readonly",
+    f"{_GOOGLE_SCOPE}calendar.events",
+    # Chat
+    f"{_GOOGLE_SCOPE}chat.spaces.readonly",
+    f"{_GOOGLE_SCOPE}chat.memberships.readonly",
+    f"{_GOOGLE_SCOPE}chat.messages.readonly",
+    f"{_GOOGLE_SCOPE}chat.users.readstate",
+    f"{_GOOGLE_SCOPE}chat.users.spacesettings",
+    # Tasks
+    f"{_GOOGLE_SCOPE}tasks.readonly",
+    f"{_GOOGLE_SCOPE}tasks",
+    # People: the Contacts sync (REST) and the People MCP server
+    f"{_GOOGLE_SCOPE}contacts.readonly",
+    f"{_GOOGLE_SCOPE}directory.readonly",
 ]
 
 # Microsoft identity platform v2.0 endpoints. ``common`` accepts work or school
@@ -90,11 +121,13 @@ MICROSOFT_AUTH_ENDPOINT = (
     "https://login.microsoftonline.com/common/oauth2/v2.0/authorize"
 )
 MICROSOFT_TOKEN_ENDPOINT = "https://login.microsoftonline.com/common/oauth2/v2.0/token"
-# Delegated Microsoft Graph permission to read the signed-in user's mail, plus
-# ``offline_access``: without it the token response has no refresh token.
+# Delegated Microsoft Graph permission to read and change (never send) the
+# signed-in user's mail, plus ``offline_access``: without it the token response
+# has no refresh token. A token granted before a scope change keeps its old
+# grant, so the user must sign in again.
 MICROSOFT_MAIL_SCOPES: list[str] = [
     "offline_access",
-    "https://graph.microsoft.com/Mail.Read",
+    "https://graph.microsoft.com/Mail.ReadWrite",
 ]
 
 OAUTH_PROVIDERS: dict[str, OAuthProvider] = {
@@ -109,8 +142,9 @@ OAUTH_PROVIDERS: dict[str, OAuthProvider] = {
             "Create an OAuth client ID of type Web application with the redirect "
             'URI http://127.0.0.1:8789/callback and select "Use this client for '
             'an AI-powered agent". In the same project enable the Gmail, Google '
-            "Drive and Google Calendar APIs, the Gmail, Drive, Calendar and Tasks "
-            "MCP APIs, and the People API"
+            "Drive, Google Docs, Google Sheets, Google Slides, Google Calendar, "
+            "Google Chat and Google People APIs, and the Gmail, Drive, Docs, "
+            "Sheets, Slides, Calendar, Chat and Tasks MCP APIs"
         ),
         extra_auth_params={"access_type": "offline", "prompt": "consent"},
         connector_ids=(
@@ -119,6 +153,10 @@ OAUTH_PROVIDERS: dict[str, OAuthProvider] = {
             "gcontacts",
             "gmail",
             "google_tasks",
+            "gchat",
+            "gdocs",
+            "gsheets",
+            "gslides",
         ),
         credential_files=(
             "google.json",
@@ -127,6 +165,10 @@ OAUTH_PROVIDERS: dict[str, OAuthProvider] = {
             "gcontacts.json",
             "gmail.json",
             "google_tasks.json",
+            "gchat.json",
+            "gdocs.json",
+            "gsheets.json",
+            "gslides.json",
         ),
     ),
     "microsoft": OAuthProvider(
@@ -142,7 +184,7 @@ OAUTH_PROVIDERS: dict[str, OAuthProvider] = {
         setup_hint=(
             "Register a Web app for any organizational directory and personal "
             "Microsoft accounts, add the delegated Microsoft Graph permission "
-            "Mail.Read, create a client secret, and add the redirect URI "
+            "Mail.ReadWrite, create a client secret, and add the redirect URI "
             "http://localhost:8789/callback"
         ),
         # Microsoft accepts plain-http redirect URIs only for localhost, and its
@@ -207,7 +249,7 @@ class ReconnectRequiredError(RuntimeError):
 
     The message is shown to the user as written: it says what failed and asks
     them to disconnect the source and connect it again. It never contains a
-    token. The Data Sources sync status shows it unchanged instead of the
+    token. The Connectors page sync status shows it unchanged instead of the
     generic messages it derives from other errors.
     """
 
@@ -456,20 +498,6 @@ def build_google_auth_url(
         "prompt": "consent",
     }
     return f"{_GOOGLE_AUTH_ENDPOINT}?{urlencode(params)}"
-
-
-def resolve_google_credentials(connector_path: str) -> str:
-    """Return the best available Google credentials file path.
-
-    Checks the connector-specific file first, then falls back to the
-    shared ``google.json``.  Returns *connector_path* if neither exists
-    (so ``is_connected()`` correctly returns ``False``).
-    """
-    if Path(connector_path).exists():
-        return connector_path
-    if Path(_SHARED_GOOGLE_CREDENTIALS_PATH).exists():
-        return _SHARED_GOOGLE_CREDENTIALS_PATH
-    return connector_path
 
 
 def load_tokens(path: str) -> dict[str, Any] | None:
@@ -985,7 +1013,7 @@ def pkce_sign_in_hint(provider: OAuthProvider, connector_id: str) -> str:
     """Why a pasted authorization code is refused for a PKCE provider."""
     return (
         f"{provider.display_name} sign-in uses PKCE, so a pasted authorization "
-        "code cannot be redeemed. Sign in from the Data Sources page or run "
+        "code cannot be redeemed. Sign in from the Connectors page or run "
         f"`alp connect {connector_id}`."
     )
 
@@ -1000,7 +1028,7 @@ def exchange_code_and_save(
 
     The code must come from a consent page opened with the CLI redirect URI
     (:func:`cli_redirect_uri`), because the token endpoint checks that the
-    redirect URI matches. The Data Sources flow exchanges its own codes in
+    redirect URI matches. The Connectors page flow exchanges its own codes in
     ``/v1/connectors/oauth/{provider}/callback`` and does not come through
     here.
 

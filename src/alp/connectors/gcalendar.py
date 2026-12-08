@@ -12,6 +12,8 @@ The connector talks to ``calendarmcp.googleapis.com`` (see
   :meth:`GCalendarConnector.decline_event`, which the proactive agent calls
   after the user approves.
 
+Agents get the server's own tools (``gcalendar_<tool>``, see
+:func:`~alp.connectors.google_mcp.google_agent_tools`).
 All MCP calls go through :func:`_calendar_mcp`, which tests replace.
 """
 
@@ -20,7 +22,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Iterator, Mapping
 from datetime import UTC, datetime, timedelta, tzinfo
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from alp.connectors._stubs import BaseConnector, Document, SyncStatus, to_utc
@@ -29,10 +31,17 @@ from alp.connectors.google_auth import (
     google_auth_url,
     google_connected,
 )
-from alp.connectors.google_mcp import GoogleMcpSession, GoogleMcpToolError
-from alp.connectors.oauth import delete_tokens, resolve_google_credentials
+from alp.connectors.google_mcp import (
+    GoogleMcpSession,
+    GoogleMcpToolError,
+    google_agent_tools,
+)
+from alp.connectors.oauth import delete_tokens
 from alp.core.config import DEFAULT_CONFIG_DIR
 from alp.core.registry import ConnectorRegistry
+
+if TYPE_CHECKING:
+    from alp.tools._stubs import BaseTool
 
 logger = logging.getLogger(__name__)
 
@@ -169,8 +178,7 @@ class GCalendarConnector(BaseConnector):
     ----------
     credentials_path:
         The Google OAuth token file. Defaults to
-        ``<config dir>/connectors/gcalendar.json``, falling back to
-        ``google.json``.
+        ``<config dir>/connectors/gcalendar.json``.
     """
 
     connector_id = "gcalendar"
@@ -178,9 +186,7 @@ class GCalendarConnector(BaseConnector):
     auth_type = "oauth"
 
     def __init__(self, credentials_path: str = "") -> None:
-        self._credentials_path = resolve_google_credentials(
-            credentials_path or _DEFAULT_CREDENTIALS_PATH
-        )
+        self._credentials_path = credentials_path or _DEFAULT_CREDENTIALS_PATH
         self._items_synced: int = 0
         self._last_sync: datetime | None = None
         self._last_cursor: str | None = None
@@ -200,8 +206,7 @@ class GCalendarConnector(BaseConnector):
     def auth_url(self) -> str:
         """Return the Google consent URL for every Google connector's scopes.
 
-        Calendar needs the full ``calendar`` scope (not ``calendar.readonly``)
-        to accept and decline events.
+        Accepting and declining events needs ``calendar.events``.
         """
         return google_auth_url(self._credentials_path)
 
@@ -215,6 +220,18 @@ class GCalendarConnector(BaseConnector):
         cannot complete inside the bundled desktop app (issue #512).
         """
         exchange_google_code(self.connector_id, code, self._credentials_path)
+
+    def agent_tools(self) -> list[BaseTool]:
+        """The Calendar MCP server's tools (``gcalendar_<tool>``) while connected."""
+        if not self.is_connected():
+            return []
+        return google_agent_tools(
+            "calendar",
+            credentials_path=self._credentials_path,
+            connector_id=self.connector_id,
+            connector_name=self.display_name,
+            session_factory=lambda path: _calendar_mcp(path),
+        )
 
     def sync(
         self,

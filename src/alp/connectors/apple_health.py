@@ -6,7 +6,11 @@ Two data sources are tried in order:
 2. Health Export XML placed by the user at
    ``~/.alp/connectors/apple_health_export/export.xml``.
 
-Both are local-only; no API keys are needed.
+Both are local-only; no API keys are needed. The HealthKit database is opened
+read-only.
+
+The ``apple_health_summary`` agent tool totals and averages a metric over a
+date range from the daily documents the last sync indexed.
 """
 
 from __future__ import annotations
@@ -26,6 +30,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from alp.connectors import _apple, _local_access
 from alp.connectors._stubs import BaseConnector, Document, SyncStatus, to_utc
 from alp.core.config import DEFAULT_CONFIG_DIR
 from alp.core.registry import ConnectorRegistry
@@ -65,6 +70,22 @@ def _day_key(dt: datetime) -> str:
     return dt.strftime("%Y-%m-%d")
 
 
+def _day_timestamp(day: str) -> datetime:
+    """Return the aware UTC start of the local day ``YYYY-MM-DD``."""
+    return to_utc(datetime.fromisoformat(day))
+
+
+_SUMMARY_METRICS = {
+    "steps": "steps",
+    "sleep": "sleep",
+    "heart_rate": "heart_rate",
+    "active_energy": "active_energy",
+    "workouts": "workout",
+}
+_SUMMARY_MAX_DAYS = 3660
+_SUMMARY_LIST_DAYS = 62
+
+
 def _format_duration(seconds: float) -> str:
     """Return a human-readable duration like ``7h 23m``."""
     hours = int(seconds // 3600)
@@ -89,9 +110,15 @@ class AppleHealthConnector(BaseConnector):
         *,
         export_path: str = _DEFAULT_EXPORT_PATH,
         healthkit_db_path: str = _DEFAULT_HEALTHKIT_DB_PATH,
+        knowledge_db_path: str = "",
     ) -> None:
         self._export_path = Path(export_path)
         self._healthkit_db_path = Path(healthkit_db_path)
+        self._knowledge_db_path = (
+            Path(knowledge_db_path)
+            if knowledge_db_path
+            else DEFAULT_CONFIG_DIR / "knowledge.db"
+        )
         self._status = SyncStatus()
 
     # ------------------------------------------------------------------
@@ -99,16 +126,36 @@ class AppleHealthConnector(BaseConnector):
     # ------------------------------------------------------------------
 
     def is_connected(self) -> bool:
-        return self._healthkit_db_path.exists() or self._export_path.exists()
+        """True once the user connected Health and HealthKit or an export exists."""
+        return _local_access.granted(self.connector_id) and (
+            _apple.present(self._healthkit_db_path) or _apple.present(self._export_path)
+        )
 
     def disconnect(self) -> None:
-        # Local connector -- nothing to revoke.
-        pass
+        """Forget the opt-in; the export file stays where the user put it."""
+        _local_access.revoke(self.connector_id)
+
+    def local_setup_problem(self) -> str | None:
+        if _apple.present(self._export_path):
+            return None
+        if _apple.present(self._healthkit_db_path):
+            return _apple.store_problem(
+                self.display_name, self._healthkit_db_path, app="Health"
+            )
+        return (
+            "ALP found no Health data on this Mac. Export it from the Health "
+            "app on your iPhone (your picture > Export All Health Data), unzip "
+            f"it and put export.xml at {self._export_path}, then connect again."
+        )
 
     def sync(
         self, *, since: datetime | None = None, cursor: str | None = None
     ) -> Iterator[Document]:
-        """Yield health Documents, preferring HealthKit DB over export XML."""
+        """Yield health Documents, preferring HealthKit DB over export XML.
+
+        Falls back to the export when the HealthKit database cannot be read,
+        and raises when neither source can be.
+        """
         self._status.state = "syncing"
         try:
             # Try HealthKit SQLite first
@@ -116,9 +163,11 @@ class AppleHealthConnector(BaseConnector):
                 try:
                     yield from self._sync_healthkit_db(since=since)
                     self._status.state = "idle"
-                    self._status.last_sync = datetime.now()
+                    self._status.last_sync = datetime.now(UTC)
                     return
-                except Exception:
+                except (_apple.AppleError, sqlite3.Error):
+                    if not self._export_path.exists():
+                        raise
                     logger.debug(
                         "HealthKit DB not readable, falling back to export XML",
                         exc_info=True,
@@ -129,7 +178,7 @@ class AppleHealthConnector(BaseConnector):
                 yield from self._sync_export_xml(since=since)
 
             self._status.state = "idle"
-            self._status.last_sync = datetime.now()
+            self._status.last_sync = datetime.now(UTC)
         except Exception as exc:
             self._status.state = "error"
             self._status.error = str(exc)
@@ -146,7 +195,7 @@ class AppleHealthConnector(BaseConnector):
         self, *, since: datetime | None = None
     ) -> Iterator[Document]:
         """Read health data from the local HealthKit SQLite database."""
-        conn = sqlite3.connect(str(self._healthkit_db_path))
+        conn = _apple.open_readonly(self._healthkit_db_path, app="Health")
         conn.row_factory = sqlite3.Row
         try:
             # Query quantity_samples joined with samples for step count,
@@ -167,8 +216,9 @@ class AppleHealthConnector(BaseConnector):
                 (since_cf,),
             ).fetchall()
             for row in rows:
-                dt = cf_epoch.replace(tzinfo=UTC) + timedelta(seconds=row["start_date"])
-                steps_by_day[_day_key(dt)] += row["quantity"]
+                dt = cf_epoch + timedelta(seconds=row["start_date"])
+                # Group by the computer's local day, like the export's days.
+                steps_by_day[_day_key(dt.astimezone())] += row["quantity"]
 
             for day, total in sorted(steps_by_day.items()):
                 yield Document(
@@ -177,7 +227,7 @@ class AppleHealthConnector(BaseConnector):
                     doc_type="steps",
                     content=json.dumps({"date": day, "steps": int(total)}),
                     title=f"{int(total):,} steps",
-                    timestamp=datetime.fromisoformat(day),
+                    timestamp=_day_timestamp(day),
                     metadata={"data_type": "steps", "day": day},
                 )
         finally:
@@ -305,7 +355,7 @@ class AppleHealthConnector(BaseConnector):
                 doc_type="steps",
                 content=json.dumps({"date": day, "steps": total}),
                 title=f"{total:,} steps",
-                timestamp=datetime.fromisoformat(day),
+                timestamp=_day_timestamp(day),
                 metadata={"data_type": "steps", "day": day},
             )
 
@@ -324,7 +374,7 @@ class AppleHealthConnector(BaseConnector):
                     {"date": day, "total_seconds": total_seconds, "entries": entries}
                 ),
                 title=f"{_format_duration(total_seconds)} sleep",
-                timestamp=datetime.fromisoformat(day),
+                timestamp=_day_timestamp(day),
                 metadata={"data_type": "sleep", "day": day},
             )
 
@@ -349,7 +399,7 @@ class AppleHealthConnector(BaseConnector):
                     }
                 ),
                 title=f"Avg {avg} bpm heart rate",
-                timestamp=datetime.fromisoformat(day),
+                timestamp=_day_timestamp(day),
                 metadata={"data_type": "heart_rate", "day": day},
             )
 
@@ -365,7 +415,7 @@ class AppleHealthConnector(BaseConnector):
                 doc_type="active_energy",
                 content=json.dumps({"date": day, "kcal": total}),
                 title=f"{total} kcal active energy",
-                timestamp=datetime.fromisoformat(day),
+                timestamp=_day_timestamp(day),
                 metadata={"data_type": "active_energy", "day": day},
             )
 
@@ -405,8 +455,149 @@ class AppleHealthConnector(BaseConnector):
                 doc_type="workout",
                 content=json.dumps(w),
                 title=title,
-                timestamp=datetime.fromisoformat(
-                    _day_key(_parse_health_date(w["start"]))
-                ),
+                timestamp=to_utc(_parse_health_date(w["start"])),
                 metadata={"data_type": "workout", "activity": activity},
             )
+
+    # ------------------------------------------------------------------
+    # Agent tools
+    # ------------------------------------------------------------------
+
+    def agent_tools(self) -> list[Any]:
+        return [
+            _apple.connector_tool(
+                self,
+                "apple_health_summary",
+                "Summarize an Apple Health metric over a date range (totals, "
+                "daily averages, best and worst days) from the synced daily "
+                "data.",
+                self._tool_summary,
+                _apple.schema(
+                    {
+                        "metric": {
+                            "type": "string",
+                            "enum": sorted(_SUMMARY_METRICS),
+                            "description": "What to summarize.",
+                        },
+                        "start": {
+                            "type": "string",
+                            "description": "First day, YYYY-MM-DD (default: 7 "
+                            "days ago).",
+                        },
+                        "end": {
+                            "type": "string",
+                            "description": "Last day, YYYY-MM-DD (default: today).",
+                        },
+                    },
+                    ("metric",),
+                ),
+            )
+        ]
+
+    def _indexed(self, doc_type: str) -> list[dict[str, Any]]:
+        """Return the JSON content of the indexed ``apple_health`` documents."""
+        if not self._knowledge_db_path.exists():
+            return []
+        conn = sqlite3.connect(
+            f"{self._knowledge_db_path.absolute().as_uri()}?mode=ro", uri=True
+        )
+        try:
+            rows = conn.execute(
+                "SELECT content FROM knowledge_chunks WHERE source = ? "
+                "AND doc_type = ? AND deleted_at IS NULL",
+                ("apple_health", doc_type),
+            ).fetchall()
+        finally:
+            conn.close()
+        values: list[dict[str, Any]] = []
+        for (content,) in rows:
+            try:
+                value = json.loads(content)
+            except (TypeError, ValueError):
+                continue
+            if isinstance(value, dict):
+                values.append(value)
+        return values
+
+    def _tool_summary(self, **params: Any) -> Any:
+        metric = params.get("metric")
+        if metric not in _SUMMARY_METRICS:
+            raise _apple.tool_error(
+                f"'metric' must be one of {', '.join(sorted(_SUMMARY_METRICS))}."
+            )
+        today = datetime.now().date()
+        start = _apple.parse_when(params, "start") or today - timedelta(days=6)
+        end = _apple.parse_when(params, "end") or today
+        if isinstance(start, datetime):
+            start = start.astimezone().date()
+        if isinstance(end, datetime):
+            end = end.astimezone().date()
+        if end < start:
+            raise _apple.tool_error("'end' is before 'start'.")
+        if (end - start).days > _SUMMARY_MAX_DAYS:
+            raise _apple.tool_error("The range is longer than ten years.")
+        first, last = start.isoformat(), end.isoformat()
+
+        def in_range(day: Any) -> bool:
+            return isinstance(day, str) and first <= day[:10] <= last
+
+        base: dict[str, Any] = {"metric": metric, "start": first, "end": last}
+        if metric == "workouts":
+            workouts = [w for w in self._indexed("workout") if in_range(w.get("start"))]
+            by_activity: dict[str, int] = defaultdict(int)
+            minutes = 0.0
+            for workout in workouts:
+                raw = str(workout.get("activity_type", ""))
+                by_activity[raw.replace("HKWorkoutActivityType", "") or "Other"] += 1
+                minutes += float(workout.get("duration_seconds") or 0) / 60
+            return {
+                **base,
+                "workouts": len(workouts),
+                "total_minutes": round(minutes),
+                "by_activity": dict(sorted(by_activity.items())),
+            }
+
+        days = sorted(
+            (
+                d
+                for d in self._indexed(_SUMMARY_METRICS[metric])
+                if in_range(d.get("date"))
+            ),
+            key=lambda d: d["date"],
+        )
+        if not days:
+            return {
+                **base,
+                "days_with_data": 0,
+                "note": "No Apple Health data is synced for this range. Sync Apple "
+                "Health, or pick another range.",
+            }
+        field, unit = {
+            "steps": ("steps", "steps"),
+            "sleep": ("total_seconds", "hours"),
+            "heart_rate": ("avg_bpm", "bpm"),
+            "active_energy": ("kcal", "kcal"),
+        }[metric]
+        scale = 1 / 3600 if metric == "sleep" else 1
+        series = [(d["date"], float(d.get(field) or 0) * scale) for d in days]
+        values = [value for _day, value in series]
+        best = max(series, key=lambda item: item[1])
+        worst = min(series, key=lambda item: item[1])
+        summary: dict[str, Any] = {
+            **base,
+            "unit": unit,
+            "days_with_data": len(series),
+            "daily_average": round(sum(values) / len(values), 1),
+            "highest": {"date": best[0], "value": round(best[1], 1)},
+            "lowest": {"date": worst[0], "value": round(worst[1], 1)},
+        }
+        if metric in ("steps", "active_energy"):
+            summary["total"] = round(sum(values), 1)
+        if metric == "heart_rate":
+            summary["min_bpm"] = min(float(d.get("min_bpm") or 0) for d in days)
+            summary["max_bpm"] = max(float(d.get("max_bpm") or 0) for d in days)
+        if len(series) <= _SUMMARY_LIST_DAYS:
+            summary["days"] = [
+                {"date": day, "value": round(value, 1)} for day, value in series
+            ]
+        return summary

@@ -320,3 +320,54 @@ def test_outlook_is_not_offered_as_a_pasted_credential(
     assert "run `alp connect outlook`" in out.getvalue()
     assert offered and "outlook" not in offered[0]
     assert "gmail_imap" in offered[0]
+
+
+def test_ingesting_a_mac_app_connects_it(monkeypatch, tmp_path: Path) -> None:
+    """Agreeing to ingest is the opt-in a local connector needs.
+
+    Without it the app's data was indexed while the Connectors page showed the
+    connector as not connected and agents got none of its tools.
+    """
+    from click.testing import CliRunner
+
+    from alp.cli import deep_research_setup_cmd as setup
+    from alp.connectors import _local_access
+
+    class LocalNotes:
+        connector_id = "apple_notes"
+        display_name = "Apple Notes"
+        auth_type = "local"
+
+    synced: list[str] = []
+
+    class FakeEngine:
+        def __init__(self, *_a, **_k) -> None:
+            pass
+
+        def sync(self, connector) -> int:
+            synced.append(connector.connector_id)
+            return 3
+
+    granted: list[str] = []
+    monkeypatch.setattr(setup, "DEFAULT_CONFIG_DIR", tmp_path)
+    monkeypatch.setattr(
+        setup,
+        "detect_local_sources",
+        lambda **_: [
+            {"connector_id": "apple_notes", "display_name": "Apple Notes", "config": {}}
+        ],
+    )
+    monkeypatch.setattr(setup, "detect_token_sources", lambda: [])
+    monkeypatch.setattr(setup, "_prompt_connect_sources", lambda _console: [])
+    monkeypatch.setattr(setup, "_instantiate_connector", lambda *_: LocalNotes())
+    monkeypatch.setattr(setup, "SyncEngine", FakeEngine)
+    monkeypatch.setattr(setup, "available_embedder", lambda: object())
+    monkeypatch.setattr(
+        _local_access, "connect_local", lambda cid, _c: granted.append(cid)
+    )
+
+    result = CliRunner().invoke(setup.deep_research_setup, ["--skip-chat"], input="y\n")
+
+    assert result.exit_code == 0, result.output
+    assert granted == ["apple_notes"]
+    assert synced == ["apple_notes"]

@@ -54,10 +54,11 @@ sources = ["gcalendar"]
 sources = ["weather", "hackernews", "news_rss"]
 ```
 
-### 4. Connect your data sources
+### 4. Connect your connectors
 
 ```bash
-# Google (one sign-in covers Gmail, Calendar, Tasks, Contacts, Drive)
+# Google (one sign-in covers Gmail, Calendar, Tasks, Contacts, Drive, Chat, Docs,
+# Sheets and Slides)
 alp connect gdrive
 # The first time it asks for your OAuth client's Client ID and Client Secret
 # (hidden as you type), then opens the browser sign-in. Set the client up first:
@@ -75,7 +76,8 @@ alp connect strava
 # Weather (OpenWeatherMap key, free at https://openweathermap.org/api)
 alp connect weather --location "San Francisco,CA,US"
 
-# GitHub notifications (token from https://github.com/settings/tokens)
+# GitHub notifications (a classic token with the `notifications` scope,
+# from https://github.com/settings/tokens)
 alp connect github_notifications
 ```
 
@@ -96,7 +98,25 @@ cat > ~/.alp/connectors/news_rss.json << 'EOF'
 EOF
 ```
 
-Hacker News, iMessage, and Apple Music work automatically on macOS with no setup.
+Hacker News, iMessage and Apple Music need no account, but they connect only when you ask:
+click **Connect** on their cards, or run `alp connect hackernews` (and `imessage`,
+`apple_music`). iMessage needs Full Disk Access and Apple Music needs Automation access to
+Music; see [Apple connectors](channels-and-connectors.md#apple-connectors).
+
+These sources also give every tool-using agent read-only tools while they are connected (see
+[Connectors](channels-and-connectors.md#connectors)):
+
+| Source | Agent tools |
+|---|---|
+| Weather | `weather_current`, `weather_forecast` (the saved location unless the agent names another) |
+| News / RSS | `news_rss_list_feeds` (shows each feed's host only), `news_rss_latest`, `news_rss_search`; they read only your configured feeds |
+| Hacker News | `hackernews_stories` (top, new, best, ask, show), `hackernews_read_story` (with its top-level comments) |
+| Oura | `oura_daily_summaries` (sleep, readiness and activity for up to 92 days) |
+| Strava | `strava_recent_activities`, `strava_get_activity` |
+| Spotify | `spotify_recently_played`; ALP asks Spotify only for recently played tracks, so top tracks and playback aren't available |
+| GitHub notifications | `github_notifications_list`, and `github_notifications_mark_read`, which changes data |
+
+A feed that fails is named in the News / RSS status; the sync fails only when every feed does.
 
 ### 5. Set your TTS API key
 
@@ -227,7 +247,19 @@ alp serve  # Start the server
 
 ## Frontend
 
-The desktop and browser apps show an inline audio player when a digest is generated. The Connect buttons on the Data Sources page handle OAuth flows automatically: click to connect, authorize in the browser, done.
+The desktop and browser apps show an inline audio player when a digest is generated.
+
+The digest sources are in the **External** section of the Connectors page:
+
+- **GitHub Notifications**, **Oura Ring** and **Weather** link to the page where you create
+  the token or key, and ask for it on the card. ALP checks it with the service before saving it.
+- **Hacker News** connects with one click.
+- **News / RSS** takes one feed URL per line.
+- **Spotify** and **Strava** show the redirect URI to add to your app, then open the
+  provider's sign-in in the browser.
+
+An agent's **Connectors** tab connects GitHub, Oura, Weather and Hacker News the same way;
+set up Spotify, Strava and News / RSS on the Connectors page.
 
 ## Troubleshooting
 
@@ -237,7 +269,7 @@ The desktop and browser apps show an inline audio player when a digest is genera
 
 **Weather not working** — OpenWeatherMap API keys can take up to 2 hours to activate after creation. Use the format `City,State,Country` (e.g., `Palo Alto,CA,US`).
 
-**GitHub 403** — Your personal access token needs the `notifications` permission under Account permissions (not Repository permissions).
+**GitHub 401 or 403** — GitHub's notifications API accepts only a personal access token (classic) with the `notifications` or `repo` scope, not a fine-grained token. Create a classic token at https://github.com/settings/tokens, then run `alp connect github_notifications` again. ALP sends GitHub's API version `2022-11-28` with every request.
 
 **Audio not playing** — Ensure `CARTESIA_API_KEY` or `OPENAI_API_KEY` is set. Check credits at https://play.cartesia.ai or https://platform.openai.com.
 

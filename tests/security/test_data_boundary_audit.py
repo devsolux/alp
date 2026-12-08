@@ -51,8 +51,6 @@ EXPECTED_KNOWLEDGE_ENGINE_TOOLS = {"scan_chunks"}
 EXPECTED_LOCAL_ACCESS_TOOLS = {
     "file_write",
     "apply_patch",
-    "calendar_search",
-    "calendar_upcoming",
     "check_permission",
     "docker_shell_exec",
     "db_query",

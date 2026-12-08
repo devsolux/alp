@@ -40,7 +40,7 @@ def _load_persona(persona_name: str) -> str:
 
 @AgentRegistry.register("morning_digest")
 class MorningDigestAgent(ToolUsingAgent):
-    """Pre-compute a daily digest from configured data sources."""
+    """Pre-compute a daily digest from connected connectors."""
 
     agent_id = "morning_digest"
 

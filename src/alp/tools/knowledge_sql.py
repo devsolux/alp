@@ -84,7 +84,7 @@ class KnowledgeSQLTool(BaseTool):
         if self._store is None:
             # Built with no arguments (the server, ``alp ask`` and the SDK
             # instantiate registry tools that way): use the default store,
-            # the one Data Sources and uploads write to.
+            # the one Connectors and uploads write to.
             from alp.connectors.store import KnowledgeStore
 
             try:

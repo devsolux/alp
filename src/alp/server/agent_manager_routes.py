@@ -719,6 +719,29 @@ async def _stream_managed_agent(
                 exc_info=True,
             )
 
+    # Every connected connector's live tools (Gmail, Reminders, Notion, ...).
+    connector_tools: list[Any] = []
+    if config.get("connector_tools", True) is not False and agent_supports_tools(
+        agent_type
+    ):
+        try:
+            import asyncio
+
+            from alp.connectors.agent_tools import agent_connector_tools
+
+            # Listing may read local stores or contact Google once (cached).
+            connector_tools = await asyncio.to_thread(
+                agent_connector_tools,
+                agent_record,
+                knowledge_db_path=getattr(app_state, "knowledge_db_path", None),
+            )
+        except Exception as exc:
+            logger.warning(
+                "Failed to get connector tools for managed agent: %s",
+                exc,
+                exc_info=True,
+            )
+
     memory_backend = _get_or_create_memory_backend(app_state, app_config)
     channel_backend = getattr(app_state, "channel_backend", None) or getattr(
         app_state, "channel_bridge", None
@@ -730,6 +753,7 @@ async def _stream_managed_agent(
         memory_backend=memory_backend,
         channel_backend=channel_backend,
         mcp_tools=mcp_tools,
+        connector_tools=connector_tools,
         knowledge_db_path=getattr(app_state, "knowledge_db_path", None),
         app_config=app_config,
     )

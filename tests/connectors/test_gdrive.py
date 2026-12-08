@@ -15,10 +15,10 @@ import pytest
 
 import alp.connectors.gdrive as gdrive_mod
 from alp.connectors.gdrive import GDriveConnector
-from alp.connectors.google_mcp import GoogleMcpToolError
+from alp.connectors.google_mcp import GoogleMcpToolError, clear_agent_tool_cache
 from alp.connectors.oauth import SetupRequiredError
 from alp.core.registry import ConnectorRegistry
-from tests.connectors.google_mcp_fake import FakeGoogleMcp
+from tests.connectors.google_mcp_fake import FakeGoogleMcp, mcp_tool
 
 _DOC = {
     "id": "doc1",
@@ -75,7 +75,42 @@ def test_registry_and_identity() -> None:
     assert connector.connector_id == "gdrive"
     assert connector.display_name == "Google Drive"
     assert connector.auth_type == "oauth"
-    assert connector.mcp_tools() == []
+    assert connector.syncs is True
+
+
+def test_agent_tools_are_the_drive_servers_tools(creds: str, use_fake) -> None:
+    clear_agent_tool_cache()
+    fake = use_fake(
+        FakeGoogleMcp(
+            {"create_file": {"id": "new1"}},
+            tools=[
+                mcp_tool("search_files", read_only=True),
+                mcp_tool("create_file", read_only=False),
+                # v1-only today; sharing notifies other people.
+                mcp_tool("share_file", read_only=False),
+            ],
+        )
+    )
+
+    tools = {
+        t.spec.name: t for t in GDriveConnector(credentials_path=creds).agent_tools()
+    }
+
+    assert {name: t.writes for name, t in tools.items()} == {
+        "gdrive_search_files": False,
+        "gdrive_create_file": True,
+    }
+    result = tools["gdrive_create_file"].execute(title="Notes")
+    assert result.success is True
+    assert fake.calls == [("create_file", {"title": "Notes"}, False)]
+    clear_agent_tool_cache()
+
+
+def test_agent_tools_need_a_stored_token(tmp_path: Path, use_fake) -> None:
+    fake = use_fake(FakeGoogleMcp(tools=[mcp_tool("search_files")]))
+    connector = GDriveConnector(credentials_path=str(tmp_path / "gdrive.json"))
+    assert connector.agent_tools() == []
+    assert fake.list_calls == 0
 
 
 def test_connection_state_needs_an_access_token(tmp_path: Path) -> None:

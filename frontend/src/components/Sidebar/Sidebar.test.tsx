@@ -60,19 +60,19 @@ function mainNav(html: string): [string, string][] {
 }
 
 describe('sidebar', () => {
-  it('lists MCP Server directly before Data Sources', () => {
+  it('lists MCP Server directly before Connectors', () => {
     const links = mainNav(renderSidebar());
 
     expect(links).toEqual([
       ['/', 'Chat'],
       ['/agents', 'Agents'],
       ['/mcp-servers', 'MCP Server'],
-      ['/data-sources', 'Data Sources'],
+      ['/connectors', 'Connectors'],
       ['/dashboard', 'Dashboard'],
       ['/logs', 'Logs'],
     ]);
     const paths = PRIMARY_NAV.map((item) => item.path);
-    expect(paths.indexOf('/mcp-servers')).toBe(paths.indexOf('/data-sources') - 1);
+    expect(paths.indexOf('/mcp-servers')).toBe(paths.indexOf('/connectors') - 1);
   });
 
   it('marks the MCP Server page as current', () => {

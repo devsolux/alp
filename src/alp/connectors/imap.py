@@ -31,14 +31,17 @@ _PROVIDER_HOSTS = {
 }
 
 # Microsoft has turned off password sign-in (basic authentication, app
-# passwords) for IMAP on most Outlook.com, Hotmail and Live accounts, so no
-# IMAP server is detected for these addresses: the Outlook source signs in with
-# Microsoft and reads the mail through Microsoft Graph instead.
-_MICROSOFT_MAIL_DOMAINS = frozenset({"outlook.com", "hotmail.com", "live.com"})
+# passwords) for IMAP on Outlook.com accounts (Outlook, Hotmail, Live and MSN
+# addresses, including the country domains such as hotmail.co.uk) and on
+# Exchange Online, so no IMAP server is detected for these addresses and their
+# IMAP hosts are refused: the Outlook source signs in with Microsoft and reads
+# the mail through Microsoft Graph instead.
+_MICROSOFT_MAIL_NAMES = frozenset({"outlook", "hotmail", "live", "msn"})
+_MICROSOFT_IMAP_HOSTS = frozenset({"outlook.office365.com", "imap-mail.outlook.com"})
 _MICROSOFT_ADDRESS_MESSAGE = (
-    "Microsoft has turned off password sign-in for IMAP on most Outlook.com, "
-    "Hotmail and Live accounts. Connect the Outlook data source instead: it "
-    "signs in with Microsoft."
+    "Microsoft has turned off password sign-in for IMAP on Outlook.com, "
+    "Hotmail, Live and Microsoft 365 accounts. Connect the Outlook connector "
+    "instead: it signs in with Microsoft."
 )
 
 _BLOCKED_HOSTNAMES = frozenset(
@@ -194,14 +197,41 @@ def _email_domain(email_address: str) -> str:
     return email_address.rsplit("@", 1)[-1].strip().lower()
 
 
+def _is_microsoft_mail_domain(domain: str) -> bool:
+    """Whether *domain* is an Outlook.com consumer domain.
+
+    That is ``outlook``, ``hotmail``, ``live`` or ``msn`` followed by
+    ``com``, a country code, or ``co.``/``com.`` and a country code:
+    outlook.com, hotmail.co.uk, live.com.au, outlook.de, msn.com.
+    """
+    name, _, suffix = domain.partition(".")
+    if name not in _MICROSOFT_MAIL_NAMES or not suffix:
+        return False
+    labels = suffix.split(".")
+    if labels == ["com"]:
+        return True
+    if len(labels) == 1:
+        return len(labels[0]) == 2 and labels[0].isalpha()
+    return (
+        len(labels) == 2
+        and labels[0] in {"co", "com"}
+        and len(labels[1]) == 2
+        and labels[1].isalpha()
+    )
+
+
+def _is_microsoft_imap_host(host: str) -> bool:
+    return host.strip().rstrip(".").lower() in _MICROSOFT_IMAP_HOSTS
+
+
 def resolve_imap_host(email_address: str) -> str:
     """Resolve the IMAP host for an email address from its domain.
 
     Returns ``""`` when no host can be detected: an address without a domain,
-    or an Outlook.com, Hotmail or Live address (see ``_MICROSOFT_MAIL_DOMAINS``).
+    or an Outlook.com address (see ``_is_microsoft_mail_domain``).
     """
     domain = _email_domain(email_address)
-    if not domain or domain in _MICROSOFT_MAIL_DOMAINS:
+    if not domain or _is_microsoft_mail_domain(domain):
         return ""
     return _PROVIDER_HOSTS.get(domain, f"imap.{domain}")
 
@@ -217,6 +247,8 @@ class IMAPConnector(GmailIMAPConnector):
     _mailbox_label = "IMAP"
     # A generic mailbox must not link every result to Gmail.
     _mailbox_url = ""
+    _archive_attributes = ("\\Archive",)
+    _tool_notes = ""
 
     def __init__(
         self,
@@ -256,14 +288,16 @@ class IMAPConnector(GmailIMAPConnector):
     ) -> None:
         """Validate and save the mailbox, as the Gmail (IMAP) connector does.
 
-        An Outlook.com, Hotmail or Live address without a host is refused
-        before any network call, with a pointer to the Outlook source. A host
-        the user enters is always tried.
+        An Outlook.com address without a host, and Microsoft's own IMAP hosts
+        (which refuse every password sign-in), are refused before any network
+        call, with a pointer to the Outlook source. Any other host the user
+        enters is tried.
         """
-        if (
-            not imap_host.strip()
-            and _email_domain(email_address) in _MICROSOFT_MAIL_DOMAINS
-        ):
+        if imap_host.strip():
+            refused = _is_microsoft_imap_host(imap_host)
+        else:
+            refused = _is_microsoft_mail_domain(_email_domain(email_address))
+        if refused:
             raise ValueError(_MICROSOFT_ADDRESS_MESSAGE)
         super().connect_with_credentials(
             email_address,
@@ -311,7 +345,3 @@ class IMAPConnector(GmailIMAPConnector):
         if last_error is not None:
             raise last_error
         raise OSError(f"Unable to connect to IMAP host '{normalized_host}'")
-
-    def mcp_tools(self) -> list:
-        """Do not expose Gmail-branded live tools for non-Gmail mailboxes."""
-        return []

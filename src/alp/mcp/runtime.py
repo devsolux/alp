@@ -8,11 +8,12 @@ server. It knows two sources:
   are offered to every tool-using agent unless the agent sets
   ``mcp_tools = false``.
 * **managed** servers from the catalog in ``agents.db`` (the MCP Server
-  page). An agent gets their tools only through an explicit, active
-  attachment to an active server, intersected with the server's
-  include/exclude filters and the attachment's tool selection. Their tools
-  are advertised as ``mcp_<server id>_<tool>`` so two servers can both
-  publish ``echo``; dispatch uses the upstream name.
+  page). Every active server gives every tool-using agent all the tools its
+  include/exclude filters permit. An agent's own attachment row narrows
+  that: an inactive row turns the server off for the agent, and a tool
+  selection limits the tools. Their tools are advertised as
+  ``mcp_<server id>_<tool>`` so two servers can both publish ``echo``;
+  dispatch uses the upstream name.
 
 Safety properties:
 
@@ -755,9 +756,11 @@ class McpRuntime:
     ) -> list[BaseTool]:
         """Return exactly the MCP tools *agent* may use right now.
 
-        Config-server tools come first (upstream names), then managed tools
-        from the agent's active attachments. ``config["mcp_tools"] = false``
-        returns nothing.
+        Config-server tools come first (upstream names), then the tools of
+        every active managed server, except a server the agent turned off
+        (an inactive attachment) and limited to the attachment's tool
+        selection when it has one. ``config["mcp_tools"] = false`` returns
+        nothing.
         """
         config = agent.get("config") or {}
         if isinstance(config, Mapping) and config.get("mcp_tools", True) is False:
@@ -771,15 +774,19 @@ class McpRuntime:
         if not agent_id or self._manager is None or not self._policy.management_enabled:
             return tools
         try:
-            bindings = self._manager.list_mcp_bindings(agent_id=agent_id)
+            bindings = {
+                binding["server_id"]: binding
+                for binding in self._manager.list_mcp_bindings(agent_id=agent_id)
+            }
+            rows = self._manager.list_mcp_servers()
         except Exception:
-            logger.warning("Failed to read MCP attachments", exc_info=True)
+            logger.warning("Failed to read MCP servers", exc_info=True)
             return tools
-        for binding in bindings:
-            if not binding["active"]:
+        for row in rows:
+            if not row["active"]:
                 continue
-            row = self._server_row(binding["server_id"])
-            if row is None or not row["active"]:
+            binding = bindings.get(row["id"])
+            if binding is not None and not binding["active"]:
                 continue
             try:
                 conn = self._ensure_managed(row)
@@ -792,7 +799,7 @@ class McpRuntime:
                 )
                 continue
             spec = self.spec_for_row(row)
-            selection = binding["tool_selection"]
+            selection = binding["tool_selection"] if binding is not None else None
             for tool_spec in conn.tools:
                 if not spec.permits(tool_spec.name):
                     continue
@@ -820,6 +827,7 @@ class McpRuntime:
             parameters=tool_spec.parameters,
             timeout_seconds=tool_spec.timeout_seconds,
             category="mcp",
+            required_capabilities=["tool:invoke"],
             metadata={
                 **tool_spec.metadata,
                 "mcp_server_id": row["id"],
@@ -851,7 +859,7 @@ class McpRuntime:
         if grant is None:
             return denied(
                 "This agent no longer has access to the MCP server (it was "
-                "detached, deactivated or removed)."
+                "turned off for this agent, deactivated or removed)."
             )
         try:
             spec = self.spec_for_row(grant)

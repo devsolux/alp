@@ -1,8 +1,8 @@
-"""``alp connect`` -- manage data source connections.
+"""``alp connect`` -- manage connections to connectors.
 
 Every connect flow goes through the connector's own methods, the same ones the
 server's ``POST /v1/connectors/{id}/connect`` calls, so the CLI validates and
-stores credentials exactly like Data Sources does:
+stores credentials exactly like Connectors does:
 
 - OAuth providers (Google, Microsoft, Spotify, Strava): browser consent on
   localhost.
@@ -10,10 +10,14 @@ stores credentials exactly like Data Sources does:
 - Pasted credentials (notion, slack, granola, dropbox): ``handle_callback``.
 - Folders (obsidian, whatsapp): ``set_path``, which saves the folder.
 - Token connectors: ``set_token``, or ``configure`` for weather.
+- Local connectors (Apple apps, iMessage, iCloud Drive, Hacker News): the
+  command is the opt-in. It is stored, then checked, and refused (exit 1) with
+  what to fix when ALP can't read the connector.
 
-``--disconnect`` deletes the credentials, then the indexed data and sync
-checkpoint through :func:`alp.connectors.purge.purge_connector_data`, the
-routine the server's disconnect endpoint uses.
+``--disconnect`` deletes the credentials (a local connector's opt-in), then
+the indexed data and sync checkpoint through
+:func:`alp.connectors.purge.purge_connector_data`, the routine the server's
+disconnect endpoint uses.
 
 Secrets are read from a hidden prompt or, for scripts, from an environment
 variable named with ``--token-env`` / ``--password-env``; they are never taken
@@ -46,7 +50,7 @@ _SECRET_LABELS: dict[str, str] = {
     "weather": "OpenWeather API key",
 }
 
-# Where to create the credential, matching the Data Sources setup steps.
+# Where to create the credential, matching the Connectors setup steps.
 _SETUP_HINTS: dict[str, str] = {
     "notion": "https://www.notion.so/profile/integrations",
     "slack": "https://api.slack.com/apps (install the app, copy the User OAuth Token)",
@@ -133,6 +137,18 @@ def _ask_secret(label: str, env_name: str, env_flag: str) -> str:
     return click.prompt(label, hide_input=True).strip()
 
 
+def _connect_local(console: Console, source: str, instance: object) -> None:
+    """Store the opt-in for a local connector, then check ALP can read it."""
+    from alp.connectors._local_access import connect_local
+
+    try:
+        connect_local(source, instance)  # type: ignore[arg-type]
+    except Exception as exc:  # noqa: BLE001
+        # The problem is written for users (Full Disk Access, a missing app).
+        raise click.ClickException(f"Could not connect {source}: {exc}") from None
+    console.print(f"[green]{escape(source)} connected.[/green]")
+
+
 def _print_hint(console: Console, source: str) -> None:
     hint = _SETUP_HINTS.get(source)
     if hint and _interactive():
@@ -153,6 +169,7 @@ def _list_sources(registry: object) -> None:
     table.add_column("Type", style="magenta")
     table.add_column("Status", style="green")
 
+    local_waiting = False
     for key, connector_cls in items:
         # Try to instantiate with no args to check status (best-effort)
         try:
@@ -165,8 +182,16 @@ def _list_sources(registry: object) -> None:
             auth_type = getattr(connector_cls, "auth_type", "unknown")
 
         table.add_row(key, auth_type, status)
+        local_waiting = local_waiting or (
+            auth_type == "local" and status == "disconnected"
+        )
 
     console.print(table)
+    if local_waiting:
+        console.print(
+            "[dim]Local sources (Apple apps, iMessage, iCloud Drive, Hacker "
+            "News) stay disconnected until you run `alp connect <source>`.[/dim]"
+        )
 
 
 def _disconnect_source(registry: object, source: str) -> None:
@@ -368,6 +393,10 @@ def _connect_source(
     _reject_unused(source, options, _accepted_options(source, connector_cls, instance))
 
     if auth_type not in ("oauth", "token"):
+        if auth_type == "local" and source != "news_rss":
+            _connect_local(console, source, instance)
+            return
+        # RSS: its saved feed list is its opt-in; feeds are set in Connectors.
         status = "connected" if instance.is_connected() else "disconnected"
         console.print(f"{escape(source)} status: {status}")
         return
@@ -396,7 +425,7 @@ def _connect_source(
         raise
     except Exception as exc:  # noqa: BLE001
         # Connector errors are written for users and carry no secrets (the
-        # Data Sources API returns the same text).
+        # Connectors API returns the same text).
         raise click.ClickException(f"Could not connect {source}: {exc}") from None
 
     console.print(f"[green]{escape(source)} connected.[/green]")
@@ -485,7 +514,7 @@ def connect(
     token_env: str,
     password_env: str,
 ) -> None:
-    """Manage data source connections (Gmail, Obsidian, etc.).
+    """Manage connections to connectors (Gmail, Obsidian, etc.).
 
     \b
     Examples:
@@ -497,6 +526,7 @@ def connect(
       alp connect weather --location "Berlin,DE" --token-env OPENWEATHER_KEY
       alp connect obsidian --path ~/vault
       alp connect whatsapp --path ~/WhatsApp-exports
+      alp connect apple_notes            (a Mac app: no credential)
 
     Secrets are never taken from the command line: answer the hidden prompt,
     or export them and pass --token-env NAME / --password-env NAME.

@@ -30,13 +30,16 @@ import {
   SignInStatus,
   ToolsPicker,
   changeAgentModel,
-  connectAgentSource,
+  connectAgentConnector,
+  connectedConnectorSummary,
+  connectorToolsEnabled,
   connectMessagingChannel,
   reconnectSendBlue,
   removeMessagingChannel,
   reportFailure,
   runAgentLearning,
   saveAgentInstruction,
+  setAgentConnectorTools,
 } from './AgentsPage';
 import type { ChannelBinding, ManagedAgent } from '@/lib/api';
 import { translator, type Translate, type TranslationValues } from '@/lib/locale';
@@ -204,10 +207,10 @@ describe('Agent actions report their failures', () => {
     expect(mocks.toast.success).not.toHaveBeenCalled();
   });
 
-  it('reports a failed data source connection with the server’s reason', async () => {
+  it('reports a failed connector connection with the server’s reason', async () => {
     mocks.connectSource.mockRejectedValue(new Error('The Client ID is malformed.'));
 
-    await expect(connectAgentSource('gmail', 'Gmail', { token: 't' }, en)).resolves.toBe(false);
+    await expect(connectAgentConnector('gmail', 'Gmail', { token: 't' }, en)).resolves.toBe(false);
 
     const [title, description] = shownError();
     expect(title).toBe('Couldn’t connect Gmail');
@@ -216,10 +219,10 @@ describe('Agent actions report their failures', () => {
     );
   });
 
-  // Regression: the agent's Data Sources tab posted the OAuth client ID and
+  // Regression: the agent's connector tab posted the OAuth client ID and
   // secret, ignored `oauth_required` and never opened the consent page, so
-  // Google sources and Outlook stayed unconnected there.
-  it('opens the provider’s sign-in page when an OAuth source asks for it', async () => {
+  // Google connectors and Outlook stayed unconnected there.
+  it('opens the provider’s sign-in page when an OAuth connector asks for it', async () => {
     mocks.connectSource.mockResolvedValue({
       connector_id: 'outlook',
       connected: false,
@@ -230,7 +233,7 @@ describe('Agent actions report their failures', () => {
     const onSignIn = vi.fn();
 
     await expect(
-      connectAgentSource('outlook', 'Outlook', { code: 'id:secret' }, en, onSignIn),
+      connectAgentConnector('outlook', 'Outlook', { code: 'id:secret' }, en, onSignIn),
     ).resolves.toBe(true);
 
     expect(mocks.connectSource).toHaveBeenCalledWith('outlook', { code: 'id:secret' });
@@ -239,11 +242,11 @@ describe('Agent actions report their failures', () => {
     expect(mocks.toast.error).not.toHaveBeenCalled();
   });
 
-  it('does not open a sign-in page for a source that connected at once', async () => {
+  it('does not open a sign-in page for a connector that connected at once', async () => {
     mocks.connectSource.mockResolvedValue({ connector_id: 'notion', connected: true, status: 'connected' });
     const onSignIn = vi.fn();
 
-    await expect(connectAgentSource('notion', 'Notion', { token: 't' }, en, onSignIn)).resolves.toBe(true);
+    await expect(connectAgentConnector('notion', 'Notion', { token: 't' }, en, onSignIn)).resolves.toBe(true);
 
     expect(mocks.startServerOAuth).not.toHaveBeenCalled();
     expect(onSignIn).not.toHaveBeenCalled();
@@ -259,12 +262,43 @@ describe('Agent actions report their failures', () => {
     mocks.startServerOAuth.mockRejectedValue(new Error('Authorization timed out — please try again.'));
 
     await expect(
-      connectAgentSource('gdrive', 'Google Drive', { code: 'id:secret' }, bracketing),
+      connectAgentConnector('gdrive', 'Google Drive', { code: 'id:secret' }, bracketing),
     ).resolves.toBe(false);
 
     const [title, description] = shownError();
     expect(title).toBe('[Couldn’t connect Google Drive]');
     expect(description).toContain('[Authorization timed out — please try again.]');
+  });
+
+  it('turns connector tools off without dropping the rest of the config', async () => {
+    mocks.updateManagedAgent.mockResolvedValue(agent);
+
+    await expect(setAgentConnectorTools(agent, false, en)).resolves.toBe(true);
+
+    expect(mocks.updateManagedAgent).toHaveBeenCalledWith('a1', {
+      config: { model: 'qwen3.5:9b', instruction: 'Old', connector_tools: false },
+    });
+    expect(mocks.toast.error).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [true, 'Couldn’t turn on connector tools'],
+    [false, 'Couldn’t turn off connector tools'],
+  ])('reports a connector-tools change to %s that failed', async (on, title) => {
+    mocks.updateManagedAgent.mockRejectedValue(new Error('Failed: 500'));
+
+    await expect(setAgentConnectorTools(agent, on, en)).resolves.toBe(false);
+
+    expect(shownError()).toEqual([
+      title,
+      'The agent keeps its current setting. Check that the ALP server is running, then try again.',
+    ]);
+  });
+
+  it('gives an agent connector tools unless its config turns them off', () => {
+    expect(connectorToolsEnabled({ config: {} })).toBe(true);
+    expect(connectorToolsEnabled({ config: { connector_tools: true } })).toBe(true);
+    expect(connectorToolsEnabled({ config: { connector_tools: false } })).toBe(false);
   });
 
   it('says the sign-in page is open only while it waits', () => {
@@ -366,5 +400,40 @@ describe('ToolsPicker load states', () => {
     expect(loading).toContain('Loading available tools…');
     expect(empty).not.toContain('Loading available tools');
     expect(empty).toContain('No tools are available.');
+  });
+});
+
+describe('connectedConnectorSummary', () => {
+  it('shows what a connector synced and how many tools it adds', () => {
+    expect(connectedConnectorSummary({ chunks: 1200, syncs: true }, 'emails', 3, en)).toEqual({
+      text: `${(1200).toLocaleString('en')} emails · 3 tools`,
+      tone: 'positive',
+    });
+  });
+
+  it('says a tools-only connector adds tools, not data', () => {
+    expect(connectedConnectorSummary({ chunks: 0, syncs: false }, undefined, 1, en)).toEqual({
+      text: 'Agents can use its tools · 1 tool',
+      tone: 'positive',
+    });
+  });
+
+  it('leaves the tool count out until it is known, or when it could not be loaded', () => {
+    expect(connectedConnectorSummary({ chunks: 0, syncs: true }, 'emails', undefined, en)).toEqual({
+      text: 'Connected — no data synced yet',
+      tone: 'caution',
+    });
+    expect(connectedConnectorSummary({ chunks: 0, syncs: false }, undefined, null, en).text).toBe('Agents can use its tools');
+  });
+
+  it('counts the units it learned from the Apple connectors', () => {
+    expect(connectedConnectorSummary({ chunks: 1, syncs: true }, 'reminders', undefined, en).text).toBe('1 reminder');
+    expect(connectedConnectorSummary({ chunks: 2, syncs: true }, 'tracks', undefined, en).text).toBe('2 tracks');
+    expect(connectedConnectorSummary({ chunks: 3, syncs: true }, 'records', undefined, en).text).toBe('3 records');
+  });
+
+  it('translates every part', () => {
+    const summary = connectedConnectorSummary({ chunks: 0, syncs: false }, undefined, 2, bracketing);
+    expect(summary.text).toBe('[Agents can use its tools] · [2 tools]');
   });
 });

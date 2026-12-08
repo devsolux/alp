@@ -1,4 +1,4 @@
-"""Health check tests for all data source connectors.
+"""Health check tests for all connectors.
 
 Verifies that each connector can be instantiated, reports connection
 status correctly, and has the required interface methods.
@@ -21,6 +21,9 @@ _LIVE_HOME_ENV = "ALP_LIVE_HOME"
 _LOCAL_CONNECTORS = [
     ("apple_notes", "alp.connectors.apple_notes", "AppleNotesConnector"),
     ("imessage", "alp.connectors.imessage", "IMessageConnector"),
+    ("apple_reminders", "alp.connectors.apple_reminders", "AppleRemindersConnector"),
+    ("apple_mail", "alp.connectors.apple_mail", "AppleMailConnector"),
+    ("icloud_drive", "alp.connectors.icloud_drive", "ICloudDriveConnector"),
 ]
 
 _TOKEN_CONNECTORS = [
@@ -33,6 +36,10 @@ _TOKEN_CONNECTORS = [
     ("gcalendar", "alp.connectors.gcalendar", "GCalendarConnector"),
     ("gcontacts", "alp.connectors.gcontacts", "GContactsConnector"),
     ("dropbox", "alp.connectors.dropbox", "DropboxConnector"),
+    ("gchat", "alp.connectors.gchat", "GChatConnector"),
+    ("gdocs", "alp.connectors.gdocs", "GDocsConnector"),
+    ("gsheets", "alp.connectors.gsheets", "GSheetsConnector"),
+    ("gslides", "alp.connectors.gslides", "GSlidesConnector"),
 ]
 
 _ALL_CONNECTORS = _LOCAL_CONNECTORS + _TOKEN_CONNECTORS
@@ -103,6 +110,30 @@ def test_connector_not_connected_without_creds(
     except TypeError:
         instance = cls()
     assert instance.is_connected() is False
+
+
+@pytest.mark.parametrize(
+    "connector_id,module_path,class_name",
+    _LOCAL_CONNECTORS,
+    ids=[c[0] for c in _LOCAL_CONNECTORS],
+)
+def test_local_connector_not_connected_until_the_user_connects_it(
+    connector_id: str,
+    module_path: str,
+    class_name: str,
+) -> None:
+    """A local connector needs the user's opt-in, even where its data exists.
+
+    The opt-in is checked first, so this reads none of the Mac's data.
+    """
+    import importlib
+
+    from alp.connectors import _local_access
+
+    _local_access.revoke(connector_id)
+    cls = getattr(importlib.import_module(module_path), class_name)
+    assert cls.auth_type == "local"
+    assert cls().is_connected() is False
 
 
 @pytest.mark.parametrize(

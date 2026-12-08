@@ -10,8 +10,8 @@ vi.mock('@/lib/store', () => ({
 import { LanguageProvider } from '@/lib/i18n';
 import type { Locale } from '@/lib/locale';
 import type { McpEffectiveState } from '@/lib/api';
-import { AgentMcpServersView, attachExistingServer } from './AgentMcpServersTab';
-import { agentView, attachment, configServer, httpServer, mcpPolicy, stdioServer } from '@/components/mcp/test-fixtures';
+import { AgentMcpServersView, resetServerForAgent, setServerForAgent } from './AgentMcpServersTab';
+import { agentView, attachment, configServer, mcpPolicy } from '@/components/mcp/test-fixtures';
 
 const noop = () => {};
 const fetchMock = vi.fn<typeof fetch>();
@@ -34,10 +34,7 @@ function renderView(props: Partial<ViewProps> = {}, locale: Locale = 'en'): stri
       <AgentMcpServersView
         load="ready"
         view={agentView()}
-        servers={[]}
         onRetry={noop}
-        onPick={noop}
-        onAttach={noop}
         onCreate={noop}
         onToggle={noop}
         onToolChoice={noop}
@@ -45,7 +42,7 @@ function renderView(props: Partial<ViewProps> = {}, locale: Locale = 'en'): stri
         onResetTools={noop}
         onRefresh={noop}
         onEditConnection={noop}
-        onDetach={noop}
+        onResetDefault={noop}
         {...props}
       />
     </LanguageProvider>,
@@ -61,39 +58,63 @@ function control(html: string, label: string): string {
   return html.match(new RegExp(`<input[^>]*>(?=${label}</label>)`))?.[0] ?? '';
 }
 
-describe('attaching an existing server', () => {
-  it('offers only managed servers the agent doesn’t use yet', () => {
-    const html = renderView({
-      view: agentView({ attachments: [attachment({ server_id: 'files', server_name: 'Files' })], config_servers: [configServer()] }),
-      servers: [stdioServer(), httpServer({ active: false }), configServer()],
-    });
-    const picker = html.match(/<select[^>]*>.*?<\/select>/)?.[0] ?? '';
+/** The button with this accessible name, or '' when there is none. */
+function buttonNamed(html: string, name: string): string {
+  return html.match(new RegExp(`<button(?=[^>]*aria-label="${name}")[^>]*>`))?.[0] ?? '';
+}
 
-    expect(html).toMatch(/<label for="([^"]+)"[^>]*>Attach a server<\/label><select id="\1"/);
-    expect([...picker.matchAll(/<option value="([^"]*)"[^>]*>([^<]*)<\/option>/g)].map(([, value, label]) => [value, label])).toEqual([
-      ['', 'Choose a server…'],
-      ['web', 'Web Search (inactive)'],
-    ]);
-    const attach = html.match(/<button[^>]*>(?:(?!<\/button>).)*Attach<\/button>/)?.[0] ?? '';
-    expect(attach).toMatch(/^<button[^>]*\sdisabled=""/);
+// Every active managed server is available to every agent that uses tools,
+// so the tab lists them all: there is nothing to attach, only a default to
+// turn off or narrow for this agent.
+describe('every managed server', () => {
+  const implicit = attachment({ implicit: true, created_at: null, updated_at: null });
+  const own = attachment({ server_id: 'web', server_name: 'Web Search', transport: 'streamable_http', implicit: false, active: false, effective_state: 'attachment_inactive' });
+
+  it('lists every server with its switch and no attach picker', () => {
+    const html = renderView({ view: agentView({ attachments: [implicit, own] }) });
+
+    expect(html).not.toContain('<select');
+    expect(textOf(html)).not.toContain('Attach');
+    expect(html.match(/role="switch"/g)).toHaveLength(2);
+    expect(html).toMatch(/<label for="([^"]+)"[^>]*>On for this agent<\/label><button id="\1"[^>]*role="switch" aria-checked="true"/);
+    expect(html).toMatch(/<label for="([^"]+)"[^>]*>On for this agent<\/label><button id="\1"[^>]*role="switch" aria-checked="false"/);
+    expect(textOf(html)).toContain('Every active MCP server gives its tools to every agent that uses tools.');
     expect(textOf(html)).toContain('New Server');
   });
 
-  it('enables Attach once a server is chosen', () => {
-    const html = renderView({ servers: [httpServer()], picked: 'web' });
-    expect(html).toMatch(/<option value="web" selected="">/);
-    const attach = html.match(/<button[^>]*>(?:(?!<\/button>).)*Attach<\/button>/)?.[0] ?? '';
-    expect(attach).not.toContain('disabled=""');
+  it('offers Reset to Default only for the agent’s own settings', () => {
+    const html = renderView({ view: agentView({ attachments: [implicit, own] }) });
+
+    expect(textOf(html)).toContain('Default settings');
+    expect(textOf(html)).toContain('Changed for this agent');
+    expect(buttonNamed(html, 'Reset to Default for Files')).toBe('');
+    expect(buttonNamed(html, 'Reset to Default for Web Search')).not.toBe('');
+    expect(html.match(/>Reset to Default<\/button>/g)).toHaveLength(1);
   });
 
-  it('attaches it active with all its tools', async () => {
-    fetchMock.mockResolvedValue(new Response(JSON.stringify(attachment({ server_id: 'web' })), { status: 201 }));
+  it('turns a server off for the agent by saving its own settings', async () => {
+    fetchMock.mockResolvedValue(new Response(JSON.stringify(attachment({ active: false })), { status: 200 }));
 
-    await attachExistingServer('a1', 'web');
+    await setServerForAgent('a1', 'files', false);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('/v1/managed-agents/a1/mcp-servers/files');
+    expect(init?.method).toBe('PUT');
+    expect(JSON.parse(String(init?.body))).toEqual({ active: false });
+  });
+
+  it('resets the agent’s own settings with DELETE', async () => {
+    fetchMock.mockResolvedValue(new Response(JSON.stringify({ detached: 'web', agent_id: 'a1' }), { status: 200 }));
+
+    await expect(resetServerForAgent('a1', own)).resolves.toBe(true);
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe('/v1/managed-agents/a1/mcp-servers/web');
-    expect(init?.method).toBe('PUT');
-    expect(JSON.parse(String(init?.body))).toEqual({ active: true });
+    expect(init?.method).toBe('DELETE');
+  });
+
+  // The server answers 404 for an implicit entry: it has no own settings.
+  it('sends no reset for an implicit entry', async () => {
+    await expect(resetServerForAgent('a1', implicit)).resolves.toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });
 
@@ -192,35 +213,33 @@ describe('attachment state', () => {
 
   it('names the switch and the other agents that share the server', () => {
     const html = renderView({
-      view: agentView({ attachments: [attachment({ shared_with: [{ id: 'a2', name: 'Writer', active: true }] })] }),
+      view: agentView({ attachments: [attachment({ shared_with: [{ id: 'a2', name: 'Writer', active: true, implicit: true }] })] }),
     });
 
-    expect(html).toMatch(/<label for="([^"]+)"[^>]*>Active for this agent<\/label><button id="\1"[^>]*role="switch" aria-checked="true"/);
+    expect(html).toMatch(/<label for="([^"]+)"[^>]*>On for this agent<\/label><button id="\1"[^>]*role="switch" aria-checked="true"/);
     expect(textOf(html)).toContain('Also used by Writer');
     expect(html).toContain('aria-label="Edit Server Connection for Files"');
-    expect(html).toContain('aria-label="Remove Files from this agent"');
+    expect(html).toContain('aria-label="Reset to Default for Files"');
   });
 
   it('shows zero, one or many servers', () => {
-    expect(textOf(renderView())).toContain('No servers attached');
+    expect(textOf(renderView())).toContain('No MCP servers yet');
     const many = renderView({
       view: agentView({ attachments: [attachment(), attachment({ server_id: 'web', server_name: 'Web Search', transport: 'streamable_http' })] }),
     });
-    expect(many.match(/aria-label="Remove [^"]+ from this agent"/g)).toHaveLength(2);
+    expect(many.match(/aria-label="Reset to Default for [^"]+"/g)).toHaveLength(2);
   });
 });
 
 describe('notices', () => {
-  it('says an archived agent can’t attach servers', () => {
-    const html = renderView({ view: agentView({ archived: true, attachments: [attachment()] }), servers: [httpServer()] });
+  it('says an archived agent’s servers can’t change', () => {
+    const html = renderView({ view: agentView({ archived: true, attachments: [attachment()] }) });
 
     expect(textOf(html)).toContain('This agent is archived');
-    expect(html).not.toContain('Attach a server');
+    expect(textOf(html)).toContain('You can’t change the MCP servers of an archived agent.');
     expect(textOf(html)).not.toContain('New Server');
     expect(html).toMatch(/role="switch"[^>]*disabled=""/);
-    // Removing is still possible.
-    const remove = html.match(/<button(?=[^>]*aria-label="Remove Files from this agent")[^>]*>/)?.[0] ?? '';
-    expect(remove).not.toContain('disabled=""');
+    expect(buttonNamed(html, 'Reset to Default for Files')).toContain('disabled=""');
   });
 
   it('says when the agent type doesn’t use tools', () => {
@@ -233,6 +252,7 @@ describe('notices', () => {
   it('says when the agent’s config opts out of MCP tools', () => {
     const html = renderView({ view: agentView({ mcp_opt_out: true, config_servers: [configServer()] }) });
     expect(textOf(html)).toContain('MCP tools are off for this agent');
+    expect(textOf(html)).toContain('Its config sets mcp_tools = false, so MCP servers have no effect.');
     expect(textOf(html)).toContain('Not used: this agent’s config sets mcp_tools = false.');
   });
 
@@ -247,7 +267,6 @@ describe('notices', () => {
   it('disables changes when management is off', () => {
     const html = renderView({
       view: agentView({ policy: mcpPolicy({ mode: 'off', management_enabled: false, stdio_allowed: false }), attachments: [attachment()] }),
-      servers: [httpServer()],
     });
     expect(textOf(html)).toContain('Server management is off');
     expect(textOf(html)).not.toContain('New Server');
@@ -270,7 +289,8 @@ describe('localization', () => {
     const html = renderView({ view: agentView({ attachments: [attachment()] }) }, 'tr');
     expect(textOf(html)).toContain('Bu ajanın araçları');
     expect(textOf(html)).toContain('İzin verilen tüm araçlar');
-    expect(textOf(html)).toContain('Ajandan kaldır');
+    expect(textOf(html)).toContain('Bu ajan için açık');
+    expect(textOf(html)).toContain('Varsayılana sıfırla');
     expect(textOf(html)).not.toContain('Tools for this agent');
   });
 

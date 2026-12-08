@@ -23,7 +23,7 @@ to enter in ALP.
 
 ## The MCP Server page
 
-Open **MCP Server** in the sidebar (just above **Data Sources**). The page lists
+Open **MCP Server** in the sidebar (just above **Connectors**). The page lists
 every server with its transport, **Active** or **Inactive**, its health
 (unchecked, connecting, connected or error) and how many tools it offers.
 Servers from `config.toml` appear too, marked as read-only.
@@ -49,55 +49,59 @@ result on each card. **Update to …** pins a UI-managed server to that release;
 a major update asks first. Servers from `config.toml` show the
 `alp add --update` command instead.
 
-New servers are **Active**. **Deactivate** keeps the server's settings and
-attachments but disconnects it and withholds its tools from every agent.
-**Remove** deletes the server and all its attachments; the confirmation lists
-the agents that lose access.
+New servers are **Active**, and every active server gives every tool-using
+agent all the tools its filters permit. **Deactivate** keeps the server's
+settings but disconnects it and withholds its tools from every agent.
+**Remove** deletes the server and every agent's settings for it; the
+confirmation lists the agents that lose access.
 
-### Attaching servers to an agent
+### A server's tools in each agent
 
-Open an agent and its **MCP Server** tab (just before **Data Sources**). From
-there you can:
+Open an agent and its **MCP Server** tab (just before **Connectors**). It lists
+every server. From there you can:
 
-- attach an existing server, or create a new one and attach it in one step;
+- turn a server off for this agent only (the switch), and on again;
 - choose **All tools** (every tool the server's filters permit, including tools
   it adds later) or **Selected tools**. *Selected* with nothing checked gives
   the agent no tools from that server;
-- deactivate or remove the attachment for this agent only;
-- edit the server's connection. The server is shared, so the dialog lists the
-  other agents the change affects.
+- **Reset to default** (on, all tools) once you changed one of these;
+- create a new server, or edit a server's connection. The server is shared, so
+  the dialog lists the other agents the change affects.
 
-The tab shows the effective state of each attachment, for example *server
-inactive*, *unavailable* (with the connection error) or *no tools selected*.
+The tab shows the effective state of each server for the agent, for example
+*off for this agent*, *server inactive*, *unavailable* (with the connection
+error) or *no tools selected*.
 
-An agent can use zero, one or many servers, and one server can serve many
-agents. Each server keeps one connection per ALP process, shared by its
-agents.
+Each server keeps one connection per ALP process, shared by its agents.
 
 ### What an agent can use
 
-A managed agent gets a tool from a UI-managed server only when all of these
-hold:
+A managed agent gets a tool from a UI-managed server when all of these hold:
 
-1. the agent is attached to the server, and the attachment is active;
-2. the server is active and reachable;
+1. the server is active and reachable;
+2. the agent has not turned the server off on its MCP Server tab;
 3. the server's include/exclude filters permit the tool;
-4. the attachment's tool selection includes it (or is *All tools*);
+4. the agent's tool selection for the server includes it (or is *All tools*,
+   the default);
 5. the agent's type uses tools, and its config does not set `mcp_tools = false`.
 
-ALP checks the attachment again right before every call. A run that started
-before you detached a server, deactivated it or narrowed the selection cannot
-call that server's tools afterwards. A call that was already running finishes;
-its effects on the server cannot be undone. ALP never retries a failed tool
-call by itself, because the server may already have carried it out.
+ALP checks this again right before every call. A run that started before you
+turned a server off, deactivated it or narrowed the selection cannot call that
+server's tools afterwards. A call that was already running finishes; its
+effects on the server cannot be undone. ALP never retries a failed tool call
+by itself, because the server may already have carried it out.
 
 Tools of UI-managed servers are offered to the model as
 `mcp_<server id>_<tool>` (at most 64 characters), with the server's name in the
 description, so two servers can both offer a tool named `echo`. Renaming a
-server does not change its ID, its tool names or its attachments.
+server does not change its ID, its tool names or the agents' settings for it.
+When an agent's connector and MCP tools are more than
+`[tools] max_advertised_tools` (40 by default), the model finds them with
+`find_tools` and runs them with `call_tool` instead of seeing each one; see
+[Configuration](../getting-started/configuration.md).
 
-Archiving an agent removes its attachments. If you resume the agent later,
-attach its servers again.
+An archived agent uses no server. Its settings stay, so a resumed agent keeps
+the servers it had turned off.
 
 Agent types that drive an external program (`claude_code`, `opencode`) do not
 call ALP tools. The tab says so, and their runs skip MCP discovery.

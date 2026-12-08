@@ -13,4 +13,4 @@ ADDRESS:
 CONSTRAINTS:
 - ONLY report facts present in the provided data. Never invent.
 - No markdown formatting, no emojis, no bullet points, no headers — this is spoken aloud
-- If a data source is disconnected or errored, skip it silently — do not mention connection issues
+- If a connector is disconnected or errored, skip it silently — do not mention connection issues

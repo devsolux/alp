@@ -16,8 +16,10 @@ import pytest
 
 import alp.connectors.gcontacts as gcontacts_mod
 from alp.connectors.gcontacts import GContactsConnector
+from alp.connectors.google_mcp import clear_agent_tool_cache
 from alp.connectors.oauth import GOOGLE_ALL_SCOPES, ReconnectRequiredError, save_tokens
 from alp.core.registry import ConnectorRegistry
+from tests.connectors.google_mcp_fake import FakeGoogleMcp, mcp_tool
 
 _ALICE = {
     "resourceName": "people/c1",
@@ -76,8 +78,47 @@ def test_registry_and_identity() -> None:
     assert connector.connector_id == "gcontacts"
     assert connector.display_name == "Google Contacts"
     assert connector.auth_type == "oauth"
-    # The People MCP server only searches; no agent tool specs are advertised.
-    assert connector.mcp_tools() == []
+
+
+def test_agent_tools_are_the_people_servers_tools(
+    creds: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The sync stays on REST; agents get the People MCP server's tools."""
+    clear_agent_tool_cache()
+    fake = FakeGoogleMcp(
+        {"search_contacts": {"people": [{"displayName": "Alice Smith"}]}},
+        tools=[
+            mcp_tool("get_user_profile", read_only=True),
+            mcp_tool("search_contacts", read_only=True),
+            mcp_tool("search_directory_people", read_only=True),
+        ],
+    )
+    opened: list[str] = []
+
+    def factory(path: str) -> FakeGoogleMcp:
+        opened.append(path)
+        return fake
+
+    monkeypatch.setattr(gcontacts_mod, "_people_mcp", factory)
+
+    tools = {
+        t.spec.name: t for t in GContactsConnector(credentials_path=creds).agent_tools()
+    }
+
+    assert {name: t.writes for name, t in tools.items()} == {
+        "gpeople_get_user_profile": False,
+        "gpeople_search_contacts": False,
+        "gpeople_search_directory_people": False,
+    }
+    result = tools["gpeople_search_contacts"].execute(query="alice")
+    assert json.loads(result.content) == {"people": [{"displayName": "Alice Smith"}]}
+    assert opened == [creds, creds]
+    clear_agent_tool_cache()
+
+
+def test_people_session_uses_the_people_mcp_server(creds: str) -> None:
+    session = gcontacts_mod._people_mcp(creds)
+    assert session.server.url == "https://people.googleapis.com/mcp/v1"
 
 
 def test_connection_state_and_disconnect(tmp_path: Path) -> None:

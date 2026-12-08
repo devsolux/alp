@@ -1837,10 +1837,14 @@ export interface McpPolicy {
   auth_methods: McpAuth[];
 }
 
+/** A tool-using agent and whether it gets a server's tools. */
 export interface McpAgentRef {
   id: string;
   name: string;
   active: boolean;
+  /** True when the agent has no own settings for the server and uses the
+   *  default: on, with every permitted tool. */
+  implicit: boolean;
 }
 
 export interface McpServer {
@@ -1938,13 +1942,22 @@ export interface McpToolGrant {
   names: string[];
 }
 
+/**
+ * What one agent gets from one managed server. Every active managed server is
+ * available to every tool-using agent, so the agent view lists them all: an
+ * `implicit` entry is the default (on, every permitted tool) of an agent
+ * without its own settings for the server.
+ */
 export interface McpAttachment {
   server_id: string;
   server_name: string;
   transport: McpTransport;
   server_active: boolean;
   server_status: McpServerStatus;
+  /** On for this agent. */
   active: boolean;
+  /** True when the agent has no own settings for the server. */
+  implicit: boolean;
   tools_mode: 'all' | 'selected';
   selected_tools: string[] | null;
   /** Null until the server's tools are discovered. */
@@ -1952,10 +1965,11 @@ export interface McpAttachment {
   effective_state: McpEffectiveState;
   /** English, for display only. */
   effective_reason: string | null;
-  /** The other agents that use this server. */
+  /** The other agents that get this server's tools. */
   shared_with: McpAgentRef[];
-  created_at: string;
-  updated_at: string;
+  /** Null for an implicit entry. */
+  created_at: string | null;
+  updated_at: string | null;
 }
 
 export interface AgentMcpView {
@@ -1964,6 +1978,7 @@ export interface AgentMcpView {
   supports_tools: boolean;
   mcp_opt_out: boolean;
   policy: McpPolicy;
+  /** Every managed server, with this agent's settings or the default. */
   attachments: McpAttachment[];
   config_servers: McpServer[];
 }
@@ -2105,7 +2120,7 @@ export async function fetchAgentMcpServers(agentId: string): Promise<AgentMcpVie
   return mcpRequest(agentMcpPath(agentId), undefined, 'Couldn’t load the agent’s MCP servers');
 }
 
-/** Creates a server and attaches it to the agent in one step. */
+/** Creates a server, with this agent's own settings for it, in one step. */
 export async function createAgentMcpServer(
   agentId: string,
   body: { server: McpServerInput; active?: boolean; tools?: McpToolGrant },
@@ -2113,8 +2128,9 @@ export async function createAgentMcpServer(
   return mcpRequest(agentMcpPath(agentId), jsonBody('POST', body), 'Couldn’t add the MCP server');
 }
 
-/** Attaches a server, or updates the attachment. `{}` attaches it active with all tools. */
-export async function attachAgentMcpServer(
+/** Saves this agent's own settings for a server: turns it on or off, or
+ *  narrows its tools. Creates them when the agent used the default. */
+export async function updateAgentMcpServer(
   agentId: string,
   serverId: string,
   body: { active?: boolean; tools?: McpToolGrant },
@@ -2126,11 +2142,12 @@ export async function attachAgentMcpServer(
   );
 }
 
-/** Removes the server from this agent only. */
-export async function detachAgentMcpServer(agentId: string, serverId: string): Promise<void> {
+/** Deletes this agent's own settings for a server, so it uses the default
+ *  again: on, with every permitted tool. Fails with 404 for an implicit entry. */
+export async function resetAgentMcpServer(agentId: string, serverId: string): Promise<void> {
   await mcpRequest(
     `${agentMcpPath(agentId)}/${encodeURIComponent(serverId)}`,
     { method: 'DELETE' },
-    'Couldn’t remove the MCP server from this agent',
+    'Couldn’t reset the MCP server for this agent',
   );
 }

@@ -21,9 +21,9 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from alp.connectors._stubs import BaseConnector, Document, SyncStatus
+from alp.connectors import _apple, _local_access
+from alp.connectors._stubs import BaseConnector, Document, SyncStatus, to_utc
 from alp.core.registry import ConnectorRegistry
-from alp.tools._stubs import ToolSpec
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -83,6 +83,36 @@ def _format_address(
         line2 = f"{line2}, {country}".strip(", ")
     lines = [part for part in (line1, line2) if part]
     return "\n".join(lines)
+
+
+def _contact_meta(
+    first: str | None,
+    middle: str | None,
+    last: str | None,
+    org: str | None,
+    job_title: str | None,
+    department: str | None,
+    nickname: str | None,
+    birthday_ts: float | None,
+) -> dict[str, Any]:
+    """Return the metadata of one ZABCDRECORD row (names may be NULL)."""
+    first, middle, last, org = first or "", middle or "", last or "", org or ""
+    birthday = ""
+    if birthday_ts:
+        try:
+            birthday = _apple_ts_to_datetime(birthday_ts).strftime("%Y-%m-%d")
+        except (ValueError, OverflowError):
+            pass
+    return {
+        "name": _build_name(first, middle, last, org),
+        "first_name": first,
+        "last_name": last,
+        "organization": org,
+        "job_title": job_title or "",
+        "department": department or "",
+        "nickname": nickname or "",
+        "birthday": birthday,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -146,16 +176,40 @@ SELECT r.Z_PK,
        r.ZLASTNAME,
        r.ZORGANIZATION,
        r.ZJOBTITLE,
-       r.ZDEPARTMENT,
-       r.ZNICKNAME,
-       r.ZMODIFICATIONDATE,
        r.ZUNIQUEID
 FROM   ZABCDRECORD r
-WHERE  (r.ZFIRSTNAME LIKE ? OR r.ZLASTNAME LIKE ?
-        OR r.ZORGANIZATION LIKE ? OR r.ZNICKNAME LIKE ?
-        OR r.ZJOBTITLE LIKE ?)
-LIMIT  ?
+WHERE  r.ZFIRSTNAME LIKE :q ESCAPE '\\' OR r.ZLASTNAME LIKE :q ESCAPE '\\'
+   OR  r.ZORGANIZATION LIKE :q ESCAPE '\\' OR r.ZNICKNAME LIKE :q ESCAPE '\\'
+   OR  r.ZJOBTITLE LIKE :q ESCAPE '\\'
+   OR  (COALESCE(r.ZFIRSTNAME, '') || ' ' || COALESCE(r.ZLASTNAME, ''))
+           LIKE :q ESCAPE '\\'
+   OR  r.Z_PK IN (SELECT ZOWNER FROM ZABCDEMAILADDRESS
+                  WHERE ZADDRESS LIKE :q ESCAPE '\\')
+   OR  r.Z_PK IN (SELECT ZOWNER FROM ZABCDPHONENUMBER
+                  WHERE ZFULLNUMBER LIKE :q ESCAPE '\\')
+LIMIT  :limit
 """
+
+_BY_ID_QUERY = """\
+SELECT r.Z_PK,
+       r.ZFIRSTNAME,
+       r.ZMIDDLENAME,
+       r.ZLASTNAME,
+       r.ZORGANIZATION,
+       r.ZJOBTITLE,
+       r.ZDEPARTMENT,
+       r.ZNICKNAME,
+       r.ZBIRTHDAY,
+       r.ZMODIFICATIONDATE
+FROM   ZABCDRECORD r
+WHERE  r.ZUNIQUEID = ?
+"""
+
+
+def _like_pattern(text: str) -> str:
+    escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
 
 # ---------------------------------------------------------------------------
 # AppleContactsConnector
@@ -179,7 +233,6 @@ class AppleContactsConnector(BaseConnector):
 
     def __init__(self, db_path: str = "") -> None:
         self._db_path: Path = Path(db_path) if db_path else _DEFAULT_DB_PATH
-        self._connected: bool = False
         self._items_synced: int = 0
         self._items_total: int = 0
         self._last_sync: datetime | None = None
@@ -192,28 +245,52 @@ class AppleContactsConnector(BaseConnector):
         """Return paths to all AddressBook databases (main + iCloud sources).
 
         macOS stores the local address book at the top level and synced
-        accounts (iCloud, Exchange, etc.) under ``Sources/<UUID>/``.
+        accounts (iCloud, Exchange, etc.) under ``Sources/<UUID>/``. Listing
+        ``Sources`` needs Full Disk Access: a refusal raises AppleError.
         """
         paths: list[Path] = []
         # Main database
-        if self._db_path.exists():
+        if _apple.present(self._db_path):
             paths.append(self._db_path)
         # Source databases (iCloud, Exchange, etc.)
         sources_dir = self._db_path.parent / "Sources"
-        if sources_dir.is_dir():
-            for child in sorted(sources_dir.iterdir()):
-                candidate = child / _DB_FILENAME
-                if candidate.exists():
-                    paths.append(candidate)
+        try:
+            children = sorted(sources_dir.iterdir())
+        except (FileNotFoundError, NotADirectoryError):
+            children = []
+        except OSError:
+            raise _apple.AppleError(
+                _apple.full_disk_access_message("Contacts")
+            ) from None
+        for child in children:
+            candidate = child / _DB_FILENAME
+            if _apple.present(candidate):
+                paths.append(candidate)
         return paths
 
     @staticmethod
-    def _open_db(path: Path) -> sqlite3.Connection | None:
-        """Open a Contacts database read-only.  Returns None on failure."""
-        try:
-            return sqlite3.connect(f"file:{path}?mode=ro", uri=True)
-        except sqlite3.OperationalError:
-            return None
+    def _open_db(path: Path) -> sqlite3.Connection:
+        """Open a Contacts database read-only, or raise AppleError."""
+        return _apple.open_readonly(path, app="Contacts")
+
+    def _open_all(self) -> list[sqlite3.Connection]:
+        """Open every AddressBook database; raise when none can be read."""
+        connections: list[sqlite3.Connection] = []
+        first_error: _apple.AppleError | None = None
+        paths = self._all_db_paths()
+        if not paths:
+            raise _apple.AppleError(
+                "The Contacts data was not found. Open Contacts on this Mac once, "
+                "then try again."
+            )
+        for path in paths:
+            try:
+                connections.append(self._open_db(path))
+            except _apple.AppleError as exc:
+                first_error = first_error or exc
+        if not connections and first_error is not None:
+            raise first_error
+        return connections
 
     def _build_content(
         self, conn: sqlite3.Connection, pk: int, meta: dict[str, Any]
@@ -299,12 +376,29 @@ class AppleContactsConnector(BaseConnector):
     # ------------------------------------------------------------------
 
     def is_connected(self) -> bool:
-        """Return ``True`` if any AddressBook database exists."""
-        return len(self._all_db_paths()) > 0
+        """True once the user connected Contacts and a database exists."""
+        if not _local_access.granted(self.connector_id):
+            return False
+        if _apple.present(self._db_path):
+            return True
+        try:
+            return bool(self._all_db_paths())
+        except _apple.AppleError:
+            return False
 
     def disconnect(self) -> None:
-        """Mark the connector as disconnected."""
-        self._connected = False
+        """Forget the opt-in; macOS keeps Full Disk Access."""
+        _local_access.revoke(self.connector_id)
+
+    def local_setup_problem(self) -> str | None:
+        if not _apple.is_macos():
+            return _apple.macos_only(self.display_name)
+        try:
+            for conn in self._open_all():
+                conn.close()
+        except _apple.AppleError as exc:
+            return str(exc)
+        return None
 
     def sync(
         self,
@@ -328,34 +422,21 @@ class AppleContactsConnector(BaseConnector):
         Document
             One document per contact with all fields as structured text.
         """
-        db_paths = self._all_db_paths()
-        if not db_paths:
-            return
+        connections = self._open_all()
+        since_utc = to_utc(since) if since is not None else None
 
         seen_ids: set[str] = set()
         synced = 0
         total = 0
 
-        for db_path in db_paths:
-            conn = self._open_db(db_path)
-            if conn is None:
-                continue
-
-            try:
+        try:
+            for conn in connections:
                 rows = conn.execute(_CONTACTS_QUERY).fetchall()
                 total += len(rows)
                 self._items_total = total
 
                 for row in rows:
                     pk: int = row[0]
-                    first: str = row[1] or ""
-                    middle: str = row[2] or ""
-                    last: str = row[3] or ""
-                    org: str = row[4] or ""
-                    job_title: str = row[5] or ""
-                    department: str = row[6] or ""
-                    nickname: str = row[7] or ""
-                    birthday_ts: float | None = row[8]
                     creation_ts: float = row[9] or 0.0
                     mod_ts: float = row[10] or 0.0
                     unique_id: str = row[11] or str(pk)
@@ -371,35 +452,11 @@ class AppleContactsConnector(BaseConnector):
                         else _apple_ts_to_datetime(creation_ts)
                     )
 
-                    # Apply since filter
-                    if since is not None:
-                        since_utc = since
-                        if since_utc.tzinfo is None:
-                            since_utc = since_utc.replace(tzinfo=UTC)
-                        if timestamp < since_utc:
-                            continue
+                    if since_utc is not None and timestamp < since_utc:
+                        continue
 
-                    name = _build_name(first, middle, last, org)
-                    birthday = ""
-                    if birthday_ts:
-                        try:
-                            birthday = _apple_ts_to_datetime(birthday_ts).strftime(
-                                "%Y-%m-%d"
-                            )
-                        except (ValueError, OverflowError):
-                            pass
-
-                    meta: dict[str, Any] = {
-                        "name": name,
-                        "first_name": first,
-                        "last_name": last,
-                        "organization": org,
-                        "job_title": job_title,
-                        "department": department,
-                        "nickname": nickname,
-                        "birthday": birthday,
-                    }
-
+                    meta = _contact_meta(*row[1:9])
+                    name = meta["name"]
                     content = self._build_content(conn, pk, meta)
 
                     doc = Document(
@@ -414,8 +471,8 @@ class AppleContactsConnector(BaseConnector):
                     )
                     synced += 1
                     yield doc
-
-            finally:
+        finally:
+            for conn in connections:
                 conn.close()
 
         self._items_synced = synced
@@ -431,53 +488,101 @@ class AppleContactsConnector(BaseConnector):
         )
 
     # ------------------------------------------------------------------
-    # MCP tools
+    # Agent tools
     # ------------------------------------------------------------------
 
-    def mcp_tools(self) -> list[ToolSpec]:
-        """Expose MCP tool specs for real-time Apple Contacts queries."""
+    def agent_tools(self) -> list[Any]:
+        tool = _apple.connector_tool
+        schema = _apple.schema
         return [
-            ToolSpec(
-                name="contacts_search",
-                description=(
-                    "Search Apple Contacts by name, organization, or job title. "
-                    "Returns matching contacts with full details."
-                ),
-                parameters={
-                    "type": "object",
-                    "properties": {
-                        "query": {
-                            "type": "string",
-                            "description": "Search query string",
-                        },
+            tool(
+                self,
+                "apple_contacts_search",
+                "Search Apple Contacts by name, organization, job title, email "
+                "address or phone number.",
+                self._tool_search,
+                schema(
+                    {
+                        "query": {"type": "string", "description": "What to look for."},
                         "max_results": {
                             "type": "integer",
-                            "description": "Maximum number of contacts to return",
-                            "default": 20,
+                            "description": "Maximum results (default 20, at most 100).",
                         },
                     },
-                    "required": ["query"],
-                },
-                category="knowledge",
-            ),
-            ToolSpec(
-                name="contacts_get_contact",
-                description=(
-                    "Retrieve full details of an Apple Contact by its "
-                    "unique identifier."
+                    ("query",),
                 ),
-                parameters={
-                    "type": "object",
-                    "properties": {
-                        "contact_id": {
-                            "type": "string",
-                            "description": (
-                                "Apple Contacts unique identifier (ZUNIQUEID)"
-                            ),
-                        },
-                    },
-                    "required": ["contact_id"],
-                },
-                category="knowledge",
+            ),
+            tool(
+                self,
+                "apple_contacts_get",
+                "Get every detail of one contact (phones, emails, addresses, "
+                "notes) by the id apple_contacts_search returned.",
+                self._tool_get,
+                schema(
+                    {"contact_id": {"type": "string", "description": "Contact id."}},
+                    ("contact_id",),
+                ),
             ),
         ]
+
+    @staticmethod
+    def _values(conn: sqlite3.Connection, query: str, pk: int) -> list[str]:
+        return [row[0] for row in conn.execute(query, (pk,)).fetchall() if row[0]]
+
+    def _tool_search(self, **params: Any) -> Any:
+        at = _apple.agent_tools_module()
+        query = at.require_str(params, "query", max_len=200)
+        limit = at.bounded_int(params, "max_results", default=20, low=1, high=100)
+        results: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        connections = self._open_all()
+        try:
+            for conn in connections:
+                rows = conn.execute(
+                    _SEARCH_QUERY, {"q": _like_pattern(query), "limit": limit}
+                ).fetchall()
+                for pk, first, middle, last, org, job_title, unique_id in rows:
+                    contact_id = unique_id or str(pk)
+                    if contact_id in seen:
+                        continue
+                    seen.add(contact_id)
+                    results.append(
+                        {
+                            "contact_id": contact_id,
+                            "name": _build_name(
+                                first or "", middle or "", last or "", org or ""
+                            ),
+                            "organization": org or "",
+                            "job_title": job_title or "",
+                            "emails": self._values(conn, _EMAILS_QUERY, pk),
+                            "phones": self._values(conn, _PHONES_QUERY, pk),
+                        }
+                    )
+                    if len(results) >= limit:
+                        return {"contacts": results}
+        finally:
+            for conn in connections:
+                conn.close()
+        return {"contacts": results}
+
+    def _tool_get(self, **params: Any) -> Any:
+        at = _apple.agent_tools_module()
+        contact_id = at.require_str(params, "contact_id", max_len=200)
+        connections = self._open_all()
+        try:
+            for conn in connections:
+                row = conn.execute(_BY_ID_QUERY, (contact_id,)).fetchone()
+                if row is None:
+                    continue
+                meta = _contact_meta(*row[1:9])
+                modified = _apple_ts_to_datetime(row[9]) if row[9] else None
+                return {
+                    "contact_id": contact_id,
+                    "name": meta["name"],
+                    "modified": _apple.local_iso(modified),
+                    "details": self._build_content(conn, row[0], meta),
+                }
+        finally:
+            for conn in connections:
+                conn.close()
+        raise _apple.tool_error("No contact has that id. Use apple_contacts_search.")

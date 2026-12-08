@@ -39,22 +39,31 @@ ALP only opens a connection for something you set up or asked for:
 The update checks send an ordinary HTTPS request with no identifier, and they download nothing
 until you choose to install.
 
-### Data source connectors
+### Connectors
 
-A connector only connects after you connect it on the **Data Sources** page or with
+A connector only connects after you connect it on the **Connectors** page or with
 `alp connect`, and then only when it syncs or an agent uses one of its tools. The mail
 connectors that sign in with an app password, Slack, Notion, Granola, Dropbox, Oura, GitHub
 notifications and Weather also make one call when you connect them, to check the credentials
 before they are saved (an IMAP sign-in or a small test request: Notion `GET /v1/users/me` and
 Dropbox `POST /2/users/get_current_account`, which read only the token's own account), on the
-Data Sources page and in `alp connect` alike. The OAuth connectors (Google, Outlook, Spotify,
+Connectors page and in `alp connect` alike. The OAuth connectors (Google, Outlook, Spotify,
 Strava) instead exchange the sign-in code for tokens at their provider. ALP keeps nothing from
-those answers except the tokens. Each one talks only to its own service:
+those answers except the tokens.
+
+Agents use the tools of connected connectors (see
+[Connectors](user-guide/channels-and-connectors.md#connectors)). A tool call talks to the same
+hosts as the connector's sync. A Google connector also asks its MCP server for its tool list
+(`tools/list`) when an agent turn starts, at most once every five minutes per connector, and
+after a failed request waits a minute before it asks again. To keep an agent off every
+connector, turn off **Let this agent use connector tools** on its **Connectors** tab.
+
+Each connector talks only to its own service:
 
 | Connector | Hosts |
 |---|---|
-| Gmail, Google Drive, Google Calendar, Google Tasks | Google's MCP servers `gmailmcp.googleapis.com`, `drivemcp.googleapis.com`, `calendarmcp.googleapis.com`, `tasksmcp.googleapis.com`; sign-in at `accounts.google.com`, sign-in code exchange and token refresh at `oauth2.googleapis.com` |
-| Google Contacts | `people.googleapis.com` (People API); sign-in and token refresh as above |
+| Gmail, Google Drive, Google Calendar, Google Tasks, Google Chat, Google Docs, Google Sheets, Google Slides | Google's MCP servers `gmailmcp.googleapis.com`, `drivemcp.googleapis.com`, `calendarmcp.googleapis.com`, `tasksmcp.googleapis.com`, `chatmcp.googleapis.com`, `docsmcp.googleapis.com`, `sheetsmcp.googleapis.com`, `slidesmcp.googleapis.com`; sign-in at `accounts.google.com`, sign-in code exchange and token refresh at `oauth2.googleapis.com` |
+| Google Contacts | `people.googleapis.com`: the People API for sync, its MCP server (`/mcp/v1`) for agent tools; sign-in and token refresh as above |
 | Gmail (app password) | `imap.gmail.com` (IMAP) |
 | Outlook / Microsoft 365 | `graph.microsoft.com` (Microsoft Graph); sign-in and token refresh at `login.microsoftonline.com` |
 | Email (IMAP) | The IMAP server you enter or the one detected for your provider; never a local or private address |
@@ -69,9 +78,9 @@ those answers except the tokens. Each one talks only to its own service:
 | Weather | `api.openweathermap.org` |
 | Hacker News | `hacker-news.firebaseio.com` |
 | News / RSS | The feed URLs you add; never a local or private address |
-| Apple Notes, Apple Calendar, Apple Contacts, Apple Health, Apple Music, iMessage, Obsidian, WhatsApp | None: they read files on this Mac |
+| Apple Notes, Apple Calendar, Apple Contacts, Apple Health, Apple Music, Apple Reminders, Apple Mail, iCloud Drive, iMessage, Obsidian, WhatsApp | None: they read files on this Mac and talk to its apps through Apple Events. A Mail draft or an iCloud Drive file an agent saves is uploaded by macOS's own sync, not by ALP |
 
-The Gmail messaging channel is separate from the Gmail data source and is off until you
+The Gmail messaging channel is separate from the Gmail connector and is off until you
 configure it. It sends and polls mail at `gmail.googleapis.com` (the Gmail REST API), signs in
 at `accounts.google.com`, and exchanges the sign-in code and renews its token at
 `oauth2.googleapis.com`. It does not use Google's Gmail MCP server, which sends mail only

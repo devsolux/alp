@@ -801,3 +801,98 @@ def test_connect_unknown_source_exits_non_zero() -> None:
 
     assert result.exit_code == 1
     assert "Unknown source: nope" in result.output
+
+
+# ---------------------------------------------------------------------------
+# Local connectors: `alp connect <id>` is the user's opt-in
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def no_local_opt_in():
+    """Start and end without opt-ins: ALP_HOME is shared by the session."""
+    from alp.connectors import _local_access
+
+    for connector_id in ("hackernews", "apple_notes"):
+        _local_access.revoke(connector_id)
+    yield _local_access
+    for connector_id in ("hackernews", "apple_notes"):
+        _local_access.revoke(connector_id)
+
+
+def test_connect_local_stores_the_opt_in(no_local_opt_in) -> None:
+    """Regression: local connectors were connected without the user asking,
+    and `alp connect <local id>` only printed a status."""
+    from alp.connectors.hackernews import HackerNewsConnector
+
+    with _registry_with(HackerNewsConnector):
+        result = CliRunner().invoke(cli, ["connect", "hackernews"])
+
+    assert result.exit_code == 0, result.output
+    assert "hackernews connected." in result.output
+    assert no_local_opt_in.granted("hackernews") is True
+    assert HackerNewsConnector().is_connected() is True
+
+
+def test_connect_local_refusal_exits_1_with_the_problem(
+    no_local_opt_in, tmp_path: Path, monkeypatch
+) -> None:
+    from alp.connectors import _apple
+    from alp.connectors.apple_notes import AppleNotesConnector
+
+    monkeypatch.setattr(_apple, "is_macos", lambda: True)
+
+    class Notes(AppleNotesConnector):
+        def __init__(self) -> None:
+            super().__init__(db_path=str(tmp_path / "missing" / "NoteStore.sqlite"))
+
+    with _registry_with(Notes):
+        result = CliRunner().invoke(cli, ["connect", "apple_notes"])
+
+    assert result.exit_code == 1
+    assert "Could not connect apple_notes: The Notes data was not found" in (
+        result.output
+    )
+    assert no_local_opt_in.granted("apple_notes") is False
+
+
+def test_connect_disconnect_local_revokes_the_opt_in(no_local_opt_in) -> None:
+    from alp.connectors.hackernews import HackerNewsConnector
+
+    no_local_opt_in.grant("hackernews")
+    with _registry_with(HackerNewsConnector):
+        result = CliRunner().invoke(cli, ["connect", "--disconnect", "hackernews"])
+
+    assert result.exit_code == 0, result.output
+    assert "Disconnected hackernews" in result.output
+    assert no_local_opt_in.granted("hackernews") is False
+
+
+def test_connect_list_shows_the_local_opt_in(no_local_opt_in) -> None:
+    from alp.connectors.hackernews import HackerNewsConnector
+
+    with mock.patch(
+        "alp.core.registry.ConnectorRegistry.items",
+        return_value=(("hackernews", HackerNewsConnector),),
+    ):
+        before = CliRunner().invoke(cli, ["connect", "--list"])
+        no_local_opt_in.grant("hackernews")
+        after = CliRunner().invoke(cli, ["connect", "--list"])
+
+    assert before.exit_code == 0 and after.exit_code == 0
+    assert "disconnected" in before.output
+    assert "alp connect <source>" in before.output
+    assert "disconnected" not in after.output and "connected" in after.output
+    assert "alp connect <source>" not in after.output
+
+
+def test_connect_news_rss_keeps_its_feed_list_as_the_opt_in(no_local_opt_in) -> None:
+    """RSS is local too, but its saved feeds are its opt-in: no opt-in file."""
+    from alp.connectors.news_rss import NewsRSSConnector
+
+    with _registry_with(NewsRSSConnector):
+        result = CliRunner().invoke(cli, ["connect", "news_rss"])
+
+    assert result.exit_code == 0, result.output
+    assert "news_rss status:" in result.output
+    assert "news_rss connected." not in result.output

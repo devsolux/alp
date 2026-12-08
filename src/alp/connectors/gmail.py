@@ -14,6 +14,10 @@ The connector talks to ``gmailmcp.googleapis.com`` (see
   :meth:`GmailConnector.archive_message`, which the proactive agent calls
   after the user approves.
 
+Agents get the server's own tools (``gmail_<tool>``, see
+:func:`~alp.connectors.google_mcp.google_agent_tools`); the ``/mcp/v1self``
+endpoint has no tool that sends, replies to or forwards mail.
+
 All MCP calls go through :func:`_gmail_mcp`, which tests replace.
 """
 
@@ -22,7 +26,7 @@ from __future__ import annotations
 import email.utils
 from collections.abc import Iterator, Mapping
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from alp.connectors._stubs import BaseConnector, Document, SyncStatus, to_utc
 from alp.connectors.google_auth import (
@@ -30,11 +34,14 @@ from alp.connectors.google_auth import (
     google_auth_url,
     google_connected,
 )
-from alp.connectors.google_mcp import GoogleMcpSession
+from alp.connectors.google_mcp import GoogleMcpSession, google_agent_tools
 from alp.connectors.html_text import html_to_text
-from alp.connectors.oauth import delete_tokens, resolve_google_credentials
+from alp.connectors.oauth import delete_tokens
 from alp.core.config import DEFAULT_CONFIG_DIR
 from alp.core.registry import ConnectorRegistry
+
+if TYPE_CHECKING:
+    from alp.tools._stubs import BaseTool
 
 _DEFAULT_CREDENTIALS_PATH = str(DEFAULT_CONFIG_DIR / "connectors" / "gmail.json")
 # search_threads allows at most 50 threads a page.
@@ -165,7 +172,7 @@ class GmailConnector(BaseConnector):
     ----------
     credentials_path:
         The Google OAuth token file. Defaults to
-        ``<config dir>/connectors/gmail.json``, falling back to ``google.json``.
+        ``<config dir>/connectors/gmail.json``.
     """
 
     connector_id = "gmail"
@@ -173,9 +180,7 @@ class GmailConnector(BaseConnector):
     auth_type = "oauth"
 
     def __init__(self, credentials_path: str = "") -> None:
-        self._credentials_path = resolve_google_credentials(
-            credentials_path or _DEFAULT_CREDENTIALS_PATH
-        )
+        self._credentials_path = credentials_path or _DEFAULT_CREDENTIALS_PATH
         self._items_synced: int = 0
         self._last_sync: datetime | None = None
         self._last_cursor: str | None = None
@@ -204,6 +209,18 @@ class GmailConnector(BaseConnector):
         :func:`~alp.connectors.google_auth.exchange_google_code`.
         """
         exchange_google_code(self.connector_id, code, self._credentials_path)
+
+    def agent_tools(self) -> list[BaseTool]:
+        """The Gmail MCP server's tools (``gmail_<tool>``) while connected."""
+        if not self.is_connected():
+            return []
+        return google_agent_tools(
+            "gmail",
+            credentials_path=self._credentials_path,
+            connector_id=self.connector_id,
+            connector_name=self.display_name,
+            session_factory=lambda path: _gmail_mcp(path),
+        )
 
     def sync(
         self,

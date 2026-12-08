@@ -17,10 +17,10 @@ import pytest
 import alp.connectors.gmail as gmail_mod
 from alp.connectors._stubs import Document
 from alp.connectors.gmail import GmailConnector
-from alp.connectors.google_mcp import GoogleMcpToolError
+from alp.connectors.google_mcp import GoogleMcpToolError, clear_agent_tool_cache
 from alp.connectors.oauth import ReconnectRequiredError
 from alp.core.registry import ConnectorRegistry
-from tests.connectors.google_mcp_fake import FakeGoogleMcp
+from tests.connectors.google_mcp_fake import FakeGoogleMcp, mcp_tool
 
 # ---------------------------------------------------------------------------
 # Payloads
@@ -165,10 +165,52 @@ def test_auth_url_with_client_id_asks_for_every_google_scope(tmp_path: Path) -> 
     assert query["scope"] == [" ".join(GOOGLE_ALL_SCOPES)]
 
 
-def test_mcp_tools_names_no_tools_alp_cannot_run(creds: str) -> None:
-    """The connector serves no agent tools; Gmail's tools live on Google's
-    MCP server."""
-    assert GmailConnector(credentials_path=creds).mcp_tools() == []
+@pytest.fixture()
+def fresh_tool_cache():
+    clear_agent_tool_cache()
+    yield
+    clear_agent_tool_cache()
+
+
+def test_agent_tools_are_the_gmail_servers_tools(
+    creds: str, use_fake, fresh_tool_cache
+) -> None:
+    fake = use_fake(
+        FakeGoogleMcp(
+            {"get_thread": {"id": "t1", "messages": []}},
+            tools=[
+                mcp_tool("search_threads", read_only=True),
+                mcp_tool("get_thread", read_only=True),
+                mcp_tool("label_message", read_only=False),
+                # Not on /mcp/v1self today; never offered should it appear.
+                mcp_tool("send_message", read_only=False),
+            ],
+        )
+    )
+
+    tools = {
+        t.spec.name: t for t in GmailConnector(credentials_path=creds).agent_tools()
+    }
+
+    assert {name: t.writes for name, t in tools.items()} == {
+        "gmail_search_threads": False,
+        "gmail_get_thread": False,
+        "gmail_label_message": True,
+    }
+    assert all(t.connector_id == "gmail" for t in tools.values())
+    result = tools["gmail_get_thread"].execute(threadId="t1")
+    assert result.success is True
+    assert fake.calls == [("get_thread", {"threadId": "t1"}, True)]
+    assert fake.opened == [creds, creds]  # tools/list, then the call
+
+
+def test_agent_tools_need_a_stored_token(
+    tmp_path: Path, use_fake, fresh_tool_cache
+) -> None:
+    fake = use_fake(FakeGoogleMcp(tools=[mcp_tool("search_threads")]))
+    connector = GmailConnector(credentials_path=str(tmp_path / "gmail.json"))
+    assert connector.agent_tools() == []
+    assert fake.list_calls == 0
 
 
 # ---------------------------------------------------------------------------

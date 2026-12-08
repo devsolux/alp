@@ -244,7 +244,7 @@ def test_sync_multiple_connectors(
 
 
 # ---------------------------------------------------------------------------
-# reset_checkpoint clears stale state after a data-source swap
+# reset_checkpoint clears stale state after a connector swap
 # ---------------------------------------------------------------------------
 
 

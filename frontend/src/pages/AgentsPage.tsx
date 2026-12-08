@@ -1,5 +1,6 @@
 import { LocalizedText, useLocale, useTranslation } from '@/lib/i18n';
-import { InlineConnectForm } from '@/components/setup/ConnectorForm';
+import { InlineConnectForm, LocalConnectButton } from '@/components/setup/ConnectorForm';
+import { connectsWithoutCredentials } from '@/components/setup/connector-ui';
 import { useOAuthRedirectUri } from '@/components/setup/useOAuthRedirectUri';
 import { localeDirection, logicalArrowKey, relativeTime, type Locale, type Translate } from '@/lib/locale';
 import { useEffect, useState, useCallback, useId, useRef } from 'react';
@@ -76,7 +77,8 @@ import {
 import { connectorIcon } from '@/lib/connector-icons';
 import { SOURCE_CATALOG } from '@/types/connectors';
 import type { ConnectRequest, SetupStep } from '@/types/connectors';
-import { listConnectors, connectSource, startServerOAuth } from '@/lib/connectors-api';
+import { listConnectors, connectSource, getConnectorTools, startServerOAuth } from '@/lib/connectors-api';
+import { Switch } from '@/components/settings/controls';
 import type { ToolCallInfo } from '@/types';
 import { ToolCallCard } from '@/components/Chat/ToolCallCard';
 import { getAgentSchedule, normalizeAgentSchedule } from '@/lib/agent-schedule';
@@ -197,7 +199,7 @@ export function formatSeconds(seconds: number, locale: Locale): string {
   }).format(seconds);
 }
 
-/** How many items a data source has synced, in the source's own unit. */
+/** How many items a connector has synced, in the connector's own unit. */
 export function formatSyncedCount(count: number, unit: string | undefined, t: Translate): string {
   switch (unit) {
     case 'documents': return t.plural(count, '{1} document', '{1} documents');
@@ -210,6 +212,9 @@ export function formatSyncedCount(count: number, unit: string | undefined, t: Tr
     case 'events': return t.plural(count, '{1} event', '{1} events');
     case 'contacts': return t.plural(count, '{1} contact', '{1} contacts');
     case 'tasks': return t.plural(count, '{1} task', '{1} tasks');
+    case 'reminders': return t.plural(count, '{1} reminder', '{1} reminders');
+    case 'tracks': return t.plural(count, '{1} track', '{1} tracks');
+    case 'records': return t.plural(count, '{1} record', '{1} records');
     default: return t.plural(count, '{1} item', '{1} items');
   }
 }
@@ -428,15 +433,15 @@ export async function changeAgentModel(agent: ManagedAgent, model: string, t: Tr
 }
 
 /**
- * Connects a data source. Resolves to false, after a toast, when it failed.
+ * Connects a connector. Resolves to false, after a toast, when it failed.
  *
- * For an OAuth source, the pasted client ID and secret only register the app:
- * the server answers `oauth_required`, and the token comes from the
+ * For an OAuth connector, the pasted client ID and secret only register the
+ * app: the server answers `oauth_required`, and the token comes from the
  * provider's consent page. This opens that page, calls `onSignIn` while it
- * waits, and resolves once the source reports connected, as the Data Sources
- * page does.
+ * waits, and resolves once the connector reports connected, as the
+ * Connectors page does.
  */
-export async function connectAgentSource(
+export async function connectAgentConnector(
   id: string,
   name: string,
   req: ConnectRequest,
@@ -462,6 +467,29 @@ export async function connectAgentSource(
       err,
       t,
       t('Check the details you entered and that the ALP server is running, then choose Connect again.'),
+    );
+    return false;
+  }
+}
+
+/** Whether the agent gets the tools of connected connectors: on unless its
+ *  config sets `connector_tools` to false. */
+export function connectorToolsEnabled(agent: Pick<ManagedAgent, 'config'>): boolean {
+  return agent.config?.connector_tools !== false;
+}
+
+/** Turns connector tools on or off for one agent. Resolves to false, after a
+ *  toast, when it failed. */
+export async function setAgentConnectorTools(agent: ManagedAgent, on: boolean, t: Translate): Promise<boolean> {
+  try {
+    await updateManagedAgent(agent.id, { config: { ...(agent.config || {}), connector_tools: on } });
+    return true;
+  } catch (err) {
+    reportFailure(
+      on ? t('Couldn’t turn on connector tools') : t('Couldn’t turn off connector tools'),
+      err,
+      t,
+      t('The agent keeps its current setting. Check that the ALP server is running, then try again.'),
     );
     return false;
   }
@@ -2131,11 +2159,11 @@ function InteractTab({ agentId, agentStatus, onRunStateChange }: { agentId: stri
 }
 
 // ---------------------------------------------------------------------------
-// Channels tab component (data sources)
+// Connectors tab
 // ---------------------------------------------------------------------------
 
-/** A data source's icon in a rounded tile, as on the Data Sources page. */
-export function SourceIcon({ id }: { id: string }) {
+/** A connector's icon in a rounded tile, as on the Connectors page. */
+export function ConnectorIcon({ id }: { id: string }) {
   const Icon = connectorIcon(id);
   return (
     <span
@@ -2147,18 +2175,77 @@ export function SourceIcon({ id }: { id: string }) {
   );
 }
 
-function ChannelsTab({ agentId }: { agentId: string }) {
+/** What a connected connector gives this agent: what it synced, or that it
+ *  is tools-only, and how many tools it adds (`undefined` while counting,
+ *  `null` when the count couldn't be loaded). */
+export function connectedConnectorSummary(
+  connector: { chunks: number; syncs: boolean },
+  unit: string | undefined,
+  toolCount: number | null | undefined,
+  t: Translate,
+): { text: string; tone: 'positive' | 'caution' } {
+  const parts = [
+    connector.syncs
+      ? connector.chunks > 0
+        ? formatSyncedCount(connector.chunks, unit, t)
+        : t('Connected — no data synced yet')
+      : t('Agents can use its tools'),
+  ];
+  if (typeof toolCount === 'number') parts.push(t.plural(toolCount, '{1} tool', '{1} tools'));
+  return {
+    text: parts.join(' · '),
+    tone: !connector.syncs || connector.chunks > 0 ? 'positive' : 'caution',
+  };
+}
+
+interface AgentConnector {
+  connector_id: string;
+  display_name: string;
+  connected: boolean;
+  chunks: number;
+  auth_type: string;
+  syncs: boolean;
+}
+
+/** The connector-tools switch and the connectors every agent shares. */
+export function ConnectorToolsSwitch({
+  checked,
+  saving,
+  onChange,
+}: {
+  checked: boolean;
+  saving: boolean;
+  onChange: (on: boolean) => void;
+}) {
   const t = useTranslation();
-  const [connectors, setConnectors] = useState<
-    Array<{ connector_id: string; display_name: string; connected: boolean; chunks: number }>
-  >([]);
+  const base = `agent-connector-tools-${useId().replace(/:/g, '')}`;
+  return (
+    <div className="flex items-start gap-3 rounded-lg border border-line bg-fill-1 p-3">
+      <div className="min-w-0 flex-1">
+        <label htmlFor={base} className="text-sm font-medium text-fg">{t('Let this agent use connector tools')}</label>
+        <p id={`${base}-hint`} className="mt-0.5 text-xs text-fg-2">
+          {checked
+            ? t('The agent can search what your connectors indexed and use the tools of every connected connector.')
+            : t('The agent can’t search your connectors or use their tools. The connectors stay connected for other agents.')}
+        </p>
+      </div>
+      <Switch id={base} checked={checked} disabled={saving} describedBy={`${base}-hint`} onCheckedChange={onChange} />
+    </div>
+  );
+}
+
+function AgentConnectorsTab({ agent, onAgentUpdated }: { agent: ManagedAgent; onAgentUpdated: () => Promise<void> | void }) {
+  const t = useTranslation();
+  const [connectors, setConnectors] = useState<AgentConnector[]>([]);
+  // Tools per connected connector: a count, or null when it couldn't be loaded.
+  const [toolCounts, setToolCounts] = useState<Record<string, number | null>>({});
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  // The source whose provider consent page is open, while ALP waits for it.
+  // The connector whose provider consent page is open, while ALP waits for it.
   const [signingInId, setSigningInId] = useState<string | null>(null);
-
-  // suppress unused var – agentId reserved for future per-agent source binding
-  void agentId;
+  // The value being saved, shown at once; null when nothing is saving.
+  const [savingTools, setSavingTools] = useState<boolean | null>(null);
+  const toolsOn = savingTools ?? connectorToolsEnabled(agent);
 
   const loadConnectors = useCallback(() => {
     listConnectors()
@@ -2168,7 +2255,9 @@ function ChannelsTab({ agentId }: { agentId: string }) {
             connector_id: c.connector_id,
             display_name: c.display_name,
             connected: c.connected,
-            chunks: (c as any).chunks || 0,
+            chunks: c.chunks ?? 0,
+            auth_type: c.auth_type,
+            syncs: c.syncs,
           })),
         ),
       )
@@ -2182,13 +2271,47 @@ function ChannelsTab({ agentId }: { agentId: string }) {
     return () => clearInterval(interval);
   }, [loadConnectors]);
 
+  // Count each connected connector's tools once, and again when the set of
+  // connected connectors changes, not on every poll: listing them can reach
+  // the service.
+  const connectedKey = connectors
+    .filter((c) => c.connected)
+    .map((c) => c.connector_id)
+    .sort()
+    .join(',');
+  useEffect(() => {
+    if (!connectedKey) return;
+    let cancelled = false;
+    for (const id of connectedKey.split(',')) {
+      getConnectorTools(id)
+        .then((tools) => {
+          if (!cancelled) setToolCounts((prev) => ({ ...prev, [id]: tools.length }));
+        })
+        .catch(() => {
+          if (!cancelled) setToolCounts((prev) => ({ ...prev, [id]: null }));
+        });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [connectedKey]);
+
+  const changeToolsSetting = async (on: boolean) => {
+    setSavingTools(on);
+    try {
+      if (await setAgentConnectorTools(agent, on, t)) await onAgentUpdated();
+    } finally {
+      setSavingTools(null);
+    }
+  };
+
   const handleConnect = async (id: string, req: ConnectRequest) => {
     setLoading(true);
     try {
       const name = connectors.find((c) => c.connector_id === id)?.display_name
         ?? SOURCE_CATALOG.find((s) => s.connector_id === id)?.display_name
         ?? id;
-      if (!(await connectAgentSource(id, name, req, t, () => setSigningInId(id)))) return;
+      if (!(await connectAgentConnector(id, name, req, t, () => setSigningInId(id)))) return;
       setExpandedId(null);
       // Poll for connection status (OAuth flow runs in background thread)
       for (let i = 0; i < 30; i++) {
@@ -2215,45 +2338,50 @@ function ChannelsTab({ agentId }: { agentId: string }) {
     SOURCE_CATALOG.find((s) => s.connector_id === id);
 
   return (
-    <div className="p-4">
-      <p className="mb-3 text-xs text-fg-2">{t('Data sources your agent can search across.')}</p>
+    <div className="space-y-3 p-4">
+      <ConnectorToolsSwitch checked={toolsOn} saving={savingTools !== null} onChange={(on) => void changeToolsSetting(on)} />
+      <p className="text-xs text-fg-2">
+        {t('Connectors are shared: connecting one here connects it for every agent.')}
+      </p>
 
-      {/* Connected sources grid */}
+      {/* Connected connectors grid */}
       {connected.length > 0 && (
-        <ul className="mb-3 grid grid-cols-2 gap-1.5">
+        <ul aria-label={t('Connected')} className="grid grid-cols-2 gap-1.5">
           {connected.map((c) => {
-            const meta = SOURCE_CATALOG.find(s => s.connector_id === c.connector_id);
+            const meta = getMeta(c.connector_id);
             const isReconnecting = expandedId === c.connector_id;
+            const summary = connectedConnectorSummary(c, meta?.unitLabel, toolCounts[c.connector_id], t);
             return (
             <li
               key={c.connector_id}
               className={`overflow-hidden rounded-md border border-positive/25 bg-fill-1 ${isReconnecting ? 'col-span-full' : ''}`}
             >
               <div className="flex items-center gap-2 px-3.5 py-3">
-                <SourceIcon id={c.connector_id} />
+                <ConnectorIcon id={c.connector_id} />
                 <div className="min-w-0 flex-1">
                   <div className="text-sm font-semibold text-fg">
                     {c.display_name}
                   </div>
-                  <div className={c.chunks > 0 ? 'text-xs text-positive' : 'text-xs text-caution'}>
-                    {c.chunks > 0
-                      ? formatSyncedCount(c.chunks, meta?.unitLabel, t)
-                      : t('Connected — no data synced yet')}
+                  <div className={summary.tone === 'positive' ? 'text-xs text-positive' : 'text-xs text-caution'}>
+                    {summary.text}
                   </div>
                 </div>
-                <Button
-                  variant="outline"
-                  size="xs"
-                  aria-expanded={isReconnecting}
-                  aria-label={isReconnecting ? t('Cancel Reconnecting {1}', { 1: c.display_name }) : t('Reconnect {1}', { 1: c.display_name })}
-                  onClick={() => setExpandedId(isReconnecting ? null : c.connector_id)}
-                >
-                  {isReconnecting ? t('Cancel') : t('Reconnect')}
-                </Button>
+                {/* A connector without credentials has nothing to enter again. */}
+                {!connectsWithoutCredentials(c.connector_id, c.auth_type, meta) && (
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    aria-expanded={isReconnecting}
+                    aria-label={isReconnecting ? t('Cancel Reconnecting {1}', { 1: c.display_name }) : t('Reconnect {1}', { 1: c.display_name })}
+                    onClick={() => setExpandedId(isReconnecting ? null : c.connector_id)}
+                  >
+                    {isReconnecting ? t('Cancel') : t('Reconnect')}
+                  </Button>
+                )}
               </div>
               {isReconnecting && meta?.steps && (
                 <div className="border-t border-line p-3">
-                  <p className="mb-2 text-xs text-caution">{t('Enter your credentials again to reconnect this source.')}</p>
+                  <p className="mb-2 text-xs text-caution">{t('Enter your credentials again to reconnect this connector.')}</p>
                   <SetupSteps connectorId={c.connector_id} steps={meta.steps} />
                   {meta.inputFields && (
                     <InlineConnectForm
@@ -2273,10 +2401,11 @@ function ChannelsTab({ agentId }: { agentId: string }) {
 
       {/* Not connected grid */}
       {notConnected.length > 0 && (
-        <ul className="grid grid-cols-2 gap-1.5">
+        <ul aria-label={t('Not connected')} className="grid grid-cols-2 gap-1.5">
           {notConnected.map((c) => {
             const meta = getMeta(c.connector_id);
             const isExpanded = expandedId === c.connector_id;
+            const connectsOnClick = connectsWithoutCredentials(c.connector_id, c.auth_type, meta);
 
             return (
               <li
@@ -2291,7 +2420,7 @@ function ChannelsTab({ agentId }: { agentId: string }) {
                   }
                   className={`flex w-full items-center gap-2 px-3.5 py-3 text-start transition-colors hover:bg-fill-2 ${INSET_FOCUS}`}
                 >
-                  <SourceIcon id={c.connector_id} />
+                  <ConnectorIcon id={c.connector_id} />
                   <span className="min-w-0 flex-1">
                     <span className="block text-sm font-semibold text-fg-2">
                       {c.display_name}
@@ -2308,10 +2437,10 @@ function ChannelsTab({ agentId }: { agentId: string }) {
                 </button>
 
                 {/* Inline setup panel */}
-                {isExpanded && meta?.steps && (
+                {isExpanded && (meta?.steps || connectsOnClick) && (
                   <div className="border-t border-line p-3">
-                    <SetupSteps connectorId={c.connector_id} steps={meta.steps} />
-                    {meta.inputFields && (
+                    {meta?.steps && <SetupSteps connectorId={c.connector_id} steps={meta.steps} />}
+                    {meta?.inputFields && (
                       <InlineConnectForm
                         fields={meta.inputFields}
                         loading={loading}
@@ -2320,10 +2449,23 @@ function ChannelsTab({ agentId }: { agentId: string }) {
                         }
                       />
                     )}
+                    {connectsOnClick && (
+                      <LocalConnectButton
+                        name={c.display_name}
+                        loading={loading}
+                        onConnect={(req) => handleConnect(c.connector_id, req)}
+                      />
+                    )}
                     <SignInStatus active={signingInId === c.connector_id} />
-                    <p className="mt-2 text-center text-footnote text-fg-2">
-                      <span aria-hidden="true">{'🔒'} </span>
-                      {t('Read-only access')} · {t('No data leaves your device')}</p>
+                  </div>
+                )}
+                {/* Spotify, Strava and RSS set up through the Connectors
+                    page's own panels (OAuth app, feed list). */}
+                {isExpanded && !meta?.steps && !connectsOnClick && (
+                  <div className="border-t border-line p-3">
+                    <p className="text-footnote text-fg-2">
+                      {t('Set up {1} on the Connectors page.', { 1: c.display_name })}
+                    </p>
                   </div>
                 )}
               </li>
@@ -2347,7 +2489,7 @@ export function SignInStatus({ active }: { active: boolean }) {
   );
 }
 
-/** Numbered setup steps for a data source, with an optional link per step. */
+/** Numbered setup steps for a connector, with an optional link per step. */
 function SetupSteps({ connectorId, steps }: { connectorId: string; steps: SetupStep[] }) {
   const t = useTranslation();
   const redirectUri = useOAuthRedirectUri(connectorId, steps.some((step) => step.redirectUri));
@@ -3427,13 +3569,13 @@ function LogsTab({ agentId }: { agentId: string }) {
 // Main page component
 // ---------------------------------------------------------------------------
 
-export type DetailTab = 'overview' | 'interact' | 'mcp' | 'channels' | 'messaging' | 'tasks' | 'memory' | 'learning' | 'logs';
+export type DetailTab = 'overview' | 'interact' | 'mcp' | 'connectors' | 'messaging' | 'tasks' | 'memory' | 'learning' | 'logs';
 
 export const DETAIL_TABS = [
   { id: 'interact', label: 'Interact', icon: MessageSquare },
   { id: 'overview', label: 'Overview', icon: Activity },
   { id: 'mcp', label: 'MCP Server', icon: Plug },
-  { id: 'channels', label: 'Data Sources', icon: Database },
+  { id: 'connectors', label: 'Connectors', icon: Database },
   { id: 'messaging', label: 'Messaging Channels', icon: Wifi },
   { id: 'tasks', label: 'Tasks', icon: ListTodo },
   { id: 'memory', label: 'Memory', icon: Brain },
@@ -3794,9 +3936,9 @@ export function AgentsPage() {
                 <div className="text-fg-2">
                   <strong className="text-fg">{t('Tip:')}</strong>{' '}
                   <LocalizedText
-                    message="Connect your personal data in the {sources} tab, then set up {channels} to talk to this agent from your phone."
+                    message="Connect your personal data in the {connectors} tab, then set up {channels} to talk to this agent from your phone."
                     slots={{
-                      sources: <button type="button" onClick={() => setDetailTab('channels')} className={LINK}>{t('Data Sources')}</button>,
+                      connectors: <button type="button" onClick={() => setDetailTab('connectors')} className={LINK}>{t('Connectors')}</button>,
                       channels: <button type="button" onClick={() => setDetailTab('messaging')} className={LINK}>{t('Messaging Channels')}</button>,
                     }}
                   />
@@ -3890,9 +4032,9 @@ export function AgentsPage() {
         {/* Tab: MCP servers */}
         {detailTab === 'mcp' && <AgentMcpServersTab agentId={selectedAgent.id} />}
 
-        {/* Tab: Channels */}
-        {detailTab === 'channels' && (
-          <ChannelsTab agentId={selectedAgent.id} />
+        {/* Tab: Connectors */}
+        {detailTab === 'connectors' && (
+          <AgentConnectorsTab agent={selectedAgent} onAgentUpdated={refresh} />
         )}
 
         {/* Tab: Messaging */}

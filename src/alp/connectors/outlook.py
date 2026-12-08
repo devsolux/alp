@@ -2,8 +2,8 @@
 
 Signs in with the Microsoft identity platform's authorization code flow with
 PKCE (``OAUTH_PROVIDERS["microsoft"]``: the delegated Microsoft Graph permission
-``Mail.Read`` plus ``offline_access``) and reads the inbox with a delta query,
-``GET /me/mailFolders/inbox/messages/delta``. The sign-in runs in
+``Mail.ReadWrite`` plus ``offline_access``) and reads the inbox with a delta
+query, ``GET /me/mailFolders/inbox/messages/delta``. The sign-in runs in
 ``/v1/connectors/outlook/oauth/start`` and its callback, or in
 ``alp connect outlook``: each keeps the PKCE verifier until it redeems the code.
 
@@ -11,19 +11,32 @@ A sync follows ``@odata.nextLink`` pages until Graph returns an
 ``@odata.deltaLink``. That link is the change cursor: SyncEngine stores it, and
 the next sync asks Graph only for messages created or changed since. A 401
 refreshes the access token once with the stored refresh token and retries.
+
+The agent tools read mail and change it (drafts, read state, folder, flag).
+None sends or forwards mail: a draft waits in Drafts for the user.
 """
 
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterator
+import re
+from collections.abc import Callable, Iterator, Mapping
 from datetime import UTC, datetime
-from typing import Any
-from urllib.parse import urlsplit
+from email.utils import getaddresses
+from typing import TYPE_CHECKING, Any
+from urllib.parse import quote, urlsplit
 
 import httpx
 
 from alp.connectors._stubs import BaseConnector, Document, SyncStatus, to_utc
+from alp.connectors.agent_tools import (
+    ConnectorTool,
+    ConnectorToolError,
+    bounded_int,
+    optional_bool,
+    optional_str,
+    require_str,
+)
 from alp.connectors.html_text import html_to_text
 from alp.connectors.oauth import (
     MICROSOFT_MAIL_SCOPES,
@@ -36,7 +49,9 @@ from alp.connectors.oauth import (
 )
 from alp.core.config import DEFAULT_CONFIG_DIR
 from alp.core.registry import ConnectorRegistry
-from alp.tools._stubs import ToolSpec
+
+if TYPE_CHECKING:
+    from alp.tools._stubs import BaseTool
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +68,26 @@ _MESSAGE_FIELDS = (
 )
 # Messages per delta page (``Prefer: odata.maxpagesize``).
 _PAGE_SIZE = 50
+# What the agent tools list for each message (no body).
+_SUMMARY_FIELDS = (
+    "id,subject,from,toRecipients,receivedDateTime,isRead,bodyPreview,"
+    "conversationId,webLink"
+)
+# Well-known mail folder names Graph accepts in place of a folder id.
+_WELL_KNOWN_FOLDERS = (
+    "inbox",
+    "sentitems",
+    "drafts",
+    "archive",
+    "deleteditems",
+    "junkemail",
+)
+# Where outlook_move_message moves a message by name; any other destination
+# must be a folder id.
+_MOVE_FOLDERS = ("archive", "deleteditems", "inbox", "junkemail")
+_FLAG_STATUSES = ("flagged", "notFlagged")
+_MAX_RECIPIENTS = 50
+_MAX_DRAFT_CHARS = 100_000
 
 
 def _graph_get(
@@ -71,6 +106,29 @@ def _graph_get(
         timeout=30.0,
     )
     resp.raise_for_status()
+    data = resp.json()
+    if not isinstance(data, dict):
+        raise RuntimeError("Microsoft Graph returned a response that is not an object")
+    return data
+
+
+def _graph_request(
+    token: str, method: str, url: str, body: Mapping[str, Any] | None = None
+) -> dict[str, Any]:
+    """Send a POST or PATCH with a JSON body to Graph; return its JSON object.
+
+    A response without content (204) returns ``{}``.
+    """
+    resp = httpx.request(
+        method,
+        url,
+        json=dict(body) if body is not None else None,
+        headers={"Authorization": f"Bearer {token}"},
+        timeout=30.0,
+    )
+    resp.raise_for_status()
+    if not resp.content:
+        return {}
     data = resp.json()
     if not isinstance(data, dict):
         raise RuntimeError("Microsoft Graph returned a response that is not an object")
@@ -180,6 +238,117 @@ def _message_text(message: dict[str, Any]) -> str | None:
     if str(body.get("contentType", "")).lower() == "html":
         return html_to_text(content)
     return content.strip()
+
+
+# ---------------------------------------------------------------------------
+# Agent tool helpers
+# ---------------------------------------------------------------------------
+
+# Graph message ids are URL-safe base64 text; anything else is refused.
+_MESSAGE_ID_RE = re.compile(r"^[A-Za-z0-9+/=_-]{1,512}$")
+
+
+def _graph_error_text(exc: httpx.HTTPStatusError) -> str:
+    """Graph's error ``code`` and ``message`` for the model."""
+    status = exc.response.status_code
+    code = message = ""
+    try:
+        body = exc.response.json()
+    except ValueError:
+        body = None
+    error = body.get("error") if isinstance(body, dict) else None
+    if isinstance(error, dict):
+        code = str(error.get("code") or "")
+        message = str(error.get("message") or "")
+    text = f"Microsoft Graph answered HTTP {status}"
+    if code:
+        text += f" ({code})"
+    if message:
+        text += f": {message}"
+    if status == 429:
+        text += " Try again in a minute."
+    return text
+
+
+def _message_id_arg(params: Mapping[str, Any]) -> str:
+    message_id = require_str(params, "message_id", max_len=512)
+    if not _MESSAGE_ID_RE.match(message_id):
+        raise ConnectorToolError(
+            "'message_id' must be an id from outlook_search_messages or "
+            "outlook_list_messages."
+        )
+    return message_id
+
+
+def _message_url(message_id: str) -> str:
+    return f"{_GRAPH_API_BASE}/me/messages/{quote(message_id, safe='')}"
+
+
+# A plain address: one @, no spaces or address-list punctuation, a dot in the
+# domain. Graph checks the rest.
+_ADDRESS_PART = r"[^@\s<>(),;:\"\[\]]+"
+_ADDRESS_RE = re.compile(rf"^{_ADDRESS_PART}@{_ADDRESS_PART}\.{_ADDRESS_PART}$")
+
+
+def _recipients_arg(params: Mapping[str, Any], key: str) -> list[dict[str, Any]]:
+    """Addresses (``a@x.com`` or ``Name <a@x.com>``) as Graph recipients.
+
+    Takes a list of strings or one string separated by commas or semicolons.
+    """
+    raw = params.get(key)
+    if raw is None or raw == "" or raw == []:
+        return []
+    if isinstance(raw, str):
+        items = [raw.replace(";", ",")]
+    elif isinstance(raw, list) and all(isinstance(item, str) for item in raw):
+        items = list(raw)
+    else:
+        raise ConnectorToolError(f"'{key}' must be a list of email addresses.")
+    if sum(len(item) for item in items) > 10_000:
+        raise ConnectorToolError(f"'{key}' is too long.")
+    recipients: list[dict[str, Any]] = []
+    for name, address in getaddresses(items):
+        address = address.strip()
+        if not _ADDRESS_RE.match(address):
+            raise ConnectorToolError(
+                f"'{key}' has an invalid email address: {address or name!r}."
+            )
+        email: dict[str, str] = {"address": address}
+        if name.strip():
+            email["name"] = name.strip()
+        recipients.append({"emailAddress": email})
+    if len(recipients) > _MAX_RECIPIENTS:
+        raise ConnectorToolError(f"'{key}' has more than {_MAX_RECIPIENTS} addresses.")
+    return recipients
+
+
+def _graph_error_code(exc: httpx.HTTPStatusError) -> str:
+    try:
+        body = exc.response.json()
+    except ValueError:
+        return ""
+    error = body.get("error") if isinstance(body, dict) else None
+    return str(error.get("code") or "") if isinstance(error, dict) else ""
+
+
+def _message_summary(message: Mapping[str, Any]) -> dict[str, Any]:
+    """A listed message: sender, subject, time, read state and preview."""
+    sender_name, sender_address = _recipient(message.get("from"))
+    recipients = message.get("toRecipients")
+    return {
+        "id": message.get("id", ""),
+        "subject": message.get("subject") or "",
+        "from": _format_recipient(sender_name, sender_address),
+        "to": [
+            _format_recipient(*_recipient(r))
+            for r in (recipients if isinstance(recipients, list) else [])
+        ],
+        "received": message.get("receivedDateTime"),
+        "is_read": message.get("isRead"),
+        "preview": message.get("bodyPreview") or "",
+        "conversation_id": message.get("conversationId"),
+        "url": message.get("webLink"),
+    }
 
 
 @ConnectorRegistry.register("outlook")
@@ -381,33 +550,455 @@ class OutlookConnector(BaseConnector):
     def sync_status(self) -> SyncStatus:
         return self._status
 
-    def mcp_tools(self) -> list[ToolSpec]:
+    # ------------------------------------------------------------------
+    # Agent tools (the grant is Mail.ReadWrite; no tool sends or forwards)
+    # ------------------------------------------------------------------
+
+    def _tool_get(self, url: str, params: dict[str, str] | None = None) -> Any:
+        """GET Graph for a tool; Graph's refusals become tool errors."""
+        try:
+            return self._get(url, params)
+        except httpx.HTTPStatusError as exc:
+            raise ConnectorToolError(_graph_error_text(exc)) from None
+
+    def _tool_search(self, **params: Any) -> dict[str, Any]:
+        query = require_str(params, "query", max_len=500)
+        # The query goes inside a quoted $search value: drop the characters
+        # that would end it early.
+        cleaned = " ".join(query.replace('"', " ").replace("\\", " ").split())
+        if not cleaned:
+            raise ConnectorToolError("'query' has no words to search for.")
+        limit = bounded_int(params, "limit", default=10, low=1, high=25)
+        page = self._tool_get(
+            f"{_GRAPH_API_BASE}/me/messages",
+            {
+                "$search": f'"{cleaned}"',
+                "$top": str(limit),
+                "$select": _SUMMARY_FIELDS,
+            },
+        )
+        messages = page.get("value") if isinstance(page, dict) else None
+        return {
+            "messages": [
+                _message_summary(m)
+                for m in (messages if isinstance(messages, list) else [])
+                if isinstance(m, dict)
+            ]
+        }
+
+    def _tool_list_messages(self, **params: Any) -> dict[str, Any]:
+        folder = (optional_str(params, "folder", max_len=40) or "inbox").lower()
+        if folder not in _WELL_KNOWN_FOLDERS:
+            raise ConnectorToolError(
+                "'folder' must be one of: " + ", ".join(_WELL_KNOWN_FOLDERS) + "."
+            )
+        unread_only = optional_bool(params, "unread_only", default=False)
+        limit = bounded_int(params, "limit", default=10, low=1, high=50)
+        query = {
+            "$top": str(limit),
+            "$select": _SUMMARY_FIELDS,
+            "$orderby": "receivedDateTime desc",
+        }
+        if unread_only:
+            # Graph wants an $orderby property in $filter too, and first.
+            query["$filter"] = (
+                "receivedDateTime ge 1900-01-01T00:00:00Z and isRead eq false"
+            )
+        page = self._tool_get(
+            f"{_GRAPH_API_BASE}/me/mailFolders/{folder}/messages", query
+        )
+        messages = page.get("value") if isinstance(page, dict) else None
+        return {
+            "folder": folder,
+            "messages": [
+                _message_summary(m)
+                for m in (messages if isinstance(messages, list) else [])
+                if isinstance(m, dict)
+            ],
+        }
+
+    def _tool_read_message(self, **params: Any) -> str:
+        message_id = _message_id_arg(params)
+        max_chars = bounded_int(
+            params, "max_chars", default=15_000, low=500, high=19_000
+        )
+        message = self._tool_get(
+            _message_url(message_id), {"$select": _MESSAGE_FIELDS + ",isRead"}
+        )
+        if not isinstance(message, dict):
+            raise ConnectorToolError("Microsoft Graph returned no message.")
+        summary = _message_summary(message)
+        cc = message.get("ccRecipients")
+        lines = [
+            f"Subject: {summary['subject']}",
+            f"From: {summary['from']}",
+            f"To: {', '.join(summary['to'])}",
+        ]
+        if isinstance(cc, list) and cc:
+            lines.append(
+                f"Cc: {', '.join(_format_recipient(*_recipient(r)) for r in cc)}"
+            )
+        lines.append(f"Received: {summary['received']}")
+        if summary["url"]:
+            lines.append(f"Link: {summary['url']}")
+        body = _message_text(message) or ""
+        if len(body) > max_chars:
+            body = body[:max_chars] + "\n\n[Truncated: the message is longer.]"
+        return "\n".join(lines) + "\n\n" + body
+
+    def _tool_list_folders(self, **params: Any) -> dict[str, Any]:
+        parent_id = optional_str(params, "parent_id", max_len=512)
+        if parent_id and not _MESSAGE_ID_RE.match(parent_id):
+            raise ConnectorToolError(
+                "'parent_id' must be a folder id from outlook_list_folders."
+            )
+        url = f"{_GRAPH_API_BASE}/me/mailFolders"
+        if parent_id:
+            url += f"/{quote(parent_id, safe='')}/childFolders"
+        page = self._tool_get(
+            url,
+            {
+                "$top": "100",
+                "$select": "id,displayName,childFolderCount,unreadItemCount,"
+                "totalItemCount",
+            },
+        )
+        folders = page.get("value") if isinstance(page, dict) else None
+        return {
+            "folders": [
+                {
+                    "id": f.get("id", ""),
+                    "name": f.get("displayName") or "",
+                    "unread": f.get("unreadItemCount", 0),
+                    "total": f.get("totalItemCount", 0),
+                    "subfolders": f.get("childFolderCount", 0),
+                }
+                for f in (folders if isinstance(folders, list) else [])
+                if isinstance(f, dict)
+            ]
+        }
+
+    def _tool_write(
+        self, method: str, url: str, body: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        """POST or PATCH Graph for a tool; refresh once after a 401.
+
+        A token granted before the connector asked for ``Mail.ReadWrite``
+        gets 403 ``ErrorAccessDenied`` on every change: only a new sign-in
+        grants the permission.
+        """
+        try:
+            return call_with_token_refresh(
+                lambda token: _graph_request(token, method, url, body),
+                credentials_path=self._credentials_path,
+                display_name=self.display_name,
+                refresh_fn=_graph_refresh_token,
+            )
+        except httpx.HTTPStatusError as exc:
+            if (
+                exc.response.status_code == 403
+                and _graph_error_code(exc) == "ErrorAccessDenied"
+            ):
+                raise ConnectorToolError(
+                    "Microsoft Graph refused the change (ErrorAccessDenied): the "
+                    "Outlook sign-in does not grant the Mail.ReadWrite permission. "
+                    "Ask the user to disconnect Outlook and connect it again, "
+                    "which grants it."
+                ) from None
+            raise ConnectorToolError(_graph_error_text(exc)) from None
+
+    def _tool_create_draft(self, **params: Any) -> dict[str, Any]:
+        body = params.get("body")
+        if body is None:
+            body = ""
+        if not isinstance(body, str):
+            raise ConnectorToolError("'body' must be a string.")
+        if len(body) > _MAX_DRAFT_CHARS:
+            raise ConnectorToolError(
+                f"'body' is longer than {_MAX_DRAFT_CHARS} characters."
+            )
+        reply_all = optional_bool(params, "reply_all", default=False)
+        if optional_str(params, "message_id", max_len=512) is not None:
+            message_id = _message_id_arg(params)
+            for key in ("subject", "to", "cc"):
+                if params.get(key) not in (None, "", []):
+                    raise ConnectorToolError(
+                        f"'{key}' does not apply to a reply draft: Outlook takes "
+                        "the subject and recipients from the message replied to."
+                    )
+            action = "createReplyAll" if reply_all else "createReply"
+            draft = self._tool_write(
+                "POST", f"{_message_url(message_id)}/{action}", {"comment": body}
+            )
+            kind = "reply-all draft" if reply_all else "reply draft"
+        else:
+            if reply_all:
+                raise ConnectorToolError("'reply_all' needs 'message_id'.")
+            subject = optional_str(params, "subject", max_len=500) or ""
+            to = _recipients_arg(params, "to")
+            cc = _recipients_arg(params, "cc")
+            if not (subject or body.strip() or to or cc):
+                raise ConnectorToolError(
+                    "A new draft needs a subject, a body or a recipient."
+                )
+            draft = self._tool_write(
+                "POST",
+                f"{_GRAPH_API_BASE}/me/messages",
+                {
+                    "subject": subject,
+                    "body": {"contentType": "Text", "content": body},
+                    "toRecipients": to,
+                    "ccRecipients": cc,
+                },
+            )
+            kind = "draft"
+        return {
+            "status": f"Saved a {kind} in the Drafts folder. It was not sent: "
+            "the user reviews and sends it in Outlook.",
+            "draft_id": draft.get("id", ""),
+            "subject": draft.get("subject") or "",
+            "url": draft.get("webLink") or "",
+        }
+
+    def _tool_mark_read(self, **params: Any) -> dict[str, Any]:
+        message_id = _message_id_arg(params)
+        if not isinstance(params.get("is_read"), bool):
+            raise ConnectorToolError("'is_read' must be true or false.")
+        is_read: bool = params["is_read"]
+        self._tool_write("PATCH", _message_url(message_id), {"isRead": is_read})
+        return {"message_id": message_id, "is_read": is_read}
+
+    def _tool_move_message(self, **params: Any) -> dict[str, Any]:
+        message_id = _message_id_arg(params)
+        destination = require_str(params, "destination", max_len=512)
+        if destination.lower() in _MOVE_FOLDERS:
+            destination = destination.lower()
+        elif destination.lower() in _WELL_KNOWN_FOLDERS or not (
+            len(destination) >= 16 and _MESSAGE_ID_RE.match(destination)
+        ):
+            raise ConnectorToolError(
+                "'destination' must be one of "
+                + ", ".join(_MOVE_FOLDERS)
+                + ", or a folder id from outlook_list_folders."
+            )
+        moved = self._tool_write(
+            "POST", f"{_message_url(message_id)}/move", {"destinationId": destination}
+        )
+        return {
+            "status": f"Moved the message to {destination}. It has a new id there.",
+            "message_id": moved.get("id", ""),
+        }
+
+    def _tool_flag_message(self, **params: Any) -> dict[str, Any]:
+        message_id = _message_id_arg(params)
+        status = require_str(params, "status", max_len=20)
+        if status not in _FLAG_STATUSES:
+            raise ConnectorToolError(
+                "'status' must be one of: " + ", ".join(_FLAG_STATUSES) + "."
+            )
+        self._tool_write(
+            "PATCH", _message_url(message_id), {"flag": {"flagStatus": status}}
+        )
+        return {"message_id": message_id, "flag": status}
+
+    def agent_tools(self) -> list[BaseTool]:
+        """Live tools over the mailbox.
+
+        Reads: search, list and read messages, list folders. Writes (the
+        ``Mail.ReadWrite`` grant): save a new, reply or reply-all draft, mark
+        read or unread, move, flag. No tool sends or forwards mail: a draft
+        stays in Drafts until the user sends it.
+        """
+
+        def tool(
+            name: str,
+            description: str,
+            handler: Callable[..., Any],
+            parameters: Any,
+            *,
+            writes: bool = False,
+        ) -> ConnectorTool:
+            return ConnectorTool(
+                connector_id=self.connector_id,
+                connector_name=self.display_name,
+                name=name,
+                description=description,
+                handler=handler,
+                parameters=parameters,
+                writes=writes,
+            )
+
+        message_id = {
+            "type": "string",
+            "description": "id from a search or list result.",
+        }
+
         return [
-            ToolSpec(
-                name="outlook_search_emails",
-                description="Search Outlook messages by keyword.",
-                parameters={
+            tool(
+                "outlook_search_messages",
+                "Search all Outlook mail folders. Accepts words or KQL such "
+                "as from:ana subject:invoice. Returns ids, senders, subjects "
+                "and previews.",
+                self._tool_search,
+                {
                     "type": "object",
                     "properties": {
-                        "query": {"type": "string", "description": "Search query"},
+                        "query": {"type": "string", "description": "What to find."},
+                        "limit": {
+                            "type": "integer",
+                            "description": "Maximum messages (default 10, max 25).",
+                        },
                     },
                     "required": ["query"],
                 },
-                category="communication",
             ),
-            ToolSpec(
-                name="outlook_list_unread",
-                description="List recent unread Outlook emails.",
-                parameters={
+            tool(
+                "outlook_list_messages",
+                "List the newest messages of an Outlook folder, optionally "
+                "only unread ones.",
+                self._tool_list_messages,
+                {
                     "type": "object",
                     "properties": {
-                        "max_results": {
+                        "folder": {
+                            "type": "string",
+                            "enum": list(_WELL_KNOWN_FOLDERS),
+                            "description": "Mail folder (default inbox).",
+                        },
+                        "unread_only": {
+                            "type": "boolean",
+                            "description": "Only unread messages (default false).",
+                        },
+                        "limit": {
                             "type": "integer",
-                            "description": "Max results",
-                            "default": 10,
+                            "description": "Maximum messages (default 10, max 50).",
                         },
                     },
                 },
-                category="communication",
+            ),
+            tool(
+                "outlook_read_message",
+                "Read one Outlook message in full, as plain text.",
+                self._tool_read_message,
+                {
+                    "type": "object",
+                    "properties": {
+                        "message_id": {
+                            "type": "string",
+                            "description": "id from a search or list result.",
+                        },
+                        "max_chars": {
+                            "type": "integer",
+                            "description": "Maximum characters (default 15000).",
+                        },
+                    },
+                    "required": ["message_id"],
+                },
+            ),
+            tool(
+                "outlook_list_folders",
+                "List Outlook mail folders with their ids and unread counts. "
+                "Pass parent_id to list a folder's subfolders.",
+                self._tool_list_folders,
+                {
+                    "type": "object",
+                    "properties": {
+                        "parent_id": {
+                            "type": "string",
+                            "description": "Folder id whose subfolders to list.",
+                        },
+                    },
+                },
+            ),
+            tool(
+                "outlook_create_draft",
+                "Save an Outlook draft; it is never sent. Without message_id: a "
+                "new draft from subject, body, to and cc. With message_id: a "
+                "reply (or reply-all) draft with body as the comment. The user "
+                "sends it from Outlook.",
+                self._tool_create_draft,
+                {
+                    "type": "object",
+                    "properties": {
+                        "subject": {
+                            "type": "string",
+                            "description": "Subject of a new draft.",
+                        },
+                        "body": {"type": "string", "description": "Plain text."},
+                        "to": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "description": "Addresses of a new draft.",
+                        },
+                        "cc": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "description": "Cc addresses of a new draft.",
+                        },
+                        "message_id": {
+                            "type": "string",
+                            "description": "Message to draft a reply to.",
+                        },
+                        "reply_all": {
+                            "type": "boolean",
+                            "description": "Reply to all (default false).",
+                        },
+                    },
+                },
+                writes=True,
+            ),
+            tool(
+                "outlook_mark_read",
+                "Mark an Outlook message read or unread.",
+                self._tool_mark_read,
+                {
+                    "type": "object",
+                    "properties": {
+                        "message_id": message_id,
+                        "is_read": {
+                            "type": "boolean",
+                            "description": "true for read, false for unread.",
+                        },
+                    },
+                    "required": ["message_id", "is_read"],
+                },
+                writes=True,
+            ),
+            tool(
+                "outlook_move_message",
+                "Move an Outlook message to archive, deleteditems, inbox, "
+                "junkemail or a folder id. Returns its new id.",
+                self._tool_move_message,
+                {
+                    "type": "object",
+                    "properties": {
+                        "message_id": message_id,
+                        "destination": {
+                            "type": "string",
+                            "description": "archive, deleteditems, inbox, "
+                            "junkemail or an id from outlook_list_folders.",
+                        },
+                    },
+                    "required": ["message_id", "destination"],
+                },
+                writes=True,
+            ),
+            tool(
+                "outlook_flag_message",
+                "Flag an Outlook message for follow-up, or clear the flag.",
+                self._tool_flag_message,
+                {
+                    "type": "object",
+                    "properties": {
+                        "message_id": message_id,
+                        "status": {
+                            "type": "string",
+                            "enum": list(_FLAG_STATUSES),
+                            "description": "flagged or notFlagged.",
+                        },
+                    },
+                    "required": ["message_id", "status"],
+                },
+                writes=True,
             ),
         ]

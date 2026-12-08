@@ -1,7 +1,7 @@
 """GmailChannel: send and receive mail through the Gmail REST API with OAuth2.
 
 The channel uses ``googleapiclient`` against ``gmail.googleapis.com``, not
-Google's Gmail MCP server that the Gmail data source reads through
+Google's Gmail MCP server that the Gmail connector reads through
 (:mod:`alp.connectors.google_mcp`). The MCP server offers ``send_message``
 and ``reply`` only on ``/mcp/v1``, where Google asks the user to approve each
 message through MCP form elicitation. ALP's MCP client offers no elicitation,

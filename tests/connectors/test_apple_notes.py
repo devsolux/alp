@@ -13,8 +13,27 @@ from pathlib import Path
 
 import pytest
 
+from alp.connectors import _local_access
 from alp.connectors._stubs import Document
 from alp.core.registry import ConnectorRegistry
+from tests.connectors.apple_fakes import (
+    FakeScripts,
+    fresh_opt_in,
+    new_york_zone,
+    run_tool,
+    tool_flags,
+)
+
+
+@pytest.fixture
+def new_york_time(monkeypatch):
+    yield from new_york_zone(monkeypatch)
+
+
+@pytest.fixture(autouse=True)
+def _not_connected():
+    yield from fresh_opt_in("apple_notes")
+
 
 # ---------------------------------------------------------------------------
 # Helper: create a fake NoteStore.sqlite
@@ -91,7 +110,13 @@ def connector(fake_db: Path):
 
 
 def test_is_connected(connector) -> None:
-    """is_connected() returns True when NoteStore.sqlite exists."""
+    """Connected only once the user connected it and the NoteStore.sqlite exists.
+
+    Regression: finding the database was enough, so every agent got the
+    connector's tools without the user asking.
+    """
+    assert connector.is_connected() is False
+    _local_access.grant("apple_notes")
     assert connector.is_connected() is True
 
 
@@ -105,6 +130,7 @@ def test_not_connected_missing_db() -> None:
     from alp.connectors.apple_notes import AppleNotesConnector  # noqa: PLC0415
 
     conn = AppleNotesConnector(db_path="/nonexistent/path/NoteStore.sqlite")
+    _local_access.grant("apple_notes")
     assert conn.is_connected() is False
 
 
@@ -177,24 +203,96 @@ def test_sync_doc_ids_and_titles(connector) -> None:
 
 
 def test_disconnect(connector) -> None:
-    """disconnect() marks the connector as disconnected."""
+    """disconnect() forgets the opt-in; the database stays untouched."""
+    _local_access.grant("apple_notes")
     assert connector.is_connected() is True
     connector.disconnect()
-    assert connector._connected is False
+    assert connector.is_connected() is False
+    assert _local_access.granted("apple_notes") is False
+    connector.disconnect()  # idempotent
 
 
 # ---------------------------------------------------------------------------
-# Test 8 — mcp_tools returns exactly 2 tool specs
+# Test 8 — agent tools: search, read, create
 # ---------------------------------------------------------------------------
 
 
-def test_mcp_tools(connector) -> None:
-    """mcp_tools() returns exactly 2 tools with the expected names."""
-    tools = connector.mcp_tools()
-    names = {t.name for t in tools}
-    assert len(tools) == 2
-    assert "notes_search" in names
-    assert "notes_get_note" in names
+def test_agent_tools(connector) -> None:
+    assert tool_flags(connector) == {
+        "apple_notes_search": False,
+        "apple_notes_read": False,
+        "apple_notes_create": True,
+    }
+
+
+def test_search_tool_matches_title_and_body_newest_first(connector) -> None:
+    ok, content = run_tool(connector, "apple_notes_search", query="milk eggs")
+    assert ok and [n["note_id"] for n in content["notes"]] == ["note-001"]
+    assert "Milk" in content["notes"][0]["snippet"]
+
+    ok, content = run_tool(connector, "apple_notes_search", query="notes")
+    # "Meeting Notes" (newer) before anything older.
+    assert [n["note_id"] for n in content["notes"]] == ["note-002"]
+
+    ok, content = run_tool(connector, "apple_notes_search", query="zzz")
+    assert ok and content["notes"] == []
+
+
+def test_read_tool(connector) -> None:
+    ok, content = run_tool(connector, "apple_notes_read", note_id="note-002")
+    assert ok and content["title"] == "Meeting Notes"
+    assert "Meeting notes from Monday" in content["text"]
+    ok, content = run_tool(connector, "apple_notes_read", note_id="nope")
+    assert not ok and "No note" in content
+
+
+def test_create_tool_escapes_html(connector, monkeypatch) -> None:
+    from alp.connectors import apple_notes
+
+    fake = FakeScripts({"create_note": {"title": "Plan <b>", "folder": "Notes"}})
+    monkeypatch.setattr(apple_notes, "_notes_api", fake)
+    ok, content = run_tool(
+        connector,
+        "apple_notes_create",
+        title="Plan <b>",
+        body="line 1 & 2\n\n<script>x</script>",
+        folder="Work",
+    )
+    assert ok and content == {"title": "Plan <b>", "folder": "Notes"}
+    assert fake.payloads("create_note") == [
+        {
+            "html": "<div><h1>Plan &lt;b&gt;</h1></div>"
+            "<div>line 1 &amp; 2</div><div><br></div>"
+            "<div>&lt;script&gt;x&lt;/script&gt;</div>",
+            "folder": "Work",
+        }
+    ]
+
+
+def test_missing_or_unreadable_db_raises(fake_db: Path, monkeypatch) -> None:
+    """Regression: an unreadable store was an empty sync, not an error."""
+    from alp.connectors import _apple
+    from alp.connectors.apple_notes import AppleNotesConnector  # noqa: PLC0415
+
+    missing = AppleNotesConnector(db_path="/nonexistent/NoteStore.sqlite")
+    with pytest.raises(_apple.AppleError, match="not found"):
+        list(missing.sync())
+
+    def refuse(*args, **kwargs):
+        raise sqlite3.OperationalError("unable to open database file")
+
+    monkeypatch.setattr(_apple.sqlite3, "connect", refuse)
+    with pytest.raises(_apple.AppleError, match="Full Disk Access"):
+        list(AppleNotesConnector(db_path=str(fake_db)).sync())
+
+
+def test_sync_since_naive_is_local_time(connector, new_york_time) -> None:
+    """Regression: a naive since was read as UTC instead of local time."""
+    # Meeting Notes changed at 2023-01-03 00:00 UTC = 2023-01-02 19:00 in New
+    # York. 20:00 New York time is after that; read as UTC it was before.
+    assert list(connector.sync(since=datetime(2023, 1, 2, 20, 0))) == []
+    docs = list(connector.sync(since=datetime(2023, 1, 2, 18, 0)))
+    assert [d.doc_id for d in docs] == ["apple_notes:note-002"]
 
 
 # ---------------------------------------------------------------------------

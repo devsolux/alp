@@ -102,13 +102,28 @@ def test_outlook_registered() -> None:
     assert cls.indexed_sources == ("outlook",)
 
 
-def test_outlook_knowledge_sources_and_tool_names() -> None:
+def test_outlook_knowledge_sources_and_agent_tools() -> None:
+    """Mail.ReadWrite: read tools, and write tools that never send."""
     conn = OutlookConnector(credentials_path="/nonexistent/outlook.json")
     assert conn.knowledge_sources() == ("outlook",)
-    assert [tool.name for tool in conn.mcp_tools()] == [
-        "outlook_search_emails",
-        "outlook_list_unread",
+    with (
+        patch("alp.connectors.outlook._graph_get") as graph_get,
+        patch("alp.connectors.outlook._graph_request") as graph_request,
+    ):
+        tools = conn.agent_tools()
+    assert [(t.spec.name, t.writes) for t in tools] == [
+        ("outlook_search_messages", False),
+        ("outlook_list_messages", False),
+        ("outlook_read_message", False),
+        ("outlook_list_folders", False),
+        ("outlook_create_draft", True),
+        ("outlook_mark_read", True),
+        ("outlook_move_message", True),
+        ("outlook_flag_message", True),
     ]
+    # Listing the tools makes no network call.
+    graph_get.assert_not_called()
+    graph_request.assert_not_called()
 
 
 def test_microsoft_provider_covers_outlook() -> None:
@@ -125,7 +140,7 @@ def test_microsoft_provider_covers_outlook() -> None:
     )
     assert provider.scopes == [
         "offline_access",
-        "https://graph.microsoft.com/Mail.Read",
+        "https://graph.microsoft.com/Mail.ReadWrite",
     ]
     assert provider.token_auth == "body"
     assert provider.credential_files == ("outlook.json",)
@@ -183,7 +198,7 @@ def _assert_pkce(query: dict[str, list[str]], verifier: str) -> None:
 def _token_response(**overrides: Any) -> httpx.Response:
     body = {
         "token_type": "Bearer",
-        "scope": "https://graph.microsoft.com/Mail.Read",
+        "scope": "https://graph.microsoft.com/Mail.ReadWrite",
         "expires_in": 3599,
         "access_token": "access-1",
         "refresh_token": "refresh-1",
@@ -218,7 +233,9 @@ def test_cli_connect_runs_the_consent_flow_and_saves_tokens(
     )
     assert query["client_id"] == ["app-client-id"]
     assert query["response_type"] == ["code"]
-    assert query["scope"] == ["offline_access https://graph.microsoft.com/Mail.Read"]
+    assert query["scope"] == [
+        "offline_access https://graph.microsoft.com/Mail.ReadWrite"
+    ]
     assert query["response_mode"] == ["query"]
     assert query["prompt"] == ["select_account"]
     assert query["redirect_uri"] == ["http://localhost:8789/callback"]
@@ -292,7 +309,7 @@ def test_a_pasted_code_or_consent_url_is_refused(tmp_path: Path, monkeypatch) ->
             conn.auth_url()
 
     assert "alp connect outlook" in str(refused.value)
-    assert "Data Sources" in str(refused.value)
+    assert "Connectors page" in str(refused.value)
     post.assert_not_called()
     assert not custom.exists()
     assert not (conn_dir / "outlook.json").exists()
@@ -636,7 +653,7 @@ def test_refresh_helper_posts_the_refresh_grant() -> None:
         "client_secret": "app-secret",
         "refresh_token": "refresh-1",
         "grant_type": "refresh_token",
-        "scope": "offline_access https://graph.microsoft.com/Mail.Read",
+        "scope": "offline_access https://graph.microsoft.com/Mail.ReadWrite",
     }
     assert post.call_args.kwargs["timeout"] == 30.0
 
@@ -698,3 +715,534 @@ def test_sync_engine_stores_the_delta_link_and_resumes_from_it(
     finally:
         engine.close()
         store.close()
+
+
+# ---------------------------------------------------------------------------
+# Agent tools
+# ---------------------------------------------------------------------------
+
+_MESSAGES_URL = "https://graph.microsoft.com/v1.0/me/messages"
+
+
+def _tool(conn: OutlookConnector, name: str):
+    return next(t for t in conn.agent_tools() if t.spec.name == name)
+
+
+def _summary(n: int, **overrides: Any) -> dict[str, Any]:
+    message = {
+        key: value
+        for key, value in _message(n).items()
+        if key in ("id", "subject", "from", "toRecipients", "receivedDateTime")
+    }
+    message.update(
+        isRead=False,
+        bodyPreview=f"Preview {n}",
+        conversationId=f"conv-{n}",
+        webLink=f"https://outlook.office365.com/owa/?ItemID=AAMkAG-{n}",
+    )
+    message.update(overrides)
+    return message
+
+
+def test_search_tool_quotes_the_query(connector: OutlookConnector) -> None:
+    graph = _FakeGraph({_MESSAGES_URL: {"value": [_summary(1)]}})
+    with patch("alp.connectors.outlook._graph_get", graph):
+        result = _tool(connector, "outlook_search_messages").execute(
+            query='invoice "Q4" from:ana', limit=5
+        )
+
+    assert result.success, result.content
+    _token, _url, params = graph.calls[0]
+    assert params == {
+        "$search": '"invoice Q4 from:ana"',
+        "$top": "5",
+        "$select": (
+            "id,subject,from,toRecipients,receivedDateTime,isRead,bodyPreview,"
+            "conversationId,webLink"
+        ),
+    }
+    (message,) = json.loads(result.content)["messages"]
+    assert message == {
+        "id": "AAMkAG-1",
+        "subject": "Subject 1",
+        "from": "Ana Example <Ana@Example.com>",
+        "to": ["Me <me@example.com>"],
+        "received": "2026-12-01T09:30:00Z",
+        "is_read": False,
+        "preview": "Preview 1",
+        "conversation_id": "conv-1",
+        "url": "https://outlook.office365.com/owa/?ItemID=AAMkAG-1",
+    }
+
+
+def test_search_tool_needs_words(connector: OutlookConnector) -> None:
+    with patch("alp.connectors.outlook._graph_get") as graph:
+        result = _tool(connector, "outlook_search_messages").execute(query='""')
+    assert not result.success
+    graph.assert_not_called()
+
+
+def test_list_tool_unread_only(connector: OutlookConnector) -> None:
+    url = "https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages"
+    graph = _FakeGraph({url: {"value": [_summary(1), _summary(2)]}})
+    with patch("alp.connectors.outlook._graph_get", graph):
+        result = _tool(connector, "outlook_list_messages").execute(unread_only=True)
+
+    assert result.success, result.content
+    _token, _url, params = graph.calls[0]
+    assert params is not None
+    assert params["$orderby"] == "receivedDateTime desc"
+    # Graph requires the $orderby property in $filter, before the others.
+    assert params["$filter"] == (
+        "receivedDateTime ge 1900-01-01T00:00:00Z and isRead eq false"
+    )
+    assert params["$top"] == "10"
+    data = json.loads(result.content)
+    assert data["folder"] == "inbox"
+    assert [m["id"] for m in data["messages"]] == ["AAMkAG-1", "AAMkAG-2"]
+
+
+def test_list_tool_rejects_other_folders(connector: OutlookConnector) -> None:
+    with patch("alp.connectors.outlook._graph_get") as graph:
+        result = _tool(connector, "outlook_list_messages").execute(folder="../me")
+    assert not result.success
+    assert "inbox" in result.content
+    graph.assert_not_called()
+
+
+def test_read_tool_returns_the_text_body(connector: OutlookConnector) -> None:
+    message = _message(
+        1,
+        isRead=True,
+        body={"contentType": "html", "content": "<p>Hi <b>there</b></p>"},
+    )
+    graph = _FakeGraph({f"{_MESSAGES_URL}/AAMkAG%2F1%3D": message})
+    with patch("alp.connectors.outlook._graph_get", graph):
+        result = _tool(connector, "outlook_read_message").execute(
+            message_id="AAMkAG/1="
+        )
+
+    assert result.success, result.content
+    assert result.content.startswith(
+        "Subject: Subject 1\nFrom: Ana Example <Ana@Example.com>\n"
+        "To: Me <me@example.com>\nCc: team@example.com\n"
+        "Received: 2026-12-01T09:30:00Z\n"
+    )
+    assert result.content.endswith("\n\nHi there")
+
+
+@pytest.mark.parametrize("message_id", ["", "a b", "x" * 600, "../../users"])
+def test_read_tool_rejects_bad_ids(connector: OutlookConnector, message_id) -> None:
+    with patch("alp.connectors.outlook._graph_get") as graph:
+        result = _tool(connector, "outlook_read_message").execute(message_id=message_id)
+    assert not result.success
+    graph.assert_not_called()
+
+
+def test_tool_reports_graph_errors(connector: OutlookConnector) -> None:
+    error = _status_error(
+        403,
+        {"error": {"code": "ErrorAccessDenied", "message": "Access is denied."}},
+    )
+    graph = _FakeGraph({_MESSAGES_URL: error})
+    with patch("alp.connectors.outlook._graph_get", graph):
+        result = _tool(connector, "outlook_search_messages").execute(query="x")
+
+    assert not result.success
+    assert "HTTP 403 (ErrorAccessDenied): Access is denied." in result.content
+
+
+def test_tool_refreshes_an_expired_token(tmp_path: Path) -> None:
+    path = _write_tokens(tmp_path, access_token="expired")
+    conn = OutlookConnector(credentials_path=str(path))
+    graph = _FakeGraph(
+        {
+            _MESSAGES_URL: lambda token: (
+                _status_error(401) if token == "expired" else {"value": []}
+            )
+        }
+    )
+
+    def fake_refresh(_cid: str, _secret: str, _refresh: str) -> dict[str, Any]:
+        return {"access_token": "access-2", "refresh_token": "refresh-2"}
+
+    with (
+        patch("alp.connectors.outlook._graph_get", graph),
+        patch("alp.connectors.outlook._graph_refresh_token", fake_refresh),
+    ):
+        result = _tool(conn, "outlook_search_messages").execute(query="x")
+
+    assert result.success, result.content
+    assert [call[0] for call in graph.calls] == ["expired", "access-2"]
+
+
+def test_tool_without_credentials_asks_to_reconnect(tmp_path: Path) -> None:
+    conn = OutlookConnector(credentials_path=str(tmp_path / "missing.json"))
+    result = _tool(conn, "outlook_list_messages").execute()
+    assert not result.success
+    assert "connect it again" in result.content
+
+
+def test_list_folders_tool(connector: OutlookConnector) -> None:
+    url = "https://graph.microsoft.com/v1.0/me/mailFolders"
+    folder = {
+        "id": "AAMkAGFolder-Projects",
+        "displayName": "Projects",
+        "childFolderCount": 1,
+        "unreadItemCount": 3,
+        "totalItemCount": 40,
+    }
+    graph = _FakeGraph(
+        {url: {"value": [folder]}, f"{url}/AAMkAGFolder-Projects/childFolders": {}}
+    )
+    with patch("alp.connectors.outlook._graph_get", graph):
+        result = _tool(connector, "outlook_list_folders").execute()
+        child = _tool(connector, "outlook_list_folders").execute(
+            parent_id="AAMkAGFolder-Projects"
+        )
+
+    assert result.success, result.content
+    assert json.loads(result.content) == {
+        "folders": [
+            {
+                "id": "AAMkAGFolder-Projects",
+                "name": "Projects",
+                "unread": 3,
+                "total": 40,
+                "subfolders": 1,
+            }
+        ]
+    }
+    assert child.success, child.content
+    assert json.loads(child.content) == {"folders": []}
+    assert graph.calls[0][2] == {
+        "$top": "100",
+        "$select": "id,displayName,childFolderCount,unreadItemCount,totalItemCount",
+    }
+
+
+# ---------------------------------------------------------------------------
+# Write tools: drafts, read state, move, flag (never send)
+# ---------------------------------------------------------------------------
+
+
+class _FakeWrite:
+    """Stands in for ``_graph_request``: records calls, answers by URL."""
+
+    def __init__(self, answers: dict[str, Any] | None = None) -> None:
+        self.answers = answers or {}
+        self.calls: list[tuple[str, str, str, Any]] = []
+
+    def __call__(
+        self, token: str, method: str, url: str, body: Any = None
+    ) -> dict[str, Any]:
+        self.calls.append((token, method, url, body))
+        result = self.answers.get(url, {})
+        if callable(result):
+            result = result(token)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+
+_DRAFT = {
+    "id": "AAMkAGDraft-1",
+    "subject": "Lunch",
+    "webLink": "https://outlook.office365.com/owa/?ItemID=AAMkAGDraft-1",
+}
+
+
+def _no_send(fake: _FakeWrite) -> None:
+    for _token, _method, url, _body in fake.calls:
+        assert not url.endswith(("/send", "/forward", "/reply", "/replyAll"))
+
+
+def test_create_draft_saves_a_new_draft(connector: OutlookConnector) -> None:
+    fake = _FakeWrite({_MESSAGES_URL: _DRAFT})
+    with patch("alp.connectors.outlook._graph_request", fake):
+        result = _tool(connector, "outlook_create_draft").execute(
+            subject="Lunch",
+            body="Friday at noon?",
+            to=["Ana Example <ana@example.com>", "bo@example.org"],
+            cc="team@example.com; Cy <cy@example.net>",
+        )
+
+    assert result.success, result.content
+    assert fake.calls == [
+        (
+            "access-1",
+            "POST",
+            _MESSAGES_URL,
+            {
+                "subject": "Lunch",
+                "body": {"contentType": "Text", "content": "Friday at noon?"},
+                "toRecipients": [
+                    {
+                        "emailAddress": {
+                            "address": "ana@example.com",
+                            "name": "Ana Example",
+                        }
+                    },
+                    {"emailAddress": {"address": "bo@example.org"}},
+                ],
+                "ccRecipients": [
+                    {"emailAddress": {"address": "team@example.com"}},
+                    {"emailAddress": {"address": "cy@example.net", "name": "Cy"}},
+                ],
+            },
+        )
+    ]
+    data = json.loads(result.content)
+    assert data["draft_id"] == "AAMkAGDraft-1"
+    assert data["url"] == _DRAFT["webLink"]
+    assert "not sent" in data["status"]
+    assert result.metadata["writes"] is True
+    _no_send(fake)
+
+
+@pytest.mark.parametrize(
+    ("reply_all", "action"), [(False, "createReply"), (True, "createReplyAll")]
+)
+def test_create_draft_replies_with_a_comment(
+    connector: OutlookConnector, reply_all: bool, action: str
+) -> None:
+    url = f"{_MESSAGES_URL}/AAMkAG%2F1%3D/{action}"
+    fake = _FakeWrite({url: _DRAFT})
+    with patch("alp.connectors.outlook._graph_request", fake):
+        result = _tool(connector, "outlook_create_draft").execute(
+            message_id="AAMkAG/1=", body="Works for me.", reply_all=reply_all
+        )
+
+    assert result.success, result.content
+    assert fake.calls == [("access-1", "POST", url, {"comment": "Works for me."})]
+    assert "not sent" in json.loads(result.content)["status"]
+    _no_send(fake)
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {},
+        {"body": "   "},
+        {"body": 5},
+        {"body": "x" * 100_001},
+        {"to": ["not-an-address"]},
+        {"to": "a@b"},
+        {"to": [5]},
+        {"to": [f"user{n}@example.com" for n in range(51)]},
+        {"reply_all": True, "body": "hi"},
+        {"message_id": "AAMkAG-1", "subject": "Re: x"},
+        {"message_id": "AAMkAG-1", "to": ["ana@example.com"]},
+        {"message_id": "../../users", "body": "hi"},
+    ],
+)
+def test_create_draft_rejects_bad_arguments(
+    connector: OutlookConnector, params: dict[str, Any]
+) -> None:
+    with patch("alp.connectors.outlook._graph_request") as request:
+        result = _tool(connector, "outlook_create_draft").execute(**params)
+    assert not result.success
+    request.assert_not_called()
+
+
+@pytest.mark.parametrize("is_read", [True, False])
+def test_mark_read_patches_is_read(connector: OutlookConnector, is_read: bool) -> None:
+    fake = _FakeWrite()
+    with patch("alp.connectors.outlook._graph_request", fake):
+        result = _tool(connector, "outlook_mark_read").execute(
+            message_id="AAMkAG-1", is_read=is_read
+        )
+
+    assert result.success, result.content
+    assert fake.calls == [
+        ("access-1", "PATCH", f"{_MESSAGES_URL}/AAMkAG-1", {"isRead": is_read})
+    ]
+    assert json.loads(result.content) == {"message_id": "AAMkAG-1", "is_read": is_read}
+
+
+@pytest.mark.parametrize("is_read", [None, "true", 1])
+def test_mark_read_needs_a_boolean(connector: OutlookConnector, is_read) -> None:
+    with patch("alp.connectors.outlook._graph_request") as request:
+        result = _tool(connector, "outlook_mark_read").execute(
+            message_id="AAMkAG-1", is_read=is_read
+        )
+    assert not result.success
+    request.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("destination", "sent"),
+    [
+        ("archive", "archive"),
+        ("DeletedItems", "deleteditems"),
+        ("inbox", "inbox"),
+        ("junkemail", "junkemail"),
+        ("AAMkAGFolder-Projects", "AAMkAGFolder-Projects"),
+    ],
+)
+def test_move_message_returns_the_new_id(
+    connector: OutlookConnector, destination: str, sent: str
+) -> None:
+    url = f"{_MESSAGES_URL}/AAMkAG-1/move"
+    fake = _FakeWrite({url: {"id": "AAMkAG-1-moved"}})
+    with patch("alp.connectors.outlook._graph_request", fake):
+        result = _tool(connector, "outlook_move_message").execute(
+            message_id="AAMkAG-1", destination=destination
+        )
+
+    assert result.success, result.content
+    assert fake.calls == [("access-1", "POST", url, {"destinationId": sent})]
+    assert json.loads(result.content)["message_id"] == "AAMkAG-1-moved"
+
+
+@pytest.mark.parametrize(
+    "destination",
+    ["", "drafts", "sentitems", "archiv", "../../me", "a b c d e f g h i"],
+)
+def test_move_message_rejects_other_destinations(
+    connector: OutlookConnector, destination: str
+) -> None:
+    with patch("alp.connectors.outlook._graph_request") as request:
+        result = _tool(connector, "outlook_move_message").execute(
+            message_id="AAMkAG-1", destination=destination
+        )
+    assert not result.success
+    request.assert_not_called()
+
+
+@pytest.mark.parametrize("status", ["flagged", "notFlagged"])
+def test_flag_message_patches_the_flag(
+    connector: OutlookConnector, status: str
+) -> None:
+    fake = _FakeWrite()
+    with patch("alp.connectors.outlook._graph_request", fake):
+        result = _tool(connector, "outlook_flag_message").execute(
+            message_id="AAMkAG-1", status=status
+        )
+
+    assert result.success, result.content
+    assert fake.calls == [
+        (
+            "access-1",
+            "PATCH",
+            f"{_MESSAGES_URL}/AAMkAG-1",
+            {"flag": {"flagStatus": status}},
+        )
+    ]
+
+
+@pytest.mark.parametrize("status", ["complete", "FLAGGED", ""])
+def test_flag_message_rejects_other_statuses(
+    connector: OutlookConnector, status: str
+) -> None:
+    with patch("alp.connectors.outlook._graph_request") as request:
+        result = _tool(connector, "outlook_flag_message").execute(
+            message_id="AAMkAG-1", status=status
+        )
+    assert not result.success
+    request.assert_not_called()
+
+
+def test_write_without_the_new_permission_asks_to_reconnect(
+    connector: OutlookConnector,
+) -> None:
+    """A token granted Mail.Read only gets 403 ErrorAccessDenied on a change."""
+    error = _status_error(
+        403,
+        {"error": {"code": "ErrorAccessDenied", "message": "Access is denied."}},
+    )
+    fake = _FakeWrite({f"{_MESSAGES_URL}/AAMkAG-1": error})
+    with patch("alp.connectors.outlook._graph_request", fake):
+        result = _tool(connector, "outlook_mark_read").execute(
+            message_id="AAMkAG-1", is_read=True
+        )
+
+    assert not result.success
+    assert "Mail.ReadWrite" in result.content
+    assert "disconnect Outlook and connect it again" in result.content
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "expected"),
+    [
+        (
+            403,
+            {"error": {"code": "ErrorItemNotFound", "message": "Gone."}},
+            "HTTP 403 (ErrorItemNotFound): Gone.",
+        ),
+        (
+            404,
+            {"error": {"code": "ErrorItemNotFound", "message": "Not found."}},
+            "HTTP 404 (ErrorItemNotFound): Not found.",
+        ),
+        (429, {}, "Try again in a minute."),
+    ],
+)
+def test_write_reports_other_graph_errors(
+    connector: OutlookConnector, status: int, body: dict[str, Any], expected: str
+) -> None:
+    fake = _FakeWrite({f"{_MESSAGES_URL}/AAMkAG-1": _status_error(status, body)})
+    with patch("alp.connectors.outlook._graph_request", fake):
+        result = _tool(connector, "outlook_flag_message").execute(
+            message_id="AAMkAG-1", status="flagged"
+        )
+
+    assert not result.success
+    assert expected in result.content
+    assert "connect it again" not in result.content
+
+
+def test_write_refreshes_an_expired_token(tmp_path: Path) -> None:
+    path = _write_tokens(tmp_path, access_token="expired")
+    conn = OutlookConnector(credentials_path=str(path))
+    fake = _FakeWrite(
+        {
+            f"{_MESSAGES_URL}/AAMkAG-1": lambda token: (
+                _status_error(401) if token == "expired" else {}
+            )
+        }
+    )
+
+    def fake_refresh(_cid: str, _secret: str, _refresh: str) -> dict[str, Any]:
+        return {"access_token": "access-2", "refresh_token": "refresh-2"}
+
+    with (
+        patch("alp.connectors.outlook._graph_request", fake),
+        patch("alp.connectors.outlook._graph_refresh_token", fake_refresh),
+    ):
+        result = _tool(conn, "outlook_mark_read").execute(
+            message_id="AAMkAG-1", is_read=False
+        )
+
+    assert result.success, result.content
+    assert [call[0] for call in fake.calls] == ["expired", "access-2"]
+
+
+def test_graph_request_sends_json_and_handles_no_content() -> None:
+    from alp.connectors.outlook import _graph_request
+
+    url = f"{_MESSAGES_URL}/AAMkAG-1"
+    no_content = httpx.Response(204, request=httpx.Request("PATCH", url))
+    with patch("httpx.request", return_value=no_content) as request:
+        assert _graph_request("access-1", "PATCH", url, {"isRead": True}) == {}
+
+    assert request.call_args.args == ("PATCH", url)
+    assert request.call_args.kwargs["json"] == {"isRead": True}
+    assert request.call_args.kwargs["headers"] == {"Authorization": "Bearer access-1"}
+    assert request.call_args.kwargs["timeout"] == 30.0
+
+    created = httpx.Response(
+        201, json=_DRAFT, request=httpx.Request("POST", _MESSAGES_URL)
+    )
+    with patch("httpx.request", return_value=created):
+        assert _graph_request("access-1", "POST", _MESSAGES_URL, {}) == _DRAFT
+
+
+def test_no_tool_sends_or_forwards_mail() -> None:
+    import inspect
+
+    from alp.connectors import outlook
+
+    source = inspect.getsource(outlook)
+    for action in ('/send"', "/send'", "/forward", "createForward", "sendMail"):
+        assert action not in source

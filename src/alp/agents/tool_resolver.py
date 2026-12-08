@@ -2,7 +2,11 @@
 
 Managed agents can run through streaming HTTP, immediate/scheduled ticks, or
 the persistent-agent CLI.  Those paths must bind the same live tool instances:
-agent-type grants first, then configured native tools, then MCP adapters.
+agent-type grants first, then configured native tools, then the tools of
+connected connectors, then MCP adapters. When the connector and MCP tools are
+more than ``[tools] max_advertised_tools``, they are reached through
+``find_tools`` and ``call_tool`` (:mod:`alp.agents.tool_catalog`) instead of
+being advertised one by one.
 """
 
 from __future__ import annotations
@@ -31,6 +35,12 @@ _MEMORY_TOOLS = frozenset(
     {"retrieval", "memory_store", "memory_search", "memory_index", "memory_retrieve"}
 )
 _CHANNEL_TOOLS = frozenset({"channel_send", "channel_list", "channel_status"})
+# Connector and MCP tools beyond this many are found and called through
+# find_tools/call_tool. ``[tools] max_advertised_tools`` overrides it.
+DEFAULT_MAX_ADVERTISED_TOOLS = 40
+# Advertised directly even when the rest is deferred: the search over
+# everything the connectors indexed.
+_ALWAYS_ADVERTISED = frozenset({"connectors_search"})
 
 
 class _SpecOverrideTool:
@@ -341,15 +351,18 @@ def resolve_agent_tools(
     memory_backend: Any = None,
     channel_backend: Any = None,
     mcp_tools: Iterable[Any] = (),
+    connector_tools: Iterable[Any] = (),
     knowledge_db_path: str | Path | None = None,
     app_config: Any = None,
 ) -> ResolvedAgentTools:
     """Resolve the effective live toolkit for a managed agent.
 
     Resolution is stable and first-wins: agent-type grants take precedence
-    over configured registry tools, which take precedence over MCP tools.
-    *mcp_tools* must already be the agent's grant (``McpRuntime.agent_tools``);
-    ``config["mcp_tools"] = false`` still excludes them here.
+    over configured registry tools, then connector tools, then MCP tools.
+    *mcp_tools* must already be the agent's grant (``McpRuntime.agent_tools``)
+    and *connector_tools* the connected connectors' tools
+    (``agent_connector_tools``); ``config["mcp_tools"] = false`` and
+    ``config["connector_tools"] = false`` still exclude them here.
     """
 
     ensure_registries_populated()
@@ -379,6 +392,8 @@ def resolve_agent_tools(
 
     use_mcp = config.get("mcp_tools", True) is not False
     mcp_tool_list = list(mcp_tools) if use_mcp else []
+    use_connectors = config.get("connector_tools", True) is not False
+    connector_tool_list = list(connector_tools) if use_connectors else []
     mcp_by_name: dict[str, Any] = {}
     for tool in mcp_tool_list:
         name = _tool_name(tool)
@@ -477,9 +492,38 @@ def resolve_agent_tools(
                     "Could not instantiate tool '%s' (%s) — dropping", name, exc
                 )
 
-    if use_mcp:
-        for tool in mcp_tool_list:
+    # Connector and MCP tools that no configured entry already claimed.
+    service_tools: list[Any] = []
+    service_names: set[str] = set()
+    for tool in [*connector_tool_list, *mcp_tool_list]:
+        name = _tool_name(tool)
+        if name and name not in seen and name not in service_names:
+            service_tools.append(tool)
+            service_names.add(name)
+    budget = _max_advertised_tools(app_config)
+    if len(service_tools) <= budget:
+        for tool in service_tools:
             add_instance(tool)
+    else:
+        from alp.agents.tool_catalog import CallToolTool, FindToolsTool
+
+        deferred: dict[str, Any] = {}
+        for tool in service_tools:
+            name = _tool_name(tool)
+            if name in _ALWAYS_ADVERTISED:
+                add_instance(tool)
+            else:
+                deferred[name] = tool
+        if deferred:
+            add_instance(FindToolsTool(deferred))
+            add_instance(CallToolTool(deferred))
+        logger.info(
+            "Agent %s: %d connector/MCP tools exceed the %d advertised; "
+            "reachable through find_tools and call_tool",
+            agent_record.get("name") or agent_record.get("id") or "?",
+            len(deferred),
+            budget,
+        )
 
     return ResolvedAgentTools(
         instances=instances,
@@ -487,6 +531,14 @@ def resolve_agent_tools(
         advertised_specs=advertised_specs,
         owned_resources=owned_resources,
     )
+
+
+def _max_advertised_tools(app_config: Any) -> int:
+    tools_config = getattr(app_config, "tools", None)
+    value = getattr(tools_config, "max_advertised_tools", None)
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value
+    return DEFAULT_MAX_ADVERTISED_TOOLS
 
 
 def resolve_tool_specs(tool_config: Any) -> list[dict[str, Any]]:
@@ -518,6 +570,7 @@ def resolve_tool_specs(tool_config: Any) -> list[dict[str, Any]]:
 
 __all__ = [
     "BROWSER_SUB_TOOLS",
+    "DEFAULT_MAX_ADVERTISED_TOOLS",
     "ResolvedAgentTools",
     "agent_supports_tools",
     "build_deep_research_tools",

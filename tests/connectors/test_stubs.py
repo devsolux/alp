@@ -97,9 +97,10 @@ def test_connector_registry() -> None:
     assert instance.connector_id == "fake"
 
 
-def test_mcp_tools_default_empty() -> None:
+def test_connectors_sync_and_give_no_agent_tools_by_default() -> None:
     conn = FakeConnector()
-    assert conn.mcp_tools() == []
+    assert conn.agent_tools() == []
+    assert conn.syncs is True
 
 
 def test_to_utc_handles_aware_and_naive_values():

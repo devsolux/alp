@@ -104,6 +104,15 @@ def test_agent_level_opt_out_returns_nothing_and_connects_nothing(env):
     assert env.runtime.live_clients() == []
 
 
+def test_every_active_server_is_available_without_an_own_row(env):
+    d = env.manager.create_agent("D", "simple")
+    assert set(env.tools(d)) == {ALPHA_ECHO, ALPHA_SHOUT, BETA_ECHO}
+    env.manager.upsert_mcp_binding(d["id"], "beta", tool_selection=[])
+    assert set(env.tools(d)) == {ALPHA_ECHO, ALPHA_SHOUT}
+    env.manager.upsert_mcp_binding(d["id"], "alpha", tool_selection=["shout"])
+    assert set(env.tools(d)) == {ALPHA_SHOUT}
+
+
 def test_inactive_attachment_or_server_grants_nothing(env):
     env.manager.upsert_mcp_binding(env.a["id"], "alpha", active=False)
     assert set(env.tools(env.a)) == {BETA_ECHO}
@@ -142,9 +151,17 @@ class TestCallTimeEnforcement:
         assert result.success is False
         assert env.call_log() == before  # never reached the server
 
-    def test_detached(self, env):
+    def test_removing_the_own_row_restores_the_default_grant(self, env):
         tool = self._resolved(env)
         env.manager.delete_mcp_binding(env.a["id"], "alpha")
+        result = tool.execute(text="default")
+        assert result.success is True
+        assert result.content == "alpha:echo:default"
+
+    def test_turned_off_after_falling_back_to_the_default(self, env):
+        env.manager.delete_mcp_binding(env.a["id"], "alpha")
+        tool = self._resolved(env)
+        env.manager.upsert_mcp_binding(env.a["id"], "alpha", active=False)
         self._assert_denied(env, tool)
 
     def test_attachment_deactivated(self, env):

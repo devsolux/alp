@@ -12,8 +12,26 @@ from pathlib import Path
 
 import pytest
 
+from alp.connectors import _local_access
 from alp.connectors._stubs import Document
 from alp.core.registry import ConnectorRegistry
+from tests.connectors.apple_fakes import (
+    fresh_opt_in,
+    new_york_zone,
+    run_tool,
+    tool_flags,
+)
+
+
+@pytest.fixture
+def new_york_time(monkeypatch):
+    yield from new_york_zone(monkeypatch)
+
+
+@pytest.fixture(autouse=True)
+def _not_connected():
+    yield from fresh_opt_in("apple_contacts")
+
 
 # ---------------------------------------------------------------------------
 # Helper: create a fake AddressBook database
@@ -245,7 +263,13 @@ def connector(fake_db: Path):
 
 
 def test_is_connected(connector) -> None:
-    """is_connected() returns True when AddressBook database exists."""
+    """Connected only once the user connected it and the AddressBook database exists.
+
+    Regression: finding the database was enough, so every agent got the
+    connector's tools without the user asking.
+    """
+    assert connector.is_connected() is False
+    _local_access.grant("apple_contacts")
     assert connector.is_connected() is True
 
 
@@ -259,6 +283,7 @@ def test_not_connected_missing_db() -> None:
     from alp.connectors.apple_contacts import AppleContactsConnector
 
     conn = AppleContactsConnector(db_path="/nonexistent/path/AddressBook.db")
+    _local_access.grant("apple_contacts")
     assert conn.is_connected() is False
 
 
@@ -397,24 +422,80 @@ def test_metadata_fields(connector) -> None:
 
 
 def test_disconnect(connector) -> None:
-    """disconnect() marks the connector as disconnected."""
+    """disconnect() forgets the opt-in; the database stays untouched."""
+    _local_access.grant("apple_contacts")
     assert connector.is_connected() is True
     connector.disconnect()
-    assert connector._connected is False
+    assert connector.is_connected() is False
+    assert _local_access.granted("apple_contacts") is False
+    connector.disconnect()  # idempotent
 
 
 # ---------------------------------------------------------------------------
-# Test 12 — mcp_tools returns exactly 2 tool specs
+# Test 12 — agent tools: search and get, both read-only
 # ---------------------------------------------------------------------------
 
 
-def test_mcp_tools(connector) -> None:
-    """mcp_tools() returns exactly 2 tools with the expected names."""
-    tools = connector.mcp_tools()
-    names = {t.name for t in tools}
-    assert len(tools) == 2
-    assert "contacts_search" in names
-    assert "contacts_get_contact" in names
+def test_agent_tools(connector) -> None:
+    """The connector gives agents two read-only tools."""
+    assert tool_flags(connector) == {
+        "apple_contacts_search": False,
+        "apple_contacts_get": False,
+    }
+
+
+@pytest.mark.parametrize(
+    "query, expected",
+    [
+        ("alice", ["uid-alice"]),
+        ("Alice Smith", ["uid-alice"]),
+        ("acme.com", ["uid-alice"]),  # email address
+        ("555-0100", ["uid-alice"]),  # phone number
+        ("1-800", ["uid-acme"]),
+        ("engineer", ["uid-alice"]),
+        ("%", []),  # a LIKE wildcard is a literal character
+        ("nobody", []),
+    ],
+)
+def test_search_tool(connector, query, expected) -> None:
+    ok, content = run_tool(connector, "apple_contacts_search", query=query)
+    assert ok
+    assert [c["contact_id"] for c in content["contacts"]] == expected
+
+
+def test_search_tool_lists_emails_and_phones(connector) -> None:
+    ok, content = run_tool(connector, "apple_contacts_search", query="Alice")
+    alice = content["contacts"][0]
+    assert alice["name"] == "Alice M Smith"
+    assert alice["emails"] == ["alice@acme.com"]
+    assert alice["phones"] == ["+1-555-0100"]
+
+
+def test_get_tool(connector) -> None:
+    ok, content = run_tool(connector, "apple_contacts_get", contact_id="uid-alice")
+    assert ok and content["name"] == "Alice M Smith"
+    assert "Email Work: alice@acme.com" in content["details"]
+    assert "Notes: Met at WWDC 2024" in content["details"]
+    ok, content = run_tool(connector, "apple_contacts_get", contact_id="uid-nobody")
+    assert not ok and "No contact" in content
+
+
+def test_tools_report_a_missing_store() -> None:
+    from alp.connectors.apple_contacts import AppleContactsConnector
+
+    missing = AppleContactsConnector(db_path="/nonexistent/AddressBook.db")
+    ok, content = run_tool(missing, "apple_contacts_search", query="x")
+    assert not ok and "not found" in content
+
+
+def test_sync_since_naive_is_local_time(connector, new_york_time) -> None:
+    """Regression: a naive since was read as UTC instead of local time."""
+    # Bob was modified at 694500000 = 2023-01-04 04:40 UTC = 2023-01-03 23:40
+    # in New York. Midnight New York time (05:00 UTC) is after that, so Bob
+    # is not new; reading the naive value as UTC (00:00) said he was.
+    assert list(connector.sync(since=datetime(2023, 1, 4, 0, 0))) == []
+    docs = list(connector.sync(since=datetime(2023, 1, 3, 23, 30)))
+    assert [d.doc_id for d in docs] == ["apple_contacts:uid-bob"]
 
 
 # ---------------------------------------------------------------------------
@@ -492,12 +573,28 @@ def test_sync_empty_db(tmp_path: Path) -> None:
 
 
 def test_sync_missing_db() -> None:
-    """sync() yields nothing when the database file doesn't exist."""
+    """sync() raises when no AddressBook database exists (not an empty sync)."""
+    from alp.connectors._apple import AppleError
     from alp.connectors.apple_contacts import AppleContactsConnector
 
     c = AppleContactsConnector(db_path="/nonexistent/AddressBook.db")
-    docs = list(c.sync())
-    assert docs == []
+    with pytest.raises(AppleError, match="not found"):
+        list(c.sync())
+
+
+def test_sync_unreadable_db_raises(fake_db: Path, monkeypatch) -> None:
+    """Without Full Disk Access the open fails: raise, don't sync nothing."""
+    import sqlite3
+
+    from alp.connectors import _apple
+    from alp.connectors.apple_contacts import AppleContactsConnector
+
+    def refuse(*args, **kwargs):
+        raise sqlite3.OperationalError("unable to open database file")
+
+    monkeypatch.setattr(_apple.sqlite3, "connect", refuse)
+    with pytest.raises(_apple.AppleError, match="Full Disk Access"):
+        list(AppleContactsConnector(db_path=str(fake_db)).sync())
 
 
 # ---------------------------------------------------------------------------
@@ -623,3 +720,41 @@ def test_sync_deduplicates_across_sources(tmp_path: Path) -> None:
     ids = {d.doc_id for d in docs}
     assert "apple_contacts:uid-alice" in ids
     assert "apple_contacts:uid-bob" in ids
+
+
+# ---------------------------------------------------------------------------
+# Regression — macOS refuses to list Sources/ without Full Disk Access
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def refused_sources(tmp_path: Path):
+    """An AddressBook folder whose ``Sources`` can't be listed (macOS: EPERM)."""
+    sources = tmp_path / "book" / "Sources"
+    sources.mkdir(parents=True)
+    sources.chmod(0)
+    yield tmp_path / "book" / "AddressBook-v22.abcddb"
+    sources.chmod(0o700)
+
+
+def test_is_connected_never_raises_when_sources_are_refused(
+    refused_sources: Path, monkeypatch
+) -> None:
+    """Regression: listing Sources raised PermissionError out of is_connected()."""
+    from alp.connectors import _apple
+    from alp.connectors.apple_contacts import AppleContactsConnector
+
+    monkeypatch.setattr(_apple, "is_macos", lambda: True)
+    _local_access.grant("apple_contacts")
+    connector = AppleContactsConnector(db_path=str(refused_sources))
+
+    assert connector.is_connected() is False
+    assert connector.local_setup_problem() == _apple.full_disk_access_message(
+        "Contacts"
+    )
+    with pytest.raises(_apple.AppleError, match="Full Disk Access"):
+        list(connector.sync())
+
+    # With the main database there, it is connected without listing Sources.
+    _create_fake_contacts_db(refused_sources)
+    assert connector.is_connected() is True

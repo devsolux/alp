@@ -36,18 +36,18 @@ voice_speed = 1.2                  # 1.0 = normal, 1.2 = 20% faster
 sections = ["health", "messages", "calendar", "world"]
 
 [digest.health]
-sources = ["oura"]                 # Add "apple_health" if you export from iPhone
+sources = ["oura"]                 # Add "apple_health" (then `alp connect apple_health`)
 # sources = ["oura", "apple_health", "strava"]
 
 [digest.messages]
-sources = ["gmail", "google_tasks", "imessage"]
+sources = ["gmail", "google_tasks", "imessage"]   # `alp connect imessage` turns iMessage on
 # Add any of: "slack", "notion", "github_notifications"
 
 [digest.calendar]
 sources = ["gcalendar"]
 
 [digest.world]
-sources = ["hackernews", "news_rss"]
+sources = ["hackernews", "news_rss"]   # `alp connect hackernews` turns Hacker News on
 # Add "weather" after setting up OpenWeatherMap API key
 
 # ─── Optional: Music section ────────────────────────────────

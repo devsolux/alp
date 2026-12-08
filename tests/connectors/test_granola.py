@@ -240,17 +240,17 @@ def test_disconnect(connector, tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Test 7 — mcp_tools returns the two expected tool specs
+# Test 7 — agent_tools: two read tools, no network to build them
 # ---------------------------------------------------------------------------
 
 
-def test_mcp_tools(connector) -> None:
-    """mcp_tools() returns exactly 2 tools with the required names."""
-    tools = connector.mcp_tools()
-    names = {t.name for t in tools}
-    assert len(tools) == 2
-    assert "granola_search_notes" in names
-    assert "granola_get_note" in names
+def test_agent_tools(connector, respx_mock) -> None:
+    tools = connector.agent_tools()
+    assert [(t.spec.name, t.writes) for t in tools] == [
+        ("granola_list_notes", False),
+        ("granola_read_note", False),
+    ]
+    assert not respx_mock.calls
 
 
 # ---------------------------------------------------------------------------
@@ -461,3 +461,215 @@ def test_handle_callback_invalid_key_does_not_overwrite_existing(connector) -> N
     # The pre-existing credential must be untouched.
     stored = json.loads(creds_path.read_text())
     assert stored["token"] == "grl_real_existing_key"
+
+
+# ---------------------------------------------------------------------------
+# Sync failures that must not look like an empty sync
+# ---------------------------------------------------------------------------
+
+
+def _with_key(connector, key: str = "grl_test_key") -> None:
+    Path(connector._credentials_path).write_text(
+        json.dumps({"token": key}), encoding="utf-8"
+    )
+
+
+def _granola_error(status: int) -> Exception:
+    import httpx
+
+    request = httpx.Request("GET", "https://public-api.granola.ai/v1/notes")
+    response = httpx.Response(status, request=request)
+    return httpx.HTTPStatusError(f"HTTP {status}", request=request, response=response)
+
+
+@patch("alp.connectors.granola._granola_api_list_notes")
+def test_sync_without_a_key_is_not_an_empty_sync(mock_list, connector) -> None:
+    from alp.connectors.oauth import ReconnectRequiredError
+
+    with pytest.raises(ReconnectRequiredError, match="No Granola API key"):
+        list(connector.sync())
+    mock_list.assert_not_called()
+
+
+@patch("alp.connectors.granola._granola_api_list_notes")
+def test_rejected_key_asks_to_reconnect(mock_list, connector) -> None:
+    from alp.connectors.oauth import ReconnectRequiredError
+
+    _with_key(connector, "grl_revoked")
+    mock_list.side_effect = _granola_error(401)
+
+    with pytest.raises(ReconnectRequiredError) as info:
+        list(connector.sync())
+    assert "grl_revoked" not in str(info.value)
+    assert str(info.value).endswith("Disconnect Granola and connect it again.")
+
+
+@pytest.mark.parametrize("status", [403, 429, 500])
+@patch("alp.connectors.granola._granola_api_list_notes")
+def test_other_http_errors_propagate(mock_list, connector, status: int) -> None:
+    import httpx
+
+    _with_key(connector)
+    mock_list.side_effect = _granola_error(status)
+
+    with pytest.raises(httpx.HTTPStatusError, match=str(status)):
+        list(connector.sync())
+
+
+@pytest.mark.parametrize("cursor", [None, "", "page-1"])
+@patch("alp.connectors.granola._granola_api_get_note", return_value=_NOTE_1)
+@patch("alp.connectors.granola._granola_api_list_notes")
+def test_more_pages_without_a_new_cursor_stop(
+    mock_list, _mock_note, connector, cursor
+) -> None:
+    """Regression: ``hasMore`` without a usable cursor listed page 1 forever."""
+    _with_key(connector)
+    first = {
+        "notes": [{"id": "not_abc12345678901"}],
+        "hasMore": True,
+        "cursor": "page-1",
+    }
+    mock_list.side_effect = [
+        first,
+        {"notes": [], "hasMore": True, "cursor": cursor},
+        {"notes": [], "hasMore": True, "cursor": cursor},
+    ]
+
+    with pytest.raises(ValueError, match="pagination cursor"):
+        list(connector.sync())
+    assert mock_list.call_count == 2
+
+
+@pytest.mark.parametrize("aware", [True, False], ids=["aware", "naive"])
+@patch("alp.connectors.granola._granola_api_get_note", return_value=_NOTE_1)
+@patch("alp.connectors.granola._granola_api_list_notes")
+def test_since_becomes_created_after(
+    mock_list, _mock_note, connector, aware: bool
+) -> None:
+    from datetime import UTC, datetime
+
+    _with_key(connector)
+    mock_list.return_value = {"notes": [], "hasMore": False}
+    cutoff = datetime(2024, 3, 15, 10, 0, tzinfo=UTC)
+    since = cutoff if aware else cutoff.astimezone().replace(tzinfo=None)
+
+    list(connector.sync(since=since))
+
+    assert mock_list.call_args.kwargs["created_after"] == "2024-03-15T10:00:00Z"
+
+
+# ---------------------------------------------------------------------------
+# Agent tools
+# ---------------------------------------------------------------------------
+
+
+def _tool(connector, name: str):
+    return next(t for t in connector.agent_tools() if t.spec.name == name)
+
+
+@patch("alp.connectors.granola._granola_api_list_notes")
+def test_list_tool_filters_titles_across_pages(mock_list, connector) -> None:
+    _with_key(connector)
+    mock_list.side_effect = [
+        {
+            "notes": [
+                {"id": "not_a", "title": "Sprint Planning", "created_at": "2024-03-15"},
+                {"id": "not_b", "title": "Design Review", "created_at": "2024-03-14"},
+            ],
+            "hasMore": True,
+            "cursor": "c2",
+        },
+        {
+            "notes": [
+                {
+                    "id": "not_c",
+                    "title": "Sprint retro planning",
+                    "owner": {"name": "Alice"},
+                }
+            ],
+            "hasMore": False,
+            "cursor": None,
+        },
+    ]
+
+    result = _tool(connector, "granola_list_notes").execute(
+        query="planning sprint", created_after="2024-03-01T00:00:00+02:00"
+    )
+
+    assert result.success, result.content
+    notes = json.loads(result.content)["notes"]
+    assert [n["id"] for n in notes] == ["not_a", "not_c"]
+    assert notes[1]["owner"] == "Alice"
+    assert mock_list.call_args_list[0].kwargs == {
+        "cursor": None,
+        "created_after": "2024-02-29T22:00:00Z",
+    }
+    assert mock_list.call_args_list[1].kwargs["cursor"] == "c2"
+
+
+@patch("alp.connectors.granola._granola_api_list_notes")
+def test_list_tool_stops_at_the_limit(mock_list, connector) -> None:
+    _with_key(connector)
+    mock_list.return_value = {
+        "notes": [{"id": f"not_{n}", "title": f"Note {n}"} for n in range(30)],
+        "hasMore": True,
+        "cursor": "next",
+    }
+
+    result = _tool(connector, "granola_list_notes").execute(limit=5)
+
+    assert len(json.loads(result.content)["notes"]) == 5
+    assert mock_list.call_count == 1
+
+
+def test_list_tool_rejects_a_bad_date(connector) -> None:
+    _with_key(connector)
+    result = _tool(connector, "granola_list_notes").execute(created_after="last week")
+    assert not result.success
+    assert "ISO 8601" in result.content
+
+
+@patch("alp.connectors.granola._granola_api_get_note", return_value=_NOTE_1)
+def test_read_tool(mock_note, connector) -> None:
+    _with_key(connector)
+
+    result = _tool(connector, "granola_read_note").execute(note_id="not_abc12345678901")
+
+    assert result.success, result.content
+    assert result.content.startswith(
+        "# Sprint Planning\nDate: 2024-03-15T10:00:00Z\nAttendees: Alice, Carol\n"
+        f"Link: {_NOTE_1_WEB_URL}\n\n## Summary\n"
+    )
+    assert "**microphone:** Let's start with the sprint goals." in result.content
+    mock_note.assert_called_once_with("grl_test_key", "not_abc12345678901")
+
+
+@pytest.mark.parametrize("note_id", ["", "../v1/notes", "not abc"])
+@patch("alp.connectors.granola._granola_api_get_note")
+def test_read_tool_rejects_bad_ids(mock_note, connector, note_id) -> None:
+    _with_key(connector)
+    result = _tool(connector, "granola_read_note").execute(note_id=note_id)
+    assert not result.success
+    mock_note.assert_not_called()
+
+
+@patch("alp.connectors.granola._granola_api_get_note")
+def test_read_tool_reports_a_missing_note(mock_note, connector) -> None:
+    _with_key(connector)
+    mock_note.side_effect = _granola_error(404)
+
+    result = _tool(connector, "granola_read_note").execute(note_id="not_missing")
+
+    assert not result.success
+    assert "no note" in result.content
+
+
+@patch("alp.connectors.granola._granola_api_list_notes")
+def test_tool_with_a_revoked_key_asks_to_reconnect(mock_list, connector) -> None:
+    _with_key(connector)
+    mock_list.side_effect = _granola_error(401)
+
+    result = _tool(connector, "granola_list_notes").execute()
+
+    assert not result.success
+    assert "Disconnect Granola and connect it again." in result.content

@@ -413,3 +413,239 @@ def test_parse_rss_items_does_not_load_external_entities(tmp_path):
 
     with pytest.raises(ET.ParseError, match="undefined entity"):
         _parse_rss_items(feed)
+
+
+# ---------------------------------------------------------------------------
+# Feed parsing and failures
+# ---------------------------------------------------------------------------
+
+
+def _two_feed_connector(tmp_path):
+    import json
+
+    from alp.connectors.news_rss import NewsRSSConnector
+
+    config_path = tmp_path / "news_rss.json"
+    config_path.write_text(
+        json.dumps(
+            {
+                "feeds": [
+                    {"name": "Tech", "url": "https://tech.example/rss?key=s3cret"},
+                    {"name": "World", "url": "https://world.example/atom.xml"},
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    return NewsRSSConnector(config_path=str(config_path))
+
+
+def _status_error(status: int):
+    import httpx
+
+    request = httpx.Request("GET", "https://tech.example/rss?key=s3cret")
+    return httpx.HTTPStatusError(
+        f"Client error '{status}' for url '{request.url}'",
+        request=request,
+        response=httpx.Response(status, request=request),
+    )
+
+
+def test_html_summaries_become_text():
+    """Regression: HTML descriptions were indexed as markup, cut mid-tag."""
+    from alp.connectors.news_rss import _parse_rss_items
+
+    xml = (
+        "<rss><channel><item><title>T</title><description>"
+        "&lt;p&gt;Big &lt;b&gt;news&lt;/b&gt; today&lt;/p&gt;"
+        "&lt;img src='x.png'&gt;</description></item></channel></rss>"
+    )
+    assert _parse_rss_items(xml)[0]["description"] == "Big news today"
+
+
+def test_atom_link_is_the_alternate_page():
+    """Regression: the first <link> was taken, often rel="self" or "replies"."""
+    from alp.connectors.news_rss import _parse_rss_items
+
+    xml = """<feed xmlns="http://www.w3.org/2005/Atom"><entry>
+      <title>E</title>
+      <link rel="replies" href="https://example.com/e/comments"/>
+      <link rel="alternate" href="https://example.com/e"/>
+      <content type="html">&lt;p&gt;Body text&lt;/p&gt;</content>
+      <published>2026-04-01T15:00:00+02:00</published>
+    </entry></feed>"""
+    (item,) = _parse_rss_items(xml)
+    assert item["link"] == "https://example.com/e"
+    assert item["description"] == "Body text"
+    assert item["pubDate"] == "2026-04-01T15:00:00+02:00"
+
+
+def test_timestamps_are_utc(connector):
+    rss = _SAMPLE_RSS.replace("10:00:00 GMT", "12:00:00 +0200")
+    with patch("alp.connectors.news_rss._fetch_feed", return_value=rss):
+        docs = list(connector.sync())
+    assert docs[0].timestamp == datetime(2026, 4, 1, 10, 0, tzinfo=UTC)
+    assert docs[0].timestamp.utcoffset() == timedelta(0)
+
+
+def test_one_failing_feed_is_reported_without_its_url(tmp_path):
+    """Regression: a failing feed was skipped silently, and a feed that
+    returned HTML instead of XML aborted the whole sync."""
+    connector = _two_feed_connector(tmp_path)
+
+    def fetch(url):
+        if "tech" in url:
+            raise _status_error(404)
+        return _SAMPLE_ATOM
+
+    with patch("alp.connectors.news_rss._fetch_feed", side_effect=fetch):
+        docs = list(connector.sync())
+
+    assert [doc.title for doc in docs] == ["Atom Entry"]
+    error = connector.sync_status().error
+    assert error == "Could not fetch Tech: HTTP 404"
+    assert "s3cret" not in error
+
+    # A later sync that works clears the error.
+    with patch("alp.connectors.news_rss._fetch_feed", return_value=_SAMPLE_ATOM):
+        list(connector.sync())
+    assert connector.sync_status().error is None
+
+
+def test_a_feed_that_is_not_xml_does_not_stop_the_others(tmp_path):
+    connector = _two_feed_connector(tmp_path)
+
+    def fetch(url):
+        return "<html><body>Moved" if "tech" in url else _SAMPLE_ATOM
+
+    with patch("alp.connectors.news_rss._fetch_feed", side_effect=fetch):
+        docs = list(connector.sync())
+
+    assert [doc.title for doc in docs] == ["Atom Entry"]
+    assert "Tech: is not a valid RSS or Atom feed" in connector.sync_status().error
+
+
+def test_sync_raises_when_every_feed_fails(tmp_path):
+    """Regression: a sync whose feeds all failed reported success, empty."""
+    connector = _two_feed_connector(tmp_path)
+    with (
+        patch("alp.connectors.news_rss._fetch_feed", side_effect=_status_error(429)),
+        pytest.raises(RuntimeError, match="HTTP 429") as raised,
+    ):
+        list(connector.sync())
+    assert "s3cret" not in str(raised.value)
+
+
+# ---------------------------------------------------------------------------
+# Agent tools
+# ---------------------------------------------------------------------------
+
+
+def _rss_tools(connector) -> dict:
+    return {tool.spec.name: tool for tool in connector.agent_tools()}
+
+
+def _rss_json(result) -> dict:
+    import json
+
+    assert result.success, result.content
+    return json.loads(result.content)
+
+
+def test_agent_tools_are_read_only_and_fetch_nothing(tmp_path):
+    connector = _two_feed_connector(tmp_path)
+    with patch(
+        "alp.connectors.news_rss._fetch_feed",
+        side_effect=AssertionError("no network"),
+    ):
+        tools = _rss_tools(connector)
+    assert {name: tool.spec.metadata["writes"] for name, tool in tools.items()} == {
+        "news_rss_list_feeds": False,
+        "news_rss_latest": False,
+        "news_rss_search": False,
+    }
+    # No tool takes a URL: they only read the feeds the user configured.
+    for tool in tools.values():
+        assert "url" not in tool.spec.parameters["properties"]
+
+
+def test_list_feeds_shows_hosts_not_urls(tmp_path):
+    feeds = _rss_json(
+        _rss_tools(_two_feed_connector(tmp_path))["news_rss_list_feeds"].execute()
+    )
+    assert feeds == {
+        "feeds": [
+            {"name": "Tech", "host": "tech.example"},
+            {"name": "World", "host": "world.example"},
+        ]
+    }
+
+
+def test_latest_merges_feeds_newest_first(tmp_path):
+    tools = _rss_tools(_two_feed_connector(tmp_path))
+
+    def fetch(url):
+        return _SAMPLE_RSS if "tech" in url else _SAMPLE_ATOM
+
+    with patch("alp.connectors.news_rss._fetch_feed", side_effect=fetch) as fetched:
+        everything = _rss_json(tools["news_rss_latest"].execute(limit=2))
+        one = _rss_json(tools["news_rss_latest"].execute(feed="world"))
+
+    assert [(i["feed"], i["title"]) for i in everything["items"]] == [
+        ("World", "Atom Entry"),
+        ("Tech", "Article Two"),
+        ("Tech", "Article One"),
+    ]
+    assert everything["items"][0]["published"] == "2026-04-01T15:00:00+00:00"
+    assert [i["title"] for i in one["items"]] == ["Atom Entry"]
+    assert [c.args[0] for c in fetched.call_args_list] == [
+        "https://tech.example/rss?key=s3cret",
+        "https://world.example/atom.xml",
+        "https://world.example/atom.xml",
+    ]
+
+
+def test_search_matches_title_and_summary(tmp_path):
+    tools = _rss_tools(_two_feed_connector(tmp_path))
+    with patch("alp.connectors.news_rss._fetch_feed", return_value=_SAMPLE_RSS):
+        result = _rss_json(
+            tools["news_rss_search"].execute(query="QUANTUM", feed="Tech")
+        )
+    assert result["total_matches"] == 1
+    assert result["items"][0]["title"] == "Article Two"
+
+
+def test_tool_failures_name_the_feed_not_the_url(tmp_path):
+    tools = _rss_tools(_two_feed_connector(tmp_path))
+
+    def fetch(url):
+        if "tech" in url:
+            raise _status_error(403)
+        return _SAMPLE_ATOM
+
+    with patch("alp.connectors.news_rss._fetch_feed", side_effect=fetch):
+        partial = _rss_json(tools["news_rss_latest"].execute())
+    assert partial["failed_feeds"] == ["Tech: HTTP 403"]
+
+    with patch("alp.connectors.news_rss._fetch_feed", side_effect=_status_error(403)):
+        failed = tools["news_rss_latest"].execute(feed="Tech")
+    assert failed.success is False
+    assert "Tech: HTTP 403" in failed.content
+    assert "s3cret" not in failed.content
+
+
+@pytest.mark.parametrize(
+    ("tool", "params", "message"),
+    [
+        ("news_rss_latest", {"feed": "Sports"}, "No followed feed is named 'Sports'"),
+        ("news_rss_search", {}, "'query' must be a non-empty string"),
+        ("news_rss_search", {"query": "x", "limit": "all"}, "'limit' must be"),
+    ],
+)
+def test_tools_reject_bad_arguments_without_fetching(tmp_path, tool, params, message):
+    tools = _rss_tools(_two_feed_connector(tmp_path))
+    with patch("alp.connectors.news_rss._fetch_feed") as fetched:
+        result = tools[tool].execute(**params)
+    assert result.success is False
+    assert message in result.content
+    fetched.assert_not_called()

@@ -1,4 +1,4 @@
-"""Integration tests for the read-only Apple Calendar connector and tools."""
+"""Integration tests for the Apple Calendar connector and its agent tools."""
 
 from __future__ import annotations
 
@@ -6,11 +6,25 @@ import sqlite3
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
+import pytest
+
+from alp.connectors import _apple
+from alp.connectors import apple_calendar as calendar_module
 from alp.connectors.apple_calendar import (
     AppleCalendarConnector,
     _to_apple_ts,
 )
-from alp.core.registry import ToolRegistry
+from tests.connectors.apple_fakes import (
+    FakeScripts,
+    new_york_zone,
+    run_tool,
+    tool_flags,
+)
+
+
+@pytest.fixture
+def new_york_time(monkeypatch):
+    yield from new_york_zone(monkeypatch)
 
 
 def _make_calendar_db(path):
@@ -51,9 +65,23 @@ def _insert_event(conn, *, rowid, summary, start, end, tz="UTC", uuid=None):
     )
 
 
-def test_missing_database_is_an_empty_sync(tmp_path):
+def test_missing_database_raises(tmp_path):
+    """A store ALP cannot find or read is an error, not an empty sync."""
     connector = AppleCalendarConnector(db_path=str(tmp_path / "missing.sqlite"))
-    assert list(connector.sync()) == []
+    with pytest.raises(_apple.AppleError, match="not found"):
+        list(connector.sync())
+
+
+def test_unreadable_database_names_full_disk_access(tmp_path, monkeypatch):
+    db = tmp_path / "calendar.sqlite"
+    _make_calendar_db(db).close()
+
+    def refuse(*args, **kwargs):
+        raise sqlite3.OperationalError("unable to open database file")
+
+    monkeypatch.setattr(_apple.sqlite3, "connect", refuse)
+    with pytest.raises(_apple.AppleError, match="Full Disk Access"):
+        list(AppleCalendarConnector(db_path=str(db)).sync())
 
 
 def test_timezone_is_converted_before_display(tmp_path):
@@ -134,21 +162,7 @@ def test_recurring_master_is_not_duplicated_by_same_start_occurrence(tmp_path):
     assert documents[0].doc_id.startswith("apple_calendar:weekly:")
 
 
-def test_calendar_tools_are_registered_and_executable(tmp_path, monkeypatch):
-    import alp.connectors.apple_calendar as calendar_module
-    from alp.tools.apple_calendar import (
-        CalendarSearchTool,
-        CalendarUpcomingTool,
-    )
-
-    # The suite's autouse fixture intentionally clears registries after test
-    # modules are collected, so restore the two classes explicitly here.  The
-    # fresh-process import-order behavior is covered in test_tool_registration.
-    if not ToolRegistry.contains("calendar_upcoming"):
-        ToolRegistry.register_value("calendar_upcoming", CalendarUpcomingTool)
-    if not ToolRegistry.contains("calendar_search"):
-        ToolRegistry.register_value("calendar_search", CalendarSearchTool)
-
+def _calendar_with_planning(tmp_path):
     db = tmp_path / "calendar.sqlite"
     conn = _make_calendar_db(db)
     now = datetime.now(UTC)
@@ -159,11 +173,141 @@ def test_calendar_tools_are_registered_and_executable(tmp_path, monkeypatch):
         start=now + timedelta(hours=1),
         end=now + timedelta(hours=2),
     )
+    _insert_event(
+        conn,
+        rowid=2,
+        summary="100% review_final",
+        start=now + timedelta(days=2),
+        end=now + timedelta(days=2, hours=1),
+    )
+    conn.execute("INSERT INTO Calendar VALUES (2, 'Home', '#654321')")
     conn.commit()
     conn.close()
-    monkeypatch.setattr(calendar_module, "_CAL_DB", db)
+    return AppleCalendarConnector(db_path=str(db))
 
-    upcoming = ToolRegistry.get("calendar_upcoming")().execute(days_ahead=1)
-    search = ToolRegistry.get("calendar_search")().execute(query="Planning")
-    assert upcoming.success and "Planning session" in upcoming.content
-    assert search.success and "Planning session" in search.content
+
+def test_since_naive_is_local_time(tmp_path, new_york_time):
+    """Regression: a naive since was read as UTC instead of local time."""
+    db = tmp_path / "calendar.sqlite"
+    conn = _make_calendar_db(db)
+    start = datetime.now(UTC).replace(microsecond=0) + timedelta(hours=1)
+    _insert_event(
+        conn, rowid=1, summary="Standup", start=start, end=start + timedelta(hours=1)
+    )
+    conn.commit()
+    conn.close()
+    connector = AppleCalendarConnector(db_path=str(db))
+    # last_modified == start in the fixture. One minute before it, in New York
+    # wall-clock time, must still include the event.
+    naive_before = (start - timedelta(minutes=1)).astimezone().replace(tzinfo=None)
+    assert [d.title for d in connector.sync(since=naive_before)] == ["Standup"]
+    naive_after = (start + timedelta(minutes=1)).astimezone().replace(tzinfo=None)
+    assert list(connector.sync(since=naive_after)) == []
+    assert list(connector.sync(since=start + timedelta(minutes=1))) == []
+
+
+def test_tool_names_and_write_flags(tmp_path):
+    assert tool_flags(AppleCalendarConnector(db_path=str(tmp_path / "x"))) == {
+        "apple_calendar_upcoming": False,
+        "apple_calendar_search": False,
+        "apple_calendar_list_calendars": False,
+        "apple_calendar_create_event": True,
+    }
+
+
+def test_upcoming_and_search_tools(tmp_path):
+    connector = _calendar_with_planning(tmp_path)
+
+    ok, content = run_tool(connector, "apple_calendar_upcoming", days_ahead=1)
+    assert ok and [e["title"] for e in content["events"]] == ["Planning session"]
+    assert content["events"][0]["calendar"] == "Work"
+    ok, content = run_tool(connector, "apple_calendar_upcoming", calendar="home")
+    assert ok and content["events"] == []
+
+    ok, content = run_tool(connector, "apple_calendar_search", query="Planning")
+    assert ok and content["events"][0]["title"] == "Planning session"
+    # LIKE wildcards in the query are literal characters.
+    ok, content = run_tool(connector, "apple_calendar_search", query="100%")
+    assert [e["title"] for e in content["events"]] == ["100% review_final"]
+    ok, content = run_tool(connector, "apple_calendar_search", query="v_e")
+    assert content["events"] == []
+
+    ok, content = run_tool(connector, "apple_calendar_list_calendars")
+    assert ok and content == ["Home", "Work"]
+
+
+def test_tools_report_an_unreadable_store(tmp_path):
+    connector = AppleCalendarConnector(db_path=str(tmp_path / "missing.sqlite"))
+    ok, content = run_tool(connector, "apple_calendar_search", query="x")
+    assert not ok and "not found" in content
+
+
+def test_create_event_timed_and_all_day(tmp_path, monkeypatch, new_york_time):
+    fake = FakeScripts(
+        {
+            "create_event": {
+                "uid": "E1",
+                "title": "Dentist",
+                "calendar": "Home",
+                "start": "2026-12-10T14:00:00.000Z",
+                "end": "2026-12-10T15:00:00.000Z",
+                "all_day": False,
+            }
+        }
+    )
+    monkeypatch.setattr(calendar_module, "_calendar_api", fake)
+    connector = AppleCalendarConnector(db_path=str(tmp_path / "x"))
+
+    ok, content = run_tool(
+        connector,
+        "apple_calendar_create_event",
+        title="Dentist",
+        start="2026-12-10T09:00",
+        calendar="Home",
+        location="Main St",
+    )
+    assert ok and content["start"] == "2026-12-10T09:00-05:00"
+    start_ms = int(datetime(2026, 12, 10, 14, tzinfo=UTC).timestamp() * 1000)
+    assert fake.payloads("create_event")[-1] == {
+        "title": "Dentist",
+        "all_day": False,
+        "start": {"ms": start_ms},
+        "end": {"ms": start_ms + 3_600_000},
+        "calendar": "Home",
+        "location": "Main St",
+    }
+
+    run_tool(
+        connector,
+        "apple_calendar_create_event",
+        title="Trip",
+        start="2026-12-30",
+        end="2027-01-02",
+    )
+    assert fake.payloads("create_event")[-1] == {
+        "title": "Trip",
+        "all_day": True,
+        "start": {"date": [2026, 12, 30]},
+        "end": {"date": [2027, 1, 3]},
+    }
+
+
+@pytest.mark.parametrize(
+    "params, message",
+    [
+        ({"title": "x"}, "'start'"),
+        ({"title": "x", "start": "2026-12-10", "end": "2026-12-10T10:00"}, "both"),
+        (
+            {"title": "x", "start": "2026-12-10T10:00", "end": "2026-12-10T09:00"},
+            "after",
+        ),
+        ({"title": "x", "start": "2026-12-10", "end": "2026-12-09"}, "before"),
+    ],
+)
+def test_create_event_rejects_bad_times(tmp_path, monkeypatch, params, message):
+    fake = FakeScripts({"create_event": {}})
+    monkeypatch.setattr(calendar_module, "_calendar_api", fake)
+    connector = AppleCalendarConnector(db_path=str(tmp_path / "x"))
+    ok, content = run_tool(connector, "apple_calendar_create_event", **params)
+    assert not ok and message in content
+    assert fake.payloads("create_event") == []

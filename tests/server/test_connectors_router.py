@@ -39,8 +39,13 @@ def app():
     except ImportError:
         pytest.skip("fastapi not installed")
 
+    from alp.server import connectors_router
     from alp.server.connectors_router import create_connectors_router
 
+    # The router keeps connector instances for the life of the process; start
+    # each test without one an earlier test connected (an Obsidian vault set
+    # by another test made the detail test list tools).
+    connectors_router._instances.clear()
     _app = FastAPI()
     router = create_connectors_router()
     # The router already carries ``prefix="/v1/connectors"``. The real
@@ -61,8 +66,11 @@ def test_list_connectors(app):
     assert "obsidian" in ids
 
 
-def test_connector_detail(app):
+def test_connector_detail(app, tmp_path, monkeypatch):
     """GET /v1/connectors/obsidian returns the expected fields."""
+    # A vault folder that an earlier test saved under the session's ALP_HOME
+    # would connect Obsidian here; start from an empty config dir.
+    monkeypatch.setenv("ALP_HOME", str(tmp_path))
     resp = app.get("/v1/connectors/obsidian")
     assert resp.status_code == 200
     data = resp.json()
@@ -70,7 +78,77 @@ def test_connector_detail(app):
     assert "display_name" in data
     assert "auth_type" in data
     assert "connected" in data
-    assert "mcp_tools" in data
+    assert data["syncs"] is True
+    # A disconnected connector gives agents no tools.
+    assert data["tools"] == []
+
+
+def _tools_only_connector(connector_id: str, *, connected: bool = True):
+    """A connected connector that only gives agents one write tool."""
+    from alp.connectors._stubs import BaseConnector, SyncStatus
+    from alp.connectors.agent_tools import ConnectorTool
+
+    class ToolsOnly(BaseConnector):
+        display_name = "Tools Only"
+        auth_type = "local"
+        syncs = False
+
+        def __init__(self) -> None:
+            self.connector_id = connector_id
+
+        def is_connected(self) -> bool:
+            return connected
+
+        def disconnect(self) -> None:
+            pass
+
+        def sync(self, *, since=None, cursor=None):
+            yield from ()
+
+        def sync_status(self) -> SyncStatus:
+            return SyncStatus()
+
+        def agent_tools(self):
+            return [
+                ConnectorTool(
+                    connector_id=connector_id,
+                    connector_name=self.display_name,
+                    name=f"{connector_id}_edit",
+                    description="Edit a thing.",
+                    handler=lambda **_: "edited",
+                    writes=True,
+                )
+            ]
+
+    return ToolsOnly
+
+
+def test_tools_only_connector_lists_tools_and_never_syncs(app) -> None:
+    connector_id = "test_tools_only"
+    _register(connector_id, _tools_only_connector(connector_id))
+
+    listed = {
+        c["connector_id"]: c for c in app.get("/v1/connectors").json()["connectors"]
+    }
+    assert listed[connector_id]["syncs"] is False
+
+    detail = app.get(f"/v1/connectors/{connector_id}").json()
+    assert detail["syncs"] is False
+    assert detail["tools"] == [
+        {
+            "name": f"{connector_id}_edit",
+            "description": "[Tools Only] Edit a thing.",
+            "writes": True,
+        }
+    ]
+
+    refused = app.post(f"/v1/connectors/{connector_id}/sync")
+    assert refused.status_code == 400
+    assert "nothing to sync" in refused.json()["detail"]
+
+    connected = app.post(f"/v1/connectors/{connector_id}/connect", json={})
+    assert connected.status_code == 200
+    assert connected.json()["sync_status"] is None
 
 
 def test_connector_not_found(app):
@@ -681,6 +759,9 @@ def test_connect_never_writes_private_connector_fields(app) -> None:
         def is_connected(self) -> bool:
             return False
 
+        def local_setup_problem(self) -> None:
+            return None
+
         def sync_status(self) -> SyncStatus:
             return SyncStatus()
 
@@ -698,8 +779,11 @@ def test_connect_never_writes_private_connector_fields(app) -> None:
             "/v1/connectors/private_fields_token/connect", json=body
         )
 
-        assert local_resp.status_code == 200, local_resp.text
-        assert local_resp.json()["status"] == "pending"
+        # A local source that finds nothing to read is refused, opt-in undone.
+        assert local_resp.status_code == 400, local_resp.text
+        assert local_resp.json()["detail"] == (
+            "Local source found nothing it can read on this Mac."
+        )
         assert unrouted_resp.status_code == 400
         assert "cannot be connected here" in unrouted_resp.json()["detail"]
         for instance in (local, unrouted):
@@ -1169,7 +1253,9 @@ def test_outlook_connect_runs_the_microsoft_oauth_flow(
     )
     assert query["client_id"] == ["app-client-id"]
     assert query["response_type"] == ["code"]
-    assert query["scope"] == ["offline_access https://graph.microsoft.com/Mail.Read"]
+    assert query["scope"] == [
+        "offline_access https://graph.microsoft.com/Mail.ReadWrite"
+    ]
     assert query["redirect_uri"] == [callback]
     assert "app-secret" not in resp.json()["auth_url"]
     # PKCE: the consent URL carries only the S256 challenge; the verifier
@@ -1322,7 +1408,7 @@ def test_imap_refuses_an_outlook_address_with_a_pointer_to_outlook(
                 json={"email": "me@hotmail.com", "password": "app-pass"},
             )
         assert resp.status_code == 400, resp.text
-        assert "Connect the Outlook data source instead" in resp.json()["detail"]
+        assert "Connect the Outlook connector instead" in resp.json()["detail"]
         assert "app-pass" not in resp.text
         make_client.assert_not_called()
         assert not path.exists()
@@ -1599,3 +1685,128 @@ def test_reconnect_required_error_is_shown_unchanged(app, monkeypatch) -> None:
         assert "Disconnect Strava and connect it again." in state["error"]
     finally:
         _instances.pop("strava", None)
+
+
+# ---------------------------------------------------------------------------
+# Local connectors: Connect is the user's opt-in
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def notes_on_a_mac(tmp_path: Path, monkeypatch):
+    """Apple Notes reading a NoteStore in tmp_path, on a Mac, with no sync."""
+    from alp.connectors import _apple
+    from alp.connectors.apple_notes import AppleNotesConnector
+    from alp.server.connectors_router import _instances
+
+    monkeypatch.setattr(_apple, "is_macos", lambda: True)
+    _register("apple_notes", AppleNotesConnector)
+    synced: list[bool] = []
+
+    def make(db_path: Path) -> AppleNotesConnector:
+        instance = AppleNotesConnector(db_path=str(db_path))
+
+        def sync(**_kwargs):
+            synced.append(True)
+            return iter(())
+
+        instance.sync = sync
+        _instances["apple_notes"] = instance
+        return instance
+
+    yield make, synced
+    _instances.pop("apple_notes", None)
+
+
+def test_connect_local_stores_the_opt_in_and_syncs(
+    app, tmp_path: Path, notes_on_a_mac
+) -> None:
+    """Regression: a local connector counted as connected as soon as its data
+    existed, so every agent got its write tools without the user asking."""
+    from alp.connectors import _local_access
+
+    make, synced = notes_on_a_mac
+    db = tmp_path / "NoteStore.sqlite"
+    db.touch()  # SQLite opens an empty file as an empty database
+    instance = make(db)
+    assert instance.is_connected() is False
+    listed = app.get("/v1/connectors/apple_notes").json()
+    assert listed["connected"] is False and listed["tools"] == []
+
+    resp = app.post("/v1/connectors/apple_notes/connect", json={})
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["connected"] is True
+    assert resp.json()["sync_status"] is not None
+    assert _local_access.granted("apple_notes") is True
+    assert instance.is_connected() is True
+    for _ in range(200):
+        if synced:
+            break
+        time.sleep(0.01)
+    assert synced == [True]
+
+
+def test_connect_local_refused_with_the_setup_problem(
+    app, tmp_path: Path, notes_on_a_mac
+) -> None:
+    """macOS refuses the open (no Full Disk Access): 400 with what to fix."""
+    from alp.connectors import _local_access
+
+    make, synced = notes_on_a_mac
+    refused = tmp_path / "NoteStore.sqlite"
+    refused.mkdir()  # exists, but SQLite can't open it
+    make(refused)
+
+    resp = app.post("/v1/connectors/apple_notes/connect", json={})
+
+    assert resp.status_code == 400
+    assert "Full Disk Access" in resp.json()["detail"]
+    assert _local_access.granted("apple_notes") is False
+    assert synced == []
+
+
+def test_connect_local_refused_when_the_data_is_missing(
+    app, tmp_path: Path, notes_on_a_mac
+) -> None:
+    from alp.connectors import _local_access
+
+    make, _ = notes_on_a_mac
+    make(tmp_path / "missing" / "NoteStore.sqlite")
+
+    resp = app.post("/v1/connectors/apple_notes/connect", json={})
+
+    assert resp.status_code == 400
+    assert resp.json()["detail"].startswith("The Notes data was not found")
+    assert _local_access.granted("apple_notes") is False
+
+
+def test_disconnect_local_revokes_the_opt_in_and_purges(
+    app, tmp_path: Path, notes_on_a_mac
+) -> None:
+    from alp.connectors import _local_access
+    from alp.connectors.store import KnowledgeStore
+
+    make, _ = notes_on_a_mac
+    db = tmp_path / "NoteStore.sqlite"
+    db.touch()
+    instance = make(db)
+    _local_access.grant("apple_notes")
+    with KnowledgeStore() as store:
+        store.store(
+            content="Indexed note",
+            source="apple_notes",
+            doc_type="note",
+            doc_id="apple_notes:1",
+        )
+
+    resp = app.post("/v1/connectors/apple_notes/disconnect")
+
+    assert resp.status_code == 200, resp.text
+    assert _local_access.granted("apple_notes") is False
+    assert instance.is_connected() is False
+    with KnowledgeStore() as store:
+        row = store._conn.execute(
+            "SELECT COUNT(*) FROM knowledge_chunks WHERE source = 'apple_notes'"
+        ).fetchone()
+    assert row[0] == 0

@@ -545,7 +545,7 @@ class KnowledgeStore(MemoryBackend):
         """Delete all chunks with the given *source*. Returns the count removed.
 
         Must be called when a connector is disconnected so a later
-        reconnect -- to the same or a different underlying data source --
+        reconnect -- to the same or a different underlying source --
         starts clean. Without this, orphaned chunks from the old source
         remain indexed forever, and if the new source produces a doc_id
         that happens to collide with one of them (e.g. two vaults each

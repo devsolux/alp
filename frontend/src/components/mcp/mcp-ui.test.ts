@@ -3,7 +3,6 @@ import { ApiError, type McpEffectiveState } from '@/lib/api';
 import { translator } from '@/lib/locale';
 import {
   apiErrorMessage,
-  attachableServers,
   draftFromServer,
   draftToInput,
   effectiveStateCopy,
@@ -230,11 +229,6 @@ describe('copy', () => {
 });
 
 describe('agent tool choice', () => {
-  it('offers only managed servers the agent doesn’t use yet', () => {
-    const servers = [stdioServer({ id: 'b', name: 'Beta' }), configServer(), stdioServer({ id: 'a', name: 'Alpha' }), httpServer({ id: 'files' })];
-    expect(attachableServers(servers, [{ server_id: 'files' }]).map((server) => server.id)).toEqual(['a', 'b']);
-  });
-
   it('starts “Selected tools” from the tools the agent gets now', () => {
     const current = attachment();
     const all = toolChoiceOf(current);

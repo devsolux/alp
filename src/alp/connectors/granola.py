@@ -11,17 +11,32 @@ Settings → API (requires Business or Enterprise plan).
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterator
+import re
+from collections.abc import Callable, Iterator, Mapping
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx
 
 from alp.connectors._stubs import BaseConnector, Document, SyncStatus, to_utc
-from alp.connectors.oauth import delete_tokens, load_tokens, save_tokens
+from alp.connectors.agent_tools import (
+    ConnectorTool,
+    ConnectorToolError,
+    bounded_int,
+    optional_str,
+    require_str,
+)
+from alp.connectors.oauth import (
+    ReconnectRequiredError,
+    delete_tokens,
+    load_tokens,
+    save_tokens,
+)
 from alp.core.config import DEFAULT_CONFIG_DIR
 from alp.core.registry import ConnectorRegistry
-from alp.tools._stubs import ToolSpec
+
+if TYPE_CHECKING:
+    from alp.tools._stubs import BaseTool
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +46,13 @@ logger = logging.getLogger(__name__)
 
 _GRANOLA_API_BASE = "https://public-api.granola.ai"
 _DEFAULT_CREDENTIALS_PATH = str(DEFAULT_CONFIG_DIR / "connectors" / "granola.json")
+# Notes per ``GET /v1/notes`` page.
+_PAGE_SIZE = 30
+# Pages the list tool reads at most while it filters titles.
+_MAX_TOOL_PAGES = 10
+_REJECTED_KEY_PROBLEM = (
+    "Granola rejected the stored API key: it was revoked or replaced."
+)
 
 # ---------------------------------------------------------------------------
 # Module-level API functions (easy to patch in tests)
@@ -42,6 +64,7 @@ def _granola_api_list_notes(
     *,
     cursor: str | None = None,
     created_after: str | None = None,
+    page_size: int = _PAGE_SIZE,
 ) -> dict[str, Any]:
     """Call the Granola ``GET /v1/notes`` endpoint.
 
@@ -54,6 +77,8 @@ def _granola_api_list_notes(
     created_after:
         ISO 8601 datetime string; only notes created after this time are
         returned.
+    page_size:
+        Notes per page (at most 30).
 
     Returns
     -------
@@ -61,7 +86,7 @@ def _granola_api_list_notes(
         Raw API response containing ``notes`` list, ``hasMore`` flag, and
         optional ``cursor``.
     """
-    params: dict[str, Any] = {"page_size": 30}
+    params: dict[str, Any] = {"page_size": page_size}
     if cursor:
         params["cursor"] = cursor
     if created_after:
@@ -201,6 +226,33 @@ def _parse_iso_datetime(dt_str: str) -> datetime:
 
 
 # ---------------------------------------------------------------------------
+# Agent tool helpers
+# ---------------------------------------------------------------------------
+
+_NOTE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def _note_summary(note: Mapping[str, Any]) -> dict[str, Any]:
+    owner = note.get("owner") if isinstance(note.get("owner"), Mapping) else {}
+    return {
+        "id": note.get("id", ""),
+        "title": note.get("title") or "",
+        "created_at": note.get("created_at"),
+        "updated_at": note.get("updated_at"),
+        "owner": owner.get("name") or owner.get("email") or "",
+    }
+
+
+def _granola_error_text(exc: httpx.HTTPStatusError) -> str:
+    status = exc.response.status_code
+    if status == 404:
+        return "Granola has no note with that id (HTTP 404)."
+    if status == 429:
+        return "Granola is rate limiting requests (HTTP 429). Try again in a minute."
+    return f"Granola answered HTTP {status}."
+
+
+# ---------------------------------------------------------------------------
 # GranolaConnector
 # ---------------------------------------------------------------------------
 
@@ -289,6 +341,26 @@ class GranolaConnector(BaseConnector):
         _granola_api_validate_key(code)
         save_tokens(self._credentials_path, {"token": code})
 
+    def _require_key(self) -> str:
+        api_key = self._resolve_api_key()
+        if not api_key:
+            raise ReconnectRequiredError(
+                self.display_name, "No Granola API key is stored."
+            )
+        return api_key
+
+    def _call[T](self, api_fn: Callable[[], T]) -> T:
+        """Run *api_fn*; turn a 401 into :class:`ReconnectRequiredError`.
+
+        An API key cannot be refreshed: only a new one helps.
+        """
+        try:
+            return api_fn()
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code != 401:
+                raise
+        raise ReconnectRequiredError(self.display_name, _REJECTED_KEY_PROBLEM)
+
     def sync(
         self,
         *,
@@ -300,6 +372,10 @@ class GranolaConnector(BaseConnector):
         Paginates through ``GET /v1/notes`` and fetches each note's full
         content (summary + transcript) via ``GET /v1/notes/{id}``.
 
+        A missing or rejected key raises :class:`ReconnectRequiredError`; a
+        page that says there is more but gives no new cursor raises
+        :class:`ValueError` instead of listing the first page again.
+
         Parameters
         ----------
         since:
@@ -308,9 +384,7 @@ class GranolaConnector(BaseConnector):
         cursor:
             Pagination cursor from a previous sync to resume paginating.
         """
-        api_key = self._resolve_api_key()
-        if not api_key:
-            return
+        api_key = self._require_key()
 
         # Convert since to ISO string if provided.
         # Granola API requires ISO 8601 with Z suffix (not +00:00).
@@ -319,13 +393,16 @@ class GranolaConnector(BaseConnector):
             created_after = to_utc(since).strftime("%Y-%m-%dT%H:%M:%SZ")
 
         page_cursor: str | None = cursor
+        seen_cursors: set[str] = set()
         synced = 0
 
         while True:
-            list_resp = _granola_api_list_notes(
-                api_key,
-                cursor=page_cursor,
-                created_after=created_after,
+            list_resp = self._call(
+                lambda: _granola_api_list_notes(
+                    api_key,
+                    cursor=page_cursor,
+                    created_after=created_after,
+                )
             )
             notes: list[dict[str, Any]] = list_resp.get("notes", [])
             logger.info("Granola: Found %d notes on this page", len(notes))
@@ -336,7 +413,9 @@ class GranolaConnector(BaseConnector):
                     continue
 
                 # Fetch full note with transcript
-                note = _granola_api_get_note(api_key, note_id)
+                note = self._call(
+                    lambda note_id=note_id: _granola_api_get_note(api_key, note_id)
+                )
 
                 title: str = note.get("title", "")
                 owner: dict[str, Any] = note.get("owner") or {}
@@ -392,7 +471,16 @@ class GranolaConnector(BaseConnector):
             if not has_more:
                 self._last_cursor = None
                 break
-            page_cursor = list_resp.get("cursor")
+            next_cursor = list_resp.get("cursor")
+            if (
+                not isinstance(next_cursor, str)
+                or not next_cursor
+                or next_cursor in seen_cursors
+                or next_cursor == page_cursor
+            ):
+                raise ValueError("Granola returned an invalid pagination cursor")
+            seen_cursors.add(next_cursor)
+            page_cursor = next_cursor
             self._last_cursor = page_cursor
 
         self._items_synced = synced
@@ -409,51 +497,146 @@ class GranolaConnector(BaseConnector):
         )
 
     # ------------------------------------------------------------------
-    # MCP tools
+    # Agent tools (read only: the connector uses no Granola write endpoint)
     # ------------------------------------------------------------------
 
-    def mcp_tools(self) -> list[ToolSpec]:
-        """Expose two MCP tool specs for real-time Granola queries."""
+    def _tool_call[T](self, api_fn: Callable[[str], T]) -> T:
+        """Run *api_fn(api_key)* for a tool; Granola's refusals become tool errors."""
+        api_key = self._require_key()
+        try:
+            return self._call(lambda: api_fn(api_key))
+        except httpx.HTTPStatusError as exc:
+            raise ConnectorToolError(_granola_error_text(exc)) from None
+
+    def _tool_list_notes(self, **params: Any) -> dict[str, Any]:
+        query = optional_str(params, "query", max_len=200)
+        terms = [t.lower() for t in query.split()] if query else []
+        limit = bounded_int(params, "limit", default=20, low=1, high=100)
+        raw_after = optional_str(params, "created_after", max_len=64)
+        created_after: str | None = None
+        if raw_after:
+            try:
+                created_after = to_utc(datetime.fromisoformat(raw_after)).strftime(
+                    "%Y-%m-%dT%H:%M:%SZ"
+                )
+            except ValueError:
+                raise ConnectorToolError(
+                    "'created_after' must be an ISO 8601 time such as "
+                    "2026-12-01T09:00:00Z."
+                ) from None
+
+        notes: list[dict[str, Any]] = []
+        cursor: str | None = None
+        seen: set[str] = set()
+        more = False
+        for _page in range(_MAX_TOOL_PAGES):
+            resp = self._tool_call(
+                lambda key, cursor=cursor: _granola_api_list_notes(
+                    key, cursor=cursor, created_after=created_after
+                )
+            )
+            for note in resp.get("notes") or []:
+                if not isinstance(note, Mapping):
+                    continue
+                title = str(note.get("title") or "").lower()
+                if all(t in title for t in terms):
+                    notes.append(_note_summary(note))
+            next_cursor = resp.get("cursor")
+            more = bool(resp.get("hasMore")) and isinstance(next_cursor, str)
+            if len(notes) >= limit or not more or next_cursor in seen:
+                break
+            seen.add(next_cursor)
+            cursor = next_cursor
+        result: dict[str, Any] = {"notes": notes[:limit]}
+        if more and len(notes) < limit:
+            result["note"] = (
+                f"Looked at the newest {_MAX_TOOL_PAGES * _PAGE_SIZE} notes only; "
+                "narrow it down with created_after, or use connectors_search."
+            )
+        return result
+
+    def _tool_read_note(self, **params: Any) -> str:
+        note_id = require_str(params, "note_id", max_len=64)
+        if not _NOTE_ID_RE.match(note_id):
+            raise ConnectorToolError(
+                "'note_id' must be a Granola note id such as not_1a2b3c4d5e6f7g."
+            )
+        max_chars = bounded_int(
+            params, "max_chars", default=15_000, low=500, high=19_000
+        )
+        note = self._tool_call(lambda key: _granola_api_get_note(key, note_id))
+        attendees = [
+            a.get("name") or a.get("email")
+            for a in note.get("attendees") or []
+            if isinstance(a, Mapping) and (a.get("name") or a.get("email"))
+        ]
+        lines = [f"# {note.get('title') or '(untitled)'}"]
+        if note.get("created_at"):
+            lines.append(f"Date: {note['created_at']}")
+        if attendees:
+            lines.append(f"Attendees: {', '.join(attendees)}")
+        if note.get("web_url"):
+            lines.append(f"Link: {note['web_url']}")
+        text = "\n".join(lines) + "\n\n" + _format_note_content(note)
+        if len(text) > max_chars:
+            text = text[:max_chars] + "\n\n[Truncated: the note is longer.]"
+        return text
+
+    def agent_tools(self) -> list[BaseTool]:
+        """Live read tools: list (and filter by title) and read meeting notes."""
+
+        def tool(name: str, description: str, handler: Any, parameters: Any) -> Any:
+            return ConnectorTool(
+                connector_id=self.connector_id,
+                connector_name=self.display_name,
+                name=name,
+                description=description,
+                handler=handler,
+                parameters=parameters,
+            )
+
         return [
-            ToolSpec(
-                name="granola_search_notes",
-                description=(
-                    "Search Granola meeting notes by keyword or topic. "
-                    "Returns matching note titles, attendees, and summaries."
-                ),
-                parameters={
+            tool(
+                "granola_list_notes",
+                "List Granola meeting notes, newest first, optionally only "
+                "those whose title contains every word of 'query'. For words "
+                "inside notes use connectors_search.",
+                self._tool_list_notes,
+                {
                     "type": "object",
                     "properties": {
                         "query": {
                             "type": "string",
-                            "description": "Search query string",
+                            "description": "Words the title must contain.",
                         },
-                        "max_results": {
+                        "created_after": {
+                            "type": "string",
+                            "description": "Only notes created after this ISO time.",
+                        },
+                        "limit": {
                             "type": "integer",
-                            "description": "Maximum number of notes to return",
-                            "default": 20,
+                            "description": "Maximum notes (default 20, max 100).",
                         },
                     },
-                    "required": ["query"],
                 },
-                category="knowledge",
             ),
-            ToolSpec(
-                name="granola_get_note",
-                description=(
-                    "Retrieve the full content of a Granola meeting note by its ID, "
-                    "including the summary and transcript."
-                ),
-                parameters={
+            tool(
+                "granola_read_note",
+                "Read a Granola meeting note: summary, attendees and transcript.",
+                self._tool_read_note,
+                {
                     "type": "object",
                     "properties": {
                         "note_id": {
                             "type": "string",
-                            "description": "Granola note ID (e.g. not_abc12345678901)",
+                            "description": "Note id from granola_list_notes.",
+                        },
+                        "max_chars": {
+                            "type": "integer",
+                            "description": "Maximum characters (default 15000).",
                         },
                     },
                     "required": ["note_id"],
                 },
-                category="knowledge",
             ),
         ]

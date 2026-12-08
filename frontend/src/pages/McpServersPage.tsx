@@ -53,9 +53,11 @@ export type McpBusy = 'test' | 'refresh' | 'toggle' | 'update';
 /** A connection test's result, or why the test request itself failed. */
 export type McpTestOutcome = { report: McpTestReport } | { error: string };
 
-/** "2 agents lose its tools: Scout and Writer. You can’t undo this." */
+/** "2 agents lose its tools: Scout and Writer. You can’t undo this." Only
+ *  agents that get the server's tools lose them; one that turned the server
+ *  off doesn't. */
 export function removeServerDescription(server: McpServer, locale: string, t: Translate): string {
-  const agents = server.agents ?? [];
+  const agents = (server.agents ?? []).filter((agent) => agent.active);
   const affected = agents.length
     ? t.plural(agents.length, '{1} agent loses its tools: {2}.', '{1} agents lose its tools: {2}.')
       .replace('{2}', listNames(agents.map((agent) => agent.name), locale))
@@ -106,7 +108,9 @@ function ServerCard({
   const locale = useLocale();
   const fromConfig = server.source === 'config';
   const headingId = `mcp-server-${server.id}-name`;
-  const agents = server.agents ?? [];
+  // The agents that get the server's tools: every agent that uses tools,
+  // except one that turned the server off.
+  const agents = (server.agents ?? []).filter((agent) => agent.active);
   const status = server.status;
   return (
     <li aria-labelledby={headingId} className="rounded-xl border border-line bg-elevated p-4">
@@ -172,7 +176,7 @@ function ServerCard({
                   slots={{ agents: <bdi className="text-fg">{listNames(agents.map((agent) => agent.name), locale)}</bdi> }}
                 />
               )
-            : t('No agent uses this server yet. Attach it from an agent’s MCP Server tab.')}
+            : t('No agent gets this server’s tools yet. Every agent that uses tools gets them, unless the agent turns the server off on its MCP Server tab.')}
       </p>
 
       <div className="mt-3 flex flex-wrap gap-2">
@@ -346,7 +350,7 @@ export function McpServersView({
             )}
           </div>
           <p className="mt-2 max-w-2xl text-sm text-fg-2">
-            {t('Connect external MCP servers to give your agents more tools. Attach a server to an agent on the agent’s MCP Server tab.')}
+            {t('Connect external MCP servers to give your agents more tools. Every active server gives its tools to every agent that uses tools. To turn one off for a single agent, use that agent’s MCP Server tab.')}
           </p>
         </header>
 
@@ -376,7 +380,7 @@ export function McpServersView({
                 <Plug size={40} aria-hidden="true" className="mx-auto mb-4 text-fg-3" />
                 <h2 className="mb-2 font-medium text-fg-2">{t('No MCP servers yet')}</h2>
                 <p className="mx-auto mb-6 max-w-md text-sm text-fg-3">
-                  {t('Add a server by its command or URL. New servers are active and ready to attach to agents.')}
+                  {t('Add a server by its command or URL. New servers are active, and every agent that uses tools gets their tools.')}
                 </p>
                 {addButton}
               </div>

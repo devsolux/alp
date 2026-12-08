@@ -54,11 +54,11 @@ graph LR
 | `TwitchChannel` | `twitch` | Twitch IRC/API | `channel-twitch` | OAuth token |
 | `NostrChannel` | `nostr` | Nostr protocol | `channel-nostr` | Private key (nsec) |
 
-The Gmail channel talks to the Gmail REST API, unlike the Gmail data source, which reads
+The Gmail channel talks to the Gmail REST API, unlike the Gmail connector, which reads
 through Google's Gmail MCP server. That server sends mail only after you approve each
 message in an MCP client that can ask you, and a channel sends unattended. The channel signs
 in with its own OAuth client file and token file (`credentials_path` and `token_path`, or
-`GMAIL_CREDENTIALS_PATH` and `GMAIL_TOKEN_PATH`), not with the Data Sources sign-in.
+`GMAIL_CREDENTIALS_PATH` and `GMAIL_TOKEN_PATH`), not with the Connectors sign-in.
 
 ---
 

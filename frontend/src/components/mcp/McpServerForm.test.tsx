@@ -125,7 +125,7 @@ describe('MCP server form', () => {
   });
 
   it('warns which other agents share the server', () => {
-    const agents = [{ id: 'a2', name: 'Scout', active: true }, { id: 'a3', name: 'Writer', active: false }];
+    const agents = [{ id: 'a2', name: 'Scout', active: true, implicit: true }, { id: 'a3', name: 'Writer', active: false, implicit: true }];
     const html = render(<SharedServerNotice agents={agents} scope="others" />);
     expect(html.replace(/<[^>]+>/g, '')).toContain('Changes also affect 2 other agents: Scout and Writer.');
     expect(render(<SharedServerNotice agents={[]} scope="others" />)).toContain('No other agent uses this server.');

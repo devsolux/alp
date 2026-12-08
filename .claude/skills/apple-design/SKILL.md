@@ -38,7 +38,7 @@ Translate Apple's vocabulary to React, CSS and Tauri, and never water the princi
   - Notifications, autostart and the updater.
   - Window and menu code lives in `src/lib.rs`.
 - **Product.** An AI assistant: chat with streaming answers, agents, tool approvals
-  (`ApprovalBell`), dashboards and charts, memory and data sources, and first-run setup
+  (`ApprovalBell`), dashboards and charts, memory and connectors, and first-run setup
   (`SetupScreen`, `InferenceSourceSetup`, `OptInModal`).
 
 ## Sources: read before you cite

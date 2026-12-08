@@ -4,7 +4,7 @@ import type { Locale } from '@/lib/locale';
 
 vi.mock('@/lib/store', () => ({ useAppStore: vi.fn() }));
 
-import { InlineConnectForm } from '@/components/setup/ConnectorForm';
+import { InlineConnectForm, LocalConnectButton } from '@/components/setup/ConnectorForm';
 import { LanguageProvider } from '@/lib/i18n';
 import { translator } from '@/lib/locale';
 import { useAppStore } from '@/lib/store';
@@ -56,3 +56,32 @@ describe('shared connector form', () => {
     expect(html).toContain(`>${t('Connect')}</button>`);
   });
 });
+
+describe('local Connect button', () => {
+  function renderButton(props: { loading?: boolean; disabled?: boolean }, language: Locale = 'en'): string {
+    vi.mocked(useAppStore).mockImplementation(
+      ((select: (state: unknown) => unknown) => select({ settings: { language } })) as typeof useAppStore,
+    );
+    return renderToStaticMarkup(
+      <LanguageProvider>
+        <LocalConnectButton name="Apple Notes" loading={props.loading ?? false} disabled={props.disabled} onConnect={vi.fn()} />
+      </LanguageProvider>,
+    );
+  }
+
+  it('names the connector it connects', () => {
+    const html = renderButton({});
+    expect(html).toMatch(/<button[^>]*>Connect Apple Notes<\/button>/);
+    expect(html).not.toMatch(/\sdisabled=""/);
+  });
+
+  it('says it is connecting and holds while busy', () => {
+    expect(renderButton({ loading: true })).toMatch(/<button[^>]*disabled=""[^>]*>Connecting…<\/button>/);
+    expect(renderButton({ disabled: true })).toMatch(/\sdisabled=""/);
+  });
+
+  it('is translated', () => {
+    expect(renderButton({}, 'de')).toContain(`>${translator('de')('Connect {1}', { 1: 'Apple Notes' })}</button>`);
+  });
+});
+

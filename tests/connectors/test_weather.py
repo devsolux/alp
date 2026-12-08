@@ -94,3 +94,131 @@ def test_sync_yields_two_documents(connector):
 def test_disconnect(connector):
     connector.disconnect()
     assert connector.is_connected() is False
+
+
+def test_sync_timestamps_are_aware(connector):
+    """Regression: documents and ``last_sync`` used naive local time."""
+    with patch(
+        "alp.connectors.weather._weather_api_get",
+        side_effect=[_CURRENT_RESPONSE, _FORECAST_RESPONSE],
+    ):
+        docs = list(connector.sync())
+    assert all(doc.timestamp.tzinfo is not None for doc in docs)
+    assert connector.sync_status().last_sync.tzinfo is not None
+
+
+# ---------------------------------------------------------------------------
+# Agent tools
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture()
+def weather_settings(monkeypatch):
+    """Pin [tools.weather] so the developer's config cannot leak in."""
+    from types import SimpleNamespace
+
+    settings = SimpleNamespace(default_location="", units="metric", lang="en")
+    monkeypatch.setattr(
+        "alp.core.config.load_config",
+        lambda: SimpleNamespace(tools=SimpleNamespace(weather=settings)),
+    )
+    return settings
+
+
+def _weather_tools(connector) -> dict:
+    return {tool.spec.name: tool for tool in connector.agent_tools()}
+
+
+def test_agent_tools_are_read_only_and_fetch_nothing(connector):
+    with patch(
+        "alp.connectors.weather._weather_api_get",
+        side_effect=AssertionError("no network"),
+    ):
+        tools = _weather_tools(connector)
+    assert {name: tool.spec.metadata["writes"] for name, tool in tools.items()} == {
+        "weather_current": False,
+        "weather_forecast": False,
+    }
+
+
+def test_current_defaults_to_the_saved_location(connector, weather_settings):
+    import json
+
+    with patch(
+        "alp.connectors.weather._weather_api_get", return_value=_CURRENT_RESPONSE
+    ) as api_get:
+        result = _weather_tools(connector)["weather_current"].execute()
+
+    assert result.success, result.content
+    params = api_get.call_args.kwargs["params"]
+    assert params["q"] == "San Francisco,CA"
+    assert (params["units"], params["lang"]) == ("metric", "en")
+    assert api_get.call_count == 1
+    payload = json.loads(result.content)
+    assert payload["current"]["temperature"] == 62.5
+    assert "fake-key" not in result.content
+
+
+def test_forecast_takes_a_location_units_and_hours(connector, weather_settings):
+    import json
+
+    with patch(
+        "alp.connectors.weather._weather_api_get",
+        side_effect=[_CURRENT_RESPONSE, _FORECAST_RESPONSE],
+    ) as api_get:
+        result = _weather_tools(connector)["weather_forecast"].execute(
+            location="Vienna,AT", units="imperial", hours=6
+        )
+
+    assert result.success, result.content
+    current_call, forecast_call = api_get.call_args_list
+    assert current_call.kwargs["params"]["q"] == "Vienna,AT"
+    assert forecast_call.kwargs["params"]["cnt"] == "2"
+    assert forecast_call.kwargs["params"]["units"] == "imperial"
+    assert len(json.loads(result.content)["forecast"]) == 2
+
+
+@pytest.mark.parametrize(
+    ("params", "message"),
+    [
+        ({"units": "kelvin"}, "Units must be 'metric' or 'imperial'"),
+        ({"location": "x" * 201}, "at most 200 characters"),
+        ({"hours": "soon"}, "'hours' must be an integer"),
+    ],
+)
+def test_tool_rejects_bad_arguments_without_a_request(
+    connector, weather_settings, params, message
+):
+    with patch("alp.connectors.weather._weather_api_get") as api_get:
+        result = _weather_tools(connector)["weather_forecast"].execute(**params)
+    assert result.success is False
+    assert message in result.content
+    api_get.assert_not_called()
+
+
+def test_tool_reports_provider_errors_without_the_key(connector, weather_settings):
+    from alp.connectors.weather import WeatherAPIError
+
+    with patch(
+        "alp.connectors.weather._weather_api_get",
+        side_effect=WeatherAPIError(
+            "OpenWeatherMap returned HTTP 429: the provider rate limit was exceeded"
+        ),
+    ):
+        result = _weather_tools(connector)["weather_current"].execute()
+    assert result.success is False
+    assert "HTTP 429" in result.content
+    assert "fake-key" not in result.content
+
+
+def test_tool_without_a_saved_key_asks_to_reconnect(tmp_path, weather_settings):
+    from alp.connectors.weather import WeatherConnector
+
+    config_path = tmp_path / "weather.json"
+    config_path.write_text('{"api_key": "  ", "location": "Paris"}', encoding="utf-8")
+    tools = _weather_tools(WeatherConnector(token_path=str(config_path)))
+    with patch("alp.connectors.weather._weather_api_get") as api_get:
+        result = tools["weather_current"].execute()
+    assert result.success is False
+    assert "Connect it again" in result.content
+    api_get.assert_not_called()

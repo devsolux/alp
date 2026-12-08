@@ -15,10 +15,10 @@ import pytest
 
 import alp.connectors.gcalendar as gcal_mod
 from alp.connectors.gcalendar import GCalendarConnector, _event_start
-from alp.connectors.google_mcp import GoogleMcpToolError
+from alp.connectors.google_mcp import GoogleMcpToolError, clear_agent_tool_cache
 from alp.connectors.oauth import ReconnectRequiredError
 from alp.core.registry import ConnectorRegistry
-from tests.connectors.google_mcp_fake import FakeGoogleMcp
+from tests.connectors.google_mcp_fake import FakeGoogleMcp, mcp_tool
 
 _EVENT = {
     "id": "evt1",
@@ -73,7 +73,35 @@ def test_registry_and_identity() -> None:
     assert connector.connector_id == "gcalendar"
     assert connector.display_name == "Google Calendar"
     assert connector.auth_type == "oauth"
-    assert connector.mcp_tools() == []
+
+
+def test_agent_tools_are_the_calendar_servers_tools(creds: str, use_fake) -> None:
+    clear_agent_tool_cache()
+    use_fake(
+        FakeGoogleMcp(
+            tools=[
+                mcp_tool("list_events", read_only=True),
+                mcp_tool("create_event", read_only=False),
+                mcp_tool("respond_to_event", read_only=False),
+            ]
+        )
+    )
+
+    tools = GCalendarConnector(credentials_path=creds).agent_tools()
+
+    assert {t.spec.name: t.writes for t in tools} == {
+        "gcalendar_list_events": False,
+        "gcalendar_create_event": True,
+        "gcalendar_respond_to_event": True,
+    }
+    clear_agent_tool_cache()
+
+
+def test_agent_tools_need_a_stored_token(tmp_path: Path, use_fake) -> None:
+    fake = use_fake(FakeGoogleMcp(tools=[mcp_tool("list_events")]))
+    connector = GCalendarConnector(credentials_path=str(tmp_path / "gcalendar.json"))
+    assert connector.agent_tools() == []
+    assert fake.list_calls == 0
 
 
 def test_connection_state_and_disconnect(tmp_path: Path) -> None:

@@ -169,7 +169,7 @@ describe('app language', () => {
     const t = translator('de');
     expect(t('Untranslated message {name}', { name: 'ALP' })).toBe('Untranslated message ALP');
     expect(t('toString')).toBe('toString');
-    expect(t('Connected · {1}', { 1: 1234 })).toBe(`Verbunden · ${Number(1234).toLocaleString('de')}`);
+    expect(t('{1} of {2} connected', { 1: 3, 2: 1234 })).toBe(`3 von ${Number(1234).toLocaleString('de')} verbunden`);
     expect(displayChatTitle('New chat', true, t)).toBe('Neuer Chat');
     expect(displayChatTitle('New chat', false, t)).toBe('New chat');
     expect(displayChatTitle('', false, t)).toBe(t('Untitled chat'));

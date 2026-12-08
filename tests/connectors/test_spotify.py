@@ -280,3 +280,125 @@ def test_handle_callback_exchanges_code_with_cli_redirect(
 
     assert exchange.call_args.args[-1] == "http://127.0.0.1:8888/callback"
     assert SpotifyConnector(token_path=str(conn_dir / "spotify.json")).is_connected()
+
+
+def test_sync_skips_removed_tracks_and_dates_in_utc(connector) -> None:
+    """Regression: a null track raised, a malformed artist raised KeyError,
+    and the fallback timestamp was naive."""
+    response = {
+        "items": [
+            {"played_at": "2026-04-01T08:30:00.250Z", "track": None},
+            {
+                "played_at": "",
+                "track": {"id": "t3", "name": "Song", "artists": [{}, {"name": "A"}]},
+            },
+        ]
+    }
+    with patch("alp.connectors.spotify._spotify_api_get", return_value=response):
+        (doc,) = list(connector.sync())
+    assert doc.author == "A"
+    assert doc.timestamp.tzinfo is not None
+    assert connector.sync_status().last_sync.tzinfo is not None
+
+
+# ---------------------------------------------------------------------------
+# Agent tool
+# ---------------------------------------------------------------------------
+
+
+def _spotify_tool(connector):
+    (tool,) = connector.agent_tools()
+    return tool
+
+
+def test_agent_tool_is_read_only_and_fetches_nothing(connector) -> None:
+    with patch("alp.connectors.spotify._spotify_api_get", side_effect=AssertionError):
+        tool = _spotify_tool(connector)
+    assert tool.spec.name == "spotify_recently_played"
+    assert tool.spec.metadata["writes"] is False
+
+
+def test_recently_played_lists_plays(connector) -> None:
+    import json
+
+    with patch(
+        "alp.connectors.spotify._spotify_api_get",
+        return_value=_RECENTLY_PLAYED_RESPONSE,
+    ) as api_get:
+        result = _spotify_tool(connector).execute(
+            limit=2, before="2026-04-01T09:00:00Z"
+        )
+
+    assert result.success, result.content
+    token, endpoint = api_get.call_args.args
+    assert endpoint == "me/player/recently-played"
+    expected_ms = int(datetime(2026, 4, 1, 9, 0, tzinfo=UTC).timestamp() * 1000)
+    assert api_get.call_args.kwargs["params"] == {
+        "limit": "2",
+        "before": str(expected_ms),
+    }
+    plays = json.loads(result.content)["plays"]
+    assert plays[0] == {
+        "played_at": "2026-04-01T08:30:00+00:00",
+        "track": "Bohemian Rhapsody",
+        "artists": "Queen",
+        "album": "A Night at the Opera",
+        "duration_ms": 354000,
+        "url": "https://open.spotify.com/track/track1",
+    }
+    assert "fake-token" not in result.content
+
+
+@pytest.mark.parametrize(
+    ("params", "message"),
+    [
+        ({"before": "yesterday"}, "'before' must be an ISO 8601 time"),
+        ({"limit": "all"}, "'limit' must be an integer"),
+    ],
+)
+def test_recently_played_rejects_bad_arguments(connector, params, message) -> None:
+    with patch("alp.connectors.spotify._spotify_api_get") as api_get:
+        result = _spotify_tool(connector).execute(**params)
+    assert result.success is False
+    assert message in result.content
+    api_get.assert_not_called()
+
+
+def test_recently_played_refreshes_after_401(tmp_path: Path) -> None:
+    from alp.connectors.spotify import SpotifyConnector
+
+    token_path = _full_tokens(tmp_path)
+
+    def api_get(token, endpoint, params=None):
+        if token == "expired-access":
+            raise _status_error(401)
+        return _RECENTLY_PLAYED_RESPONSE
+
+    with (
+        patch("alp.connectors.spotify._spotify_api_get", side_effect=api_get),
+        patch(
+            "alp.connectors.spotify._spotify_refresh_token",
+            return_value={"access_token": "fresh-access"},
+        ),
+    ):
+        result = _spotify_tool(SpotifyConnector(token_path=str(token_path))).execute()
+    assert result.success, result.content
+
+
+def test_recently_played_without_refresh_asks_to_reconnect(connector) -> None:
+    with patch(
+        "alp.connectors.spotify._spotify_api_get", side_effect=_status_error(401)
+    ):
+        result = _spotify_tool(connector).execute()
+    assert result.success is False
+    assert "Disconnect Spotify and connect it again." in result.content
+
+
+@pytest.mark.parametrize("status", [403, 429])
+def test_recently_played_reports_403_and_429(connector, status: int) -> None:
+    with patch(
+        "alp.connectors.spotify._spotify_api_get", side_effect=_status_error(status)
+    ):
+        result = _spotify_tool(connector).execute()
+    assert result.success is False
+    assert str(status) in result.content

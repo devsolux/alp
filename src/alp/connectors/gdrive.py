@@ -12,6 +12,8 @@ The connector talks to ``drivemcp.googleapis.com`` (see
 
 Every file becomes one ``document``, ``gdrive:<file id>``. A file whose
 format Google cannot turn into text is indexed by its title, type and owner.
+Agents get the server's own tools (``gdrive_<tool>``, see
+:func:`~alp.connectors.google_mcp.google_agent_tools`).
 All MCP calls go through :func:`_drive_mcp`, which tests replace.
 """
 
@@ -20,7 +22,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Iterator, Mapping
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from alp.connectors._stubs import BaseConnector, Document, SyncStatus, to_utc
 from alp.connectors.google_auth import (
@@ -28,10 +30,17 @@ from alp.connectors.google_auth import (
     google_auth_url,
     google_connected,
 )
-from alp.connectors.google_mcp import GoogleMcpSession, GoogleMcpToolError
-from alp.connectors.oauth import delete_tokens, resolve_google_credentials
+from alp.connectors.google_mcp import (
+    GoogleMcpSession,
+    GoogleMcpToolError,
+    google_agent_tools,
+)
+from alp.connectors.oauth import delete_tokens
 from alp.core.config import DEFAULT_CONFIG_DIR
 from alp.core.registry import ConnectorRegistry
+
+if TYPE_CHECKING:
+    from alp.tools._stubs import BaseTool
 
 logger = logging.getLogger(__name__)
 
@@ -123,7 +132,7 @@ class GDriveConnector(BaseConnector):
     ----------
     credentials_path:
         The Google OAuth token file. Defaults to
-        ``<config dir>/connectors/gdrive.json``, falling back to ``google.json``.
+        ``<config dir>/connectors/gdrive.json``.
     """
 
     connector_id = "gdrive"
@@ -131,9 +140,7 @@ class GDriveConnector(BaseConnector):
     auth_type = "oauth"
 
     def __init__(self, credentials_path: str = "") -> None:
-        self._credentials_path = resolve_google_credentials(
-            credentials_path or _DEFAULT_CREDENTIALS_PATH
-        )
+        self._credentials_path = credentials_path or _DEFAULT_CREDENTIALS_PATH
         self._items_synced: int = 0
         self._last_sync: datetime | None = None
         self._last_cursor: str | None = None
@@ -154,7 +161,7 @@ class GDriveConnector(BaseConnector):
         """Return the Google consent URL for every Google connector's scopes.
 
         One consent covers every Google connector, so the URL asks for the
-        shared scope list, including ``calendar`` and ``gmail.modify``.
+        shared scope list (``GOOGLE_ALL_SCOPES``).
         """
         return google_auth_url(self._credentials_path)
 
@@ -168,6 +175,18 @@ class GDriveConnector(BaseConnector):
         complete inside the bundled desktop app (issue #512).
         """
         exchange_google_code(self.connector_id, code, self._credentials_path)
+
+    def agent_tools(self) -> list[BaseTool]:
+        """The Drive MCP server's tools (``gdrive_<tool>``) while connected."""
+        if not self.is_connected():
+            return []
+        return google_agent_tools(
+            "drive",
+            credentials_path=self._credentials_path,
+            connector_id=self.connector_id,
+            connector_name=self.display_name,
+            session_factory=lambda path: _drive_mcp(path),
+        )
 
     def sync(
         self,

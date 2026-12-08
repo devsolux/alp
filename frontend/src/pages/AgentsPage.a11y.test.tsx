@@ -3,7 +3,16 @@ import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/lib/store', () => ({ useAppStore: vi.fn() }));
 
-import { AgentCard, DETAIL_TABS, DetailTabList, SourceIcon, ToolsPicker, detailTabForKey, nextTabIndex } from './AgentsPage';
+import {
+  AgentCard,
+  ConnectorIcon,
+  ConnectorToolsSwitch,
+  DETAIL_TABS,
+  DetailTabList,
+  ToolsPicker,
+  detailTabForKey,
+  nextTabIndex,
+} from './AgentsPage';
 import type { ManagedAgent, ToolInfo } from '@/lib/api';
 
 const noop = () => {};
@@ -80,23 +89,23 @@ describe('DetailTabList', () => {
     expect(html.match(/aria-controls="agent-detail-panel"/g)).toHaveLength(9);
   });
 
-  it('puts MCP Server directly before Data Sources', () => {
+  it('puts MCP Server directly before Connectors', () => {
     const html = renderToStaticMarkup(<DetailTabList active="mcp" onChange={noop} />);
     const labels = [...html.matchAll(/<button[^>]*role="tab"[^>]*>(?:<svg.*?<\/svg>)?([^<]*)<\/button>/g)].map(([, label]) => label);
 
     expect(labels).toEqual([
-      'Interact', 'Overview', 'MCP Server', 'Data Sources', 'Messaging Channels', 'Tasks', 'Memory', 'Learning', 'Logs',
+      'Interact', 'Overview', 'MCP Server', 'Connectors', 'Messaging Channels', 'Tasks', 'Memory', 'Learning', 'Logs',
     ]);
     expect(html).toMatch(/id="agent-detail-tab-mcp"[^>]*aria-selected="true"[^>]*tabindex="0"/);
-    expect(DETAIL_TABS.map((tab) => tab.id).indexOf('mcp')).toBe(DETAIL_TABS.map((tab) => tab.id).indexOf('channels') - 1);
+    expect(DETAIL_TABS.map((tab) => tab.id).indexOf('mcp')).toBe(DETAIL_TABS.map((tab) => tab.id).indexOf('connectors') - 1);
   });
 });
 
 describe('detailTabForKey', () => {
   it('reaches the MCP Server tab with the arrow keys', () => {
     expect(detailTabForKey('ArrowRight', 'overview', 'ltr')).toBe('mcp');
-    expect(detailTabForKey('ArrowRight', 'mcp', 'ltr')).toBe('channels');
-    expect(detailTabForKey('ArrowLeft', 'channels', 'ltr')).toBe('mcp');
+    expect(detailTabForKey('ArrowRight', 'mcp', 'ltr')).toBe('connectors');
+    expect(detailTabForKey('ArrowLeft', 'connectors', 'ltr')).toBe('mcp');
     expect(detailTabForKey('ArrowLeft', 'mcp', 'ltr')).toBe('overview');
   });
 
@@ -208,15 +217,49 @@ describe('ToolsPicker', () => {
   });
 });
 
-describe('SourceIcon', () => {
-  it('draws the Data Sources icon, hidden from assistive tech, not an emoji', () => {
-    // Regression: the Data Sources tab kept its own emoji map, which missed
-    // Apple Calendar, Apple Contacts and IMAP and drifted from the icons on
-    // the Data Sources page.
-    for (const id of ['apple_calendar', 'imap', 'slack', 'unknown_source']) {
-      const html = renderToStaticMarkup(<SourceIcon id={id} />);
+describe('ConnectorIcon', () => {
+  it('draws the connector icon, hidden from assistive tech, not an emoji', () => {
+    // Regression: the agent's connector tab kept its own emoji map, which
+    // missed Apple Calendar, Apple Contacts and IMAP and drifted from the
+    // icons on the Connectors page.
+    for (const id of ['apple_calendar', 'imap', 'slack', 'gsheets', 'unknown_connector']) {
+      const html = renderToStaticMarkup(<ConnectorIcon id={id} />);
       expect(html).toMatch(/^<span aria-hidden="true"[^>]*><svg /);
       expect(html).not.toMatch(/\p{Extended_Pictographic}|#<\/span>/u);
     }
+  });
+});
+
+describe('ConnectorToolsSwitch', () => {
+  function switchOf(html: string): string {
+    return html.match(/<button[^>]*role="switch"[^>]*>/)![0];
+  }
+
+  it('labels the switch and describes what it does', () => {
+    const html = renderToStaticMarkup(<ConnectorToolsSwitch checked saving={false} onChange={noop} />);
+    const control = switchOf(html);
+    const id = control.match(/\sid="([^"]+)"/)![1];
+    const hint = control.match(/aria-describedby="([^"]+)"/)![1];
+
+    expect(control).toContain('aria-checked="true"');
+    expect(control).not.toMatch(/\sdisabled=""/);
+    expect(html).toContain(`<label for="${id}"`);
+    expect(html).toMatch(new RegExp(`<label[^>]*>Let this agent use connector tools</label>`));
+    expect(html).toContain(
+      `id="${hint}" class="mt-0.5 text-xs text-fg-2">The agent can search what your connectors indexed and use the tools of every connected connector.`,
+    );
+  });
+
+  it('says what the agent loses when the switch is off', () => {
+    const html = renderToStaticMarkup(<ConnectorToolsSwitch checked={false} saving={false} onChange={noop} />);
+    expect(switchOf(html)).toContain('aria-checked="false"');
+    expect(html).toContain(
+      'The agent can’t search your connectors or use their tools. The connectors stay connected for other agents.',
+    );
+  });
+
+  it('holds the switch while the setting saves', () => {
+    const html = renderToStaticMarkup(<ConnectorToolsSwitch checked saving onChange={noop} />);
+    expect(switchOf(html)).toMatch(/\sdisabled=""/);
   });
 });

@@ -1,6 +1,6 @@
 """``alp deep-research-setup`` — auto-detect local sources, ingest, and chat.
 
-Walks the user through connecting local data sources (Apple Notes, iMessage,
+Walks the user through connecting local connectors (Apple Notes, iMessage,
 Obsidian), ingesting them into a shared KnowledgeStore, and launching an
 interactive Deep Research chat session with Qwen3.5 via Ollama.
 """
@@ -113,7 +113,7 @@ _TOKEN_SOURCES = [
     {
         "connector_id": "slack",
         "display_name": "Slack",
-        # Slack data sources read with a user token; bot tokens are refused.
+        # Slack connectors read with a user token; bot tokens are refused.
         "creds_file": "slack.json",
         "secret_label": "Slack user token (xoxp-...)",
     },
@@ -417,7 +417,7 @@ def _launch_chat(store: KnowledgeStore, console: Console) -> None:
 )
 @click.option("--skip-chat", is_flag=True, help="Ingest only, don't launch chat.")
 def deep_research_setup(obsidian_vault: str | None, skip_chat: bool) -> None:
-    """Auto-detect local data sources, ingest, and launch Deep Research chat."""
+    """Auto-detect local connectors, ingest, and launch Deep Research chat."""
     console = Console()
     console.print("\n[bold]Deep Research Setup[/bold]\n")
 
@@ -449,7 +449,7 @@ def deep_research_setup(obsidian_vault: str | None, skip_chat: bool) -> None:
 
     if not all_sources:
         console.print(
-            "[yellow]No data sources detected or connected.[/yellow]\n"
+            "[yellow]No connectors detected or connected.[/yellow]\n"
             "On macOS, ensure Full Disk Access is granted in "
             "System Settings > Privacy & Security."
         )
@@ -479,6 +479,13 @@ def deep_research_setup(obsidian_vault: str | None, skip_chat: bool) -> None:
                 src["connector_id"],
                 src["config"],
             )
+            if getattr(connector, "auth_type", "") == "local":
+                # Agreeing to ingest is the opt-in a Mac app needs; it also
+                # turns the connector on in the app and for agents. A refusal
+                # (Full Disk Access) is printed below with its reason.
+                from alp.connectors._local_access import connect_local
+
+                connect_local(src["connector_id"], connector)
             pipeline = IngestionPipeline(store, embedder=embedder)
             engine = SyncEngine(pipeline)
             chunks = engine.sync(connector)

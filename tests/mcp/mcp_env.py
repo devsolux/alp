@@ -1,7 +1,9 @@
 """Shared test environment: two managed stdio MCP servers and agents A, B, C.
 
-Both servers publish ``echo`` (``alpha`` also publishes ``shout``). Agent A is
-attached to both, B only to ``beta`` and C to neither. Every tool call is
+Both servers publish ``echo`` (``alpha`` also publishes ``shout``). Every
+active server is available to every agent by default. Agent A has its own
+active rows for both, B turned ``alpha`` off (so it uses only ``beta``) and C
+turned both off. Every tool call is
 appended to ``calls.log`` as ``<server>:<tool>``.
 """
 
@@ -53,7 +55,9 @@ class Env:
         self.c = self.manager.create_agent("C", "simple")
         self.manager.upsert_mcp_binding(self.a["id"], "alpha")
         self.manager.upsert_mcp_binding(self.a["id"], "beta")
-        self.manager.upsert_mcp_binding(self.b["id"], "beta")
+        self.manager.upsert_mcp_binding(self.b["id"], "alpha", active=False)
+        self.manager.upsert_mcp_binding(self.c["id"], "alpha", active=False)
+        self.manager.upsert_mcp_binding(self.c["id"], "beta", active=False)
 
     def add_server(self, server_id: str, name: str, *, tools: str = "echo", **env):
         values = {

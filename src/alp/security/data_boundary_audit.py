@@ -256,8 +256,6 @@ CLOUD_API_SURFACES = (
 OUTBOUND_TOOL_SURFACES = EXTERNAL_TOOL_SURFACES
 LOCAL_ACCESS_TOOLS = {
     "apply_patch",
-    "calendar_search",
-    "calendar_upcoming",
     "channel_list",
     "channel_status",
     "check_permission",
@@ -1285,9 +1283,9 @@ def _audit_connector_credentials(root: Path, builder: _FindingBuilder) -> None:
         builder.add(
             finding_id=f"connector-token-{digest}",
             status="info",
-            title="Connector credential file is present",
+            title="Connector credential or settings file is present",
             potential_data_path="connector OAuth/API credentials -> local file",
-            evidence="credential file exists under connectors/*.json",
+            evidence="credential or settings file exists under connectors/*.json",
             recommendation=(
                 "This audit did not read the file contents. Use --show-paths for "
                 "local debugging, and review account scopes and token rotation."

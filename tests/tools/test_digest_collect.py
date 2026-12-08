@@ -104,3 +104,41 @@ def test_oura_line_without_day_uses_timestamp_date():
     )
 
     assert _format_doc("oura", doc).startswith("[oura] Sleep — April 1: score 82")
+
+
+def test_slack_line_names_the_channel():
+    # Regression: the digest read metadata["channel"], which the Slack
+    # connector never sets, so the channel was never shown.
+    from alp.tools.digest_collect import _format_doc
+
+    doc = Document(
+        doc_id="slack:T1:C1:1712000000.000100",
+        source="slack",
+        doc_type="message",
+        content="Deploy is done",
+        author="Ada",
+        channel="eng",
+        timestamp=datetime(2026, 4, 1, 7, 0),
+        metadata={"channel_name": "eng"},
+    )
+
+    assert _format_doc("slack", doc).startswith("[slack] #eng Ada (")
+
+
+def test_weather_line_shows_the_readings():
+    # Regression: the digest parsed the text content as JSON and showed "?°F".
+    from alp.tools.digest_collect import _format_doc
+
+    doc = Document(
+        doc_id="weather-current-Paris,FR",
+        source="weather",
+        doc_type="current",
+        content="Temperature: 61.2°F, Conditions: light rain, Humidity: 80%",
+        title="Current Weather — Paris,FR",
+        timestamp=datetime(2026, 4, 1, 7, 0),
+        metadata={"temp": 61.2, "conditions": "light rain", "humidity": 80},
+    )
+
+    assert _format_doc("weather", doc) == (
+        "[weather] Current: 61.2°F, light rain, humidity 80%"
+    )

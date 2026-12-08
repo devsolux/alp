@@ -224,17 +224,21 @@ def test_disconnect(connector, tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Test 7 — mcp_tools returns the two expected tool specs
+# Test 7 — agent_tools: read tools plus two writes, no network to build them
 # ---------------------------------------------------------------------------
 
 
-def test_mcp_tools(connector) -> None:
-    """mcp_tools() returns exactly 2 tools with the required names."""
-    tools = connector.mcp_tools()
-    names = {t.name for t in tools}
-    assert len(tools) == 2
-    assert "notion_search_pages" in names
-    assert "notion_get_page" in names
+def test_agent_tools(connector, respx_mock) -> None:
+    tools = connector.agent_tools()
+
+    assert [(t.spec.name, t.writes) for t in tools] == [
+        ("notion_search", False),
+        ("notion_read_page", False),
+        ("notion_query_database", False),
+        ("notion_create_page", True),
+        ("notion_append_text", True),
+    ]
+    assert not respx_mock.calls
 
 
 # ---------------------------------------------------------------------------
@@ -591,3 +595,412 @@ def test_handle_callback_rejects_empty_secret_without_network(
 
     assert not respx_mock.calls
     assert not Path(connector._credentials_path).exists()
+
+
+# ---------------------------------------------------------------------------
+# Block pagination, 429 retry, refused secrets
+# ---------------------------------------------------------------------------
+
+_PAGE_ID = "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d"
+_BLOCKS_URL = f"https://api.notion.com/v1/blocks/{_PAGE_ID}/children"
+
+
+def _paragraph(text: str) -> dict:
+    return {
+        "object": "block",
+        "type": "paragraph",
+        "paragraph": {"rich_text": [{"plain_text": text}]},
+    }
+
+
+def test_blocks_are_paginated(respx_mock) -> None:
+    """Regression: only the first 100 blocks of a page were read."""
+    import httpx
+
+    from alp.connectors.notion import _notion_api_get_blocks
+
+    route = respx_mock.get(_BLOCKS_URL).mock(
+        side_effect=[
+            httpx.Response(
+                200,
+                json={
+                    "results": [_paragraph("first")],
+                    "has_more": True,
+                    "next_cursor": "blk-2",
+                },
+            ),
+            httpx.Response(
+                200,
+                json={"results": [_paragraph("second")], "has_more": False},
+            ),
+        ]
+    )
+
+    blocks = _notion_api_get_blocks("ntn_fake", _PAGE_ID)
+
+    assert [b["paragraph"]["rich_text"][0]["plain_text"] for b in blocks] == [
+        "first",
+        "second",
+    ]
+    assert "start_cursor" not in route.calls[0].request.url.params
+    assert route.calls[1].request.url.params["start_cursor"] == "blk-2"
+    assert route.calls[1].request.url.params["page_size"] == "100"
+
+
+def test_blocks_with_a_bad_cursor_raise(respx_mock) -> None:
+    from alp.connectors.notion import _notion_api_get_blocks
+
+    respx_mock.get(_BLOCKS_URL).respond(
+        200, json={"results": [], "has_more": True, "next_cursor": None}
+    )
+
+    with pytest.raises(ValueError, match="pagination cursor"):
+        _notion_api_get_blocks("ntn_fake", _PAGE_ID)
+
+
+def test_rate_limit_is_retried_after_retry_after(respx_mock, monkeypatch) -> None:
+    import httpx
+
+    from alp.connectors.notion import _notion_api_search
+
+    sleeps: list[float] = []
+    monkeypatch.setattr("alp.connectors.notion.time.sleep", sleeps.append)
+    respx_mock.post("https://api.notion.com/v1/search").mock(
+        side_effect=[
+            httpx.Response(429, headers={"Retry-After": "3"}),
+            httpx.Response(200, json={"results": [], "has_more": False}),
+        ]
+    )
+
+    assert _notion_api_search("ntn_fake") == {"results": [], "has_more": False}
+    assert sleeps == [3.0]
+
+
+def test_persistent_rate_limit_raises_429(respx_mock, monkeypatch) -> None:
+    from alp.connectors.notion import _notion_api_search
+
+    monkeypatch.setattr("alp.connectors.notion.time.sleep", lambda _s: None)
+    respx_mock.post("https://api.notion.com/v1/search").respond(429)
+
+    with pytest.raises(httpx.HTTPStatusError, match="429"):
+        _notion_api_search("ntn_fake")
+
+
+def _notion_status_error(status: int, code: str = "", message: str = "") -> Exception:
+    request = httpx.Request("POST", "https://api.notion.com/v1/search")
+    response = httpx.Response(
+        status,
+        request=request,
+        json={"object": "error", "status": status, "code": code, "message": message},
+    )
+    return httpx.HTTPStatusError(f"HTTP {status}", request=request, response=response)
+
+
+@patch("alp.connectors.notion._notion_api_search")
+def test_rejected_secret_asks_to_reconnect(mock_search, connector) -> None:
+    from alp.connectors.oauth import ReconnectRequiredError
+
+    Path(connector._credentials_path).write_text(
+        '{"token":"ntn_revoked"}', encoding="utf-8"
+    )
+    mock_search.side_effect = _notion_status_error(401, "unauthorized")
+
+    with pytest.raises(ReconnectRequiredError) as info:
+        list(connector.sync())
+    assert "ntn_revoked" not in str(info.value)
+    assert str(info.value).endswith("Disconnect Notion and connect it again.")
+
+
+@patch("alp.connectors.notion._notion_api_search")
+def test_sync_without_a_secret_is_not_an_empty_sync(mock_search, connector) -> None:
+    """Regression: a credentials file without a token synced 0 pages."""
+    from alp.connectors.oauth import ReconnectRequiredError
+
+    with pytest.raises(ReconnectRequiredError, match="No Notion"):
+        list(connector.sync())
+    mock_search.assert_not_called()
+
+
+@pytest.mark.parametrize("aware", [True, False], ids=["aware", "naive"])
+@patch("alp.connectors.notion._notion_api_search")
+@patch("alp.connectors.notion._notion_api_get_blocks", return_value=[])
+def test_since_skips_older_pages(_blocks, mock_search, connector, aware) -> None:
+    Path(connector._credentials_path).write_text(
+        '{"token":"ntn_fake"}', encoding="utf-8"
+    )
+    mock_search.return_value = _SEARCH_RESPONSE
+    cutoff = datetime(2024, 3, 16, tzinfo=UTC)
+    since = cutoff if aware else cutoff.astimezone().replace(tzinfo=None)
+
+    docs = list(connector.sync(since=since))
+
+    assert [d.doc_id for d in docs] == ["notion:page2"]
+
+
+# ---------------------------------------------------------------------------
+# Agent tools
+# ---------------------------------------------------------------------------
+
+
+def _tool(connector, name: str):
+    return next(t for t in connector.agent_tools() if t.spec.name == name)
+
+
+@pytest.fixture()
+def connected(connector):
+    Path(connector._credentials_path).write_text(
+        '{"token":"ntn_fake"}', encoding="utf-8"
+    )
+    return connector
+
+
+def test_search_tool_sends_query_and_filter(respx_mock, connected) -> None:
+    route = respx_mock.post("https://api.notion.com/v1/search").respond(
+        200,
+        json={
+            "results": [
+                {
+                    "object": "page",
+                    "id": _PAGE_ID,
+                    "url": "https://www.notion.so/Roadmap-1a2b",
+                    "last_edited_time": "2026-11-30T09:00:00.000Z",
+                    "properties": {
+                        "title": {"type": "title", "title": [{"plain_text": "Roadmap"}]}
+                    },
+                }
+            ],
+            "has_more": True,
+            "next_cursor": "next-1",
+        },
+    )
+
+    result = _tool(connected, "notion_search").execute(
+        query="roadmap", type="page", limit=5
+    )
+
+    assert result.success, result.content
+    assert json.loads(route.calls[0].request.content) == {
+        "page_size": 5,
+        "query": "roadmap",
+        "filter": {"property": "object", "value": "page"},
+    }
+    data = json.loads(result.content)
+    assert data["results"] == [
+        {
+            "id": _PAGE_ID,
+            "object": "page",
+            "title": "Roadmap",
+            "url": "https://www.notion.so/Roadmap-1a2b",
+            "last_edited_time": "2026-11-30T09:00:00.000Z",
+        }
+    ]
+    assert data["next_cursor"] == "next-1"
+
+
+def test_search_tool_rejects_an_unknown_type(respx_mock, connected) -> None:
+    result = _tool(connected, "notion_search").execute(query="x", type="block")
+    assert not result.success
+    assert "'type'" in result.content
+    assert not respx_mock.calls
+
+
+def test_read_page_tool_takes_a_url(respx_mock, connected) -> None:
+    page_route = respx_mock.get(f"https://api.notion.com/v1/pages/{_PAGE_ID}").respond(
+        200,
+        json={
+            "object": "page",
+            "id": _PAGE_ID,
+            "url": "https://www.notion.so/Plan-1a2b",
+            "last_edited_time": "2026-11-30T09:00:00.000Z",
+            "properties": {
+                "title": {"type": "title", "title": [{"plain_text": "Plan"}]},
+                "Status": {"type": "select", "select": {"name": "Draft"}},
+            },
+        },
+    )
+    respx_mock.get(_BLOCKS_URL).respond(
+        200, json={"results": [_paragraph("Ship it.")], "has_more": False}
+    )
+
+    result = _tool(connected, "notion_read_page").execute(
+        page_id="https://www.notion.so/acme/Plan-1a2b3c4d5e6f4a7b8c9d0e1f2a3b4c5d?pvs=4"
+    )
+
+    assert result.success, result.content
+    assert page_route.called
+    assert result.content.startswith("# Plan\nURL: https://www.notion.so/Plan-1a2b")
+    assert "- Status: Draft" in result.content
+    assert result.content.endswith("Ship it.")
+
+
+@pytest.mark.parametrize("page_id", ["", "not-an-id", "../users/me"])
+def test_read_page_tool_rejects_bad_ids(respx_mock, connected, page_id) -> None:
+    result = _tool(connected, "notion_read_page").execute(page_id=page_id)
+    assert not result.success
+    assert not respx_mock.calls
+
+
+def test_read_page_tool_reports_notion_404(respx_mock, connected) -> None:
+    respx_mock.get(f"https://api.notion.com/v1/pages/{_PAGE_ID}").respond(
+        404,
+        json={
+            "object": "error",
+            "status": 404,
+            "code": "object_not_found",
+            "message": "Could not find page.",
+        },
+    )
+
+    result = _tool(connected, "notion_read_page").execute(page_id=_PAGE_ID)
+
+    assert not result.success
+    assert "object_not_found" in result.content
+    assert "shared with the ALP integration" in result.content
+
+
+def test_query_database_tool(respx_mock, connected) -> None:
+    route = respx_mock.post(
+        f"https://api.notion.com/v1/databases/{_PAGE_ID}/query"
+    ).respond(
+        200,
+        json={
+            "results": [
+                {
+                    "id": "row-1",
+                    "url": "https://www.notion.so/row-1",
+                    "properties": {
+                        "Name": {"type": "title", "title": [{"plain_text": "Task"}]},
+                        "Done": {"type": "checkbox", "checkbox": True},
+                    },
+                }
+            ],
+            "has_more": False,
+        },
+    )
+
+    result = _tool(connected, "notion_query_database").execute(
+        database_id=_PAGE_ID.replace("-", ""), limit=3
+    )
+
+    assert result.success, result.content
+    assert json.loads(route.calls[0].request.content) == {"page_size": 3}
+    data = json.loads(result.content)
+    assert data["rows"][0]["title"] == "Task"
+    assert data["rows"][0]["properties"] == {"Done": "Yes"}
+    assert data["next_cursor"] is None
+
+
+def test_create_page_tool_builds_blocks(respx_mock, connected) -> None:
+    route = respx_mock.post("https://api.notion.com/v1/pages").respond(
+        200, json={"object": "page", "id": "new-page", "url": "https://notion.so/new"}
+    )
+
+    result = _tool(connected, "notion_create_page").execute(
+        parent_page_id=_PAGE_ID,
+        title="Weekly notes",
+        content="# Agenda\n- Budget\n- [x] Hiring\n\nFirst line\nsecond line",
+    )
+
+    assert result.success, result.content
+    body = json.loads(route.calls[0].request.content)
+    assert body["parent"] == {"page_id": _PAGE_ID}
+    assert body["properties"] == {
+        "title": {"title": [{"type": "text", "text": {"content": "Weekly notes"}}]}
+    }
+    assert [b["type"] for b in body["children"]] == [
+        "heading_1",
+        "bulleted_list_item",
+        "to_do",
+        "paragraph",
+    ]
+    assert body["children"][2]["to_do"]["checked"] is True
+    assert body["children"][3]["paragraph"]["rich_text"][0]["text"]["content"] == (
+        "First line\nsecond line"
+    )
+    assert json.loads(result.content)["url"] == "https://notion.so/new"
+
+
+def test_create_page_tool_appends_blocks_past_100(respx_mock, connected) -> None:
+    respx_mock.post("https://api.notion.com/v1/pages").respond(
+        200, json={"object": "page", "id": "new-page"}
+    )
+    append = respx_mock.patch(
+        "https://api.notion.com/v1/blocks/new-page/children"
+    ).respond(200, json={"results": []})
+
+    content = "\n".join(f"- item {n}" for n in range(150))
+    result = _tool(connected, "notion_create_page").execute(
+        parent_page_id=_PAGE_ID, title="Long", content=content
+    )
+
+    assert result.success, result.content
+    assert len(json.loads(append.calls[0].request.content)["children"]) == 50
+
+
+def test_long_paragraphs_are_split_into_2000_character_texts() -> None:
+    from alp.connectors.notion import _text_blocks
+
+    (block,) = _text_blocks("x" * 4500)
+    pieces = block["paragraph"]["rich_text"]
+    assert [len(p["text"]["content"]) for p in pieces] == [2000, 2000, 500]
+
+
+def test_write_tool_without_capability_explains_it(respx_mock, connected) -> None:
+    respx_mock.patch(_BLOCKS_URL).respond(
+        403,
+        json={
+            "object": "error",
+            "status": 403,
+            "code": "restricted_resource",
+            "message": "Insufficient permissions for this endpoint.",
+        },
+    )
+
+    result = _tool(connected, "notion_append_text").execute(
+        page_id=_PAGE_ID, text="Follow-up"
+    )
+
+    assert not result.success
+    assert "restricted_resource" in result.content
+    assert "Insufficient permissions" in result.content
+    assert "Insert content" in result.content
+
+
+def test_append_text_tool(respx_mock, connected) -> None:
+    route = respx_mock.patch(_BLOCKS_URL).respond(200, json={"results": []})
+
+    result = _tool(connected, "notion_append_text").execute(
+        page_id=_PAGE_ID, text="Decision: ship Friday"
+    )
+
+    assert result.success, result.content
+    assert json.loads(route.calls[0].request.content) == {
+        "children": [
+            {
+                "object": "block",
+                "type": "paragraph",
+                "paragraph": {
+                    "rich_text": [
+                        {"type": "text", "text": {"content": "Decision: ship Friday"}}
+                    ]
+                },
+            }
+        ]
+    }
+    assert json.loads(result.content) == {
+        "appended": True,
+        "page_id": _PAGE_ID,
+        "blocks": 1,
+    }
+
+
+def test_tool_with_a_revoked_secret_asks_to_reconnect(respx_mock, connected) -> None:
+    respx_mock.post("https://api.notion.com/v1/search").respond(
+        401, json={"object": "error", "status": 401, "code": "unauthorized"}
+    )
+
+    result = _tool(connected, "notion_search").execute(query="x")
+
+    assert not result.success
+    assert "Disconnect Notion and connect it again." in result.content
+    assert "ntn_fake" not in result.content

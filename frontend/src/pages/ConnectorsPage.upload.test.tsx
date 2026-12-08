@@ -10,7 +10,7 @@ vi.mock('../lib/api', async (importOriginal) => ({
 }));
 
 import { translator } from '@/lib/locale';
-import { submitFiles, submitPastedText } from './DataSourcesPage';
+import { submitFiles, submitPastedText } from './ConnectorsPage';
 
 function makeForm() {
   return { setResult: vi.fn(), setError: vi.fn(), clear: vi.fn() };
@@ -21,7 +21,7 @@ beforeEach(() => {
   api.ingestFiles.mockReset();
 });
 
-describe('Data Sources file upload', () => {
+describe('Connectors file upload', () => {
   it('sends the files through the API client, then clears the form and file picker', async () => {
     api.ingestFiles.mockResolvedValue({ chunks_added: 4 });
     const files = [new File(['a'], 'a.md'), new File(['b'], 'b.pdf')];
@@ -99,7 +99,7 @@ describe('Data Sources file upload', () => {
   });
 });
 
-describe('Data Sources pasted text', () => {
+describe('Connectors pasted text', () => {
   it('sends the text through the API client, then clears the form', async () => {
     api.ingestText.mockResolvedValue({ chunks_added: 1 });
     const form = makeForm();

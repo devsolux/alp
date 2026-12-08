@@ -480,7 +480,7 @@
     100% { background-position: 200% 0; }
   }
 
-  /* A grouped content panel: dashboards, data sources. */
+  /* A grouped content panel: dashboards, connectors. */
   .panel {
     position: relative;
     background: var(--color-surface);

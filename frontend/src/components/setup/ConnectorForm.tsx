@@ -62,7 +62,7 @@ export function ConnectorFieldControl({
   );
 }
 
-/** The credential form for a connector catalogue entry, shared by the Data Sources and Agents pages. */
+/** The credential form for a connector catalogue entry, shared by the Connectors and Agents pages. */
 export function InlineConnectForm({
   fields,
   loading,
@@ -100,5 +100,26 @@ export function InlineConnectForm({
         {loading ? t('Connecting…') : t('Connect')}
       </Button>
     </form>
+  );
+}
+
+/** The Connect button of a connector that takes no credential (see
+ *  `connectsWithoutCredentials`). It sends an empty request. */
+export function LocalConnectButton({
+  name,
+  loading,
+  disabled = false,
+  onConnect,
+}: {
+  name: string;
+  loading: boolean;
+  disabled?: boolean;
+  onConnect: (req: ConnectRequest) => void;
+}) {
+  const t = useTranslation();
+  return (
+    <Button size="lg" className="mt-1 w-full" onClick={() => onConnect({})} disabled={loading || disabled}>
+      {loading ? t('Connecting…') : t('Connect {1}', { 1: name })}
+    </Button>
   );
 }

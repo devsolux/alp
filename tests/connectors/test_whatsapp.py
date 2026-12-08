@@ -594,3 +594,132 @@ def test_impossible_time_keeps_the_message_with_its_written_stamp(
     [doc] = WhatsAppConnector(export_path=str(tmp_path)).sync()
 
     assert doc.content == "[1/15/24, 13:30 PM] Alice: Hi"
+
+
+# ---------------------------------------------------------------------------
+# Agent tools
+# ---------------------------------------------------------------------------
+
+
+def _wa_tools(folder: Path) -> dict:
+    connector = WhatsAppConnector(
+        export_path=str(folder), settings_path=str(folder / "settings.json")
+    )
+    return {tool.spec.name: tool for tool in connector.agent_tools()}
+
+
+def _wa_json(result) -> dict:
+    import json
+
+    assert result.success, result.content
+    return json.loads(result.content)
+
+
+def test_agent_tools_are_read_only_and_read_no_file(tmp_path: Path) -> None:
+    from unittest.mock import patch
+
+    _write_chat(tmp_path, "Alice.txt", _CHAT_ALICE)
+    with patch(
+        "alp.connectors.whatsapp._parse_messages",
+        side_effect=AssertionError("no file is read to list the tools"),
+    ):
+        tools = _wa_tools(tmp_path)
+
+    assert {name: tool.spec.metadata["writes"] for name, tool in tools.items()} == {
+        "whatsapp_list_chats": False,
+        "whatsapp_search_messages": False,
+        "whatsapp_read_chat": False,
+    }
+    assert not any("send" in name for name in tools)
+
+
+def test_list_chats(tmp_path: Path) -> None:
+    _write_chat(tmp_path, "WhatsApp Chat with Alice.txt", _CHAT_ALICE)
+    _write_chat(tmp_path, "Work Group.txt", _CHAT_WORK)
+
+    chats = _wa_json(_wa_tools(tmp_path)["whatsapp_list_chats"].execute())["chats"]
+
+    assert chats[0] == {
+        "chat": "WhatsApp Chat with Alice",
+        "messages": 3,
+        "participants": ["Alice", "Bob"],
+        "first": "2024-01-15 10:30",
+        "last": "2024-01-15 10:32",
+    }
+    assert chats[1]["chat"] == "Work Group"
+
+
+def test_search_messages_newest_first_with_filters(tmp_path: Path) -> None:
+    _write_chat(tmp_path, "Alice.txt", _CHAT_ALICE)
+    _write_chat(tmp_path, "Work Group.txt", _CHAT_WORK)
+    search = _wa_tools(tmp_path)["whatsapp_search_messages"]
+
+    everywhere = _wa_json(search.execute(query="GOOD"))
+    assert [(m["chat"], m["sender"]) for m in everywhere["messages"]] == [
+        ("Work Group", "Dave"),
+        ("Alice", "Bob"),
+    ]
+    assert everywhere["messages"][0]["time"] == "2024-03-20 09:01"
+
+    by_sender = _wa_json(search.execute(query="good", sender="bob"))
+    assert [m["text"] for m in by_sender["messages"]] == [
+        "Good thanks! Working on the project."
+    ]
+    in_chat = _wa_json(search.execute(query="good", chat="work"))
+    assert in_chat["total_matches"] == 1
+    dated = _wa_json(search.execute(query="good", since="2024-02-01", limit=5))
+    assert [m["chat"] for m in dated["messages"]] == ["Work Group"]
+
+
+def test_read_chat_returns_the_most_recent_messages(tmp_path: Path) -> None:
+    _write_chat(tmp_path, "Work Group.txt", _CHAT_WORK)
+    read = _wa_tools(tmp_path)["whatsapp_read_chat"]
+
+    result = _wa_json(read.execute(chat="work group", limit=2))
+
+    assert result["chat"] == "Work Group"
+    assert result["total_messages"] == 4
+    assert [m["sender"] for m in result["messages"]] == ["Carol", "Eve"]
+    assert _wa_json(read.execute(chat="Work", before="2024-03-20"))["messages"] == []
+
+
+@pytest.mark.parametrize(
+    ("tool", "params", "message"),
+    [
+        ("whatsapp_read_chat", {"chat": "Nobody"}, "No chat matches 'Nobody'"),
+        ("whatsapp_read_chat", {"chat": "Chat"}, "2 chats match 'Chat'"),
+        ("whatsapp_read_chat", {"chat": "../../etc/passwd"}, "No chat matches"),
+        ("whatsapp_read_chat", {}, "'chat' must be a non-empty string"),
+        ("whatsapp_search_messages", {"query": ""}, "'query' must be"),
+        (
+            "whatsapp_search_messages",
+            {"query": "x", "since": "January"},
+            "'since' must be a date",
+        ),
+    ],
+)
+def test_tools_report_bad_arguments(
+    tmp_path: Path, tool: str, params: dict, message: str
+) -> None:
+    _write_chat(tmp_path, "Chat with Alice.txt", _CHAT_ALICE)
+    _write_chat(tmp_path, "Chat with Frank.txt", _CHAT_OLD)
+
+    result = _wa_tools(tmp_path)[tool].execute(**params)
+
+    assert result.success is False
+    assert message in result.content
+
+
+def test_tools_fail_clearly_when_the_folder_is_gone(tmp_path: Path) -> None:
+    import shutil
+
+    folder = tmp_path / "exports"
+    folder.mkdir()
+    _write_chat(folder, "Alice.txt", _CHAT_ALICE)
+    tools = _wa_tools(folder)
+    shutil.rmtree(folder)
+
+    result = tools["whatsapp_list_chats"].execute()
+
+    assert result.success is False
+    assert "no longer exists" in result.content

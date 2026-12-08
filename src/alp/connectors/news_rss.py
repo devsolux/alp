@@ -2,7 +2,9 @@
 
 Uses stdlib xml.etree.ElementTree for parsing (no extra dependencies).
 Config file lists feeds to follow. All HTTP calls are in module-level
-functions for easy mocking in tests.
+functions for easy mocking in tests. While connected it gives agents tools
+that read and search the configured feeds live; they never fetch any other
+URL.
 """
 
 from __future__ import annotations
@@ -10,6 +12,7 @@ from __future__ import annotations
 import http.client
 import ipaddress
 import json
+import logging
 import socket
 
 # ElementTree never fetches external entities or DTDs, and expat >= 2.4.1
@@ -21,18 +24,35 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urljoin, urlparse
 
 import httpx
 
 from alp.connectors._stubs import BaseConnector, Document, SyncStatus, to_utc
+from alp.connectors.agent_tools import (
+    ConnectorTool,
+    ConnectorToolError,
+    bounded_int,
+    optional_str,
+    require_str,
+)
+from alp.connectors.html_text import html_to_text
 from alp.core.config import DEFAULT_CONFIG_DIR
 from alp.core.registry import ConnectorRegistry
+
+if TYPE_CHECKING:
+    from alp.tools._stubs import BaseTool
+
+logger = logging.getLogger(__name__)
 
 _DEFAULT_CONFIG_PATH = str(DEFAULT_CONFIG_DIR / "connectors" / "news_rss.json")
 _MAX_REDIRECTS = 5
 _MAX_FEED_BYTES = 10 * 1024 * 1024
+_ATOM = "{http://www.w3.org/2005/Atom}"
+_SUMMARY_CHARS = 200
+# Items a tool reads per feed when it searches.
+_SEARCH_ITEMS_PER_FEED = 200
 
 
 @dataclass(frozen=True)
@@ -235,6 +255,25 @@ def _fetch_feed(url: str) -> str:
     raise ValueError(f"RSS feed exceeded {_MAX_REDIRECTS} redirects")
 
 
+def _summary(raw: str) -> str:
+    """Item text without markup, cut to ``_SUMMARY_CHARS``.
+
+    Feeds often put HTML in ``description`` and ``summary``; it is converted
+    before it is cut, so no half tag is left.
+    """
+    text = html_to_text(raw) if "<" in raw else raw
+    return " ".join(text.split())[:_SUMMARY_CHARS]
+
+
+def _atom_link(entry: ET.Element) -> str:
+    """The entry's page: the ``alternate`` link (a link without ``rel`` is one)."""
+    links = entry.findall(f"{_ATOM}link")
+    for link in links:
+        if link.get("rel", "alternate") == "alternate" and link.get("href"):
+            return link.get("href", "").strip()
+    return ""
+
+
 def _parse_rss_items(xml_text: str, max_items: int = 5) -> list[dict[str, str]]:
     """Parse RSS or Atom XML and return up to *max_items* entries."""
     root = ET.fromstring(xml_text)
@@ -247,7 +286,7 @@ def _parse_rss_items(xml_text: str, max_items: int = 5) -> list[dict[str, str]]:
         items.append(
             {
                 "title": (item_el.findtext("title") or "").strip(),
-                "description": (item_el.findtext("description") or "").strip()[:200],
+                "description": _summary(item_el.findtext("description") or ""),
                 "link": (item_el.findtext("link") or "").strip(),
                 "pubDate": (item_el.findtext("pubDate") or "").strip(),
             }
@@ -255,21 +294,24 @@ def _parse_rss_items(xml_text: str, max_items: int = 5) -> list[dict[str, str]]:
 
     # Atom: <feed><entry>
     if not items:
-        ns = {"atom": "http://www.w3.org/2005/Atom"}
-        for entry_el in root.iter("{http://www.w3.org/2005/Atom}entry"):
+        for entry_el in root.iter(f"{_ATOM}entry"):
             if len(items) >= max_items:
                 break
-            link_el = entry_el.find("atom:link", ns)
-            link_href = link_el.get("href", "") if link_el is not None else ""
-            summary = entry_el.findtext("{http://www.w3.org/2005/Atom}summary") or ""
-            updated = entry_el.findtext("{http://www.w3.org/2005/Atom}updated") or ""
+            summary = (
+                entry_el.findtext(f"{_ATOM}summary")
+                or entry_el.findtext(f"{_ATOM}content")
+                or ""
+            )
+            updated = (
+                entry_el.findtext(f"{_ATOM}updated")
+                or entry_el.findtext(f"{_ATOM}published")
+                or ""
+            )
             items.append(
                 {
-                    "title": (
-                        entry_el.findtext("{http://www.w3.org/2005/Atom}title") or ""
-                    ).strip(),
-                    "description": summary.strip()[:200],
-                    "link": link_href.strip(),
+                    "title": (entry_el.findtext(f"{_ATOM}title") or "").strip(),
+                    "description": _summary(summary),
+                    "link": _atom_link(entry_el),
                     "pubDate": updated.strip(),
                 }
             )
@@ -291,7 +333,25 @@ def _parse_pub_date(date_str: str) -> datetime | None:
             parsed = datetime.fromisoformat(date_str.replace("Z", "+00:00"))
         except (ValueError, TypeError):
             return None
-    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+    return (parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)).astimezone(UTC)
+
+
+def _feed_failure(exc: Exception) -> str:
+    """Why a feed failed, without its URL: a private feed's URL can hold a key."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        return f"HTTP {exc.response.status_code}"
+    if isinstance(exc, httpx.RequestError):
+        return "could not be reached"
+    if isinstance(exc, ET.ParseError):
+        return "is not a valid RSS or Atom feed"
+    if isinstance(exc, ValueError):
+        return str(exc)
+    return type(exc).__name__
+
+
+def _read_feed(url: str, max_items: int) -> list[dict[str, str]]:
+    """Fetch and parse one feed."""
+    return _parse_rss_items(_fetch_feed(url), max_items=max_items)
 
 
 @ConnectorRegistry.register("news_rss")
@@ -344,9 +404,16 @@ class NewsRSSConnector(BaseConnector):
     def sync(
         self, *, since: datetime | None = None, cursor: str | None = None
     ) -> Iterator[Document]:
-        """Yield Documents for recent items across all configured feeds."""
+        """Yield Documents for recent items across all configured feeds.
+
+        A feed that fails is skipped and named in ``sync_status().error``;
+        when every feed fails the sync raises instead of reporting success.
+        """
         feeds = self._load_config()
         since_utc = to_utc(since) if since is not None else None
+        self._status.error = None
+        failures: list[str] = []
+        attempted = 0
 
         for feed in feeds:
             feed_name = feed.get("name", "Unknown Feed")
@@ -354,12 +421,14 @@ class NewsRSSConnector(BaseConnector):
             if not feed_url:
                 continue
 
+            attempted += 1
             try:
-                xml_text = _fetch_feed(feed_url)
-            except (httpx.HTTPError, ValueError):
+                items = _read_feed(feed_url, max_items=5)
+            except (httpx.HTTPError, ValueError, ET.ParseError) as exc:
+                failures.append(f"{feed_name}: {_feed_failure(exc)}")
+                logger.warning("RSS feed %s failed: %s", feed_name, failures[-1])
                 continue
 
-            items = _parse_rss_items(xml_text)
             for item in items:
                 pub_dt = _parse_pub_date(item["pubDate"])
 
@@ -381,8 +450,170 @@ class NewsRSSConnector(BaseConnector):
                     metadata={"feed_name": feed_name},
                 )
 
+        if failures:
+            message = "Could not fetch " + "; ".join(failures)
+            if len(failures) == attempted:
+                raise RuntimeError(message)
+            self._status.error = message
         self._status.state = "idle"
-        self._status.last_sync = datetime.now()
+        self._status.last_sync = datetime.now(UTC)
 
     def sync_status(self) -> SyncStatus:
         return self._status
+
+    # ------------------------------------------------------------------
+    # Agent tools (read only)
+    # ------------------------------------------------------------------
+
+    def agent_tools(self) -> list[BaseTool]:
+        """Read and search the configured feeds. Nothing is fetched here."""
+        feed = {
+            "type": "string",
+            "description": (
+                "Only this feed: its name as news_rss_list_feeds returns it. "
+                "Defaults to every configured feed."
+            ),
+        }
+
+        def tool(
+            name: str,
+            description: str,
+            handler: Any,
+            properties: dict[str, Any] | None = None,
+            required: tuple[str, ...] = (),
+        ) -> ConnectorTool:
+            parameters: dict[str, Any] = {
+                "type": "object",
+                "properties": properties or {},
+                "additionalProperties": False,
+            }
+            if required:
+                parameters["required"] = list(required)
+            return ConnectorTool(
+                connector_id=self.connector_id,
+                connector_name=self.display_name,
+                name=name,
+                description=description,
+                handler=handler,
+                parameters=parameters,
+                timeout_seconds=120.0,
+            )
+
+        return [
+            tool(
+                "news_rss_list_feeds",
+                "List the RSS and Atom feeds the user follows (name and host).",
+                self._tool_list_feeds,
+            ),
+            tool(
+                "news_rss_latest",
+                "Fetch the latest items of the followed feeds, or of one feed, "
+                "newest first: title, summary, link and date.",
+                self._tool_latest,
+                {
+                    "feed": feed,
+                    "limit": {
+                        "type": "integer",
+                        "description": "Items per feed (default 10, at most 50).",
+                    },
+                },
+            ),
+            tool(
+                "news_rss_search",
+                "Search the current items of the followed feeds for text in "
+                "their title or summary (case-insensitive), newest first.",
+                self._tool_search,
+                {
+                    "query": {"type": "string", "description": "Text to find."},
+                    "feed": feed,
+                    "limit": {
+                        "type": "integer",
+                        "description": "Maximum items (default 20, at most 50).",
+                    },
+                },
+                ("query",),
+            ),
+        ]
+
+    def _tool_feeds(self, name: str | None) -> list[dict[str, str]]:
+        try:
+            feeds = [
+                feed
+                for feed in self._load_config()
+                if isinstance(feed, dict) and feed.get("url")
+            ]
+        except (OSError, json.JSONDecodeError, AttributeError):
+            raise ConnectorToolError("The feed list could not be read.") from None
+        if name is None:
+            return feeds
+        wanted = name.casefold()
+        chosen = [f for f in feeds if str(f.get("name", "")).casefold() == wanted]
+        if not chosen:
+            names = ", ".join(str(f.get("name", "")) for f in feeds)
+            raise ConnectorToolError(
+                f"No followed feed is named {name!r}. Feeds: {names}."
+            )
+        return chosen
+
+    def _tool_items(
+        self, feeds: list[dict[str, str]], max_items: int
+    ) -> tuple[list[dict[str, Any]], list[str]]:
+        """Fetch *feeds*; return their items and the failures, newest first."""
+        items: list[dict[str, Any]] = []
+        failures: list[str] = []
+        for feed in feeds:
+            name = str(feed.get("name") or "Unknown Feed")
+            try:
+                parsed = _read_feed(str(feed["url"]), max_items=max_items)
+            except (httpx.HTTPError, ValueError, ET.ParseError) as exc:
+                failures.append(f"{name}: {_feed_failure(exc)}")
+                continue
+            for item in parsed:
+                published = _parse_pub_date(item["pubDate"])
+                items.append(
+                    {
+                        "feed": name,
+                        "title": item["title"],
+                        "summary": item["description"],
+                        "link": item["link"],
+                        "published": published.isoformat() if published else None,
+                    }
+                )
+        if failures and not items:
+            raise ConnectorToolError("Could not fetch " + "; ".join(failures))
+        # ISO dates in UTC sort as text; undated items go last.
+        items.sort(key=lambda item: item["published"] or "", reverse=True)
+        return items, failures
+
+    def _tool_list_feeds(self, **_params: Any) -> dict[str, Any]:
+        return {
+            "feeds": [
+                {
+                    "name": str(feed.get("name", "")),
+                    "host": urlparse(str(feed["url"])).hostname or "",
+                }
+                for feed in self._tool_feeds(None)
+            ]
+        }
+
+    def _tool_latest(self, **params: Any) -> dict[str, Any]:
+        feeds = self._tool_feeds(optional_str(params, "feed", max_len=500))
+        limit = bounded_int(params, "limit", default=10, low=1, high=50)
+        items, failures = self._tool_items(feeds, max_items=limit)
+        return {"items": items, "failed_feeds": failures}
+
+    def _tool_search(self, **params: Any) -> dict[str, Any]:
+        query = require_str(params, "query", max_len=500).casefold()
+        feeds = self._tool_feeds(optional_str(params, "feed", max_len=500))
+        limit = bounded_int(params, "limit", default=20, low=1, high=50)
+        items, failures = self._tool_items(feeds, max_items=_SEARCH_ITEMS_PER_FEED)
+        matches = [
+            item
+            for item in items
+            if query in item["title"].casefold() or query in item["summary"].casefold()
+        ]
+        return {
+            "total_matches": len(matches),
+            "items": matches[:limit],
+            "failed_feeds": failures,
+        }

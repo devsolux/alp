@@ -23,7 +23,7 @@ import {
 } from '../lib/api';
 import type { ChannelBinding, ManagedAgent, MemoryStats, MemorySearchResult } from '../lib/api';
 import {
-  Loader2, Brain, Search, FolderOpen, FileText, Hash, Upload, Smartphone,
+  Loader2, Brain, Search, FolderOpen, FileText, Hash, Smartphone,
   Check, ChevronDown, ChevronRight, Copy, Plus, X,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
@@ -33,18 +33,31 @@ import { Input } from '@/components/ui/input';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { cn } from '@/lib/utils';
 import {
+  UPLOAD_CARD,
+  connectorSections,
+  connectsWithoutCredentials,
   openSetupLink,
-  parseDataSourcesTab,
+  parseConnectorsPageTab,
   shouldAutoCreateAgent,
   syncProgress,
   tabIndexForKey,
+  unifyGmail,
 } from '@/components/setup/connector-ui';
-import type { DataSourcesTab } from '@/components/setup/connector-ui';
-import { FIELD_CLASS, InlineConnectForm, LABEL_CLASS } from '@/components/setup/ConnectorForm';
+import type { ConnectorCardData, ConnectorsPageTab } from '@/components/setup/connector-ui';
+import { FIELD_CLASS, InlineConnectForm, LABEL_CLASS, LocalConnectButton } from '@/components/setup/ConnectorForm';
 import { useOAuthRedirectUri } from '@/components/setup/useOAuthRedirectUri';
-import { OAUTH_SERVER_FLOW_HINTS, SOURCE_CATALOG } from '../types/connectors';
-import type { ConnectRequest, ConnectorMeta, SyncStatus, OAuthSetupInfo } from '../types/connectors';
-import { listConnectors, connectSource, disconnectSourceUntilComplete, getConnector, getSyncStatus, triggerSync, startServerOAuth } from '../lib/connectors-api';
+import { OAUTH_SERVER_FLOW_HINTS, SOURCE_CATALOG, connectorGroup } from '../types/connectors';
+import type { ConnectRequest, ConnectorGroup, ConnectorInfo, ConnectorMeta, ConnectorTool, SyncStatus, OAuthSetupInfo } from '../types/connectors';
+import {
+  listConnectors,
+  connectSource,
+  disconnectSourceUntilComplete,
+  getConnector,
+  getConnectorTools,
+  getSyncStatus,
+  triggerSync,
+  startServerOAuth,
+} from '../lib/connectors-api';
 
 // ---------------------------------------------------------------------------
 // Shared styles and small pieces
@@ -172,8 +185,8 @@ function CopyButton({ text, what, className }: { text: string; what: string; cla
 // hardcoded SOURCE_CATALOG entry (no `steps`). Without this, expanding such
 // a connector's "+ Add" card rendered nothing at all: no button, no input,
 // no explanation, just an empty box (e.g. Spotify, Strava, Oura, GitHub
-// Notifications, Weather, and the Apple/News local sources). The Google
-// sources have catalog steps instead.
+// Notifications, Weather, News, Hacker News and Apple Health). The Google
+// connectors and the other Apple apps have catalog steps instead.
 // Branches on auth_type using the same primitives the hardcoded catalog
 // entries already use (InlineConnectForm, oauth start+poll).
 // ---------------------------------------------------------------------------
@@ -250,14 +263,15 @@ export function GenericConnectPanel({
         </form>
       );
     }
+    // Nothing is connected until this click: the server stores the opt-in.
     return (
-      <div className="flex flex-col gap-2.5">
+      <div className="flex flex-col gap-1.5">
         <p className={HINT_CLASS}>
-          {t('{1} reads data directly from this device. Grant access if prompted, then connect.', { 1: displayName })}
+          {connectorGroup(connectorId) === 'apple'
+            ? t('{1} reads data directly from this device. Grant access if prompted, then connect.', { 1: displayName })
+            : t('{1} needs no account. Click Connect to turn it on.', { 1: displayName })}
         </p>
-        <Button size="lg" className="w-full" onClick={() => onConnect({})} disabled={loading || disabled}>
-          {loading ? t('Connecting…') : t('Connect {1}', { 1: displayName })}
-        </Button>
+        <LocalConnectButton name={displayName} loading={loading} disabled={disabled} onConnect={onConnect} />
       </div>
     );
   }
@@ -590,7 +604,7 @@ export function UploadForm({ onDone }: { onDone?: () => void }) {
   );
 }
 
-const SourceIcon = ({ id }: { id: string }) => <IconTile icon={connectorIcon(id)} />;
+const ConnectorIcon = ({ id }: { id: string }) => <IconTile icon={connectorIcon(id)} />;
 
 // The Gmail card unifies the OAuth (`gmail`) and IMAP (`gmail_imap`) backend
 // connectors — both should resolve to the gmail_imap catalog entry so the
@@ -726,7 +740,15 @@ export function SetupStepList({
 }
 
 /** Where a connection attempt is. Empty when none is in progress. */
-type ConnectStage = '' | 'connecting' | 'signing-in' | 'connected' | 'authenticating' | 'waiting' | 'syncing';
+type ConnectStage =
+  | ''
+  | 'connecting'
+  | 'signing-in'
+  | 'connected'
+  | 'connected-tools'
+  | 'authenticating'
+  | 'waiting'
+  | 'syncing';
 
 /** What the person reads for each connection stage. */
 export function connectStageText(stage: ConnectStage, t: Translate): string {
@@ -734,6 +756,7 @@ export function connectStageText(stage: ConnectStage, t: Translate): string {
     case 'connecting': return t('Connecting…');
     case 'signing-in': return t('Opening the sign-in page…');
     case 'connected': return t('Connected. Starting the first sync…');
+    case 'connected-tools': return t('Connected. Agents can use its tools now.');
     case 'authenticating': return t('Authenticating…');
     case 'waiting': return t('Waiting for the connection…');
     case 'syncing': return t('Syncing data…');
@@ -758,7 +781,9 @@ function ConnectProgress({ stage, showBar }: { stage: ConnectStage; showBar: boo
             <div aria-hidden="true" className="mt-1.5 h-[3px] overflow-hidden rounded-full bg-fill-2">
               <div
                 className="h-full rounded-full bg-tint transition-[width] duration-500"
-                style={{ width: stage === 'syncing' ? '75%' : stage === 'connected' ? '50%' : '25%' }}
+                style={{
+                  width: stage === 'syncing' || stage === 'connected-tools' ? '75%' : stage === 'connected' ? '50%' : '25%',
+                }}
               />
             </div>
           )}
@@ -769,7 +794,7 @@ function ConnectProgress({ stage, showBar }: { stage: ConnectStage; showBar: boo
 }
 
 // ---------------------------------------------------------------------------
-// Data Sources section
+// Connectors section
 // ---------------------------------------------------------------------------
 
 /** Render how far back the corpus extends, given the oldest indexed
@@ -800,8 +825,8 @@ export function SyncStatusDisplay({
   sync: SyncStatus | undefined;
   unitLabel: string;
   connectorId: string;
-  /** Names the source in the sync button's accessible name ("Sync Now for
-   *  Gmail"), so several cards on one page stay distinguishable. */
+  /** Names the connector in the sync button's accessible name ("Sync Now
+   *  for Gmail"), so several cards on one page stay distinguishable. */
   sourceName?: string;
   disabled?: boolean;
   onSyncTriggered: () => void;
@@ -825,7 +850,7 @@ export function SyncStatusDisplay({
     }
   };
 
-  // Sync buttons show a short label; their accessible names add the source.
+  // Sync buttons show a short label; their accessible names add the connector.
   const syncNowName = sourceName
     ? t(syncing ? 'Syncing {1}…' : 'Sync Now for {1}', { 1: sourceName })
     : undefined;
@@ -837,7 +862,7 @@ export function SyncStatusDisplay({
     return (
       <div role="status" className="mt-0.5">
         <p className="mb-1 text-callout text-caution">{t('Disconnect pending — waiting for the active sync to stop.')}</p>
-        <p className="text-footnote text-fg-3">{t('Indexed data will be cleaned up before this source disconnects.')}</p>
+        <p className="text-footnote text-fg-3">{t('Indexed data will be cleaned up before this connector disconnects.')}</p>
       </div>
     );
   }
@@ -993,14 +1018,30 @@ const GMAIL_SIGN_IN: Record<string, { partner: string; method: string }> = {
  *  connected connector also owns (connectors_router.py). Gmail OAuth and
  *  Gmail IMAP share their source, so while the other one is connected the
  *  mail stays. `connectedIds` lists every connected backend connector,
- *  including the Gmail one the page folds into a single card. */
+ *  including the Gmail one the page folds into a single card. A tools-only
+ *  connector (`syncs` false) indexed nothing; agents only lose its tools.
+ *  A `local` connector (an Apple app, iMessage, Hacker News) keeps no
+ *  credential: disconnecting removes the opt-in and ALP's indexed copy. */
 export function disconnectDescription(
   connectorId: string,
   name: string,
   unit: string,
   connectedIds: readonly string[],
   t: Translate = translator('en'),
+  { syncs = true, local = false }: { syncs?: boolean; local?: boolean } = {},
 ): string {
+  if (!syncs) {
+    return t(
+      'ALP deletes the saved {1} connection, and agents can no longer use its tools. Nothing changes in {2} itself.',
+      { 1: name, 2: name },
+    );
+  }
+  if (local) {
+    return t(
+      'ALP turns off the agent tools of {1} and deletes the copy of the {2} it indexed. The data in {3} itself stays as it is. You can connect again later, but indexing starts over.',
+      { 1: name, 2: t(unit), 3: name },
+    );
+  }
   const gmail = GMAIL_SIGN_IN[connectorId];
   if (gmail && connectedIds.includes(gmail.partner)) {
     const kept = GMAIL_SIGN_IN[gmail.partner].method;
@@ -1015,8 +1056,164 @@ export function disconnectDescription(
   );
 }
 
-function DataSourcesSection() {
+/** A connector from the server list, as the Connectors tab keeps it. */
+function connectorCardData(c: ConnectorInfo): ConnectorCardData {
+  return {
+    connector_id: c.connector_id,
+    display_name: c.display_name,
+    connected: c.connected,
+    chunks: c.chunks ?? 0,
+    auth_type: c.auth_type,
+    syncs: c.syncs,
+  };
+}
+
+/** Where a connector's tool list is. */
+export type ConnectorToolsLoad =
+  | { state: 'idle' }
+  | { state: 'loading' }
+  | { state: 'error' }
+  | { state: 'ready'; tools: ConnectorTool[] };
+
+/** The label of the Agent tools disclosure: the count once it is known. */
+export function agentToolsLabel(load: ConnectorToolsLoad, t: Translate): string {
+  return load.state === 'ready' ? t('Agent tools · {1}', { 1: load.tools.length }) : t('Agent tools');
+}
+
+/** The tools agents get from a connected connector, behind a disclosure.
+ *  `describedBy` names the connector, so each card's button is distinct. */
+export function ConnectorToolsPanel({
+  open,
+  load,
+  describedBy,
+  onToggle,
+  onRetry,
+}: {
+  open: boolean;
+  load: ConnectorToolsLoad;
+  describedBy?: string;
+  onToggle: () => void;
+  onRetry: () => void;
+}) {
   const t = useTranslation();
+  const regionId = useId();
+  return (
+    <div className="mt-1.5">
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-controls={open ? regionId : undefined}
+        aria-describedby={describedBy}
+        onClick={onToggle}
+        className="inline-flex min-h-6 items-center gap-1 rounded text-footnote font-medium text-fg-2 hover:text-fg"
+      >
+        <ChevronRight
+          aria-hidden="true"
+          size={12}
+          className={cn('transition-transform motion-reduce:transition-none', open ? 'rotate-90' : 'rtl:-scale-x-100')}
+        />
+        {agentToolsLabel(load, t)}
+      </button>
+      {open && (
+        <div id={regionId} className="mt-1">
+          {(load.state === 'loading' || load.state === 'idle') && (
+            <p role="status" className="flex items-center gap-1.5 text-footnote text-fg-2">
+              <Loader2 aria-hidden="true" size={12} className="animate-spin text-tint" />
+              {t('Loading tools…')}
+            </p>
+          )}
+          {load.state === 'error' && (
+            <div role="alert" className="flex flex-wrap items-center gap-2">
+              <p className="text-footnote text-danger">
+                {t('Couldn’t load the tools. Check that the ALP server is running, then try again.')}
+              </p>
+              <Button variant="outline" size="xs" onClick={onRetry}>{t('Try Again')}</Button>
+            </div>
+          )}
+          {load.state === 'ready' && load.tools.length === 0 && (
+            <p className="text-footnote text-fg-2">{t('This connector gives agents no tools right now.')}</p>
+          )}
+          {load.state === 'ready' && load.tools.length > 0 && (
+            <ul className={cn(SUBPANEL_CLASS, 'flex flex-col gap-2')}>
+              {load.tools.map((tool) => (
+                <li key={tool.name} className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                    <code dir="ltr" className="break-all font-mono text-footnote text-fg">{tool.name}</code>
+                    <span
+                      className={cn(
+                        'rounded px-1.5 py-px text-footnote font-medium',
+                        tool.writes ? 'bg-caution/10 text-caution' : 'bg-fill-2 text-fg-2',
+                      )}
+                    >
+                      {tool.writes ? t('Changes data') : t('Reads')}
+                    </span>
+                  </div>
+                  {tool.description && (
+                    <p dir="auto" className="mt-0.5 line-clamp-2 text-footnote text-fg-2">{tool.description}</p>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** The Agent tools disclosure of a connected card. It asks the server for
+ *  the tools the first time it opens, since listing them can reach the
+ *  service. */
+function ConnectorToolsDisclosure({ connectorId, describedBy }: { connectorId: string; describedBy?: string }) {
+  const [open, setOpen] = useState(false);
+  const [load, setLoad] = useState<ConnectorToolsLoad>({ state: 'idle' });
+  const live = useRef(true);
+
+  useEffect(() => {
+    live.current = true;
+    return () => {
+      live.current = false;
+    };
+  }, []);
+
+  const fetchTools = () => {
+    setLoad({ state: 'loading' });
+    getConnectorTools(connectorId)
+      .then((tools) => {
+        if (live.current) setLoad({ state: 'ready', tools });
+      })
+      .catch(() => {
+        if (live.current) setLoad({ state: 'error' });
+      });
+  };
+
+  return (
+    <ConnectorToolsPanel
+      open={open}
+      load={load}
+      describedBy={describedBy}
+      onToggle={() => {
+        const next = !open;
+        setOpen(next);
+        if (next && (load.state === 'idle' || load.state === 'error')) fetchTools();
+      }}
+      onRetry={fetchTools}
+    />
+  );
+}
+
+/** What a section says when this ALP server offers none of its connectors. */
+function emptySectionText(group: ConnectorGroup, t: Translate): string {
+  switch (group) {
+    case 'google': return t('This ALP server offers no Google connectors.');
+    case 'apple': return t('This ALP server offers no Apple connectors.');
+    case 'external': return t('This ALP server offers no other connectors.');
+  }
+}
+
+function ConnectorsSection() {
+  const t = useTranslation();
+  const locale = useLocale();
   const cachedConnectors = useAppStore((s) => s.cachedConnectors);
   const setCachedConnectors = useAppStore((s) => s.setCachedConnectors);
   const connectors = cachedConnectors ?? [];
@@ -1027,37 +1224,28 @@ function DataSourcesSection() {
   const [disconnectingId, setDisconnectingId] = useState<string | null>(null);
   const [disconnectError, setDisconnectError] = useState<{ id: string; message: string } | null>(null);
   const disconnectAbortRef = useRef<AbortController | null>(null);
-  // The source a disconnect confirmation is open for. Kept after the dialog
-  // closes so its text does not change during the closing animation.
+  // The connector a disconnect confirmation is open for. Kept after the
+  // dialog closes so its text does not change during the closing animation.
   const [disconnectTarget, setDisconnectTarget] = useState<{ id: string; name: string; description: string } | null>(null);
   const [confirmDisconnectOpen, setConfirmDisconnectOpen] = useState(false);
-  const headingId = useId();
+  const baseId = useId();
 
   const loadConnectors = useCallback(async () => {
     try {
       const list = await listConnectors();
-      setCachedConnectors(
-        list.map((c) => ({
-          connector_id: c.connector_id,
-          display_name: c.display_name,
-          connected: c.connected,
-          chunks: (c as any).chunks || 0,
-          auth_type: c.auth_type,
-        })),
-      );
+      setCachedConnectors(list.map(connectorCardData));
     } catch {
       // The periodic refresh will try again.
     }
   }, [setCachedConnectors]);
 
-  const setConnectors = setCachedConnectors;
-
-  // Poll sync status for connected sources
+  // Poll the sync status of connected connectors that sync. A tools-only
+  // connector has no sync endpoints to ask.
   const loadSyncStatuses = useCallback(async () => {
-    const connected = connectors.filter((c) => c.connected);
+    const syncing = connectors.filter((c) => c.connected && c.syncs);
     const statuses: Record<string, SyncStatus> = {};
     await Promise.all(
-      connected.map(async (c) => {
+      syncing.map(async (c) => {
         try {
           statuses[c.connector_id] = await getSyncStatus(c.connector_id);
         } catch { /* */ }
@@ -1073,7 +1261,7 @@ function DataSourcesSection() {
   }, [loadConnectors]);
 
   useEffect(() => {
-    if (connectors.some((c) => c.connected)) {
+    if (connectors.some((c) => c.connected && c.syncs)) {
       loadSyncStatuses();
       const interval = setInterval(loadSyncStatuses, 5000);
       return () => clearInterval(interval);
@@ -1138,6 +1326,8 @@ function DataSourcesSection() {
 
   const handleConnect = async (id: string, req: ConnectRequest | null) => {
     if (loading || disconnectAbortRef.current) return;
+    // A tools-only connector has nothing to sync once it is connected.
+    const syncs = connectors.find((c) => c.connector_id === id)?.syncs !== false;
     setLoading(true);
     setConnectingId(id);
     setConnectStage('connecting');
@@ -1145,44 +1335,41 @@ function DataSourcesSection() {
     try {
       const resp = req === null ? null : await connectSource(id, req);
 
-      // OAuth connectors (Google Drive/Calendar/Contacts/Gmail/Tasks): pasting
-      // a Client ID / Secret only registers the app credentials. The backend
-      // returns `oauth_required` with the path to the in-process consent flow,
-      // which is the only path that actually mints an access token. Open it now
-      // and wait for the callback to flip the connector to connected. Without
+      // OAuth connectors (the Google cards, Outlook): pasting a Client ID /
+      // Secret only registers the app credentials. The backend returns
+      // `oauth_required` with the path to the in-process consent flow, which
+      // is the only path that actually mints an access token. Open it now and
+      // wait for the callback to flip the connector to connected. Without
       // this the connector would stay "pending" forever (#512).
       if (req === null || resp?.status === 'oauth_required') {
         setConnectStage('signing-in');
         await startServerOAuth(id, resp?.oauth_start);
       }
 
-      setConnectStage('connected');
+      setConnectStage(syncs ? 'connected' : 'connected-tools');
 
-      // Wait for connector to show as connected
+      // Wait for the connector to show as connected
       for (let i = 0; i < 20; i++) {
         await new Promise((r) => setTimeout(r, 2000));
         const updated = await listConnectors();
         const target = updated.find((c) => c.connector_id === id);
         if (target?.connected) {
-          setConnectors(updated.map((c) => ({
-            connector_id: c.connector_id,
-            display_name: c.display_name,
-            connected: c.connected,
-            chunks: (c as any).chunks || 0,
-            auth_type: c.auth_type,
-          })));
+          setCachedConnectors(updated.map(connectorCardData));
           break;
         }
         setConnectStage(i < 5 ? 'authenticating' : 'waiting');
       }
 
-      // Trigger sync
-      setConnectStage('syncing');
-      try {
-        await triggerSync(id);
-      } catch { /* sync may already be running */ }
+      if (syncs) {
+        setConnectStage('syncing');
+        try {
+          await triggerSync(id);
+        } catch { /* sync may already be running */ }
+      } else {
+        setConnectStage('connected-tools');
+      }
 
-      // Close form after a brief moment
+      // Close the form after a brief moment
       await new Promise((r) => setTimeout(r, 1500));
       setExpandedId(null);
       loadConnectors();
@@ -1204,44 +1391,15 @@ function DataSourcesSection() {
     }
   };
 
-  // Merge the OAuth Gmail (`gmail`) and IMAP Gmail (`gmail_imap`) backend
-  // connectors into a single user-facing Gmail card. IMAP is the default
-  // flow (no Google Cloud setup needed); OAuth lives behind an "Advanced"
-  // disclosure when the card is expanded. If both happen to be connected,
-  // keep whichever has more indexed chunks so the active source still
-  // surfaces its sync state.
-  const unifiedConnectors = (() => {
-    const gmail = connectors.find((c) => c.connector_id === 'gmail');
-    const gmailImap = connectors.find((c) => c.connector_id === 'gmail_imap');
-    if (!gmail || !gmailImap) return connectors;
-    if (gmail.connected && !gmailImap.connected) {
-      return connectors.filter((c) => c.connector_id !== 'gmail_imap');
-    }
-    if (gmailImap.connected && !gmail.connected) {
-      return connectors.filter((c) => c.connector_id !== 'gmail');
-    }
-    if (gmail.connected && gmailImap.connected) {
-      const dropId = gmail.chunks >= gmailImap.chunks ? 'gmail_imap' : 'gmail';
-      return connectors.filter((c) => c.connector_id !== dropId);
-    }
-    // Neither connected — show only the IMAP card as the default flow.
-    return connectors.filter((c) => c.connector_id !== 'gmail');
-  })();
-
-  const connected = unifiedConnectors.filter((c) => c.connected);
-  const notConnectedBase = unifiedConnectors.filter((c) => !c.connected);
-  // Always show the upload card in the not-connected list (it has no backend connector)
-  const uploadEntry = { connector_id: 'upload', display_name: 'Upload / Paste', connected: false, chunks: 0, auth_type: 'local' };
-  const notConnected = notConnectedBase.some((c) => c.connector_id === 'upload')
-    ? notConnectedBase
-    : [...notConnectedBase, uploadEntry];
+  const sections = connectorSections(unifyGmail(connectors), UPLOAD_CARD, locale);
+  const connectedIds = connectors.filter((x) => x.connected).map((x) => x.connector_id);
   const connectorActionsBusy = loading || disconnectingId !== null;
 
   if (isFirstLoad) {
     return (
       <div className="flex flex-col gap-5">
         <section aria-busy="true">
-          <p role="status" className="panel-label mb-2">{t('Loading sources…')}</p>
+          <p role="status" className="panel-label mb-2">{t('Loading connectors…')}</p>
           <div aria-hidden="true" className="flex flex-col gap-2">
             {[0, 1, 2, 3].map((i) => (
               <div
@@ -1256,198 +1414,227 @@ function DataSourcesSection() {
     );
   }
 
+  const connectedCard = (c: ConnectorCardData) => {
+    const meta = metaFor(c.connector_id);
+    const name = t(meta?.display_name ?? c.display_name);
+    const unit = meta?.unitLabel || 'items';
+    const sync = c.syncs ? syncStatuses[c.connector_id] : undefined;
+    const hasError = !!sync?.error;
+    const isStopping = sync?.state === 'stopping';
+    const nameId = `${baseId}-name-${c.connector_id}`;
+    return (
+      <li
+        key={c.connector_id}
+        className={cn('panel flex items-start gap-3.5 px-4 py-3.5', hasError && 'border-danger/30')}
+      >
+        <ConnectorIcon id={c.connector_id} />
+        <div className="min-w-0 flex-1">
+          <h3 id={nameId} className="text-sm font-semibold text-fg">{name}</h3>
+          {c.syncs ? (
+            <SyncStatusDisplay
+              chunks={c.chunks}
+              sync={sync}
+              unitLabel={unit}
+              connectorId={c.connector_id}
+              sourceName={name}
+              disabled={connectorActionsBusy}
+              onSyncTriggered={loadConnectors}
+            />
+          ) : (
+            <p className="mt-0.5 text-callout text-positive">{t('Agents can use its tools')}</p>
+          )}
+          <ConnectorToolsDisclosure connectorId={c.connector_id} describedBy={nameId} />
+          {disconnectError?.id === c.connector_id && (
+            <p role="alert" className="mt-1 text-footnote text-danger">{t('Couldn’t disconnect {1}.', { 1: name })} {disconnectError.message}
+            </p>
+          )}
+        </div>
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={connectorActionsBusy}
+          aria-label={disconnectingId === c.connector_id
+            ? isStopping ? t('Cleaning Up {1}…', { 1: name }) : t('Disconnecting {1}…', { 1: name })
+            : isStopping ? t('Finish Disconnecting {1}', { 1: name }) : t('Disconnect {1}', { 1: name })}
+          onClick={() => {
+            // A pending disconnect was already confirmed; finishing it
+            // only retries the cleanup.
+            if (isStopping) {
+              void handleDisconnect(c.connector_id);
+              return;
+            }
+            setDisconnectTarget({
+              id: c.connector_id,
+              name,
+              description: disconnectDescription(c.connector_id, name, unit, connectedIds, t, {
+                syncs: c.syncs,
+                local: c.auth_type === 'local',
+              }),
+            });
+            setConfirmDisconnectOpen(true);
+          }}
+        >
+          {disconnectingId === c.connector_id
+            ? isStopping ? t('Cleaning Up…') : t('Disconnecting…')
+            : isStopping ? t('Finish Disconnect') : t('Disconnect')}
+        </Button>
+      </li>
+    );
+  };
+
+  const availableCard = (c: ConnectorCardData) => {
+    const meta = metaFor(c.connector_id);
+    const name = t(meta?.display_name ?? c.display_name);
+    const isExpanded = expandedId === c.connector_id;
+    const setupPanelId = `${baseId}-setup-${c.connector_id}`;
+    const isConnectingThis = connectingId === c.connector_id;
+    const showConnectError = !!connectError && connectingId === null && expandedId === c.connector_id;
+
+    return (
+      <li
+        key={c.connector_id}
+        className={cn('panel', isExpanded ? 'col-span-full' : 'border-dashed')}
+      >
+        <button
+          type="button"
+          aria-expanded={isExpanded}
+          aria-controls={isExpanded ? setupPanelId : undefined}
+          onClick={() => setExpandedId(isExpanded ? null : c.connector_id)}
+          className={PANEL_HEADER_BUTTON_CLASS}
+        >
+          <ConnectorIcon id={c.connector_id} />
+          <span className="min-w-0 flex-1">
+            <span className="block text-sm font-semibold text-fg">{name}</span>
+            <span className="mt-0.5 block text-footnote text-fg-3">
+              {t(meta?.description ?? 'Not connected')}
+            </span>
+          </span>
+          <span aria-hidden="true" className="flex shrink-0 items-center gap-1 text-callout font-medium text-fg-2">
+            {isExpanded ? <X size={14} /> : <Plus size={14} />}
+            {isExpanded ? t('Close') : t('Add')}
+          </span>
+        </button>
+
+        {isExpanded && c.connector_id === UPLOAD_CARD.connector_id && (
+          <div id={setupPanelId} className="border-t border-line p-3">
+            <p className={cn(HINT_CLASS, 'mb-2.5')}>
+              {t('Paste text or upload files (.txt, .md, .pdf, .docx, .csv) to add them to your knowledge base.')}
+            </p>
+            <UploadForm onDone={loadConnectors} />
+          </div>
+        )}
+
+        {isExpanded && c.connector_id !== UPLOAD_CARD.connector_id && meta?.steps && (
+          <div id={setupPanelId} className="border-t border-line p-3">
+            <SetupSteps connectorId={c.connector_id} steps={meta.steps} />
+            {meta?.inputFields && (
+              <InlineConnectForm
+                fields={meta.inputFields}
+                loading={loading && connectingId === c.connector_id}
+                disabled={connectorActionsBusy}
+                onSubmit={(req) => handleConnect(c.connector_id, req)}
+              />
+            )}
+            {connectsWithoutCredentials(c.connector_id, c.auth_type, meta) && (
+              <LocalConnectButton
+                name={name}
+                loading={loading && connectingId === c.connector_id}
+                disabled={connectorActionsBusy}
+                onConnect={(req) => handleConnect(c.connector_id, req)}
+              />
+            )}
+            {c.connector_id === 'gmail_imap' && (
+              <GmailOAuthAdvanced
+                loading={loading && connectingId === 'gmail'}
+                disabled={connectorActionsBusy}
+                onConnect={(req) => handleConnect('gmail', req)}
+              />
+            )}
+            {meta?.troubleshooting && (
+              <details className="mt-2">
+                <summary className="w-fit cursor-pointer rounded text-footnote text-fg-2 hover:text-fg">{t('Having trouble?')}</summary>
+                <ul className="mt-1 list-disc space-y-1 ps-4">
+                  {meta.troubleshooting.map((tip: string, i: number) => (
+                    <li key={i} className="text-footnote text-fg-2">
+                      {t(tip)}
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            )}
+            <ConnectProgress stage={isConnectingThis ? connectStage : ''} showBar />
+            {showConnectError && (
+              <p role="alert" className="mt-1.5 text-footnote text-danger">
+                {connectError}
+              </p>
+            )}
+          </div>
+        )}
+
+        {isExpanded && c.connector_id !== UPLOAD_CARD.connector_id && !meta?.steps && (
+          <div id={setupPanelId} className="border-t border-line p-3">
+            <GenericConnectPanel
+              connectorId={c.connector_id}
+              displayName={name}
+              authType={c.auth_type || 'oauth'}
+              loading={loading && connectingId === c.connector_id}
+              disabled={connectorActionsBusy}
+              onConnect={(req) => handleConnect(c.connector_id, req)}
+              onOAuthStart={() => handleConnect(c.connector_id, null)}
+            />
+            <ConnectProgress stage={isConnectingThis ? connectStage : ''} showBar={false} />
+            {showConnectError && (
+              <p role="alert" className="mt-1.5 text-footnote text-danger">
+                {connectError}
+              </p>
+            )}
+          </div>
+        )}
+      </li>
+    );
+  };
+
   return (
-    <div className="flex flex-col gap-5">
-      {/* Connected sources */}
-      {connected.length > 0 && (
-        <section aria-labelledby={`${headingId}-connected`}>
-          <h2 id={`${headingId}-connected`} className="panel-label mb-2 flex items-center gap-2">
-            <span aria-hidden="true" className="inline-block size-1.5 rounded-full bg-positive" />
-            {t('Connected · {1}', { 1: connected.length })}
-          </h2>
-          <ul className="flex flex-col gap-2">
-          {connected.map((c) => {
-            const meta = metaFor(c.connector_id);
-            const name = t(meta?.display_name ?? c.display_name);
-            const unit = meta?.unitLabel || 'items';
-            const sync = syncStatuses[c.connector_id];
-            const hasError = !!sync?.error;
-            const isStopping = sync?.state === 'stopping';
-            return (
-              <li
-                key={c.connector_id}
-                className={cn('panel flex items-center gap-3.5 px-4 py-3.5', hasError && 'border-danger/30')}
-              >
-                <SourceIcon id={c.connector_id} />
-                <div className="min-w-0 flex-1">
-                  <h3 className="text-sm font-semibold text-fg">{name}</h3>
-                  <SyncStatusDisplay
-                    chunks={c.chunks}
-                    sync={sync}
-                    unitLabel={unit}
-                    connectorId={c.connector_id}
-                    sourceName={name}
-                    disabled={connectorActionsBusy}
-                    onSyncTriggered={loadConnectors}
-                  />
-                  {disconnectError?.id === c.connector_id && (
-                    <p role="alert" className="mt-1 text-footnote text-danger">{t('Couldn’t disconnect {1}.', { 1: name })} {disconnectError.message}
-                    </p>
-                  )}
-                </div>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={connectorActionsBusy}
-                  aria-label={disconnectingId === c.connector_id
-                    ? isStopping ? t('Cleaning Up {1}…', { 1: name }) : t('Disconnecting {1}…', { 1: name })
-                    : isStopping ? t('Finish Disconnecting {1}', { 1: name }) : t('Disconnect {1}', { 1: name })}
-                  onClick={() => {
-                    // A pending disconnect was already confirmed; finishing it
-                    // only retries the cleanup.
-                    if (isStopping) {
-                      void handleDisconnect(c.connector_id);
-                      return;
-                    }
-                    setDisconnectTarget({
-                      id: c.connector_id,
-                      name,
-                      description: disconnectDescription(
-                        c.connector_id,
-                        name,
-                        unit,
-                        connectors.filter((x) => x.connected).map((x) => x.connector_id),
-                        t,
-                      ),
-                    });
-                    setConfirmDisconnectOpen(true);
-                  }}
-                >
-                  {disconnectingId === c.connector_id
-                    ? isStopping ? t('Cleaning Up…') : t('Disconnecting…')
-                    : isStopping ? t('Finish Disconnect') : t('Disconnect')}
-                </Button>
-              </li>
-            );
-          })}
-          </ul>
-        </section>
-      )}
-
-      {/* Not connected list */}
-      {notConnected.length > 0 && (
-        <section aria-labelledby={`${headingId}-available`}>
-          <h2 id={`${headingId}-available`} className="panel-label mb-2 flex items-center gap-2">
-            <span aria-hidden="true" className="inline-block size-1.5 rounded-full bg-fg-3" />
-            {t('Available · {1}', { 1: notConnected.length })}
-          </h2>
-          <ul className="grid grid-cols-2 gap-2">
-          {notConnected.map((c) => {
-            const meta = metaFor(c.connector_id);
-            const name = t(meta?.display_name ?? c.display_name);
-            const isExpanded = expandedId === c.connector_id;
-            const setupPanelId = `${headingId}-setup-${c.connector_id}`;
-            const isConnectingThis = connectingId === c.connector_id;
-            const showConnectError = !!connectError && connectingId === null && expandedId === c.connector_id;
-
-            return (
-              <li
-                key={c.connector_id}
-                className={cn('panel', isExpanded ? 'col-span-full' : 'border-dashed')}
-              >
-                <button
-                  type="button"
-                  aria-expanded={isExpanded}
-                  aria-controls={isExpanded ? setupPanelId : undefined}
-                  onClick={() => setExpandedId(isExpanded ? null : c.connector_id)}
-                  className={PANEL_HEADER_BUTTON_CLASS}
-                >
-                  <SourceIcon id={c.connector_id} />
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-sm font-semibold text-fg">{name}</span>
-                    <span className="mt-0.5 block text-footnote text-fg-3">
-                      {t(meta?.description ?? 'Not connected')}
-                    </span>
-                  </span>
-                  <span aria-hidden="true" className="flex shrink-0 items-center gap-1 text-callout font-medium text-fg-2">
-                    {isExpanded ? <X size={14} /> : <Plus size={14} />}
-                    {isExpanded ? t('Close') : t('Add')}
-                  </span>
-                </button>
-
-                {isExpanded && c.connector_id === 'upload' && (
-                  <div id={setupPanelId} className="border-t border-line p-3">
-                    <p className={cn(HINT_CLASS, 'mb-2.5')}>
-                      {t('Paste text or upload files (.txt, .md, .pdf, .docx, .csv) to add them to your knowledge base.')}
-                    </p>
-                    <UploadForm onDone={loadConnectors} />
-                  </div>
+    <div className="flex flex-col gap-8">
+      {sections.map((section) => {
+        const headingId = `${baseId}-${section.group}`;
+        const countId = `${headingId}-count`;
+        const empty = section.connected.length === 0 && section.available.length === 0;
+        return (
+          <section
+            key={section.group}
+            aria-labelledby={headingId}
+            aria-describedby={section.total > 0 ? countId : undefined}
+          >
+            <div className="mb-2.5 flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
+              <h2 id={headingId} className="text-base font-semibold text-fg">{t(section.label)}</h2>
+              {section.total > 0 && (
+                <p id={countId} className="text-footnote text-fg-3">
+                  {t('{1} of {2} connected', { 1: section.connected.length, 2: section.total })}
+                </p>
+              )}
+            </div>
+            {empty ? (
+              <p className="rounded-lg border border-dashed border-line px-4 py-6 text-center text-callout text-fg-2">
+                {emptySectionText(section.group, t)}
+              </p>
+            ) : (
+              <>
+                {section.connected.length > 0 && (
+                  <ul className={cn('flex flex-col gap-2', section.available.length > 0 && 'mb-2')}>
+                    {section.connected.map(connectedCard)}
+                  </ul>
                 )}
-
-                {isExpanded && c.connector_id !== 'upload' && meta?.steps && (
-                  <div id={setupPanelId} className="border-t border-line p-3">
-                    <SetupSteps connectorId={c.connector_id} steps={meta.steps} />
-                    {meta?.inputFields && (
-                      <InlineConnectForm
-                        fields={meta.inputFields}
-                        loading={loading && connectingId === c.connector_id}
-                        disabled={connectorActionsBusy}
-                        onSubmit={(req) => handleConnect(c.connector_id, req)}
-                      />
-                    )}
-                    {c.connector_id === 'gmail_imap' && (
-                      <GmailOAuthAdvanced
-                        loading={loading && connectingId === 'gmail'}
-                        disabled={connectorActionsBusy}
-                        onConnect={(req) => handleConnect('gmail', req)}
-                      />
-                    )}
-                    {meta?.troubleshooting && (
-                      <details className="mt-2">
-                        <summary className="w-fit cursor-pointer rounded text-footnote text-fg-2 hover:text-fg">{t('Having trouble?')}</summary>
-                        <ul className="mt-1 list-disc space-y-1 ps-4">
-                          {meta.troubleshooting.map((tip: string, i: number) => (
-                            <li key={i} className="text-footnote text-fg-2">
-                              {t(tip)}
-                            </li>
-                          ))}
-                        </ul>
-                      </details>
-                    )}
-                    <ConnectProgress stage={isConnectingThis ? connectStage : ''} showBar />
-                    {showConnectError && (
-                      <p role="alert" className="mt-1.5 text-footnote text-danger">
-                        {connectError}
-                      </p>
-                    )}
-                  </div>
+                {section.available.length > 0 && (
+                  <ul className="grid grid-cols-2 gap-2">
+                    {section.available.map(availableCard)}
+                  </ul>
                 )}
-
-                {isExpanded && c.connector_id !== 'upload' && !meta?.steps && (
-                  <div id={setupPanelId} className="border-t border-line p-3">
-                    <GenericConnectPanel
-                      connectorId={c.connector_id}
-                      displayName={name}
-                      authType={c.auth_type || 'oauth'}
-                      loading={loading && connectingId === c.connector_id}
-                      disabled={connectorActionsBusy}
-                      onConnect={(req) => handleConnect(c.connector_id, req)}
-                      onOAuthStart={() => handleConnect(c.connector_id, null)}
-                    />
-                    <ConnectProgress stage={isConnectingThis ? connectStage : ''} showBar={false} />
-                    {showConnectError && (
-                      <p role="alert" className="mt-1.5 text-footnote text-danger">
-                        {connectError}
-                      </p>
-                    )}
-                  </div>
-                )}
-              </li>
-            );
-          })}
-          </ul>
-        </section>
-      )}
+              </>
+            )}
+          </section>
+        );
+      })}
 
       <ConfirmDialog
         open={confirmDisconnectOpen}
@@ -2278,7 +2465,7 @@ function MemorySection() {
                   </span>
                   {r.metadata?.source != null && (
                     <span className="text-footnote text-fg-3">
-                      {String(r.metadata.source)}
+                      {String(r.metadata?.source)}
                     </span>
                   )}
                 </div>
@@ -2372,21 +2559,21 @@ function MemorySection() {
 // Main page
 // ---------------------------------------------------------------------------
 
-const PAGE_TABS: ReadonlyArray<{ id: DataSourcesTab; label: string }> = [
-  { id: 'sources', label: 'Data Sources' },
+const PAGE_TABS: ReadonlyArray<{ id: ConnectorsPageTab; label: string }> = [
+  { id: 'connectors', label: 'Connectors' },
   { id: 'messaging', label: 'Messaging Channels' },
   { id: 'memory', label: 'Memory' },
 ];
-const PAGE_TAB_IDS: readonly DataSourcesTab[] = PAGE_TABS.map((tab) => tab.id);
+const PAGE_TAB_IDS: readonly ConnectorsPageTab[] = PAGE_TABS.map((tab) => tab.id);
 
-export function DataSourcesPage() {
+export function ConnectorsPage() {
   const t = useTranslation();
   const [agents, setAgents] = useState<ManagedAgent[]>([]);
   const [agentsLoaded, setAgentsLoaded] = useState(false);
-  const [activeTab, setActiveTab] = useState<DataSourcesTab>('sources');
+  const [activeTab, setActiveTab] = useState<ConnectorsPageTab>('connectors');
   const [creatingAgent, setCreatingAgent] = useState(false);
   const [agentError, setAgentError] = useState(false);
-  const tabs = useTabs(PAGE_TAB_IDS, activeTab, setActiveTab, 'data-sources');
+  const tabs = useTabs(PAGE_TAB_IDS, activeTab, setActiveTab, 'connectors');
 
   const loadAgents = useCallback(() => {
     fetchManagedAgents()
@@ -2401,7 +2588,7 @@ export function DataSourcesPage() {
   // dispatches `switch-tab` with the tab id as the detail.
   useEffect(() => {
     const onSwitchTab = (event: Event) => {
-      const tab = parseDataSourcesTab((event as CustomEvent<unknown>).detail);
+      const tab = parseConnectorsPageTab((event as CustomEvent<unknown>).detail);
       if (tab) setActiveTab(tab);
     };
     window.addEventListener('switch-tab', onSwitchTab);
@@ -2449,15 +2636,15 @@ export function DataSourcesPage() {
     <div className="flex-1 overflow-y-auto px-6 py-10">
       <div className="mx-auto max-w-5xl">
       <header className="mb-6">
-        <h1 className="text-lg font-semibold text-fg">{t('Data Sources, Channels & Memory')}</h1>
+        <h1 className="text-lg font-semibold text-fg">{t('Connectors, Channels & Memory')}</h1>
         <p className="mt-2 max-w-2xl text-sm text-fg-2">
-          {t('Connect personal data so the assistant can search across everything, and set up messaging channels to chat from your phone.')}
+          {t('Connect your accounts and apps so the assistant can search your data and agents can use their tools. Set up messaging channels to chat from your phone.')}
         </p>
       </header>
 
       <div
         role="tablist"
-        aria-label={t('Data sources, channels and memory')}
+        aria-label={t('Connectors, channels and memory')}
         className="mb-6 flex gap-1 border-b border-line"
       >
         {PAGE_TABS.map((tab, index) => {
@@ -2475,7 +2662,7 @@ export function DataSourcesPage() {
               {isActive && (
                 <motion.span
                   aria-hidden="true"
-                  layoutId="data-sources-tab-indicator"
+                  layoutId="connectors-tab-indicator"
                   className="absolute end-0 -bottom-px start-0 h-0.5 bg-tint"
                   transition={{ type: 'spring', stiffness: 380, damping: 30 }}
                 />
@@ -2486,7 +2673,7 @@ export function DataSourcesPage() {
       </div>
 
       <div {...tabs.panelProps(activeTab)} className="rounded-lg focus-visible:outline-offset-4">
-        {activeTab === 'sources' && <DataSourcesSection />}
+        {activeTab === 'connectors' && <ConnectorsSection />}
         {activeTab === 'messaging' && (
           firstAgent ? (
             <MessagingSection agentId={firstAgent.id} />

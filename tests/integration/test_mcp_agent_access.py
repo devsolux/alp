@@ -163,17 +163,19 @@ def test_scheduled_tick_and_channel_message(env):
 
 
 def test_revocation_between_resolution_and_call_is_enforced(env):
-    """Detaching during a tick stops the next call from reaching the server."""
+    """Turning a server off during a tick stops the next call from reaching it."""
     engine = _engine()
     system = _alp_system(env, engine)
     original = system.get_managed_agent_mcp_tools
 
-    def _resolve_then_detach(agent):
+    def _resolve_then_turn_off(agent):
         tools = original(agent)
-        env.manager.delete_mcp_binding(env.a["id"], "alpha")
+        # Every active server is on by default, so deleting the row would
+        # leave alpha available; an inactive row turns it off for agent A.
+        env.manager.upsert_mcp_binding(env.a["id"], "alpha", active=False)
         return tools
 
-    system.get_managed_agent_mcp_tools = _resolve_then_detach
+    system.get_managed_agent_mcp_tools = _resolve_then_turn_off
     AgentExecutor(env.manager, EventBus(), system=system).execute_tick(env.a["id"])
 
     assert env.call_log() == ["beta:echo"]

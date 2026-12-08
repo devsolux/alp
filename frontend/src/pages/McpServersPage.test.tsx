@@ -121,7 +121,7 @@ describe('MCP Server page', () => {
   it('lists managed servers with their actions and config servers read-only', () => {
     const files = stdioServer({
       status: mcpStatus({ state: 'connected', tool_count: 3 }),
-      agents: [{ id: 'a1', name: 'Scout', active: true }, { id: 'a2', name: 'Writer', active: true }],
+      agents: [{ id: 'a1', name: 'Scout', active: true, implicit: true }, { id: 'a2', name: 'Writer', active: true, implicit: true }],
     });
     const web = httpServer({ active: false, status: mcpStatus({ state: 'inactive' }) });
     const calendar = configServer();
@@ -260,10 +260,20 @@ describe('removing a server', () => {
   const en = translator('en');
 
   it('names every agent that loses its tools', () => {
-    const server = stdioServer({ agents: [{ id: 'a1', name: 'Scout', active: true }, { id: 'a2', name: 'Writer', active: false }] });
+    const server = stdioServer({ agents: [{ id: 'a1', name: 'Scout', active: true, implicit: true }, { id: 'a2', name: 'Writer', active: true, implicit: false }] });
     expect(removeServerDescription(server, 'en', en)).toBe('2 agents lose its tools: Scout and Writer. You can’t undo this.');
-    expect(removeServerDescription(stdioServer({ agents: [{ id: 'a1', name: 'Scout', active: true }] }), 'en', en))
+    expect(removeServerDescription(stdioServer({ agents: [{ id: 'a1', name: 'Scout', active: true, implicit: true }] }), 'en', en))
       .toBe('1 agent loses its tools: Scout. You can’t undo this.');
+  });
+
+  // Every agent that uses tools gets an active server's tools unless it
+  // turned the server off; such an agent loses nothing.
+  it('leaves out agents that turned the server off', () => {
+    const server = stdioServer({ agents: [{ id: 'a1', name: 'Scout', active: true, implicit: true }, { id: 'a2', name: 'Writer', active: false, implicit: false }] });
+    expect(removeServerDescription(server, 'en', en)).toBe('1 agent loses its tools: Scout. You can’t undo this.');
+    const html = renderView({ servers: [server] });
+    expect(textOf(card(html, 'files'))).toContain('Used by Scout');
+    expect(textOf(card(html, 'files'))).not.toContain('Writer');
   });
 
   it('says when no agent is affected', () => {
@@ -271,7 +281,7 @@ describe('removing a server', () => {
   });
 
   it('reads naturally in other languages', () => {
-    const server = stdioServer({ agents: [{ id: 'a1', name: 'Scout', active: true }, { id: 'a2', name: 'Writer', active: true }] });
+    const server = stdioServer({ agents: [{ id: 'a1', name: 'Scout', active: true, implicit: true }, { id: 'a2', name: 'Writer', active: true, implicit: true }] });
     expect(removeServerDescription(server, 'de', translator('de'))).toBe(
       '2 Agenten verlieren seine Werkzeuge: Scout und Writer. Das lässt sich nicht rückgängig machen.',
     );

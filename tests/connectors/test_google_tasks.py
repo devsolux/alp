@@ -14,10 +14,11 @@ from pathlib import Path
 import pytest
 
 import alp.connectors.google_tasks as tasks_mod
+from alp.connectors.google_mcp import clear_agent_tool_cache
 from alp.connectors.google_tasks import GoogleTasksConnector
 from alp.connectors.oauth import ReconnectRequiredError
 from alp.core.registry import ConnectorRegistry
-from tests.connectors.google_mcp_fake import FakeGoogleMcp
+from tests.connectors.google_mcp_fake import FakeGoogleMcp, mcp_tool
 
 _LISTS = {"taskLists": [{"id": "list1", "title": "My Tasks"}, {"id": "list2"}]}
 _OPEN = {
@@ -64,7 +65,42 @@ def test_registry_and_identity() -> None:
     assert connector.connector_id == "google_tasks"
     assert connector.display_name == "Google Tasks"
     assert connector.auth_type == "oauth"
-    assert connector.mcp_tools() == []
+
+
+def test_agent_tools_are_the_tasks_servers_tools(creds: str, use_fake) -> None:
+    clear_agent_tool_cache()
+    fake = use_fake(
+        FakeGoogleMcp(
+            {"create_task": {"id": "t9", "title": "Call Bob"}},
+            tools=[
+                mcp_tool("list_tasks", read_only=True),
+                mcp_tool("create_task", read_only=False),
+                mcp_tool("complete_task", read_only=False),
+            ],
+        )
+    )
+
+    tools = {
+        t.spec.name: t
+        for t in GoogleTasksConnector(credentials_path=creds).agent_tools()
+    }
+
+    assert {name: t.writes for name, t in tools.items()} == {
+        "gtasks_list_tasks": False,
+        "gtasks_create_task": True,
+        "gtasks_complete_task": True,
+    }
+    result = tools["gtasks_create_task"].execute(title="Call Bob")
+    assert json.loads(result.content) == {"id": "t9", "title": "Call Bob"}
+    assert fake.calls == [("create_task", {"title": "Call Bob"}, False)]
+    clear_agent_tool_cache()
+
+
+def test_agent_tools_need_a_stored_token(tmp_path: Path, use_fake) -> None:
+    fake = use_fake(FakeGoogleMcp(tools=[mcp_tool("list_tasks")]))
+    connector = GoogleTasksConnector(str(tmp_path / "google_tasks.json"))
+    assert connector.agent_tools() == []
+    assert fake.list_calls == 0
 
 
 def test_connection_state_and_disconnect(tmp_path: Path) -> None:

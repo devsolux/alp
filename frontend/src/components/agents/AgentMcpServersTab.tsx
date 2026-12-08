@@ -1,16 +1,15 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
-import { Globe, Link2, Loader2, Pencil, Plug, Plus, RefreshCw, Terminal, Unlink } from 'lucide-react';
+import { Globe, Loader2, Pencil, Plug, Plus, RefreshCw, RotateCcw, Terminal } from 'lucide-react';
 import { toast } from 'sonner';
 import { LocalizedText, useLocale, useTranslation } from '@/lib/i18n';
 import {
-  attachAgentMcpServer,
   createAgentMcpServer,
-  detachAgentMcpServer,
   fetchAgentMcpServers,
   fetchMcpServer,
-  fetchMcpServers,
   refreshMcpServer,
   replaceMcpServer,
+  resetAgentMcpServer,
+  updateAgentMcpServer,
   type AgentMcpView,
   type McpAttachment,
   type McpServer,
@@ -23,7 +22,6 @@ import { McpServerDialog } from '@/components/mcp/McpServerForm';
 import { HealthPill, Notice, PolicyNotice, RawError, StatusPill } from '@/components/mcp/McpParts';
 import {
   apiErrorMessage,
-  attachableServers,
   effectiveStateCopy,
   grantsNoTools,
   listNames,
@@ -37,7 +35,7 @@ import {
 } from '@/components/mcp/mcp-ui';
 
 export type AgentMcpLoad = 'loading' | 'error' | 'ready';
-export type AttachmentBusy = 'toggle' | 'tools' | 'refresh' | 'detach';
+export type AttachmentBusy = 'toggle' | 'tools' | 'refresh' | 'reset';
 
 function TransportIcon({ transport }: { transport: McpAttachment['transport'] }) {
   const Icon = transport === 'stdio' ? Terminal : Globe;
@@ -48,37 +46,37 @@ function TransportIcon({ transport }: { transport: McpAttachment['transport'] })
   );
 }
 
-/** What the agent may use from one attached server, and the controls to change it. */
+/** What the agent may use from one managed server, and the controls to change it. */
 export function AttachmentCard({
   attachment,
   choice,
   dirty,
   busy,
   canChange,
-  canRemove,
   onToggle,
   onToolChoice,
   onSaveTools,
   onResetTools,
   onRefresh,
   onEditConnection,
-  onDetach,
+  onResetDefault,
 }: {
   attachment: McpAttachment;
   /** The tool choice shown: the saved one or the unsaved edit. */
   choice: McpToolGrant;
   dirty: boolean;
   busy: AttachmentBusy | undefined;
-  /** Attaching, tools and the connection can change (not archived, management on). */
+  /** The agent's settings and the connection can change (not archived, management on). */
   canChange: boolean;
-  canRemove: boolean;
   onToggle: (active: boolean) => void;
   onToolChoice: (choice: McpToolGrant) => void;
   onSaveTools: () => void;
+  /** Drops the unsaved tool choice. */
   onResetTools: () => void;
   onRefresh: () => void;
   onEditConnection: () => void;
-  onDetach: () => void;
+  /** Deletes the agent's own settings, back to the default. */
+  onResetDefault: () => void;
 }) {
   const t = useTranslation();
   const locale = useLocale();
@@ -97,7 +95,11 @@ export function AttachmentCard({
           <h3 id={`${base}-name`} className="text-sm font-semibold text-fg">
             <bdi>{name}</bdi>
           </h3>
-          <p className="mt-0.5 text-xs text-fg-2">{transportLabel(attachment.transport, t)}</p>
+          <p className="mt-0.5 text-xs text-fg-2">
+            {transportLabel(attachment.transport, t)}
+            {' · '}
+            {attachment.implicit ? t('Default settings') : t('Changed for this agent')}
+          </p>
           <div className="mt-2 flex flex-wrap items-center gap-1.5">
             <StatusPill tone={state.tone}>{state.label}</StatusPill>
           </div>
@@ -113,7 +115,7 @@ export function AttachmentCard({
           )}
         </div>
         <div className="flex shrink-0 items-center gap-2">
-          <label htmlFor={`${base}-active`} className="text-xs text-fg-2">{t('Active for this agent')}</label>
+          <label htmlFor={`${base}-active`} className="text-xs text-fg-2">{t('On for this agent')}</label>
           <Switch
             id={`${base}-active`}
             checked={attachment.active}
@@ -261,17 +263,19 @@ export function AttachmentCard({
           <Pencil aria-hidden="true" />
           {t('Edit Server Connection')}
         </Button>
-        <Button
-          type="button"
-          variant="destructive"
-          size="sm"
-          disabled={!canRemove || !!busy}
-          onClick={onDetach}
-          aria-label={t('Remove {1} from this agent', { 1: name })}
-        >
-          {busy === 'detach' ? <Loader2 aria-hidden="true" className="animate-spin" /> : <Unlink aria-hidden="true" />}
-          {t('Remove from Agent')}
-        </Button>
+        {!attachment.implicit && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={disabled}
+            onClick={onResetDefault}
+            aria-label={t('Reset to Default for {1}', { 1: name })}
+          >
+            {busy === 'reset' ? <Loader2 aria-hidden="true" className="animate-spin" /> : <RotateCcw aria-hidden="true" />}
+            {t('Reset to Default')}
+          </Button>
+        )}
       </div>
     </li>
   );
@@ -282,15 +286,10 @@ export function AgentMcpServersView({
   load,
   error,
   view,
-  servers,
   busy = {},
   toolDrafts = {},
-  picked = '',
-  attaching = false,
   announcement = '',
   onRetry,
-  onPick,
-  onAttach,
   onCreate,
   onToggle,
   onToolChoice,
@@ -298,21 +297,15 @@ export function AgentMcpServersView({
   onResetTools,
   onRefresh,
   onEditConnection,
-  onDetach,
+  onResetDefault,
 }: {
   load: AgentMcpLoad;
   error?: string;
   view: AgentMcpView | null;
-  /** Every server from the MCP Server page, for the attach picker. */
-  servers: McpServer[];
   busy?: Record<string, AttachmentBusy>;
   toolDrafts?: Record<string, McpToolGrant>;
-  picked?: string;
-  attaching?: boolean;
   announcement?: string;
   onRetry: () => void;
-  onPick: (serverId: string) => void;
-  onAttach: () => void;
   onCreate: () => void;
   onToggle: (attachment: McpAttachment, active: boolean) => void;
   onToolChoice: (attachment: McpAttachment, choice: McpToolGrant) => void;
@@ -320,10 +313,10 @@ export function AgentMcpServersView({
   onResetTools: (attachment: McpAttachment) => void;
   onRefresh: (attachment: McpAttachment) => void;
   onEditConnection: (attachment: McpAttachment) => void;
-  onDetach: (attachment: McpAttachment) => void;
+  onResetDefault: (attachment: McpAttachment) => void;
 }) {
   const t = useTranslation();
-  const pickerId = `agent-mcp-picker-${useId().replace(/:/g, '')}`;
+  const headingId = `agent-mcp-${useId().replace(/:/g, '')}`;
 
   if (load === 'loading' || (load === 'ready' && !view)) {
     return (
@@ -345,18 +338,17 @@ export function AgentMcpServersView({
 
   const management = view.policy.management_enabled;
   const canChange = management && !view.archived;
-  const attachable = attachableServers(servers, view.attachments);
 
   return (
     <div className="space-y-4">
       <p className="text-sm text-fg-2">
-        {t('MCP servers give this agent more tools. A server you attach here is shared: the same connection serves every agent that uses it.')}
+        {t('Every active MCP server gives its tools to every agent that uses tools. Here you can turn a server off for this agent or choose which of its tools it gets. The server’s connection is shared by all agents.')}
       </p>
       <p role="status" className="sr-only">{announcement}</p>
 
       {view.archived && (
         <Notice tone="neutral" title={t('This agent is archived')}>
-          <p>{t('You can’t attach servers to an archived agent.')}</p>
+          <p>{t('You can’t change the MCP servers of an archived agent.')}</p>
         </Notice>
       )}
       {!view.supports_tools && (
@@ -366,57 +358,29 @@ export function AgentMcpServersView({
       )}
       {view.supports_tools && view.mcp_opt_out && (
         <Notice tone="caution" title={t('MCP tools are off for this agent')}>
-          <p>{t('Its config sets mcp_tools = false, so attached servers have no effect.')}</p>
+          <p>{t('Its config sets mcp_tools = false, so MCP servers have no effect.')}</p>
         </Notice>
       )}
       <PolicyNotice policy={view.policy} />
 
-      <section aria-labelledby={`${pickerId}-heading`} className="space-y-3">
+      <section aria-labelledby={`${headingId}-heading`} className="space-y-3">
         <div className="flex flex-wrap items-end justify-between gap-3">
-          <h2 id={`${pickerId}-heading`} className="text-sm font-semibold text-fg">{t('Attached servers')}</h2>
+          <h2 id={`${headingId}-heading`} className="text-sm font-semibold text-fg">{t('Managed servers')}</h2>
           {canChange && (
-            <div className="flex flex-wrap items-end gap-2">
-              {attachable.length > 0 && (
-                <>
-                  <div>
-                    <label htmlFor={pickerId} className="mb-1 block text-xs text-fg-2">{t('Attach a server')}</label>
-                    <select
-                      id={pickerId}
-                      value={picked}
-                      onChange={(event) => onPick(event.target.value)}
-                      className="h-8 max-w-56 cursor-pointer rounded-lg border border-line-strong bg-field px-2.5 text-sm text-fg"
-                    >
-                      <option value="">{t('Choose a server…')}</option>
-                      {attachable.map((server) => (
-                        <option key={server.id} value={server.id}>
-                          {server.active ? server.name : t('{1} (inactive)', { 1: server.name })}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <Button type="button" variant="outline" disabled={!picked || attaching} onClick={onAttach}>
-                    {attaching ? <Loader2 aria-hidden="true" className="animate-spin" /> : <Link2 aria-hidden="true" />}
-                    {t('Attach')}
-                  </Button>
-                </>
-              )}
-              <Button type="button" onClick={onCreate}>
-                <Plus aria-hidden="true" />
-                {t('New Server')}
-              </Button>
-            </div>
+            <Button type="button" onClick={onCreate}>
+              <Plus aria-hidden="true" />
+              {t('New Server')}
+            </Button>
           )}
         </div>
 
         {view.attachments.length === 0 ? (
           <div className="rounded-xl border border-dashed border-line px-4 py-8 text-center">
             <Plug size={28} aria-hidden="true" className="mx-auto mb-2 text-fg-3" />
-            <p className="text-sm font-medium text-fg-2">{t('No servers attached')}</p>
+            <p className="text-sm font-medium text-fg-2">{t('No MCP servers yet')}</p>
             {canChange && (
               <p className="mt-1 text-xs text-fg-3">
-                {attachable.length
-                  ? t('Attach a server, or add a new one. New attachments are active.')
-                  : t('Add a server to give this agent its tools. New attachments are active.')}
+                {t('Add a server to give your agents its tools. Every agent that uses tools gets it.')}
               </p>
             )}
           </div>
@@ -433,14 +397,13 @@ export function AgentMcpServersView({
                   dirty={!!draft && !sameToolChoice(draft, saved)}
                   busy={busy[attachment.server_id]}
                   canChange={canChange}
-                  canRemove={true}
                   onToggle={(active) => onToggle(attachment, active)}
                   onToolChoice={(choice) => onToolChoice(attachment, choice)}
                   onSaveTools={() => onSaveTools(attachment)}
                   onResetTools={() => onResetTools(attachment)}
                   onRefresh={() => onRefresh(attachment)}
                   onEditConnection={() => onEditConnection(attachment)}
-                  onDetach={() => onDetach(attachment)}
+                  onResetDefault={() => onResetDefault(attachment)}
                 />
               );
             })}
@@ -449,8 +412,8 @@ export function AgentMcpServersView({
       </section>
 
       {view.config_servers.length > 0 && (
-        <section aria-labelledby={`${pickerId}-config`} className="space-y-2">
-          <h2 id={`${pickerId}-config`} className="text-sm font-semibold text-fg">{t('From config.toml')}</h2>
+        <section aria-labelledby={`${headingId}-config`} className="space-y-2">
+          <h2 id={`${headingId}-config`} className="text-sm font-semibold text-fg">{t('From config.toml')}</h2>
           <p className="text-xs text-fg-2">
             {!view.supports_tools
               ? t('No effect: this agent type doesn’t use tools.')
@@ -486,25 +449,36 @@ export function AgentMcpServersView({
   );
 }
 
-/** Attaches a managed server to the agent: active, with all its tools. */
-export function attachExistingServer(agentId: string, serverId: string) {
-  return attachAgentMcpServer(agentId, serverId, { active: true });
+/** Turns a server on or off for one agent. For an implicit entry this saves
+ *  the agent's own settings, which Reset to Default deletes again. */
+export function setServerForAgent(agentId: string, serverId: string, active: boolean) {
+  return updateAgentMcpServer(agentId, serverId, { active });
+}
+
+/** Deletes the agent's own settings for a server. Resolves to false, without
+ *  a request, for an implicit entry: it has none, and the server answers 404. */
+export async function resetServerForAgent(
+  agentId: string,
+  attachment: Pick<McpAttachment, 'server_id' | 'implicit'>,
+): Promise<boolean> {
+  if (attachment.implicit) return false;
+  await resetAgentMcpServer(agentId, attachment.server_id);
+  return true;
 }
 
 /**
- * The agent detail tab for MCP servers: attach, create, choose tools,
- * (de)activate and remove. Every change refetches the agent's view.
+ * The agent detail tab for MCP servers: every managed server with what this
+ * agent gets from it. Turning one off or choosing its tools saves the agent's
+ * own settings; Reset to Default deletes them. Every change refetches the
+ * agent's view.
  */
 export function AgentMcpServersTab({ agentId }: { agentId: string }) {
   const t = useTranslation();
   const [load, setLoad] = useState<AgentMcpLoad>('loading');
   const [error, setError] = useState('');
   const [view, setView] = useState<AgentMcpView | null>(null);
-  const [servers, setServers] = useState<McpServer[]>([]);
   const [busy, setBusy] = useState<Record<string, AttachmentBusy>>({});
   const [toolDrafts, setToolDrafts] = useState<Record<string, McpToolGrant>>({});
-  const [picked, setPicked] = useState('');
-  const [attaching, setAttaching] = useState(false);
   const [announcement, setAnnouncement] = useState('');
   const [dialog, setDialog] = useState<{ open: boolean; server: McpServer | null; attachment: McpAttachment | null }>({
     open: false,
@@ -516,27 +490,26 @@ export function AgentMcpServersTab({ agentId }: { agentId: string }) {
   const reload = useCallback(async (initial = false) => {
     const requested = agentId;
     if (initial) setLoad('loading');
-    const [viewResult, serversResult] = await Promise.allSettled([fetchAgentMcpServers(requested), fetchMcpServers()]);
-    if (current.current !== requested) return;
-    if (viewResult.status === 'rejected') {
+    try {
+      const next = await fetchAgentMcpServers(requested);
+      if (current.current !== requested) return;
+      setView(next);
+      setLoad('ready');
+    } catch (err) {
+      if (current.current !== requested) return;
       if (initial) {
-        setError(apiErrorMessage(viewResult.reason, t));
+        setError(apiErrorMessage(err, t));
         setLoad('error');
       } else {
-        toast.error(t('Couldn’t load this agent’s MCP servers.'), { description: apiErrorMessage(viewResult.reason, t) });
+        toast.error(t('Couldn’t load this agent’s MCP servers.'), { description: apiErrorMessage(err, t) });
       }
-      return;
     }
-    setView(viewResult.value);
-    if (serversResult.status === 'fulfilled') setServers(serversResult.value.servers);
-    setLoad('ready');
   }, [agentId, t]);
 
   useEffect(() => {
     current.current = agentId;
     setView(null);
     setToolDrafts({});
-    setPicked('');
     void reload(true);
     return () => {
       current.current = '';
@@ -573,33 +546,18 @@ export function AgentMcpServersTab({ agentId }: { agentId: string }) {
     }
   };
 
-  const handleAttach = async () => {
-    if (!picked) return;
-    const server = servers.find((item) => item.id === picked);
-    const name = server?.name ?? picked;
-    setAttaching(true);
-    try {
-      await attachExistingServer(agentId, picked);
-      setPicked('');
-      setAnnouncement(t('Attached {1}.', { 1: name }));
-    } catch (err) {
-      toast.error(t('Couldn’t attach {1}', { 1: name }), { description: apiErrorMessage(err, t) });
-    } finally {
-      setAttaching(false);
-      await reload();
-    }
-  };
-
   const handleToggle = (attachment: McpAttachment, active: boolean) =>
     void mutate(
       attachment.server_id,
       'toggle',
-      active ? t('Couldn’t activate {1}', { 1: attachment.server_name }) : t('Couldn’t deactivate {1}', { 1: attachment.server_name }),
+      active
+        ? t('Couldn’t turn on {1} for this agent', { 1: attachment.server_name })
+        : t('Couldn’t turn off {1} for this agent', { 1: attachment.server_name }),
       async () => {
-        await attachAgentMcpServer(agentId, attachment.server_id, { active });
+        await setServerForAgent(agentId, attachment.server_id, active);
         setAnnouncement(
           active
-            ? t('{1} is active for this agent.', { 1: attachment.server_name })
+            ? t('{1} is on for this agent.', { 1: attachment.server_name })
             : t('{1} is off for this agent.', { 1: attachment.server_name }),
         );
       },
@@ -609,7 +567,7 @@ export function AgentMcpServersTab({ agentId }: { agentId: string }) {
     const choice = toolDrafts[attachment.server_id];
     if (!choice) return;
     void mutate(attachment.server_id, 'tools', t('Couldn’t save the tools for {1}', { 1: attachment.server_name }), async () => {
-      await attachAgentMcpServer(agentId, attachment.server_id, { tools: choice });
+      await updateAgentMcpServer(agentId, attachment.server_id, { tools: choice });
       dropDraft(attachment.server_id);
       setAnnouncement(t('Saved the tools for {1}.', { 1: attachment.server_name }));
     });
@@ -625,19 +583,21 @@ export function AgentMcpServersTab({ agentId }: { agentId: string }) {
       );
     });
 
-  const handleDetach = (attachment: McpAttachment) => {
+  const handleResetDefault = (attachment: McpAttachment) => {
+    if (attachment.implicit) return;
     const previous = { active: attachment.active, tools: toolChoiceOf(attachment) };
-    void mutate(attachment.server_id, 'detach', t('Couldn’t remove {1} from this agent', { 1: attachment.server_name }), async () => {
-      await detachAgentMcpServer(agentId, attachment.server_id);
+    const name = attachment.server_name;
+    void mutate(attachment.server_id, 'reset', t('Couldn’t reset {1} for this agent', { 1: name }), async () => {
+      if (!(await resetServerForAgent(agentId, attachment))) return;
       dropDraft(attachment.server_id);
-      setAnnouncement(t('Removed {1} from this agent', { 1: attachment.server_name }));
-      // Removing is undoable: attach it again with the same settings.
-      toast(t('Removed {1} from this agent', { 1: attachment.server_name }), {
+      setAnnouncement(t('{1} uses the default settings again.', { 1: name }));
+      // Resetting is undoable: save the same settings again.
+      toast(t('{1} uses the default settings again.', { 1: name }), {
         action: {
           label: t('Undo'),
           onClick: () =>
-            void mutate(attachment.server_id, 'toggle', t('Couldn’t attach {1}', { 1: attachment.server_name }), () =>
-              attachAgentMcpServer(agentId, attachment.server_id, previous),
+            void mutate(attachment.server_id, 'toggle', t('Couldn’t restore the settings for {1}', { 1: name }), () =>
+              updateAgentMcpServer(agentId, attachment.server_id, previous),
             ),
         },
       });
@@ -645,9 +605,8 @@ export function AgentMcpServersTab({ agentId }: { agentId: string }) {
   };
 
   const handleEditConnection = async (attachment: McpAttachment) => {
-    const known = servers.find((server) => server.id === attachment.server_id);
     try {
-      const server = known ?? (await fetchMcpServer(attachment.server_id));
+      const server = await fetchMcpServer(attachment.server_id);
       setDialog({ open: true, server, attachment });
     } catch (err) {
       toast.error(t('Couldn’t open {1}', { 1: attachment.server_name }), { description: apiErrorMessage(err, t) });
@@ -660,7 +619,7 @@ export function AgentMcpServersTab({ agentId }: { agentId: string }) {
       setAnnouncement(t('Saved {1}', { 1: input.name }));
     } else {
       await createAgentMcpServer(agentId, { server: input, active: true });
-      setAnnouncement(t('Added {1} and attached it to this agent.', { 1: input.name }));
+      setAnnouncement(t('Added {1}. Every agent that uses tools gets it.', { 1: input.name }));
     }
     await reload();
   };
@@ -671,15 +630,10 @@ export function AgentMcpServersTab({ agentId }: { agentId: string }) {
         load={load}
         error={error}
         view={view}
-        servers={servers}
         busy={busy}
         toolDrafts={toolDrafts}
-        picked={picked}
-        attaching={attaching}
         announcement={announcement}
         onRetry={() => void reload(true)}
-        onPick={setPicked}
-        onAttach={() => void handleAttach()}
         onCreate={() => setDialog({ open: true, server: null, attachment: null })}
         onToggle={handleToggle}
         onToolChoice={(attachment, choice) => setToolDrafts((drafts) => ({ ...drafts, [attachment.server_id]: choice }))}
@@ -687,7 +641,7 @@ export function AgentMcpServersTab({ agentId }: { agentId: string }) {
         onResetTools={(attachment) => dropDraft(attachment.server_id)}
         onRefresh={handleRefresh}
         onEditConnection={(attachment) => void handleEditConnection(attachment)}
-        onDetach={handleDetach}
+        onResetDefault={handleResetDefault}
       />
       <McpServerDialog
         open={dialog.open}
@@ -700,9 +654,9 @@ export function AgentMcpServersTab({ agentId }: { agentId: string }) {
         description={
           dialog.server
             ? t('This is the same server for every agent that uses it.')
-            : t('The new server is attached to this agent and appears on the MCP Server page.')
+            : t('Every agent that uses tools gets the new server. It also appears on the MCP Server page.')
         }
-        submitLabel={dialog.server ? t('Save') : t('Add and Attach')}
+        submitLabel={dialog.server ? t('Save') : t('Add Server')}
         onSubmit={handleSubmit}
         onStale={() => void reload()}
       />

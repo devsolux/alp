@@ -1,176 +1,213 @@
-"""Tests for AppleMusicConnector -- local Music.app via AppleScript.
+"""Tests for AppleMusicConnector -- local Music.app via JXA.
 
-All tests mock ``subprocess.run`` so no actual Music.app interaction is needed.
+``_music_api`` is replaced by a fake, so no Music.app interaction is needed.
+The library script returns one array per track property.
 """
 
 from __future__ import annotations
 
 import json
-from datetime import datetime
-from unittest.mock import MagicMock, patch
+from datetime import UTC, datetime
 
 import pytest
 
+from alp.connectors import _apple, _local_access
+from alp.connectors import apple_music as module
 from alp.connectors._stubs import Document
+from alp.connectors.apple_music import AppleMusicConnector
 from alp.core.registry import ConnectorRegistry
-
-# ---------------------------------------------------------------------------
-# Sample AppleScript output
-# ---------------------------------------------------------------------------
-
-_SAMPLE_OUTPUT = (
-    "Bohemian Rhapsody|||Queen|||A Night at the Opera|||354.0|||Rock|||42|||"
-    "Saturday, March 15, 2026 at 2:30:00 PM\n"
-    "Blinding Lights|||The Weeknd|||After Hours|||200.0|||Pop|||18|||never\n"
+from tests.connectors.apple_fakes import (
+    FakeScripts,
+    fresh_opt_in,
+    new_york_zone,
+    raises_apple_error,
+    refuse_subprocess,
+    run_tool,
+    tool_flags,
 )
 
 
-# ---------------------------------------------------------------------------
-# Fixtures
-# ---------------------------------------------------------------------------
+@pytest.fixture
+def new_york_time(monkeypatch):
+    yield from new_york_zone(monkeypatch)
 
 
-@pytest.fixture()
-def connector():
-    """Return a fresh AppleMusicConnector."""
-    from alp.connectors.apple_music import AppleMusicConnector
-
-    return AppleMusicConnector()
+@pytest.fixture
+def no_osascript(monkeypatch):
+    refuse_subprocess(monkeypatch)
 
 
-# ---------------------------------------------------------------------------
-# Test 1 -- registry
-# ---------------------------------------------------------------------------
+@pytest.fixture(autouse=True)
+def _not_connected():
+    yield from fresh_opt_in("apple_music")
+
+
+_LIBRARY = {
+    "name": ["Bohemian Rhapsody", "Blinding Lights"],
+    "artist": ["Queen", "The Weeknd"],
+    "album": ["A Night at the Opera", "After Hours"],
+    "duration": [354.0, 200.0],
+    "genre": ["Rock", "Pop"],
+    "played_count": [42, 18],
+    "played_date": ["2026-03-15T14:30:00.000Z", None],
+}
+
+
+@pytest.fixture
+def library(monkeypatch):
+    fake = FakeScripts({"library": _LIBRARY})
+    monkeypatch.setattr(module, "_music_api", fake)
+    return fake
 
 
 def test_apple_music_registered():
     """AppleMusicConnector is discoverable via ConnectorRegistry."""
-    from alp.connectors.apple_music import AppleMusicConnector
-
     ConnectorRegistry.register_value("apple_music", AppleMusicConnector)
-    assert ConnectorRegistry.contains("apple_music")
     cls = ConnectorRegistry.get("apple_music")
     assert cls.connector_id == "apple_music"
     assert cls.display_name == "Apple Music"
     assert cls.auth_type == "local"
 
 
-# ---------------------------------------------------------------------------
-# Test 2 -- is_connected on macOS (happy path)
-# ---------------------------------------------------------------------------
+def test_is_connected_runs_no_script(no_osascript, monkeypatch):
+    """Regression: is_connected() ran osascript (up to 10 s) on every call."""
+    monkeypatch.setattr(_apple, "is_macos", lambda: True)
+    monkeypatch.setattr(_apple, "app_installed", lambda name: name == "Music")
+    assert AppleMusicConnector().is_connected() is False  # never connected
+    _local_access.grant("apple_music")
+    assert AppleMusicConnector().is_connected() is True
+    monkeypatch.setattr(_apple, "is_macos", lambda: False)
+    assert AppleMusicConnector().is_connected() is False
 
 
-def test_is_connected_on_macos(connector):
-    """is_connected() returns True on macOS when Music.app responds."""
-    mock_result = MagicMock()
-    mock_result.returncode = 0
-    mock_result.stdout = "Library"
-
-    with (
-        patch("alp.connectors.apple_music.sys") as mock_sys,
-        patch("alp.connectors.apple_music.subprocess") as mock_subprocess,
-    ):
-        mock_sys.platform = "darwin"
-        mock_subprocess.run.return_value = mock_result
-        mock_subprocess.TimeoutExpired = TimeoutError
-        assert connector.is_connected() is True
-
-
-# ---------------------------------------------------------------------------
-# Test 3 -- is_connected on Linux
-# ---------------------------------------------------------------------------
-
-
-def test_is_connected_on_linux(connector):
-    """is_connected() returns False on non-macOS platforms."""
-    with patch("alp.connectors.apple_music.sys") as mock_sys:
-        mock_sys.platform = "linux"
-        assert connector.is_connected() is False
-
-
-# ---------------------------------------------------------------------------
-# Test 4 -- sync yields Documents
-# ---------------------------------------------------------------------------
-
-
-def test_sync_yields_tracks(connector):
-    """sync() parses AppleScript output and yields correct Documents."""
-    mock_result = MagicMock()
-    mock_result.returncode = 0
-    mock_result.stdout = _SAMPLE_OUTPUT
-
-    with patch(
-        "alp.connectors.apple_music._run_osascript",
-        return_value=_SAMPLE_OUTPUT,
-    ):
-        docs: list[Document] = list(connector.sync())
+def test_sync_yields_tracks(library):
+    docs: list[Document] = list(AppleMusicConnector().sync())
 
     assert len(docs) == 2
-    assert all(isinstance(d, Document) for d in docs)
-    assert all(d.source == "apple_music" for d in docs)
-    assert all(d.doc_type == "track" for d in docs)
-
-    # First track
-    assert docs[0].author == "Queen"
-    assert "Bohemian Rhapsody" in docs[0].title
-    content0 = json.loads(docs[0].content)
-    assert content0["album"] == "A Night at the Opera"
-    assert content0["play_count"] == 42
-    assert docs[0].metadata["genre"] == "Rock"
-    assert docs[0].metadata["duration_s"] == 354.0
-
-    # Second track
-    assert docs[1].author == "The Weeknd"
-    assert "Blinding Lights" in docs[1].title
-    content1 = json.loads(docs[1].content)
-    assert content1["genre"] == "Pop"
-    assert docs[1].metadata["play_count"] == 18
-
-
-# ---------------------------------------------------------------------------
-# Test 5 -- sync with since filter
-# ---------------------------------------------------------------------------
+    assert all(d.source == "apple_music" and d.doc_type == "track" for d in docs)
+    queen, weeknd = docs
+    assert queen.author == "Queen"
+    assert "Bohemian Rhapsody" in queen.title
+    content = json.loads(queen.content)
+    assert content["album"] == "A Night at the Opera"
+    assert content["play_count"] == 42
+    assert content["played_date"] == "2026-03-15T14:30:00+00:00"
+    assert queen.timestamp == datetime(2026, 3, 15, 14, 30, tzinfo=UTC)
+    assert queen.metadata == {
+        "album": "A Night at the Opera",
+        "duration_s": 354.0,
+        "genre": "Rock",
+        "play_count": 42,
+    }
+    assert json.loads(weeknd.content)["played_date"] == "never"
+    assert weeknd.timestamp.tzinfo is not None
+    # doc_id stays the hash of name and artist.
+    assert queen.doc_id == module._track_doc_id("Bohemian Rhapsody", "Queen")
 
 
-def test_sync_filters_by_since(connector):
-    """sync(since=...) skips tracks with played_date before the threshold."""
-    with patch(
-        "alp.connectors.apple_music._run_osascript",
-        return_value=_SAMPLE_OUTPUT,
-    ):
-        # The first track was played 2026-03-15; filter after that
-        docs = list(connector.sync(since=datetime(2026, 3, 16)))
-
-    # Only tracks with played_date > since are included.
-    # "Blinding Lights" has played_date "never" so since filter is not applied
-    # (since filter only applies when played_date is not None).
-    # "Bohemian Rhapsody" was played 2026-03-15 which is <= 2026-03-16, so skipped.
-    assert len(docs) == 1
-    assert "Blinding Lights" in docs[0].title
+def test_sync_since_aware_and_naive(library, new_york_time):
+    """Tracks played before since are skipped; never-played ones stay."""
+    after = list(AppleMusicConnector().sync(since=datetime(2026, 3, 16, tzinfo=UTC)))
+    assert [d.author for d in after] == ["The Weeknd"]
+    # 10:29 New York time is 14:29 UTC (DST), just before the play.
+    naive = list(AppleMusicConnector().sync(since=datetime(2026, 3, 15, 10, 29)))
+    assert [d.author for d in naive] == ["Queen", "The Weeknd"]
+    naive = list(AppleMusicConnector().sync(since=datetime(2026, 3, 15, 10, 31)))
+    assert [d.author for d in naive] == ["The Weeknd"]
 
 
-# ---------------------------------------------------------------------------
-# Test 6 -- sync handles Music.app failure gracefully
-# ---------------------------------------------------------------------------
-
-
-def test_sync_handles_failure(connector):
-    """sync() returns empty when AppleScript fails."""
-    with patch(
-        "alp.connectors.apple_music._run_osascript",
-        return_value=None,
-    ):
-        docs = list(connector.sync())
-
-    assert len(docs) == 0
+def test_sync_raises_when_music_is_not_running(monkeypatch):
+    """Regression: a failed read was an empty sync instead of an error."""
+    fake = FakeScripts(
+        {"library": raises_apple_error("Music is not running. Open the Music app.")}
+    )
+    monkeypatch.setattr(module, "_music_api", fake)
+    connector = AppleMusicConnector()
+    with pytest.raises(_apple.AppleError, match="not running"):
+        list(connector.sync())
     assert connector.sync_status().state == "error"
 
 
-# ---------------------------------------------------------------------------
-# Test 7 -- disconnect is a no-op
-# ---------------------------------------------------------------------------
+def test_library_is_found_by_kind_not_name():
+    """Regression: playlist "Library" is "Mediathek" on a German Mac."""
+    script = module.ALL_SCRIPTS["library"]
+    assert '"Library"' not in script
+    assert 'kind() === "library"' in script
 
 
-def test_disconnect_is_noop(connector):
-    """disconnect() does nothing (local connector)."""
-    connector.disconnect()  # should not raise
+def test_disconnect_forgets_the_opt_in():
+    _local_access.grant("apple_music")
+    AppleMusicConnector().disconnect()
+    assert _local_access.granted("apple_music") is False
+    AppleMusicConnector().disconnect()  # idempotent
+
+
+def test_tool_names_and_write_flags():
+    assert tool_flags(AppleMusicConnector()) == {
+        "apple_music_search": False,
+        "apple_music_now_playing": False,
+        "apple_music_play": True,
+        "apple_music_pause": True,
+    }
+
+
+def test_search_and_now_playing(monkeypatch):
+    playing = {
+        "running": True,
+        "state": "playing",
+        "track": {"database_id": 7, "name": "Blinding Lights", "artist": "The Weeknd"},
+        "position": 12.5,
+    }
+    fake = FakeScripts(
+        {
+            "search": {
+                "count": 1,
+                "tracks": [{"database_id": 7, "name": "Blinding Lights"}],
+            },
+            "now_playing": playing,
+        }
+    )
+    monkeypatch.setattr(module, "_music_api", fake)
+    connector = AppleMusicConnector()
+    ok, content = run_tool(connector, "apple_music_search", query="weeknd", limit=999)
+    assert ok and content["tracks"][0]["database_id"] == 7
+    assert fake.payloads("search") == [{"query": "weeknd", "limit": 100}]
+    ok, content = run_tool(connector, "apple_music_now_playing")
+    assert ok and content == playing
+
+    fake.answers["now_playing"] = {"running": False}
+    ok, content = run_tool(connector, "apple_music_now_playing")
+    assert content == {"running": False, "state": "not running"}
+
+
+def test_play_and_pause(monkeypatch):
+    fake = FakeScripts(
+        {
+            "play": {"running": True, "state": "playing"},
+            "pause": {"running": True, "state": "paused"},
+        }
+    )
+    monkeypatch.setattr(module, "_music_api", fake)
+    connector = AppleMusicConnector()
+    assert run_tool(connector, "apple_music_play", database_id=7)[0]
+    assert run_tool(connector, "apple_music_play", query="queen")[0]
+    assert run_tool(connector, "apple_music_play")[0]
+    assert fake.payloads("play") == [{"database_id": 7}, {"query": "queen"}, {}]
+    ok, content = run_tool(connector, "apple_music_pause")
+    assert ok and content["state"] == "paused"
+
+
+@pytest.mark.parametrize(
+    "params, message",
+    [
+        ({"database_id": -1}, "positive"),
+        ({"database_id": "7"}, "integer"),
+        ({"database_id": 7, "query": "x"}, "not both"),
+    ],
+)
+def test_play_rejects_bad_arguments(monkeypatch, params, message):
+    fake = FakeScripts({"play": {}})
+    monkeypatch.setattr(module, "_music_api", fake)
+    ok, content = run_tool(AppleMusicConnector(), "apple_music_play", **params)
+    assert not ok and message in content
+    assert fake.payloads("play") == []

@@ -27,6 +27,8 @@ export interface CachedConnector {
   connected: boolean;
   chunks: number;
   auth_type: string;
+  /** False for a tools-only connector: it has no sync. */
+  syncs: boolean;
 }
 
 export interface AgentEvent {
@@ -352,7 +354,7 @@ interface AppState {
   composerFocusRequest: number;
   requestComposerFocus: () => void;
 
-  // Data sources (cached between visits to avoid empty-state flicker)
+  // Connectors (cached between visits to avoid empty-state flicker)
   cachedConnectors: CachedConnector[] | null;
   setCachedConnectors: (list: CachedConnector[] | null) => void;
 

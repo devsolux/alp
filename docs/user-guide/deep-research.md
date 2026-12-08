@@ -113,7 +113,7 @@ alp ask "List all action items from the meeting notes in ~/Documents/meetings/"
 alp ask "Compare our internal benchmarks with the latest published results"
 ```
 
-## Indexing Different Data Sources
+## Indexing Different Connectors
 
 ### Local files and directories
 
