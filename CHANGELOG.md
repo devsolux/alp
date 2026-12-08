@@ -161,7 +161,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
-- The default skill index (`[skills] index_repo`) is `https://github.com/devsolux/skills.git`.
 - The default `timezone` of `[digest]` and `[proactive]`, and the one `alp init` writes, is
   `Europe/Berlin` (was `America/Los_Angeles`). Set it to your own zone if you rely on the
   default.
@@ -341,6 +340,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Removed
 
+- **Breaking:** the `[skills]` keys `index_repo`, `index_dir` and `sandbox_dangerous`. Nothing
+  read them: skills come from `[[skills.sources]]`, and the check for dangerous capabilities
+  always runs. The skill index module (`alp.skills.index`) and the `indexed` trust tier, which
+  only that index could grant, are gone too. Upgrade: delete the three keys from
+  `config.toml` (ALP warns about keys it doesn't know).
 - `GET /v1/memory/config`. Upgrade: read the memory context settings from `GET /v1/settings`
   and the backend from `GET /v1/memory/stats`, which answers `503` with the cause when memory
   can't start.
@@ -366,6 +370,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Importing a skill translates Claude Code tool names only into tools ALP has: `Edit` and
+  `MultiEdit` become `apply_patch`, `Glob` and `Grep` become `shell_exec`, and `WebFetch`
+  becomes `http_request` (it was `web_search`). `Task` and `NotebookEdit` stay as written and
+  show up in the skill's `missing_tools`. They used to become `file_edit`, `file_glob`,
+  `file_grep`, `delegate_agent` and `notebook_edit`, which don't exist.
+- A skill whose folder holds more than its definition (`references/`, `scripts/`, `assets/`)
+  names that folder when it runs, so the agent can open the files its instructions link to.
+- `alp skill sync` says why it skipped a skill, not only when the skill needs
+  `--yes-dangerous`.
 - A Google source whose refresh token Google refuses now asks you to disconnect it and
   connect it again, like the other OAuth sources, instead of failing with "Google token
   refresh failed". Google Contacts no longer finishes an empty sync without a stored token.
@@ -542,6 +555,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Security
 
+- **Breaking:** the install check for dangerous skill capabilities looked for
+  `shell:execute`, `network:listen` and `filesystem:write`, labels no ALP tool uses, so a
+  skill asking for `code:execute` or `file:write` installed without confirmation. Installing
+  an unreviewed skill that asks for `code:execute`, `file:write` or `system:admin` now needs
+  `--yes-dangerous`, and a skill that names a capability ALP doesn't define is refused.
+  Upgrade: change `required_capabilities` in your own skills to ALP's labels (see
+  [Skills](docs/user-guide/skills.md#capability-enforcement)).
 - The desktop webview may now save five more fixed keychain entries, the optional keys of the
   OpenAI-compatible servers: `LMSTUDIO_API_KEY`, `VLLM_API_KEY`, `SGLANG_API_KEY`,
   `LLAMACPP_API_KEY` and `MLX_API_KEY`. `set_server_host` accepts only those five engines and

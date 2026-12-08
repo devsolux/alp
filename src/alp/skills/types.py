@@ -33,6 +33,7 @@ class SkillManifest:
     user_invocable: bool = True
     disable_model_invocation: bool = False
     markdown_content: str = ""  # loaded from SKILL.md
+    skill_dir: str = ""  # absolute folder of a skill package; empty for flat TOML
 
     def manifest_bytes(self) -> bytes:
         """Serialize the manifest (excluding signature) for signing/verification."""

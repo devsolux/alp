@@ -229,6 +229,8 @@ def load_skill_directory(path: str | Path) -> SkillManifest:
         # Only markdown present
         manifest = load_skill_markdown(md_path)
 
+    manifest.skill_dir = str(path.expanduser().resolve())
+
     # Promote .source file's source field into manifest.metadata.alp.source
     source_data = _read_source_metadata(path)
     if source_data:

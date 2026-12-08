@@ -284,21 +284,24 @@ class TestDangerousCapabilityGate:
             commit="abc123",
         )
 
-    def test_refuses_unreviewed_dangerous_skill(self, tmp_path: Path):
+    @pytest.mark.parametrize(
+        "capability", ["code:execute", "file:write", "system:admin"]
+    )
+    def test_refuses_unreviewed_dangerous_skill(self, tmp_path: Path, capability):
         importer = self._make_importer(tmp_path)
-        resolved = self._make_resolved_with_caps(tmp_path, ["shell:execute"])
+        resolved = self._make_resolved_with_caps(tmp_path, [capability])
         result = importer.import_skill(resolved)
 
         assert not result.success
         assert result.requires_confirmation
-        assert result.dangerous_capabilities == ["shell:execute"]
+        assert result.dangerous_capabilities == [capability]
         assert any("dangerous" in w.lower() for w in result.warnings)
         # Nothing may be written to disk on refusal
         assert not (tmp_path / "skills" / "hermes" / "my-skill").exists()
 
     def test_confirm_dangerous_installs_and_records_tier(self, tmp_path: Path):
         importer = self._make_importer(tmp_path)
-        resolved = self._make_resolved_with_caps(tmp_path, ["shell:execute"])
+        resolved = self._make_resolved_with_caps(tmp_path, ["code:execute"])
         result = importer.import_skill(resolved, confirm_dangerous=True)
 
         assert result.success
@@ -306,7 +309,21 @@ class TestDangerousCapabilityGate:
         assert any("confirmed by caller" in w for w in result.warnings)
         content = (tmp_path / "skills" / "hermes" / "my-skill" / ".source").read_text()
         assert 'trust_tier = "unreviewed"' in content
-        assert 'dangerous_capabilities = ["shell:execute"]' in content
+        assert 'dangerous_capabilities = ["code:execute"]' in content
+
+    @pytest.mark.parametrize(
+        "capability", ["shell:execute", "filesystem:write", "network:listen"]
+    )
+    def test_refuses_unknown_capabilities(self, tmp_path: Path, capability):
+        """Regression: labels ALP doesn't define slipped past the danger gate."""
+        importer = self._make_importer(tmp_path)
+        resolved = self._make_resolved_with_caps(tmp_path, [capability])
+        result = importer.import_skill(resolved, confirm_dangerous=True)
+
+        assert not result.success
+        assert not result.requires_confirmation
+        assert any("unknown capabilities" in w for w in result.warnings)
+        assert not (tmp_path / "skills" / "hermes" / "my-skill").exists()
 
     def test_benign_capabilities_need_no_confirmation(self, tmp_path: Path):
         importer = self._make_importer(tmp_path)

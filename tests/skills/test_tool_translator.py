@@ -3,9 +3,24 @@
 from __future__ import annotations
 
 from alp.skills.tool_translator import TOOL_TRANSLATION, ToolTranslator
+from tests.tools.test_tool_registration import EXPECTED_TOOLS
 
 
 class TestTranslationTable:
+    def test_every_target_is_a_builtin_tool(self):
+        """Regression: Edit, Glob, Grep, Task and NotebookEdit mapped to tools
+        ALP doesn't have."""
+        assert set(TOOL_TRANSLATION.values()) <= EXPECTED_TOOLS
+
+    def test_tools_without_alp_equivalent_are_reported(self):
+        body = "Track progress with TodoWrite and run cells with NotebookEdit."
+        new_body, untranslated = ToolTranslator().translate_markdown(body)
+        assert new_body == body
+        assert untranslated == ["TodoWrite", "NotebookEdit"]
+
+    def test_webfetch_translates_to_http_request(self):
+        assert TOOL_TRANSLATION["WebFetch"] == "http_request"
+
     def test_bash_translates_to_shell_exec(self):
         assert TOOL_TRANSLATION["Bash"] == "shell_exec"
 

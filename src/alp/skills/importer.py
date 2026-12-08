@@ -26,9 +26,11 @@ import yaml
 from alp.core.paths import get_config_dir
 from alp.skills.parser import SkillParser
 from alp.skills.security import (
+    KNOWN_CAPABILITIES,
     TrustTier,
     classify_trust_tier,
     has_dangerous_capabilities,
+    unknown_capabilities,
 )
 from alp.skills.sources.base import ResolvedSkill
 from alp.skills.tool_translator import ToolTranslator
@@ -112,16 +114,21 @@ class SkillImporter:
             result.warnings.append(f"Parse error: {exc}")
             return result
 
-        # 1a. Classify trust and check for dangerous capabilities *before*
-        # writing anything to disk. Everything the importer handles comes from
-        # an external source (github/hermes/openclaw), so the BUNDLED and
-        # WORKSPACE tiers never apply here, and no resolver verifies index
-        # membership yet — a signature alone still classifies as UNREVIEWED.
-        # Community skills get no special treatment just because they came
-        # from a named source.
-        result.trust_tier = classify_trust_tier(
-            has_signature=bool(manifest.signature),
-        )
+        # 1a. Classify trust and check capabilities *before* writing anything
+        # to disk. Everything the importer handles comes from an external
+        # source (github/hermes/openclaw), so the BUNDLED and WORKSPACE tiers
+        # never apply here. Community skills get no special treatment just
+        # because they came from a named source.
+        result.trust_tier = classify_trust_tier()
+        unknown = unknown_capabilities(manifest)
+        if unknown:
+            # An unknown label would slip past the dangerous-capability gate.
+            result.success = False
+            result.warnings.append(
+                f"Refusing to install: unknown capabilities {unknown}. "
+                f"ALP's capabilities are {sorted(KNOWN_CAPABILITIES)}."
+            )
+            return result
         result.dangerous_capabilities = has_dangerous_capabilities(manifest)
 
         if result.dangerous_capabilities and result.trust_tier == TrustTier.UNREVIEWED:
@@ -139,8 +146,8 @@ class SkillImporter:
             result.warnings.append(
                 "Installed with dangerous capabilities "
                 f"{result.dangerous_capabilities} — confirmed by caller. "
-                "This skill can run shell commands, open network listeners, "
-                "and/or write to the filesystem."
+                "This skill can run code, write files and/or administer the "
+                "system."
             )
 
         # 2. Validate copied resources and translate tool references

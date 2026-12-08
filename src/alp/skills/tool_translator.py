@@ -5,8 +5,9 @@ Code's standard tool names (Bash, Read, Write, etc.).  ALP uses
 different names (shell_exec, file_read, file_write).  This module translates
 those references in skill markdown bodies and ``allowed-tools`` fields.
 
-The translation table is small (~10 entries) covering Claude Code's standard
-tools and grows as we encounter new vendor tools.
+The table covers Claude Code's standard tools. Every target is a built-in ALP
+tool; a tool with no ALP equivalent (Task, NotebookEdit, TodoWrite) stays
+untranslated, so the import reports it in ``missing_tools``.
 """
 
 from __future__ import annotations
@@ -21,13 +22,13 @@ TOOL_TRANSLATION: dict[str, str] = {
     "Bash": "shell_exec",
     "Read": "file_read",
     "Write": "file_write",
-    "Edit": "file_edit",
-    "Glob": "file_glob",
-    "Grep": "file_grep",
-    "WebFetch": "web_search",
+    "Edit": "apply_patch",
+    "MultiEdit": "apply_patch",
+    # ALP has no file-search tool; searches run through the shell (rg, find).
+    "Glob": "shell_exec",
+    "Grep": "shell_exec",
+    "WebFetch": "http_request",
     "WebSearch": "web_search",
-    "Task": "delegate_agent",
-    "NotebookEdit": "notebook_edit",
 }
 
 

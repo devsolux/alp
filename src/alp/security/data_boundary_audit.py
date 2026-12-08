@@ -173,7 +173,6 @@ LOCAL_STORE_CANDIDATES: tuple[tuple[str, str, str, Status], ...] = (
     ("agents-db", "Agent manager database", "agents.db", "warn"),
     ("optimize-db", "Optimization database", "optimize.db", "warn"),
     ("scheduler-db", "Scheduler database", "scheduler.db", "warn"),
-    ("skill-index", "Skill index directory", "skill-index", "info"),
     ("vault-key", "Vault encryption key", ".vault_key", "warn"),
     ("embeddings-store", "Embeddings store", "embeddings", "warn"),
     ("soul-file", "SOUL memory file", "SOUL.md", "warn"),
@@ -192,7 +191,6 @@ _CONFIG_STORE_PATHS: tuple[tuple[str, str, str, Status], ...] = (
     ("optimize-db", "Optimization database", "optimize.db_path", "warn"),
     ("vault-key", "Vault encryption key", "security.vault_key_path", "warn"),
     ("scheduler-db", "Scheduler database", "scheduler.db_path", "warn"),
-    ("skill-index", "Skill index directory", "skills.index_dir", "info"),
 )
 
 PERSONAL_DIGEST_SOURCES = {

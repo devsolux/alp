@@ -273,7 +273,7 @@ def _sync_resolver(resolver, console: Console) -> None:
     default=False,
     help=(
         "Confirm installing an unreviewed skill that requests dangerous "
-        "capabilities (shell/network-listen/filesystem-write)."
+        "capabilities (code:execute, file:write, system:admin)."
     ),
 )
 def install(query: str, with_scripts: bool, force: bool, url: str, yes_dangerous: bool):
@@ -358,7 +358,7 @@ def install(query: str, with_scripts: bool, force: bool, url: str, yes_dangerous
     default=False,
     help=(
         "Confirm installing unreviewed skills that request dangerous "
-        "capabilities (shell/network-listen/filesystem-write)."
+        "capabilities (code:execute, file:write, system:admin)."
     ),
 )
 def sync(
@@ -448,6 +448,12 @@ def sync(
                     f"  [yellow]Skipped {resolved.name}: requests dangerous "
                     f"capabilities {r.dangerous_capabilities} "
                     "(re-run with --yes-dangerous to install)[/yellow]"
+                )
+            elif not r.success:
+                reason = "; ".join(r.warnings) or "unknown error"
+                console.print(
+                    f"  [yellow]Skipped {escape(resolved.name)}: "
+                    f"{escape(reason)}[/yellow]"
                 )
         console.print(f"  Imported {installed_count}/{len(skills_to_import)} skills")
         total_installed += installed_count

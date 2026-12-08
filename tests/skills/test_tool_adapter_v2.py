@@ -200,3 +200,55 @@ class TestMarkdownReturn:
         # Should not raise
         skill_tool = SkillTool(manifest, _make_executor(), skill_manager=None)
         assert skill_tool.tool_id == "skill_mgr_skill"
+
+
+def _write_skill(folder, *extra_files):
+    folder.mkdir(parents=True)
+    (folder / "SKILL.md").write_text(
+        "---\nname: helper\ndescription: Helps.\n---\n\nSee references/guide.md.\n"
+    )
+    (folder / ".source").write_text('source = "github:helper"\n')
+    for relative in extra_files:
+        path = folder / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("details")
+
+
+class TestSkillFolderNote:
+    """Regression: the agent got relative references/ links but no folder."""
+
+    def test_loaded_skill_records_its_folder(self, tmp_path):
+        from alp.skills.loader import load_skill_directory
+
+        _write_skill(tmp_path / "helper")
+        manifest = load_skill_directory(tmp_path / "helper")
+        assert manifest.skill_dir == str((tmp_path / "helper").resolve())
+
+    def test_folder_with_supporting_files_is_named(self, tmp_path):
+        from alp.skills.loader import load_skill_directory
+
+        folder = tmp_path / "helper"
+        _write_skill(folder, "references/guide.md")
+        result = SkillTool(load_skill_directory(folder), _make_executor()).execute()
+
+        assert result.success
+        note, _, body = result.content.partition("\n\n")
+        assert note.startswith(f"Skill folder: {folder.resolve()}\n")
+        assert "file_read" in note
+        assert body.strip() == "See references/guide.md."
+
+    def test_folder_without_supporting_files_is_not_named(self, tmp_path):
+        from alp.skills.loader import load_skill_directory
+
+        _write_skill(tmp_path / "helper")
+        manifest = load_skill_directory(tmp_path / "helper")
+        result = SkillTool(manifest, _make_executor()).execute()
+        assert result.content.strip() == "See references/guide.md."
+
+    def test_missing_folder_is_not_named(self, tmp_path):
+        manifest = SkillManifest(
+            name="gone",
+            markdown_content="Body.",
+            skill_dir=str(tmp_path / "removed"),
+        )
+        assert SkillTool(manifest, _make_executor()).execute().content == "Body."

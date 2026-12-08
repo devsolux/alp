@@ -55,7 +55,7 @@ The `.source` file records provenance:
 cat ~/.alp/skills/hermes/llm-wiki/.source
 ```
 
-This shows the source (`hermes:llm-wiki`), the git commit it was imported from, which tool names were translated (e.g., `Edit→file_edit`), and the install timestamp.
+This shows the source (`hermes:llm-wiki`), the git commit it was imported from, which tool names were translated (e.g., `Edit→apply_patch`), and the install timestamp.
 
 ## Step 3: Use Skills with an Agent
 

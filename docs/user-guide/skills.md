@@ -125,6 +125,8 @@ The YAML frontmatter follows the [agentskills.io](https://agentskills.io/specifi
 | `SKILL.md` only | Return the markdown instructions — agent follows them in subsequent turns |
 | Both | Execute pipeline steps AND return the markdown guidance alongside results |
 
+When the skill's folder holds more than its definition (`references/`, `scripts/`, `assets/`), the instructions start with the folder's absolute path, so the agent can open linked files with `file_read`. If you restrict file access with `[security] allowed_dirs`, include your `skills_dir` there.
+
 ## Installing Skills
 
 ### From Hermes Agent
@@ -321,21 +323,23 @@ Results are written to `~/.alp/results/skill-benchmark/pinchbench-skills-eval-{d
 | Tier | Source | Verification | Runtime |
 |------|--------|-------------|---------|
 | **Bundled** | Ships with ALP | Implicit trust | Full access within declared capabilities |
-| **Indexed** | In official skill index, signed | SHA256 + Ed25519 | Capability-gated |
 | **Unreviewed** | Arbitrary GitHub URL | SHA256 only | Capability-gated + sandbox warning |
 | **Workspace** | Local `./skills/` directory | None (user code) | Trusted |
 
 ### Capability Enforcement
 
-Skills declare required capabilities. At runtime, the SkillExecutor checks that each tool call falls within the skill's declared capabilities:
+Skills declare the capabilities they need in `required_capabilities`, using ALP's labels. At runtime, the SkillExecutor checks that each tool call falls within the skill's declared capabilities:
 
+- `file:read` / `file:write` — file access
 - `network:fetch` — outbound HTTP requests
-- `filesystem:read` / `filesystem:write` — file access
-- `shell:execute` — run shell commands (dangerous)
+- `code:execute` — run code or shell commands
 - `memory:read` / `memory:write` — memory backend access
-- `engine:inference` — LLM calls
+- `channel:send` — send messages through a channel
+- `tool:invoke` — call other tools
+- `schedule:create` — create scheduled tasks
+- `system:admin` — change system settings
 
-Skills declaring dangerous capabilities (`shell:execute`, `network:listen`, `filesystem:write`) trigger install-time warnings and sandbox recommendations.
+Installing an unreviewed skill that asks for `code:execute`, `file:write` or `system:admin` needs `--yes-dangerous`. ALP refuses to install a skill that names any other label.
 
 ### Scripts
 
@@ -374,7 +378,6 @@ active = "*"                      # which skills to activate ("*" = all)
 auto_discover = true              # scan skills_dir on startup
 auto_sync = false                 # pull from configured sources on startup
 max_depth = 5                     # max sub-skill nesting depth
-sandbox_dangerous = true          # warn about dangerous capabilities
 ```
 
 ### `[[skills.sources]]` Section
@@ -418,7 +421,7 @@ When the same skill name exists in multiple locations, closest scope wins:
 | `alp skill sources` | List configured skill sources |
 | `alp skill update` | Pull latest from configured sources |
 | `alp skill remove <name>` | Remove an installed skill |
-| `alp skill search <query>` | Search the skill index |
+| `alp skill search <query>` | Search configured skill sources |
 | `alp skill discover [--dry-run]` | Mine traces for recurring tool patterns |
 | `alp skill show-overlay <name>` | Inspect optimization output for a skill |
 | `alp optimize skills [--policy dspy\|gepa]` | Optimize skill descriptions + few-shot examples |

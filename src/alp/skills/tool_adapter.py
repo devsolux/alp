@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from pathlib import Path
 from typing import Any
 
 from alp.core.types import ToolResult
@@ -11,6 +12,7 @@ from alp.skills.types import SkillManifest
 from alp.tools._stubs import BaseTool, ToolSpec
 
 _PLACEHOLDER_RE = re.compile(r"\{(\w+)\}")
+_SKILL_DEFINITION_FILES = frozenset({"SKILL.md", "skill.md", "skill.toml"})
 
 
 class SkillTool(BaseTool):
@@ -119,6 +121,32 @@ class SkillTool(BaseTool):
             "steps": steps_run,
         }
 
+    def _folder_note(self) -> str:
+        """Tell the agent where the skill's supporting files are.
+
+        A SKILL.md links its files relative to its own folder (references/,
+        scripts/, assets/), but the agent only sees the text, so name the
+        folder whenever it holds anything besides the skill definition.
+        """
+        if not self._manifest.skill_dir:
+            return ""
+        folder = Path(self._manifest.skill_dir)
+        try:
+            has_files = any(
+                not entry.name.startswith(".")
+                and entry.name not in _SKILL_DEFINITION_FILES
+                for entry in folder.iterdir()
+            )
+        except OSError:
+            return ""
+        if not has_files:
+            return ""
+        return (
+            f"Skill folder: {folder}\n"
+            "Relative paths in these instructions, such as references/ and "
+            "scripts/, are inside this folder. Read those files with file_read."
+        )
+
     # ------------------------------------------------------------------
     # BaseTool interface
     # ------------------------------------------------------------------
@@ -181,6 +209,7 @@ class SkillTool(BaseTool):
 
         # Append markdown content if present (hybrid or instruction-only)
         if self._manifest.markdown_content:
+            content_parts.append(self._folder_note())
             content_parts.append(self._manifest.markdown_content)
 
         combined = "\n\n".join(filter(None, content_parts))

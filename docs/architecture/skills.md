@@ -213,7 +213,6 @@ src/alp/skills/
 ├── overlay.py            # Optimization sidecar storage
 ├── dependency.py         # Graph validation
 ├── security.py           # Trust tiers, capability validation
-├── index.py              # Git-backed skill index
 └── sources/
     ├── base.py            # SourceResolver ABC
     ├── hermes.py          # HermesResolver

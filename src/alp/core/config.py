@@ -1525,12 +1525,7 @@ class SkillsConfig:
     auto_discover: bool = True
     auto_sync: bool = False
     nudge_interval: int = 15
-    index_repo: str = "https://github.com/devsolux/skills.git"
-    index_dir: str = field(
-        default_factory=lambda: str(get_config_dir() / "skill-index")
-    )
     max_depth: int = 5
-    sandbox_dangerous: bool = True
     sources: list[SkillSourceConfig] = field(default_factory=list)
 
 
