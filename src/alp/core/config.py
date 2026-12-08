@@ -1049,7 +1049,7 @@ class ProactiveConfig:
     enabled: bool = False
     schedule: str = "0 5 * * *"  # cron expression (default: 5am daily)
     hours_back: int = 24  # how many hours of unacted items to scan
-    timezone: str = "America/Los_Angeles"
+    timezone: str = "Europe/Berlin"
     # Channel to send approval notifications and receive yes/no replies.
     # Format: "{type}:{id}", e.g. "imessage:+15551234567" or "telegram:123456789"
     notification_channel: str = ""
@@ -1549,7 +1549,7 @@ class DigestConfig:
 
     enabled: bool = False
     schedule: str = "0 6 * * *"
-    timezone: str = "America/Los_Angeles"
+    timezone: str = "Europe/Berlin"
     persona: str = "alp"
     sections: list[str] = field(
         default_factory=lambda: ["messages", "calendar", "health", "world"]

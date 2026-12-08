@@ -25,7 +25,7 @@ enabled = ["code_interpreter", "web_search", "file_read", "shell_exec", "digest_
 [digest]
 enabled = true
 schedule = "0 7 * * *"             # 7 AM daily
-timezone = "America/Los_Angeles"   # Change to your timezone
+timezone = "Europe/Berlin"   # Change to your timezone
 persona = "alp"
 honorific = "sir"                  # "sir", "ma'am", "boss", or any custom
 tts_backend = "cartesia"           # "cartesia" or "openai_tts"

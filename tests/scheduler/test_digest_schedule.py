@@ -24,7 +24,7 @@ class TestDigestScheduleCLI:
         mock_cfg = MagicMock()
         mock_cfg.digest.enabled = True
         mock_cfg.digest.schedule = "0 6 * * *"
-        mock_cfg.digest.timezone = "America/Los_Angeles"
+        mock_cfg.digest.timezone = "Europe/Berlin"
 
         runner = CliRunner()
         with patch("alp.cli.digest_cmd.load_config", return_value=mock_cfg):
@@ -39,7 +39,7 @@ class TestDigestScheduleCLI:
         mock_cfg = MagicMock()
         mock_cfg.digest.enabled = False
         mock_cfg.digest.schedule = "0 6 * * *"
-        mock_cfg.digest.timezone = "America/Los_Angeles"
+        mock_cfg.digest.timezone = "Europe/Berlin"
 
         config_path = tmp_path / "config.toml"
         config_path.write_text("")
@@ -64,7 +64,7 @@ class TestDigestScheduleCLI:
         assert result.exit_code == 0
         assert "0 7 * * *" in result.output
         assert "abc123" in result.output
-        mock_create.assert_called_once_with("0 7 * * *", "America/Los_Angeles")
+        mock_create.assert_called_once_with("0 7 * * *", "Europe/Berlin")
 
         # Verify config was written
         content = config_path.read_text()
@@ -76,7 +76,7 @@ class TestDigestScheduleCLI:
         mock_cfg = MagicMock()
         mock_cfg.digest.enabled = True
         mock_cfg.digest.schedule = "0 6 * * *"
-        mock_cfg.digest.timezone = "America/Los_Angeles"
+        mock_cfg.digest.timezone = "Europe/Berlin"
 
         runner = CliRunner()
         with (
@@ -104,7 +104,7 @@ class TestDigestScheduleCLI:
         with patch("alp.cli.digest_cmd.DEFAULT_CONFIG_PATH", config_path):
             task_id = digest_cmd._create_scheduler_task(
                 "0 6 * * *",
-                "America/Los_Angeles",
+                "Europe/Berlin",
             )
 
         assert task_id is not None
@@ -113,9 +113,9 @@ class TestDigestScheduleCLI:
         store.close()
 
         assert task is not None
-        assert task["metadata"] == {"timezone": "America/Los_Angeles"}
+        assert task["metadata"] == {"timezone": "Europe/Berlin"}
         next_run = datetime.fromisoformat(task["next_run"])
-        local_next_run = next_run.astimezone(ZoneInfo("America/Los_Angeles"))
+        local_next_run = next_run.astimezone(ZoneInfo("Europe/Berlin"))
         assert (local_next_run.hour, local_next_run.minute) == (6, 0)
 
 
@@ -163,7 +163,7 @@ class TestDigestScheduleEndpoints:
         mock_cfg = MagicMock()
         mock_cfg.digest.enabled = False
         mock_cfg.digest.schedule = "0 6 * * *"
-        mock_cfg.digest.timezone = "America/Los_Angeles"
+        mock_cfg.digest.timezone = "Europe/Berlin"
 
         with (
             patch(
@@ -188,7 +188,7 @@ class TestDigestScheduleEndpoints:
         mock_save.assert_called_once_with(enabled=True, cron="30 7 * * 1-5")
         mock_create.assert_called_once_with(
             "30 7 * * 1-5",
-            "America/Los_Angeles",
+            "Europe/Berlin",
         )
 
     def test_schedule_endpoint_disable(self, client):

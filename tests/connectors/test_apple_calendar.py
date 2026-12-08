@@ -92,16 +92,16 @@ def test_timezone_is_converted_before_display(tmp_path):
     _insert_event(
         conn,
         rowid=1,
-        summary="Pacific meeting",
+        summary="Berlin meeting",
         start=start,
         end=start + timedelta(hours=1),
-        tz="America/Los_Angeles",
+        tz="Europe/Berlin",
     )
     conn.commit()
     conn.close()
 
     document = list(AppleCalendarConnector(db_path=str(db)).sync())[0]
-    local_start = start.astimezone(ZoneInfo("America/Los_Angeles"))
+    local_start = start.astimezone(ZoneInfo("Europe/Berlin"))
     assert local_start.strftime("%-I:%M %p") in document.content
     assert document.metadata["start"] == local_start.isoformat()
 

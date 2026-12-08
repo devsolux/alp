@@ -51,7 +51,7 @@ class MorningDigestAgent(ToolUsingAgent):
             "sections", ["messages", "calendar", "health", "world"]
         )
         self._section_sources = kwargs.pop("section_sources", {})
-        self._timezone = kwargs.pop("timezone", "America/Los_Angeles")
+        self._timezone = kwargs.pop("timezone", "Europe/Berlin")
         self._voice_id = kwargs.pop("voice_id", "")
         self._voice_speed = kwargs.pop("voice_speed", 1.0)
         self._tts_backend = kwargs.pop("tts_backend", "cartesia")

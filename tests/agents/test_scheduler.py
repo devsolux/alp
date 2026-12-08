@@ -70,15 +70,16 @@ class TestSchedulerBasic:
             config={
                 "schedule_type": "cron",
                 "schedule_value": "0 5 * * *",
-                "timezone": "America/Los_Angeles",
+                "timezone": "Europe/Berlin",
             },
         )
 
         scheduler.register_agent(agent["id"])
 
-        expected = datetime(2026, 1, 15, 13, 0, tzinfo=UTC).timestamp()
+        # 12:00 UTC is 13:00 in Berlin (CET), so the next 05:00 there is tomorrow.
+        expected = datetime(2026, 1, 16, 4, 0, tzinfo=UTC).timestamp()
         assert scheduler._agents[agent["id"]]["next_fire"] == expected
-        assert scheduler._agents[agent["id"]]["timezone"] == "America/Los_Angeles"
+        assert scheduler._agents[agent["id"]]["timezone"] == "Europe/Berlin"
 
     def test_missing_croniter_fails_loudly(self, monkeypatch):
         import builtins

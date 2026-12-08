@@ -250,13 +250,14 @@ class TestComputeNextRun:
             prompt="p",
             schedule_type="cron",
             schedule_value="0 5 * * *",
-            metadata={"timezone": "America/Los_Angeles"},
+            metadata={"timezone": "Europe/Berlin"},
         )
         monkeypatch.setattr("alp.scheduler.scheduler.datetime", FixedDatetime)
 
         next_run = scheduler._compute_next_run(task)
 
-        assert next_run == "2026-01-15T13:00:00+00:00"
+        # 12:00 UTC is 13:00 in Berlin (CET), so the next 05:00 there is tomorrow.
+        assert next_run == "2026-01-16T04:00:00+00:00"
 
     def test_cron_without_dependency_fails_loudly(self, scheduler, monkeypatch):
         import builtins

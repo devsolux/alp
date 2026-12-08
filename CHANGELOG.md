@@ -162,6 +162,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 
 - The default skill index (`[skills] index_repo`) is `https://github.com/devsolux/skills.git`.
+- The default `timezone` of `[digest]` and `[proactive]`, and the one `alp init` writes, is
+  `Europe/Berlin` (was `America/Los_Angeles`). Set it to your own zone if you rely on the
+  default.
 - **Breaking:** Apple connectors (Notes, Calendar, Contacts, Health, Music, Reminders, Mail,
   iCloud Drive), iMessage and Hacker News connect only when you connect them. They used to
   count as connected as soon as their data was on the Mac, which would now give every agent

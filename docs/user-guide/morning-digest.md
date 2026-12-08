@@ -33,7 +33,7 @@ default_model = "qwen3.5:9b"
 [digest]
 enabled = true
 schedule = "0 6 * * *"          # 6 AM daily (cron syntax)
-timezone = "America/Los_Angeles"
+timezone = "Europe/Berlin"
 persona = "alp"
 honorific = "sir"               # or "ma'am", "boss", etc.
 tts_backend = "cartesia"        # or "openai_tts", "elevenlabs", "kokoro"

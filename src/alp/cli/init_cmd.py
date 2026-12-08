@@ -469,7 +469,7 @@ def init(
 [digest]
 enabled = true
 schedule = "0 7 * * *"
-timezone = "America/Los_Angeles"
+timezone = "Europe/Berlin"
 persona = "alp"
 honorific = "sir"
 tts_backend = "cartesia"

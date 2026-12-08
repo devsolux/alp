@@ -301,7 +301,7 @@ class ProactiveAgent(ToolUsingAgent):
         self._notification_channel_id: str = kwargs.pop("notification_channel_id", "")
         self._hours_back: int = kwargs.pop("hours_back", 24)
         self._approval_store: ApprovalStore | None = kwargs.pop("approval_store", None)
-        self._timezone: str = kwargs.pop("timezone", "America/Los_Angeles")
+        self._timezone: str = kwargs.pop("timezone", "Europe/Berlin")
 
         # Read config defaults before super().__init__ so we can inject tools
         try:
@@ -616,7 +616,7 @@ def register_cron(
     except Exception:
         cron_expr = cron_expr or "0 5 * * *"
         hours_back = hours_back or 24
-        timezone = timezone or "America/Los_Angeles"
+        timezone = timezone or "Europe/Berlin"
 
     metadata = {
         "notification_channel_id": notification_channel_id,
