@@ -121,8 +121,33 @@ release without it:
 | `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | Its passphrase |
 
 The matching public key is built into the app as `plugins.updater.pubkey` in
-`tauri.conf.json`. An installed app can only verify bundles signed with the key it was built
-with, so a new key ships in two releases:
+`tauri.conf.json`. Before a stable release is published, the workflow checks every update
+signature against that key, so a private key from another pair fails the build.
+
+### Creating the key pair
+
+Do this once, before the first stable release:
+
+```bash
+cd frontend
+npx tauri signer generate -w ~/.tauri/alp-desktop-updater.key
+```
+
+1. Store the private key file and its password as the two secrets above.
+2. Put the content of `~/.tauri/alp-desktop-updater.key.pub` in `plugins.updater.pubkey`.
+3. Keep a backup of the private key and its password outside GitHub. Repository secrets cannot
+   be read back, and a lost key means no installed app can take another update.
+
+To check a signed file against the key in `tauri.conf.json`:
+
+```bash
+node frontend/src-tauri/scripts/verify-updater-signature.mjs frontend/src-tauri/tauri.conf.json <bundle>.sig
+```
+
+### Replacing the key
+
+An installed app can only verify bundles signed with the key it was built with, so a new key
+ships in two releases:
 
 1. Release a build that carries the new public key but is still signed with the old private
    key. Installed apps can verify it, and it brings them the new key.

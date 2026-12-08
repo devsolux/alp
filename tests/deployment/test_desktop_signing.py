@@ -76,6 +76,7 @@ def _choose(tmp_path: Path, **env: str):
             "STABLE": "false",
             "HAS_UPDATER_KEY": "false",
             "HAS_APPLE_CERTIFICATE": "false",
+            "HAS_APPLE_NOTARY_LOGIN": "false",
             "HAS_WINDOWS_CERTIFICATE": "false",
             "GITHUB_OUTPUT": str(output),
             "GITHUB_STEP_SUMMARY": str(summary),
@@ -92,6 +93,10 @@ def test_signing_method_reads_only_whether_secrets_exist():
         "STABLE": "${{ " + STABLE_ONLY + " }}",
         "HAS_UPDATER_KEY": "${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}",
         "HAS_APPLE_CERTIFICATE": "${{ secrets.APPLE_CERTIFICATE != '' }}",
+        "HAS_APPLE_NOTARY_LOGIN": (
+            "${{ secrets.APPLE_ID != '' || secrets.APPLE_PASSWORD != '' "
+            "|| secrets.APPLE_TEAM_ID != '' }}"
+        ),
         "HAS_WINDOWS_CERTIFICATE": "${{ secrets.WINDOWS_CERTIFICATE != '' }}",
     }
     assert _jobs()["validate"]["outputs"] == {
@@ -106,6 +111,21 @@ def test_platforms_without_secrets_fall_back_to_cosign(tmp_path):
     assert outputs == {"macos": "cosign", "windows": "cosign"}
     assert "APPLE_CERTIFICATE is not set" in result.stdout
     assert "WINDOWS_CERTIFICATE is not set" in result.stdout
+    assert "go unused" not in result.stdout
+
+
+def test_an_apple_id_without_a_certificate_is_reported_unused(tmp_path):
+    """Apple notarizes only Developer ID-signed apps; an Apple ID signs nothing."""
+    result, outputs = _choose(tmp_path, HAS_APPLE_NOTARY_LOGIN="true")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert outputs["macos"] == "cosign"
+    assert "APPLE_ID, APPLE_PASSWORD and APPLE_TEAM_ID go unused" in result.stdout
+
+    result, outputs = _choose(
+        tmp_path, HAS_APPLE_NOTARY_LOGIN="true", HAS_APPLE_CERTIFICATE="true"
+    )
+    assert outputs["macos"] == "notarized"
+    assert "go unused" not in result.stdout
 
 
 def test_platforms_with_secrets_sign_natively(tmp_path):

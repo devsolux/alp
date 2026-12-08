@@ -352,6 +352,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   that have no skill, MCP server or connector (`GET /v1/managed-agents/access/ungranted`).
 - `alp ask --yes` and `alp agents ask --yes` approve every guarded call of that command up
   front and record each one.
+- **Stable desktop releases check update signatures against the app's key.** Before a
+  `desktop-v*` release is published, `desktop.yml` verifies every update signature against
+  `plugins.updater.pubkey` (`frontend/src-tauri/scripts/verify-updater-signature.mjs`), so
+  a `TAURI_SIGNING_PRIVATE_KEY` from another key pair fails the build instead of publishing
+  updates no installed app accepts. The run also warns when `APPLE_ID`, `APPLE_PASSWORD`
+  or `APPLE_TEAM_ID` is set without `APPLE_CERTIFICATE`: Apple notarizes only apps signed
+  with a Developer ID certificate. See [Desktop auto-update](docs/desktop-auto-update.md).
 
 ### Changed
 

@@ -70,6 +70,7 @@ jobs:
           STABLE: ${{ startsWith(github.ref, 'refs/tags/desktop-v') }}
           HAS_UPDATER_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
           HAS_APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE != '' }}
+          HAS_APPLE_NOTARY_LOGIN: ${{ secrets.APPLE_ID != '' || secrets.APPLE_PASSWORD != '' || secrets.APPLE_TEAM_ID != '' }}
           HAS_WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE != '' }}
         run: |
           set -euo pipefail
@@ -84,6 +85,10 @@ jobs:
           else
             macos=cosign
             echo "::warning::APPLE_CERTIFICATE is not set: the macOS app is ad-hoc signed, not notarized, and gets a cosign bundle instead"
+            # The Apple ID only submits a signed app to the notary service.
+            if [[ "$HAS_APPLE_NOTARY_LOGIN" == true ]]; then
+              echo "::warning::APPLE_ID, APPLE_PASSWORD and APPLE_TEAM_ID go unused: Apple notarizes only apps signed with a Developer ID Application certificate, which APPLE_CERTIFICATE provides"
+            fi
           fi
           if [[ "$HAS_WINDOWS_CERTIFICATE" == true ]]; then
             windows=authenticode
@@ -671,6 +676,7 @@ jobs:
         run: |
           node <<'NODE'
           const assert = require('node:assert/strict');
+          const { spawnSync } = require('node:child_process');
           const { existsSync, readFileSync, statSync } = require('node:fs');
           const { basename } = require('node:path');
 
@@ -697,6 +703,16 @@ jobs:
           assert.ok(Object.entries(latest.platforms || {}).some(([platform, entry]) =>
             platform.startsWith(prefix) && entry.signature?.trim() && entry.url),
             `No signed ${process.env.RUNNER_OS} updater in latest.json`);
+
+          // Installed apps accept an update only when it verifies against the public key
+          // they were built with; a TAURI_SIGNING_PRIVATE_KEY from another pair still
+          // writes well-formed signatures.
+          const check = spawnSync(process.execPath, [
+            'frontend/src-tauri/scripts/verify-updater-signature.mjs',
+            'frontend/src-tauri/tauri.conf.json',
+            ...signatures,
+          ], { stdio: 'inherit' });
+          if (check.status !== 0) process.exit(1);
           NODE
 
       # A platform that is signed natively gets no cosign bundle, so its

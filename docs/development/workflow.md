@@ -229,7 +229,7 @@ the method each platform used.
 | `APPLE_CERTIFICATE` | Base64 `.p12` of the Developer ID Application certificate. Without it the app is ad-hoc signed, not notarized, and cosign signs the `.dmg` |
 | `APPLE_CERTIFICATE_PASSWORD` | The `.p12` password |
 | `APPLE_SIGNING_IDENTITY` | The identity in the certificate, `Developer ID Application: Name (TEAMID)` |
-| `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID` | Notarization: the Apple ID, an app-specific password for it, and the team. Required once `APPLE_CERTIFICATE` is set |
+| `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID` | Notarization: the Apple ID, an app-specific password for it, and the team. Required once `APPLE_CERTIFICATE` is set. Apple notarizes only apps signed with a Developer ID certificate, so without `APPLE_CERTIFICATE` these go unused, and the run warns about it |
 | `WINDOWS_CERTIFICATE` | Base64 `.pfx` of an Authenticode code-signing certificate. Without it cosign signs the `.exe` and `.msi` installers |
 | `WINDOWS_CERTIFICATE_PASSWORD` | The `.pfx` password |
 | `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | The updater's minisign key. Required for `desktop-v*` releases; cosign cannot replace it, because installed apps verify updates against the public key built into them |
@@ -238,7 +238,10 @@ Before the build, the workflow checks the Apple credentials with a read-only `no
 call, and it refuses an expired Windows certificate or one without code-signing usage. After
 the build it verifies what it signed: `codesign`, `stapler` and `spctl` on macOS,
 `Get-AuthenticodeSignature` (with a timestamp) on Windows, and `cosign verify-blob` on every
-bundle. [Downloads](../downloads.md#verify-a-download) shows how users check a bundle.
+bundle. On a stable build it also checks every update signature against the public key in
+`tauri.conf.json` (`frontend/src-tauri/scripts/verify-updater-signature.mjs`), so an updater
+key from another key pair fails the build before anything is published.
+[Downloads](../downloads.md#verify-a-download) shows how users check a bundle.
 
 ---
 
