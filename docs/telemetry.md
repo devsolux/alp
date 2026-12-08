@@ -71,6 +71,12 @@ those answers except the tokens. Each one talks only to its own service:
 | News / RSS | The feed URLs you add; never a local or private address |
 | Apple Notes, Apple Calendar, Apple Contacts, Apple Health, Apple Music, iMessage, Obsidian, WhatsApp | None: they read files on this Mac |
 
+The Gmail messaging channel is separate from the Gmail data source and is off until you
+configure it. It sends and polls mail at `gmail.googleapis.com` (the Gmail REST API), signs in
+at `accounts.google.com`, and exchanges the sign-in code and renews its token at
+`oauth2.googleapis.com`. It does not use Google's Gmail MCP server, which sends mail only
+after you approve each message.
+
 The desktop app's webview can only reach the ALP server and Ollama on this machine: its content
 security policy allows `localhost` and `127.0.0.1`, and no remote host. Setup's connection
 checks and the Settings model lists run in the desktop shell, not the webview. They send the API

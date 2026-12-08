@@ -33,6 +33,7 @@ graph LR
 | `WhatsAppBaileysChannel` | `whatsapp_baileys` | WhatsApp (Baileys) | — | QR code auth |
 | `WebhookChannel` | `webhook` | Generic HTTP webhook | — | URL + optional secret |
 | `EmailChannel` | `email` | SMTP/IMAP email | — | Email credentials |
+| `GmailChannel` | `gmail` | Gmail REST API | `channel-gmail` | Google OAuth client and token file |
 | `SignalChannel` | `signal` | Signal Messenger | — | Signal CLI |
 | `GoogleChatChannel` | `google_chat` | Google Chat | — | Service account |
 | `IRCChannel` | `irc` | IRC | — | Server credentials |
@@ -52,6 +53,12 @@ graph LR
 | `ZulipChannel` | `zulip` | Zulip API | `channel-zulip` | Bot email + API key |
 | `TwitchChannel` | `twitch` | Twitch IRC/API | `channel-twitch` | OAuth token |
 | `NostrChannel` | `nostr` | Nostr protocol | `channel-nostr` | Private key (nsec) |
+
+The Gmail channel talks to the Gmail REST API, unlike the Gmail data source, which reads
+through Google's Gmail MCP server. That server sends mail only after you approve each
+message in an MCP client that can ask you, and a channel sends unattended. The channel signs
+in with its own OAuth client file and token file (`credentials_path` and `token_path`, or
+`GMAIL_CREDENTIALS_PATH` and `GMAIL_TOKEN_PATH`), not with the Data Sources sign-in.
 
 ---
 

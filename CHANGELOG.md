@@ -195,7 +195,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `drivemcp.googleapis.com`, `calendarmcp.googleapis.com`, `tasksmcp.googleapis.com`, the
   `/mcp/v1self` endpoint, which never stops a sync to ask a question) instead of the Gmail,
   Drive, Calendar and Tasks REST APIs. Google Contacts stays on the People API, because the
-  People MCP server can only search contacts. The OAuth scopes are unchanged.
+  People MCP server can only search contacts. The Gmail messaging channel stays on the Gmail
+  REST API, because the Gmail MCP server sends mail only after the user approves each
+  message. The OAuth scopes are unchanged.
   - Gmail reads whole threads and skips Spam and Trash; Trash and Archive (the proactive
     agent) use `trash_message` and `unlabel_message`.
   - Google Drive indexes the text of PDFs and Office files too, not only Docs, Sheets and

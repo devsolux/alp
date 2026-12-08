@@ -673,5 +673,8 @@ Fixed gaps are removed from this list; `CHANGELOG.md` records them.
    Microsoft 365 custom domains fall back to `imap.<domain>`, and an entered
    `outlook.office365.com` host is tried even though Microsoft refuses password sign-in there.
 8. **`DropboxConnector.auth_url()`** builds a URL with an empty `client_id` placeholder.
-9. **The Gmail channel** (`src/alp/channels/gmail.py`) still uses `googleapiclient` and the
-   Gmail REST API, not the Gmail MCP server.
+9. **The Gmail channel** (`src/alp/channels/gmail.py`) stays on `googleapiclient` and the
+   Gmail REST API by design. The Gmail MCP server has `send_message` and `reply` only on
+   `/mcp/v1`, where each send needs the user's approval through MCP form elicitation, which
+   ALP's MCP client does not offer; `/mcp/v1self` has no tool that sends mail. Moving the
+   channel needs elicitation support in ALP's MCP client first.
