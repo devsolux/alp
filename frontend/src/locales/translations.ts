@@ -899,6 +899,15 @@ export const translations: Readonly<Record<string, TranslationRow>> = {
     "الانتقال إلى أحدث رسالة",
   ],
   "Message ALP": ["ALP’ye mesaj yaz", "Nachricht an ALP", "Écris à ALP", "Scrivi ad ALP", "Schrijf aan ALP", "Сообщение для ALP", "راسل ALP"],
+  "Message ALP, or try “Create a team to plan our next campaign”": [
+    "ALP’ye mesaj yaz veya şunu dene: “Sonraki kampanyamızı planlayacak bir ekip oluştur”",
+    "Nachricht an ALP, oder probier: „Erstelle ein Team, das unsere nächste Kampagne plant“",
+    "Écris à ALP, ou essaie : « Crée une équipe pour planifier notre prochaine campagne »",
+    "Scrivi ad ALP, oppure prova: «Crea un team per pianificare la nostra prossima campagna»",
+    "Schrijf aan ALP, of probeer: ‘Maak een team dat onze volgende campagne plant’",
+    "Сообщение для ALP, или попробуй: «Создай команду для планирования нашей следующей кампании»",
+    "راسل ALP، أو جرّب: «أنشئ فريقًا لتخطيط حملتنا القادمة»",
+  ],
   "Search your connected data in several steps and cite the sources": [
     "Bağlı verilerini birkaç adımda tara ve kaynakları belirt",
     "Verbundene Daten in mehreren Schritten durchsuchen und Quellen belegen",

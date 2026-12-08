@@ -18,7 +18,10 @@ latency and tokens next to accuracy, and a learning loop that improves from your
 ![Node.js 24+](https://img.shields.io/badge/node.js-24%2B-green)
 ![License Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-green)
 
-ALP 1.0.0 is the first release. See [CHANGELOG.md](CHANGELOG.md).
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/chat-dark.png">
+  <img src="docs/assets/screenshots/chat-light.png" alt="The ALP app: the sidebar with the model in use and the main sections, a new chat that greets you, and the System panel with session tokens and device power">
+</picture>
 
 ## What you get
 

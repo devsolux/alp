@@ -80,7 +80,8 @@ receives.
 === "Chat"
 
     In a chat started with an operator session, on a server with `[server] control_tools =
-    true`, ask the assistant to create or change a team. The `team_manage` tool shows the plan
+    true`, ask the assistant to create or change a team; the empty chat box then suggests one,
+    such as “Create a team to plan our next campaign”. The `team_manage` tool shows the plan
     in an approval card and applies exactly that plan once you approve it. If the team changed
     while the card was open, nothing is applied.
 

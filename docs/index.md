@@ -13,6 +13,9 @@ hide:
 Local-first AI agents. ALP runs agents on your own hardware and calls a cloud model only when you configure one.
 </p>
 
+![The ALP app: the sidebar, a new chat and the System panel](assets/screenshots/chat-light.png#only-light)
+![The ALP app: the sidebar, a new chat and the System panel](assets/screenshots/chat-dark.png#only-dark)
+
 <div class="grid cards" markdown>
 
 -   :material-image-multiple:{ .lg .middle } **See what people use it for**

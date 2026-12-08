@@ -9,11 +9,17 @@ serve` prints. It has three areas:
   narrow window it starts hidden and floats over the chat. Get Started opens with ALP's
   version, what ALP is and links to the repository and the changelog, then whether the server
   answers, how many models are on and **Start Chatting**.
-- **Chat** (centre). Type in the composer at the bottom. Each answer ends with Copy, Read
-  Aloud (when voice output is on) and a line showing the engine, model, time and tokens. Click
-  that line for the full trace.
+- **Chat** (centre). A new chat greets you by the time of day: good morning from 5:00, good
+  afternoon from 12:00 and good evening from 18:00. Type in the composer at the bottom. When
+  chat can create teams (an operator session on a server with `[server] control_tools = true`),
+  the empty composer suggests one. Each answer ends with Copy, Read Aloud (when voice output is
+  on) and a line showing the engine, model, time and tokens. Click that line for the full
+  trace.
 - **System panel** (right). It shows the session's requests, input and output tokens, and
   energy, with this device's power and temperatures. Toggle it with ⌘I.
+
+![The ALP app: the sidebar, a new chat and the System panel](../assets/screenshots/chat-light.png#only-light)
+![The ALP app: the sidebar, a new chat and the System panel](../assets/screenshots/chat-dark.png#only-dark)
 
 ## First-run setup in the desktop app
 

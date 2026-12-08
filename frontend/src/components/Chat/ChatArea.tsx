@@ -5,6 +5,7 @@ import { MessageBubble } from './MessageBubble';
 import { InputArea } from './InputArea';
 import { StreamingDots } from './StreamingDots';
 import { useAppStore } from '../../lib/store';
+import { useGreeting } from '../../hooks/useGreeting';
 import { shouldAutoplayFinishedReply, useTtsStore } from '../../lib/tts';
 import { stripThinkTags } from '../../lib/message-text';
 import { PanelRightOpen, PanelRightClose, Database, MessageSquare, X, ArrowDown, Cpu } from 'lucide-react';
@@ -26,11 +27,11 @@ function readBannerDismissed(): boolean {
   }
 }
 
-function getGreeting(): string {
-  const hour = new Date().getHours();
-  if (hour < 12) return 'Good morning';
-  if (hour < 18) return 'Good afternoon';
-  return 'Good evening';
+/** The empty chat's heading. Its own component, so the clock runs only while it shows. */
+function GreetingHeading() {
+  const t = useTranslation();
+  const greeting = useGreeting();
+  return <h2 className="mb-1.5 text-2xl font-semibold tracking-tight text-fg">{t(greeting)}</h2>;
 }
 
 export function ChatArea() {
@@ -255,7 +256,7 @@ export function ChatArea() {
         {isEmpty ? (
           <div className="flex h-full flex-col items-center justify-center px-6 pb-8 text-center">
             <AppIcon size={56} className="mb-5 shadow-raised" />
-            <h2 className="mb-1.5 text-2xl font-semibold tracking-tight text-fg">{t(getGreeting())}</h2>
+            <GreetingHeading />
             <p className="mb-6 max-w-md text-sm text-fg-2">
               {t('Ask anything. ALP answers with your own models and, when you connect them, your own data.')}
             </p>

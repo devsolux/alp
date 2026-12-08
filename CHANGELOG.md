@@ -369,6 +369,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- The chat box suggests creating a team ("Create a team to plan our next campaign") when
+  chat can do it: you are signed in to the operator session and `[server] control_tools` is
+  on. Otherwise it keeps the plain "Message ALP".
 - **The web UI and the desktop app start faster.** Chat and the app shell load first; every
   other page (Agents, Teams, MCP Servers, Connectors, Skills, Dashboard, Logs, Settings, Get
   Started) loads the first time you open it. The first screen now downloads about a third
@@ -730,6 +733,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- The empty chat's greeting follows the time of day: "Good morning" from 5:00, "Good
+  afternoon" from 12:00 and "Good evening" from 18:00 until 5:00. It said "Good morning"
+  after midnight, and it changed only when the chat redrew; now it changes at the boundary
+  and when the window comes back into view.
 - Importing a skill translates Claude Code tool names only into tools ALP has: `Edit` and
   `MultiEdit` become `apply_patch`, `Glob` and `Grep` become `shell_exec`, and `WebFetch`
   becomes `http_request` (it was `web_search`). `Task` and `NotebookEdit` stay as written and

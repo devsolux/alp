@@ -4,7 +4,9 @@ import { ArrowUp, Square, Telescope } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAppStore, generateId } from '../../lib/store';
 import { streamChat, streamResearch } from '../../lib/sse';
-import { fetchUsage } from '../../lib/api';
+import { currentOperatorToken, fetchUsage } from '../../lib/api';
+import { useOperatorSession } from '../../lib/operator-session';
+import { chatPlaceholder } from '../../lib/chat-placeholder';
 import { listConnectors, getSyncStatus } from '../../lib/connectors-api';
 import { findRunningToolCall, parseToolCallEnd, parseToolCallStart } from '../../lib/tool-call';
 import { applyApprovalDecision, parseApprovalDecision, parseApprovalRequired, upsertApproval } from '../../lib/approvals';
@@ -101,6 +103,11 @@ export function InputArea() {
 
   const activeId = useAppStore((s) => s.activeId);
   const selectedModel = useAppStore((s) => s.selectedModel);
+  // Chat can create teams only with the control tools, which come with this
+  // server's operator session: only then does the placeholder suggest it.
+  const canCreateTeams = useOperatorSession(
+    (s) => s.session?.controlTools === true && s.session.token === currentOperatorToken(),
+  );
   const streamState = useAppStore((s) => s.streamState);
   const messages = useAppStore((s) => s.messages);
   const speechEnabled = useAppStore((s) => s.settings.speechEnabled);
@@ -171,13 +178,6 @@ export function InputArea() {
   useEffect(() => {
     textareaRef.current?.focus();
   }, [activeId, composerFocusRequest]);
-
-  useEffect(() => {
-    const el = textareaRef.current;
-    if (!el) return;
-    el.style.height = 'auto';
-    el.style.height = Math.min(el.scrollHeight, 200) + 'px';
-  }, [input]);
 
   // The stream may have been started by an InputArea that has since unmounted
   // (the user navigated away and back), so stop it through the store.
@@ -608,13 +608,25 @@ export function InputArea() {
 
   const canSend = !!input.trim() && !streamState.isStreaming && !modelLoading && !!selectedModel;
   const enterKey = t(isMacPlatform() ? 'Return' : 'Enter');
-  const placeholder = modelLoading
-    ? t('Loading model…')
-    : selectedModel
-      ? deepResearch
-        ? t('Ask a question to research across your data')
-        : t('Message ALP')
-      : t('Choose a model to start ({1})', { 1: shortcutLabel('K') });
+  const placeholder = chatPlaceholder(
+    {
+      modelLoading,
+      hasModel: !!selectedModel,
+      deepResearch,
+      canCreateTeams,
+      modelShortcut: shortcutLabel('K'),
+    },
+    t,
+  );
+
+  // Fit the box to its text, or to the placeholder while it is empty: a long
+  // placeholder wraps on a narrow window and would otherwise be cut off.
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = Math.min(el.scrollHeight, 200) + 'px';
+  }, [input, placeholder]);
 
   return (
     <div className="mx-auto w-full max-w-[var(--chat-max-width)] px-4 pt-2 pb-3">
