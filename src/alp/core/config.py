@@ -827,6 +827,9 @@ class MCPConfig:
     # A release must be at least this many days old before ALP pins it, so a
     # broken or compromised release can be pulled first. 0 to 365.
     update_min_age_days: int = 3
+    # Let the operator's chat search the public directory at mcpservers.org
+    # for servers to add (docs/telemetry.md). Off by default.
+    directory_search: bool = False
 
 
 _MAX_EXTERNAL_JSON_BYTES = 4 * 1024 * 1024
@@ -990,6 +993,10 @@ class ServerConfig:
     agent: str = "orchestrator"
     model: str = ""
     workers: int = 1
+    # Offer the operator's chat the tools that manage agents, skills, MCP
+    # servers, connector grants and teams. Only on a loopback bind, and only
+    # to runs started with an operator session; every change asks first.
+    control_tools: bool = False
     cors_origins: list = field(
         default_factory=lambda: [
             "http://localhost:3000",
@@ -1246,6 +1253,15 @@ class SecurityConfig:
         default_factory=lambda: str(get_config_dir() / "audit.db")
     )
     enforce_tool_confirmation: bool = True
+    # How long a guarded tool call waits for the operator's decision before
+    # it expires (also capped by the run's own deadline).
+    approval_timeout_seconds: int = 300
+    # Guarded calls that may wait for a decision at the same time; more are
+    # refused with "busy" instead of piling up threads.
+    max_approval_waiters: int = 8
+    # MCP tools whose effect is reading only, as "mcp:<server>/<tool>". MCP
+    # tools are treated as writes otherwise, whatever their annotations say.
+    trusted_read_tools: list[str] = field(default_factory=list)
     merkle_audit: bool = True
     signing_key_path: str = ""
     ssrf_protection: bool = True
@@ -1467,6 +1483,36 @@ class AgentManagerConfig:
 
 
 @dataclass(slots=True)
+class TeamsConfig:
+    """Instance limits for team runs (a lead agent delegating to members).
+
+    Every run of every team shares these bounds; a team's own settings can
+    only lower them.
+    """
+
+    enabled: bool = True
+    # Agents on one team, the lead included.
+    max_members: int = 8
+    # Nesting below the root: a lead (depth 0) delegates to members (depth 1),
+    # who may lead a linked team of their own (depth 2).
+    max_depth: int = 2
+    # Delegations admitted per root run, across every level.
+    max_delegations: int = 12
+    # Member tasks running at once across every level of one root run.
+    max_active_delegations: int = 3
+    # Root runs at once on this instance.
+    max_root_runs: int = 2
+    # Deadline of a root run, in seconds; approvals wait within it.
+    run_timeout_seconds: int = 600
+    # Token budget of a root run, and the share reserved before each
+    # delegation (from the root and from the member's remaining budget).
+    run_token_budget: int = 40_000
+    delegation_token_reservation: int = 4_000
+    # Poll interval of the team scheduler, in seconds.
+    schedule_poll_seconds: float = 5.0
+
+
+@dataclass(slots=True)
 class MemoryFilesConfig:
     """Persistent memory-file paths and nudge settings."""
 
@@ -1512,20 +1558,21 @@ class SkillSourceConfig:
     source: str = ""  # "hermes", "openclaw", or "github"
     url: str = ""  # required when source = "github"
     filter: dict[str, Any] = field(default_factory=dict)
-    auto_update: bool = False
 
 
 @dataclass(slots=True)
 class SkillsConfig:
-    """Configuration for agent-authored procedural skills."""
+    """Skill packages (``alp.skills.packages``) and the ones chat may use."""
 
     enabled: bool = True
+    # Local packages live in <skills_dir>/local/<name>/, imported ones in
+    # <skills_dir>/<source>/<name>/.
     skills_dir: str = field(default_factory=lambda: str(get_config_dir() / "skills"))
-    active: str = "*"
-    auto_discover: bool = True
-    auto_sync: bool = False
-    nudge_interval: int = 15
-    max_depth: int = 5
+    # Packages chat may use: comma-separated package IDs such as
+    # "builtin:email-draft,local:my-skill", or exactly "*" for every eligible
+    # installed package. Empty selects none. Managed agents use their own
+    # assignments instead.
+    active: str = ""
     sources: list[SkillSourceConfig] = field(default_factory=list)
 
 
@@ -1599,6 +1646,7 @@ class ALPConfig:
     speech: SpeechConfig = field(default_factory=SpeechConfig)
     optimize: OptimizeConfig = field(default_factory=OptimizeConfig)
     agent_manager: AgentManagerConfig = field(default_factory=AgentManagerConfig)
+    teams: TeamsConfig = field(default_factory=TeamsConfig)
     memory_files: MemoryFilesConfig = field(default_factory=MemoryFilesConfig)
     system_prompt: SystemPromptConfig = field(default_factory=SystemPromptConfig)
     compression: CompressionConfig = field(default_factory=CompressionConfig)
@@ -1923,6 +1971,7 @@ def load_config(path: Path | None = None) -> ALPConfig:
             "speech",
             "optimize",
             "agent_manager",
+            "teams",
             "digest",
             "proactive",
             "memory_files",
@@ -2187,6 +2236,8 @@ management = "auto"
 auto_update = false
 # A release must be this many days old before ALP pins it (0 to 365).
 update_min_age_days = 3
+# Let the operator's chat search mcpservers.org for servers to add.
+directory_search = false
 
 # [tools.browser]
 # headless = true
@@ -2208,6 +2259,9 @@ host = "127.0.0.1"
 # host = "0.0.0.0"
 port = 8000
 agent = "orchestrator"
+# Chat tools that manage agents, skills, MCP servers, connector grants and
+# teams. Loopback bind and an operator session only; each change asks first.
+control_tools = false
 
 [learning]
 enabled = false
@@ -2240,6 +2294,20 @@ enabled = false
 
 [traces]
 enabled = false
+
+# Skill packages (`alp skill list` shows their IDs). `active` picks the ones
+# chat may use: comma-separated IDs such as "builtin:email-draft,local:notes",
+# or "*" for every eligible installed package. Empty: none.
+[skills]
+enabled = true
+active = ""
+# skills_dir = "~/.alp/skills"
+
+# Catalog sources for `alp skill search/install/sync`. Only
+# `alp skill refresh` downloads from them.
+# [[skills.sources]]
+# source = "hermes"  # "hermes", "openclaw" or "github" (with url = "...")
+# filter = {{ category = ["research"] }}
 
 [channel]
 enabled = false
@@ -2302,6 +2370,11 @@ scan_output = true
 secret_scanner = true
 pii_scanner = true
 enforce_tool_confirmation = true
+# Seconds a guarded tool call waits for your decision, and how many may wait.
+approval_timeout_seconds = 300
+max_approval_waiters = 8
+# MCP tools that only read, as "mcp:<server>/<tool>" (others count as writes).
+trusted_read_tools = []
 ssrf_protection = true
 # rate_limit_enabled = false
 # rate_limit_rpm = 60
@@ -2318,6 +2391,20 @@ ssrf_protection = true
 # enabled = false
 # poll_interval = 60
 # db_path = ""                # Defaults to ~/.alp/scheduler.db
+
+# Limits shared by every team run on this instance. A team's own
+# settings can only lower them.
+# [teams]
+# enabled = true
+# max_members = 8                    # Lead included
+# max_depth = 2                      # Lead -> member -> linked team's member
+# max_delegations = 12               # Per root run, every level
+# max_active_delegations = 3         # Member tasks at once per root run
+# max_root_runs = 2                  # Team runs at once
+# run_timeout_seconds = 600
+# run_token_budget = 40000
+# delegation_token_reservation = 4000
+# schedule_poll_seconds = 5
 
 # [channel.whatsapp_baileys]
 # auth_dir = ""               # Defaults to ~/.alp/whatsapp_auth

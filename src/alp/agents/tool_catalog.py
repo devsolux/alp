@@ -10,7 +10,9 @@ two tools in their place:
   schemas, so the model learns how to call them;
 * ``call_tool`` runs one of them by name.
 
-The deferred tools keep their own checks: an MCP tool still re-reads its
+``call_tool`` is resolved by the ``ToolExecutor`` to the tool it names, and
+that tool passes every check a directly advertised tool passes: capability
+policy, effect classification and approval. An MCP tool still re-reads its
 grant right before the call, and a connector tool still validates its
 arguments.
 """
@@ -52,6 +54,11 @@ class FindToolsTool(BaseTool):
 
     def __init__(self, catalog: Mapping[str, BaseTool]) -> None:
         self._catalog = dict(catalog)
+
+    @property
+    def catalog(self) -> list[BaseTool]:
+        """The deferred tools this one finds."""
+        return list(self._catalog.values())
 
     @property
     def spec(self) -> ToolSpec:
@@ -147,28 +154,20 @@ class FindToolsTool(BaseTool):
 
 
 class CallToolTool(BaseTool):
-    """Run a tool that ``find_tools`` returned."""
+    """Run a tool that ``find_tools`` returned.
+
+    ``call_tool`` is a router: :meth:`resolve_call` names the deferred tool
+    and its arguments, and the ``ToolExecutor`` runs that tool through its
+    own checks — capability policy, effect and approval of the actual target.
+    A call found through ``find_tools`` therefore needs the same approval as
+    the same call advertised directly.
+    """
 
     tool_id = "call_tool"
     is_local = False
 
     def __init__(self, catalog: Mapping[str, BaseTool]) -> None:
         self._catalog = dict(catalog)
-        # call_tool runs its tools directly, past the executor's per-tool
-        # capability check, so it requires every capability any of them
-        # does: a policy that denies one denies call_tool as a whole.
-        from alp.security.capabilities import canonical_tool_capabilities
-
-        required: list[str] = ["tool:invoke"]
-        for tool in self._catalog.values():
-            for cap in [
-                *tool.spec.required_capabilities,
-                *canonical_tool_capabilities(tool),
-            ]:
-                value = getattr(cap, "value", cap)
-                if value not in required:
-                    required.append(value)
-        self._required = required
 
     @property
     def spec(self) -> ToolSpec:
@@ -195,11 +194,14 @@ class CallToolTool(BaseTool):
             },
             category="tools",
             timeout_seconds=min(timeout, _MAX_CALL_TIMEOUT),
-            required_capabilities=list(self._required),
-            metadata={"readOnlyHint": False, "destructiveHint": True},
+            required_capabilities=["tool:invoke"],
+            metadata={"router": True},
         )
 
-    def execute(self, **params: Any) -> ToolResult:
+    def resolve_call(
+        self, params: Mapping[str, Any]
+    ) -> tuple[BaseTool, dict[str, Any]] | ToolResult:
+        """The deferred tool and arguments this call names, or an error result."""
         name = params.get("name")
         tool = self._catalog.get(name) if isinstance(name, str) else None
         if tool is None:
@@ -220,13 +222,14 @@ class CallToolTool(BaseTool):
                 content="'arguments' must be a JSON object.",
                 success=False,
             )
-        result = tool.execute(**arguments)
+        return tool, dict(arguments)
+
+    def execute(self, **params: Any) -> ToolResult:
+        """Refuse direct execution: only the guarded executor may run targets."""
         return ToolResult(
             tool_name=self.tool_id,
-            content=result.content,
-            success=result.success,
-            usage=result.usage,
-            metadata={**result.metadata, "called_tool": name},
+            content="call_tool runs only through the tool executor.",
+            success=False,
         )
 
 

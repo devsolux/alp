@@ -143,6 +143,23 @@ def _isolated_alp_home(monkeypatch: pytest.MonkeyPatch) -> None:
     load_config.cache_clear()
 
 
+def _snapshot_agent_types() -> tuple[tuple[str, object], ...]:
+    import alp.agents  # noqa: F401 — registers the built-in agent types
+
+    return AgentRegistry.items()
+
+
+_BUILTIN_AGENT_TYPES = _snapshot_agent_types()
+
+
+@pytest.fixture
+def builtin_agent_types() -> None:
+    """Register the built-in agent types again (the registries start empty)."""
+    for key, cls in _BUILTIN_AGENT_TYPES:
+        if not AgentRegistry.contains(key):
+            AgentRegistry.register_value(key, cls)
+
+
 @pytest.fixture(autouse=True)
 def _clean_registries() -> None:
     """Ensure each test starts with empty registries and a fresh event bus."""
@@ -162,6 +179,27 @@ def _clean_registries() -> None:
     TTSRegistry.clear()
     SkillRegistry.clear()
     reset_event_bus()
+
+
+@pytest.fixture
+def approving_run(tmp_path):
+    """Run the test inside an operator run that approves every guarded call.
+
+    Each approval is still recorded, claimed and finished in a real
+    ``ApprovalStore``, exactly as with ``--yes`` on the command line.
+    """
+    from alp.cli._approvals import StandingApprover
+    from alp.core.run_context import ACTOR_CLI, Actor, RunContext, use_run
+    from alp.tools.approval_store import ApprovalStore
+
+    store = ApprovalStore(str(tmp_path / "approvals.db"))
+    run = RunContext(
+        actor=Actor(kind=ACTOR_CLI, id="cli:test", operator_id="cli:test"),
+        approver=StandingApprover(store, operator_id="cli:test", flag="--yes"),
+    )
+    with use_run(run):
+        yield run
+    store.close()
 
 
 # ---------------------------------------------------------------------------

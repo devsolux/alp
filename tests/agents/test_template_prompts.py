@@ -1,40 +1,37 @@
-"""Tests for system_prompt_template expansion in agent creation."""
+"""Templates expand ``system_prompt_template`` when an agent is created."""
 
 from __future__ import annotations
 
+import pytest
+
 from alp.agents.manager import AgentManager
+from alp.agents.service import AgentService
+
+pytestmark = pytest.mark.usefixtures("builtin_agent_types")
 
 
-def test_create_from_template_expands_system_prompt(tmp_path):
-    """system_prompt_template should be expanded with the instruction."""
+def _from_template(tmp_path, **config):
     mgr = AgentManager(db_path=str(tmp_path / "test.db"))
-    agent = mgr.create_from_template(
-        "research_monitor",
-        "Test Agent",
-        overrides={"instruction": "Monitor AI safety papers"},
+    agent = AgentService(mgr).create(
+        actor="test",
+        name="Test Agent",
+        template_id="research_monitor",
+        config=config,
     )
-    config = agent["config"]
-    # system_prompt should contain the expanded instruction
+    mgr.close()
+    return agent
+
+
+def test_template_prompt_includes_the_instruction(tmp_path):
+    config = _from_template(tmp_path, instruction="Monitor AI safety papers")["config"]
     assert "Monitor AI safety papers" in config.get("system_prompt", "")
-    # system_prompt_template should NOT be in the stored config
     assert "system_prompt_template" not in config
-    mgr.close()
 
 
-def test_create_from_template_without_instruction(tmp_path):
-    """Template with no instruction should still have a system_prompt."""
-    mgr = AgentManager(db_path=str(tmp_path / "test.db"))
-    agent = mgr.create_from_template("research_monitor", "Test Agent")
-    config = agent["config"]
-    assert "system_prompt" in config
-    assert len(config["system_prompt"]) > 100  # non-trivial prompt
-    mgr.close()
+def test_template_without_instruction_still_has_a_prompt(tmp_path):
+    config = _from_template(tmp_path)["config"]
+    assert len(config["system_prompt"]) > 100
 
 
-def test_create_from_template_preserves_icon(tmp_path):
-    """Template icon field should be preserved in config."""
-    mgr = AgentManager(db_path=str(tmp_path / "test.db"))
-    agent = mgr.create_from_template("research_monitor", "Test Agent")
-    config = agent["config"]
-    assert config.get("icon") == "🔬"
-    mgr.close()
+def test_template_icon_is_kept(tmp_path):
+    assert _from_template(tmp_path)["config"].get("icon") == "🔬"

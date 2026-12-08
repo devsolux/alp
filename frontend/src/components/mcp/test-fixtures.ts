@@ -111,7 +111,6 @@ export function attachment(overrides: Partial<McpAttachment> = {}): McpAttachmen
     server_active: true,
     server_status: mcpStatus({ state: 'connected', tool_count: 2 }),
     active: true,
-    implicit: false,
     tools_mode: 'all',
     selected_tools: null,
     tools: [
@@ -130,11 +129,13 @@ export function attachment(overrides: Partial<McpAttachment> = {}): McpAttachmen
 export function agentView(overrides: Partial<AgentMcpView> = {}): AgentMcpView {
   return {
     agent_id: 'a1',
+    revision: 3,
     archived: false,
     supports_tools: true,
     mcp_opt_out: false,
     policy: mcpPolicy(),
     attachments: [],
+    available_servers: [],
     config_servers: [],
     ...overrides,
   };

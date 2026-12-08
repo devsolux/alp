@@ -8,10 +8,11 @@ base for agents that accept tools.
 
 from __future__ import annotations
 
+import copy
 import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Self
 
 from alp.core.config import load_config
 from alp.core.events import EventBus, EventType
@@ -399,6 +400,24 @@ class BaseAgent(ABC):
     ) -> AgentResult:
         """Execute the agent on *input* and return an ``AgentResult``."""
 
+    def fork(self, *, model: str = "") -> Self:
+        """A copy of this agent for one run, optionally on another *model*.
+
+        The copy shares the engine, tools and settings, and has its own
+        per-run state. Concurrent requests to one configured agent each run
+        a fork, so one request's model or loop counts never leak into
+        another's.
+        """
+        clone = copy.copy(self)
+        if model:
+            clone._model = model
+        clone._after_fork()
+        return clone
+
+    def _after_fork(self) -> None:
+        """Replace per-run state on a fresh :meth:`fork`."""
+        self._engine_options = dict(self._engine_options)
+
 
 class ToolUsingAgent(BaseAgent):
     """Intermediate base for agents that accept and use tools.
@@ -423,8 +442,6 @@ class ToolUsingAgent(BaseAgent):
         capability_policy: Any | None = None,
         agent_id: str | None = None,
         rate_limiter: Any | None = None,
-        interactive: bool = False,
-        confirm_callback: Any | None = None,
         skill_few_shot_examples: list[str] | None = None,
         prompt_builder: Any | None = None,
     ) -> None:
@@ -451,8 +468,6 @@ class ToolUsingAgent(BaseAgent):
             bus=bus,
             capability_policy=capability_policy,
             agent_id=_aid,
-            interactive=interactive,
-            confirm_callback=confirm_callback,
             rate_limiter=rate_limiter,
         )
         # Resolve max_turns: explicit arg > config > class default > 10
@@ -478,6 +493,15 @@ class ToolUsingAgent(BaseAgent):
                 self._loop_guard = LoopGuard(loop_guard_config, bus=bus)
         except ImportError:
             pass
+
+    def _after_fork(self) -> None:
+        super()._after_fork()
+        self._tools = list(self._tools)
+        if self._executor is not None:
+            self._executor = self._executor.fork()
+        guard = self._loop_guard
+        if guard is not None:
+            self._loop_guard = type(guard)(guard._config, bus=guard._bus)
 
     def _emit_turn_start(self, input: str) -> None:
         # A ToolUsingAgent instance may serve many unrelated requests. Start

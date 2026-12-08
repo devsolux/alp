@@ -518,14 +518,18 @@ def test_cartesia_digest_tts_and_credential_are_reported_without_leak(
     assert report.verdict == "cloud-capable data boundaries configured"
 
 
-def test_skills_auto_sync_is_warn(tmp_path):
+def test_enabled_skills_are_info(tmp_path):
     config = _low_noise_config()
-    config.skills.auto_sync = True
+    config.skills.enabled = True
 
     report = build_data_boundary_report(config, tmp_path)
 
-    findings = {finding.id: finding for finding in report.findings}
-    assert findings["skills-auto-sync-enabled"].status == "warn"
+    skill_findings = {
+        finding.id: finding.status
+        for finding in report.findings
+        if finding.id.startswith("skills-")
+    }
+    assert skill_findings == {"skills-enabled": "info"}
 
 
 def test_digest_enabled_is_warn(tmp_path):

@@ -4,6 +4,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   toast: { error: vi.fn(), success: vi.fn() },
   updateManagedAgent: vi.fn(),
+  previewManagedAgentUpdate: vi.fn(),
+  archiveManagedAgent: vi.fn(),
+  previewArchiveManagedAgent: vi.fn(),
   bindAgentChannel: vi.fn(),
   unbindAgentChannel: vi.fn(),
   triggerLearning: vi.fn(),
@@ -16,6 +19,9 @@ vi.mock('@/lib/store', () => ({ useAppStore: vi.fn() }));
 vi.mock('@/lib/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/api')>()),
   updateManagedAgent: mocks.updateManagedAgent,
+  previewManagedAgentUpdate: mocks.previewManagedAgentUpdate,
+  archiveManagedAgent: mocks.archiveManagedAgent,
+  previewArchiveManagedAgent: mocks.previewArchiveManagedAgent,
   bindAgentChannel: mocks.bindAgentChannel,
   unbindAgentChannel: mocks.unbindAgentChannel,
   triggerLearning: mocks.triggerLearning,
@@ -29,7 +35,8 @@ vi.mock('@/lib/connectors-api', async (importOriginal) => ({
 import {
   SignInStatus,
   ToolsPicker,
-  changeAgentModel,
+  agentSettingsChange,
+  archiveAgentChange,
   connectAgentConnector,
   connectedConnectorSummary,
   connectorToolsEnabled,
@@ -38,10 +45,9 @@ import {
   removeMessagingChannel,
   reportFailure,
   runAgentLearning,
-  saveAgentInstruction,
-  setAgentConnectorTools,
 } from './AgentsPage';
-import type { ChannelBinding, ManagedAgent } from '@/lib/api';
+import { configPatch } from '@/lib/agent-plan';
+import { ApiError, type AgentPlan, type ChannelBinding, type ManagedAgent } from '@/lib/api';
 import { translator, type Translate, type TranslationValues } from '@/lib/locale';
 
 const en = translator('en');
@@ -61,6 +67,23 @@ const agent: ManagedAgent = {
   summary_memory: '',
   created_at: 0,
   updated_at: 0,
+  revision: 7,
+};
+
+/** A plan the server prepared against revision 7. */
+const plan: AgentPlan = {
+  action: 'update',
+  agent_id: 'a1',
+  expected_revision: 7,
+  name: 'Scout',
+  agent_type: 'monitor',
+  diff: {},
+  grants: [],
+  warnings: [],
+  affected: {},
+  suggestions: {},
+  digest: 'sha256:x',
+  empty: false,
 };
 
 const sendblue: ChannelBinding = {
@@ -84,6 +107,9 @@ beforeEach(() => {
     mocks.toast.error,
     mocks.toast.success,
     mocks.updateManagedAgent,
+    mocks.previewManagedAgentUpdate,
+    mocks.archiveManagedAgent,
+    mocks.previewArchiveManagedAgent,
     mocks.bindAgentChannel,
     mocks.unbindAgentChannel,
     mocks.triggerLearning,
@@ -129,15 +155,12 @@ describe('reportFailure', () => {
 
 // These toasts go through the translator, with values as placeholders.
 describe('Agent action toasts go through the translator', () => {
-  it('translates the title and next step, with the model as a placeholder value', async () => {
-    mocks.updateManagedAgent.mockRejectedValue(new Error('Failed: 500'));
+  it('translates the archive review, with the agent’s name as a placeholder value', () => {
+    const change = archiveAgentChange(agent, bracketing);
 
-    await changeAgentModel(agent, 'llama3.2:3b', bracketing);
-
-    expect(shownError()).toEqual([
-      '[Couldn’t switch to llama3.2:3b]',
-      '[The agent keeps its current model. Check that the ALP server is running, then choose the model again.]',
-    ]);
+    expect(change.title).toBe('[Archive “Scout”?]');
+    expect(change.applyLabel).toBe('[Archive Agent]');
+    expect(change.destructive).toBe(true);
   });
 
   it('translates the channel name into both sentences of a failed removal', async () => {
@@ -175,36 +198,57 @@ describe('Agent action toasts go through the translator', () => {
 });
 
 describe('Agent actions report their failures', () => {
-  it('keeps the instruction editor open when the save fails', async () => {
-    mocks.updateManagedAgent.mockRejectedValue(new Error('Failed: 503'));
+  // Regression: the Overview tab sent the agent's whole config on every
+  // edit. The server takes a PATCH of public fields with the revision the
+  // edit was made against, so only the changed field may go out.
+  it('previews and saves only the changed instruction, with the revision', async () => {
+    mocks.previewManagedAgentUpdate.mockResolvedValue(plan);
+    mocks.updateManagedAgent.mockResolvedValue({ ...agent, plan });
 
-    await expect(saveAgentInstruction(agent, '  New  ', en)).resolves.toBe(false);
-
-    expect(mocks.updateManagedAgent).toHaveBeenCalledWith('a1', {
-      config: { model: 'qwen3.5:9b', instruction: 'New' },
+    const change = agentSettingsChange(agent, configPatch(agent.config, { instruction: '  New  ' }), {
+      title: 'Save the instruction?',
+      applyLabel: 'Save Instruction',
     });
-    const [title, description] = shownError();
-    expect(title).toBe('Couldn’t save the instruction');
-    expect(description).toContain('Your text is still in the editor.');
-    expect(description).toContain('choose Save Instruction again');
+    expect(change.revision).toBe(7);
+
+    await expect(change.preview(7)).resolves.toBe(plan);
+    expect(mocks.previewManagedAgentUpdate).toHaveBeenCalledWith('a1', { config: { instruction: 'New' } }, 7);
+
+    await change.apply({ ...plan, expected_revision: 8 });
+    expect(mocks.updateManagedAgent).toHaveBeenCalledWith('a1', { config: { instruction: 'New' } }, 8);
   });
 
-  it('saves the instruction without a toast when the server accepts it', async () => {
-    mocks.updateManagedAgent.mockResolvedValue(agent);
+  it('sends a model change without the rest of the config', async () => {
+    mocks.updateManagedAgent.mockResolvedValue({ ...agent, plan });
 
-    await expect(saveAgentInstruction(agent, 'New', en)).resolves.toBe(true);
-    expect(mocks.toast.error).not.toHaveBeenCalled();
+    await agentSettingsChange(agent, configPatch(agent.config, { model: 'llama3.2:3b' }), { title: '', applyLabel: '' }).apply(plan);
+
+    expect(mocks.updateManagedAgent).toHaveBeenCalledWith('a1', { config: { model: 'llama3.2:3b' } }, 7);
   });
 
-  it('reports a failed model change', async () => {
-    mocks.updateManagedAgent.mockRejectedValue(new Error('Failed: 500'));
+  it('clears an emptied instruction instead of sending an empty string', () => {
+    expect(configPatch(agent.config, { instruction: '   ' })).toEqual({ instruction: null });
+    expect(configPatch(agent.config, { instruction: 'Old' })).toEqual({});
+  });
 
-    await expect(changeAgentModel(agent, 'llama3.2:3b', en)).resolves.toBe(false);
+  it('turns connector tools off with a one-field patch', async () => {
+    mocks.updateManagedAgent.mockResolvedValue({ ...agent, plan });
 
-    const [title, description] = shownError();
-    expect(title).toBe('Couldn’t switch to llama3.2:3b');
-    expect(description).toContain('The agent keeps its current model.');
-    expect(mocks.toast.success).not.toHaveBeenCalled();
+    await agentSettingsChange(agent, { connector_tools: false }, { title: '', applyLabel: '' }).apply(plan);
+
+    expect(mocks.updateManagedAgent).toHaveBeenCalledWith('a1', { config: { connector_tools: false } }, 7);
+  });
+
+  it('previews the archive, then archives with the plan’s revision', async () => {
+    mocks.previewArchiveManagedAgent.mockResolvedValue({ ...plan, action: 'archive' });
+    mocks.archiveManagedAgent.mockResolvedValue({ status: 'archived', plan });
+    const change = archiveAgentChange(agent, en);
+
+    await change.preview(null);
+    expect(mocks.previewArchiveManagedAgent).toHaveBeenCalledWith('a1', null);
+    await change.apply({ ...plan, expected_revision: 9 });
+    expect(mocks.archiveManagedAgent).toHaveBeenCalledWith('a1', 9);
+    expect(change.title).toBe('Archive “Scout”?');
   });
 
   it('reports a failed connector connection with the server’s reason', async () => {
@@ -268,31 +312,6 @@ describe('Agent actions report their failures', () => {
     const [title, description] = shownError();
     expect(title).toBe('[Couldn’t connect Google Drive]');
     expect(description).toContain('[Authorization timed out — please try again.]');
-  });
-
-  it('turns connector tools off without dropping the rest of the config', async () => {
-    mocks.updateManagedAgent.mockResolvedValue(agent);
-
-    await expect(setAgentConnectorTools(agent, false, en)).resolves.toBe(true);
-
-    expect(mocks.updateManagedAgent).toHaveBeenCalledWith('a1', {
-      config: { model: 'qwen3.5:9b', instruction: 'Old', connector_tools: false },
-    });
-    expect(mocks.toast.error).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    [true, 'Couldn’t turn on connector tools'],
-    [false, 'Couldn’t turn off connector tools'],
-  ])('reports a connector-tools change to %s that failed', async (on, title) => {
-    mocks.updateManagedAgent.mockRejectedValue(new Error('Failed: 500'));
-
-    await expect(setAgentConnectorTools(agent, on, en)).resolves.toBe(false);
-
-    expect(shownError()).toEqual([
-      title,
-      'The agent keeps its current setting. Check that the ALP server is running, then try again.',
-    ]);
   });
 
   it('gives an agent connector tools unless its config turns them off', () => {
@@ -364,6 +383,35 @@ describe('Agent actions report their failures', () => {
     const [title, description] = shownError();
     expect(title).toBe('Couldn’t reconnect iMessage / SMS');
     expect(description).toContain('The old connection was removed. Choose Set Up');
+  });
+
+  it('says to sign in when the server wants the operator session for a channel', async () => {
+    mocks.bindAgentChannel.mockRejectedValue(
+      new ApiError('This action needs an operator session.', { status: 401, code: 'operator_required' }),
+    );
+
+    await expect(
+      connectMessagingChannel('a1', { type: 'slack', name: 'Slack' }, { bot_token: 'xoxb', app_token: 'xapp' }, en),
+    ).resolves.toBe(false);
+
+    expect(shownError()).toEqual([
+      'Couldn’t connect Slack',
+      'This needs the operator session. Sign in as the operator in Settings, then try again.',
+    ]);
+  });
+
+  it('says a server without operator sessions can’t remove a channel from here', async () => {
+    mocks.unbindAgentChannel.mockRejectedValue(
+      new ApiError('Operator sessions are not available on this server.', { status: 403, code: 'operator_unavailable' }),
+    );
+
+    await expect(removeMessagingChannel('a1', 'b2', 'Slack', translator('de'))).resolves.toBe(false);
+
+    const [, description] = shownError();
+    expect(description).toBe(
+      translator('de')('This server doesn’t offer operator sessions, so this can’t be changed from here.'),
+    );
+    expect(description).not.toContain('operator sessions');
   });
 
   it('reconnects SendBlue with its saved settings', async () => {

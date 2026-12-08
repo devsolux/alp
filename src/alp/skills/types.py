@@ -26,7 +26,6 @@ class SkillManifest:
     author: str = ""
     steps: list[SkillStep] = field(default_factory=list)
     required_capabilities: list[str] = field(default_factory=list)
-    signature: str = ""  # Base64-encoded Ed25519 signature
     metadata: dict[str, Any] = field(default_factory=dict)
     tags: list[str] = field(default_factory=list)
     depends: list[str] = field(default_factory=list)
@@ -34,30 +33,12 @@ class SkillManifest:
     disable_model_invocation: bool = False
     markdown_content: str = ""  # loaded from SKILL.md
     skill_dir: str = ""  # absolute folder of a skill package; empty for flat TOML
-
-    def manifest_bytes(self) -> bytes:
-        """Serialize the manifest (excluding signature) for signing/verification."""
-        import json
-
-        data = {
-            "name": self.name,
-            "version": self.version,
-            "description": self.description,
-            "author": self.author,
-            "steps": [
-                {
-                    "tool_name": s.tool_name,
-                    "skill_name": s.skill_name,
-                    "arguments_template": s.arguments_template,
-                    "output_key": s.output_key,
-                }
-                for s in self.steps
-            ],
-            "required_capabilities": self.required_capabilities,
-            "tags": self.tags,
-            "depends": self.depends,
-        }
-        return json.dumps(data, sort_keys=True).encode()
+    # Tools the skill may use (the spec's ``allowed-tools``). Empty: no limit
+    # beyond the agent's own toolkit.
+    allowed_tools: list[str] = field(default_factory=list)
+    # Stable package ID (``alp.skills.requirements.skill_id``), set by the
+    # loader that knows where the package came from.
+    package_id: str = ""
 
 
 __all__ = ["SkillManifest", "SkillStep"]

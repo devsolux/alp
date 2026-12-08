@@ -283,12 +283,21 @@ class TestAskAgentOption:
 
         result = runner.invoke(
             cli,
-            ["ask", "--agent", "confirming_agent", "Hello"],
+            ["ask", "--agent", "confirming_agent", "--yes", "Hello"],
         )
 
         assert result.exit_code == 0
         assert "executed!" in result.output
         agent_setup.engine.generate.assert_not_called()
+
+    def test_guarded_tools_need_yes_without_a_terminal(self, runner, agent_setup):
+        agent_setup.config.tools.enabled = ["dangerous"]
+
+        result = runner.invoke(cli, ["ask", "--agent", "confirming_agent", "Hello"])
+
+        assert result.exit_code == 0
+        assert "executed!" not in result.output
+        assert "needs the operator's approval" in result.output
 
 
 class TestAskSkillsAndTraces:
@@ -299,22 +308,17 @@ class TestAskSkillsAndTraces:
     ):
         from alp.core.config import ALPConfig
         from alp.traces.store import TraceStore
+        from tests.skills.fake_catalog import make_service, write_upstream
 
-        skill_dir = tmp_path / "skills" / "hermes" / "llm-wiki"
-        skill_dir.mkdir(parents=True)
         sentinel = "LLM_WIKI_INSTRUCTIONS_SENTINEL"
-        (skill_dir / "SKILL.md").write_text(
-            "---\n"
-            "name: llm-wiki\n"
-            "description: Maintain a local LLM knowledge wiki\n"
-            "---\n"
-            f"{sentinel}: update the wiki carefully.\n",
-            encoding="utf-8",
+        service, _ = make_service(tmp_path)
+        write_upstream(
+            tmp_path / "cache" / "hermes",
+            "llm-wiki",
+            description="Maintain a local LLM knowledge wiki",
+            body=f"{sentinel}: update the wiki carefully.",
         )
-        (skill_dir / ".source").write_text(
-            'source = "hermes:llm-wiki"\n',
-            encoding="utf-8",
-        )
+        assert service.install("hermes", "llm-wiki").ok
 
         config = ALPConfig()
         config.intelligence.default_model = "test-model"
@@ -323,6 +327,7 @@ class TestAskSkillsAndTraces:
         config.telemetry.enabled = False
         config.skills.enabled = True
         config.skills.skills_dir = str(tmp_path / "skills")
+        config.skills.active = "imported:hermes/llm-wiki"
         config.traces.enabled = True
         config.traces.db_path = str(tmp_path / "traces.db")
 

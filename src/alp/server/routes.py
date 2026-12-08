@@ -4,15 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import threading
 import uuid
-import weakref
 from dataclasses import replace
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
+from alp.core.run_context import RunContext, current_run, use_run
 from alp.core.types import Message, Role, ToolCall
 from alp.server.model_capabilities import is_embed_only_model
 from alp.server.models import (
@@ -28,6 +27,7 @@ from alp.server.models import (
     StreamChoice,
     UsageInfo,
 )
+from alp.server.runs import RunEventStream, StreamDone, request_run
 
 router = APIRouter()
 
@@ -301,6 +301,7 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
                 model,
                 request_body,
                 complexity_info,
+                run=request_run(request, model=model, interactive=True),
                 trace_store=getattr(request.app.state, "trace_store", None),
                 bus=getattr(request.app.state, "bus", None),
                 memory_service=getattr(request.app.state, "memory_service", None),
@@ -337,12 +338,15 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
     # worker thread so a slow/wedged non-streaming request can't stall the
     # event loop and every other concurrent request with it.
     if use_server_agent:
+        # A non-streaming client cannot show an approval card, so this run
+        # has no approver: a guarded call returns ``approval_required``.
         response = await asyncio.to_thread(
             _handle_agent,
             agent,
             model,
             request_body,
             complexity_info,
+            run=request_run(request, model=model),
             trace_store=getattr(request.app.state, "trace_store", None),
             bus=getattr(request.app.state, "bus", None),
         )
@@ -645,51 +649,39 @@ def _handle_direct(
     )
 
 
-# _handle_agent runs on a worker thread (via asyncio.to_thread) for both
-# the streaming and non-streaming routes, so concurrent requests against
-# the same shared agent execute on real OS threads and can genuinely
-# interleave. A lock per agent *instance* serializes the
-# override-run-restore critical section below so one request's temporary
-# `model` override can never be read as another's "original" value (#759).
-# Key by object identity rather than by the agent itself: custom agents may be
-# unhashable or may not support weak references.  The values are weak so this
-# registry retains neither the agent nor an idle lock.  A caller keeps the lock
-# alive from lookup through the full override/run/restore critical section.
-_agent_model_locks: weakref.WeakValueDictionary[int, threading.Lock] = (
-    weakref.WeakValueDictionary()
-)
-_agent_model_locks_guard = threading.Lock()
-
-
-def _get_agent_model_lock(agent: Any) -> threading.Lock:
-    """Return the lock serializing model overrides for *agent*, creating it
-    on first use. One lock per agent instance, not global, so unrelated
-    agents don't serialize against each other."""
-    agent_id = id(agent)
-    with _agent_model_locks_guard:
-        lock = _agent_model_locks.get(agent_id)
-        if lock is None:
-            lock = threading.Lock()
-            _agent_model_locks[agent_id] = lock
-        return lock
-
-
 def _handle_agent(
     agent,
     model: str,
     req: ChatCompletionRequest,
     complexity_info=None,
     *,
+    run: RunContext | None = None,
     trace_store=None,
     bus=None,
 ) -> ChatCompletionResponse:
-    """Run through agent.
+    """Run one request through a fork of the configured agent.
+
+    Concurrent requests share the configured agent, so each one runs its
+    own :meth:`~alp.agents._stubs.BaseAgent.fork` (with the requested model)
+    inside its own *run*: no request sees another's model, taint, loop
+    counts, events or approvals.
 
     When *trace_store* is set, the agent run is wrapped in a
     ``TraceCollector`` (mirroring ``system/orchestrator.py``) so every
     completion records a ``Trace`` to ``traces.db``. spec_search's cold-start
     gate (``check_readiness``, min 20 traces) opens on these traces.
     """
+    if run is not None and current_run() is not run:
+        with use_run(run):
+            return _handle_agent(
+                agent,
+                model,
+                req,
+                complexity_info,
+                run=run,
+                trace_store=trace_store,
+                bus=bus,
+            )
     from alp.agents._stubs import AgentContext
 
     # Build context from prior messages
@@ -702,24 +694,14 @@ def _handle_agent(
     # Last message is the input
     input_text = req.messages[-1].content if req.messages else ""
 
-    # Override agent model for this request if the caller specified one.
-    # Locked for the full override-run-restore cycle (#759): only the
-    # override/restore lines racing wouldn't be enough, since agent.run()
-    # itself reads self._model throughout the call.
-    with _get_agent_model_lock(agent):
-        original_model = agent._model
-        if model:
-            agent._model = model
-        try:
-            if trace_store is not None:
-                from alp.traces.collector import TraceCollector
+    worker = agent.fork(model=model)
+    if trace_store is not None:
+        from alp.traces.collector import TraceCollector
 
-                collector = TraceCollector(agent, store=trace_store, bus=bus)
-                result = collector.run(input_text, context=ctx)
-            else:
-                result = agent.run(input_text, context=ctx)
-        finally:
-            agent._model = original_model
+        collector = TraceCollector(worker, store=trace_store, bus=bus)
+        result = collector.run(input_text, context=ctx)
+    else:
+        result = worker.run(input_text, context=ctx)
 
     usage = UsageInfo(
         prompt_tokens=result.metadata.get("prompt_tokens", 0),
@@ -761,17 +743,19 @@ async def _handle_agent_stream(
     req: ChatCompletionRequest,
     complexity_info=None,
     *,
+    run: RunContext,
     trace_store=None,
     bus=None,
     memory_service=None,
 ):
-    """Run the configured agent and return its result as an SSE response.
+    """Run the configured agent and stream its tool calls, approvals and answer.
 
-    Agents own the tool-execution loop, which is synchronous today.  Run that
-    loop in a worker thread and stream its final answer once complete.  This
-    keeps ``stream:true`` clients (including the desktop UI) on the same agent
-    and configured toolkit as non-streaming requests instead of bypassing the
-    agent and silently dropping server-side tools.
+    The agent's tool loop is synchronous, so it runs on a worker thread
+    inside *run*. Meanwhile the stream carries that run's own events as
+    named SSE events (``tool_call_start``, ``tool_call_end``,
+    ``approval_required``, ``approval_decision``), then the answer as
+    OpenAI-style chunks. A client that disconnects cancels the run, which
+    also closes an approval it is waiting on.
 
     Requests that explicitly supply OpenAI ``tools`` continue to use
     ``_handle_stream_tools`` so their raw tool-call deltas are preserved.
@@ -783,6 +767,17 @@ async def _handle_agent_stream(
             query_text = message.content
             break
 
+    def _work() -> ChatCompletionResponse:
+        return _handle_agent(
+            agent,
+            model,
+            req,
+            complexity_info,
+            run=run,
+            trace_store=trace_store,
+            bus=bus,
+        )
+
     async def generate():
         first_chunk = ChatCompletionChunk(
             id=chunk_id,
@@ -791,21 +786,19 @@ async def _handle_agent_stream(
         )
         yield f"data: {first_chunk.model_dump_json()}\n\n"
 
-        try:
-            response = await asyncio.to_thread(
-                _handle_agent,
-                agent,
-                model,
-                req,
-                complexity_info,
-                trace_store=trace_store,
-                bus=bus,
-            )
-        except Exception as exc:
+        response: ChatCompletionResponse | None = None
+        failure: BaseException | None = None
+        async for item in RunEventStream(run).run(_work):
+            if isinstance(item, StreamDone):
+                response, failure = item.value, item.error
+            else:
+                yield item
+
+        if failure is not None or response is None:
             logging.getLogger("alp.server").error(
                 "Agent stream error: %s",
-                exc,
-                exc_info=True,
+                failure,
+                exc_info=failure,
             )
             error_chunk = ChatCompletionChunk(
                 id=chunk_id,
@@ -813,7 +806,7 @@ async def _handle_agent_stream(
                 choices=[
                     StreamChoice(
                         delta=DeltaMessage(
-                            content=f"Sorry, an error occurred: {exc}",
+                            content=f"Sorry, an error occurred: {failure}",
                         ),
                         finish_reason="stop",
                     )
@@ -843,6 +836,7 @@ async def _handle_agent_stream(
         )
         finish_data = _json.loads(finish_chunk.model_dump_json())
         finish_data["usage"] = response.usage.model_dump()
+        finish_data["run_id"] = run.run_id
         if complexity_info is not None:
             finish_data["complexity"] = complexity_info.model_dump()
         # ``_handle_agent`` already decided whether THIS run produced audio.

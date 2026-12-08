@@ -80,11 +80,21 @@ class TestFindTools:
         assert "reminders (2)" in description
 
 
+def _call(catalog, **arguments):
+    """Run call_tool the only way it runs: through the guarded executor."""
+    from alp.core.types import ToolCall
+    from alp.tools._stubs import ToolExecutor
+
+    executor = ToolExecutor([CallToolTool(catalog)])
+    return executor.execute(
+        ToolCall(id="1", name="call_tool", arguments=json.dumps(arguments))
+    )
+
+
 class TestCallTool:
-    def test_runs_the_named_tool(self):
-        result = CallToolTool(_catalog()).execute(
-            name="reminders_create", arguments={"title": "Milk"}
-        )
+    def test_runs_the_named_tool(self, approving_run):
+        # A connector write asks first; the run approves it.
+        result = _call(_catalog(), name="reminders_create", arguments={"title": "Milk"})
         assert result.success is True
         assert result.tool_name == "call_tool"
         assert json.loads(result.content) == {
@@ -94,21 +104,27 @@ class TestCallTool:
         assert result.metadata["called_tool"] == "reminders_create"
 
     def test_json_string_arguments(self):
-        result = CallToolTool(_catalog()).execute(
-            name="reminders_search", arguments='{"title": "x"}'
-        )
+        result = _call(_catalog(), name="reminders_search", arguments='{"title": "x"}')
         assert result.success is True
 
     def test_unknown_tool_and_bad_arguments(self):
-        tool = CallToolTool(_catalog())
-        assert tool.execute(name="nope").success is False
-        assert tool.execute(name="reminders_create", arguments=[1]).success is False
-        assert tool.execute(name="reminders_create", arguments="{").success is False
+        catalog = _catalog()
+        assert _call(catalog, name="nope").success is False
+        assert _call(catalog, name="reminders_create", arguments=[1]).success is False
+        assert _call(catalog, name="reminders_create", arguments="{").success is False
+
+    def test_direct_execution_is_refused(self):
+        result = CallToolTool(_catalog()).execute(name="reminders_create")
+        assert result.success is False
 
     def test_timeout_covers_the_slowest_tool(self):
         assert CallToolTool(_catalog()).spec.timeout_seconds == 90.0
 
-    def test_requires_every_capability_its_tools_require(self):
+    def test_checks_the_capabilities_of_the_tool_it_runs(self):
+        from alp.core.types import ToolCall
+        from alp.security.capabilities import CapabilityPolicy
+        from alp.tools._stubs import ToolExecutor
+
         class _Privileged(_McpTool):
             @property
             def spec(self) -> ToolSpec:
@@ -119,10 +135,17 @@ class TestCallTool:
                 )
 
         catalog = {**_catalog(), "run_code": _Privileged("run_code")}
-        assert CallToolTool(catalog).spec.required_capabilities == [
-            "tool:invoke",
-            "code:execute",
-        ]
+        assert CallToolTool(catalog).spec.required_capabilities == ["tool:invoke"]
+        policy = CapabilityPolicy(default_deny=True)
+        policy.grant("agent-1", "tool:invoke")
+        executor = ToolExecutor(
+            [CallToolTool(catalog)], capability_policy=policy, agent_id="agent-1"
+        )
+        denied = executor.execute(
+            ToolCall(id="1", name="call_tool", arguments='{"name": "run_code"}')
+        )
+        assert denied.success is False
+        assert "code:execute" in denied.content
 
     def test_a_policy_denying_one_tool_blocks_call_tool(self):
         from alp.core.types import ToolCall
@@ -184,8 +207,14 @@ class TestResolverBudget:
             "find_tools",
             "call_tool",
         ]
-        call = resolved.by_name["call_tool"]
-        assert call.execute(name="mcp_srv_echo").content == "mcp"
+        from alp.core.types import ToolCall
+        from alp.tools._stubs import ToolExecutor
+
+        executor = ToolExecutor(list(resolved.by_name.values()))
+        called = executor.execute(
+            ToolCall(id="1", name="call_tool", arguments='{"name": "mcp_srv_echo"}')
+        )
+        assert called.content == "mcp"
         found = json.loads(
             resolved.by_name["find_tools"].execute(query="spreadsheet values").content
         )

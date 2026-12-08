@@ -8,6 +8,7 @@ import time
 
 import pytest
 
+from alp.agents.grants import AgentChanges, ConfigMcpChange
 from alp.agents.manager import AgentManager
 from alp.mcp.policy import McpPolicy
 from alp.mcp.runtime import (
@@ -99,18 +100,24 @@ def test_server_filters_and_agent_selection(env):
 
 
 def test_agent_level_opt_out_returns_nothing_and_connects_nothing(env):
-    env.manager.update_agent(env.a["id"], config={"mcp_tools": False})
+    env.manager.apply_changes(
+        env.a["id"],
+        AgentChanges(config={"mcp_tools": False}),
+        expected_revision=None,
+        actor="test",
+    )
     assert env.tools(env.a) == {}
     assert env.runtime.live_clients() == []
 
 
-def test_every_active_server_is_available_without_an_own_row(env):
+def test_a_new_agent_has_no_mcp_access_until_granted(env):
     d = env.manager.create_agent("D", "simple")
-    assert set(env.tools(d)) == {ALPHA_ECHO, ALPHA_SHOUT, BETA_ECHO}
-    env.manager.upsert_mcp_binding(d["id"], "beta", tool_selection=[])
-    assert set(env.tools(d)) == {ALPHA_ECHO, ALPHA_SHOUT}
+    assert env.tools(d) == {}
+    assert env.runtime.live_clients() == []
     env.manager.upsert_mcp_binding(d["id"], "alpha", tool_selection=["shout"])
     assert set(env.tools(d)) == {ALPHA_SHOUT}
+    env.manager.upsert_mcp_binding(d["id"], "beta")
+    assert set(env.tools(d)) == {ALPHA_SHOUT, BETA_ECHO}
 
 
 def test_inactive_attachment_or_server_grants_nothing(env):
@@ -151,18 +158,11 @@ class TestCallTimeEnforcement:
         assert result.success is False
         assert env.call_log() == before  # never reached the server
 
-    def test_removing_the_own_row_restores_the_default_grant(self, env):
+    def test_detached(self, env):
         tool = self._resolved(env)
         env.manager.delete_mcp_binding(env.a["id"], "alpha")
-        result = tool.execute(text="default")
-        assert result.success is True
-        assert result.content == "alpha:echo:default"
-
-    def test_turned_off_after_falling_back_to_the_default(self, env):
-        env.manager.delete_mcp_binding(env.a["id"], "alpha")
-        tool = self._resolved(env)
-        env.manager.upsert_mcp_binding(env.a["id"], "alpha", active=False)
         self._assert_denied(env, tool)
+        assert tool.recheck_access() is not None
 
     def test_attachment_deactivated(self, env):
         tool = self._resolved(env)
@@ -500,7 +500,7 @@ def test_env_values_reach_only_the_configured_server(env, monkeypatch):
     assert tool.execute(text="x").content == "secret:echo:x|secret=True"
 
 
-def test_config_servers_are_offered_to_every_tool_agent(tmp_path):
+def test_config_servers_need_an_explicit_grant(tmp_path):
     spec = build_spec(
         name="cfg",
         transport="stdio",
@@ -517,11 +517,29 @@ def test_config_servers_are_offered_to_every_tool_agent(tmp_path):
     )
     try:
         agent = manager.create_agent("Any", "simple")
+        # A configured server is not granted until the operator selects it.
+        assert runtime.agent_tools(agent) == []
+        agent = manager.apply_changes(
+            agent["id"],
+            AgentChanges(config_mcp=(ConfigMcpChange("CFG"),)),
+            expected_revision=None,
+            actor="test",
+        )
         tools = runtime.agent_tools(agent)
         assert [t.spec.name for t in tools] == ["echo"]
         assert tools[0].execute(text="x").content == "cfg:echo:x"
         assert runtime.agent_tools({**agent, "config": {"mcp_tools": False}}) == []
-        assert runtime.agent_tools(agent, include_config=False) == []
+
+        # Revoked after resolution: the resolved tool refuses the call.
+        manager.apply_changes(
+            agent["id"],
+            AgentChanges(config_mcp=(ConfigMcpChange("cfg", remove=True),)),
+            expected_revision=None,
+            actor="test",
+        )
+        assert tools[0].recheck_access() is not None
+        assert tools[0].execute(text="y").success is False
+        assert runtime.agent_tools(agent) == []
     finally:
         runtime.close()
         manager.close()

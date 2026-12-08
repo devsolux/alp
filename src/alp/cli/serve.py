@@ -96,7 +96,7 @@ def _build_serve_tools(
     import alp.tools  # noqa: F401  # trigger registration
     from alp.core.registry import ToolRegistry
     from alp.tools._paths import file_tool_kwargs
-    from alp.tools._stubs import BaseTool
+    from alp.tools._stubs import BaseTool, is_control_tool
 
     allowed, tools_configured = _resolve_allowed_tools(config)
 
@@ -105,6 +105,8 @@ def _build_serve_tools(
         if name not in allowed:
             continue
         tool_cls = ToolRegistry.get(name)
+        if is_control_tool(tool_cls):
+            continue  # Added by build_control_tools when they are on.
         if isinstance(tool_cls, type) and issubclass(tool_cls, BaseTool):
             tools.append(tool_cls(**file_tool_kwargs(name, config)))
         elif isinstance(tool_cls, BaseTool):
@@ -385,6 +387,9 @@ def serve(
     # Resolve agent
     agent = None
     agent_key = agent_name or config.server.agent
+    from alp.server.control_tools import ControlToolBinding, build_control_tools
+
+    control_binding = ControlToolBinding()
     # Tool instances resolved for the primary agent are reused below to build
     # the scheduler's ToolExecutor — avoiding a second full SystemBuilder.build()
     # (which would re-discover the engine, re-resolve tools, re-open the channel,
@@ -426,11 +431,13 @@ def serve(
                         memory_backend=memory_backend,
                         managed_mcp_tools=managed_mcp_tools,
                     )
+                    # Reuse these for the scheduler's ToolExecutor (#263),
+                    # without the operator chat's control tools.
+                    resolved_tools = list(tools)
+                    tools = tools + build_control_tools(config, control_binding)
 
                     if tools:
                         agent_kwargs["tools"] = tools
-                    # Reuse these for the scheduler's ToolExecutor (#263).
-                    resolved_tools = tools
 
                 if getattr(agent_cls, "accepts_tools", False):
                     agent_kwargs["max_turns"] = config.agent.max_turns
@@ -769,6 +776,9 @@ def serve(
             logger.debug("ChannelBridge init skipped: %s", exc)
 
     cors_origins = _resolve_server_cors_origins(config.server.cors_origins)
+    from alp.server.operator import OperatorAuthority
+
+    operator_authority = OperatorAuthority.from_runtime(config, bind_host=bind_host)
     app = create_app(
         engine,
         model_name,
@@ -792,7 +802,9 @@ def serve(
         api_key=api_key,
         webhook_config=webhook_config,
         cors_origins=cors_origins,
+        operator_authority=operator_authority,
     )
+    control_binding.bind(app.state)
 
     console.print(
         f"[green]Starting ALP API server[/green]\n"
@@ -801,6 +813,17 @@ def serve(
         f"  Agent:  [cyan]{agent_key or 'none'}[/cyan]\n"
         f"  URL:    [cyan]http://{bind_host}:{bind_port}[/cyan]"
     )
+
+    if operator_authority.token_path is not None:
+        console.print(
+            f"  Operator: token in [cyan]{operator_authority.token_path}[/cyan] "
+            "(sign in under Settings → Operator)"
+        )
+    elif not operator_authority.available:
+        console.print(
+            "  Operator: [dim]off (set ALP_OPERATOR_TOKEN to approve actions "
+            "from the web UI)[/dim]"
+        )
 
     # Warn about wildcard CORS on non-loopback
     from alp.server.auth_middleware import is_loopback_bind_host

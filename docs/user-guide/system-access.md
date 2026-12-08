@@ -94,25 +94,24 @@ against fat fingers, not as a security boundary.
 
 ## Confirmation behaviour
 
-`shell_exec`, `git_commit` and `agent_kill` are marked `requires_confirmation`.
-What that translates to depends entirely on how you launched the agent:
+A model's call to a tool that runs code or commands on this machine (`shell_exec`,
+`repl`, `code_interpreter`, `docker_shell_exec`, `db_query`) always waits for your
+approval. So does `git_commit`, which is marked `requires_confirmation`, while
+`[security] enforce_tool_confirmation` is on (the default). Enabling a tool here
+doesn't approve its calls.
+
+Who can approve depends on where the run started:
 
 | Entry point | Behaviour |
 |-------------|-----------|
-| `alp chat` | Prompts before each call. |
-| `alp ask` | Auto-approves. |
-| `alp agent ask` | Auto-approves. Pass `--no-yes` if you want prompts. |
-| HTTP server, desktop app | Auto-approves. Tools you added to an agent's toolkit count as pre-approved. |
-| Embedded via `SystemBuilder` | No callback is wired, so these tools fail closed. |
+| `alp chat`, `alp ask`, `alp agents ask` on a terminal | Prompts before each call. |
+| `alp ask --yes`, `alp agents ask --yes` | Approves every call of that command up front, and records each one. |
+| Web UI or desktop app chat, signed in as the operator | Shows an approval card in the chat. |
+| Anything else: a schedule, a non-streamed API request, a command without a terminal, an embedded agent | Nobody can approve, so the call does nothing and returns `approval_required`. |
 
-That last row catches people out. If `shell_exec` returns "requires
-confirmation but no confirmation callback is available", you're constructing the
-agent yourself and need to pass a `confirm_callback`.
-
-!!! note "`enforce_tool_confirmation` doesn't do anything"
-    The config loader accepts `security.enforce_tool_confirmation`, but nothing
-    on the tool execution path reads it. Setting it won't change confirmation
-    behaviour anywhere. Use the table above instead.
+Local writes such as `file_write` and `apply_patch` don't ask: limit them with
+`[tools] enabled` and `allowed_dirs` above. See [Approvals](approvals.md) for every
+rule, the operator session and the approval routes.
 
 ---
 

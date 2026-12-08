@@ -142,3 +142,35 @@ class TestOrchestratorRunSkillTrigger:
                     result["skill_optimization"]["research-skill"]["status"]
                     == "optimized"
                 )
+
+
+class TestOrchestratorSkillOptimizationSeesInstalledPackages:
+    """Regression: auto-optimize handed the optimizer an empty SkillManager.
+    It now passes the names of the installed packages."""
+
+    def test_passes_installed_package_names(self, tmp_path: Path, monkeypatch) -> None:
+        from alp.core.config import load_config
+        from alp.learning.learning_orchestrator import LearningOrchestrator
+        from alp.skills.packages import SkillPackageService
+
+        monkeypatch.setenv("ALP_HOME", str(tmp_path / "home"))
+        load_config.cache_clear()
+        service = SkillPackageService.from_config(load_config())
+        assert service.create_local("research-skill", "Research", "Body").ok
+
+        store = MagicMock()
+        store.list_traces.return_value = []
+        orchestrator = LearningOrchestrator(
+            trace_store=store, config_dir=tmp_path / "agents"
+        )
+
+        with patch(
+            "alp.learning.agents.skill_optimizer.SkillOptimizer.optimize",
+            return_value={},
+        ) as mock_optimize:
+            orchestrator._maybe_optimize_skills(auto_optimize=True)
+
+        (trace_store, names), _ = mock_optimize.call_args
+        assert trace_store is store
+        assert "research-skill" in names
+        assert "email-draft" in names  # built-in packages are installed too

@@ -94,13 +94,17 @@ class TestSystemBuilderCapturesFewShot:
 
         from alp.core.events import EventBus
 
-        mgr = SkillManager(bus=EventBus(), overlay_dir=overlay_dir)
-        mgr._skills["seeded-skill"] = SkillManifest(
-            name="seeded-skill",
-            description="Original",
-            markdown_content="Body",
+        mgr = SkillManager(
+            EventBus(),
+            [
+                SkillManifest(
+                    name="seeded-skill",
+                    description="Original",
+                    markdown_content="Body",
+                )
+            ],
+            overlay_dir=overlay_dir,
         )
-        mgr.discover()  # applies overlay
 
         # The captured examples should now contain our seeded one
         examples = mgr.get_few_shot_examples()

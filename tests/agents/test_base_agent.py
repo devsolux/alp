@@ -437,20 +437,22 @@ class TestToolUsingAgent:
         events = [e for e in bus.history if e.event_type == EventType.AGENT_TURN_START]
         assert len(events) == 1
 
-    def test_propagates_confirmation_settings_to_executor(self):
-        engine = MagicMock()
-        confirm = MagicMock(return_value=True)
-        agent = _ConcreteToolAgent(
-            engine,
-            "m",
-            tools=[_ConfirmTool()],
-            interactive=True,
-            confirm_callback=confirm,
-        )
+    def test_confirmation_tools_ask_the_run_approver(self, approving_run):
+        agent = _ConcreteToolAgent(MagicMock(), "m", tools=[_ConfirmTool()])
 
         result = agent._executor.execute(
             ToolCall(id="1", name="confirm", arguments="{}")
         )
 
         assert result.success is True
-        confirm.assert_called_once()
+        assert result.metadata["approval"]["status"] == "executed"
+
+    def test_confirmation_tools_without_an_approver_change_nothing(self):
+        agent = _ConcreteToolAgent(MagicMock(), "m", tools=[_ConfirmTool()])
+
+        result = agent._executor.execute(
+            ToolCall(id="1", name="confirm", arguments="{}")
+        )
+
+        assert result.success is False
+        assert result.metadata["status"] == "approval_required"

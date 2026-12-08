@@ -1,7 +1,7 @@
 """SkillOptimizer — per-skill DSPy/GEPA optimization wrapper.
 
-Buckets traces by skill name, runs the underlying optimizer on each skill's
-bucket, and writes the result as a sidecar overlay file in
+Buckets traces by skill name, runs the underlying optimizer on each installed
+skill's bucket, and writes the result as a sidecar overlay file in
 ``~/.alp/learning/skills/<skill-name>/optimized.toml``.
 
 The actual DSPy/GEPA invocation is done in ``_run_dspy`` / ``_run_gepa``,
@@ -13,6 +13,7 @@ few-shot examples. ``alp bench skills`` measures the impact.
 from __future__ import annotations
 
 import logging
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -20,7 +21,6 @@ from typing import Any
 
 from alp.core.paths import get_config_dir
 from alp.core.types import Trace, TraceStep
-from alp.skills.manager import SkillManager
 from alp.skills.overlay import SkillOverlay, write_overlay
 
 LOGGER = logging.getLogger(__name__)
@@ -31,7 +31,7 @@ class SkillOptimizationResult:
     """Result of optimizing a single skill."""
 
     skill_name: str
-    status: str  # "optimized" | "skipped" | "error"
+    status: str  # "optimized" | "skipped" | "not_installed" | "error"
     trace_count: int = 0
     overlay_path: Path | None = None
     error: str = ""
@@ -73,14 +73,16 @@ class SkillOptimizer:
     def optimize(
         self,
         trace_store: Any,
-        skill_manager: SkillManager,
+        skill_names: Collection[str],
         *,
         overlay_dir: Path | None = None,
     ) -> dict[str, SkillOptimizationResult]:
-        """Run the per-skill optimization loop.
+        """Run the per-skill optimization loop over the installed *skill_names*.
 
-        Returns a dict mapping skill name to result.  Writes overlay TOML
-        files for each skill that produced output.
+        Returns a dict mapping each skill name found in the traces to its
+        result. Writes overlay TOML files only for installed skills that
+        produced output; a traced skill that is not in *skill_names* is
+        reported as ``not_installed``, never optimized.
         """
         if overlay_dir is None:
             # Try config first; fall back to the default tree.
@@ -108,6 +110,13 @@ class SkillOptimizer:
 
         results: dict[str, SkillOptimizationResult] = {}
         for skill_name, skill_traces in buckets.items():
+            if skill_name not in skill_names:
+                results[skill_name] = SkillOptimizationResult(
+                    skill_name=skill_name,
+                    status="not_installed",
+                    trace_count=len(skill_traces),
+                )
+                continue
             if len(skill_traces) < self._min_traces:
                 results[skill_name] = SkillOptimizationResult(
                     skill_name=skill_name,
@@ -180,7 +189,7 @@ class SkillOptimizer:
             else:
                 metadata = getattr(step, "metadata", {}) or {}
             skill_name = metadata.get("skill")
-            if skill_name and skill_name not in seen:
+            if isinstance(skill_name, str) and skill_name and skill_name not in seen:
                 seen.append(skill_name)
         return seen
 

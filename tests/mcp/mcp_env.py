@@ -34,7 +34,11 @@ class _Clock:
 
 
 class Env:
-    """Two managed servers that both publish ``echo``; agents A, B and C."""
+    """Two managed servers that both publish ``echo``; agents A, B and C.
+
+    A is granted both servers, B only Beta (Alpha is turned off for it), C
+    has both turned off.
+    """
 
     def __init__(self, tmp_path: Path, *, policy: McpPolicy | None = None) -> None:
         self.tmp_path = tmp_path
@@ -56,6 +60,7 @@ class Env:
         self.manager.upsert_mcp_binding(self.a["id"], "alpha")
         self.manager.upsert_mcp_binding(self.a["id"], "beta")
         self.manager.upsert_mcp_binding(self.b["id"], "alpha", active=False)
+        self.manager.upsert_mcp_binding(self.b["id"], "beta")
         self.manager.upsert_mcp_binding(self.c["id"], "alpha", active=False)
         self.manager.upsert_mcp_binding(self.c["id"], "beta", active=False)
 

@@ -349,25 +349,161 @@ Editable keys: `tools.storage.embedding_model`, `agent.context_from_memory`,
 
 ### `/v1/mcp` — external MCP servers
 
-Manage the servers on the MCP Server page and their attachments to managed agents (see
+Manage the servers on the MCP Server page and the managed agents' grants of them (see
 [External MCP Servers](../user-guide/mcp-external-servers.md)). Errors are
 `{"detail": {"code": ..., "message": ..., "field": ...}}`; secrets are never returned.
 
+Changes that alter what an agent can run need an operator session in the `X-ALP-Operator`
+header besides the API key (see [`/v1/operator/session`](#v1operatorsession-and-v1approvals)):
+adding, editing, activating or deactivating, updating and deleting a catalog server, and
+granting, changing or revoking an agent's servers. An edit reaches every agent the server is
+granted to, so a `PUT` that rewrites the command or URL is as strong as a new grant. Without
+a session these answer `401`, and on a server that offers no operator sessions `403`;
+nothing is changed. Reads, connection tests, refreshes and the update check need only the
+API key: they save no settings.
+
+| Request | What it does | Needs an operator session |
+|---|---|---|
+| `GET /v1/mcp/policy` | The management mode (`local`, `restricted` or `off`), whether stdio servers are allowed, `allowed_hosts` and the supported auth methods. | No |
+| `GET /v1/mcp/servers` | Managed servers, then the read-only servers from `config.toml`, each with transport, `active`, health (`status`) and the agents using it. | No |
+| `POST /v1/mcp/servers` | Creates a server. Body: `{"transport": "stdio", "name", "command", "args", "cwd", "env": [{"name", "value"}]}` or `{"transport": "streamable_http", "name", "url", "auth": "none" \| "bearer", "token": {"action": "replace", "value"}}`, plus optional `include_tools`, `exclude_tools` and `active`. `201`; `409 name_taken`; `403` when the policy forbids it; `422` names the `field`. | Yes |
+| `POST /v1/mcp/servers/test` | Tests unsaved values (`{"server": {...}, "server_id"?}`): handshake and tool list, no tool call, nothing saved. | No |
+| `PUT /v1/mcp/servers/{id}` | Replaces a server's settings (`{"server": {...}, "expected_revision"?}`). A token uses `keep`, `replace` or `clear`; an `env` entry without `value` keeps the saved value, and so does a URL query value sent back as `***`. `409 revision_conflict` when it changed meanwhile. | Yes |
+| `PATCH /v1/mcp/servers/{id}` | Renames, activates or deactivates (`{"name"?, "active"?}`). | Yes |
+| `DELETE /v1/mcp/servers/{id}` | Deletes the server, every agent's grant of it and every skill slot bound to it; each affected agent gets a new revision. Returns the `detached_agents`. | Yes |
+| `POST /v1/mcp/servers/{id}/test` | Tests a saved server and records the result as its health. | No |
+| `POST /v1/mcp/servers/{id}/refresh` | Reconnects and lists the tools again. | No |
+| `POST /v1/mcp/updates/check` | Looks up the newest eligible release of every server that runs an npm or PyPI package; changes nothing (see [Package updates](../user-guide/mcp-external-servers.md#package-updates)). | No |
+| `POST /v1/mcp/servers/{id}/update` | Pins a UI-managed server's package to a release: `{"version", "expected_revision"?}`. `400 not_a_package`, `409 revision_conflict` or `read_only`, `422 invalid_version`. | Yes |
+| `GET /v1/managed-agents/{id}/mcp-servers` | The agent's grants of managed servers (`attachments`, with their tools and `effective_state`), the managed servers it isn't granted (`available_servers`), the `config.toml` servers with the agent's `grant` of each or `null` (`config_servers`), its `revision`, whether it is archived, whether its type uses tools, and whether its config sets `mcp_tools = false` (`mcp_opt_out`). | No |
+| `POST /v1/managed-agents/{id}/mcp-servers` | Creates a server and grants it to this agent in one step (`{"server": {...}, "active"?, "tools"?}`). | Yes |
+| `PUT /v1/managed-agents/{id}/mcp-servers/{server_id}` | Grants (`201`) or updates the grant (`200`): `{"active"?, "tools"?: {"mode": "all" \| "selected", "names": [...]}}`. Without `tools`, a new grant gives every tool the server's filters permit. `409 agent_archived` for archived agents. | Yes |
+| `DELETE /v1/managed-agents/{id}/mcp-servers/{server_id}` | Revokes this agent's grant; its next call of the server's tools fails. `404 attachment_not_found` when it has none. | Yes |
+| `PUT /v1/managed-agents/{id}/mcp-servers/config/{server_name}` | Grants a `[tools.mcp] servers` entry by name, or updates the grant (same body). Returns the agent's view as `GET` does. | Yes |
+| `DELETE /v1/managed-agents/{id}/mcp-servers/config/{server_name}` | Revokes the grant of a `config.toml` server. | Yes |
+
+### `/v1/managed-agents` — managed agents and their grants
+
+A managed agent uses only the skills, MCP servers and connectors it is granted (see
+[Grants](../user-guide/agents.md#grants-what-a-managed-agent-may-use)). Creating, editing,
+granting and archiving go through one service, the same one the CLI and the operator's
+control tools use. Each change is planned first and applies in one transaction; every
+change gives the agent a new `revision`. Errors are `{"detail": {"code", "message", ...}}`:
+`404` for a missing agent, server, connector, skill or grant, `409` for `revision_conflict`,
+`agent_archived` and `connector_not_connected`, and `422` for an invalid request.
+
+Creating, editing, granting, archiving and connecting or disconnecting a messaging channel
+change what an agent can reach, so besides the API key they need an operator session in the
+`X-ALP-Operator` header (see
+[`/v1/operator/session`](#v1operatorsession-and-v1approvals)). Without one they answer
+`401`, and on a server that offers no operator sessions `403`; nothing is changed. The
+agent's revision log names the operator (`operator:<id>`). A `dry_run` needs only the API
+key: it writes nothing and returns the plan, which the reads show too. Reads, runs,
+messages, tasks, pause, resume and recover need only the API key.
+
+| Request | What it does | Needs an operator session |
+|---|---|---|
+| `GET /v1/managed-agents` | The agents that are not archived. | No |
+| `POST /v1/managed-agents` | Creates an agent: `{"name", "agent_type"?, "config"?, "template_id"?, "grants"?, "dry_run"?}`. Returns the agent and its `plan`; with `dry_run`, only the `plan`. `POST /v1/templates/{id}/instantiate` does the same from a template. | Yes, except a `dry_run` |
+| `GET /v1/managed-agents/{id}` | One agent, with its `revision`. | No |
+| `GET /v1/managed-agents/{id}/access` | The agent, its `grants`, its `revisions` (who changed what, when) and whether each assigned skill is ready. | No |
+| `PATCH /v1/managed-agents/{id}` | Edits `name`, `agent_type`, `config` and `grants` together: `{..., "expected_revision"?, "dry_run"?}`. `config` is a merge: named fields change, `null` clears a field that can be cleared, others are kept, and an unknown field is refused with `422 unknown_config_field`. | Yes, except a `dry_run` |
+| `POST /v1/managed-agents/{id}/grants` | Grants, updates or revokes several things at once: `{"grants": {...}, "expected_revision"?, "dry_run"?}`. Returns the `agent`, its `grants` and the `plan`. | Yes, except a `dry_run` |
+| `DELETE /v1/managed-agents/{id}` | Archives the agent (`?expected_revision=&dry_run=`): its schedule stops and its grants stop giving access. An archived agent can't be changed. | Yes, except a `dry_run` |
+| `GET /v1/managed-agents/access/ungranted` | The live agents with no grant at all. | No |
+| `GET /v1/managed-agents/{id}/channels` | The agent's messaging channel bindings. | No |
+| `POST /v1/managed-agents/{id}/channels` | Connects a messaging channel (Slack, iMessage, SendBlue and so on) to the agent: `{"channel_type", "config"?, "routing_mode"?}`. Messages on that channel reach the agent, and its replies go out there. | Yes |
+| `DELETE /v1/managed-agents/{id}/channels/{binding_id}` | Disconnects the channel. | Yes |
+
+`grants` holds up to four lists, each entry with an `id`:
+
+```json
+{
+  "grants": {
+    "connectors": [{"id": "notion"}, {"id": "gmail_imap", "tools": ["gmail_imap_search"], "search": false}],
+    "mcp": [{"id": "<server id>", "tools": null}],
+    "config_mcp": [{"id": "<[tools.mcp] server name>"}],
+    "skills": [{"id": "<skill id>", "slots": {"docs": "<server id>"}}]
+  },
+  "expected_revision": 3
+}
+```
+
+`"tools": null` grants every tool the service permits, a list grants exactly those and `[]`
+none; leaving `tools` out keeps an existing grant's choice and gives a new one every tool.
+`"active": false` keeps a grant but turns it off, and `"remove": true` revokes it. A
+connector must be connected before it is granted. In a skill's `slots`, a value
+`config:<name>` names a `[tools.mcp]` server and `null` unbinds the slot.
+
+The `plan` lists the settings and grant changes, a before and after `diff`, `warnings`
+and the `expected_revision` it was prepared against. Send that revision back to apply
+exactly what was reviewed: if the agent changed in between, the request fails with `409
+revision_conflict` and changes nothing. Without `expected_revision`, the change applies to
+the agent as it is.
+
+`POST /v1/managed-agents/{id}/messages` with `"stream": true` streams the agent's answer
+with `tool_call_start`, `tool_call_end` and, with an operator session, the approval events
+([Managed Agent Streaming](../user-guide/agents.md#managed-agent-streaming)).
+
+### `/v1/tools` — tools and their keys
+
+Some tools need a key, such as a web search provider's (`TAVILY_API_KEY`). In the browser
+the key is saved by the local server in `credentials.toml`; the desktop app keeps it in the
+system keychain instead. A saved key changes what every agent's tool can reach and on whose
+account, so saving and removing one need an operator session besides the API key, like the
+changes to a managed agent. Without one they answer `401`, and on a server that offers no
+operator sessions `403`. Responses never contain a key.
+
+| Request | What it does | Needs an operator session |
+|---|---|---|
+| `GET /v1/tools` | Every tool with its category, whether it needs keys (`credential_keys`) and whether they are set (`configured`). | No |
+| `GET /v1/tools/{tool}/credentials/status` | Whether each of the tool's keys is set: `{"TAVILY_API_KEY": true, ...}`. | No |
+| `POST /v1/tools/{tool}/credentials` | Saves keys: `{"TAVILY_API_KEY": "..."}`. Every key must be one of the tool's and a non-empty string, or nothing is saved (`400`). | Yes |
+| `DELETE /v1/tools/{tool}/credentials/{key}` | Removes one key. | Yes |
+
+### `/v1/teams` — teams of managed agents
+
+A team is a lead agent that hands tasks to member agents. Changes are planned and applied
+like an agent's (`dry_run`, `expected_revision`, `409 revision_conflict`), and like an
+agent's they need an operator session besides the API key: creating, importing, editing,
+pausing, resuming and archiving answer `401` without one, `403` on a server that offers no
+operator sessions. Reads, dry runs (an import is a dry run unless it sends
+`"dry_run": false`) and runs need only the API key. See
+[Teams](../user-guide/teams.md#http-api) for every route and the stream events.
+
+| Request | What it does | Needs an operator session |
+|---|---|---|
+| `GET /v1/teams` | List teams. | No |
+| `POST /v1/teams` | Create a team. | Yes, except a `dry_run` |
+| `GET /v1/teams/{id}` | Read a team. | No |
+| `PATCH`, `DELETE /v1/teams/{id}` | Change or archive a team. | Yes, except a `dry_run` |
+| `POST /v1/teams/{id}/status` | Set `active`, `paused` or `archived`. | Yes, except a `dry_run` |
+| `GET /v1/teams/{id}/export`, `GET /v1/teams/templates` | Templates. | No |
+| `POST /v1/teams/import` | Preview or import a template. | Yes, with `"dry_run": false` |
+| `POST /v1/teams/{id}/runs` | Start a run; `"stream": true` streams it, `idempotency_key` (or the `Idempotency-Key` header) starts it at most once. | No (approvals in a streamed run need one) |
+| `GET /v1/teams/{id}/runs`, `GET /v1/teams/runs/{run_id}` | Runs, and one run with its delegation tree. | No |
+| `POST /v1/teams/runs/{run_id}/cancel` | Cancels a running run. | No |
+
+With `[teams] enabled = false` every route answers `404`.
+
+### `/v1/operator/session` and `/v1/approvals`
+
+An API key doesn't let a client approve guarded tool calls, or change skills, managed agents
+or teams; an operator session does. See
+[Approvals](../user-guide/approvals.md#the-operator-session) for the whole flow.
+
 | Request | What it does |
 |---|---|
-| `GET /v1/mcp/policy` | The management mode (`local`, `restricted` or `off`), whether stdio servers are allowed, `allowed_hosts` and the supported auth methods. |
-| `GET /v1/mcp/servers` | Managed servers, then the read-only servers from `config.toml`, each with transport, `active`, health (`status`) and the agents using it. |
-| `POST /v1/mcp/servers` | Creates a server. Body: `{"transport": "stdio", "name", "command", "args", "cwd", "env": [{"name", "value"}]}` or `{"transport": "streamable_http", "name", "url", "auth": "none" \| "bearer", "token": {"action": "replace", "value"}}`, plus optional `include_tools`, `exclude_tools` and `active`. `201`; `409 name_taken`; `403` when the policy forbids it; `422` names the `field`. |
-| `POST /v1/mcp/servers/test` | Tests unsaved values (`{"server": {...}, "server_id"?}`): handshake and tool list, no tool call, nothing saved. |
-| `PUT /v1/mcp/servers/{id}` | Replaces a server's settings (`{"server": {...}, "expected_revision"?}`). A token uses `keep`, `replace` or `clear`; an `env` entry without `value` keeps the saved value, and so does a URL query value sent back as `***`. `409 revision_conflict` when it changed meanwhile. |
-| `PATCH /v1/mcp/servers/{id}` | Renames, activates or deactivates (`{"name"?, "active"?}`). |
-| `DELETE /v1/mcp/servers/{id}` | Deletes the server and every attachment; returns the `detached_agents`. |
-| `POST /v1/mcp/servers/{id}/test` | Tests a saved server and records the result as its health. |
-| `POST /v1/mcp/servers/{id}/refresh` | Reconnects and lists the tools again. |
-| `GET /v1/managed-agents/{id}/mcp-servers` | The agent's attachments with their tools and `effective_state`, the config servers it gets, and whether its type uses tools. |
-| `POST /v1/managed-agents/{id}/mcp-servers` | Creates a server and attaches it in one step (`{"server": {...}, "active"?, "tools"?}`). |
-| `PUT /v1/managed-agents/{id}/mcp-servers/{server_id}` | Attaches (`201`) or updates (`200`): `{"active"?, "tools"?: {"mode": "all" \| "selected", "names": [...]}}`. `409 agent_archived` for archived agents. |
-| `DELETE /v1/managed-agents/{id}/mcp-servers/{server_id}` | Detaches the server from this agent only. |
+| `GET /v1/operator/session` | `available`, `local`, `control_tools`, and whether this request carries a session (`active`). |
+| `POST /v1/operator/session` | Exchanges the operator credential (`{"token": "..."}`) for a session, sent afterwards in the `X-ALP-Operator` header. `401` for a wrong credential, `403` when the server offers no sessions. |
+| `DELETE /v1/operator/session` | Ends the request's session. |
+| `GET /v1/approvals/pending` | Pending requests: queued proactive actions, and the run requests of the session's operator. |
+| `GET /v1/approvals/{id}` | One request. |
+| `GET /v1/approvals/runs/{run_id}` | Every request of a run and the runs it started. Needs an operator session. |
+| `POST /v1/approvals/{id}/approve` | Approves a pending request. A run's request needs the session of the operator who started the run (`401` without one, `403` for another). |
+| `POST /v1/approvals/{id}/deny` | Denies a pending request, with the same rule. |
+
+Deciding a request that is no longer pending answers `409`.
 
 ### `GET /v1/channels`
 

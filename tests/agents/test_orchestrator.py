@@ -671,6 +671,36 @@ class TestOrchestratorParallelTools:
         assert result.content == "Done."
         assert len(result.tool_results) == 2
 
+    def test_parallel_tool_calls_keep_the_run(self):
+        """Regression: worker threads lost the run, and with it the approver,
+        the deadline and the taint of the chat that made the calls."""
+        from alp.core.run_context import Actor, RunContext, current_run, use_run
+
+        seen: list[object] = []
+
+        class _Recorder(BaseTool):
+            def __init__(self, name: str) -> None:
+                self.tool_id = name
+
+            @property
+            def spec(self) -> ToolSpec:
+                return ToolSpec(name=self.tool_id, description="records the run")
+
+            def execute(self, **params) -> ToolResult:
+                seen.append(current_run())
+                return ToolResult(tool_name=self.tool_id, content="ok")
+
+        agent = OrchestratorAgent(
+            _make_engine_multi_tool(),
+            "test-model",
+            tools=[_Recorder("calculator"), _Recorder("think")],
+            parallel_tools=True,
+        )
+        run = RunContext(actor=Actor(kind="operator", id="op_1", operator_id="op_1"))
+        with use_run(run):
+            agent.run("Do things")
+        assert seen == [run, run]
+
     def test_single_tool_call_no_parallel(self):
         """Single tool call should not use parallel path even if parallel_tools=True."""
         engine = _make_engine_with_tool_call()

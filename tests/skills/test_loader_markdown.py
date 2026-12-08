@@ -183,10 +183,10 @@ class TestParserDelegation:
         assert manifest.required_capabilities == ["network:fetch"]
 
 
-class TestLoadSkillDirectorySourcePromotion:
-    def test_dot_source_file_promoted_to_metadata(self, tmp_path: Path):
-        """A .source file in the skill directory promotes its source field
-        into manifest.metadata.alp.source."""
+class TestLoadSkillDirectoryIgnoresInstallRecords:
+    def test_dot_source_file_does_not_set_provenance(self, tmp_path: Path):
+        """Provenance comes from where SkillPackageService finds a package,
+        never from a ``.source`` file inside it, so the loader ignores it."""
         from alp.skills.loader import load_skill_directory
 
         skill_dir = tmp_path / "imported-skill"
@@ -194,40 +194,16 @@ class TestLoadSkillDirectorySourcePromotion:
         (skill_dir / "SKILL.md").write_text(
             "---\nname: imported-skill\ndescription: x\n---\nBody"
         )
-        (skill_dir / ".source").write_text(
-            'source = "hermes:apple-notes"\n'
-            'commit = "abc123"\n'
-            'category = "apple"\n'
-            'installed_at = "2026-04-04T22:30:00Z"\n'
-            "translated_tools = []\n"
-            "missing_tools = []\n"
-            "scripts_imported = false\n"
-        )
+        (skill_dir / ".source").write_text('source = "hermes:apple-notes"\n')
         manifest = load_skill_directory(skill_dir)
-        alp_meta = manifest.metadata.get("alp", {})
-        assert alp_meta.get("source") == "hermes"
-
-    def test_no_dot_source_file_no_metadata(self, tmp_path: Path):
-        """When no .source file is present, metadata.alp.source is unset."""
-        from alp.skills.loader import load_skill_directory
-
-        skill_dir = tmp_path / "user-skill"
-        skill_dir.mkdir()
-        (skill_dir / "SKILL.md").write_text(
-            "---\nname: user-skill\ndescription: x\n---\nBody"
-        )
-        manifest = load_skill_directory(skill_dir)
-        alp_meta = manifest.metadata.get("alp", {})
-        assert "source" not in alp_meta
+        assert "source" not in manifest.metadata.get("alp", {})
 
     def test_malformed_dot_source_does_not_crash(self, tmp_path: Path):
-        """A malformed .source file is ignored, not crashed on."""
         from alp.skills.loader import load_skill_directory
 
         skill_dir = tmp_path / "bad"
         skill_dir.mkdir()
         (skill_dir / "SKILL.md").write_text("---\nname: bad\ndescription: x\n---\nBody")
         (skill_dir / ".source").write_text("this is not valid toml = [[[")
-        # Should load the manifest without raising
         manifest = load_skill_directory(skill_dir)
         assert manifest.name == "bad"

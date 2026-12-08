@@ -7,6 +7,7 @@ from pathlib import Path
 
 import click
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
 
@@ -453,13 +454,14 @@ def optimize_personal(action: str, workflow: str, trials: int) -> None:
     help="Show planned work without invoking the optimizer LM.",
 )
 def skills(policy: str, min_traces: int, dry_run: bool) -> None:
-    """Optimize per-skill descriptions and few-shot examples from traces."""
-    from rich.console import Console
-    from rich.table import Table
+    """Optimize per-skill descriptions and few-shot examples from traces.
 
-    from alp.core.events import EventBus
+    Only installed skill packages without problems are optimized; traces of
+    any other skill are reported and skipped.
+    """
+    from alp.core.config import load_config
     from alp.learning.agents.skill_optimizer import SkillOptimizer
-    from alp.skills.manager import SkillManager
+    from alp.skills.packages import installed_skill_names
 
     console = Console()
     store = _get_trace_store()
@@ -467,11 +469,13 @@ def skills(policy: str, min_traces: int, dry_run: bool) -> None:
         console.print("[red]No trace store found. Enable tracing first.[/red]")
         raise SystemExit(1)
 
+    installed = installed_skill_names(load_config())
+    optimizer = SkillOptimizer(min_traces_per_skill=min_traces, optimizer=policy)
+
     if dry_run:
         # Just bucket and report counts
         traces = store.list_traces(limit=10000)
-        opt = SkillOptimizer(min_traces_per_skill=min_traces, optimizer=policy)
-        buckets = opt._bucket_traces_by_skill(traces)
+        buckets = optimizer._bucket_traces_by_skill(traces)
         if not buckets:
             console.print("[dim]No skill-tagged traces found.[/dim]")
             return
@@ -480,20 +484,17 @@ def skills(policy: str, min_traces: int, dry_run: bool) -> None:
         table.add_column("Trace count")
         table.add_column("Action")
         for name, bucket in buckets.items():
-            action = (
-                "would optimize"
-                if len(bucket) >= min_traces
-                else f"skip (< {min_traces} traces)"
-            )
-            table.add_row(name, str(len(bucket)), action)
+            if name not in installed:
+                action = "skip (not installed)"
+            elif len(bucket) < min_traces:
+                action = f"skip (< {min_traces} traces)"
+            else:
+                action = "would optimize"
+            table.add_row(escape(name), str(len(bucket)), action)
         console.print(table)
         return
 
-    # Real run
-    mgr = SkillManager(bus=EventBus())
-    mgr.discover()
-    optimizer = SkillOptimizer(min_traces_per_skill=min_traces, optimizer=policy)
-    results = optimizer.optimize(store, mgr)
+    results = optimizer.optimize(store, installed)
 
     if not results:
         console.print("[dim]No skill-tagged traces found.[/dim]")
@@ -506,7 +507,7 @@ def skills(policy: str, min_traces: int, dry_run: bool) -> None:
     table.add_column("Overlay path")
     for name, res in results.items():
         path_str = str(res.overlay_path) if res.overlay_path else "—"
-        table.add_row(name, res.status, str(res.trace_count), path_str)
+        table.add_row(escape(name), res.status, str(res.trace_count), path_str)
     console.print(table)
 
 

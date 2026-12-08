@@ -1,7 +1,7 @@
 import { LocalizedText, useLocale, useTranslation } from '@/lib/i18n';
 import { localeDirection, logicalArrowKey, relativeTime, translator, type Locale, type Translate } from '@/lib/locale';
 import { useEffect, useState, useCallback, useId, useRef } from 'react';
-import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
+import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react';
 import { motion } from 'motion/react';
 import { toast } from 'sonner';
 import { useAppStore } from '../lib/store';
@@ -32,6 +32,8 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { cn } from '@/lib/utils';
+import { operatorRefusal } from '@/lib/operator-access';
+import { OperatorRefusalText } from '@/components/operator/OperatorNotice';
 import {
   UPLOAD_CARD,
   connectorSections,
@@ -1729,7 +1731,8 @@ export function SendBlueSection({
   const [webhookUrl, setWebhookUrl] = useState('');
   const [webhookStatus, setWebhookStatus] = useState<'idle' | 'registering' | 'done' | 'error'>('idle');
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
+  // A sentence, or the operator sign-in line when the server refused the change.
+  const [error, setError] = useState<ReactNode>('');
   const [health, setHealth] = useState<any>(null);
   const baseId = useId();
 
@@ -1944,10 +1947,13 @@ export function SendBlueSection({
       setWebhookUrl('');
       setWebhookStatus('idle');
     } catch (err: any) {
+      const refusal = operatorRefusal(err);
       setError(
-        err.message
-          ? t('Couldn’t connect SendBlue: {1}', { 1: err.message })
-          : t('Couldn’t connect SendBlue. Check your API key, secret and phone number, then try again.'),
+        refusal
+          ? <OperatorRefusalText refusal={refusal} />
+          : err.message
+            ? t('Couldn’t connect SendBlue: {1}', { 1: err.message })
+            : t('Couldn’t connect SendBlue. Check your API key, secret and phone number, then try again.'),
       );
     } finally {
       setLoading(false);
@@ -2025,8 +2031,9 @@ function MessagingSection({ agentId }: { agentId: string }) {
   const [setupType, setSetupType] = useState<string | null>(null);
   const [formValues, setFormValues] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(false);
-  const [setupError, setSetupError] = useState('');
-  const [removeError, setRemoveError] = useState('');
+  // Sentences, or the operator sign-in line when the server refused the change.
+  const [setupError, setSetupError] = useState<ReactNode>('');
+  const [removeError, setRemoveError] = useState<ReactNode>('');
   // The channel a disconnect confirmation is open for. Kept after the dialog
   // closes so its title does not change during the closing animation.
   const [removeTarget, setRemoveTarget] = useState<{ bindingId: string; name: string; description: string } | null>(null);
@@ -2057,8 +2064,11 @@ function MessagingSection({ agentId }: { agentId: string }) {
       setSetupType(null);
       setFormValues({});
       loadBindings();
-    } catch {
-      setSetupError(t('Couldn’t connect {1}. Check both tokens, then try again.', { 1: ch.name }));
+    } catch (err) {
+      const refusal = operatorRefusal(err);
+      setSetupError(refusal
+        ? <OperatorRefusalText refusal={refusal} />
+        : t('Couldn’t connect {1}. Check both tokens, then try again.', { 1: ch.name }));
     } finally { setLoading(false); }
   };
 
@@ -2067,8 +2077,11 @@ function MessagingSection({ agentId }: { agentId: string }) {
     try {
       await unbindAgentChannel(agentId, bindingId);
       loadBindings();
-    } catch {
-      setRemoveError(`${t('Couldn’t disconnect {1}.', { 1: name })} ${t('Check that the ALP server is running, then try again.')}`);
+    } catch (err) {
+      const refusal = operatorRefusal(err);
+      setRemoveError(refusal
+        ? <>{t('Couldn’t disconnect {1}.', { 1: name })} <OperatorRefusalText refusal={refusal} /></>
+        : `${t('Couldn’t disconnect {1}.', { 1: name })} ${t('Check that the ALP server is running, then try again.')}`);
     }
   };
 
@@ -2573,6 +2586,8 @@ export function ConnectorsPage() {
   const [activeTab, setActiveTab] = useState<ConnectorsPageTab>('connectors');
   const [creatingAgent, setCreatingAgent] = useState(false);
   const [agentError, setAgentError] = useState(false);
+  // Creating the assistant needs the operator session; why it was refused, if so.
+  const [agentRefusal, setAgentRefusal] = useState<'signed-out' | 'unavailable' | null>(null);
   const tabs = useTabs(PAGE_TAB_IDS, activeTab, setActiveTab, 'connectors');
 
   const loadAgents = useCallback(() => {
@@ -2603,6 +2618,7 @@ export function ConnectorsPage() {
     if (firstAgent) return firstAgent.id;
     setCreatingAgent(true);
     setAgentError(false);
+    setAgentRefusal(null);
     try {
       const agent = await createManagedAgent({
         name: t('My Assistant'),
@@ -2610,8 +2626,9 @@ export function ConnectorsPage() {
       });
       setAgents((prev) => [...prev, agent]);
       return agent.id;
-    } catch {
+    } catch (err) {
       setAgentError(true);
+      setAgentRefusal(operatorRefusal(err));
       return null;
     } finally {
       setCreatingAgent(false);
@@ -2680,10 +2697,18 @@ export function ConnectorsPage() {
           ) : agentError && !creatingAgent ? (
             <div role="alert" className="flex flex-col items-start gap-2 rounded-xl border border-line bg-elevated p-4">
               <p className="text-sm font-medium text-fg">{t('Couldn’t set up an assistant for messaging channels.')}</p>
-              <p className="text-callout text-fg-2">
-                {t('Channels deliver messages to an assistant. Check that the ALP server is running, then try again.')}
-              </p>
-              <Button variant="outline" size="sm" onClick={() => void ensureAgent()}>{t('Try Again')}</Button>
+              {agentRefusal ? (
+                <p className="text-callout text-fg-2">
+                  <OperatorRefusalText refusal={agentRefusal} />
+                </p>
+              ) : (
+                <p className="text-callout text-fg-2">
+                  {t('Channels deliver messages to an assistant. Check that the ALP server is running, then try again.')}
+                </p>
+              )}
+              {agentRefusal !== 'unavailable' && (
+                <Button variant="outline" size="sm" onClick={() => void ensureAgent()}>{t('Try Again')}</Button>
+              )}
             </div>
           ) : (
             <div role="status" className="flex items-center gap-3 p-4 text-sm text-fg-2">

@@ -65,7 +65,9 @@ The security module has four independently usable components:
 Capability checks restrict tool dispatch and direct agent operations. Built-in
 requirements cannot be weakened by omitting them from a tool's metadata. Remote
 MCP tools require `tool:invoke`, and third-party tools can declare additional
-requirements. Capability grants do not bypass a tool's confirmation requirement.
+requirements. A capability grant never approves a call: the capability check runs first,
+and a call that needs your approval still asks for it afterwards (see
+[Approvals](approvals.md)).
 
 The `shared` and `server` security profiles enable capabilities with
 `default_deny = true`. Without a policy file, their baseline grants new agents
@@ -111,7 +113,6 @@ entry; a specific identity's policy takes precedence over `_default`.
 | --- | --- |
 | Managed-agent tick or stream | The managed agent's ID |
 | CLI, SDK, or selected server agent | The selected runtime agent name/ID |
-| Server agent-management API | `server:api` |
 | Standalone MCP executor | `mcp`, unless explicitly overridden |
 | Learning environment | `learning`, unless explicitly overridden |
 | Scheduler without a selected agent | `scheduler` |
@@ -469,7 +470,7 @@ enforce_tool_confirmation = true
 | `secret_scanner` | `bool` | `true` | Run `SecretScanner` on all text |
 | `pii_scanner` | `bool` | `true` | Run `PIIScanner` on all text |
 | `audit_log_path` | `str` | `~/.alp/audit.db` | Path to the SQLite audit log |
-| `enforce_tool_confirmation` | `bool` | `true` | Accepted by the loader but **not currently enforced**. See [System Access](system-access.md#confirmation-behaviour) for when prompts actually happen |
+| `enforce_tool_confirmation` | `bool` | `true` | While on, a model's call to a tool marked as requiring confirmation, such as `git_commit`, asks for your approval. Calls that run code (`shell_exec`), send, change ALP or change data in a connected service ask whatever this says. See [Approvals](approvals.md) |
 
 !!! tip "Start with warn, tighten later"
     `mode = "warn"` is a good starting point. It lets you observe what patterns are being triggered without disrupting normal usage. Switch to `"redact"` once you are satisfied that the scanner isn't producing too many false positives for your workload.
@@ -531,6 +532,7 @@ See [Data Boundary Scan](data-boundary-scan.md) for the application config diagn
 
 ## See Also
 
+- [Approvals](approvals.md) — which tool calls ask first, the operator session and the approval routes
 - [Data Boundary Scan](data-boundary-scan.md) — application config and local-store diagnostic (`alp scan --data-boundaries`)
 - [Architecture: Security](../architecture/security.md) — pipeline design, event flow, and file policy integration
 - [API Reference: Security](../api-reference/alp/security/index.md) — full class and function signatures

@@ -9,6 +9,12 @@ ALP has two types of integrations:
 
 # Messaging Channels
 
+Connecting a messaging channel to an agent, or disconnecting it, changes who can reach the
+agent and where its replies go, so it needs the
+[operator session](approvals.md#what-needs-the-operator-session) (**Settings → Operator**).
+Signed out, **Connect** and **Disconnect** say so and link to Settings. On a server that
+offers no operator sessions, connect channels on the server itself.
+
 ## iMessage & SMS (via SendBlue)
 
 **What it does:** Gives your agent a phone number. Text it from any phone (iPhone via iMessage, Android via SMS) and the agent responds.
@@ -126,16 +132,17 @@ The fastest way is to use the App Manifest — paste this JSON to configure ever
 A connector links ALP to one of your accounts or apps. Connected connectors do two things:
 
 - **Sync:** most connectors index what they read into the local knowledge store, so
-  research, `alp ask` and every agent's `connectors_search` tool can search it offline.
-  Google Docs, Sheets and Slides only give agents tools; Google Drive already indexes their
-  text.
-- **Agent tools:** every tool-using agent gets the live tools of every connected connector,
-  to search, read and change data in the service itself: create a reminder, draft an email,
-  update a spreadsheet, append to a note. Each tool says whether it only reads or changes
-  data. No tool sends a message to other people on your behalf; agents create drafts
-  instead. The **Connectors** page shows each connected connector's tools under
-  **Agent tools**, and an agent's **Connectors** tab turns them off for that agent. See
-  [Agents](agents.md#connectors-and-mcp-servers-for-managed-agents).
+  research, `alp ask` and the `connectors_search` tool of the agents granted the connector
+  can search it offline. Google Docs, Sheets and Slides only give agents tools; Google Drive
+  already indexes their text.
+- **Agent tools:** a managed agent you grant a connector gets its live tools, to search,
+  read and change data in the service itself: create a reminder, draft an email, update a
+  spreadsheet, append to a note. Each tool says whether it only reads or changes data, and
+  every call that changes data asks for your approval first. No tool sends a message to
+  other people on your behalf; agents create drafts instead. The **Connectors** page shows
+  each connected connector's tools under **Agent tools**; grant a connector, or some of its
+  tools, on the agent's **Connectors** tab or with `alp agents grant AGENT --connector ID`.
+  See [Agents](agents.md#grants-what-a-managed-agent-may-use).
 
 The **Connectors** page groups them in three sections: **Google**, **Apple** and
 **External**.

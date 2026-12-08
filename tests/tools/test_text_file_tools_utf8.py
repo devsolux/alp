@@ -8,7 +8,6 @@ written in another codec crashes the read or the load.
 
 from __future__ import annotations
 
-import tomllib
 from pathlib import Path
 
 import pytest
@@ -87,25 +86,33 @@ def test_user_profile_manage_round_trips_utf8(tmp_path: Path) -> None:
     assert f"Qu{_E}bec" not in _utf8(path)
 
 
-def test_skill_manage_writes_utf8_toml(tmp_path: Path) -> None:
+def test_skill_manage_writes_utf8(tmp_path: Path) -> None:
+    import json
+
+    from alp.skills.packages import SkillPackageService
     from alp.tools.skill_manage import SkillManageTool
 
-    tool = SkillManageTool(skills_dir=tmp_path)
+    service = SkillPackageService(
+        skills_dir=tmp_path, workspace_dir=None, cache_dir=tmp_path / "cache"
+    )
+    tool = SkillManageTool(service=service)
     description = f"V{_E}rifier l'{_E}tat {_JP}"
 
     assert tool.execute(
         action="create",
-        name=f"caf{_E}",
+        name="cafe",
         description=description,
-        steps=[{"tool_name": "http_request"}],
+        body=f"{_E}tape {_JP}",
     ).success
 
-    data = tomllib.loads(_utf8(tmp_path / f"caf{_E}.toml"))
-    assert data["skill"]["description"] == description
+    text = _utf8(tmp_path / "local" / "cafe" / "SKILL.md")
+    assert description in text and f"{_E}tape {_JP}" in text
 
-    loaded = tool.execute(action="load", name=f"caf{_E}")
+    loaded = tool.execute(action="info", id="local:cafe")
     assert loaded.success
-    assert description in loaded.content
+    data = json.loads(loaded.content)
+    assert data["package"]["description"] == description
+    assert f"{_E}tape {_JP}" in data["instructions"]
 
 
 @pytest.mark.parametrize("kind", ["memory", "user"])

@@ -242,8 +242,11 @@ class TestNativeOpenHandsAgent:
         assert EventType.AGENT_TURN_START in event_types
         assert EventType.AGENT_TURN_END in event_types
 
-    def test_event_bus_tool_events(self):
-        """Tool execution should trigger TOOL_CALL_START/END events."""
+    def test_event_bus_tool_events(self, approving_run):
+        """Tool execution should trigger TOOL_CALL_START/END events.
+
+        Running code is privileged, so the run approves it first.
+        """
         bus = EventBus(record_history=True)
         engine = MagicMock()
         engine.engine_id = "mock"

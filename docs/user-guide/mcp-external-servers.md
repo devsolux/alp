@@ -11,8 +11,8 @@ There are two ways to add a server, and they differ in who may use it:
 
 | | MCP Server page (web UI, desktop app) | `alp add` / `[tools.mcp] servers` |
 |---|---|---|
-| Who uses it | Only managed agents you **attach** it to | **Every** tool-using agent, and `alp ask` / `alp chat` |
-| Tool choice | Per agent: all tools or a selection | Per server: `include_tools` / `exclude_tools` |
+| Who uses it | Only managed agents you **grant** it to | The server's own chat agent, `alp ask` and `alp chat`; managed agents only when you grant it to them |
+| Tool choice | Per server (`include_tools` / `exclude_tools`), then per agent grant: all tools or a selection | Per server: `include_tools` / `exclude_tools`, then per agent grant |
 | Secrets | Owner-only secret file, never shown again | In the servers JSON file (owner-only) |
 | Editing | In the UI | `alp add`, or edit the file; read-only in the UI |
 
@@ -49,66 +49,87 @@ result on each card. **Update to …** pins a UI-managed server to that release;
 a major update asks first. Servers from `config.toml` show the
 `alp add --update` command instead.
 
-New servers are **Active**, and every active server gives every tool-using
-agent all the tools its filters permit. **Deactivate** keeps the server's
-settings but disconnects it and withholds its tools from every agent.
-**Remove** deletes the server and every agent's settings for it; the
-confirmation lists the agents that lose access.
+New servers are **Active**, but no agent uses one until you grant it on that
+agent's **MCP Servers** tab. **Deactivate** keeps the server's settings and the
+agents' grants but disconnects it and withholds its tools from every agent.
+**Remove** deletes the server, every agent's grant of it and every skill slot
+bound to it; the confirmation lists the agents that lose access.
+
+Adding, editing, activating or deactivating, updating and removing a server
+need the [operator session](approvals.md#what-needs-the-operator-session)
+(**Settings → Operator**). A change reaches every agent the server is granted
+to: an edited command or URL is what those agents run on their next call.
+Signed out, the page says so and links to Settings, and a refused save shows
+the same link in the dialog. On a server that offers no operator sessions
+these buttons are off; change servers in `config.toml` instead (see
+[`alp add` and config servers](#alp-add-and-config-servers)). **Test
+connection**, **Refresh tools** and **Check for Updates** need only the API
+key, because they save no settings.
 
 ### A server's tools in each agent
 
-Open an agent and its **MCP Server** tab (just before **Connectors**). It lists
-every server. From there you can:
+Open an agent and its **MCP Servers** tab (just before **Connectors**). It lists
+the servers granted to the agent, the other servers, and the servers from
+`config.toml`. From there you can:
 
-- turn a server off for this agent only (the switch), and on again;
-- choose **All tools** (every tool the server's filters permit, including tools
-  it adds later) or **Selected tools**. *Selected* with nothing checked gives
-  the agent no tools from that server;
-- **Reset to default** (on, all tools) once you changed one of these;
-- create a new server, or edit a server's connection. The server is shared, so
-  the dialog lists the other agents the change affects.
+- **Grant** a server to this agent, or **Revoke** it;
+- turn a granted server off for this agent only (the switch), and on again;
+- choose **All permitted tools** (every tool the server's filters permit,
+  including tools it adds later) or **Selected tools**. *Selected* with nothing
+  checked gives the agent no tools from that server;
+- create a new server, which is granted to this agent only, or edit a server's
+  connection. The server is shared, so the dialog lists the other agents the
+  change affects.
 
-The tab shows the effective state of each server for the agent, for example
-*off for this agent*, *server inactive*, *unavailable* (with the connection
-error) or *no tools selected*.
+Changes wait until you choose **Review Changes**; ALP shows its plan and applies
+it with **Apply Changes**, which needs the
+[operator session](approvals.md#what-needs-the-operator-session) (**Settings →
+Operator**). The tab shows the state of each granted server for
+the agent, for example *off for this agent*, *server inactive*, *can't connect*
+(with the connection error) or *no tools*. The CLI does the same with
+`alp agents grant` and `alp agents revoke` ([CLI](cli.md#alp-agents)).
 
 Each server keeps one connection per ALP process, shared by its agents.
 
 ### What an agent can use
 
-A managed agent gets a tool from a UI-managed server when all of these hold:
+A managed agent gets a tool from a server when all of these hold:
 
-1. the server is active and reachable;
-2. the agent has not turned the server off on its MCP Server tab;
+1. the agent holds a grant of the server, and the grant is on;
+2. the server is active and reachable;
 3. the server's include/exclude filters permit the tool;
-4. the agent's tool selection for the server includes it (or is *All tools*,
-   the default);
+4. the grant's tool selection includes it (or is *All permitted tools*, the
+   default);
 5. the agent's type uses tools, and its config does not set `mcp_tools = false`.
 
 ALP checks this again right before every call. A run that started before you
-turned a server off, deactivated it or narrowed the selection cannot call that
-server's tools afterwards. A call that was already running finishes; its
+revoked or turned off a grant, deactivated the server or narrowed the selection
+cannot call that server's tools afterwards: the call returns `access_revoked`.
+Every call of an MCP tool also asks for your approval first, unless you trust
+the tool as a read ([Approvals](approvals.md#effects)). A call that was already running finishes; its
 effects on the server cannot be undone. ALP never retries a failed tool call
 by itself, because the server may already have carried it out.
 
 Tools of UI-managed servers are offered to the model as
 `mcp_<server id>_<tool>` (at most 64 characters), with the server's name in the
 description, so two servers can both offer a tool named `echo`. Renaming a
-server does not change its ID, its tool names or the agents' settings for it.
+server does not change its ID, its tool names or the agents' grants of it.
+Servers from `config.toml` keep their own tool names.
 When an agent's connector and MCP tools are more than
 `[tools] max_advertised_tools` (40 by default), the model finds them with
 `find_tools` and runs them with `call_tool` instead of seeing each one; see
 [Configuration](../getting-started/configuration.md).
 
-An archived agent uses no server. Its settings stay, so a resumed agent keeps
-the servers it had turned off.
+An archived agent uses no server and can't be changed; its grants are kept.
 
 Agent types that drive an external program (`claude_code`, `opencode`) do not
 call ALP tools. The tab says so, and their runs skip MCP discovery.
 
 ## `alp add` and config servers
 
-`alp add` saves a server for every tool-using agent. It writes the file that
+`alp add` saves a server for the server's chat agent, `alp ask` and `alp chat`;
+a managed agent uses it once you grant it (`alp agents grant AGENT --config-mcp
+NAME`). It writes the file that
 `[tools.mcp] servers` names (`mcp-servers.json` in the ALP home directory,
 created owner-only) and sets `servers = "mcp-servers.json"` in `config.toml`
 when nothing is configured yet.
@@ -210,8 +231,8 @@ warning; the others still load. Relative file paths resolve against the
 directory of `config.toml` and must stay inside it. Keep the file owner-only
 (`chmod 600`) when it holds tokens. `alp add` writes it that way.
 
-Config servers are offered to every agent that uses tools, under the server's
-own tool names. When two config servers offer a tool with the same name, the
+Config servers are offered to `alp ask`, `alp chat` and `alp serve`'s chat agent, and
+to the managed agents granted them, under the server's own tool names. When two config servers offer a tool with the same name, the
 first one wins, and a built-in ALP tool always wins over an MCP tool. `alp ask`,
 `alp chat` and `alp serve` also apply an agent's tool list (`--tools`,
 `[tools] enabled` or `[agent] tools`) to config-server tools.
@@ -272,6 +293,10 @@ query value as `***`: leave a value as `***` to keep it, or type a new one.
   untrusted input. Results larger than 100,000 characters are truncated.
 - Connection settings and credentials are never exposed to models through
   tools or prompts.
+- A server's `readOnlyHint` and other annotations are shown on the approval card
+  but never trusted: every MCP tool call counts as a write and asks first,
+  unless `[security] trusted_read_tools` lists it
+  ([Approvals](approvals.md#effects)).
 
 ## Package updates
 
@@ -318,9 +343,9 @@ The result for each server is one of:
 Where to update:
 
 - **UI-managed servers:** **Check for Updates** on the MCP Server page, then
-  **Update to …** on the server. The update is an edit of the server: it
-  reconnects with the new version, and fails if someone changed the server in
-  the meantime (check again, then retry).
+  **Update to …** on the server. The update is an edit of the server, so it
+  needs the operator session: it reconnects with the new version, and fails if
+  someone changed the server in the meantime (check again, then retry).
 - **Config servers:** `alp add --update` (add `--major` for a major update;
   the MCP Server page shows the command). It rewrites the servers file and
   keeps every other argument, and it skips a server whose arguments changed
@@ -351,10 +376,62 @@ update_min_age_days = 3   # 0 to 365
 Checks and automatic updates contact `registry.npmjs.org` and `pypi.org` and
 send only the package names (see [Privacy](../telemetry.md)).
 
+## Directory search
+
+ALP can look up servers to add in the public directory at
+[mcpservers.org](https://mcpservers.org). It is off by default:
+
+```toml
+[tools.mcp]
+directory_search = true
+```
+
+Only the operator searches, in one of two ways:
+
+- `GET /v1/mcp/directory/search?query=n8n` with an operator session;
+- the `mcp_directory_search` tool, which is offered only in the operator's
+  chats. The model is told to try the installed servers first. Every search it
+  suggests waits for your approval, and the approval shows the destination and
+  the exact search term.
+
+A search sends one HTTPS request to `https://mcpservers.org/search?query=<term>`
+with the term and nothing else: no cookie, no referrer, a generic
+`User-Agent`. Use a short product or capability term (`n8n`, `calendar`), not
+a sentence. ALP asks no other site, follows no redirect to another site and
+takes no browser check. Each search waits at most 5 seconds, at most two run
+at once, and answers are kept in memory for 15 minutes (64 searches at most).
+
+The answer lists at most five candidates. Each has a name, its directory
+listing, the publisher or GitHub repository, and the transport (remote,
+stdio), authentication (OAuth, API key, none) and access scope when the
+listing states them, plus a short description. Every candidate is
+**unverified**: the listing and its badges are the publisher's claims.
+Sponsored entries, scripts and links that leave the directory are dropped.
+Nothing is installed or configured from a candidate, which carries no command,
+arguments or environment. Check the server's repository and documentation,
+then add it yourself with **Add server** or `alp add`.
+
+| Outcome | Meaning |
+|---|---|
+| `ok` | Candidates found. |
+| `no_match` | The directory lists no server for the term. |
+| `unreadable` | The page could not be read: an unexpected answer or page, a redirect to another site, or a browser check. |
+| `throttled` | The directory asked ALP to wait (`retry_after` seconds), or two searches are already running. |
+| `offline` | The directory could not be reached in time. |
+| `disabled` | `directory_search` is off; nothing was sent. |
+| `invalid_query` | The term is empty, longer than 120 characters or has control characters. |
+
+Every answer carries `manual_search_url`, the same search to open in your
+browser, and every answer but `ok` a hint to add a server by hand in Settings.
+When a new search fails but an earlier answer for the same term
+is kept, that answer comes back with `cached: true` and its `cached_at` time.
+The audit log records each search's source, outcome and number of results,
+never the term or the listings.
+
 ## Connection behavior
 
 - ALP connects config servers when a command starts and UI-managed servers the
-  first time an attached agent runs (or when you test or refresh them).
+  first time an agent granted them runs (or when you test or refresh them).
 - The handshake times out after 30 seconds and a tool call after 10 minutes.
 - A server that fails is marked *error* and retried at most every 30 seconds;
   **Refresh tools** or **Test connection** retries at once.
@@ -384,4 +461,4 @@ send only the package names (see [Privacy](../telemetry.md)).
 | *oauth_required* | The server needs an interactive sign-in, which ALP does not support. |
 | *redirect* | Enter the final URL; ALP does not follow redirects. |
 | *stdio_unavailable*, *https_required*, *destination_not_allowed* | The deployment's `management` mode forbids it. |
-| No tools on an agent | The tab's effective state names the reason: inactive, filtered out, no tools selected, `mcp_tools = false`, or an agent type without tools. |
+| No tools on an agent | The agent isn't granted the server: grant it on the agent's MCP Servers tab or with `alp agents grant`. Otherwise the tab's effective state names the reason: off for this agent, server inactive, filtered out, no tools selected, `mcp_tools = false`, or an agent type without tools. |

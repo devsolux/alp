@@ -83,6 +83,14 @@ class EventType(str, Enum):
     OPTIMIZE_TRIAL_END = "optimize_trial_end"
     OPTIMIZE_RUN_END = "optimize_run_end"
     FEEDBACK_RECEIVED = "feedback_received"
+    # Guarded execution and approvals
+    APPROVAL_REQUIRED = "approval_required"
+    APPROVAL_DECIDED = "approval_decided"
+    # Teams
+    TEAM_RUN_START = "team_run_start"
+    TEAM_RUN_END = "team_run_end"
+    DELEGATION_START = "delegation_start"
+    DELEGATION_END = "delegation_end"
 
 
 @dataclass(slots=True)
@@ -142,9 +150,22 @@ class EventBus:
     ) -> Event:
         """Create and dispatch an event to all subscribers.
 
-        Returns the published ``Event`` instance.
+        Returns the published ``Event`` instance. An event published inside
+        a run carries that run's ``run_id`` and ``root_run_id``, so a consumer
+        that serves one request (an SSE stream) can ignore every other run's
+        events.
         """
-        event = Event(event_type=event_type, timestamp=time.time(), data=data or {})
+        payload = data or {}
+        from alp.core.run_context import current_run
+
+        run = current_run()
+        if run is not None and "run_id" not in payload:
+            payload = {
+                **payload,
+                "run_id": run.run_id,
+                "root_run_id": run.root_run_id,
+            }
+        event = Event(event_type=event_type, timestamp=time.time(), data=payload)
 
         with self._lock:
             if self._record_history:

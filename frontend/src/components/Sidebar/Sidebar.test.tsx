@@ -60,14 +60,16 @@ function mainNav(html: string): [string, string][] {
 }
 
 describe('sidebar', () => {
-  it('lists MCP Server directly before Connectors', () => {
+  it('lists MCP Server, Connectors and Skills together', () => {
     const links = mainNav(renderSidebar());
 
     expect(links).toEqual([
       ['/', 'Chat'],
       ['/agents', 'Agents'],
+      ['/teams', 'Teams'],
       ['/mcp-servers', 'MCP Server'],
       ['/connectors', 'Connectors'],
+      ['/skills', 'Skills'],
       ['/dashboard', 'Dashboard'],
       ['/logs', 'Logs'],
     ]);
@@ -79,21 +81,26 @@ describe('sidebar', () => {
     expect(renderSidebar()).toMatch(/<a aria-current="page"[^>]*href="\/mcp-servers"/);
   });
 
-  it('translates the new item', () => {
-    expect(mainNav(renderSidebar('de'))[2]).toEqual(['/mcp-servers', 'MCP-Server']);
-    expect(mainNav(renderSidebar('tr'))[2]).toEqual(['/mcp-servers', 'MCP Sunucusu']);
-    expect(mainNav(renderSidebar('ar'))[2]).toEqual(['/mcp-servers', 'خادم MCP']);
+  it('translates the Skills item', () => {
+    expect(mainNav(renderSidebar('de'))[5]).toEqual(['/skills', 'Fähigkeiten']);
+    expect(mainNav(renderSidebar('ar'))[5]).toEqual(['/skills', 'المهارات']);
+  });
+
+  it('translates the MCP Server item', () => {
+    expect(mainNav(renderSidebar('de'))[3]).toEqual(['/mcp-servers', 'MCP-Server']);
+    expect(mainNav(renderSidebar('tr'))[3]).toEqual(['/mcp-servers', 'MCP Sunucusu']);
+    expect(mainNav(renderSidebar('ar'))[3]).toEqual(['/mcp-servers', 'خادم MCP']);
   });
 });
 
 describe('agent detail tabs', () => {
-  it('translates the MCP Server tab', () => {
+  it('translates the MCP Servers tab', () => {
     store.state.settings.language = 'fr';
     const html = renderToStaticMarkup(
       <LanguageProvider>
         <DetailTabList active="mcp" onChange={() => {}} />
       </LanguageProvider>,
     );
-    expect(html).toMatch(/id="agent-detail-tab-mcp"[^>]*>(?:<svg.*?<\/svg>)?Serveur MCP<\/button>/);
+    expect(html).toMatch(/id="agent-detail-tab-mcp"[^>]*>(?:<svg.*?<\/svg>)?Serveurs MCP<\/button>/);
   });
 });

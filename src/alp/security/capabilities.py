@@ -233,10 +233,6 @@ class CapabilityPolicy:
 # weaken these.  Keep explicitly-safe tools in the table with an empty list so
 # an omitted future built-in can be distinguished from a reviewed safe one.
 DEFAULT_TOOL_CAPABILITIES: dict[str, list[str]] = {
-    "agent_kill": [Capability.SYSTEM_ADMIN],
-    "agent_list": [Capability.SYSTEM_ADMIN],
-    "agent_send": [Capability.SYSTEM_ADMIN],
-    "agent_spawn": [Capability.SYSTEM_ADMIN],
     "apply_patch": [Capability.FILE_WRITE],
     "audio_transcribe": [Capability.FILE_READ, Capability.NETWORK_FETCH],
     "browser_axtree": [Capability.NETWORK_FETCH],
@@ -280,6 +276,7 @@ DEFAULT_TOOL_CAPABILITIES: dict[str, list[str]] = {
     "knowledge_sql": [Capability.MEMORY_READ],
     "list_scheduled_tasks": [Capability.SCHEDULE_CREATE],
     "llm": [Capability.NETWORK_FETCH],
+    "mcp_directory_search": [Capability.NETWORK_FETCH],
     "memory_index": [Capability.MEMORY_WRITE],
     "memory_manage": [Capability.MEMORY_READ, Capability.MEMORY_WRITE],
     "memory_retrieve": [Capability.MEMORY_READ],
@@ -308,6 +305,25 @@ _SAFE_BUILTIN_PROVENANCE = {
 }
 
 
+# In-tree control tools. They are not in the tool registry (only the server
+# creates them, for operator chats), so they are inventoried apart from it.
+CONTROL_TOOL_CAPABILITIES: dict[str, list[str]] = {
+    "agent_connector_manage": [Capability.SYSTEM_ADMIN],
+    "agent_manage": [Capability.SYSTEM_ADMIN],
+    "agent_mcp_manage": [Capability.SYSTEM_ADMIN],
+    "agent_skill_manage": [Capability.SYSTEM_ADMIN],
+    "team_manage": [Capability.SYSTEM_ADMIN],
+}
+
+
+def _inventory(name: str) -> list[str] | None:
+    if name in DEFAULT_TOOL_CAPABILITIES:
+        return list(DEFAULT_TOOL_CAPABILITIES[name])
+    if name in CONTROL_TOOL_CAPABILITIES:
+        return list(CONTROL_TOOL_CAPABILITIES[name])
+    return None
+
+
 def canonical_tool_capabilities(tool: Any) -> list[str]:
     """Return the non-bypassable capability floor for *tool*.
 
@@ -327,9 +343,10 @@ def canonical_tool_capabilities(tool: Any) -> list[str]:
         # before the name table so a server cannot impersonate a reviewed-safe
         # local tool such as ``calculator`` or ``think``.
         return [Capability.TOOL_INVOKE]
+    inventoried = _inventory(name)
     if is_builtin:
-        if name in DEFAULT_TOOL_CAPABILITIES:
-            canonical = list(DEFAULT_TOOL_CAPABILITIES[name])
+        if inventoried is not None:
+            canonical = inventoried
             expected = _SAFE_BUILTIN_PROVENANCE.get(name)
             if (
                 expected is not None
@@ -349,8 +366,8 @@ def canonical_tool_capabilities(tool: Any) -> list[str]:
             return canonical
         logger.error("Built-in tool %r has no canonical capability inventory", name)
         return [Capability.SYSTEM_ADMIN]
-    if name in DEFAULT_TOOL_CAPABILITIES:
-        canonical = list(DEFAULT_TOOL_CAPABILITIES[name])
+    if inventoried is not None:
+        canonical = inventoried
         # Third-party tools that collide with a privileged name retain its
         # security floor.  Reviewed-safe names are safe only for their in-tree
         # implementation and therefore fail closed on foreign provenance.
@@ -364,5 +381,6 @@ __all__ = [
     "CapabilityGrant",
     "CapabilityPolicy",
     "canonical_tool_capabilities",
+    "CONTROL_TOOL_CAPABILITIES",
     "DEFAULT_TOOL_CAPABILITIES",
 ]

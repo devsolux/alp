@@ -142,9 +142,14 @@ def execute_secured_tool(
     rate_limiter: Any = None,
     agent_id: str,
 ):
-    """Run one direct operation through the canonical ToolExecutor gates."""
+    """Run one direct operation through the canonical ToolExecutor gates.
+
+    A direct operation is one in-tree code or an API client asked for
+    explicitly, not one a model chose, so it skips only the approval step:
+    rate limits, validation, boundaries, capabilities and taint still apply.
+    """
     from alp.core.types import ToolCall
-    from alp.tools._stubs import ToolExecutor
+    from alp.tools._stubs import ORIGIN_SYSTEM, ToolExecutor
 
     executor = ToolExecutor(
         [tool],
@@ -158,7 +163,8 @@ def execute_secured_tool(
             id=f"direct-{uuid.uuid4().hex[:12]}",
             name=tool.spec.name,
             arguments=json.dumps(params),
-        )
+        ),
+        origin=ORIGIN_SYSTEM,
     )
 
 

@@ -1,8 +1,26 @@
 import type { ModelInfo, ServerInfo, UsageData } from '../types';
 import { mergeAvailableModels, type CloudCatalog } from './active-models';
-import { serializeToolCallArguments } from './tool-call';
+import { parseToolCallEnd, parseToolCallStart, type ToolCallEnd, type ToolCallStart } from './tool-call';
 import { timeZoneHeaders } from './timezone';
 import { readSseStream } from '@/lib/sse-parser';
+import { parseTeamRunEvent, type TeamRunEvent } from '@/lib/team-run';
+import {
+  approvalDecisionError,
+  ApprovalDecisionError,
+  needsOperatorSession,
+  parseApprovalDecision,
+  parseApprovalRequired,
+  type ApprovalDecision,
+} from '@/lib/approvals';
+import {
+  dropOperatorSession,
+  OPERATOR_HEADER,
+  operatorSessionToken,
+  parseOperatorSession,
+  useOperatorSession,
+  type OperatorSession,
+} from '@/lib/operator-session';
+import type { ToolApproval } from '@/types';
 
 declare global {
   interface Window {
@@ -117,6 +135,43 @@ export const getBase = (): string => {
   return '';
 };
 
+/**
+ * The server the desktop app started, from its `get_api_base` command; null
+ * outside the desktop app or when the shell can't say. Unlike getBase(), a
+ * Settings API URL never changes it.
+ */
+async function desktopApiBase(): Promise<string | null> {
+  if (!isTauri()) return null;
+  if (_tauriApiBase) return _tauriApiBase;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    const base = await invoke<string>('get_api_base');
+    if (typeof base === 'string' && base) {
+      _tauriApiBase = base;
+      return base;
+    }
+  } catch {
+    // No answer: treat the server as unknown.
+  }
+  return null;
+}
+
+/**
+ * Whether `base` is the desktop app's own server: the same scheme, host and
+ * port as `desktopBase`. Another port on this computer is another listener,
+ * so it does not count.
+ */
+export function isDesktopOwnServer(base: string, desktopBase: string | null): boolean {
+  if (!base || !desktopBase) return false;
+  try {
+    const target = new URL(base);
+    const own = new URL(desktopBase);
+    return ['http:', 'https:'].includes(target.protocol) && target.origin === own.origin;
+  } catch {
+    return false;
+  }
+}
+
 // Resolve the local server API key (ALP_API_KEY). When `alp serve`
 // is started with a key, AuthMiddleware 401s every /v1 and /api request that
 // lacks a Bearer token — so the frontend must send it (#266). Sourced from the
@@ -136,14 +191,23 @@ export const getApiKey = (): string => {
   return '';
 };
 
+/** The server an operator session belongs to: the API base, without a trailing slash. */
+const operatorServer = (): string => getBase().replace(/\/+$/, '');
+
 // Build request headers with the Bearer Authorization token when a local key
-// is configured, merging any caller-supplied headers. Adds no Authorization
-// header when no key is set, so keyless local dev is byte-for-byte unchanged.
+// is configured, and the operator session header when this tab is signed in
+// as the operator, merging any caller-supplied headers. Adds neither header
+// when there is no key or session, so keyless local dev is byte-for-byte
+// unchanged.
 export const authHeaders = (
   extra: Record<string, string> = {},
 ): Record<string, string> => {
+  const headers = { ...extra };
   const key = getApiKey();
-  return key ? { ...extra, Authorization: `Bearer ${key}` } : { ...extra };
+  if (key) headers.Authorization = `Bearer ${key}`;
+  const operator = operatorSessionToken(operatorServer());
+  if (operator) headers[OPERATOR_HEADER] = operator;
+  return headers;
 };
 
 // Centralized fetch for the local server: prepends getBase() and injects the
@@ -867,6 +931,9 @@ export interface ManagedAgent {
   summary_memory: string;
   created_at: number;
   updated_at: number;
+  /** Counts changes to the agent's settings and grants. Send it back as
+   *  `expected_revision`: an edit prepared against an older one is refused. */
+  revision: number;
   // Runtime stats
   total_runs?: number;
   total_tokens?: number;
@@ -939,37 +1006,385 @@ export async function fetchManagedAgent(agentId: string): Promise<ManagedAgent> 
   return res.json();
 }
 
-export async function createManagedAgent(body: {
+/**
+ * The public config fields an edit may name (`CONFIG_FIELDS` in
+ * `alp/agents/service.py`). The server refuses any other key.
+ */
+export const AGENT_CONFIG_FIELDS = [
+  'instruction',
+  'system_prompt',
+  'model',
+  'temperature',
+  'top_p',
+  'top_k',
+  'min_p',
+  'repetition_penalty',
+  'frequency_penalty',
+  'presence_penalty',
+  'max_tokens',
+  'max_turns',
+  'timeout_seconds',
+  'schedule_type',
+  'schedule_value',
+  'timezone',
+  'max_total_tokens',
+  'max_stall_retries',
+  'tools',
+  'mcp_tools',
+  'connector_tools',
+  'learning_enabled',
+  'learning_schedule',
+  'router_policy',
+  'memory_extraction',
+  'observation_compression',
+  'retrieval_strategy',
+  'task_decomposition',
+  'icon',
+] as const;
+
+export type AgentConfigField = (typeof AGENT_CONFIG_FIELDS)[number];
+
+/** A config PATCH: named fields change, `null` clears a field, the rest stay. */
+export type AgentConfigPatch = Partial<Record<AgentConfigField, unknown>>;
+
+export type AgentGrantKind = 'skills' | 'mcp' | 'config_mcp' | 'connectors';
+
+/**
+ * One grant change. `tools` omitted keeps the selection, `null` grants every
+ * tool the service permits, `[]` grants none.
+ */
+export interface AgentToolGrantChange {
+  id: string;
+  remove?: boolean;
+  active?: boolean;
+  tools?: string[] | null;
+}
+
+export interface AgentConnectorGrantChange extends AgentToolGrantChange {
+  /** The connector's synced data is part of the agent's `connectors_search`. */
+  search?: boolean;
+}
+
+export interface AgentSkillGrantChange {
+  id: string;
+  remove?: boolean;
+  active?: boolean;
+  /** Slot → server ID (a managed ID or `config:<name>`); null unbinds the slot. */
+  slots?: Record<string, string | null>;
+}
+
+/** Grants to change in one transaction. */
+export interface AgentGrantChanges {
+  skills?: AgentSkillGrantChange[];
+  mcp?: AgentToolGrantChange[];
+  config_mcp?: AgentToolGrantChange[];
+  connectors?: AgentConnectorGrantChange[];
+}
+
+/** One grant in a plan: what changes, before and after. */
+export interface AgentPlanGrant {
+  kind: AgentGrantKind;
+  id: string;
+  op: 'add' | 'update' | 'remove';
+  before: Record<string, unknown> | null;
+  after: {
+    active?: boolean;
+    tools?: string[] | null;
+    search?: boolean;
+    slots?: Record<string, string | null>;
+  };
+}
+
+/** How a skill's unbound MCP slot could be bound. */
+export interface AgentPlanSlotHint {
+  suggested?: string;
+  needs_selection?: boolean;
+  candidates?: string[];
+}
+
+/**
+ * A validated change the server has not applied (`AgentPlan.to_json`). Apply
+ * it with `expected_revision` so it only lands on the state it was made for.
+ */
+export interface AgentPlan {
+  action: 'create' | 'update' | 'archive';
+  agent_id: string | null;
+  /** The revision the plan was prepared against; null for a new agent. */
+  expected_revision: number | null;
+  name: string;
+  agent_type: string;
+  /**
+   * Update: `{name?, agent_type?: {before, after}, config?: {field: {before, after}}}`.
+   * Create: `{name, agent_type, config: {before: null, after: {...}}}`.
+   * Archive: `{status: {before, after}}`.
+   */
+  diff: Record<string, unknown>;
+  grants: AgentPlanGrant[];
+  /** English, from the server. */
+  warnings: string[];
+  affected: {
+    schedule?: { type: string; value: unknown };
+    grants?: Partial<Record<AgentGrantKind, number>>;
+  };
+  /** Skill ID → slot → how to bind it. */
+  suggestions: Record<string, Record<string, AgentPlanSlotHint>>;
+  digest: string;
+  /** An update that changes nothing. */
+  empty: boolean;
+}
+
+/** What creating an agent accepts. `config` holds public fields only. */
+export interface CreateAgentInput {
   name: string;
   agent_type?: string;
   template_id?: string;
-  config?: Record<string, unknown>;
-}): Promise<ManagedAgent> {
-  const res = await apiFetch(`/v1/managed-agents`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  });
-  if (!res.ok) throw new Error(`Failed: ${res.status}`);
-  return res.json();
+  config?: AgentConfigPatch;
+  grants?: AgentGrantChanges;
 }
 
+/** An edit of an agent: a config PATCH and grants, applied together. */
+export interface AgentEdit {
+  name?: string;
+  agent_type?: string;
+  config?: AgentConfigPatch;
+  grants?: AgentGrantChanges;
+}
+
+const agentPath = (agentId: string) => `/v1/managed-agents/${encodeURIComponent(agentId)}`;
+
+/**
+ * A managed-agent request that fails with an ApiError carrying the server's
+ * code. Creating, editing, granting and archiving need the operator session:
+ * without it they fail with `operator_required` (see `operatorError`).
+ * Previews (`dry_run`) need only the API key.
+ */
+async function agentRequest<T>(path: string, init: RequestInit | undefined, fallback: string): Promise<T> {
+  const sent = operatorSessionToken(operatorServer());
+  let res: Response;
+  try {
+    res = await apiFetch(path, init);
+  } catch {
+    throw new ApiError(UNREACHABLE, { code: 'unreachable' });
+  }
+  if (!res.ok) throw operatorError(await readApiError(res, fallback), sent);
+  return res.json() as Promise<T>;
+}
+
+export async function createManagedAgent(input: CreateAgentInput): Promise<ManagedAgent & { plan: AgentPlan }> {
+  return agentRequest('/v1/managed-agents', jsonBody('POST', input), 'Couldn’t create the agent');
+}
+
+/** What creating the agent would do. Creates nothing. */
+export async function previewCreateManagedAgent(input: CreateAgentInput): Promise<AgentPlan> {
+  const { plan } = await agentRequest<{ plan: AgentPlan }>(
+    '/v1/managed-agents',
+    jsonBody('POST', { ...input, dry_run: true }),
+    'Couldn’t check the new agent',
+  );
+  return plan;
+}
+
+function editBody(edit: AgentEdit, expectedRevision: number | null, dryRun: boolean): Record<string, unknown> {
+  const body: Record<string, unknown> = { ...edit };
+  if (expectedRevision !== null) body.expected_revision = expectedRevision;
+  if (dryRun) body.dry_run = true;
+  return body;
+}
+
+/**
+ * Applies an edit. `config` is a PATCH of public fields. A stale
+ * `expectedRevision` fails with HTTP 409 `revision_conflict`; reload the
+ * agent and review the change again.
+ */
 export async function updateManagedAgent(
   agentId: string,
-  body: Partial<{ name: string; agent_type: string; config: Record<string, unknown> }>,
-): Promise<ManagedAgent> {
-  const res = await apiFetch(`/v1/managed-agents/${agentId}`, {
-    method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  });
-  if (!res.ok) throw new Error(`Failed: ${res.status}`);
-  return res.json();
+  edit: AgentEdit,
+  expectedRevision: number | null,
+): Promise<ManagedAgent & { plan: AgentPlan }> {
+  return agentRequest(
+    agentPath(agentId),
+    jsonBody('PATCH', editBody(edit, expectedRevision, false)),
+    'Couldn’t save the agent',
+  );
 }
 
-export async function deleteManagedAgent(agentId: string): Promise<void> {
-  const res = await apiFetch(`/v1/managed-agents/${agentId}`, { method: 'DELETE' });
-  if (!res.ok) throw new Error(`Failed: ${res.status}`);
+/** The plan for an edit, without applying it. */
+export async function previewManagedAgentUpdate(
+  agentId: string,
+  edit: AgentEdit,
+  expectedRevision: number | null,
+): Promise<AgentPlan> {
+  const { plan } = await agentRequest<{ plan: AgentPlan }>(
+    agentPath(agentId),
+    jsonBody('PATCH', editBody(edit, expectedRevision, true)),
+    'Couldn’t check the change',
+  );
+  return plan;
+}
+
+function archiveQuery(expectedRevision: number | null, dryRun: boolean): string {
+  const params = new URLSearchParams();
+  if (expectedRevision !== null) params.set('expected_revision', String(expectedRevision));
+  if (dryRun) params.set('dry_run', 'true');
+  const query = params.toString();
+  return query ? `?${query}` : '';
+}
+
+/** Archives the agent: it stops, and its grants stop giving access. */
+export async function archiveManagedAgent(
+  agentId: string,
+  expectedRevision: number | null,
+): Promise<{ status: 'archived'; plan: AgentPlan }> {
+  return agentRequest(
+    `${agentPath(agentId)}${archiveQuery(expectedRevision, false)}`,
+    { method: 'DELETE' },
+    'Couldn’t archive the agent',
+  );
+}
+
+/** What archiving the agent would stop. Changes nothing. */
+export async function previewArchiveManagedAgent(agentId: string, expectedRevision: number | null): Promise<AgentPlan> {
+  const { plan } = await agentRequest<{ plan: AgentPlan }>(
+    `${agentPath(agentId)}${archiveQuery(expectedRevision, true)}`,
+    { method: 'DELETE' },
+    'Couldn’t check the agent',
+  );
+  return plan;
+}
+
+/** A grant row as stored. `tool_selection` null: every permitted tool. */
+interface AgentToolGrantRow {
+  active: boolean;
+  tool_selection: string[] | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface AgentMcpGrant extends AgentToolGrantRow {
+  server_id: string;
+}
+
+/** A `[tools.mcp] servers` entry, granted by its lower-case name. */
+export interface AgentConfigMcpGrant extends AgentToolGrantRow {
+  server_name: string;
+}
+
+export interface AgentConnectorGrant extends AgentToolGrantRow {
+  connector_id: string;
+  search: boolean;
+}
+
+export interface AgentSkillAssignment {
+  agent_id: string;
+  agent_name: string;
+  skill_id: string;
+  active: boolean;
+  /** Slot → server ID. */
+  slots: Record<string, string>;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface AgentGrants {
+  mcp: AgentMcpGrant[];
+  config_mcp: AgentConfigMcpGrant[];
+  connectors: AgentConnectorGrant[];
+  skills: AgentSkillAssignment[];
+}
+
+export interface AgentRevision {
+  revision: number;
+  /** `operator:<id>`, `api` or `chat:<id>`. */
+  actor: string;
+  summary: Record<string, unknown>;
+  /** Epoch seconds. */
+  created_at: number;
+}
+
+export interface SkillRequirementProblem {
+  kind: 'mcp' | 'connector' | 'tool';
+  name: string;
+  required: boolean;
+  /** English, from the server. */
+  reason: string;
+  /** False: not known to be missing, only not checked yet. */
+  verified: boolean;
+}
+
+/** Whether an assigned skill can run with what the agent is granted. */
+export interface AgentSkillStatus {
+  skill_id: string;
+  active: boolean;
+  slots: Record<string, string>;
+  package_problems: string[];
+  state: 'ready' | 'degraded' | 'unverified' | 'unavailable';
+  problems: SkillRequirementProblem[];
+  exposed_mcp_tools?: string[];
+  /** English, why the skill can't run, when it can't. */
+  reason?: string;
+}
+
+/** `GET /v1/managed-agents/{id}/access`. */
+export interface AgentAccess {
+  agent: ManagedAgent;
+  grants: AgentGrants;
+  /** Newest first. */
+  revisions: AgentRevision[];
+  skills: AgentSkillStatus[];
+}
+
+export async function fetchAgentAccess(agentId: string): Promise<AgentAccess> {
+  return agentRequest(`${agentPath(agentId)}/access`, undefined, 'Couldn’t load the agent’s access');
+}
+
+function grantsBody(grants: AgentGrantChanges, expectedRevision: number | null, dryRun: boolean) {
+  const body: Record<string, unknown> = { grants };
+  if (expectedRevision !== null) body.expected_revision = expectedRevision;
+  if (dryRun) body.dry_run = true;
+  return body;
+}
+
+/** Grants, changes and revokes skills, MCP servers and connectors in one transaction. */
+export async function changeAgentGrants(
+  agentId: string,
+  grants: AgentGrantChanges,
+  expectedRevision: number | null,
+): Promise<{ agent: ManagedAgent; grants: AgentGrants; plan: AgentPlan }> {
+  return agentRequest(
+    `${agentPath(agentId)}/grants`,
+    jsonBody('POST', grantsBody(grants, expectedRevision, false)),
+    'Couldn’t change the agent’s access',
+  );
+}
+
+/** The plan for a grant change, without applying it. */
+export async function previewAgentGrants(
+  agentId: string,
+  grants: AgentGrantChanges,
+  expectedRevision: number | null,
+): Promise<AgentPlan> {
+  const { plan } = await agentRequest<{ plan: AgentPlan }>(
+    `${agentPath(agentId)}/grants`,
+    jsonBody('POST', grantsBody(grants, expectedRevision, true)),
+    'Couldn’t check the change',
+  );
+  return plan;
+}
+
+export interface UngrantedAgent {
+  id: string;
+  name: string;
+  agent_type: string;
+}
+
+/** Live agents with no skill, MCP server or connector grant at all. */
+export async function fetchUngrantedAgents(): Promise<UngrantedAgent[]> {
+  const { agents } = await agentRequest<{ agents: UngrantedAgent[] }>(
+    '/v1/managed-agents/access/ungranted',
+    undefined,
+    'Couldn’t list the agents without access',
+  );
+  return agents;
 }
 
 export async function pauseManagedAgent(agentId: string): Promise<void> {
@@ -1006,11 +1421,29 @@ export async function fetchAgentChannels(agentId: string): Promise<ChannelBindin
   return data.bindings || [];
 }
 
+/**
+ * The error for a failed operator change outside the typed request helpers:
+ * the server's message, with the operator refusals coded as `operatorError`
+ * does. Without a message it stays the bare `Failed: <status>`, which the
+ * pages replace with their own advice.
+ */
+async function changeError(res: Response, sent: string | null): Promise<ApiError> {
+  const bare = `Failed: ${res.status}`;
+  const error = operatorError(await readApiError(res, bare), sent);
+  return error.message === `${bare} (HTTP ${res.status})` ? new ApiError(bare, { status: res.status }) : error;
+}
+
+/**
+ * Connects a messaging channel to the agent. Binding and unbinding change
+ * where the agent can be reached, so both need the operator session and fail
+ * with `operator_required` without it.
+ */
 export async function bindAgentChannel(
   agentId: string,
   channelType: string,
   config?: Record<string, unknown>,
 ): Promise<ChannelBinding> {
+  const sent = operatorSessionToken(operatorServer());
   const res = await apiFetch(`/v1/managed-agents/${agentId}/channels`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -1020,7 +1453,7 @@ export async function bindAgentChannel(
       routing_mode: 'dedicated',
     }),
   });
-  if (!res.ok) throw new Error(`Failed: ${res.status}`);
+  if (!res.ok) throw await changeError(res, sent);
   return res.json();
 }
 
@@ -1028,10 +1461,11 @@ export async function unbindAgentChannel(
   agentId: string,
   bindingId: string,
 ): Promise<void> {
+  const sent = operatorSessionToken(operatorServer());
   const res = await apiFetch(`/v1/managed-agents/${agentId}/channels/${bindingId}`, {
     method: 'DELETE',
   });
-  if (!res.ok) throw new Error(`Failed: ${res.status}`);
+  if (!res.ok) throw await changeError(res, sent);
 }
 
 // -- SendBlue auto-setup helpers ------------------------------------------
@@ -1141,127 +1575,109 @@ export async function fetchAgentState(agentId: string): Promise<{
   return res.json();
 }
 
-export interface AgentToolCallStart {
-  tool: string;
-  arguments: string;
+/**
+ * The callbacks of a streamed agent run. Tool events carry the server's
+ * redacted preview of the arguments; a guarded call that needs the operator
+ * sends `onApprovalRequired`, then `onApprovalDecision` once it is decided.
+ * Aborting `signal` closes the stream, which cancels the run and any request
+ * still waiting for approval on the server.
+ */
+export interface AgentStreamOptions {
+  signal?: AbortSignal;
+  /** The run started: the server accepted the message and the stream is open. */
+  onOpen?: () => void;
+  onProgress?: (label: string) => void;
+  onContentDelta?: (delta: string, fullContent: string) => void;
+  onToolCallStart?: (call: ToolCallStart) => void;
+  onToolCallEnd?: (call: ToolCallEnd) => void;
+  onApprovalRequired?: (approval: ToolApproval) => void;
+  onApprovalDecision?: (decision: ApprovalDecision) => void;
+  onDone?: (fullContent: string, usage?: Record<string, number>, telemetry?: Record<string, unknown>) => void;
 }
 
-export interface AgentToolCallEnd {
-  tool: string;
-  success: boolean;
-  latency: number;
-  result?: string;
-}
-
+/**
+ * Send the agent a message and stream its run. Rejects with an ApiError when
+ * the run can't start (409 while the agent is already running) and with the
+ * AbortError when `signal` stops it; a stream that breaks off resolves with
+ * what arrived.
+ */
 export async function sendAgentMessage(
   agentId: string,
   content: string,
   mode: 'immediate' | 'queued' = 'queued',
-  callbacks?: {
-    onProgress?: (label: string) => void;
-    onContentDelta?: (delta: string, fullContent: string) => void;
-    onToolCallStart?: (info: AgentToolCallStart) => void;
-    onToolCallEnd?: (info: AgentToolCallEnd) => void;
-    onDone?: (fullContent: string, usage?: Record<string, number>, telemetry?: Record<string, unknown>) => void;
-  },
+  options: AgentStreamOptions = {},
 ): Promise<AgentMessage> {
-  const res = await apiFetch(`/v1/managed-agents/${agentId}/messages`, {
+  const res = await apiFetch(`/v1/managed-agents/${encodeURIComponent(agentId)}/messages`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...timeZoneHeaders() },
     body: JSON.stringify({ content, mode, stream: true }),
+    signal: options.signal,
   });
-  if (!res.ok) throw new Error(`Failed: ${res.status}`);
+  if (!res.ok) throw await readApiError(res, 'Could not start the run');
 
-  // If streaming, consume the SSE response so the agent runs
   const contentType = res.headers.get('content-type') || '';
-  if (contentType.includes('text/event-stream') && res.body) {
-    let fullContent = '';
-    let lastUsage: Record<string, number> | undefined;
-    let lastTelemetry: Record<string, unknown> | undefined;
-    try {
-      for await (const { event: evName, data } of readSseStream(res.body)) {
-        if (data === '[DONE]') continue;
+  if (!contentType.includes('text/event-stream') || !res.body) return res.json();
+  options.onOpen?.();
 
-        if (evName === 'tool_call_start') {
-          try {
-            const parsed = JSON.parse(data);
-            callbacks?.onToolCallStart?.({
-              tool: parsed.tool,
-              arguments: serializeToolCallArguments(parsed.arguments),
-            });
-          } catch {
-            /* skip */
-          }
-          continue;
-        }
-        if (evName === 'tool_call_end') {
-          try {
-            const parsed = JSON.parse(data);
-            callbacks?.onToolCallEnd?.({
-              tool: parsed.tool,
-              success: !!parsed.success,
-              latency: typeof parsed.latency === 'number' ? parsed.latency : 0,
-              result: parsed.result,
-            });
-          } catch {
-            /* skip */
-          }
-          continue;
-        }
-
-        try {
-          const chunk = JSON.parse(data);
-          // Deep-research branch still uses tool_progress in a data chunk
-          const toolProgress = chunk.choices?.[0]?.tool_progress;
-          if (toolProgress) {
-            callbacks?.onProgress?.(toolProgress);
-          }
-          const delta = chunk.choices?.[0]?.delta?.content || '';
-          if (delta) {
-            fullContent += delta;
-            callbacks?.onContentDelta?.(delta, fullContent);
-          }
-          if (chunk.usage) lastUsage = chunk.usage;
-          if (chunk.telemetry) lastTelemetry = chunk.telemetry;
-        } catch {
-          /* skip malformed chunks */
-        }
+  let fullContent = '';
+  let lastUsage: Record<string, number> | undefined;
+  let lastTelemetry: Record<string, unknown> | undefined;
+  try {
+    for await (const { event, data } of readSseStream(res.body)) {
+      if (data === '[DONE]') continue;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(data);
+      } catch {
+        continue; // skip malformed chunks
       }
-    } catch { /* stream ended */ }
-
-    callbacks?.onDone?.(fullContent, lastUsage, lastTelemetry);
-
-    return {
-      id: '',
-      agent_id: agentId,
-      direction: 'agent_to_user',
-      content: fullContent,
-      mode,
-      status: 'delivered',
-      created_at: Date.now() / 1000,
-    };
+      if (event === 'tool_call_start') {
+        const call = parseToolCallStart(parsed);
+        if (call) options.onToolCallStart?.(call);
+      } else if (event === 'tool_call_end') {
+        const call = parseToolCallEnd(parsed);
+        if (call) options.onToolCallEnd?.(call);
+      } else if (event === 'approval_required') {
+        const approval = parseApprovalRequired(parsed);
+        if (approval) options.onApprovalRequired?.(approval);
+      } else if (event === 'approval_decision') {
+        const decision = parseApprovalDecision(parsed);
+        if (decision) options.onApprovalDecision?.(decision);
+      } else if (!event && parsed && typeof parsed === 'object') {
+        const chunk = parsed as {
+          choices?: Array<{ delta?: { content?: unknown }; tool_progress?: unknown }>;
+          usage?: Record<string, number>;
+          telemetry?: Record<string, unknown>;
+        };
+        // The deep-research branch reports progress in a data chunk.
+        const progress = chunk.choices?.[0]?.tool_progress;
+        if (typeof progress === 'string' && progress) options.onProgress?.(progress);
+        const delta = chunk.choices?.[0]?.delta?.content;
+        if (typeof delta === 'string' && delta) {
+          fullContent += delta;
+          options.onContentDelta?.(delta, fullContent);
+        }
+        if (chunk.usage) lastUsage = chunk.usage;
+        if (chunk.telemetry) lastTelemetry = chunk.telemetry;
+      }
+    }
+  } catch (err) {
+    // Stop: the caller decides what to show. Otherwise the stream broke off,
+    // and the run keeps what arrived.
+    if (options.signal?.aborted) throw err;
   }
 
-  return res.json();
-}
+  options.onDone?.(fullContent, lastUsage, lastTelemetry);
 
-/**
- * Ask the agent a question by triggering an ad-hoc run.
- *
- * Posts the question as an `immediate`, non-streamed message — the backend
- * stores it and spawns a real agent tick (`execute_tick`) that consumes it as
- * the run's input (tools, trace, and all), rather than a raw one-shot chat.
- * Returns immediately with the stored user message; progress is observed via
- * the `/v1/agents/events` WebSocket and the resulting trace.
- */
-export async function askAgent(agentId: string, content: string): Promise<AgentMessage> {
-  const res = await apiFetch(`/v1/managed-agents/${agentId}/messages`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...timeZoneHeaders() },
-    body: JSON.stringify({ content, mode: 'immediate', stream: false }),
-  });
-  if (!res.ok) throw new Error(`Failed: ${res.status}`);
-  return res.json();
+  return {
+    id: '',
+    agent_id: agentId,
+    direction: 'agent_to_user',
+    content: fullContent,
+    mode,
+    status: 'delivered',
+    created_at: Date.now() / 1000,
+  };
 }
 
 export async function fetchAgentMessages(agentId: string): Promise<AgentMessage[]> {
@@ -1318,16 +1734,21 @@ export async function fetchAvailableTools(): Promise<ToolInfo[]> {
   return data.tools || [];
 }
 
+/**
+ * Saves a tool's keys on the local server. Saving and removing keys change
+ * what the agents' tools can reach, so both need the operator session.
+ */
 export async function saveToolCredentials(
   toolName: string,
   credentials: Record<string, string>,
 ): Promise<void> {
+  const sent = operatorSessionToken(operatorServer());
   const res = await apiFetch(`/v1/tools/${toolName}/credentials`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(credentials),
   });
-  if (!res.ok) throw new Error(`Failed: ${res.status}`);
+  if (!res.ok) throw await changeError(res, sent);
 }
 
 export async function fetchToolCredentialStatus(
@@ -1342,11 +1763,12 @@ export async function deleteToolCredential(
   toolName: string,
   keyName: string,
 ): Promise<void> {
+  const sent = operatorSessionToken(operatorServer());
   const res = await apiFetch(
     `/v1/tools/${encodeURIComponent(toolName)}/credentials/${encodeURIComponent(keyName)}`,
     { method: 'DELETE' },
   );
-  if (!res.ok) throw new Error(`Failed: ${res.status}`);
+  if (!res.ok) throw await changeError(res, sent);
 }
 
 export interface AgentTraceDetail {
@@ -1510,16 +1932,31 @@ export async function ingestFiles(files: File[], title?: string): Promise<Ingest
 // Approvals
 // ---------------------------------------------------------------------------
 
+/**
+ * An action waiting in `GET /v1/approvals/pending`. `proactive` actions come
+ * from the proactive agent's queue and carry their `payload`; `interactive`
+ * ones are guarded tool calls of a live chat or agent run, listed only for
+ * the operator session that started the run, with a redacted `preview`.
+ */
 export interface PendingApproval {
   id: string;
+  kind: 'proactive' | 'interactive';
   action_type: string;
   description: string;
-  payload: Record<string, unknown>;
   permission_key: string;
   tier: 'trivial' | 'low' | 'medium' | 'high';
   status: string;
+  /** ISO 8601 on the server's clock. */
   created_at: string;
   expires_at: string;
+  decision_at: string | null;
+  target: string;
+  effect: 'read' | 'write' | 'send' | 'admin' | 'privileged' | '';
+  run_id: string;
+  /** Interactive: `{tool, arguments, effect, reason}`, with the arguments redacted. */
+  preview: Record<string, unknown>;
+  payload?: Record<string, unknown>;
+  outcome_detail?: string;
 }
 
 export async function fetchPendingApprovals(): Promise<PendingApproval[]> {
@@ -1529,14 +1966,223 @@ export async function fetchPendingApprovals(): Promise<PendingApproval[]> {
   return data.actions || [];
 }
 
-export async function approveAction(actionId: string): Promise<void> {
-  const res = await apiFetch(`/v1/approvals/${actionId}/approve`, { method: 'POST' });
-  if (!res.ok) throw new Error(`Failed: ${res.status}`);
+/**
+ * Approve or deny an action. Rejects with an ApprovalDecisionError that says
+ * why it failed: already decided (409), the operator session is missing
+ * (401; the stale session is dropped) or belongs to someone else (403), or the
+ * action is gone (404).
+ */
+export async function decideApproval(
+  actionId: string,
+  approve: boolean,
+): Promise<{ status: string; id: string }> {
+  const sent = operatorSessionToken(operatorServer());
+  let res: Response;
+  try {
+    res = await apiFetch(
+      `/v1/approvals/${encodeURIComponent(actionId)}/${approve ? 'approve' : 'deny'}`,
+      { method: 'POST' },
+    );
+  } catch (err) {
+    throw new ApprovalDecisionError('network', err instanceof Error ? err.message : String(err));
+  }
+  if (!res.ok) {
+    let detail = '';
+    try {
+      const body = await res.json();
+      if (typeof body?.detail === 'string') detail = body.detail;
+    } catch {
+      // Not JSON: the status decides.
+    }
+    if (needsOperatorSession(res.status, detail)) dropOperatorSession(sent);
+    throw approvalDecisionError(res.status, detail);
+  }
+  return res.json();
 }
 
-export async function denyAction(actionId: string): Promise<void> {
-  const res = await apiFetch(`/v1/approvals/${actionId}/deny`, { method: 'POST' });
-  if (!res.ok) throw new Error(`Failed: ${res.status}`);
+// ---------------------------------------------------------------------------
+// Operator session
+// ---------------------------------------------------------------------------
+
+/** `GET /v1/operator/session`: what this server offers and whether this tab is signed in. */
+export interface OperatorSessionStatus {
+  /** The server offers operator sessions. */
+  available: boolean;
+  /** The server runs in local mode (bound to this computer only). */
+  local: boolean;
+  /** Chat may use the model control tools when the operator is signed in. */
+  controlTools: boolean;
+  /** This request carried a valid session. */
+  active: boolean;
+  operatorId: string | null;
+  /** Epoch seconds. */
+  createdAt: number | null;
+  expiresAt: number | null;
+}
+
+const epochSeconds = (value: unknown): number | null =>
+  typeof value === 'number' && Number.isFinite(value) ? value : null;
+
+/**
+ * The session token this tab sends to the current API server, or null when
+ * it is signed out, the session expired or it belongs to another server.
+ * Read `useOperatorSession` in a component so it re-renders on sign-in.
+ */
+export function currentOperatorToken(): string | null {
+  return operatorSessionToken(operatorServer());
+}
+
+/**
+ * The session status. A session this tab still holds but the server no
+ * longer knows (it expired or the server restarted) is dropped.
+ */
+export async function fetchOperatorSessionStatus(): Promise<OperatorSessionStatus> {
+  const sent = operatorSessionToken(operatorServer());
+  const res = await apiFetch('/v1/operator/session');
+  if (!res.ok) throw await readApiError(res, 'Could not check the operator session');
+  const body = (await res.json()) as Record<string, unknown>;
+  const status: OperatorSessionStatus = {
+    available: body.available === true,
+    local: body.local === true,
+    controlTools: body.control_tools === true,
+    active: body.active === true,
+    operatorId: typeof body.operator_id === 'string' ? body.operator_id : null,
+    createdAt: epochSeconds(body.created_at),
+    expiresAt: epochSeconds(body.expires_at),
+  };
+  if (!status.active) {
+    dropOperatorSession(sent);
+  } else {
+    // Keep the stored expiry and control-tools flag in step with the server.
+    const { session, setSession } = useOperatorSession.getState();
+    if (session && session.token === sent) {
+      const next = {
+        ...session,
+        expiresAt: status.expiresAt ?? session.expiresAt,
+        controlTools: status.controlTools,
+      };
+      if (next.expiresAt !== session.expiresAt || next.controlTools !== session.controlTools) setSession(next);
+    }
+  }
+  return status;
+}
+
+/**
+ * Why signing in failed: `invalid` for a wrong credential (401; repeated
+ * failures are refused for a while), `unavailable` when the server offers no
+ * operator sessions (403), `network` when the server didn't answer, and
+ * `error` for anything else, with the server's message.
+ */
+export class OperatorSignInError extends Error {
+  readonly reason: 'invalid' | 'unavailable' | 'network' | 'error';
+
+  constructor(reason: OperatorSignInError['reason'], message: string) {
+    super(message);
+    this.name = 'OperatorSignInError';
+    this.reason = reason;
+  }
+}
+
+/**
+ * Exchange the bootstrap credential for an operator session and keep it for
+ * this tab. The credential goes in the request body only, never a URL, and
+ * neither it nor the session token is logged.
+ */
+export async function signInOperator(credential: string): Promise<OperatorSession> {
+  const token = credential.trim();
+  if (!token) throw new OperatorSignInError('invalid', 'Paste the operator token first.');
+  let res: Response;
+  try {
+    res = await apiFetch('/v1/operator/session', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token }),
+    });
+  } catch (err) {
+    throw new OperatorSignInError('network', err instanceof Error ? err.message : String(err));
+  }
+  if (res.status === 401) throw new OperatorSignInError('invalid', 'Invalid operator token.');
+  if (res.status === 403) throw new OperatorSignInError('unavailable', 'Operator sessions are not available on this server.');
+  if (!res.ok) throw new OperatorSignInError('error', (await readApiError(res, 'Could not sign in')).message);
+  const body = (await res.json()) as Record<string, unknown>;
+  const session = parseOperatorSession({
+    token: body.session,
+    server: operatorServer(),
+    operatorId: body.operator_id,
+    createdAt: body.created_at,
+    expiresAt: body.expires_at,
+    controlTools: body.control_tools,
+  });
+  if (!session) throw new OperatorSignInError('error', 'The server did not return a session.');
+  useOperatorSession.getState().setSession(session);
+  return session;
+}
+
+/** End the operator session on the server and forget it here, even when the server can't be reached. */
+export async function signOutOperator(): Promise<void> {
+  const token = useOperatorSession.getState().session?.token ?? null;
+  try {
+    if (token) await apiFetch('/v1/operator/session', { method: 'DELETE' });
+  } finally {
+    const { session, clearSession } = useOperatorSession.getState();
+    if (session?.token === token) clearSession();
+  }
+}
+
+/**
+ * The operator credential the desktop app's launcher issued, from the
+ * `operator_bootstrap` command; null outside the desktop app, when the app
+ * has none, or when the command fails. A secret: never log it.
+ */
+export async function getDesktopOperatorBootstrap(): Promise<string | null> {
+  if (!isTauri()) return null;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    const credential = await invoke<string | null>('operator_bootstrap');
+    return typeof credential === 'string' && credential.trim() ? credential : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Bring this tab's operator session in line with the server: drop one the
+ * server no longer knows and, in the desktop app, sign in with the
+ * launcher's credential when no session is active. Resolves to the status,
+ * or null when the server can't be reached.
+ *
+ * The launcher's credential belongs to the server the desktop app started.
+ * A Settings API URL can name any server, including another listener on this
+ * computer, so the credential is only sent when the API base is the desktop
+ * app's own server. Elsewhere the operator signs in by pasting a token.
+ */
+export async function syncOperatorSession(): Promise<OperatorSessionStatus | null> {
+  let status: OperatorSessionStatus;
+  try {
+    status = await fetchOperatorSessionStatus();
+  } catch {
+    return null;
+  }
+  if (status.active || !status.available || !isTauri()) return status;
+  const credential = await getDesktopOperatorBootstrap();
+  if (!credential) return status;
+  const ownServer = await desktopApiBase();
+  // No await between this check and the request: signInOperator resolves
+  // the URL from getBase() synchronously.
+  if (!isDesktopOwnServer(getBase(), ownServer)) return status;
+  try {
+    const session = await signInOperator(credential);
+    return {
+      ...status,
+      active: true,
+      operatorId: session.operatorId,
+      createdAt: session.createdAt,
+      expiresAt: session.expiresAt,
+      controlTools: session.controlTools,
+    };
+  } catch {
+    return status;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1716,14 +2362,18 @@ export class ApiError extends Error {
   readonly code: string;
   readonly field: string | null;
   readonly fields: Readonly<Record<string, string>>;
+  /** The structured `details` of a `{code, message, details}` error, such as
+   *  `current_revision` or the agents a skill is assigned to. */
+  readonly details: Readonly<Record<string, unknown>>;
 
   constructor(
     message: string,
-    { status = 0, code = 'error', field = null, fields = {} }: {
+    { status = 0, code = 'error', field = null, fields = {}, details = {} }: {
       status?: number;
       code?: string;
       field?: string | null;
       fields?: Record<string, string>;
+      details?: Record<string, unknown>;
     } = {},
   ) {
     super(message);
@@ -1732,6 +2382,7 @@ export class ApiError extends Error {
     this.code = code;
     this.field = field;
     this.fields = fields;
+    this.details = details;
   }
 }
 
@@ -1753,6 +2404,23 @@ export function validationField(loc: unknown): string | null {
     else return null;
   }
   return path || null;
+}
+
+/**
+ * The error for a change the server refused for want of the operator
+ * session. A 401 that asks for the session drops the one this tab `sent`
+ * and becomes `operator_required`; a server without operator sessions
+ * (403) becomes `operator_unavailable`. Any other error is returned as is.
+ */
+export function operatorError(error: ApiError, sent: string | null): ApiError {
+  if (needsOperatorSession(error.status, error.message)) {
+    dropOperatorSession(sent);
+    return new ApiError(error.message, { status: error.status, code: 'operator_required' });
+  }
+  if (error.status === 403 && /operator sessions are not available/i.test(error.message)) {
+    return new ApiError(error.message, { status: error.status, code: 'operator_unavailable' });
+  }
+  return error;
 }
 
 /** Reads a failed response into an ApiError. Handles both 422 shapes. */
@@ -1785,7 +2453,12 @@ export async function readApiError(res: Response, fallback: string): Promise<Api
     });
   }
   if (detail && typeof detail === 'object') {
-    const { code, message, field } = detail as { code?: unknown; message?: unknown; field?: unknown };
+    const { code, message, field, details } = detail as {
+      code?: unknown;
+      message?: unknown;
+      field?: unknown;
+      details?: unknown;
+    };
     const text = typeof message === 'string' && message ? message : fallback;
     const name = typeof field === 'string' && field ? field : null;
     return new ApiError(text, {
@@ -1793,6 +2466,9 @@ export async function readApiError(res: Response, fallback: string): Promise<Api
       code: typeof code === 'string' && code ? code : 'error',
       field: name,
       fields: name ? { [name]: text } : {},
+      details: details && typeof details === 'object' && !Array.isArray(details)
+        ? (details as Record<string, unknown>)
+        : {},
     });
   }
   return new ApiError(`${fallback} (HTTP ${status})`, { status });
@@ -1837,14 +2513,11 @@ export interface McpPolicy {
   auth_methods: McpAuth[];
 }
 
-/** A tool-using agent and whether it gets a server's tools. */
+/** A tool-using agent granted a server, and whether the grant is on. */
 export interface McpAgentRef {
   id: string;
   name: string;
   active: boolean;
-  /** True when the agent has no own settings for the server and uses the
-   *  default: on, with every permitted tool. */
-  implicit: boolean;
 }
 
 export interface McpServer {
@@ -1943,10 +2616,8 @@ export interface McpToolGrant {
 }
 
 /**
- * What one agent gets from one managed server. Every active managed server is
- * available to every tool-using agent, so the agent view lists them all: an
- * `implicit` entry is the default (on, every permitted tool) of an agent
- * without its own settings for the server.
+ * A managed server granted to one agent, and what the agent gets from it.
+ * Access is explicit: an agent uses only the servers it is granted.
  */
 export interface McpAttachment {
   server_id: string;
@@ -1954,10 +2625,8 @@ export interface McpAttachment {
   transport: McpTransport;
   server_active: boolean;
   server_status: McpServerStatus;
-  /** On for this agent. */
+  /** The grant is on. */
   active: boolean;
-  /** True when the agent has no own settings for the server. */
-  implicit: boolean;
   tools_mode: 'all' | 'selected';
   selected_tools: string[] | null;
   /** Null until the server's tools are discovered. */
@@ -1965,34 +2634,55 @@ export interface McpAttachment {
   effective_state: McpEffectiveState;
   /** English, for display only. */
   effective_reason: string | null;
-  /** The other agents that get this server's tools. */
+  /** The other agents granted this server, with the grant on. */
   shared_with: McpAgentRef[];
-  /** Null for an implicit entry. */
-  created_at: string | null;
-  updated_at: string | null;
+  created_at: number | string | null;
+  updated_at: number | string | null;
+}
+
+/** A managed server the agent is not granted. */
+export interface McpAvailableServer {
+  server_id: string;
+  server_name: string;
+  transport: McpTransport;
+  server_active: boolean;
+}
+
+/** This agent's grant of a `[tools.mcp]` server, or null when it has none. */
+export interface McpConfigGrant {
+  active: boolean;
+  tools_mode: 'all' | 'selected';
+  selected_tools: string[] | null;
 }
 
 export interface AgentMcpView {
   agent_id: string;
+  /** The agent's revision; send it back as `expected_revision`. */
+  revision: number;
   archived: boolean;
   supports_tools: boolean;
   mcp_opt_out: boolean;
   policy: McpPolicy;
-  /** Every managed server, with this agent's settings or the default. */
+  /** The managed servers the agent is granted. */
   attachments: McpAttachment[];
-  config_servers: McpServer[];
+  /** The managed servers it is not granted. */
+  available_servers: McpAvailableServer[];
+  /** The `[tools.mcp]` servers, each with this agent's grant. */
+  config_servers: (McpServer & { grant: McpConfigGrant | null })[];
 }
 
 const UNREACHABLE = 'Could not reach the ALP API. Check the server status and API URL, then retry.';
 
+/** An MCP request. Granting a server to an agent needs the operator session (`operatorError`). */
 async function mcpRequest<T>(path: string, init: RequestInit | undefined, fallback: string): Promise<T> {
+  const sent = operatorSessionToken(operatorServer());
   let res: Response;
   try {
     res = await apiFetch(path, init);
   } catch {
     throw new ApiError(UNREACHABLE, { code: 'unreachable' });
   }
-  if (!res.ok) throw await readApiError(res, fallback);
+  if (!res.ok) throw operatorError(await readApiError(res, fallback), sent);
   return res.json() as Promise<T>;
 }
 
@@ -2120,7 +2810,7 @@ export async function fetchAgentMcpServers(agentId: string): Promise<AgentMcpVie
   return mcpRequest(agentMcpPath(agentId), undefined, 'Couldn’t load the agent’s MCP servers');
 }
 
-/** Creates a server, with this agent's own settings for it, in one step. */
+/** Creates a server and grants it to this agent in one step. */
 export async function createAgentMcpServer(
   agentId: string,
   body: { server: McpServerInput; active?: boolean; tools?: McpToolGrant },
@@ -2128,26 +2818,919 @@ export async function createAgentMcpServer(
   return mcpRequest(agentMcpPath(agentId), jsonBody('POST', body), 'Couldn’t add the MCP server');
 }
 
-/** Saves this agent's own settings for a server: turns it on or off, or
- *  narrows its tools. Creates them when the agent used the default. */
-export async function updateAgentMcpServer(
-  agentId: string,
-  serverId: string,
-  body: { active?: boolean; tools?: McpToolGrant },
-): Promise<McpAttachment> {
-  return mcpRequest(
-    `${agentMcpPath(agentId)}/${encodeURIComponent(serverId)}`,
-    jsonBody('PUT', body),
-    'Couldn’t update the MCP server for this agent',
+// ---------------------------------------------------------------------------
+// Skill packages (`/v1/skills`)
+// ---------------------------------------------------------------------------
+//
+// Reads, previews and validation need only the API key. Refresh, install,
+// local create, edit and remove need the operator session, which apiFetch
+// sends: without it the server answers 401 and the session this tab held is
+// dropped. Instructions come back as plain Markdown text.
+
+export interface SkillRequirementSet {
+  mcp: { slot: string; tools: string[] }[];
+  connectors: string[];
+  tools: string[];
+}
+
+export interface SkillRequirements {
+  requires: SkillRequirementSet;
+  optional: SkillRequirementSet;
+}
+
+export type SkillKind = 'builtin' | 'workspace' | 'local' | 'imported';
+
+/** One installed package. `problems` non-empty: not eligible to run. */
+export interface SkillPackage {
+  /** Stable ID such as `local:notes` or `imported:hermes/arxiv`. */
+  id: string;
+  kind: SkillKind;
+  name: string;
+  source: string;
+  path: string;
+  description: string;
+  version: string;
+  author: string;
+  tags: string[];
+  allowed_tools: string[];
+  required_capabilities: string[];
+  has_steps: boolean;
+  model_invocable: boolean;
+  requirements: SkillRequirements;
+  /** English, from the server. */
+  problems: string[];
+  eligible: boolean;
+  provenance: Record<string, unknown>;
+  /** The digest an edit sends back as `expected_digest`. */
+  digest: string;
+  has_scripts: boolean;
+  editable: boolean;
+  removable: boolean;
+}
+
+export interface SkillList {
+  skills: SkillPackage[];
+  /** The packages `[skills] active` gives chat, before toolkit checks. */
+  active: string[];
+  skipped: { package_id: string; reason: string }[];
+  active_setting: string;
+  enabled: boolean;
+}
+
+export interface SkillAgentRef {
+  id: string;
+  name: string;
+}
+
+export interface SkillFile {
+  path: string;
+  size: number;
+}
+
+export interface SkillInfo {
+  package: SkillPackage;
+  /** Markdown as plain text. Render it as untrusted content. */
+  instructions: string;
+  files: SkillFile[];
+  /** The agents the package is assigned to. */
+  agents: SkillAgentRef[];
+}
+
+export interface SkillErrorInfo {
+  code: string;
+  message: string;
+  details: Record<string, unknown>;
+}
+
+export interface SkillCatalogEntry {
+  source: string;
+  name: string;
+  category: string;
+  description: string;
+  commit: string;
+  package_id: string;
+  installable: boolean;
+  installed: boolean;
+}
+
+export interface SkillSourceStatus {
+  source: string;
+  kind: string;
+  skills: number;
+  commit: string;
+  needs_refresh: boolean;
+  error: SkillErrorInfo | null;
+}
+
+export interface SkillCatalogSearch {
+  query: string;
+  entries: SkillCatalogEntry[];
+  sources: SkillSourceStatus[];
+  /** A source has no cached catalog yet: only a refresh downloads it. */
+  needs_refresh: boolean;
+  truncated: boolean;
+}
+
+export interface SkillSource {
+  id: string;
+  kind: string;
+  url: string;
+  filter: Record<string, unknown>;
+}
+
+export interface SkillRefreshOutcome {
+  source: string;
+  /** `stale`: the download failed but the cached catalog still works. */
+  status: 'refreshed' | 'stale' | 'failed';
+  cache_usable: boolean;
+  skills: number;
+  commit: string;
+  message: string;
+  error: SkillErrorInfo | null;
+}
+
+export interface SkillInstallTarget {
+  source: string;
+  name: string;
+  category?: string | null;
+}
+
+/** What installing a catalog skill would do. Reads the cached catalog only. */
+export interface SkillInstallPreview {
+  source: string;
+  name: string;
+  package_id: string;
+  category: string;
+  description: string;
+  commit: string;
+  /** Send it back as `expected_digest`: the install refuses changed files. */
+  source_digest: string;
+  action: 'install' | 'update' | 'unchanged';
+  installed_digest: string;
+  requirements: SkillRequirements;
+  required_capabilities: string[];
+  /** Installing needs `confirm_dangerous` when this is not empty. */
+  dangerous_capabilities: string[];
+  /** The web never imports scripts; they stay behind. */
+  has_scripts: boolean;
+  files: SkillFile[];
+  total_bytes: number;
+  problems: string[];
+}
+
+export interface SkillInstallResult {
+  action: string;
+  package_id: string;
+  package: SkillPackage | null;
+  scripts_imported: boolean;
+  translated_tools: string[];
+  untranslated_tools: string[];
+  warnings: string[];
+}
+
+/** The fields of a local package. */
+export interface SkillDraft {
+  name: string;
+  description: string;
+  /** Markdown instructions. */
+  body?: string;
+  requirements?: SkillRequirements | null;
+  allowed_tools?: string[];
+  required_capabilities?: string[];
+}
+
+export interface SkillValidation {
+  valid: boolean;
+  package_id: string;
+  name: string;
+  problems: string[];
+  warnings: string[];
+  requirements: SkillRequirements;
+  dangerous_capabilities: string[];
+  digest: string;
+}
+
+export interface SkillMutation {
+  action: string;
+  package_id: string;
+  package: SkillPackage | null;
+  warnings: string[];
+}
+
+/** What an edit of a local package changes; omitted fields keep their value. */
+export interface SkillEdit {
+  expected_digest: string;
+  description?: string;
+  body?: string;
+  requirements?: SkillRequirements | null;
+  allowed_tools?: string[];
+  required_capabilities?: string[];
+  confirm_dangerous?: boolean;
+}
+
+/** An imported package's ID has slashes (`imported:hermes/arxiv`); the route takes them as a path. */
+const skillPath = (skillId: string) => `/v1/skills/${skillId.split('/').map(encodeURIComponent).join('/')}`;
+
+/**
+ * A skills request. A 401 that asks for the operator session drops the
+ * session this tab sent and fails with code `operator_required`; a server
+ * without operator sessions fails with `operator_unavailable`.
+ */
+async function skillsRequest<T>(path: string, init: RequestInit | undefined, fallback: string): Promise<T> {
+  const sent = operatorSessionToken(operatorServer());
+  let res: Response;
+  try {
+    res = await apiFetch(path, init);
+  } catch {
+    throw new ApiError(UNREACHABLE, { code: 'unreachable' });
+  }
+  if (res.ok) return res.json() as Promise<T>;
+  throw operatorError(await readApiError(res, fallback), sent);
+}
+
+export async function fetchSkills(): Promise<SkillList> {
+  return skillsRequest('/v1/skills', undefined, 'Couldn’t load the skills');
+}
+
+export async function fetchSkill(skillId: string): Promise<SkillInfo> {
+  return skillsRequest(skillPath(skillId), undefined, 'Couldn’t load the skill');
+}
+
+export async function fetchSkillSources(): Promise<{ sources: SkillSource[]; problems: string[] }> {
+  return skillsRequest('/v1/skills/sources', undefined, 'Couldn’t load the skill sources');
+}
+
+/** Searches the cached catalogs. Never downloads: see `needs_refresh`. */
+export async function searchSkillCatalog(query: string, source?: string | null): Promise<SkillCatalogSearch> {
+  const params = new URLSearchParams({ query });
+  if (source) params.set('source', source);
+  return skillsRequest(`/v1/skills/catalog?${params}`, undefined, 'Couldn’t search the skill catalog');
+}
+
+/**
+ * Downloads the catalog of one source, or of every source. The only skills
+ * call that reaches the network. Needs the operator session.
+ */
+export async function refreshSkillCatalog(source?: string | null): Promise<{ ok: boolean; outcomes: SkillRefreshOutcome[] }> {
+  return skillsRequest(
+    '/v1/skills/catalog/refresh',
+    jsonBody('POST', source ? { source } : {}),
+    'Couldn’t refresh the skill catalog',
   );
 }
 
-/** Deletes this agent's own settings for a server, so it uses the default
- *  again: on, with every permitted tool. Fails with 404 for an implicit entry. */
-export async function resetAgentMcpServer(agentId: string, serverId: string): Promise<void> {
-  await mcpRequest(
-    `${agentMcpPath(agentId)}/${encodeURIComponent(serverId)}`,
-    { method: 'DELETE' },
-    'Couldn’t reset the MCP server for this agent',
+export async function previewSkillInstall(target: SkillInstallTarget): Promise<SkillInstallPreview> {
+  return skillsRequest('/v1/skills/install/preview', jsonBody('POST', target), 'Couldn’t preview the install');
+}
+
+/**
+ * Installs exactly what the preview showed: `expected_digest` is the
+ * preview's `source_digest`, and a changed catalog fails with 409 `changed`.
+ * Needs the operator session.
+ */
+export async function installSkill(
+  target: SkillInstallTarget & { expected_digest: string; confirm_dangerous?: boolean; replace?: boolean },
+): Promise<SkillInstallResult> {
+  return skillsRequest('/v1/skills/install', jsonBody('POST', target), 'Couldn’t install the skill');
+}
+
+/** Checks a draft without writing anything. */
+export async function validateSkillDraft(draft: SkillDraft): Promise<SkillValidation> {
+  return skillsRequest('/v1/skills/validate', jsonBody('POST', { draft }), 'Couldn’t check the skill');
+}
+
+/** Writes a new `local:<name>` package. Needs the operator session. */
+export async function createLocalSkill(draft: SkillDraft & { confirm_dangerous?: boolean }): Promise<SkillMutation> {
+  return skillsRequest('/v1/skills/local', jsonBody('POST', draft), 'Couldn’t create the skill');
+}
+
+/**
+ * Edits a local package. A package changed since `expected_digest` fails
+ * with 409 `digest_mismatch`: reload it and edit again. Needs the operator session.
+ */
+export async function updateLocalSkill(skillId: string, edit: SkillEdit): Promise<SkillMutation> {
+  return skillsRequest(skillPath(skillId), jsonBody('PUT', edit), 'Couldn’t save the skill');
+}
+
+/**
+ * Removes a local or imported package. A package assigned to agents fails
+ * with 409 `assigned`; `details.agents` names them. Needs the operator session.
+ */
+export async function removeSkill(skillId: string): Promise<SkillMutation> {
+  return skillsRequest(skillPath(skillId), { method: 'DELETE' }, 'Couldn’t remove the skill');
+}
+
+// ---------------------------------------------------------------------------
+// Teams (`/v1/teams`)
+// ---------------------------------------------------------------------------
+//
+// A team is a lead managed agent and the member agents it hands tasks to.
+// Every change is planned first (`dry_run`), then applied with the revision
+// the plan was made for. Request bodies name only the fields the server's
+// models list: it refuses any other key.
+
+export type TeamStatus = 'active' | 'paused' | 'archived';
+export type TeamScheduleType = 'manual' | 'cron' | 'interval';
+
+/** The run limits a team's settings may lower (`TEAM_OVERRIDABLE`). */
+export const TEAM_RUN_LIMITS = [
+  'max_depth',
+  'max_delegations',
+  'max_active_delegations',
+  'run_timeout_seconds',
+  'run_token_budget',
+  'delegation_token_reservation',
+] as const;
+export type TeamRunLimit = (typeof TEAM_RUN_LIMITS)[number];
+
+export interface TeamSettings extends Partial<Record<TeamRunLimit, number>> {
+  /** Members whose model runs at a cloud provider may take tasks. */
+  allow_remote_models?: boolean;
+  /** Extra instructions for the lead. */
+  instructions?: string;
+}
+
+export interface TeamSchedule {
+  type: TeamScheduleType;
+  /** Seconds for `interval`, a five-field expression for `cron`, empty for `manual`. */
+  value: string;
+  task: string;
+}
+
+export interface TeamMember {
+  agent_id: string;
+  role: 'lead' | 'member';
+  /** What the member does, as the lead sees it. */
+  description: string;
+  /** The tools a delegated task may use. */
+  tool_scope: string[];
+  /** The member also receives the lead's background context. */
+  share_context: boolean;
+  /** The team this member leads and may delegate on to. */
+  leads_team_id: string | null;
+  /** False for a member a change removed (only in `history`). */
+  active: boolean;
+}
+
+export interface Team {
+  id: string;
+  name: string;
+  description: string;
+  lead_agent_id: string;
+  status: TeamStatus;
+  /** Send it back as `expected_revision`: a change made against an older one is refused. */
+  revision: number;
+  settings: TeamSettings;
+  schedule: TeamSchedule;
+  members: TeamMember[];
+  /** Epoch seconds. */
+  created_at: number;
+  updated_at: number;
+}
+
+/** The instance limits (`[teams]`), or a team's effective ones. */
+export interface TeamLimits extends Record<TeamRunLimit, number> {
+  max_members: number;
+  max_root_runs: number;
+}
+
+/** One agent of a run's scope: its model, where it runs, its tools and the data it receives. */
+export interface TeamScopeAgent {
+  agent_id: string;
+  name: string;
+  role: 'lead' | 'member';
+  tools: string[];
+  /** `task`, and `lead context` when the member receives it. */
+  data: string[];
+  leads_team_id: string | null;
+  model: string;
+  /** `local`, or the cloud provider the model runs at. */
+  provider: string;
+  remote: boolean;
+  /** It can take a task now; `reason` says why not. */
+  available: boolean;
+  /** English, from the server. */
+  reason: string;
+  /** Members only: tools the lead does not hold itself. */
+  expansion?: string[];
+}
+
+/** What a run of the team may reach, and what stops it from running. */
+export interface TeamRunScope {
+  agents: TeamScopeAgent[];
+  remote_providers: string[];
+  allow_remote_models: boolean;
+  expansion: string[];
+  /** English, from the server. */
+  problems: string[];
+}
+
+/** A team as a plan writes it. */
+export interface TeamSpec {
+  name: string;
+  description: string;
+  lead_agent_id: string;
+  settings: TeamSettings;
+  schedule: TeamSchedule;
+  members: Omit<TeamMember, 'active'>[];
+}
+
+/**
+ * A validated change the server has not applied (`TeamPlan.to_json`). Apply
+ * it with `expected_revision` so it only lands on the team it was made for.
+ */
+export interface TeamPlan {
+  action: 'create' | 'update' | 'pause' | 'resume' | 'archive';
+  team_id: string;
+  /** The revision the plan was prepared against; null for a new team. */
+  expected_revision: number | null;
+  /** English, from the server. */
+  summary: string;
+  spec: TeamSpec | null;
+  status: TeamStatus | null;
+  /** English, from the server. */
+  changes: string[];
+  /** English, from the server. */
+  warnings: string[];
+  /** The run scope; empty for a status change. */
+  scope: Partial<TeamRunScope>;
+  digest: string;
+  /** The change changes nothing. */
+  empty: boolean;
+}
+
+export interface TeamRevision {
+  revision: number;
+  /** `api`, or `operator:<id>`. */
+  actor: string;
+  /** English, from the server. */
+  changes: string[];
+  /** Epoch seconds. */
+  created_at: number;
+}
+
+/** A team in the list, with its agents' names by ID. */
+export interface TeamListEntry extends Team {
+  agents: Record<string, string>;
+}
+
+export interface TeamList {
+  teams: TeamListEntry[];
+  /** The instance limits. */
+  limits: TeamLimits;
+}
+
+export interface TeamDetail {
+  team: Team;
+  agents: Record<string, string>;
+  scope: TeamRunScope;
+  /** The team's effective limits: the instance limits, lowered by its settings. */
+  limits: TeamLimits;
+  /** Every membership, removed ones too (`active: false`). */
+  history: TeamMember[];
+  /** Newest first. */
+  revisions: TeamRevision[];
+}
+
+/** A member as a request names it: agent and linked team by ID or name. */
+export interface TeamMemberInput {
+  agent: string;
+  description?: string;
+  tools?: string[];
+  share_context?: boolean;
+  /** The team the member leads, to delegate on to; null removes the link. */
+  leads_team?: string | null;
+}
+
+export interface CreateTeamInput {
+  name: string;
+  lead: string;
+  members?: TeamMemberInput[];
+  description?: string;
+  settings?: TeamSettings;
+  schedule?: TeamSchedule | null;
+}
+
+/**
+ * A change to a team. `members`, when sent, is the whole list (the lead
+ * included). `settings` merges into the current ones: `null` removes one.
+ */
+export interface TeamUpdate {
+  name?: string;
+  lead?: string;
+  members?: TeamMemberInput[];
+  description?: string;
+  settings?: { [K in keyof TeamSettings]?: TeamSettings[K] | null };
+  schedule?: TeamSchedule;
+}
+
+export type TeamRunStatus = 'running' | 'completed' | 'failed' | 'cancelled' | 'timeout' | 'review_needed' | 'interrupted';
+export type DelegationStatus =
+  | 'running'
+  | 'ok'
+  | 'review_needed'
+  | 'busy'
+  | 'refused'
+  | 'unavailable'
+  | 'failed'
+  | 'cancelled'
+  | 'timeout';
+
+export interface TeamRun {
+  id: string;
+  team_id: string;
+  team_revision: number;
+  lead_agent_id: string;
+  actor: string;
+  /** `api`, `cli`, `chat` or `schedule`. */
+  trigger: string;
+  idempotency_key: string | null;
+  request_digest: string;
+  task: string;
+  status: TeamRunStatus;
+  /** English, from the server. */
+  reason: string;
+  /** The lead's answer. */
+  result: string;
+  tokens_used: number;
+  delegations: number;
+  trace_id: string;
+  /** Epoch seconds. */
+  started_at: number;
+  ended_at: number | null;
+  /** This server is running it now (list and detail only). */
+  active?: boolean;
+}
+
+export interface TeamDelegation {
+  id: string;
+  run_id: string;
+  parent_id: string | null;
+  team_id: string;
+  from_agent_id: string;
+  agent_id: string;
+  depth: number;
+  task: string;
+  context: string;
+  status: DelegationStatus;
+  /** English, from the server. */
+  reason: string;
+  result: string;
+  tokens_reserved: number;
+  tokens_used: number;
+  trace_id: string;
+  started_at: number;
+  ended_at: number | null;
+  children: TeamDelegation[];
+}
+
+export interface TeamRunBudget {
+  total: number;
+  used: number;
+  reserved: number;
+  /** A member's usage could not be measured, so nothing more is dispatched. */
+  unknown: boolean;
+}
+
+/** A run with its delegation tree and, while it runs, its token budget. */
+export interface TeamRunDetail {
+  run: TeamRun;
+  delegations: TeamDelegation[];
+  budget: TeamRunBudget | null;
+}
+
+export interface TeamTemplateMember {
+  key: string;
+  name: string;
+  description: string;
+  tools: string[];
+  skills: string[];
+  services: string[];
+}
+
+export interface TeamTemplate {
+  /** Pass it as `template` to import. */
+  id: string;
+  name: string;
+  description: string;
+  members: TeamTemplateMember[];
+  /** The TOML. */
+  text: string;
+}
+
+/** What to import: pasted TOML (`text`) or a built-in `template`, never both. */
+export interface TeamImportSource {
+  text?: string;
+  template?: string;
+  /** Member key → agent ID or name. */
+  mapping?: Record<string, string>;
+  /** Renames the team. */
+  name?: string;
+}
+
+export interface TeamImportPreview {
+  name: string;
+  /** Member key → agent ID, for each key an agent was found for. */
+  mapping: Record<string, string>;
+  missing_agents: { key: string; name: string; agent_type: string; message: string }[];
+  missing_skills: { key: string; agent_id: string; skill: string; installed: boolean }[];
+  missing_services: { key: string; agent_id: string; service: string }[];
+  plan: TeamPlan | null;
+  /** Why the server could not plan the team, such as a taken name. */
+  error: { code: string; message: string; details?: Record<string, unknown> } | null;
+  /** Every member is mapped and the plan is valid. */
+  ready: boolean;
+}
+
+export interface TeamToolOption {
+  name: string;
+  description: string;
+  /** Admin and control tools are never offered to a member. */
+  admin: boolean;
+}
+
+/** How a run started: streamed, in the background, or a run the idempotency key already started. */
+export interface TeamRunStart {
+  run: TeamRun | null;
+  existing: boolean;
+}
+
+/** The largest template the server reads. */
+export const MAX_TEAM_TEMPLATE_BYTES = 256 * 1024;
+
+const teamPath = (teamId: string) => `/v1/teams/${encodeURIComponent(teamId)}`;
+const teamRunPath = (runId: string) => `/v1/teams/runs/${encodeURIComponent(runId)}`;
+
+/**
+ * A failed teams response as an ApiError. Teams turned off (`[teams]
+ * enabled = false`) answer 404 with `teams_disabled`.
+ */
+async function teamsError(res: Response, fallback: string): Promise<ApiError> {
+  const error = await readApiError(res, fallback);
+  if (error.status === 404 && error.code === 'error' && /turned off/i.test(error.message)) {
+    return new ApiError(error.message, { status: 404, code: 'teams_disabled' });
+  }
+  if (error.status === 503 && error.code === 'error') {
+    return new ApiError(error.message, { status: 503, code: 'agents_unavailable' });
+  }
+  return error;
+}
+
+async function teamsFetch(path: string, init: RequestInit | undefined): Promise<Response> {
+  try {
+    return await apiFetch(path, init);
+  } catch (err) {
+    if (init?.signal?.aborted) throw err;
+    throw new ApiError(UNREACHABLE, { code: 'unreachable' });
+  }
+}
+
+/**
+ * A teams request that fails with an ApiError carrying the server's code.
+ * Creating, importing, editing, pausing and archiving need the operator
+ * session (`operatorError`); previews and runs need only the API key.
+ */
+async function teamsRequest<T>(path: string, init: RequestInit | undefined, fallback: string): Promise<T> {
+  const sent = operatorSessionToken(operatorServer());
+  const res = await teamsFetch(path, init);
+  if (!res.ok) throw operatorError(await teamsError(res, fallback), sent);
+  return res.json() as Promise<T>;
+}
+
+export async function fetchTeams(includeArchived = false): Promise<TeamList> {
+  return teamsRequest(
+    includeArchived ? '/v1/teams?include_archived=true' : '/v1/teams',
+    undefined,
+    'Couldn’t load the teams',
   );
+}
+
+export async function fetchTeam(teamId: string): Promise<TeamDetail> {
+  return teamsRequest(teamPath(teamId), undefined, 'Couldn’t load the team');
+}
+
+/** What creating the team would do. Creates nothing. */
+export async function previewCreateTeam(input: CreateTeamInput): Promise<TeamPlan> {
+  const { plan } = await teamsRequest<{ plan: TeamPlan }>(
+    '/v1/teams',
+    jsonBody('POST', { ...input, dry_run: true }),
+    'Couldn’t check the new team',
+  );
+  return plan;
+}
+
+export async function createTeam(input: CreateTeamInput): Promise<{ team: Team; plan: TeamPlan }> {
+  return teamsRequest('/v1/teams', jsonBody('POST', input), 'Couldn’t create the team');
+}
+
+function revisionBody(body: object, expectedRevision: number | null, dryRun: boolean): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...body };
+  if (expectedRevision !== null) out.expected_revision = expectedRevision;
+  if (dryRun) out.dry_run = true;
+  return out;
+}
+
+/** The plan for a change, without applying it. */
+export async function previewTeamUpdate(
+  teamId: string,
+  update: TeamUpdate,
+  expectedRevision: number | null,
+): Promise<TeamPlan> {
+  const { plan } = await teamsRequest<{ plan: TeamPlan }>(
+    teamPath(teamId),
+    jsonBody('PATCH', revisionBody(update, expectedRevision, true)),
+    'Couldn’t check the change',
+  );
+  return plan;
+}
+
+/**
+ * Applies a change. A stale `expectedRevision` fails with HTTP 409
+ * `revision_conflict`; reload the team and review the change again.
+ */
+export async function updateTeam(
+  teamId: string,
+  update: TeamUpdate,
+  expectedRevision: number | null,
+): Promise<{ team: Team; plan: TeamPlan }> {
+  return teamsRequest(
+    teamPath(teamId),
+    jsonBody('PATCH', revisionBody(update, expectedRevision, false)),
+    'Couldn’t save the team',
+  );
+}
+
+/** The plan for pausing, resuming or archiving the team. Changes nothing. */
+export async function previewTeamStatus(
+  teamId: string,
+  status: TeamStatus,
+  expectedRevision: number | null,
+): Promise<TeamPlan> {
+  const { plan } = await teamsRequest<{ plan: TeamPlan }>(
+    `${teamPath(teamId)}/status`,
+    jsonBody('POST', revisionBody({ status }, expectedRevision, true)),
+    'Couldn’t check the change',
+  );
+  return plan;
+}
+
+/** Pauses, resumes or archives the team. Archiving is permanent. */
+export async function setTeamStatus(
+  teamId: string,
+  status: TeamStatus,
+  expectedRevision: number | null,
+): Promise<{ team: Team; plan: TeamPlan }> {
+  return teamsRequest(
+    `${teamPath(teamId)}/status`,
+    jsonBody('POST', revisionBody({ status }, expectedRevision, false)),
+    'Couldn’t change the team',
+  );
+}
+
+/** The tools an agent holds now, to choose a member's tools from. */
+export async function fetchTeamToolOptions(agentId: string): Promise<TeamToolOption[]> {
+  const { tools } = await teamsRequest<{ agent_id: string; tools: TeamToolOption[] }>(
+    `/v1/teams/tool-options/${encodeURIComponent(agentId)}`,
+    undefined,
+    'Couldn’t load the agent’s tools',
+  );
+  return tools;
+}
+
+export async function fetchTeamTemplates(): Promise<TeamTemplate[]> {
+  const { templates } = await teamsRequest<{ templates: TeamTemplate[] }>(
+    '/v1/teams/templates',
+    undefined,
+    'Couldn’t load the templates',
+  );
+  return templates;
+}
+
+/** What importing the template would do, and what this install lacks. Writes nothing. */
+export async function previewTeamImport(source: TeamImportSource): Promise<TeamImportPreview> {
+  const { preview } = await teamsRequest<{ preview: TeamImportPreview; team: null }>(
+    '/v1/teams/import',
+    jsonBody('POST', { ...source, dry_run: true }),
+    'Couldn’t read the template',
+  );
+  return preview;
+}
+
+/**
+ * Imports the template. `team` is null when the preview is not ready (an
+ * agent is missing or the plan is invalid): nothing was written.
+ */
+export async function importTeam(source: TeamImportSource): Promise<{ preview: TeamImportPreview; team: Team | null }> {
+  return teamsRequest('/v1/teams/import', jsonBody('POST', { ...source, dry_run: false }), 'Couldn’t import the team');
+}
+
+/** The team as a template (TOML text). */
+export async function exportTeam(teamId: string): Promise<string> {
+  const res = await teamsFetch(`${teamPath(teamId)}/export`, undefined);
+  if (!res.ok) throw await teamsError(res, 'Couldn’t export the team');
+  return res.text();
+}
+
+export async function fetchTeamRuns(teamId: string, limit = 20): Promise<TeamRun[]> {
+  const { runs } = await teamsRequest<{ runs: TeamRun[] }>(
+    `${teamPath(teamId)}/runs?limit=${encodeURIComponent(String(limit))}`,
+    undefined,
+    'Couldn’t load the runs',
+  );
+  return runs;
+}
+
+export async function fetchTeamRun(runId: string, signal?: AbortSignal): Promise<TeamRunDetail> {
+  return teamsRequest(teamRunPath(runId), signal ? { signal } : undefined, 'Couldn’t load the run');
+}
+
+/** Cancels a run this server is running; any other answer is 409 `not_running`. */
+export async function cancelTeamRun(runId: string): Promise<void> {
+  await teamsRequest(`${teamRunPath(runId)}/cancel`, { method: 'POST' }, 'Couldn’t stop the run');
+}
+
+function runInit(task: string, stream: boolean, idempotencyKey: string | undefined, signal?: AbortSignal): RequestInit {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
+  return { method: 'POST', headers, body: JSON.stringify({ task, stream }), ...(signal ? { signal } : {}) };
+}
+
+/**
+ * Starts a run in the background (202). Nobody can approve in a background
+ * run, so a guarded action ends it `review_needed`. A repeated
+ * `idempotencyKey` returns the run it already started (`existing: true`).
+ */
+export async function startTeamRun(teamId: string, task: string, idempotencyKey?: string): Promise<TeamRunStart> {
+  const body = await teamsRequest<{ run: TeamRun; existing?: boolean }>(
+    `${teamPath(teamId)}/runs`,
+    runInit(task, false, idempotencyKey),
+    'Couldn’t start the run',
+  );
+  return { run: body.run, existing: body.existing === true };
+}
+
+export interface TeamRunStreamOptions {
+  signal?: AbortSignal;
+  idempotencyKey?: string;
+  /** Each event as it arrives, parsed. */
+  onEvent: (event: TeamRunEvent) => void;
+}
+
+/**
+ * Starts a run and streams its events: `team_run`, delegations, tool calls,
+ * approval requests and decisions, `team_run_end`, then `done` or `error`.
+ * Aborting `signal` closes the stream, which cancels the run. A repeated
+ * `idempotencyKey` gets the run it already started, unstreamed
+ * (`existing: true`). A stream that breaks off resolves with what arrived.
+ */
+export async function streamTeamRun(
+  teamId: string,
+  task: string,
+  { signal, idempotencyKey, onEvent }: TeamRunStreamOptions,
+): Promise<TeamRunStart> {
+  const res = await teamsFetch(`${teamPath(teamId)}/runs`, runInit(task, true, idempotencyKey, signal));
+  if (!res.ok) throw await teamsError(res, 'Couldn’t start the run');
+  const contentType = res.headers.get('content-type') || '';
+  if (!contentType.includes('text/event-stream') || !res.body) {
+    const body = (await res.json()) as { run: TeamRun; existing?: boolean };
+    return { run: body.run ?? null, existing: body.existing === true };
+  }
+  let run: TeamRun | null = null;
+  try {
+    for await (const { event, data } of readSseStream(res.body)) {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(data);
+      } catch {
+        continue; // skip malformed chunks
+      }
+      const item = parseTeamRunEvent(event, parsed);
+      if (!item) continue;
+      if (item.type === 'team_run') run = item.run;
+      onEvent(item);
+    }
+  } catch (err) {
+    // Stop: the caller decides what to show. Otherwise the stream broke off.
+    if (signal?.aborted) throw err;
+  }
+  return { run, existing: false };
+}
+
+// ---------------------------------------------------------------------------
+// Saving a file the person asked for
+// ---------------------------------------------------------------------------
+
+/**
+ * Desktop app: asks where to save `fileName` in the system's Save dialog and
+ * writes `contents` there. Resolves true when saved, false when the person
+ * cancelled. The webview never names a path: the dialog does.
+ */
+export async function saveTextFileOnDesktop(fileName: string, contents: string): Promise<boolean> {
+  if (!isTauri()) throw new Error('Saving through the Save dialog needs the desktop app.');
+  const { invoke } = await import('@tauri-apps/api/core');
+  try {
+    return (await invoke<boolean>('save_text_file', { fileName, contents })) === true;
+  } catch (err) {
+    throw new Error(typeof err === 'string' ? err : err instanceof Error ? err.message : 'Couldn’t save the file.');
+  }
 }

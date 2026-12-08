@@ -266,8 +266,10 @@ def chat(
                         for tname in tool_names_list:
                             if ToolRegistry.contains(tname):
                                 tcls = ToolRegistry.get(tname)
-                                if isinstance(tcls, type) and issubclass(
-                                    tcls, BaseTool
+                                if (
+                                    isinstance(tcls, type)
+                                    and issubclass(tcls, BaseTool)
+                                    and not getattr(tcls, "control_tool", False)
                                 ):
                                     from alp.tools._paths import file_tool_kwargs
 
@@ -283,17 +285,6 @@ def chat(
                     if tool_instances:
                         kwargs["tools"] = tool_instances
                     kwargs["max_turns"] = config.agent.max_turns
-
-                    def _confirm(prompt: str) -> bool:
-                        console.print(
-                            f"[yellow]Confirm:[/yellow] {prompt} [y/N] ",
-                            end="",
-                        )
-                        ans = input().strip().lower()
-                        return ans in ("y", "yes")
-
-                    kwargs["interactive"] = True
-                    kwargs["confirm_callback"] = _confirm
 
                 from alp.security.runtime import agent_security_kwargs
 
@@ -535,7 +526,11 @@ def chat(
                 for msg in history[:-1]:
                     if msg.role != Role.SYSTEM:
                         agent_context.conversation.add(msg)
-                response = agent.run(user_input, context=agent_context)
+                from alp.cli._approvals import cli_run
+                from alp.core.run_context import use_run
+
+                with use_run(cli_run(console=console, model=model)):
+                    response = agent.run(user_input, context=agent_context)
                 content = (
                     response.content if hasattr(response, "content") else str(response)
                 )

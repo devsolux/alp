@@ -289,13 +289,127 @@ class TestConnectedConnectorTools:
         only_these_connectors({"alpha": _connector_class("alpha", connected=False)})
         assert connected_connector_tools() == []
 
-    def test_agent_opt_out_and_archived_agents(self, only_these_connectors):
+
+class TestAgentConnectorGrants:
+    """A managed agent gets connector tools only through an explicit grant."""
+
+    @pytest.fixture
+    def manager(self, tmp_path):
+        from alp.agents.manager import AgentManager
+
+        mgr = AgentManager(db_path=str(tmp_path / "agents.db"))
+        yield mgr
+        mgr.close()
+
+    @pytest.fixture(autouse=True)
+    def _connectors(self, only_these_connectors):
         only_these_connectors(
-            {"alpha": _connector_class("alpha", tools=["alpha_read"])}
+            {
+                "alpha": _connector_class("alpha", tools=["alpha_read", "alpha_send"]),
+                "beta": _connector_class("beta", tools=["beta_read"]),
+            }
         )
-        assert agent_connector_tools({"config": {}})
-        assert agent_connector_tools({"config": {"connector_tools": False}}) == []
-        assert agent_connector_tools({"status": "archived"}) == []
+
+    def _agent(self, manager, *changes, config=None):
+        from alp.agents.grants import AgentChanges
+
+        return manager.create_agent(
+            "a",
+            "monitor_operative",
+            config or {},
+            grants=AgentChanges(connectors=changes),
+        )
+
+    @staticmethod
+    def _names(tools):
+        return sorted(tool.spec.name for tool in tools)
+
+    def test_no_grant_means_no_connector_tools(self, manager):
+        assert agent_connector_tools(self._agent(manager), manager) == []
+
+    def test_a_grant_gives_that_connectors_tools_only(self, manager):
+        from alp.agents.grants import ConnectorChange
+
+        agent = self._agent(manager, ConnectorChange("alpha", search=False))
+        assert self._names(agent_connector_tools(agent, manager)) == [
+            "alpha_read",
+            "alpha_send",
+        ]
+
+    def test_search_adds_the_connectors_synced_data(self, manager):
+        from alp.agents.grants import ConnectorChange
+
+        agent = self._agent(manager, ConnectorChange("alpha", tool_selection=[]))
+        assert self._names(agent_connector_tools(agent, manager)) == [
+            "connectors_search"
+        ]
+
+    def test_a_tool_selection_limits_the_tools(self, manager):
+        from alp.agents.grants import ConnectorChange
+
+        agent = self._agent(
+            manager,
+            ConnectorChange("alpha", tool_selection=["alpha_read"], search=False),
+        )
+        assert self._names(agent_connector_tools(agent, manager)) == ["alpha_read"]
+
+    def test_an_empty_selection_grants_no_tools(self, manager):
+        from alp.agents.grants import ConnectorChange
+
+        agent = self._agent(
+            manager, ConnectorChange("alpha", tool_selection=[], search=False)
+        )
+        assert agent_connector_tools(agent, manager) == []
+
+    def test_an_inactive_grant_gives_nothing(self, manager):
+        from alp.agents.grants import ConnectorChange
+
+        agent = self._agent(manager, ConnectorChange("alpha", active=False))
+        assert agent_connector_tools(agent, manager) == []
+
+    def test_the_kill_switch_and_archived_agents_give_nothing(self, manager):
+        from alp.agents.grants import ConnectorChange
+
+        off = self._agent(
+            manager, ConnectorChange("alpha"), config={"connector_tools": False}
+        )
+        assert agent_connector_tools(off, manager) == []
+        agent = self._agent(manager, ConnectorChange("alpha"))
+        manager.delete_agent(agent["id"])
+        archived = manager.get_agent(agent["id"])
+        assert agent_connector_tools(archived, manager) == []
+
+    def test_revoking_stops_the_next_call(self, manager):
+        from alp.agents.grants import AgentChanges, ConnectorChange
+
+        agent = self._agent(manager, ConnectorChange("alpha", search=False))
+        (tool, *_) = agent_connector_tools(agent, manager)
+        assert tool.recheck_access() is None
+        manager.apply_changes(
+            agent["id"],
+            AgentChanges(connectors=(ConnectorChange("alpha", remove=True),)),
+            expected_revision=manager.get_agent(agent["id"])["revision"],
+            actor="test",
+        )
+        assert "no longer has access" in tool.recheck_access()
+        result = tool.execute()
+        assert not result.success
+
+    def test_narrowing_the_selection_stops_a_dropped_tool(self, manager):
+        from alp.agents.grants import AgentChanges, ConnectorChange
+
+        agent = self._agent(manager, ConnectorChange("alpha"))
+        tools = {t.spec.name: t for t in agent_connector_tools(agent, manager)}
+        manager.apply_changes(
+            agent["id"],
+            AgentChanges(
+                connectors=(ConnectorChange("alpha", tool_selection=["alpha_read"]),)
+            ),
+            expected_revision=manager.get_agent(agent["id"])["revision"],
+            actor="test",
+        )
+        assert tools["alpha_read"].recheck_access() is None
+        assert "no longer allowed" in tools["alpha_send"].recheck_access()
 
 
 class TestConnectorsSearchTool:

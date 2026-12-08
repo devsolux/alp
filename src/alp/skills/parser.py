@@ -172,6 +172,8 @@ class SkillParser:
             markdown_content=markdown_content,
         )
 
+        manifest.allowed_tools = _allowed_tools(frontmatter.get("allowed-tools"))
+
         # Pre-existing metadata block (if any)
         raw_metadata = frontmatter.get("metadata") or {}
         if not isinstance(raw_metadata, dict):
@@ -226,6 +228,19 @@ class SkillParser:
             manifest.metadata = raw_metadata
 
         return manifest
+
+
+def _allowed_tools(raw: Any) -> list[str]:
+    """``allowed-tools`` as a list: the spec's space-separated string or a list."""
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        items = raw.split()
+    elif isinstance(raw, list) and all(isinstance(item, str) for item in raw):
+        items = [item.strip() for item in raw]
+    else:
+        raise SkillParseError("Field 'allowed-tools' must be a string or a list")
+    return [item for item in dict.fromkeys(items) if item]
 
 
 __all__ = ["SkillParseError", "SkillParser", "SPEC_FIELDS", "FIELD_MAPPING"]

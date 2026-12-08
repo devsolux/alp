@@ -35,6 +35,8 @@ class SecurityEventType(str, Enum):
     SENSITIVE_FILE_BLOCKED = "sensitive_file_blocked"
     TOOL_BLOCKED = "tool_blocked"
     TOOL_EXECUTED = "tool_executed"
+    APPROVAL = "approval"
+    ACTION_OUTCOME = "action_outcome"
 
 
 # ---------------------------------------------------------------------------

@@ -248,7 +248,11 @@ def test_non_object_json_answers_remain_data(payload):
 
 
 @pytest.mark.parametrize("gate", ["confirmation", "rate_limit"])
-def test_json_dispatch_keeps_confirmation_and_rate_limit_gates(gate):
+def test_json_dispatch_keeps_confirmation_and_rate_limit_gates(gate, tmp_path):
+    from alp.core.run_context import ACTOR_CLI, Actor, RunContext, use_run
+    from alp.security.approvals import PromptApprover
+    from alp.tools.approval_store import ApprovalStore
+
     tool = _CountingTool(require_confirmation=gate == "confirmation")
     engine = MagicMock()
     engine.engine_id = "mock"
@@ -257,15 +261,26 @@ def test_json_dispatch_keeps_confirmation_and_rate_limit_gates(gate):
         {"content": "Done."},
     ]
     control = MagicMock()
+    kwargs = {}
+    approver = None
     if gate == "confirmation":
         control.return_value = False
-        kwargs = {"interactive": True, "confirm_callback": control}
+        approver = PromptApprover(
+            ApprovalStore(str(tmp_path / "approvals.db")),
+            control,
+            operator_id="cli:test",
+        )
     else:
         control.check.return_value = (False, 1.0)
         kwargs = {"rate_limiter": control}
-    result = NativeOpenHandsAgent(
-        engine, "test-model", tools=[tool], max_turns=2, **kwargs
-    ).run("Record the value.")
+    run = RunContext(
+        actor=Actor(kind=ACTOR_CLI, id="cli:test", operator_id="cli:test"),
+        approver=approver,
+    )
+    with use_run(run):
+        result = NativeOpenHandsAgent(
+            engine, "test-model", tools=[tool], max_turns=2, **kwargs
+        ).run("Record the value.")
     assert len(result.tool_results) == 1
     assert result.tool_results[0].success is False
     assert tool.calls == []

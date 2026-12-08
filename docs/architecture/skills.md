@@ -14,10 +14,16 @@ Skills are a **cross-cutting orchestration layer** that sits across the five exi
                     │   SystemBuilder      │
                     │   .build()           │
                     └──────────┬───────────┘
-                               │
+                               │ [skills].active
+                    ┌──────────▼───────────┐
+                    │ SkillPackageService  │
+                    │ • select_active()    │
+                    │ • list/install/...   │
+                    └──────────┬───────────┘
+                               │ skill_manager_for()
                     ┌──────────▼───────────┐
                     │   SkillManager       │
-                    │   • discover()       │
+                    │   • (manifests)      │
                     │   • get_skill_tools()│
                     │   • get_catalog_xml()│
                     └──────────┬───────────┘
@@ -46,24 +52,58 @@ class SkillManifest:
     version: str = "0.1.0"
     description: str = ""
     author: str = ""
-    steps: List[SkillStep] = field(default_factory=list)
-    required_capabilities: List[str] = field(default_factory=list)
-    signature: str = ""
-    metadata: Dict[str, Any] = field(default_factory=dict)
-    tags: List[str] = field(default_factory=list)
-    depends: List[str] = field(default_factory=list)
+    steps: list[SkillStep] = field(default_factory=list)
+    required_capabilities: list[str] = field(default_factory=list)
+    metadata: dict[str, Any] = field(default_factory=dict)
+    tags: list[str] = field(default_factory=list)
+    depends: list[str] = field(default_factory=list)
     user_invocable: bool = True
     disable_model_invocation: bool = False
     markdown_content: str = ""
+    skill_dir: str = ""
+    allowed_tools: list[str] = field(default_factory=list)
+    package_id: str = ""
 ```
+
+### SkillPackageService (`skills/packages.py`)
+
+The one implementation behind `alp skill`, the `/v1/skills` routes and the
+`skill_manage` chat tool. It owns everything on disk:
+
+- **Identities.** `builtin:<name>` (TOML in `alp/skills/data`),
+  `workspace:<name>` (`./skills/<name>/`), `local:<name>`
+  (`<skills_dir>/local/<name>/`) and `imported:<source>/<name>`
+  (`<skills_dir>/<source>/<name>/`). Kinds never shadow each other; `get()`
+  resolves by ID only.
+- **Catalogs.** `search_catalog()`, `preview_install()` and `preview_sync()` read
+  each source's cached catalog. Only `refresh()` calls a resolver's `sync()`.
+- **Writes.** `install()`, `apply_sync()`, `create_local()`, `update_local()` and
+  `remove()` hold a thread lock and a cross-process lock on
+  `<skills_dir>/.lock`. A package is staged in `.staging-*` next to its target,
+  validated, flushed and renamed into place; a replaced package is first
+  renamed to `.old-*`. The next service to open the directory removes leftovers
+  and restores an `.old-*` whose target is missing.
+- **Provenance.** An install writes `.source` with the source, commit, upstream
+  digest, installed digest and trust tier. The importer's own record and any
+  upstream `.source` or `metadata.alp.source` are discarded. On load, an
+  imported package whose record does not match it, or whose files no longer
+  match the recorded digest, is listed with a problem and is not eligible.
+- **Selection.** `select_active()` reads `[skills].active` (IDs, `"*"` or empty)
+  and `chat_skill_manager()` turns the selection into a `SkillManager` through
+  `skill_manager_for()`, which drops skills in a dependency cycle and applies
+  overlays.
+
+Every result is a frozen dataclass with `to_json()`; refusals carry an
+`ErrorCode` instead of raising.
 
 ### SkillManager (`skills/manager.py`)
 
-The central coordinator. Created by `SystemBuilder.build()` during system composition.
+Holds the skills one run may use. `skill_manager_for()` builds it from package
+manifests; it has no API that reads skill directories.
 
 **Lifecycle:**
-1. `discover(paths)` — scans skill directories in precedence order, loads manifests, validates the dependency graph, applies optimization overlays
-2. `get_skill_tools()` — wraps each discovered skill as a `SkillTool(BaseTool)`, wires sub-skill resolver callbacks
+1. `SkillManager(bus, manifests, overlay_dir=...)` — keeps the first manifest of each name, drops skills in a dependency cycle and applies optimization overlays
+2. `get_skill_tools()` — wraps each skill as a `SkillTool(BaseTool)`, wires sub-skill resolver callbacks
 3. `get_catalog_xml()` — generates the lightweight `<available_skills>` XML for system prompt injection
 4. `get_few_shot_examples()` — returns formatted few-shot strings from optimization overlays
 
@@ -149,19 +189,21 @@ Per-skill wrapper around DSPy/GEPA:
 `SystemBuilder.build()` handles skill integration:
 
 ```python
-# 1. Create SkillManager
-skill_manager = SkillManager(bus, capability_policy=...)
+# 1. A SkillManager holding only the packages [skills].active selects and
+#    whose required tools and connectors this toolkit has. Nothing downloads.
+skill_manager, selection = chat_skill_manager(
+    config, bus, tool_list, capability_policy=...
+)
 
-# 2. Discover skills from disk
-skill_manager.discover(paths=[workspace_skills, user_skills])
-
-# 3. Wrap as tools and merge into tool list
+# 2. Wrap as tools and merge into tool list
 skill_tools = skill_manager.get_skill_tools(tool_executor=...)
 tool_list.extend(skill_tools)
 
-# 4. Capture few-shot examples for agents
+# 3. Capture few-shot examples for agents
 system._skill_few_shot_examples = skill_manager.get_few_shot_examples()
 ```
+
+`alp ask` builds its skill manager the same way.
 
 ### Trace Metadata Flow
 
@@ -191,11 +233,14 @@ SkillManager.get_few_shot_examples()
 
 ## Dependency Graph
 
-Skills can compose other skills. At discovery time, SkillManager validates:
+Skills can compose other skills. When a SkillManager is built, it validates:
 
-1. **Cycle detection** — Kahn's algorithm for topological sort
-2. **Max depth enforcement** — configurable (default 5)
-3. **Capability union** — parent must declare all transitive child capabilities
+1. **Cycle detection** — Kahn's algorithm for topological sort; skills in a cycle are dropped
+2. **Max depth** — 5 levels; a deeper chain logs a warning
+
+Capabilities are checked per package: each package's own `required_capabilities`
+are checked when it is installed or written. A skill that calls another does not
+re-declare the other skill's capabilities.
 
 ## File Layout
 
@@ -203,6 +248,8 @@ Skills can compose other skills. At discovery time, SkillManager validates:
 src/alp/skills/
 ├── __init__.py           # Public exports
 ├── types.py              # SkillManifest, SkillStep
+├── packages.py           # SkillPackageService, package IDs on disk
+├── requirements.py       # Package IDs, requirements, toolkit checks
 ├── manager.py            # SkillManager
 ├── executor.py           # SkillExecutor + sub-skill delegation
 ├── loader.py             # TOML + Markdown + directory loading

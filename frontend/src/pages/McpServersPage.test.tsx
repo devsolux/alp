@@ -1,5 +1,6 @@
 import type { ComponentProps } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const store = vi.hoisted(() => ({ state: { settings: { language: 'en' as string } } }));
@@ -7,11 +8,16 @@ vi.mock('@/lib/store', () => ({
   useAppStore: (selector: (state: typeof store.state) => unknown) => selector(store.state),
 }));
 
-const api = vi.hoisted(() => ({ fetchMcpServers: vi.fn(), checkMcpUpdates: vi.fn() }));
+const api = vi.hoisted(() => ({
+  fetchMcpServers: vi.fn(),
+  checkMcpUpdates: vi.fn(),
+  fetchOperatorSessionStatus: vi.fn(async () => ({ available: true, active: true })),
+}));
 vi.mock('@/lib/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/api')>()),
   fetchMcpServers: api.fetchMcpServers,
   checkMcpUpdates: api.checkMcpUpdates,
+  fetchOperatorSessionStatus: api.fetchOperatorSessionStatus,
 }));
 
 /**
@@ -57,24 +63,27 @@ type ViewProps = ComponentProps<typeof McpServersView>;
 function renderView(props: Partial<ViewProps> = {}, locale: Locale = 'en'): string {
   store.state.settings.language = locale;
   return renderToStaticMarkup(
-    <LanguageProvider>
-      <McpServersView
-        load="ready"
-        servers={[]}
-        policy={mcpPolicy()}
-        onRetry={noop}
-        onAdd={noop}
-        onCheckUpdates={noop}
-        onEdit={noop}
-        onRemove={noop}
-        onToggle={noop}
-        onTest={noop}
-        onRefresh={noop}
-        onDismissReport={noop}
-        onUpdate={noop}
-        {...props}
-      />
-    </LanguageProvider>,
+    <MemoryRouter>
+      <LanguageProvider>
+        <McpServersView
+          load="ready"
+          servers={[]}
+          policy={mcpPolicy()}
+          operator="signed-in"
+          onRetry={noop}
+          onAdd={noop}
+          onCheckUpdates={noop}
+          onEdit={noop}
+          onRemove={noop}
+          onToggle={noop}
+          onTest={noop}
+          onRefresh={noop}
+          onDismissReport={noop}
+          onUpdate={noop}
+          {...props}
+        />
+      </LanguageProvider>
+    </MemoryRouter>,
   );
 }
 
@@ -121,7 +130,7 @@ describe('MCP Server page', () => {
   it('lists managed servers with their actions and config servers read-only', () => {
     const files = stdioServer({
       status: mcpStatus({ state: 'connected', tool_count: 3 }),
-      agents: [{ id: 'a1', name: 'Scout', active: true, implicit: true }, { id: 'a2', name: 'Writer', active: true, implicit: true }],
+      agents: [{ id: 'a1', name: 'Scout', active: true }, { id: 'a2', name: 'Writer', active: true }],
     });
     const web = httpServer({ active: false, status: mcpStatus({ state: 'inactive' }) });
     const calendar = configServer();
@@ -146,7 +155,8 @@ describe('MCP Server page', () => {
     const fromConfig = card(html, 'config-1');
     expect(textOf(fromConfig)).toContain('From config.toml');
     expect(textOf(fromConfig)).toContain('calendar-mcp (2 hidden arguments)');
-    expect(textOf(fromConfig)).toContain('Every agent that uses tools gets this server.');
+    // Access is explicit: a config server reaches an agent only through a grant.
+    expect(textOf(fromConfig)).toContain('No agent is granted this server yet. Grant it on an agent’s MCP Servers tab.');
     for (const name of ['Edit Calendar', 'Deactivate Calendar', 'Remove Calendar']) {
       expect(button(fromConfig, name).exists, name).toBe(false);
     }
@@ -256,20 +266,79 @@ describe('MCP Server page', () => {
   });
 });
 
+// Adding, editing, turning a server on or off, updating and removing it need
+// the operator session; tests, refreshes and update checks need the API key.
+describe('the operator session', () => {
+  const files = stdioServer({ status: mcpStatus({ state: 'connected', tool_count: 3 }) });
+  const check = updateCheck({ servers: [packageUpdate()] });
+  const SIGN_IN = 'Sign in as the operator to change MCP servers';
+
+  it('says nothing while the operator is signed in', () => {
+    const html = renderView({ servers: [files] });
+    expect(textOf(html)).not.toContain(SIGN_IN);
+    expect(textOf(html)).not.toContain('MCP servers can’t be changed from here');
+  });
+
+  it('asks a signed-out tab to sign in, and still lets it try a change', () => {
+    const html = renderView({ servers: [files], operator: 'signed-out' });
+
+    expect(textOf(html)).toContain(SIGN_IN);
+    expect(textOf(html)).toContain('You can still view and test servers, refresh their tools and check for updates.');
+    expect(html).toContain('href="/settings#settings-operator"');
+    // The server answers a change with the sign-in notice in the form.
+    expect(button(html, 'Edit Files').disabled).toBe(false);
+  });
+
+  it('turns off every change on a server without operator sessions, but not tests or checks', () => {
+    const html = renderView({ servers: [files], updateCheck: check, operator: 'unavailable' });
+
+    expect(textOf(html)).toContain('MCP servers can’t be changed from here');
+    expect(textOf(html)).toContain('[tools.mcp] in config.toml');
+    expect(html).not.toContain('href="/settings#settings-operator"');
+    const add = html.match(/<button[^>]*>(?:(?!<\/button>).)*Add Server<\/button>/)?.[0] ?? '';
+    expect(add).toMatch(/^<button[^>]*\sdisabled=""/);
+    const managed = card(html, 'files');
+    expect(button(managed, 'Edit Files').disabled).toBe(true);
+    expect(button(managed, 'Deactivate Files').disabled).toBe(true);
+    expect(button(managed, 'Remove Files').disabled).toBe(true);
+    expect(button(managed, 'Update to 2.4.3 for Files').disabled).toBe(true);
+    expect(button(managed, 'Test Connection to Files').disabled).toBe(false);
+    expect(button(managed, 'Refresh Tools for Files').disabled).toBe(false);
+    const checkButton = html.match(/<button[^>]*>(?:(?!<\/button>).)*Check for Updates<\/button>/)?.[0] ?? '';
+    expect(checkButton).not.toMatch(/aria-disabled="true"|\sdisabled=""/);
+  });
+
+  it('leaves the explanation to the policy notice while management is off', () => {
+    const html = renderView({
+      servers: [files],
+      operator: 'signed-out',
+      policy: mcpPolicy({ mode: 'off', management_enabled: false }),
+    });
+    expect(textOf(html)).toContain('Server management is off');
+    expect(textOf(html)).not.toContain(SIGN_IN);
+  });
+
+  it('is translated', () => {
+    const text = textOf(renderView({ servers: [files], operator: 'signed-out' }, 'de'));
+    expect(text).toContain('Melde dich als Operator an, um MCP-Server zu ändern');
+    expect(text).not.toContain(SIGN_IN);
+  });
+});
+
 describe('removing a server', () => {
   const en = translator('en');
 
   it('names every agent that loses its tools', () => {
-    const server = stdioServer({ agents: [{ id: 'a1', name: 'Scout', active: true, implicit: true }, { id: 'a2', name: 'Writer', active: true, implicit: false }] });
+    const server = stdioServer({ agents: [{ id: 'a1', name: 'Scout', active: true }, { id: 'a2', name: 'Writer', active: true }] });
     expect(removeServerDescription(server, 'en', en)).toBe('2 agents lose its tools: Scout and Writer. You can’t undo this.');
-    expect(removeServerDescription(stdioServer({ agents: [{ id: 'a1', name: 'Scout', active: true, implicit: true }] }), 'en', en))
+    expect(removeServerDescription(stdioServer({ agents: [{ id: 'a1', name: 'Scout', active: true }] }), 'en', en))
       .toBe('1 agent loses its tools: Scout. You can’t undo this.');
   });
 
   // Every agent that uses tools gets an active server's tools unless it
   // turned the server off; such an agent loses nothing.
   it('leaves out agents that turned the server off', () => {
-    const server = stdioServer({ agents: [{ id: 'a1', name: 'Scout', active: true, implicit: true }, { id: 'a2', name: 'Writer', active: false, implicit: false }] });
+    const server = stdioServer({ agents: [{ id: 'a1', name: 'Scout', active: true }, { id: 'a2', name: 'Writer', active: false }] });
     expect(removeServerDescription(server, 'en', en)).toBe('1 agent loses its tools: Scout. You can’t undo this.');
     const html = renderView({ servers: [server] });
     expect(textOf(card(html, 'files'))).toContain('Used by Scout');
@@ -281,7 +350,7 @@ describe('removing a server', () => {
   });
 
   it('reads naturally in other languages', () => {
-    const server = stdioServer({ agents: [{ id: 'a1', name: 'Scout', active: true, implicit: true }, { id: 'a2', name: 'Writer', active: true, implicit: true }] });
+    const server = stdioServer({ agents: [{ id: 'a1', name: 'Scout', active: true }, { id: 'a2', name: 'Writer', active: true }] });
     expect(removeServerDescription(server, 'de', translator('de'))).toBe(
       '2 Agenten verlieren seine Werkzeuge: Scout und Writer. Das lässt sich nicht rückgängig machen.',
     );

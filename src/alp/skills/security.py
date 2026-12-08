@@ -43,14 +43,6 @@ def classify_trust_tier(
     return TrustTier.UNREVIEWED
 
 
-def validate_capabilities(manifest: SkillManifest, allowed: set[str]) -> list[str]:
-    """Return a list of capabilities required by *manifest* that are not in *allowed*.
-
-    An empty list means the manifest is fully authorized.
-    """
-    return [cap for cap in manifest.required_capabilities if cap not in allowed]
-
-
 def unknown_capabilities(manifest: SkillManifest) -> list[str]:
     """Return the capabilities *manifest* requests that ALP does not define."""
     return [
@@ -72,5 +64,4 @@ __all__ = [
     "classify_trust_tier",
     "has_dangerous_capabilities",
     "unknown_capabilities",
-    "validate_capabilities",
 ]

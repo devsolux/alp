@@ -11,6 +11,7 @@ from unittest.mock import patch
 import pytest
 
 from alp.agents.errors import RetryableError
+from alp.agents.service import AgentService
 from alp.core.events import EventType
 from tests.agents.scenario_harness import ScenarioHarness
 
@@ -480,7 +481,9 @@ def test_template_instantiation(scenario_harness: ScenarioHarness) -> None:
         if not tpl_id:
             continue
 
-        agent = h.manager.create_from_template(tpl_id, name=f"from-{tpl_id}")
+        agent = AgentService(h.manager).create(
+            actor="test", name=f"from-{tpl_id}", template_id=tpl_id
+        )
         config = agent["config"]
 
         # Every template has a schedule_type and schedule_value

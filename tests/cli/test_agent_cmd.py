@@ -184,3 +184,102 @@ class TestNewAgentCommands:
         )
         for cmd in cmds:
             assert cmd in result.output, f"Missing command: {cmd}"
+
+
+class TestAgentAccessCommands:
+    """``alp agents create/grant/revoke/access/ungranted/delete``."""
+
+    import pytest as _pytest
+
+    @_pytest.fixture
+    def env(self, tmp_path):
+        from alp.agents.manager import AgentManager
+        from alp.agents.service import AgentService
+
+        mgr = AgentManager(db_path=str(tmp_path / "agents.db"))
+        service = AgentService(
+            mgr,
+            config_servers=lambda: ["github"],
+            connector_status=lambda cid: "connected" if cid == "gmail" else "unknown",
+            agent_type_known=lambda t: t == "monitor_operative",
+            model_check=lambda _m: None,
+        )
+        with (
+            patch("alp.cli.agent_cmd._get_manager", return_value=mgr),
+            patch("alp.cli.agent_cmd._get_service", return_value=service),
+        ):
+            yield mgr
+        mgr.close()
+
+    @staticmethod
+    def _run(*args: str):
+        return CliRunner().invoke(cli, ["agents", *args])
+
+    def test_create_dry_run_changes_nothing(self, env) -> None:
+        result = self._run(
+            "create", "-n", "scout", "--config-mcp", "github", "--dry-run"
+        )
+        assert result.exit_code == 0, result.output
+        assert "Grant" in result.output or "+ config_mcp github" in result.output
+        assert env.list_agents() == []
+
+    def test_create_with_grants(self, env) -> None:
+        result = self._run("create", "-n", "scout", "--connector", "gmail")
+        assert result.exit_code == 0, result.output
+        (agent,) = env.list_agents()
+        assert env.connector_grant(agent["id"], "gmail") is not None
+
+    def test_create_refuses_an_unknown_server(self, env) -> None:
+        result = self._run("create", "-n", "scout", "--config-mcp", "nope")
+        assert result.exit_code == 1
+        assert "server_not_found" in result.output
+        assert env.list_agents() == []
+
+    def test_grant_access_and_revoke(self, env) -> None:
+        assert self._run("create", "-n", "scout").exit_code == 0
+        result = self._run(
+            "grant", "scout", "--config-mcp", "github", "--tools", "a,b", "--yes"
+        )
+        assert result.exit_code == 0, result.output
+        (agent,) = env.list_agents()
+        assert env.config_mcp_grant(agent["id"], "github")["tool_selection"] == [
+            "a",
+            "b",
+        ]
+        shown = self._run("access", "scout")
+        assert "github" in shown.output and "a, b" in shown.output
+        result = self._run("revoke", "scout", "--config-mcp", "github", "--yes")
+        assert result.exit_code == 0, result.output
+        assert env.config_mcp_grant(agent["id"], "github") is None
+
+    def test_tools_needs_exactly_one_grant(self, env) -> None:
+        assert self._run("create", "-n", "scout").exit_code == 0
+        result = self._run(
+            "grant",
+            "scout",
+            "--config-mcp",
+            "github",
+            "--connector",
+            "gmail",
+            "--tools",
+            "a",
+        )
+        assert result.exit_code == 2
+        assert "exactly one" in result.output
+
+    def test_ungranted_lists_agents_without_access(self, env) -> None:
+        assert self._run("create", "-n", "bare").exit_code == 0
+        assert self._run("create", "-n", "busy", "--connector", "gmail").exit_code == 0
+        result = self._run("ungranted")
+        assert "bare" in result.output
+        assert "busy" not in result.output
+
+    def test_delete_previews_then_archives(self, env) -> None:
+        assert self._run("create", "-n", "scout").exit_code == 0
+        preview = self._run("delete", "scout", "--dry-run")
+        assert preview.exit_code == 0
+        (agent,) = env.list_agents()
+        assert agent["status"] != "archived"
+        result = self._run("delete", "scout", "--yes")
+        assert result.exit_code == 0, result.output
+        assert env.get_agent(agent["id"])["status"] == "archived"

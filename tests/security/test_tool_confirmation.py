@@ -1,37 +1,31 @@
-"""Tests for tool confirmation enforcement in ToolExecutor."""
+"""Tools that declare ``requires_confirmation`` ask the run's approver."""
 
 from __future__ import annotations
 
 from typing import Any
 
-from alp.core.types import ToolCall, ToolResult
-from alp.tools._stubs import BaseTool, ToolExecutor, ToolSpec
+import pytest
 
-# ---------------------------------------------------------------------------
-# Test tool helpers
-# ---------------------------------------------------------------------------
+from alp.core.run_context import ACTOR_CLI, Actor, RunContext, use_run
+from alp.core.types import ToolCall, ToolResult
+from alp.security.approvals import PromptApprover
+from alp.security.effects import ExecutionPolicy
+from alp.tools._stubs import BaseTool, ToolExecutor, ToolSpec
+from alp.tools.approval_store import ApprovalStore
 
 
 class _SafeTool(BaseTool):
-    """Tool that does NOT require confirmation."""
-
     tool_id = "safe"
 
     @property
     def spec(self) -> ToolSpec:
-        return ToolSpec(
-            name="safe",
-            description="A safe tool.",
-            requires_confirmation=False,
-        )
+        return ToolSpec(name="safe", description="A safe tool.")
 
     def execute(self, **params: Any) -> ToolResult:
         return ToolResult(tool_name="safe", content="safe result", success=True)
 
 
 class _DangerousTool(BaseTool):
-    """Tool that REQUIRES confirmation."""
-
     tool_id = "dangerous"
 
     @property
@@ -46,94 +40,76 @@ class _DangerousTool(BaseTool):
         return ToolResult(tool_name="dangerous", content="executed!", success=True)
 
 
-# ---------------------------------------------------------------------------
-# Tests
-# ---------------------------------------------------------------------------
+def _run(tmp_path, answer: bool | None) -> tuple[RunContext, list[str]]:
+    """A terminal run whose prompt answers *answer* (``None``: no terminal)."""
+    cards: list[str] = []
 
+    def prompt(card: str) -> bool:
+        cards.append(card)
+        return bool(answer)
 
-class TestToolConfirmation:
-    def test_requires_confirmation_no_callback(self) -> None:
-        """Tool requiring confirmation but no callback → blocked."""
-        executor = ToolExecutor([_DangerousTool()])
-        call = ToolCall(id="1", name="dangerous", arguments="{}")
-        result = executor.execute(call)
-        assert result.success is False
-        assert "requires confirmation" in result.content
-
-    def test_requires_confirmation_not_interactive(self) -> None:
-        """Tool requiring confirmation but interactive=False → blocked."""
-        executor = ToolExecutor(
-            [_DangerousTool()],
-            interactive=False,
-            confirm_callback=lambda _: True,
+    approver = (
+        None
+        if answer is None
+        else PromptApprover(
+            ApprovalStore(str(tmp_path / "approvals.db")),
+            prompt,
+            operator_id="cli:test",
         )
-        call = ToolCall(id="1", name="dangerous", arguments="{}")
-        result = executor.execute(call)
-        assert result.success is False
-        assert "requires confirmation" in result.content
+    )
+    run = RunContext(
+        actor=Actor(kind=ACTOR_CLI, id="cli:test", operator_id="cli:test"),
+        approver=approver,
+    )
+    return run, cards
 
-    def test_requires_confirmation_denied(self) -> None:
-        """Tool requiring confirmation, callback returns False → denied."""
-        executor = ToolExecutor(
-            [_DangerousTool()],
-            interactive=True,
-            confirm_callback=lambda _: False,
-        )
-        call = ToolCall(id="1", name="dangerous", arguments="{}")
-        result = executor.execute(call)
-        assert result.success is False
-        assert "denied by user" in result.content
 
-    def test_requires_confirmation_approved(self) -> None:
-        """Tool requiring confirmation, callback returns True → executes."""
-        executor = ToolExecutor(
-            [_DangerousTool()],
-            interactive=True,
-            confirm_callback=lambda _: True,
-        )
-        call = ToolCall(id="1", name="dangerous", arguments="{}")
-        result = executor.execute(call)
-        assert result.success is True
-        assert result.content == "executed!"
+def _call(executor: ToolExecutor, name: str, run: RunContext) -> ToolResult:
+    with use_run(run):
+        return executor.execute(ToolCall(id="1", name=name, arguments="{}"))
 
-    def test_no_confirmation_needed(self) -> None:
-        """Tool without requires_confirmation works normally."""
-        executor = ToolExecutor([_SafeTool()])
-        call = ToolCall(id="1", name="safe", arguments="{}")
-        result = executor.execute(call)
-        assert result.success is True
-        assert result.content == "safe result"
 
-    def test_no_confirmation_needed_with_callback(self) -> None:
-        """Tool without requires_confirmation ignores callback."""
-        calls = []
-        executor = ToolExecutor(
-            [_SafeTool()],
-            interactive=True,
-            confirm_callback=lambda msg: calls.append(msg) or True,
-        )
-        call = ToolCall(id="1", name="safe", arguments="{}")
-        result = executor.execute(call)
-        assert result.success is True
-        # Callback should NOT have been called
-        assert len(calls) == 0
+def test_without_an_approver_the_call_changes_nothing(tmp_path) -> None:
+    run, _ = _run(tmp_path, None)
+    result = _call(ToolExecutor([_DangerousTool()]), "dangerous", run)
+    assert result.success is False
+    assert result.metadata["status"] == "approval_required"
+    assert result.metadata["reason"] == "marked as requiring confirmation"
 
-    def test_confirmation_callback_receives_message(self) -> None:
-        """Confirm callback receives a descriptive message."""
-        received = []
 
-        def capture(msg: str) -> bool:
-            received.append(msg)
-            return True
+def test_a_denied_prompt_blocks_the_call(tmp_path) -> None:
+    run, cards = _run(tmp_path, False)
+    result = _call(ToolExecutor([_DangerousTool()]), "dangerous", run)
+    assert result.success is False
+    assert len(cards) == 1
+    assert "dangerous" in cards[0]
 
-        executor = ToolExecutor(
-            [_DangerousTool()],
-            interactive=True,
-            confirm_callback=capture,
-        )
-        call = ToolCall(id="1", name="dangerous", arguments='{"action": "delete"}')
-        executor.execute(call)
 
-        assert len(received) == 1
-        assert "dangerous" in received[0]
-        assert "action" in received[0]
+def test_an_approved_prompt_runs_the_call(tmp_path) -> None:
+    run, cards = _run(tmp_path, True)
+    result = _call(ToolExecutor([_DangerousTool()]), "dangerous", run)
+    assert result.success is True
+    assert result.content == "executed!"
+    assert result.metadata["approval"]["status"] == "executed"
+    assert len(cards) == 1
+
+
+def test_tools_without_confirmation_never_prompt(tmp_path) -> None:
+    run, cards = _run(tmp_path, False)
+    result = _call(ToolExecutor([_SafeTool()]), "safe", run)
+    assert result.success is True
+    assert cards == []
+
+
+@pytest.mark.parametrize("enforce", [True, False])
+def test_enforce_tool_confirmation_controls_declared_confirmation(
+    tmp_path, enforce: bool
+) -> None:
+    run, cards = _run(tmp_path, False)
+    executor = ToolExecutor(
+        [_DangerousTool()],
+        execution_policy=ExecutionPolicy(enforce_tool_confirmation=enforce),
+    )
+    result = _call(executor, "dangerous", run)
+    assert result.success is not enforce
+    assert len(cards) == (1 if enforce else 0)

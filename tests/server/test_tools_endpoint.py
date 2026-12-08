@@ -15,6 +15,18 @@ pytestmark = pytest.mark.skipif(
 )
 
 
+def _operator_client(app, **kwargs):
+    """A client signed in as the operator: credential changes need a session."""
+    from fastapi.testclient import TestClient
+
+    from alp.server.operator import OPERATOR_HEADER, OperatorAuthority
+
+    bootstrap = "tools-endpoint-bootstrap-credential-0123"
+    app.state.operator_authority = OperatorAuthority(bootstrap=bootstrap, local=True)
+    token, _ = app.state.operator_authority.exchange(bootstrap)
+    return TestClient(app, headers={OPERATOR_HEADER: token}, **kwargs)
+
+
 def test_tools_endpoint_returns_list():
     from alp.server.agent_manager_routes import build_tools_list
 
@@ -99,7 +111,6 @@ def test_tool_credentials_browser_lifecycle(tmp_path, monkeypatch):
     status reports all four.
     """
     from fastapi import FastAPI
-    from fastapi.testclient import TestClient
 
     from alp.server.agent_manager_routes import create_agent_manager_router
 
@@ -111,7 +122,7 @@ def test_tool_credentials_browser_lifecycle(tmp_path, monkeypatch):
     app = FastAPI()
     tools_router = create_agent_manager_router(MagicMock())[3]
     app.include_router(tools_router)
-    client = TestClient(app)
+    client = _operator_client(app)
 
     saved = client.post(
         "/v1/tools/web_search/credentials",
@@ -142,7 +153,6 @@ def test_tool_credentials_browser_lifecycle(tmp_path, monkeypatch):
 def test_weather_tool_credentials_browser_lifecycle(tmp_path, monkeypatch):
     """Weather credentials can be managed without entering config.toml."""
     from fastapi import FastAPI
-    from fastapi.testclient import TestClient
 
     from alp.server.agent_manager_routes import create_agent_manager_router
 
@@ -151,7 +161,7 @@ def test_weather_tool_credentials_browser_lifecycle(tmp_path, monkeypatch):
     app = FastAPI()
     tools_router = create_agent_manager_router(MagicMock())[3]
     app.include_router(tools_router)
-    client = TestClient(app)
+    client = _operator_client(app)
 
     saved = client.post(
         "/v1/tools/get_weather/credentials",
@@ -189,7 +199,6 @@ def test_tool_credentials_rejects_invalid_body_without_saving(
     import os
 
     from fastapi import FastAPI
-    from fastapi.testclient import TestClient
 
     from alp.core.credentials import load_credentials
     from alp.server.agent_manager_routes import create_agent_manager_router
@@ -198,7 +207,7 @@ def test_tool_credentials_rejects_invalid_body_without_saving(
     monkeypatch.delenv("TAVILY_API_KEY", raising=False)
     app = FastAPI()
     app.include_router(create_agent_manager_router(MagicMock())[3])
-    client = TestClient(app, raise_server_exceptions=False)
+    client = _operator_client(app, raise_server_exceptions=False)
 
     resp = client.post("/v1/tools/web_search/credentials", json=body)
 
@@ -209,14 +218,13 @@ def test_tool_credentials_rejects_invalid_body_without_saving(
 
 def test_tool_credentials_delete_unknown_key_is_400(tmp_path, monkeypatch):
     from fastapi import FastAPI
-    from fastapi.testclient import TestClient
 
     from alp.server.agent_manager_routes import create_agent_manager_router
 
     monkeypatch.setenv("ALP_HOME", str(tmp_path / "alp-home"))
     app = FastAPI()
     app.include_router(create_agent_manager_router(MagicMock())[3])
-    client = TestClient(app, raise_server_exceptions=False)
+    client = _operator_client(app, raise_server_exceptions=False)
 
     resp = client.delete("/v1/tools/web_search/credentials/NOT_A_TOOL_KEY")
 

@@ -9,7 +9,7 @@ import pytest
 from click.testing import CliRunner
 
 from alp.cli import cli
-from alp.core.config import ALPConfig, SkillSourceConfig
+from alp.core.config import ALPConfig
 from alp.skills.sources.github import GitHubResolver
 from alp.skills.sources.hermes import HermesResolver
 from alp.skills.sources.openclaw import OpenClawResolver
@@ -77,49 +77,66 @@ def test_successful_refresh_clears_stale_warning(resolver):
     assert resolver.refresh_warning == ""
 
 
-def test_install_uses_cached_skill_and_displays_warning(
-    resolver, tmp_path, monkeypatch
-):
+def service_for(resolver, tmp_path):
+    """A package service whose only source is *resolver*."""
+    from alp.skills.packages import SkillPackageService
+
+    entry = {"source": resolver.name}
+    if resolver.name == "github":
+        entry["url"] = "https://example.invalid/skills.git"
+    service = SkillPackageService(
+        skills_dir=tmp_path / "installed",
+        workspace_dir=None,
+        sources=[entry],
+        cache_dir=tmp_path / "cache",
+        resolver_factory=lambda *_args: resolver,
+    )
+    return service, service.source_ids[0]
+
+
+def test_install_uses_cached_skill_and_displays_warning(resolver, tmp_path):
     cached_skill(resolver)
-    monkeypatch.setenv("ALP_HOME", str(tmp_path / "installed"))
+    service, source_id = service_for(resolver, tmp_path)
     with (
         patch("subprocess.run", side_effect=failed_pull),
-        patch("alp.cli.skill_cmd._get_resolver", return_value=resolver),
+        patch("alp.cli.skill_cmd._get_service", return_value=service),
+        patch("alp.cli.skill_cmd.load_config", return_value=ALPConfig()),
     ):
         result = CliRunner().invoke(
-            cli, ["skill", "install", f"{resolver.name}:cached"]
+            cli, ["skill", "install", "--refresh", f"{source_id}:cached"]
         )
     assert result.exit_code == 0, result.output
-    assert "may be stale" in result.output
+    assert "may be stale" in " ".join(result.output.split())
     assert "Installed:" in result.output
-    assert (
-        tmp_path / "installed" / "skills" / resolver.name / "cached" / "SKILL.md"
-    ).is_file()
+    assert (tmp_path / "installed" / source_id / "cached" / "SKILL.md").is_file()
+    package = service.get(f"imported:{source_id}/cached")
+    assert package.provenance["commit"] == "cached-commit"
 
 
-def test_cache_cannot_satisfy_missing_skill(resolver, tmp_path, monkeypatch):
+def test_cache_cannot_satisfy_missing_skill(resolver, tmp_path):
     cached_skill(resolver)
-    monkeypatch.setenv("ALP_HOME", str(tmp_path / "installed"))
+    service, source_id = service_for(resolver, tmp_path)
     with (
         patch("subprocess.run", side_effect=failed_pull),
-        patch("alp.cli.skill_cmd._get_resolver", return_value=resolver),
+        patch("alp.cli.skill_cmd._get_service", return_value=service),
+        patch("alp.cli.skill_cmd.load_config", return_value=ALPConfig()),
     ):
         result = CliRunner().invoke(
-            cli, ["skill", "install", f"{resolver.name}:missing"]
+            cli, ["skill", "install", "--refresh", f"{source_id}:missing"]
         )
     assert result.exit_code != 0
     assert "No skill named 'missing'" in result.output
 
 
-def test_update_does_not_claim_refresh_succeeded(resolver):
+def test_refresh_does_not_claim_success(resolver, tmp_path):
     cached_skill(resolver)
-    cfg = ALPConfig()
-    cfg.skills.sources = [SkillSourceConfig(source=resolver.name)]
+    service, _ = service_for(resolver, tmp_path)
     with (
         patch("subprocess.run", side_effect=failed_pull),
-        patch("alp.cli.skill_cmd._get_resolver", return_value=resolver),
-        patch("alp.cli.skill_cmd.load_config", return_value=cfg),
+        patch("alp.cli.skill_cmd._get_service", return_value=service),
+        patch("alp.cli.skill_cmd.load_config", return_value=ALPConfig()),
     ):
-        result = CliRunner().invoke(cli, ["skill", "update"])
-    assert "may be stale" in result.output
-    assert "OK" not in result.output
+        result = CliRunner().invoke(cli, ["skill", "refresh"])
+    assert result.exit_code == 0
+    assert "may be stale" in " ".join(result.output.split())
+    assert "skills in the catalog" not in result.output

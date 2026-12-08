@@ -180,7 +180,7 @@ tools = ["web_search", "think", "file_write",
          "memory_store", "memory_search", "knowledge_graph_query"]
 ```
 
-Run `alp agent info orchestrator` to see the full tool catalog.
+Run `alp tool list` to see the full tool catalog.
 
 ### Adjust temperature
 

@@ -4,6 +4,13 @@
 These tools are used exclusively by ``ProactiveAgent`` to manage the
 propose → approve → execute lifecycle for autonomous actions.
 
+Only the action types in :data:`PROACTIVE_ACTIONS` can be queued. Each one
+has a fixed effect, so the tier a model proposes never decides on its own
+whether something runs: only a draft (an action that changes nothing) may run
+without asking, and anything else needs the user's decision or a rule the
+user saved with ``always yes``. Execution claims each approved action once,
+so two runners can never execute it twice.
+
 Permission key convention: ``"{action_type}:{context_key}"``
 
 Approval response parsing
@@ -25,23 +32,26 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 from alp.core.registry import ToolRegistry
 from alp.core.types import ToolResult
+from alp.security.effects import Effect
 from alp.tools._stubs import BaseTool, ToolSpec
 from alp.tools.approval_store import (
     DECISION_ALWAYS_APPROVE,
     DECISION_ALWAYS_DENY,
-    STATUS_APPROVED,
-    STATUS_DENIED,
     STATUS_EXECUTED,
+    STATUS_FAILED,
     TIER_HIGH,
     TIER_LOW,
     TIER_MEDIUM,
     TIER_TRIVIAL,
     ApprovalStore,
     PendingAction,
+    PermissionRule,
 )
 
 # ---------------------------------------------------------------------------
@@ -128,19 +138,24 @@ class QueueActionTool(BaseTool):
         return ToolSpec(
             name="queue_action",
             description=(
-                "Queue a proposed action. Tier controls whether user approval is required:\n"
-                f"  '{TIER_TRIVIAL}' — execute immediately, no approval needed\n"
+                "Queue a proposed action for the user to approve. Tier says how "
+                "the user may decide it:\n"
+                f"  '{TIER_TRIVIAL}' — a draft (sms_draft_reply) runs without asking; "
+                "anything else still asks\n"
                 f"  '{TIER_LOW}'     — ask once per pattern, then remember\n"
                 f"  '{TIER_MEDIUM}'  — ask each time unless user said 'always'\n"
                 f"  '{TIER_HIGH}'    — always ask, never auto-remember\n"
-                "Returns the action_id so you can reference it in notifications."
+                "Supported action_type values: "
+                + ", ".join(sorted(PROACTIVE_ACTIONS))
+                + ". Returns the action_id so you can reference it in notifications."
             ),
             parameters={
                 "type": "object",
                 "properties": {
                     "action_type": {
                         "type": "string",
-                        "description": "Short slug, e.g. 'email_delete', 'sms_draft_reply'.",
+                        "enum": sorted(PROACTIVE_ACTIONS),
+                        "description": "The kind of action.",
                     },
                     "description": {
                         "type": "string",
@@ -173,21 +188,28 @@ class QueueActionTool(BaseTool):
 
     def execute(self, **params: Any) -> ToolResult:
         store = self._store or get_store()
-        if params["action_type"] == "sms_draft_reply":
-            fields, error = _validated_sms_draft_fields(params.get("payload", {}))
-            if fields is None:
-                return ToolResult(
-                    tool_name=self.spec.name,
-                    success=False,
-                    content=error,
-                    metadata={"status": "rejected"},
-                )
+        payload = params.get("payload", {})
+        spec = PROACTIVE_ACTIONS.get(params["action_type"])
+        error = (
+            f"Unsupported action_type {params['action_type']!r}. Supported: "
+            + ", ".join(sorted(PROACTIVE_ACTIONS))
+            if spec is None
+            else spec.validate(payload if isinstance(payload, dict) else {})
+        )
+        if error:
+            return ToolResult(
+                tool_name=self.spec.name,
+                success=False,
+                content=error,
+                metadata={"status": "rejected"},
+            )
         action = store.queue_action(
             action_type=params["action_type"],
             description=params["description"],
-            payload=params.get("payload", {}),
+            payload=payload,
             permission_key=params["permission_key"],
             tier=params["tier"],
+            effect=spec.effect.value,
         )
         return ToolResult(
             tool_name=self.spec.name,
@@ -306,8 +328,16 @@ class RecordDecisionTool(BaseTool):
                 content=f"Action not found: {action_id}",
             )
 
-        new_status = STATUS_APPROVED if approved else STATUS_DENIED
-        store.update_status(action_id, new_status)
+        decided = store.decide(
+            action_id, approved=approved, decided_by="agent:record_decision"
+        )
+        if not decided.ok:
+            return ToolResult(
+                tool_name=self.spec.name,
+                success=False,
+                content=f"Action {action_id} is already {decided.status}.",
+                metadata={"action_id": action_id, "status": decided.status},
+            )
 
         if remember:
             decision = DECISION_ALWAYS_APPROVE if approved else DECISION_ALWAYS_DENY
@@ -379,16 +409,21 @@ class ExecutePendingActionsTool(BaseTool):
         store = self._store or get_store()
         action_ids: list[str] | None = params.get("action_ids")
 
+        actions = store.list_approved()
         if action_ids:
-            actions = [a for a in store.list_approved() if a.id in set(action_ids)]
-        else:
-            actions = store.list_approved()
+            wanted = set(action_ids)
+            actions = [a for a in actions if a.id in wanted]
 
         results: list[dict[str, Any]] = []
         for action in actions:
+            # Claiming is the one step only a single runner can win, so an
+            # action never runs twice, even with two runners at once.
+            if not store.claim(action.id).ok:
+                continue
             success, message = self._run_action(action)
-            if success:
-                store.update_status(action.id, STATUS_EXECUTED)
+            store.finish(
+                action.id, STATUS_EXECUTED if success else STATUS_FAILED, message
+            )
             results.append(
                 {
                     "id": action.id,
@@ -417,25 +452,14 @@ class ExecutePendingActionsTool(BaseTool):
                 return self._executor_fn(action)
             except Exception as exc:
                 return False, str(exc)
-
-        # Built-in dispatcher — extend as connectors grow
-        payload = action.payload
-        atype = action.action_type
-
+        spec = PROACTIVE_ACTIONS.get(action.action_type)
+        if spec is None:
+            return False, f"Unsupported action_type '{action.action_type}'"
+        error = spec.validate(action.payload)
+        if error:
+            return False, error
         try:
-            if atype == "email_delete":
-                return _exec_email_delete(payload)
-            if atype == "email_archive":
-                return _exec_email_archive(payload)
-            if atype == "sms_send":
-                return _exec_sms_send(payload)
-            if atype == "sms_draft_reply":
-                return _exec_sms_draft_reply(payload)
-            if atype == "calendar_decline":
-                return _exec_calendar_decline(payload)
-            if atype == "calendar_accept":
-                return _exec_calendar_accept(payload)
-            return False, f"No executor registered for action_type '{atype}'"
+            return spec.run(action.payload)
         except Exception as exc:
             return False, str(exc)
 
@@ -541,6 +565,90 @@ def _exec_calendar_accept(payload: dict[str, Any]) -> tuple[bool, str]:
 
 
 # ---------------------------------------------------------------------------
+# Typed action registry
+# ---------------------------------------------------------------------------
+
+
+def _requires(*keys: str) -> Callable[[dict[str, Any]], str]:
+    def validate(payload: dict[str, Any]) -> str:
+        for key in keys:
+            value = payload.get(key)
+            if not isinstance(value, str) or not value.strip():
+                return f"Missing {key} in payload"
+        return ""
+
+    return validate
+
+
+def _validate_sms_draft(payload: dict[str, Any]) -> str:
+    return _validated_sms_draft_fields(payload)[1]
+
+
+@dataclass(frozen=True, slots=True)
+class ProactiveActionType:
+    """One kind of action the proactive agent may propose."""
+
+    name: str
+    effect: Effect
+    validate: Callable[[dict[str, Any]], str]
+    run: Callable[[dict[str, Any]], tuple[bool, str]]
+
+
+PROACTIVE_ACTIONS: dict[str, ProactiveActionType] = {
+    spec.name: spec
+    for spec in (
+        # A draft is shown to the user and changes nothing.
+        ProactiveActionType(
+            "sms_draft_reply", Effect.READ, _validate_sms_draft, _exec_sms_draft_reply
+        ),
+        ProactiveActionType(
+            "sms_send", Effect.SEND, _requires("contact", "body"), _exec_sms_send
+        ),
+        ProactiveActionType(
+            "email_archive", Effect.WRITE, _requires("message_id"), _exec_email_archive
+        ),
+        ProactiveActionType(
+            "email_delete", Effect.WRITE, _requires("message_id"), _exec_email_delete
+        ),
+        # Answering an invitation notifies its organizer.
+        ProactiveActionType(
+            "calendar_accept",
+            Effect.SEND,
+            _requires("event_id"),
+            _exec_calendar_accept,
+        ),
+        ProactiveActionType(
+            "calendar_decline",
+            Effect.SEND,
+            _requires("event_id"),
+            _exec_calendar_decline,
+        ),
+    )
+}
+
+
+def auto_approval(
+    action_type: str,
+    tier: str,
+    rule: PermissionRule | None,
+) -> str:
+    """Why the agent may approve an action without asking, or ``""``.
+
+    A remembered ``always yes`` from the user approves any supported action.
+    Without one, only a draft proposed as trivial runs on its own: the tier
+    is the model's guess, so it never approves a send or a change.
+    """
+    spec = PROACTIVE_ACTIONS.get(action_type)
+    if spec is None:
+        return ""
+    if rule is not None and rule.decision == DECISION_ALWAYS_APPROVE:
+        return f"rule:{rule.permission_key}"
+    if tier == TIER_TRIVIAL and spec.effect is Effect.READ:
+        return "draft"
+    return ""
+
+
+# ---------------------------------------------------------------------------
 # Approval response parser (for channel message handlers)
 # ---------------------------------------------------------------------------
 
@@ -584,8 +692,10 @@ def parse_approval_response(
         if target == "all":
             pending = s.list_pending()
             for action in pending:
-                new_status = STATUS_APPROVED if approved else STATUS_DENIED
-                s.update_status(action.id, new_status)
+                if not s.decide(
+                    action.id, approved=approved, decided_by="channel_reply"
+                ).ok:
+                    continue
                 if always and action.tier in (TIER_LOW, TIER_MEDIUM):
                     decision = (
                         DECISION_ALWAYS_APPROVE if approved else DECISION_ALWAYS_DENY
@@ -598,8 +708,8 @@ def parse_approval_response(
             action = s.get_action(target)
             if action is None:
                 continue
-            new_status = STATUS_APPROVED if approved else STATUS_DENIED
-            s.update_status(target, new_status)
+            if not s.decide(target, approved=approved, decided_by="channel_reply").ok:
+                continue
             remember = always and action.tier in (TIER_LOW, TIER_MEDIUM)
             if remember:
                 decision = DECISION_ALWAYS_APPROVE if approved else DECISION_ALWAYS_DENY
@@ -612,11 +722,14 @@ def parse_approval_response(
 
 
 __all__ = [
+    "PROACTIVE_ACTIONS",
     "CheckPermissionTool",
     "ExecutePendingActionsTool",
     "GetPendingActionsTool",
+    "ProactiveActionType",
     "QueueActionTool",
     "RecordDecisionTool",
+    "auto_approval",
     "get_store",
     "parse_approval_response",
 ]

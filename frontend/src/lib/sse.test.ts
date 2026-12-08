@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { streamChat, streamResearch } from '@/lib/sse';
+import { parseApprovalDecision, parseApprovalRequired } from '@/lib/approvals';
 import type { SSEEvent } from '@/types';
 
 function streamingResponse(chunks: string[]): Response {
@@ -42,6 +43,44 @@ describe('streamChat', () => {
       { event: 'tool_call_end', data: result },
       { event: undefined, data: '{"choices":[{"delta":{"content":"Hi"}}]}' },
     ]);
+  });
+  it('carries approval requests and decisions to the chat as named events', async () => {
+    const required = {
+      approval_id: 'ap1',
+      tool: 'gmail_send',
+      target: 'connector:gmail/send',
+      effect: { effect: 'send', source: 'connector', service: 'gmail' },
+      reason: 'Sends an email for you',
+      description: 'Run gmail_send',
+      preview: { to: 'bob@example.com', body: '[redacted]' },
+      expires_at: '2026-12-08T10:05:00.123456+00:00',
+      timeout_seconds: 300,
+      run_id: 'run-1',
+      root_run_id: 'run-1',
+    };
+    const encoded = JSON.stringify(required);
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(streamingResponse([
+      'event: tool_call_start\ndata: {"tool":"gmail_send","call_id":"c1","arguments":"{}","effect":"send"}\n\n',
+      `event: approval_required\ndata: ${encoded.slice(0, 50)}`,
+      `${encoded.slice(50)}\n\n`,
+      'event: approval_decision\ndata: {"approval_id":"ap1","tool":"gmail_send","status":"executed"}\n\n',
+      'data: [DONE]\n\n',
+    ])));
+
+    const events: SSEEvent[] = [];
+    for await (const event of streamChat({ model: 'm', messages: [], stream: true })) events.push(event);
+
+    expect(events.map((e) => e.event)).toEqual(['tool_call_start', 'approval_required', 'approval_decision']);
+    const received = Date.parse('2026-12-08T10:00:00Z');
+    expect(parseApprovalRequired(JSON.parse(events[1].data), received)).toMatchObject({
+      id: 'ap1',
+      tool: 'gmail_send',
+      effect: 'send',
+      preview: { to: 'bob@example.com', body: '[redacted]' },
+      deadline: Date.parse('2026-12-08T10:05:00.123Z'),
+      status: 'pending',
+    });
+    expect(parseApprovalDecision(JSON.parse(events[2].data))).toEqual({ approvalId: 'ap1', tool: 'gmail_send', status: 'executed' });
   });
 });
 

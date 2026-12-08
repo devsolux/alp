@@ -168,6 +168,50 @@ def _start_mcp_auto_update(app: FastAPI):
     return updater
 
 
+def _wire_approvals(
+    app: FastAPI,
+    *,
+    config,
+    audit_logger,
+    operator_authority,
+    approval_broker,
+    shutdown_hooks: list[Callable[[], Awaitable[None]]],
+) -> None:
+    """Attach the operator authority and the approval broker to *app*.
+
+    Interactive approvals left by a previous process cannot be answered any
+    more: ``recover()`` cancels the unclaimed ones and marks claimed ones
+    ``unknown`` before the first request arrives.
+    """
+    from alp.security.approvals import ApprovalBroker
+    from alp.security.effects import ExecutionPolicy
+    from alp.server.operator import OperatorAuthority
+    from alp.tools.approval_store import ApprovalStore
+
+    if operator_authority is None:
+        operator_authority = OperatorAuthority(bootstrap=None, local=False)
+    if approval_broker is None:
+        policy = ExecutionPolicy.from_config(config)
+        approval_broker = ApprovalBroker(
+            ApprovalStore(),
+            max_waiters=policy.max_approval_waiters,
+            default_timeout=policy.approval_timeout_seconds,
+            audit_logger=audit_logger,
+        )
+    try:
+        approval_broker.recover()
+    except Exception:
+        logger.warning("Could not recover interrupted approvals", exc_info=True)
+    app.state.operator_authority = operator_authority
+    app.state.approval_broker = approval_broker
+
+    async def _shutdown_approvals() -> None:
+        operator_authority.remove_token_file()
+        approval_broker.deliver_audit()
+
+    shutdown_hooks.append(_shutdown_approvals)
+
+
 def create_app(
     engine,
     model: str,
@@ -192,6 +236,8 @@ def create_app(
     api_key: str = "",
     webhook_config: dict | None = None,
     cors_origins: list[str] | None = None,
+    operator_authority=None,
+    approval_broker=None,
 ) -> FastAPI:
     """Create and configure the FastAPI application.
 
@@ -209,6 +255,13 @@ def create_app(
         Optional channel bridge for multi-platform messaging.
     config:
         Optional ALPConfig for other settings.
+    operator_authority:
+        Issues operator sessions (:mod:`alp.server.operator`). ``alp serve``
+        passes one built from its bind address; without it no request is
+        ever the operator, so guarded calls never wait for an approval.
+    approval_broker:
+        Records and waits for the approvals of guarded tool calls. Defaults
+        to one over ``~/.alp/approvals.db``.
     """
     original_engine = engine
     security_enabled = config is not None and getattr(
@@ -265,6 +318,9 @@ def create_app(
     @asynccontextmanager
     async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
         updater = _start_mcp_auto_update(_app)
+        from alp.server.teams_routes import start_team_scheduler
+
+        await asyncio.to_thread(start_team_scheduler, _app.state)
         try:
             yield
         finally:
@@ -348,6 +404,14 @@ def create_app(
     # Exposed so WebSocket handlers can authenticate the handshake (the HTTP
     # AuthMiddleware never sees WS upgrade requests). Empty = auth disabled.
     app.state.api_key = api_key
+    _wire_approvals(
+        app,
+        config=config,
+        audit_logger=audit_logger,
+        operator_authority=operator_authority,
+        approval_broker=approval_broker,
+        shutdown_hooks=shutdown_hooks,
+    )
 
     async def _shutdown_managed_runtime() -> None:
         # Quiesce every producer before touching the shared MCP pool. Route
@@ -376,6 +440,16 @@ def create_app(
                 if remaining <= 0:
                     break
                 thread.join(timeout=remaining)
+
+        # Team runs dispatch to managed agents: stop them first.
+        try:
+            from alp.server.teams_routes import stop_teams
+
+            await asyncio.to_thread(
+                stop_teams, app.state, _MANAGED_SHUTDOWN_DRAIN_SECONDS
+            )
+        except Exception:
+            logger.debug("Team runtime shutdown failed", exc_info=True)
 
         scheduler = getattr(app.state, "agent_scheduler", None)
         scheduler_wait = None

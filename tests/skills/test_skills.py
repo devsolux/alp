@@ -53,12 +53,6 @@ class TestSkillManifest:
         assert manifest.name == "test_skill"
         assert len(manifest.steps) == 1
 
-    def test_manifest_bytes(self):
-        manifest = SkillManifest(name="test", steps=[])
-        data = manifest.manifest_bytes()
-        assert isinstance(data, bytes)
-        assert b"test" in data
-
 
 class TestSkillExecutor:
     def _make_executor(self):
@@ -148,7 +142,7 @@ class TestSkillExecutor:
         assert EventType.SKILL_EXECUTE_END in event_types
 
 
-class TestSkillExecutorCapabilities:
+class TestSkillCapabilities:
     def _manifest(self):
         return SkillManifest(
             name="capskill",
@@ -162,40 +156,26 @@ class TestSkillExecutorCapabilities:
             ],
         )
 
-    def test_no_policy_runs_capability_skills(self):
-        """Default construction (no allowed_capabilities) must not enforce —
-        this is the pre-enforcement behavior every manager.py call site relies on."""
+    def test_without_a_policy_capability_skills_run(self):
         executor = SkillExecutor(ToolExecutor([EchoTool()]))
         result = executor.run(self._manifest())
         assert result.success
         assert result.context.get("result") == "hello"
 
-    def test_policy_blocks_missing_capability(self):
-        executor = SkillExecutor(ToolExecutor([EchoTool()]), allowed_capabilities=set())
-        result = executor.run(self._manifest())
+    def test_the_policy_checks_the_skills_declared_capabilities(self):
+        from alp.core.types import ToolCall
+        from alp.skills.tool_adapter import SkillTool
+
+        class _DenyNetwork:
+            def check(self, agent_id: str, capability: str, tool_name: str) -> bool:
+                return capability != "network:fetch"
+
+        echo = EchoTool()
+        skill = SkillTool(self._manifest(), SkillExecutor(ToolExecutor([echo])))
+        outer = ToolExecutor([skill], capability_policy=_DenyNetwork())
+        result = outer.execute(ToolCall(id="c1", name="skill_capskill", arguments="{}"))
         assert not result.success
-        assert len(result.step_results) == 1
-        assert "Blocked" in result.step_results[0].content
-        assert "network:fetch" in result.step_results[0].content
-
-    def test_policy_allows_granted_capability(self):
-        executor = SkillExecutor(
-            ToolExecutor([EchoTool()]),
-            allowed_capabilities={"network:fetch"},
-        )
-        result = executor.run(self._manifest())
-        assert result.success
-        assert result.context.get("result") == "hello"
-
-    def test_blocked_run_publishes_events(self):
-        bus = EventBus(record_history=True)
-        executor = SkillExecutor(
-            ToolExecutor([EchoTool()]), bus=bus, allowed_capabilities=set()
-        )
-        executor.run(self._manifest())
-        event_types = {e.event_type for e in bus.history}
-        assert EventType.SKILL_EXECUTE_START in event_types
-        assert EventType.SKILL_EXECUTE_END in event_types
+        assert "network:fetch" in result.content
 
 
 class TestSkillStepExtended:
@@ -238,17 +218,6 @@ class TestSkillManifestExtended:
             markdown_content="When asked to research...",
         )
         assert manifest.markdown_content == "When asked to research..."
-
-    def test_manifest_bytes_includes_new_fields(self):
-        manifest = SkillManifest(
-            name="test",
-            tags=["a"],
-            depends=["b"],
-            steps=[],
-        )
-        data = manifest.manifest_bytes()
-        assert b"tags" in data
-        assert b"depends" in data
 
 
 class TestSkillExecutorSubSkills:

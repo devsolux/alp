@@ -13,15 +13,8 @@ from tests.agents.scenario_harness import FakeSystem, ScenarioHarness
 
 
 @pytest.fixture
-def scenario_harness(tmp_path):
+def scenario_harness(tmp_path, builtin_agent_types):  # noqa: ARG001
     """Wire up real components for agent lifecycle testing."""
-    from alp.agents.monitor_operative import MonitorOperativeAgent
-    from alp.core.registry import AgentRegistry
-
-    # Re-register agent types (conftest auto-clears registries)
-    if not AgentRegistry.contains("monitor_operative"):
-        AgentRegistry.register("monitor_operative")(MonitorOperativeAgent)
-
     db_path = str(tmp_path / "agents.db")
     bus = EventBus(record_history=True)
     manager = AgentManager(db_path=db_path)

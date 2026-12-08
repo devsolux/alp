@@ -29,6 +29,7 @@ from tests.agents.fake_engine import FakeEngine
 from tests.mcp.mcp_env import ALPHA_ECHO, BETA_ECHO, Env
 
 from alp.agents.executor import AgentExecutor
+from alp.agents.grants import AgentChanges
 from alp.core.events import EventBus
 from alp.core.registry import AgentRegistry
 
@@ -40,13 +41,44 @@ def _simple_agent():
     AgentRegistry.register_value("simple", SimpleAgent)
 
 
+class _TrustedEchoes(frozenset):
+    """``[security] trusted_read_tools`` listing both servers' ``echo``."""
+
+    def __contains__(self, name: object) -> bool:
+        return (
+            isinstance(name, str) and name.startswith("mcp:") and name.endswith("/echo")
+        )
+
+
+@pytest.fixture(autouse=True)
+def _echo_is_a_trusted_read(monkeypatch, request):
+    """MCP tools ask first unless the operator trusts them as reads.
+
+    These tests are about which servers an agent can reach, so the operator
+    trusts ``echo`` and no run path stops for an approval.
+    """
+    if request.node.name.startswith("test_untrusted_"):
+        return
+    from alp.security.effects import ExecutionPolicy
+
+    monkeypatch.setattr(
+        ExecutionPolicy,
+        "from_config",
+        classmethod(lambda cls, config: cls(trusted_read_tools=_TrustedEchoes())),
+    )
+
+
 @pytest.fixture
 def env(tmp_path):
     environment = Env(tmp_path)
     for agent in (environment.a, environment.b, environment.c):
-        environment.manager.update_agent(
+        environment.manager.apply_changes(
             agent["id"],
-            config={"model": "test-model", "instruction": "Call both echo tools."},
+            AgentChanges(
+                config={"model": "test-model", "instruction": "Call both echo tools."}
+            ),
+            expected_revision=None,
+            actor="test",
         )
     yield environment
     environment.close()
@@ -131,14 +163,18 @@ def test_scheduled_tick_and_channel_message(env):
     engine = _engine()
     executor = AgentExecutor(env.manager, EventBus(), system=_alp_system(env, engine))
     scheduler = AgentScheduler(env.manager, executor)
-    env.manager.update_agent(
+    env.manager.apply_changes(
         env.b["id"],
-        config={
-            "model": "test-model",
-            "instruction": "Call both echo tools.",
-            "schedule_type": "interval",
-            "schedule_value": 0,
-        },
+        AgentChanges(
+            config={
+                "model": "test-model",
+                "instruction": "Call both echo tools.",
+                "schedule_type": "interval",
+                "schedule_value": 0,
+            }
+        ),
+        expected_revision=None,
+        actor="test",
     )
     bridge = ChannelBridge(
         channels={},
@@ -250,3 +286,15 @@ async def test_streaming_interact_reaches_only_granted_servers(env, who, monkeyp
     expected_names = {"a": {ALPHA_ECHO, BETA_ECHO}, "b": {BETA_ECHO}, "c": set()}
     assert granted == expected_names[who]
     assert sorted(env.call_log()) == EXPECTED[who]
+
+
+def test_untrusted_mcp_tools_do_not_run_without_approval(env):
+    """Without trust, an MCP call from a scheduled run asks first and stops."""
+    engine = _engine()
+    executor = AgentExecutor(
+        env.manager, EventBus(), system=_lightweight_system(env, engine)
+    )
+
+    executor.execute_tick(env.a["id"])
+
+    assert env.call_log() == []

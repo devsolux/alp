@@ -15,6 +15,8 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Notice, TestReportView } from './McpParts';
+import { OperatorRefusalNotice } from '@/components/operator/OperatorNotice';
+import { operatorRefusal } from '@/lib/operator-access';
 import {
   MCP_LIMITS,
   apiErrorMessage,
@@ -627,6 +629,8 @@ function McpServerEditor({
   const [draft, setDraft] = useState<McpDraft>(() => (server ? draftFromServer(server) : emptyDraft(policy)));
   const [errors, setErrors] = useState<FieldErrors>({});
   const [formError, setFormError] = useState<string | null>(null);
+  // The server refused the save for want of the operator: say where to sign in.
+  const [refusal, setRefusal] = useState<{ kind: 'signed-out' | 'unavailable'; message: string } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -658,10 +662,18 @@ function McpServerEditor({
     setSaving(true);
     setErrors({});
     setFormError(null);
+    setRefusal(null);
     try {
       await onSubmit(draftToInput(draft), base);
       onClose();
     } catch (err) {
+      const kind = operatorRefusal(err);
+      if (kind) {
+        setRefusal({ kind, message: apiErrorMessage(err, t) });
+        setLive(t('The server didn’t save the changes.'));
+        focusLater(`${prefix}-form-error`);
+        return;
+      }
       if (err instanceof ApiError && err.code === 'revision_conflict' && base) {
         onStale?.();
         try {
@@ -733,6 +745,11 @@ function McpServerEditor({
             <Notice tone="danger">
               <p>{formError}</p>
             </Notice>
+          </div>
+        )}
+        {refusal && (
+          <div id={`${prefix}-form-error`} tabIndex={-1} className="outline-none">
+            <OperatorRefusalNotice refusal={refusal.kind} message={refusal.message} onNavigate={onClose} />
           </div>
         )}
         <McpServerFields

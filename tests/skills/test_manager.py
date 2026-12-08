@@ -1,8 +1,7 @@
-"""Tests for SkillManager — discovery, catalog, tools, and resolve."""
+"""Tests for SkillManager — seeding, dependency cycles, overlays, catalog, tools."""
 
 from __future__ import annotations
 
-import textwrap
 from pathlib import Path
 
 import pytest
@@ -10,35 +9,39 @@ import pytest
 from alp.core.events import EventBus
 from alp.core.types import ToolResult
 from alp.skills.manager import SkillManager
-from alp.tools._stubs import BaseTool, ToolExecutor, ToolSpec  # noqa: F401
+from alp.skills.overlay import SkillOverlay, write_overlay
+from alp.skills.types import SkillManifest, SkillStep
+from alp.tools._stubs import BaseTool, ToolExecutor, ToolSpec
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
 
 
-def _write_toml_skill(
-    directory: Path,
+def _skill(
     name: str,
     description: str = "",
     depends: list[str] | None = None,
-) -> None:
-    skill_dir = directory / name
-    skill_dir.mkdir(parents=True, exist_ok=True)
-    depends_line = f"depends = {depends!r}\n" if depends else ""
-    (skill_dir / "skill.toml").write_text(
-        textwrap.dedent(f"""\
-            [skill]
-            name = "{name}"
-            description = "{description or name}"
-            tags = ["test"]
-            {depends_line}
-            [[skill.steps]]
-            tool_name = "echo"
-            arguments_template = '{{"text": "{{input}}"}}'
-            output_key = "result"
-        """)
+    **fields,
+) -> SkillManifest:
+    return SkillManifest(
+        name=name,
+        description=description or name,
+        tags=["test"],
+        depends=list(depends or []),
+        steps=[
+            SkillStep(
+                tool_name="echo",
+                arguments_template='{"text": "{input}"}',
+                output_key="result",
+            )
+        ],
+        **fields,
     )
+
+
+def _manager(*skills: SkillManifest, overlay_dir: Path | None = None) -> SkillManager:
+    return SkillManager(EventBus(), skills, overlay_dir=overlay_dir)
 
 
 class EchoTool(BaseTool):
@@ -55,69 +58,31 @@ class EchoTool(BaseTool):
 
 
 # ---------------------------------------------------------------------------
-# TestSkillManagerDiscovery
+# Seeding
 # ---------------------------------------------------------------------------
 
 
-class TestSkillManagerDiscovery:
-    def test_discover_single_dir(self, tmp_path: Path) -> None:
-        """discover() loads skills from a single directory."""
-        _write_toml_skill(tmp_path, "alpha")
-        _write_toml_skill(tmp_path, "beta")
+class TestSkillManagerSeeding:
+    def test_holds_the_given_skills(self, tmp_path: Path) -> None:
+        mgr = _manager(_skill("alpha"), _skill("beta"), overlay_dir=tmp_path)
+        assert mgr.skill_names() == ["alpha", "beta"]
 
-        mgr = SkillManager(bus=EventBus())
-        mgr.discover(paths=[tmp_path])
+    def test_first_skill_with_a_name_wins(self, tmp_path: Path) -> None:
+        mgr = _manager(
+            _skill("shared", description="first"),
+            _skill("shared", description="second"),
+            overlay_dir=tmp_path,
+        )
+        assert mgr.resolve("shared").description == "first"
 
-        names = mgr.skill_names()
-        assert "alpha" in names
-        assert "beta" in names
-
-    def test_discover_precedence_workspace_over_user(self, tmp_path: Path) -> None:
-        """First path (workspace) wins when the same name appears in multiple dirs."""
-        workspace = tmp_path / "workspace"
-        user = tmp_path / "user"
-        workspace.mkdir()
-        user.mkdir()
-
-        # Both dirs have a skill named "shared"
-        _write_toml_skill(workspace, "shared", description="workspace version")
-        _write_toml_skill(user, "shared", description="user version")
-
-        mgr = SkillManager(bus=EventBus())
-        # workspace is listed first → highest precedence
-        mgr.discover(paths=[workspace, user])
-
-        manifest = mgr.resolve("shared")
-        assert manifest.description == "workspace version"
-
-    def test_discover_empty_dir(self, tmp_path: Path) -> None:
-        """discover() does not raise on an empty directory."""
-        mgr = SkillManager(bus=EventBus())
-        mgr.discover(paths=[tmp_path])
+    def test_empty_by_default(self, tmp_path: Path) -> None:
+        mgr = SkillManager(EventBus(), overlay_dir=tmp_path)
         assert mgr.skill_names() == []
 
-    def test_discover_nonexistent_dir(self, tmp_path: Path) -> None:
-        """discover() silently skips paths that do not exist."""
-        mgr = SkillManager(bus=EventBus())
-        mgr.discover(paths=[tmp_path / "does_not_exist"])
-        assert mgr.skill_names() == []
-
-    def test_discover_multiple_dirs_accumulates(self, tmp_path: Path) -> None:
-        """Skills from all directories are accumulated (modulo precedence)."""
-        dir_a = tmp_path / "a"
-        dir_b = tmp_path / "b"
-        dir_a.mkdir()
-        dir_b.mkdir()
-
-        _write_toml_skill(dir_a, "skill_a")
-        _write_toml_skill(dir_b, "skill_b")
-
-        mgr = SkillManager(bus=EventBus())
-        mgr.discover(paths=[dir_a, dir_b])
-
-        names = mgr.skill_names()
-        assert "skill_a" in names
-        assert "skill_b" in names
+    def test_reads_no_directories(self) -> None:
+        """The manager has no API that loads skills from disk."""
+        for legacy in ("discover", "find_installed_paths", "remove"):
+            assert not hasattr(SkillManager, legacy)
 
 
 # ---------------------------------------------------------------------------
@@ -127,47 +92,38 @@ class TestSkillManagerDiscovery:
 
 class TestSkillManagerDependencyCycles:
     """Regression for #781: a dependency cycle between two skills must not
-    crash discovery for every skill. An uncaught DependencyCycleError out of
-    discover() would be caught in SystemBuilder by a broad exception handler
-    that silently discards ALL discovered skills, not just the cyclic
-    pair."""
+    take down every other skill. An uncaught DependencyCycleError would be
+    caught in SystemBuilder by a broad exception handler that silently
+    discards ALL skills, not just the cyclic pair."""
 
-    def test_discover_does_not_raise_on_cycle(self, tmp_path: Path) -> None:
-        _write_toml_skill(tmp_path, "alpha", depends=["beta"])
-        _write_toml_skill(tmp_path, "beta", depends=["alpha"])
+    def test_does_not_raise_on_cycle(self, tmp_path: Path) -> None:
+        _manager(
+            _skill("alpha", depends=["beta"]),
+            _skill("beta", depends=["alpha"]),
+            overlay_dir=tmp_path,
+        )
 
-        mgr = SkillManager(bus=EventBus())
-        mgr.discover(paths=[tmp_path])  # must not raise DependencyCycleError
+    def test_drops_only_the_cyclic_pair(self, tmp_path: Path) -> None:
+        mgr = _manager(
+            _skill("alpha", depends=["beta"]),
+            _skill("beta", depends=["alpha"]),
+            _skill("gamma"),
+            overlay_dir=tmp_path,
+        )
 
-    def test_discover_prunes_only_the_cyclic_pair(self, tmp_path: Path) -> None:
-        """The two mutually-dependent skills are removed; an unrelated,
-        acyclic skill discovered alongside them must remain usable."""
-        _write_toml_skill(tmp_path, "alpha", depends=["beta"])
-        _write_toml_skill(tmp_path, "beta", depends=["alpha"])
-        _write_toml_skill(tmp_path, "gamma")
-
-        mgr = SkillManager(bus=EventBus())
-        mgr.discover(paths=[tmp_path])
-
-        names = mgr.skill_names()
-        assert "alpha" not in names
-        assert "beta" not in names
-        assert "gamma" in names
+        assert mgr.skill_names() == ["gamma"]
         # The surviving skill must still be fully usable, not a stub.
-        manifest = mgr.resolve("gamma")
-        assert manifest.name == "gamma"
+        assert mgr.resolve("gamma").name == "gamma"
 
-    def test_discover_prunes_three_way_cycle(self, tmp_path: Path) -> None:
-        _write_toml_skill(tmp_path, "a", depends=["c"])
-        _write_toml_skill(tmp_path, "b", depends=["a"])
-        _write_toml_skill(tmp_path, "c", depends=["b"])
-        _write_toml_skill(tmp_path, "safe")
-
-        mgr = SkillManager(bus=EventBus())
-        mgr.discover(paths=[tmp_path])
-
-        names = mgr.skill_names()
-        assert names == ["safe"]
+    def test_drops_three_way_cycle(self, tmp_path: Path) -> None:
+        mgr = _manager(
+            _skill("a", depends=["c"]),
+            _skill("b", depends=["a"]),
+            _skill("c", depends=["b"]),
+            _skill("safe"),
+            overlay_dir=tmp_path,
+        )
+        assert mgr.skill_names() == ["safe"]
 
 
 # ---------------------------------------------------------------------------
@@ -177,86 +133,37 @@ class TestSkillManagerDependencyCycles:
 
 class TestSkillManagerCatalog:
     def test_catalog_xml_contains_skill_names(self, tmp_path: Path) -> None:
-        """get_catalog_xml() includes discovered skill names."""
-        _write_toml_skill(tmp_path, "greet", description="Greet the user")
-
-        mgr = SkillManager(bus=EventBus())
-        mgr.discover(paths=[tmp_path])
-
+        mgr = _manager(
+            _skill("greet", description="Greet the user"), overlay_dir=tmp_path
+        )
         xml = mgr.get_catalog_xml()
         assert "greet" in xml
         assert "<available_skills>" in xml
 
-    def test_catalog_xml_empty_when_no_skills(self) -> None:
-        """get_catalog_xml() returns a well-formed empty block when no skills loaded."""
-        mgr = SkillManager(bus=EventBus())
-        xml = mgr.get_catalog_xml()
+    def test_catalog_xml_empty_when_no_skills(self, tmp_path: Path) -> None:
+        xml = _manager(overlay_dir=tmp_path).get_catalog_xml()
         assert "<available_skills>" in xml
         assert "</available_skills>" in xml
 
-    def test_catalog_excludes_model_disabled_skills(self, tmp_path: Path) -> None:
-        """Skills with disable_model_invocation=true are excluded from the catalog."""
-        skill_dir = tmp_path / "hidden"
-        skill_dir.mkdir()
-        (skill_dir / "skill.toml").write_text(
-            textwrap.dedent("""\
-                [skill]
-                name = "hidden"
-                description = "Hidden skill"
-                disable_model_invocation = true
-
-                [[skill.steps]]
-                tool_name = "echo"
-                output_key = "x"
-            """)
-        )
-        mgr = SkillManager(bus=EventBus())
-        mgr.discover(paths=[tmp_path])
-        xml = mgr.get_catalog_xml()
-        assert "hidden" not in xml
-
     def test_catalog_escapes_xml_special_chars(self, tmp_path: Path) -> None:
-        """Descriptions with XML-special chars are escaped in the catalog."""
-        skill_dir = tmp_path / "special"
-        skill_dir.mkdir()
-        (skill_dir / "skill.toml").write_text(
-            textwrap.dedent("""\
-                [skill]
-                name = "special"
-                description = "A skill with <tags> & 'quotes'"
-                tags = ["test"]
-
-                [[skill.steps]]
-                tool_name = "echo"
-                output_key = "r"
-            """)
+        mgr = _manager(
+            _skill("special", description="A skill with <tags> & 'quotes'"),
+            overlay_dir=tmp_path,
         )
-        mgr = SkillManager(bus=EventBus())
-        mgr.discover(paths=[tmp_path])
         xml = mgr.get_catalog_xml()
-        # Raw < must not appear unescaped inside the XML body
         assert "<tags>" not in xml
-        assert "&lt;" in xml or "special" in xml  # description is escaped or safe
+        assert "&lt;tags&gt;" in xml
 
     def test_catalog_includes_visible_but_not_hidden(self, tmp_path: Path) -> None:
-        """Catalog includes user_invocable skills and excludes model-disabled ones."""
-        _write_toml_skill(tmp_path, "visible")
-        skill_dir = tmp_path / "invisible"
-        skill_dir.mkdir()
-        (skill_dir / "skill.toml").write_text(
-            textwrap.dedent("""\
-                [skill]
-                name = "invisible"
-                description = "Not for models"
-                disable_model_invocation = true
-
-                [[skill.steps]]
-                tool_name = "echo"
-                output_key = "r"
-            """)
+        mgr = _manager(
+            _skill("visible"),
+            _skill(
+                "invisible",
+                description="Not for models",
+                disable_model_invocation=True,
+            ),
+            overlay_dir=tmp_path,
         )
-        mgr = SkillManager(bus=EventBus())
-        mgr.discover(paths=[tmp_path])
         xml = mgr.get_catalog_xml()
         assert "visible" in xml
         assert "invisible" not in xml
@@ -269,68 +176,45 @@ class TestSkillManagerCatalog:
 
 class TestSkillManagerTools:
     def test_get_skill_tools_returns_base_tool_instances(self, tmp_path: Path) -> None:
-        """get_skill_tools() returns a list of BaseTool instances."""
-        _write_toml_skill(tmp_path, "tool_skill")
-
-        tool_executor = ToolExecutor([EchoTool()])
-        mgr = SkillManager(bus=EventBus())
-        mgr.discover(paths=[tmp_path])
-        mgr.set_tool_executor(tool_executor)
+        mgr = _manager(_skill("tool_skill"), overlay_dir=tmp_path)
+        mgr.set_tool_executor(ToolExecutor([EchoTool()]))
 
         tools = mgr.get_skill_tools()
         assert len(tools) == 1
         assert isinstance(tools[0], BaseTool)
 
     def test_get_skill_tools_accepts_tool_executor_kwarg(self, tmp_path: Path) -> None:
-        """get_skill_tools() accepts an optional tool_executor keyword argument."""
-        _write_toml_skill(tmp_path, "kwarg_skill")
-
-        tool_executor = ToolExecutor([EchoTool()])
-        mgr = SkillManager(bus=EventBus())
-        mgr.discover(paths=[tmp_path])
-
-        tools = mgr.get_skill_tools(tool_executor=tool_executor)
+        mgr = _manager(_skill("kwarg_skill"), overlay_dir=tmp_path)
+        tools = mgr.get_skill_tools(tool_executor=ToolExecutor([EchoTool()]))
         assert len(tools) == 1
         assert isinstance(tools[0], BaseTool)
 
-    def test_get_skill_tools_empty_when_no_skills(self) -> None:
-        """get_skill_tools() returns an empty list when no skills are loaded."""
-        mgr = SkillManager(bus=EventBus())
-        tools = mgr.get_skill_tools()
-        assert tools == []
+    def test_get_skill_tools_empty_when_no_skills(self, tmp_path: Path) -> None:
+        assert _manager(overlay_dir=tmp_path).get_skill_tools() == []
 
     def test_get_skill_tools_names_prefixed(self, tmp_path: Path) -> None:
-        """Each SkillTool has a name prefixed with 'skill_'."""
-        _write_toml_skill(tmp_path, "my_skill")
-
-        mgr = SkillManager(bus=EventBus())
-        mgr.discover(paths=[tmp_path])
-
-        tools = mgr.get_skill_tools()
-        assert any(t.spec.name == "skill_my_skill" for t in tools)
+        mgr = _manager(_skill("my_skill"), overlay_dir=tmp_path)
+        assert any(t.spec.name == "skill_my_skill" for t in mgr.get_skill_tools())
 
     def test_model_disabled_skill_is_not_exposed(self, tmp_path: Path) -> None:
-        skill_dir = tmp_path / "hidden"
-        skill_dir.mkdir()
-        (skill_dir / "SKILL.md").write_text(
-            "---\n"
-            "name: hidden\n"
-            "disable_model_invocation: true\n"
-            "metadata:\n"
-            "  alp:\n"
-            "    few_shot:\n"
-            "      - input: secret\n"
-            "        output: secret\n"
-            "---\n"
-            "Hidden instructions\n",
-            encoding="utf-8",
+        hidden = SkillManifest(
+            name="hidden",
+            disable_model_invocation=True,
+            metadata={"alp": {"few_shot": [{"input": "secret", "output": "secret"}]}},
+            markdown_content="Hidden instructions\n",
         )
-
-        mgr = SkillManager(bus=EventBus())
-        mgr.discover(paths=[tmp_path])
+        mgr = _manager(hidden, overlay_dir=tmp_path)
 
         assert mgr.get_skill_tools() == []
         assert mgr.get_few_shot_examples() == []
+
+    def test_execute_runs_the_pipeline(self, tmp_path: Path) -> None:
+        mgr = _manager(_skill("echoer"), overlay_dir=tmp_path)
+        mgr.set_tool_executor(ToolExecutor([EchoTool()]))
+
+        result = mgr.execute("echoer", {"input": "hi"})
+        assert result.success
+        assert result.context["result"] == "hi"
 
 
 # ---------------------------------------------------------------------------
@@ -340,309 +224,97 @@ class TestSkillManagerTools:
 
 class TestSkillManagerResolve:
     def test_resolve_existing_skill(self, tmp_path: Path) -> None:
-        """resolve() returns the SkillManifest for a known skill name."""
-        _write_toml_skill(tmp_path, "resolve_me")
+        mgr = _manager(_skill("resolve_me"), overlay_dir=tmp_path)
+        assert mgr.resolve("resolve_me").name == "resolve_me"
 
-        mgr = SkillManager(bus=EventBus())
-        mgr.discover(paths=[tmp_path])
-
-        manifest = mgr.resolve("resolve_me")
-        assert manifest.name == "resolve_me"
-
-    def test_resolve_missing_raises_key_error(self) -> None:
-        """resolve() raises KeyError for an unknown skill name."""
-        mgr = SkillManager(bus=EventBus())
+    def test_resolve_missing_raises_key_error(self, tmp_path: Path) -> None:
         with pytest.raises(KeyError):
-            mgr.resolve("nonexistent_skill")
-
-    def test_resolve_after_multiple_discovers(self, tmp_path: Path) -> None:
-        """resolve() works correctly after calling discover() multiple times."""
-        dir_a = tmp_path / "a"
-        dir_b = tmp_path / "b"
-        dir_a.mkdir()
-        dir_b.mkdir()
-
-        _write_toml_skill(dir_a, "skill_one")
-        _write_toml_skill(dir_b, "skill_two")
-
-        mgr = SkillManager(bus=EventBus())
-        mgr.discover(paths=[dir_a])
-        mgr.discover(paths=[dir_b])
-
-        assert mgr.resolve("skill_one").name == "skill_one"
-        assert mgr.resolve("skill_two").name == "skill_two"
+            _manager(overlay_dir=tmp_path).resolve("nonexistent_skill")
 
 
-class TestSkillManagerSourcedLayout:
-    def test_discovers_skills_under_source_subdirs(self, tmp_path: Path):
-        """SkillManager.discover() finds skills in <source>/<name>/ layout."""
-        from alp.core.events import EventBus
-        from alp.skills.manager import SkillManager
+# ---------------------------------------------------------------------------
+# TestSkillManagerOverlayLoading
+# ---------------------------------------------------------------------------
 
-        # Build hermes/<name>/ and openclaw/<name>/ subdirs
-        for source, name in [("hermes", "apple-notes"), ("openclaw", "etherscan")]:
-            d = tmp_path / source / name
-            d.mkdir(parents=True)
-            (d / "SKILL.md").write_text(
-                f"---\nname: {name}\ndescription: from {source}\n---\nBody"
-            )
 
-        mgr = SkillManager(bus=EventBus())
-        mgr.discover(paths=[tmp_path])
-        names = mgr.skill_names()
-        assert "apple-notes" in names
-        assert "etherscan" in names
-
-    def test_flat_and_sourced_layout_coexist(self, tmp_path: Path):
-        """Both flat ./<name>/ and ./<source>/<name>/ are discovered."""
-        from alp.core.events import EventBus
-        from alp.skills.manager import SkillManager
-
-        # Flat layout
-        flat = tmp_path / "my-flat-skill"
-        flat.mkdir()
-        (flat / "SKILL.md").write_text(
-            "---\nname: my-flat-skill\ndescription: flat\n---\n"
-        )
-
-        # Sourced layout
-        sourced = tmp_path / "hermes" / "my-sourced-skill"
-        sourced.mkdir(parents=True)
-        (sourced / "SKILL.md").write_text(
-            "---\nname: my-sourced-skill\ndescription: sourced\n---\n"
-        )
-
-        mgr = SkillManager(bus=EventBus())
-        mgr.discover(paths=[tmp_path])
-        names = mgr.skill_names()
-        assert "my-flat-skill" in names
-        assert "my-sourced-skill" in names
+def _overlay(overlay_dir: Path, name: str, **fields) -> None:
+    write_overlay(
+        SkillOverlay(
+            skill_name=name,
+            optimizer="dspy",
+            optimized_at="2026-04-08T14:30:00Z",
+            trace_count=fields.pop("trace_count", 20),
+            description=fields.pop("description", "x"),
+            **fields,
+        ),
+        overlay_dir,
+    )
 
 
 class TestSkillManagerOverlayLoading:
-    def test_overlay_description_overrides_manifest(self, tmp_path: Path):
-        """When an overlay exists, the optimized description replaces
-        the manifest's description after discover()."""
-        from alp.core.events import EventBus
-        from alp.skills.manager import SkillManager
-        from alp.skills.overlay import SkillOverlay, write_overlay
-
-        skill_dir = tmp_path / "skills" / "research-skill"
-        skill_dir.mkdir(parents=True)
-        (skill_dir / "SKILL.md").write_text(
-            "---\nname: research-skill\ndescription: Original description\n---\nBody"
+    def test_overlay_description_overrides_manifest(self, tmp_path: Path) -> None:
+        _overlay(
+            tmp_path,
+            "research-skill",
+            description="A much better optimized description",
+        )
+        mgr = _manager(
+            _skill("research-skill", description="Original description"),
+            overlay_dir=tmp_path,
+        )
+        assert (
+            mgr.resolve("research-skill").description
+            == "A much better optimized description"
         )
 
-        overlay_dir = tmp_path / "overlays"
-        write_overlay(
-            SkillOverlay(
-                skill_name="research-skill",
-                optimizer="dspy",
-                optimized_at="2026-04-08T14:30:00Z",
-                trace_count=25,
-                description="A much better optimized description",
-            ),
-            overlay_dir,
+    def test_overlay_few_shot_stored_in_metadata(self, tmp_path: Path) -> None:
+        _overlay(
+            tmp_path,
+            "test-skill",
+            few_shot=[
+                {"input": "q1", "output": "a1"},
+                {"input": "q2", "output": "a2"},
+            ],
         )
+        mgr = _manager(_skill("test-skill"), overlay_dir=tmp_path)
 
-        mgr = SkillManager(bus=EventBus(), overlay_dir=overlay_dir)
-        mgr.discover(paths=[tmp_path / "skills"])
-
-        manifest = mgr.resolve("research-skill")
-        assert manifest.description == "A much better optimized description"
-
-    def test_overlay_few_shot_stored_in_metadata(self, tmp_path: Path):
-        from alp.core.events import EventBus
-        from alp.skills.manager import SkillManager
-        from alp.skills.overlay import SkillOverlay, write_overlay
-
-        skill_dir = tmp_path / "skills" / "test-skill"
-        skill_dir.mkdir(parents=True)
-        (skill_dir / "SKILL.md").write_text(
-            "---\nname: test-skill\ndescription: x\n---\nBody"
-        )
-
-        overlay_dir = tmp_path / "overlays"
-        write_overlay(
-            SkillOverlay(
-                skill_name="test-skill",
-                optimizer="dspy",
-                optimized_at="2026-04-08T14:30:00Z",
-                trace_count=20,
-                description="x",
-                few_shot=[
-                    {"input": "q1", "output": "a1"},
-                    {"input": "q2", "output": "a2"},
-                ],
-            ),
-            overlay_dir,
-        )
-
-        mgr = SkillManager(bus=EventBus(), overlay_dir=overlay_dir)
-        mgr.discover(paths=[tmp_path / "skills"])
-
-        manifest = mgr.resolve("test-skill")
-        alp_meta = manifest.metadata.get("alp", {})
-        few_shot = alp_meta.get("few_shot", [])
+        few_shot = mgr.resolve("test-skill").metadata["alp"]["few_shot"]
         assert len(few_shot) == 2
         assert few_shot[0]["input"] == "q1"
 
-    def test_no_overlay_dir_does_not_crash(self, tmp_path: Path):
-        from alp.core.events import EventBus
-        from alp.skills.manager import SkillManager
-
-        skill_dir = tmp_path / "skills" / "test-skill"
-        skill_dir.mkdir(parents=True)
-        (skill_dir / "SKILL.md").write_text(
-            "---\nname: test-skill\ndescription: original\n---\nBody"
+    def test_missing_overlay_dir_does_not_crash(self, tmp_path: Path) -> None:
+        mgr = _manager(
+            _skill("test-skill", description="original"),
+            overlay_dir=tmp_path / "does-not-exist",
         )
+        assert mgr.resolve("test-skill").description == "original"
 
-        # No overlay_dir argument — should still work
-        mgr = SkillManager(bus=EventBus())
-        mgr.discover(paths=[tmp_path / "skills"])
-        manifest = mgr.resolve("test-skill")
-        assert manifest.description == "original"
-
-    def test_get_few_shot_examples_returns_formatted_strings(self, tmp_path: Path):
-        from alp.core.events import EventBus
-        from alp.skills.manager import SkillManager
-        from alp.skills.overlay import SkillOverlay, write_overlay
-
-        skill_dir = tmp_path / "skills" / "fs-skill"
-        skill_dir.mkdir(parents=True)
-        (skill_dir / "SKILL.md").write_text(
-            "---\nname: fs-skill\ndescription: x\n---\nBody"
+    def test_get_few_shot_examples_returns_formatted_strings(
+        self, tmp_path: Path
+    ) -> None:
+        _overlay(
+            tmp_path,
+            "fs-skill",
+            few_shot=[{"input": "what is X?", "output": "X is Y"}],
         )
-
-        overlay_dir = tmp_path / "overlays"
-        write_overlay(
-            SkillOverlay(
-                skill_name="fs-skill",
-                optimizer="dspy",
-                optimized_at="2026-04-08T14:30:00Z",
-                trace_count=20,
-                description="x",
-                few_shot=[
-                    {"input": "what is X?", "output": "X is Y"},
-                ],
-            ),
-            overlay_dir,
-        )
-
-        mgr = SkillManager(bus=EventBus(), overlay_dir=overlay_dir)
-        mgr.discover(paths=[tmp_path / "skills"])
+        mgr = _manager(_skill("fs-skill"), overlay_dir=tmp_path)
 
         examples = mgr.get_few_shot_examples()
-        assert len(examples) >= 1
         assert any("what is X?" in s and "X is Y" in s for s in examples)
 
-    def test_overlay_dir_read_from_config_when_not_explicit(
-        self, tmp_path: Path
+    def test_default_overlay_dir_is_under_the_config_dir(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """SkillManager picks up overlay_dir from
-        cfg.learning.skills.overlay_dir when no explicit value is passed."""
-        from unittest.mock import patch
-
-        from alp.core.config import (
-            ALPConfig,
-            LearningConfig,
-            SkillsLearningConfig,
+        """Without overlay_dir the manager uses <config dir>/learning/skills
+        and does not read config.toml itself (the caller passes the
+        configured directory)."""
+        monkeypatch.setenv("ALP_HOME", str(tmp_path))
+        _overlay(
+            tmp_path / "learning" / "skills",
+            "seeded-skill",
+            description="Optimized seeded description",
         )
-        from alp.core.events import EventBus
-        from alp.skills.manager import SkillManager
-
-        cfg = ALPConfig()
-        cfg.learning = LearningConfig()
-        cfg.learning.skills = SkillsLearningConfig(
-            overlay_dir=str(tmp_path / "configured-overlays")
+        mgr = SkillManager(EventBus(), [_skill("seeded-skill")])
+        assert mgr.resolve("seeded-skill").description == (
+            "Optimized seeded description"
         )
-
-        with patch("alp.core.config.load_config", return_value=cfg):
-            mgr = SkillManager(bus=EventBus())
-            assert mgr._overlay_dir == (tmp_path / "configured-overlays").expanduser()
-
-    def test_discover_with_empty_paths_still_loads_overlays(
-        self, tmp_path: Path
-    ) -> None:
-        """discover() with no paths still applies overlays
-        to skills that were seeded by other means."""
-        from alp.core.events import EventBus
-        from alp.skills.manager import SkillManager
-        from alp.skills.overlay import SkillOverlay, write_overlay
-        from alp.skills.types import SkillManifest
-
-        overlay_dir = tmp_path / "overlays"
-        write_overlay(
-            SkillOverlay(
-                skill_name="seeded-skill",
-                optimizer="dspy",
-                optimized_at="2026-04-08T14:30:00Z",
-                trace_count=15,
-                description="Optimized seeded description",
-            ),
-            overlay_dir,
-        )
-
-        mgr = SkillManager(bus=EventBus(), overlay_dir=overlay_dir)
-        # Seed a skill directly (simulating a non-disk source)
-        mgr._skills["seeded-skill"] = SkillManifest(
-            name="seeded-skill",
-            description="Original description",
-            markdown_content="Body",
-        )
-        # Call discover() with no paths — should still load overlays
-        mgr.discover()
-
-        manifest = mgr.resolve("seeded-skill")
-        assert manifest.description == "Optimized seeded description"
-
-
-class TestSkillManagerRemove:
-    def test_find_installed_paths_returns_empty_when_missing(
-        self, tmp_path: Path
-    ) -> None:
-        mgr = SkillManager(bus=EventBus())
-        assert mgr.find_installed_paths("ghost", roots=[tmp_path]) == []
-
-    def test_find_installed_paths_matches_directory_name(self, tmp_path: Path) -> None:
-        _write_toml_skill(tmp_path, "alpha")
-        mgr = SkillManager(bus=EventBus())
-        paths = mgr.find_installed_paths("alpha", roots=[tmp_path])
-        assert paths == [tmp_path / "alpha"]
-
-    def test_find_installed_paths_matches_manifest_name(self, tmp_path: Path) -> None:
-        # Directory name differs from manifest name (mimics imported layout)
-        skill_dir = tmp_path / "some-other-dirname"
-        skill_dir.mkdir()
-        (skill_dir / "skill.toml").write_text(
-            textwrap.dedent("""\
-                [skill]
-                name = "real-name"
-                description = "renamed"
-
-                [[skill.steps]]
-                tool_name = "echo"
-                output_key = "x"
-            """)
-        )
-        mgr = SkillManager(bus=EventBus())
-        paths = mgr.find_installed_paths("real-name", roots=[tmp_path])
-        assert paths == [skill_dir]
-
-    def test_remove_deletes_directory_and_drops_from_catalog(
-        self, tmp_path: Path
-    ) -> None:
-        _write_toml_skill(tmp_path, "doomed")
-        mgr = SkillManager(bus=EventBus())
-        mgr.discover(paths=[tmp_path])
-        assert "doomed" in mgr.skill_names()
-
-        removed = mgr.remove("doomed", roots=[tmp_path])
-        assert removed == [tmp_path / "doomed"]
-        assert not (tmp_path / "doomed").exists()
-        assert "doomed" not in mgr.skill_names()
-
-    def test_remove_raises_when_skill_missing(self, tmp_path: Path) -> None:
-        mgr = SkillManager(bus=EventBus())
-        with pytest.raises(FileNotFoundError):
-            mgr.remove("ghost", roots=[tmp_path])

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -102,10 +103,10 @@ class TestMCPClient:
         assert id2 > id1
 
     def test_call_tool_with_no_arguments(self, client):
-        """Calling a tool with no arguments passes empty dict."""
+        """Arguments are checked against the tool's schema before it runs."""
         result = client.call_tool("think")
-        # Think tool echoes empty thought
-        assert result["isError"] is False
+        assert result["isError"] is True
+        assert "Missing required argument 'thought'" in json.dumps(result)
 
     def test_shared_client_serializes_transport_round_trips(self):
         """Concurrent agents cannot consume one another's MCP responses."""

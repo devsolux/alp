@@ -4,13 +4,11 @@ from alp.skills.dependency import (
     DependencyCycleError,
     DepthExceededError,
     build_dependency_graph,
-    compute_capability_union,
     validate_dependencies,
 )
 from alp.skills.executor import SkillExecutor, SkillResult
 from alp.skills.importer import ImportResult, SkillImporter
 from alp.skills.loader import (
-    discover_skills,
     load_skill,
     load_skill_directory,
     load_skill_markdown,
@@ -37,8 +35,6 @@ __all__ = [
     "TOOL_TRANSLATION",
     "ToolTranslator",
     "build_dependency_graph",
-    "compute_capability_union",
-    "discover_skills",
     "load_skill",
     "load_skill_directory",
     "load_skill_markdown",

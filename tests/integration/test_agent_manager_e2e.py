@@ -8,6 +8,9 @@ from pathlib import Path
 import pytest
 
 from alp.agents.manager import AgentManager
+from alp.agents.service import AgentService
+
+pytestmark = pytest.mark.usefixtures("builtin_agent_types")
 
 
 @pytest.fixture
@@ -21,11 +24,13 @@ def manager():
 class TestResearchMonitorE2E:
     """Vertical slice: Research Monitor agent lifecycle."""
 
-    def test_create_from_template(self, manager):
+    def test_create_from_a_template(self, manager):
         templates = manager.list_templates()
         assert any(t["id"] == "research_monitor" for t in templates)
 
-        agent = manager.create_from_template("research_monitor", "My Researcher")
+        agent = AgentService(manager).create(
+            actor="test", name="My Researcher", template_id="research_monitor"
+        )
         assert agent["name"] == "My Researcher"
         assert agent["agent_type"] == "monitor_operative"
         assert agent["status"] == "idle"
@@ -77,10 +82,11 @@ class TestResearchMonitorE2E:
         assert agent_id not in [a["id"] for a in manager.list_agents()]
 
     def test_template_with_overrides(self, manager):
-        agent = manager.create_from_template(
-            "research_monitor",
-            "Custom Researcher",
-            overrides={"schedule_value": "0 */6 * * *", "temperature": 0.5},
+        agent = AgentService(manager).create(
+            actor="test",
+            name="Custom Researcher",
+            template_id="research_monitor",
+            config={"schedule_value": "0 */6 * * *", "temperature": 0.5},
         )
         config = agent["config"]
         assert config["schedule_value"] == "0 */6 * * *"

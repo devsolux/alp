@@ -190,6 +190,7 @@ nav:
       - Scheduled Monitor: user-guide/scheduled-monitor.md
       - Simple Chat: user-guide/chat-simple.md
       - Agents: user-guide/agents.md
+      - Teams: user-guide/teams.md
       - Channels & Connectors: user-guide/channels-and-connectors.md
       - Tools: user-guide/tools.md
       - Memory: user-guide/memory.md
@@ -201,6 +202,7 @@ nav:
       - Benchmarks: user-guide/benchmarks.md
       - System Access: user-guide/system-access.md
       - Security: user-guide/security.md
+      - Approvals: user-guide/approvals.md
       - Data Boundary Scan: user-guide/data-boundary-scan.md
       - LLM-guided spec search: user-guide/llm-guided-spec-search.md
   - Roadmap: development/roadmap.md

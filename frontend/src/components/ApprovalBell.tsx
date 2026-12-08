@@ -1,11 +1,15 @@
 import { useLocale, useTranslation } from '@/lib/i18n';
 import { relativeTime } from '@/lib/locale';
-import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useId, useRef, useState } from 'react';
 import { Bell, Check, ChevronDown, Clock, ShieldCheck, X } from 'lucide-react';
 import { toast } from 'sonner';
-import { approveAction, denyAction, fetchPendingApprovals } from '../lib/api';
+import { decideApproval, fetchPendingApprovals } from '../lib/api';
 import type { PendingApproval } from '../lib/api';
+import { decisionFeedback, effectBadge, parseApprovalPlan, parseServerTime, previewEntries, type ApprovalTone } from '../lib/approvals';
+import { useOperatorSession } from '../lib/operator-session';
 import { cn } from '../lib/utils';
+import type { ApprovalPlan } from '@/types';
+import { ApprovalPlanView } from './Chat/ApprovalPlanView';
 
 // Risk is spelled out in the label; colour only reinforces it.
 const TIER_STYLES: Record<string, { label: string; className: string }> = {
@@ -15,9 +19,53 @@ const TIER_STYLES: Record<string, { label: string; className: string }> = {
   high:    { label: 'High risk',    className: 'bg-danger/12 text-danger' },
 };
 
+const EFFECT_STYLES: Record<ApprovalTone, string> = {
+  positive: 'bg-positive/12 text-positive',
+  neutral: 'bg-fill-2 text-fg-2',
+  caution: 'bg-caution/12 text-caution',
+  danger: 'bg-danger/12 text-danger',
+};
+
+const asRecord = (value: unknown): Record<string, unknown> | null =>
+  value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+
+/**
+ * What the bell shows for an action. An interactive one is a guarded tool
+ * call of a live chat or agent run: its preview holds the tool, the reason,
+ * the redacted arguments and, for a change to an agent, the prepared plan.
+ */
+export function approvalBellEntry(action: PendingApproval): {
+  title: string;
+  live: boolean;
+  text: string;
+  details: Array<{ key: string; value: string }> | null;
+  plan: ApprovalPlan | null;
+} {
+  if (action.kind === 'interactive') {
+    const preview = asRecord(action.preview) ?? {};
+    const tool = typeof preview.tool === 'string' && preview.tool ? preview.tool : action.target || action.action_type;
+    const reason = typeof preview.reason === 'string' ? preview.reason : '';
+    const args = previewEntries(asRecord(preview.arguments) ?? {});
+    return {
+      title: tool,
+      live: true,
+      text: reason || action.description,
+      details: args.length > 0 ? args : null,
+      plan: parseApprovalPlan(preview.plan),
+    };
+  }
+  const payload = action.payload ?? {};
+  return {
+    title: action.action_type,
+    live: false,
+    text: action.description,
+    details: Object.keys(payload).length > 0 ? [{ key: '', value: JSON.stringify(payload, null, 2) }] : null,
+    plan: null,
+  };
+}
+
 export function ApprovalBell() {
   const t = useTranslation();
-  const locale = useLocale();
   const [approvals, setApprovals] = useState<PendingApproval[]>([]);
   const [open, setOpen] = useState(false);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
@@ -25,6 +73,8 @@ export function ApprovalBell() {
   const containerRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const panelId = useId();
+  // Chat runs' requests are listed only for the operator session; reload when it changes.
+  const operatorToken = useOperatorSession((s) => s.session?.token ?? null);
 
   const load = useCallback(async () => {
     try {
@@ -38,7 +88,7 @@ export function ApprovalBell() {
     load();
     const id = setInterval(load, 10000);
     return () => clearInterval(id);
-  }, [load]);
+  }, [load, operatorToken]);
 
   useEffect(() => {
     if (!open) return;
@@ -64,12 +114,15 @@ export function ApprovalBell() {
   const decide = async (id: string, approve: boolean) => {
     setProcessing(p => ({ ...p, [id]: true }));
     try {
-      await (approve ? approveAction(id) : denyAction(id));
+      await decideApproval(id, approve);
       setApprovals(prev => prev.filter(a => a.id !== id));
     } catch (err) {
+      const feedback = decisionFeedback(err, t);
       toast.error(t(approve ? 'Couldn’t approve the action.' : 'Couldn’t deny the action.'), {
-        description: err instanceof Error && err.message ? err.message : t('Check that the ALP server is running, then try again.'),
+        description: feedback.message,
       });
+      // Already decided, gone or someone else's: it no longer waits for you.
+      if (feedback.final) setApprovals(prev => prev.filter(a => a.id !== id));
     } finally {
       setProcessing(p => ({ ...p, [id]: false }));
     }
@@ -94,14 +147,7 @@ export function ApprovalBell() {
         )}
       >
         <Bell size={17} aria-hidden="true" />
-        {count > 0 && (
-          <span
-            aria-hidden="true"
-            className="absolute -top-0.5 -end-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-danger px-1 text-footnote leading-none font-semibold text-canvas tabular-nums"
-          >
-            {count > 99 ? '99+' : count.toLocaleString(locale)}
-          </span>
-        )}
+        {count > 0 && <CountBadge count={count} />}
       </button>
 
       {open && (
@@ -127,84 +173,153 @@ export function ApprovalBell() {
               </div>
             ) : (
               <ul>
-                {approvals.map((action) => {
-                  const tier = TIER_STYLES[action.tier] ?? TIER_STYLES.medium;
-                  const isExpanded = !!expanded[action.id];
-                  const isLoading = !!processing[action.id];
-                  const hasPayload = Object.keys(action.payload ?? {}).length > 0;
-                  const detailsId = `${panelId}-${action.id}`;
-
-                  return (
-                    <li key={action.id} className="border-b border-line-subtle px-4 py-3 last:border-b-0">
-                      <div className="mb-1.5 flex items-center justify-between gap-2">
-                        <span className="truncate font-mono text-footnote font-semibold text-fg">
-                          {action.action_type}
-                        </span>
-                        <div className="flex shrink-0 items-center gap-2">
-                          <span className={cn('rounded px-1.5 py-0.5 text-footnote font-medium', tier.className)}>
-                            {t(tier.label)}
-                          </span>
-                          <span className="flex items-center gap-1 text-footnote text-fg-3">
-                            <Clock size={11} aria-hidden="true" />
-                            {relativeTime(Date.parse(action.created_at), locale)}
-                          </span>
-                        </div>
-                      </div>
-
-                      <p className="mb-2.5 text-callout leading-snug text-fg">{action.description}</p>
-
-                      {hasPayload && (
-                        <button
-                          type="button"
-                          aria-expanded={isExpanded}
-                          aria-controls={detailsId}
-                          className="mb-2 flex items-center gap-1 rounded text-footnote font-medium text-fg-2 hover:text-fg"
-                          onClick={() => setExpanded(e => ({ ...e, [action.id]: !e[action.id] }))}
-                        >
-                          <ChevronDown size={12} aria-hidden="true" className={cn('transition-transform', isExpanded && 'rotate-180')} />
-                          {isExpanded ? t('Hide Details') : t('Show Details')}
-                        </button>
-                      )}
-
-                      {isExpanded && (
-                        <pre
-                          id={detailsId}
-                          className="mb-2.5 overflow-x-auto rounded-lg bg-fill-1 p-2.5 font-mono text-footnote leading-normal break-all whitespace-pre-wrap text-fg-2"
-                        >
-                          {JSON.stringify(action.payload, null, 2)}
-                        </pre>
-                      )}
-
-                      <div className="flex gap-2">
-                        <button
-                          type="button"
-                          onClick={() => decide(action.id, false)}
-                          disabled={isLoading}
-                          aria-label={t('Deny {1}', { 1: action.action_type })}
-                          className="flex h-8 flex-1 items-center justify-center gap-1.5 rounded-md border border-line text-xs font-semibold text-fg transition-colors hover:bg-fill-1 disabled:opacity-50"
-                        >
-                          <X size={13} aria-hidden="true" />
-                          {t('Deny')}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => decide(action.id, true)}
-                          disabled={isLoading}
-                          aria-label={t('Approve {1}', { 1: action.action_type })}
-                          className="flex h-8 flex-1 items-center justify-center gap-1.5 rounded-md bg-tint text-xs font-semibold text-on-tint transition-colors hover:bg-tint-hover disabled:opacity-50"
-                        >
-                          <Check size={13} aria-hidden="true" />
-                          {t('Approve')}
-                        </button>
-                      </div>
-                    </li>
-                  );
-                })}
+                {approvals.map((action) => (
+                  <ApprovalBellItem
+                    key={action.id}
+                    action={action}
+                    detailsId={`${panelId}-${action.id}`}
+                    expanded={!!expanded[action.id]}
+                    busy={!!processing[action.id]}
+                    onToggle={() => setExpanded(e => ({ ...e, [action.id]: !e[action.id] }))}
+                    onDecide={(approve) => decide(action.id, approve)}
+                  />
+                ))}
               </ul>
             )}
           </div>
         </div>
       )}
     </div>
+  );
+}
+
+function CountBadge({ count }: { count: number }) {
+  const locale = useLocale();
+  return (
+    <span
+      aria-hidden="true"
+      className="absolute -top-0.5 -end-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-danger px-1 text-footnote leading-none font-semibold text-canvas tabular-nums"
+    >
+      {count > 99 ? '99+' : count.toLocaleString(locale)}
+    </span>
+  );
+}
+
+/** One waiting action with its details and Approve and Deny. */
+export function ApprovalBellItem({
+  action,
+  detailsId,
+  expanded,
+  busy,
+  onToggle,
+  onDecide,
+}: {
+  action: PendingApproval;
+  detailsId: string;
+  expanded: boolean;
+  busy: boolean;
+  onToggle: () => void;
+  onDecide: (approve: boolean) => void;
+}) {
+  const t = useTranslation();
+  const locale = useLocale();
+  const entry = approvalBellEntry(action);
+  const tier = TIER_STYLES[action.tier] ?? TIER_STYLES.medium;
+  const effect = effectBadge(action.effect);
+
+  return (
+    <li className="border-b border-line-subtle px-4 py-3 last:border-b-0">
+      <div className="mb-1.5 flex items-center justify-between gap-2">
+        <span className="truncate font-mono text-footnote font-semibold text-fg">{entry.title}</span>
+        <div className="flex shrink-0 items-center gap-2">
+          {entry.live ? (
+            <span className={cn('rounded px-1.5 py-0.5 text-footnote font-medium', EFFECT_STYLES[effect.tone])}>
+              {t(effect.label)}
+            </span>
+          ) : (
+            <span className={cn('rounded px-1.5 py-0.5 text-footnote font-medium', tier.className)}>
+              {t(tier.label)}
+            </span>
+          )}
+          <span className="flex items-center gap-1 text-footnote text-fg-3">
+            <Clock size={11} aria-hidden="true" />
+            {relativeTime(parseServerTime(action.created_at), locale)}
+          </span>
+        </div>
+      </div>
+
+      {entry.live && (
+        <span className="mb-1.5 inline-block rounded bg-agent-soft px-1.5 py-0.5 text-footnote font-medium text-agent">
+          {t('From a live chat run')}
+        </span>
+      )}
+
+      <p dir="auto" className="mb-2.5 text-callout leading-snug text-fg">{entry.text}</p>
+
+      {entry.plan && (
+        <div className="-mt-1 mb-2.5">
+          <ApprovalPlanView plan={entry.plan} />
+        </div>
+      )}
+
+      {entry.details && (
+        <button
+          type="button"
+          aria-expanded={expanded}
+          aria-controls={detailsId}
+          className="mb-2 flex items-center gap-1 rounded text-footnote font-medium text-fg-2 hover:text-fg"
+          onClick={onToggle}
+        >
+          <ChevronDown size={12} aria-hidden="true" className={cn('transition-transform', expanded && 'rotate-180')} />
+          {expanded ? t('Hide Details') : t('Show Details')}
+        </button>
+      )}
+
+      {expanded && entry.details && (
+        entry.live ? (
+          <dl
+            id={detailsId}
+            className="mb-2.5 grid grid-cols-[minmax(0,max-content)_minmax(0,1fr)] gap-x-3 gap-y-1 rounded-lg bg-fill-1 p-2.5 font-mono text-footnote leading-normal"
+          >
+            {entry.details.map(({ key, value }) => (
+              <Fragment key={key}>
+                <dt className="text-fg-3 [overflow-wrap:anywhere]">{key}</dt>
+                <dd dir="auto" className="whitespace-pre-wrap text-fg-2 [overflow-wrap:anywhere]">{value}</dd>
+              </Fragment>
+            ))}
+          </dl>
+        ) : (
+          <pre
+            id={detailsId}
+            className="mb-2.5 overflow-x-auto rounded-lg bg-fill-1 p-2.5 font-mono text-footnote leading-normal break-all whitespace-pre-wrap text-fg-2"
+          >
+            {entry.details[0].value}
+          </pre>
+        )
+      )}
+
+      <div className="flex gap-2">
+        <button
+          type="button"
+          onClick={() => onDecide(false)}
+          disabled={busy}
+          aria-label={t('Deny {1}', { 1: entry.title })}
+          className="flex h-8 flex-1 items-center justify-center gap-1.5 rounded-md border border-line text-xs font-semibold text-fg transition-colors hover:bg-fill-1 disabled:opacity-50"
+        >
+          <X size={13} aria-hidden="true" />
+          {t('Deny')}
+        </button>
+        <button
+          type="button"
+          onClick={() => onDecide(true)}
+          disabled={busy}
+          aria-label={t('Approve {1}', { 1: entry.title })}
+          className="flex h-8 flex-1 items-center justify-center gap-1.5 rounded-md bg-tint text-xs font-semibold text-on-tint transition-colors hover:bg-tint-hover disabled:opacity-50"
+        >
+          <Check size={13} aria-hidden="true" />
+          {t('Approve')}
+        </button>
+      </div>
+    </li>
   );
 }

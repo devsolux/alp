@@ -41,7 +41,9 @@ class _ConfiguredResearchProbe(BaseTool):
                 "properties": {"value": {"type": "string"}},
                 "required": ["value"],
             },
-            required_capabilities=["system:admin"],
+            # A gated capability that needs no approval, so the capability
+            # policy decides whether the probe runs.
+            required_capabilities=["network:fetch"],
         )
 
     def execute(self, **params) -> ToolResult:
@@ -201,7 +203,7 @@ async def test_server_deep_research_merges_and_executes_all_tool_sources(
     policy = None
     if deny_probe:
         policy = CapabilityPolicy(default_deny=True)
-        policy.deny(runtime_agent_id, "system:admin")
+        policy.deny(runtime_agent_id, "network:fetch")
     rate_limiter = _RecordingRateLimiter()
     app_state = SimpleNamespace(
         config=SimpleNamespace(memory_files=None, system_prompt=None),
@@ -268,7 +270,7 @@ async def test_server_deep_research_merges_and_executes_all_tool_sources(
     assert engine.turns == 2
     assert _ConfiguredResearchProbe.calls == (0 if deny_probe else 1)
     if deny_probe:
-        assert "system:admin" in engine.observed_tool_result
+        assert "network:fetch" in engine.observed_tool_result
         assert "denied" in engine.observed_tool_result
     else:
         assert engine.observed_tool_result == "configured:sentinel"
@@ -295,7 +297,7 @@ async def test_server_deep_research_merges_and_executes_all_tool_sources(
     persisted_calls = stored.kwargs["tool_calls"]
     assert persisted_calls[0]["tool"] == _ConfiguredResearchProbe.tool_id
     if deny_probe:
-        assert "system:admin" in persisted_calls[0]["result"]
+        assert "network:fetch" in persisted_calls[0]["result"]
         assert persisted_calls[0]["success"] is False
     else:
         assert persisted_calls[0]["result"] == "configured:sentinel"

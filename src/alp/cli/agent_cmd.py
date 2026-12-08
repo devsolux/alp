@@ -43,6 +43,164 @@ def _resolve_agent_id(manager, agent_id_or_name: str) -> str:
     raise SystemExit(1)
 
 
+CLI_ACTOR = "cli"
+
+
+def _get_service(manager=None):
+    """An :class:`~alp.agents.service.AgentService` for this machine's config."""
+    from alp.agents.service import AgentService
+    from alp.core.config import load_config
+
+    config = load_config()
+    manager = manager or _get_manager()
+
+    def config_servers() -> list[str]:
+        from alp.mcp.loader import config_servers_from_config
+
+        return [s.spec.name for s in config_servers_from_config(config.tools.mcp)]
+
+    skill_lookup = None
+    try:
+        from alp.skills.packages import SkillPackageService, agent_store_assignments
+
+        skill_lookup = SkillPackageService.from_config(
+            config, assignments=agent_store_assignments(config)
+        ).get
+    except Exception:
+        skill_lookup = None
+    return AgentService(
+        manager, skill_lookup=skill_lookup, config_servers=config_servers
+    )
+
+
+def _print_plan(console: Console, plan) -> None:
+    """Show what *plan* changes, its warnings and slot suggestions."""
+    data = plan.to_json()
+    title = {"create": "Create", "update": "Change", "archive": "Archive"}[
+        data["action"]
+    ]
+    console.print(f"[bold]{title} agent[/bold] {escape(data['name'])}")
+    for key, value in (data["diff"] or {}).items():
+        if key == "config" and data["action"] != "create":
+            for field_name, change in value.items():
+                console.print(
+                    f"  {escape(field_name)}: {escape(repr(change['before']))}"
+                    f" → {escape(repr(change['after']))}"
+                )
+        elif isinstance(value, dict) and "after" in value:
+            console.print(f"  {escape(key)}: {escape(repr(value['after']))}")
+    for grant in data["grants"]:
+        mark = {"add": "+", "remove": "-", "update": "~"}[grant["op"]]
+        extra = ", ".join(f"{k}={v!r}" for k, v in grant["after"].items())
+        console.print(
+            f"  {mark} {escape(grant['kind'])} {escape(grant['id'])}"
+            + (f" ({escape(extra)})" if extra else "")
+        )
+    for skill_id, slots in (data["suggestions"] or {}).items():
+        for slot, hint in slots.items():
+            if "suggested" in hint:
+                console.print(
+                    f"  [cyan]hint[/cyan] {escape(skill_id)} slot {escape(slot)}:"
+                    f" --slot {escape(slot)}={escape(hint['suggested'])}"
+                )
+            else:
+                candidates = ", ".join(hint.get("candidates") or []) or "none"
+                console.print(
+                    f"  [cyan]hint[/cyan] {escape(skill_id)} slot {escape(slot)}"
+                    f" needs a server: {escape(candidates)}"
+                )
+    for warning in data["warnings"]:
+        console.print(f"  [yellow]![/yellow] {escape(warning)}")
+
+
+def _service_failed(console: Console, exc: Exception) -> None:
+    from alp.agents.service import AgentServiceError
+
+    if isinstance(exc, AgentServiceError):
+        console.print(f"[red]Error ({exc.code}):[/red] {escape(exc.message)}")
+        candidates = (exc.details or {}).get("candidates")
+        for c in candidates or ():
+            console.print(f"  {escape(c['id'])}  {escape(c['name'])}")
+    else:
+        console.print(f"[red]Error:[/red] {escape(str(exc))}")
+    raise SystemExit(1)
+
+
+def _grant_request(
+    *,
+    skills: tuple[str, ...] = (),
+    mcp: tuple[str, ...] = (),
+    config_mcp: tuple[str, ...] = (),
+    connectors: tuple[str, ...] = (),
+    remove: bool = False,
+    tools: str | None = None,
+    slots: tuple[str, ...] = (),
+    search: bool | None = None,
+):
+    """Build a :class:`GrantRequest` from CLI options.
+
+    ``--tools`` and ``--slot`` apply to a single server/connector or skill, so
+    the CLI refuses them when several are named.
+    """
+    from alp.agents.service import GrantRequest
+
+    selected = len(mcp) + len(config_mcp) + len(connectors)
+    if tools is not None and selected != 1:
+        raise click.UsageError(
+            "--tools applies to exactly one --mcp, --config-mcp or --connector"
+        )
+    if slots and len(skills) != 1:
+        raise click.UsageError("--slot applies to exactly one --skill")
+    if search is not None and len(connectors) != 1:
+        raise click.UsageError("--search/--no-search applies to one --connector")
+    slot_map: dict[str, str | None] = {}
+    for raw in slots:
+        slot, sep, server = raw.partition("=")
+        if not sep or not slot.strip():
+            raise click.UsageError(f"--slot takes SLOT=SERVER_ID, not {raw!r}")
+        slot_map[slot.strip().lower()] = server.strip() or None
+
+    def item(ident: str) -> dict:
+        data: dict = {"id": ident}
+        if remove:
+            data["remove"] = True
+        if tools is not None:
+            data["tools"] = [t.strip() for t in tools.split(",") if t.strip()]
+        return data
+
+    raw: dict = {
+        "skills": [
+            {
+                "id": s,
+                **({"remove": True} if remove else {}),
+                **({"slots": slot_map} if slot_map else {}),
+            }
+            for s in skills
+        ],
+        "mcp": [item(i) for i in mcp],
+        "config_mcp": [item(i) for i in config_mcp],
+        "connectors": [
+            {**item(i), **({"search": search} if search is not None else {})}
+            for i in connectors
+        ],
+    }
+    return GrantRequest.from_json(raw)
+
+
+def _confirm_and_apply(console: Console, service, plan, *, yes: bool, dry_run: bool):
+    _print_plan(console, plan)
+    if dry_run:
+        console.print("[dim]Dry run: nothing changed.[/dim]")
+        return None
+    if plan.is_empty():
+        console.print("[dim]Nothing to change.[/dim]")
+        return None
+    if not yes and not click.confirm("Apply this change?", default=True):
+        console.print("[dim]Cancelled.[/dim]")
+        return None
+    return service.apply(plan, actor=CLI_ACTOR)
+
+
 @click.group("agents")
 def agent() -> None:
     """Manage persistent agents — create, inspect, chat, bind channels."""
@@ -107,20 +265,53 @@ def list_agents() -> None:
 @click.option("--name", "-n", required=True, help="Agent name")
 @click.option("--template", "-t", default=None, help="Template ID to use")
 @click.option("--type", "agent_type", default="monitor_operative", help="Agent type")
-def create_agent(name: str, template: str | None, agent_type: str) -> None:
-    """Create a new persistent agent."""
+@click.option("--instruction", "-i", default=None, help="What the agent works on")
+@click.option("--model", default=None, help="Model for the agent")
+@click.option("--skill", "skills", multiple=True, help="Skill ID to assign")
+@click.option("--mcp", "mcp", multiple=True, help="Managed MCP server ID to grant")
+@click.option(
+    "--config-mcp", "config_mcp", multiple=True, help="[tools.mcp] server to grant"
+)
+@click.option("--connector", "connectors", multiple=True, help="Connector to grant")
+@click.option("--dry-run", is_flag=True, help="Show the change without making it")
+def create_agent(
+    name: str,
+    template: str | None,
+    agent_type: str,
+    instruction: str | None,
+    model: str | None,
+    skills: tuple[str, ...],
+    mcp: tuple[str, ...],
+    config_mcp: tuple[str, ...],
+    connectors: tuple[str, ...],
+    dry_run: bool,
+) -> None:
+    """Create a persistent agent, with the access it is granted."""
     console = Console(stderr=True)
+    config = {
+        k: v for k, v in {"instruction": instruction, "model": model}.items() if v
+    }
     try:
-        mgr = _get_manager()
-        if template:
-            result = mgr.create_from_template(template, name)
-        else:
-            result = mgr.create_agent(name=name, agent_type=agent_type)
-        console.print(
-            f"[green]Created agent:[/green] {result['id']} ({result['name']})"
+        service = _get_service()
+        plan = service.plan_create(
+            name=name,
+            agent_type=agent_type,
+            config=config,
+            template_id=template,
+            grants=_grant_request(
+                skills=skills, mcp=mcp, config_mcp=config_mcp, connectors=connectors
+            ),
         )
+        result = _confirm_and_apply(console, service, plan, yes=True, dry_run=dry_run)
+    except click.UsageError:
+        raise
     except Exception as exc:
-        console.print(f"[red]Error: {exc}[/red]")
+        _service_failed(console, exc)
+        return
+    if result is not None:
+        console.print(
+            f"[green]Created agent:[/green] {result['id']} ({escape(result['name'])})"
+        )
 
 
 @agent.command("info")
@@ -203,15 +394,187 @@ def resume(agent_id: str) -> None:
 
 @agent.command("delete")
 @click.argument("agent_id")
-def delete(agent_id: str) -> None:
-    """Archive (soft-delete) an agent."""
+@click.option("--yes", "-y", is_flag=True, help="Do not ask for confirmation")
+@click.option("--dry-run", is_flag=True, help="Show what archiving changes")
+def delete(agent_id: str, yes: bool, dry_run: bool) -> None:
+    """Archive an agent: its schedule stops and its grants stop giving access."""
     console = Console(stderr=True)
     try:
-        mgr = _get_manager()
-        mgr.delete_agent(agent_id)
-        console.print(f"[dim]Archived agent {agent_id}[/dim]")
+        service = _get_service()
+        agent_row = service.resolve(agent_id)
+        plan = service.plan_archive(
+            agent_row["id"], expected_revision=agent_row["revision"]
+        )
+        result = _confirm_and_apply(console, service, plan, yes=yes, dry_run=dry_run)
     except Exception as exc:
-        console.print(f"[red]Error: {exc}[/red]")
+        _service_failed(console, exc)
+        return
+    if result is not None:
+        console.print(f"[dim]Archived agent {result['id']}[/dim]")
+
+
+@agent.command("access")
+@click.argument("agent_id")
+def access(agent_id: str) -> None:
+    """Show what an agent may use: skills, MCP servers and connectors."""
+    console = Console(stderr=True)
+    try:
+        service = _get_service()
+        agent_row = service.resolve(agent_id)
+        described = service.describe(agent_row["id"])
+    except Exception as exc:
+        _service_failed(console, exc)
+        return
+    grants = described["grants"]
+    console.print(
+        f"[bold]{escape(agent_row['name'])}[/bold] ({agent_row['id']}),"
+        f" revision {agent_row['revision']}"
+    )
+    table = Table(title="Access")
+    table.add_column("Kind", style="yellow")
+    table.add_column("ID", style="cyan")
+    table.add_column("Active")
+    table.add_column("Details")
+
+    def tools_of(grant: dict) -> str:
+        selected = grant.get("tool_selection")
+        if selected is None:
+            return "all tools"
+        return ", ".join(selected) if selected else "no tools"
+
+    for g in grants["skills"]:
+        slots = ", ".join(f"{k}={v}" for k, v in (g.get("slots") or {}).items())
+        table.add_row("skill", g["skill_id"], str(g["active"]), slots)
+    for g in grants["mcp"]:
+        table.add_row("mcp", g["server_id"], str(g["active"]), tools_of(g))
+    for g in grants["config_mcp"]:
+        table.add_row("config mcp", g["server_name"], str(g["active"]), tools_of(g))
+    for g in grants["connectors"]:
+        details = tools_of(g) + (", search" if g.get("search") else "")
+        table.add_row("connector", g["connector_id"], str(g["active"]), details)
+    if table.row_count:
+        console.print(table)
+    else:
+        console.print("[dim]No access granted.[/dim]")
+
+
+@agent.command("grant")
+@click.argument("agent_id")
+@click.option("--skill", "skills", multiple=True, help="Skill ID to assign")
+@click.option("--mcp", "mcp", multiple=True, help="Managed MCP server ID")
+@click.option("--config-mcp", "config_mcp", multiple=True, help="[tools.mcp] server")
+@click.option("--connector", "connectors", multiple=True, help="Connector ID")
+@click.option("--tools", default=None, help="Comma-separated tool subset (one grant)")
+@click.option("--slot", "slots", multiple=True, help="SLOT=SERVER_ID (one skill)")
+@click.option(
+    "--search/--no-search", default=None, help="Connector search (one connector)"
+)
+@click.option("--yes", "-y", is_flag=True, help="Do not ask for confirmation")
+@click.option("--dry-run", is_flag=True, help="Show the change without making it")
+def grant(
+    agent_id: str,
+    skills: tuple[str, ...],
+    mcp: tuple[str, ...],
+    config_mcp: tuple[str, ...],
+    connectors: tuple[str, ...],
+    tools: str | None,
+    slots: tuple[str, ...],
+    search: bool | None,
+    yes: bool,
+    dry_run: bool,
+) -> None:
+    """Grant an agent skills, MCP servers or connectors (or change a grant)."""
+    _change_grants(
+        agent_id,
+        _grant_request(
+            skills=skills,
+            mcp=mcp,
+            config_mcp=config_mcp,
+            connectors=connectors,
+            tools=tools,
+            slots=slots,
+            search=search,
+        ),
+        yes=yes,
+        dry_run=dry_run,
+    )
+
+
+@agent.command("revoke")
+@click.argument("agent_id")
+@click.option("--skill", "skills", multiple=True, help="Skill ID to unassign")
+@click.option("--mcp", "mcp", multiple=True, help="Managed MCP server ID")
+@click.option("--config-mcp", "config_mcp", multiple=True, help="[tools.mcp] server")
+@click.option("--connector", "connectors", multiple=True, help="Connector ID")
+@click.option("--yes", "-y", is_flag=True, help="Do not ask for confirmation")
+@click.option("--dry-run", is_flag=True, help="Show the change without making it")
+def revoke(
+    agent_id: str,
+    skills: tuple[str, ...],
+    mcp: tuple[str, ...],
+    config_mcp: tuple[str, ...],
+    connectors: tuple[str, ...],
+    yes: bool,
+    dry_run: bool,
+) -> None:
+    """Take skills, MCP servers or connectors away from an agent."""
+    _change_grants(
+        agent_id,
+        _grant_request(
+            skills=skills,
+            mcp=mcp,
+            config_mcp=config_mcp,
+            connectors=connectors,
+            remove=True,
+        ),
+        yes=yes,
+        dry_run=dry_run,
+    )
+
+
+def _change_grants(agent_id: str, grants, *, yes: bool, dry_run: bool) -> None:
+    console = Console(stderr=True)
+    if grants.is_empty():
+        raise click.UsageError(
+            "Name at least one --skill, --mcp, --config-mcp or --connector"
+        )
+    try:
+        service = _get_service()
+        agent_row = service.resolve(agent_id)
+        plan = service.plan_update(
+            agent_row["id"], expected_revision=agent_row["revision"], grants=grants
+        )
+        result = _confirm_and_apply(console, service, plan, yes=yes, dry_run=dry_run)
+    except Exception as exc:
+        _service_failed(console, exc)
+        return
+    if result is not None:
+        console.print(
+            f"[green]Updated access of {escape(result['name'])}[/green]"
+            f" (revision {result['revision']})"
+        )
+
+
+@agent.command("ungranted")
+def ungranted() -> None:
+    """List live agents that have no skill, MCP or connector access."""
+    console = Console(stderr=True)
+    try:
+        rows = _get_manager().agents_without_grants()
+    except Exception as exc:
+        _service_failed(console, exc)
+        return
+    if not rows:
+        console.print("[dim]Every live agent has at least one grant.[/dim]")
+        return
+    table = Table(title="Agents without access")
+    table.add_column("ID", style="cyan", no_wrap=True)
+    table.add_column("Name", style="green")
+    table.add_column("Type", style="yellow")
+    for row in rows:
+        table.add_row(row["id"], row["name"], row["agent_type"])
+    console.print(table)
+    console.print("[dim]Grant access with: alp agents grant AGENT --mcp ...[/dim]")
 
 
 @agent.command("bind")
@@ -461,26 +824,28 @@ def launch():
         "schedule_value": schedule_value,
         "max_total_tokens": max_total_tokens,
     }
-    manager = _get_manager()
-    if template:
-        # Pass the instruction as an override so create_from_template can
-        # expand the template's {instruction} placeholder into system_prompt.
-        agent_data = manager.create_from_template(
-            template["id"],
-            name=name,
-            overrides={"instruction": instruction},
-        )
-        agent_config = agent_data.get("config", {})
-        agent_config.update(config)
-        manager.update_agent(agent_data["id"], config=agent_config)
-        agent_data = manager.get_agent(agent_data["id"])
-    else:
-        agent_type = click.prompt("Agent type", default="monitor_operative")
-        config["instruction"] = instruction
-        agent_data = manager.create_agent(
-            name=name, agent_type=agent_type, config=config
-        )
+    config["instruction"] = instruction
+    console = Console(stderr=True)
+    try:
+        service = _get_service()
+        if template:
+            plan = service.plan_create(
+                name=name, config=config, template_id=template["id"]
+            )
+        else:
+            agent_type = click.prompt("Agent type", default="monitor_operative")
+            plan = service.plan_create(name=name, agent_type=agent_type, config=config)
+        agent_data = service.apply(plan, actor=CLI_ACTOR)
+    except Exception as exc:
+        _service_failed(console, exc)
+        return
+    for warning in plan.warnings:
+        console.print(f"[yellow]![/yellow] {escape(warning)}")
     click.echo(f'\nAgent "{agent_data["name"]}" created (ID: {agent_data["id"]})')
+    click.echo(
+        "It has no skills, MCP servers or connectors yet: "
+        f"alp agents grant {agent_data['id']} --help"
+    )
 
 
 @agent.command("start")
@@ -803,8 +1168,13 @@ def watch(agent_id):
 @click.argument("agent_id")
 def recover(agent_id):
     """Recover an agent from its last checkpoint."""
+    from alp.agents.grants import AgentStoreError
+
     manager = _get_manager()
-    checkpoint = manager.recover_agent(agent_id)
+    try:
+        checkpoint = manager.recover_agent(agent_id)
+    except AgentStoreError as exc:
+        raise click.ClickException(exc.message) from None
     if checkpoint:
         click.echo(f"Recovered from checkpoint {checkpoint['tick_id']}")
     else:
@@ -828,12 +1198,12 @@ def errors():
 @click.argument("agent_id")
 @click.argument("message")
 @click.option(
-    "--yes/--no-yes",
+    "--yes",
     "auto_approve",
-    default=True,
-    help="Auto-approve tool execution that would otherwise need confirmation. "
-    "Default: on (suits non-interactive CLI use). Pass --no-yes to require a "
-    "TTY prompt for tools whose ToolSpec sets requires_confirmation=True.",
+    is_flag=True,
+    help="Approve every tool call that needs approval (commands, writes, sends) "
+    "without asking. Each one is still recorded in the audit log. Without it, "
+    "a terminal asks for each one; without a terminal they do not run.",
 )
 def ask(agent_id, message, auto_approve):
     """Ask an agent a question (immediate response)."""
@@ -846,20 +1216,17 @@ def ask(agent_id, message, auto_approve):
     if executor is None:
         click.echo("Executor not available", err=True)
         raise SystemExit(1)
-    # Wire a confirmation callback so the agent's own ToolExecutor can actually
-    # run tools whose ToolSpec sets requires_confirmation=True (e.g. shell_exec,
-    # git_*). `executor` is the AgentExecutor; the callback is read in
-    # _invoke_agent and propagated to the constructed agent via agent_kwargs.
-    if auto_approve:
-        executor._confirm_callback = lambda _prompt: True
-    else:
-        executor._confirm_callback = lambda prompt: click.confirm(
-            f"\n{prompt}", default=False
-        )
+    # The tick runs as a child of this terminal run: guarded calls ask on
+    # the TTY, or are approved up front by an explicit --yes (and audited).
+    from alp.cli._approvals import cli_run
+    from alp.core.run_context import use_run
+
+    run = cli_run(console=console, auto_approve=auto_approve, agent_id=agent_id)
     # Run the tick with a live trace rather than blocking in silence — the
     # message we just queued is consumed as this tick's input, so the user
     # sees the agent's searches/tool calls instead of an apparent hang.
-    _run_tick_with_live_trace(executor, agent_id, console)
+    with use_run(run):
+        _run_tick_with_live_trace(executor, agent_id, console)
     msgs = manager.list_messages(agent_id)
     # list_messages returns newest-first, so responses[0] is this tick's reply.
     responses = [m for m in msgs if m["direction"] == "agent_to_user"]

@@ -8,9 +8,11 @@ import {
   saveCloudKey,
   saveToolCredentials,
 } from '@/lib/api';
+import { operatorRefusal } from '@/lib/operator-access';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
+import { OperatorRefusalText } from '@/components/operator/OperatorNotice';
 
 /** Sent when a key is saved or removed, so every view of its status refreshes. */
 export const CLOUD_KEY_STATUS_CHANGED = 'alp-cloud-key-status-changed';
@@ -222,7 +224,9 @@ export function ApiKeyInput({
   const [value, setValue] = useState('');
   const [saved, setSaved] = useState(false);
   const [hasKey, setHasKey] = useState(false);
-  const [error, setError] = useState('');
+  // A sentence, or the operator sign-in line: a tool's server-side key needs
+  // the operator session (the desktop keychain does not).
+  const [error, setError] = useState<ReactNode>('');
   const [confirmRemove, setConfirmRemove] = useState(false);
   const desktopKeyStorage = isTauri();
   const serverToolStorage = !desktopKeyStorage && !!toolName;
@@ -272,7 +276,10 @@ export function ApiKeyInput({
       announceSaved();
       onChange?.(true);
     } catch (e: any) {
-      setError(e?.message || t('Couldn’t save the {1} key. Check the key and try again.', { 1: label }));
+      const refusal = operatorRefusal(e);
+      setError(refusal
+        ? <OperatorRefusalText refusal={refusal} />
+        : e?.message || t('Couldn’t save the {1} key. Check the key and try again.', { 1: label }));
     }
   };
 
@@ -291,7 +298,10 @@ export function ApiKeyInput({
       announceSaved();
       onChange?.(false);
     } catch (e: any) {
-      setError(e?.message || t('Couldn’t remove the {1} key. Try again.', { 1: label }));
+      const refusal = operatorRefusal(e);
+      setError(refusal
+        ? <OperatorRefusalText refusal={refusal} />
+        : e?.message || t('Couldn’t remove the {1} key. Try again.', { 1: label }));
     }
   };
 

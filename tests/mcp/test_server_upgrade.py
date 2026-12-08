@@ -83,6 +83,36 @@ class TestAutoDiscovery:
             call("browser_screenshot", allowed_dirs=["/sandbox"]),
         ]
 
+    def test_control_tools_are_never_served(self):
+        from alp.core.registry import ToolRegistry
+        from alp.tools.skill_manage import SkillManageTool
+
+        class _Served(ThinkTool):
+            @property
+            def spec(self):
+                spec = super().spec
+                spec.name = "registered_extra"
+                return spec
+
+        served = _Served()
+        with (
+            patch.object(
+                ToolRegistry, "keys", return_value=["skill_manage", "registered_extra"]
+            ),
+            patch.object(
+                ToolRegistry,
+                "create",
+                side_effect=lambda key, **_: (
+                    SkillManageTool() if key == "skill_manage" else served
+                ),
+            ),
+        ):
+            tools = MCPServer._auto_discover_tools()
+
+        names = {tool.spec.name for tool in tools}
+        assert "registered_extra" in names
+        assert "skill_manage" not in names
+
     def test_auto_discover_creates_server(self):
         """MCPServer() with no tools arg should auto-discover."""
         server = MCPServer()

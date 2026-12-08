@@ -19,6 +19,7 @@ class TestSkillBenchmarkConfigDefaults:
         assert cfg.agent == "native_react"
         assert cfg.seeds == [42, 43, 44]
         assert cfg.max_samples is None
+        assert cfg.active_skills == "*"
         assert "shell_exec" in cfg.tools
         assert "web_search" in cfg.tools
 
@@ -115,12 +116,14 @@ class TestBuildBackendForCondition:
         runner = self._make_runner(tmp_path)
         kw = runner._backend_kwargs_for_condition("no_skills")
         assert kw["skills_enabled"] is False
+        assert kw["active_skills"] == ""
         assert kw["overlay_dir"] is None
 
     def test_skills_on_kwargs(self, tmp_path: Path):
         runner = self._make_runner(tmp_path)
         kw = runner._backend_kwargs_for_condition("skills_on")
         assert kw["skills_enabled"] is True
+        assert kw["active_skills"] == "*"
         # skills_on uses an empty/missing overlay dir so no overlays load
         assert kw["overlay_dir"] is not None
         assert "skills_on_empty_overlays" in str(kw["overlay_dir"])
@@ -129,13 +132,149 @@ class TestBuildBackendForCondition:
         runner = self._make_runner(tmp_path)
         kw = runner._backend_kwargs_for_condition("skills_optimized_dspy")
         assert kw["skills_enabled"] is True
+        assert kw["active_skills"] == "*"
         assert kw["overlay_dir"] == tmp_path / "dspy"
 
     def test_skills_optimized_gepa_kwargs(self, tmp_path: Path):
         runner = self._make_runner(tmp_path)
         kw = runner._backend_kwargs_for_condition("skills_optimized_gepa")
         assert kw["skills_enabled"] is True
+        assert kw["active_skills"] == "*"
         assert kw["overlay_dir"] == tmp_path / "gepa"
+
+
+class _HealthyEngine:
+    def health(self) -> bool:
+        return True
+
+    def list_models(self) -> list[str]:
+        return ["model"]
+
+
+@pytest.fixture
+def offline_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """An ALP home with one local skill package, and a SystemBuilder that
+    builds without an engine, tools, memory or background services."""
+    from types import SimpleNamespace
+
+    from alp.core.config import load_config
+    from alp.skills.packages import SkillPackageService
+    from alp.system.builder import SystemBuilder
+
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "config.toml").write_text("[agent_manager]\nenabled = false\n")
+    monkeypatch.setenv("ALP_HOME", str(home))
+    load_config.cache_clear()
+    service = SkillPackageService.from_config(load_config())
+    assert service.create_local("bench-notes", "Bench notes", "Take notes.").ok
+    load_config.cache_clear()
+
+    monkeypatch.setattr(
+        SystemBuilder,
+        "_resolve_engine",
+        lambda self, config: (_HealthyEngine(), "fake"),
+    )
+    for name, value in {
+        "_resolve_memory": None,
+        "_resolve_channel": None,
+        "_resolve_tools": [],
+        "_setup_sandbox": None,
+        "_setup_scheduler": (None, None),
+        "_setup_workflow": None,
+        "_setup_sessions": None,
+    }.items():
+        monkeypatch.setattr(SystemBuilder, name, lambda self, *a, _v=value, **k: _v)
+    monkeypatch.setattr(
+        SystemBuilder, "_setup_learning_orchestrator", staticmethod(lambda c: None)
+    )
+    monkeypatch.setattr(
+        "alp.security.setup_security",
+        lambda config, engine, bus: SimpleNamespace(
+            engine=engine, capability_policy=None, rate_limiter=None, audit_logger=None
+        ),
+    )
+    monkeypatch.setattr("alp.speech._discovery.get_speech_backend", lambda config: None)
+    return home
+
+
+class TestSkillConditionsSeeInstalledPackages:
+    """Regression: chat loads only ``[skills] active`` (empty by default),
+    so every skill condition of ``alp bench skills`` ran without skills."""
+
+    def _runner(self, tmp_path: Path, **overrides: Any):
+        from alp.evals.skill_benchmark import (
+            SkillBenchmarkConfig,
+            SkillBenchmarkRunner,
+        )
+
+        cfg = SkillBenchmarkConfig(
+            tools=[],
+            seeds=[42],
+            output_dir=tmp_path / "out",
+            overlay_dir_dspy=tmp_path / "dspy",
+            overlay_dir_gepa=tmp_path / "gepa",
+            **overrides,
+        )
+        return SkillBenchmarkRunner(cfg)
+
+    def test_skill_conditions_load_installed_packages(
+        self, offline_home: Path, tmp_path: Path
+    ) -> None:
+        from alp.core.config import load_config
+        from alp.skills.overlay import SkillOverlay, write_overlay
+
+        write_overlay(
+            SkillOverlay(
+                skill_name="bench-notes",
+                optimizer="dspy",
+                optimized_at="2026-12-08T00:00:00Z",
+                trace_count=20,
+                description="Optimized bench notes",
+            ),
+            tmp_path / "dspy",
+        )
+        runner = self._runner(tmp_path)
+
+        assert (
+            runner._build_backend_for_condition("no_skills")._system.skill_manager
+            is None
+        )
+
+        skills_on = runner._build_backend_for_condition("skills_on")._system
+        names = skills_on.skill_manager.skill_names()
+        assert "bench-notes" in names
+        assert "email-draft" in names  # built-in packages are installed too
+        assert skills_on.skill_manager.resolve("bench-notes").description == (
+            "Bench notes"
+        )
+        assert any(t.spec.name == "skill_bench-notes" for t in skills_on.tools)
+
+        dspy = runner._build_backend_for_condition("skills_optimized_dspy")._system
+        assert dspy.skill_manager.resolve("bench-notes").description == (
+            "Optimized bench notes"
+        )
+
+        # The overrides stay on each backend's copy of the config.
+        assert load_config().skills.active == ""
+        assert load_config().skills.enabled is True
+
+    def test_active_skills_narrows_the_selection(
+        self, offline_home: Path, tmp_path: Path
+    ) -> None:
+        runner = self._runner(tmp_path, active_skills="local:bench-notes")
+        system = runner._build_backend_for_condition("skills_on")._system
+        assert system.skill_manager.skill_names() == ["bench-notes"]
+
+    def test_backend_keeps_the_configured_selection_by_default(
+        self, offline_home: Path
+    ) -> None:
+        from alp.evals.backends.alp_agent import ALPAgentBackend
+
+        backend = ALPAgentBackend(engine_key="fake", tools=[])
+        assert backend._system.skill_manager.skill_names() == []
+        backend = ALPAgentBackend(engine_key="fake", tools=[], active_skills="*")
+        assert "bench-notes" in backend._system.skill_manager.skill_names()
 
 
 class TestRunCondition:

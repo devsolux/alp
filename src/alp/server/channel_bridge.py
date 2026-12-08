@@ -206,12 +206,19 @@ class ChannelBridge:
             name = state.get("name", agent_id)
             status = state.get("status", "unknown")
             return f"Agent '{name}': {status}"
-        if action_lower == "pause":
-            self._agent_manager.pause_agent(agent_id)
-            return f"Agent '{agent_id}' paused."
-        if action_lower == "resume":
-            self._agent_manager.resume_agent(agent_id)
-            return f"Agent '{agent_id}' resumed."
+        if action_lower in {"pause", "resume"}:
+            from alp.agents.grants import AgentStoreError
+
+            change = (
+                self._agent_manager.pause_agent
+                if action_lower == "pause"
+                else self._agent_manager.resume_agent
+            )
+            try:
+                change(agent_id)
+            except AgentStoreError as exc:
+                return f"Agent '{agent_id}': {exc.message}"
+            return f"Agent '{agent_id}' {action_lower}d."
         # Treat as a message to the agent
         result = self._agent_manager.send_message(agent_id, action)
         return str(result) if result else f"Message sent to agent '{agent_id}'."

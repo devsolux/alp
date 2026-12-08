@@ -48,6 +48,7 @@ name = "alp-desktop"
 version = "1.0.0"
 dependencies = [
  "dispatch2",
+ "getrandom 0.4.3",
  "keyring",
  "objc2",
  "objc2-app-kit",

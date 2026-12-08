@@ -53,7 +53,9 @@ class SkillBenchmarkConfig:
     output_dir: Path = field(
         default_factory=lambda: get_config_dir() / "results" / "skill-benchmark"
     )
-    skills_dir: Path = field(default_factory=lambda: get_config_dir() / "skills")
+    # The skill packages the skill conditions load, in ``[skills] active``
+    # syntax: every installed package without problems by default.
+    active_skills: str = "*"
     overlay_dir_dspy: Path = field(
         default_factory=lambda: get_config_dir() / "learning" / "skills-dspy"
     )
@@ -97,6 +99,10 @@ class SkillBenchmarkRunner:
     - skills_optimized_dspy:   enabled, overlay_dir = config.overlay_dir_dspy
     - skills_optimized_gepa:   enabled, overlay_dir = config.overlay_dir_gepa
 
+    The skill conditions load the packages ``config.active_skills`` selects
+    (every installed package without problems by default), whatever
+    ``[skills] active`` in the user's config says.
+
     Per-seed runs share the same backend instantiation but pass a fresh
     seed to the EvalRunner.
     """
@@ -126,21 +132,26 @@ class SkillBenchmarkRunner:
         if condition == "no_skills":
             return {
                 "skills_enabled": False,
+                "active_skills": "",
                 "overlay_dir": None,
             }
+        active = self._config.active_skills
         if condition == "skills_on":
             return {
                 "skills_enabled": True,
+                "active_skills": active,
                 "overlay_dir": self._empty_overlay_dir,
             }
         if condition == "skills_optimized_dspy":
             return {
                 "skills_enabled": True,
+                "active_skills": active,
                 "overlay_dir": self._config.overlay_dir_dspy,
             }
         if condition == "skills_optimized_gepa":
             return {
                 "skills_enabled": True,
+                "active_skills": active,
                 "overlay_dir": self._config.overlay_dir_gepa,
             }
         raise ValueError(
@@ -164,6 +175,7 @@ class SkillBenchmarkRunner:
             telemetry=False,
             model=self._config.model,
             skills_enabled=kw["skills_enabled"],
+            active_skills=kw["active_skills"],
             overlay_dir=kw["overlay_dir"],
         )
 

@@ -18,9 +18,11 @@ from alp.mcp.policy import McpPolicy  # noqa: E402
 from alp.mcp.runtime import ConfigServer, McpRuntime  # noqa: E402
 from alp.mcp.secrets import McpSecretStore  # noqa: E402
 from alp.mcp.specs import ServerSecrets, build_spec  # noqa: E402
+from alp.server.operator import OPERATOR_HEADER, OperatorAuthority  # noqa: E402
 
 FAKE_SERVER = str(Path(__file__).resolve().parents[1] / "mcp" / "fake_mcp_server.py")
 SECRET = "sup3r-secret-value"
+OPERATOR_BOOTSTRAP = "mcp-routes-operator-bootstrap-0123456789"
 
 
 class Api:
@@ -57,8 +59,18 @@ class Api:
             mcp_runtime=self.runtime,
             bind_host="127.0.0.1",
             api_key=api_key,
+            operator_authority=OperatorAuthority(
+                bootstrap=OPERATOR_BOOTSTRAP, local=True
+            ),
         )
         self.client = TestClient(self.app, base_url="http://127.0.0.1")
+        token, _ = self.app.state.operator_authority.exchange(OPERATOR_BOOTSTRAP)
+        # Catalog changes and agent grants need the operator session.
+        self.operator = TestClient(
+            self.app,
+            base_url="http://127.0.0.1",
+            headers={OPERATOR_HEADER: token},
+        )
         self.secrets_path = tmp_path / "secrets.json"
 
     def stdio(self, name="Local", **extra) -> dict:
@@ -75,7 +87,7 @@ class Api:
         }
 
     def create(self, body: dict) -> dict:
-        response = self.client.post("/v1/mcp/servers", json=body)
+        response = self.operator.post("/v1/mcp/servers", json=body)
         assert response.status_code == 201, response.text
         assert SECRET not in response.text
         return response.json()
@@ -167,7 +179,7 @@ def test_url_query_is_stored_as_a_secret_and_kept_when_masked(api):
     assert api.store.get(row["secret_ref"]).query == f"api_key={SECRET}&mode=fast"
 
     def put(url: str):
-        return api.client.put(f"/v1/mcp/servers/{sid}", json={"server": body(url)})
+        return api.operator.put(f"/v1/mcp/servers/{sid}", json={"server": body(url)})
 
     # Sent back unchanged, the masked URL keeps every saved value.
     unchanged = put(server["url"])
@@ -192,7 +204,7 @@ def test_url_query_is_stored_as_a_secret_and_kept_when_masked(api):
 
 
 def test_new_server_cannot_use_a_masked_query_value(api):
-    response = api.client.post(
+    response = api.operator.post(
         "/v1/mcp/servers",
         json={
             "transport": "streamable_http",
@@ -250,7 +262,7 @@ def test_new_server_cannot_use_a_masked_query_value(api):
     ],
 )
 def test_validation_errors_name_the_field(api, body, status, code, field):
-    response = api.client.post("/v1/mcp/servers", json=body)
+    response = api.operator.post("/v1/mcp/servers", json=body)
     assert response.status_code == status, response.text
     assert _detail(response)["code"] == code
     assert _detail(response)["field"] == field
@@ -258,13 +270,13 @@ def test_validation_errors_name_the_field(api, body, status, code, field):
 
 def test_unknown_keys_and_transports_are_rejected(api):
     assert (
-        api.client.post(
+        api.operator.post(
             "/v1/mcp/servers", json={**api.stdio(), "shell": True}
         ).status_code
         == 422
     )
     assert (
-        api.client.post(
+        api.operator.post(
             "/v1/mcp/servers",
             json={"transport": "sse", "name": "x", "url": "https://a"},
         ).status_code
@@ -274,7 +286,7 @@ def test_unknown_keys_and_transports_are_rejected(api):
 
 def test_duplicate_names_conflict(api):
     api.create(api.stdio("Same"))
-    response = api.client.post("/v1/mcp/servers", json=api.stdio("same"))
+    response = api.operator.post("/v1/mcp/servers", json=api.stdio("same"))
     assert response.status_code == 409
     assert _detail(response)["code"] == "name_taken"
 
@@ -304,7 +316,7 @@ def test_edit_keeps_replaces_and_clears_secrets(api):
         }
         if revision is not None:
             body["expected_revision"] = revision
-        return api.client.put(f"/v1/mcp/servers/{sid}", json=body)
+        return api.operator.put(f"/v1/mcp/servers/{sid}", json=body)
 
     kept = put({"action": "keep"})
     assert kept.status_code == 200, kept.text
@@ -342,7 +354,7 @@ def test_edit_env_value_kept_when_omitted(api):
             ],
         }
     }
-    response = api.client.put(f"/v1/mcp/servers/{server['id']}", json=body)
+    response = api.operator.put(f"/v1/mcp/servers/{server['id']}", json=body)
     assert response.status_code == 200, response.text
     ref = api.manager.get_mcp_server(server["id"])["secret_ref"]
     assert api.store.get(ref).env == {
@@ -353,27 +365,29 @@ def test_edit_env_value_kept_when_omitted(api):
 
 def test_patch_rename_and_activation(api):
     server = api.create(api.stdio())
-    renamed = api.client.patch(f"/v1/mcp/servers/{server['id']}", json={"name": "New"})
+    renamed = api.operator.patch(
+        f"/v1/mcp/servers/{server['id']}", json={"name": "New"}
+    )
     assert renamed.json()["name"] == "New"
     assert renamed.json()["revision"] == server["revision"]
-    off = api.client.patch(f"/v1/mcp/servers/{server['id']}", json={"active": False})
+    off = api.operator.patch(f"/v1/mcp/servers/{server['id']}", json={"active": False})
     assert off.json()["active"] is False
     assert off.json()["status"]["state"] == "inactive"
-    on = api.client.patch(f"/v1/mcp/servers/{server['id']}", json={"active": True})
+    on = api.operator.patch(f"/v1/mcp/servers/{server['id']}", json={"active": True})
     assert on.json()["status"]["state"] == "unchecked"
 
 
 def test_delete_reports_affected_agents_and_removes_secret(api):
     server = api.create(api.stdio())
     agent = api.manager.create_agent("A", "simple")
-    api.client.put(
+    api.operator.put(
         f"/v1/managed-agents/{agent['id']}/mcp-servers/{server['id']}", json={}
     )
     ref = api.manager.get_mcp_server(server["id"])["secret_ref"]
-    response = api.client.delete(f"/v1/mcp/servers/{server['id']}")
+    response = api.operator.delete(f"/v1/mcp/servers/{server['id']}")
     assert response.status_code == 200
     assert response.json()["detached_agents"] == [
-        {"id": agent["id"], "name": "A", "active": True, "implicit": False}
+        {"id": agent["id"], "name": "A", "active": True}
     ]
     assert api.store.get(ref).is_empty()
     assert api.client.get(f"/v1/mcp/servers/{server['id']}").status_code == 404
@@ -414,6 +428,25 @@ def test_failed_test_reports_code_without_raw_output(api):
     assert report["error_code"] == "process_exited"
 
 
+def test_config_servers_list_the_agents_granted_them(api, builtin_agent_types):
+    granted = api.manager.create_agent("Writer", "monitor_operative", {})
+    api.manager.create_agent("Other", "monitor_operative", {})
+    with api.manager.transaction() as conn:
+        conn.execute(
+            "INSERT INTO agent_config_mcp_grants "
+            "(agent_id, server_name, active, created_at, updated_at) "
+            "VALUES (?, 'from config', 0, 0, 0)",
+            (granted["id"],),
+        )
+    listing = api.client.get("/v1/mcp/servers").json()["servers"]
+    config = next(s for s in listing if s["source"] == "config")
+    assert config["agents"] == [
+        {"id": granted["id"], "name": "Writer", "active": False}
+    ]
+    one = api.client.get("/v1/mcp/servers/config-1").json()
+    assert one["agents"] == config["agents"]
+
+
 def test_config_servers_are_read_only_but_testable(api):
     listing = api.client.get("/v1/mcp/servers").json()["servers"]
     config = next(s for s in listing if s["source"] == "config")
@@ -421,7 +454,7 @@ def test_config_servers_are_read_only_but_testable(api):
     assert config["args"] is None  # arguments may hold credentials
     assert config["arg_count"] == 2
     for method in ("put", "patch", "delete"):
-        response = getattr(api.client, method)(
+        response = getattr(api.operator, method)(
             "/v1/mcp/servers/config-1",
             **({"json": {"server": api.stdio()}} if method == "put" else {})
             | ({"json": {"active": False}} if method == "patch" else {}),
@@ -435,10 +468,10 @@ def test_config_servers_are_read_only_but_testable(api):
 def test_restricted_policy_blocks_commands_and_private_hosts(tmp_path):
     api = Api(tmp_path, McpPolicy("restricted"))
     try:
-        stdio = api.client.post("/v1/mcp/servers", json=api.stdio())
+        stdio = api.operator.post("/v1/mcp/servers", json=api.stdio())
         assert stdio.status_code == 403
         assert _detail(stdio)["code"] == "stdio_unavailable"
-        private = api.client.post(
+        private = api.operator.post(
             "/v1/mcp/servers",
             json={
                 "transport": "streamable_http",
@@ -447,7 +480,7 @@ def test_restricted_policy_blocks_commands_and_private_hosts(tmp_path):
             },
         )
         assert _detail(private)["code"] == "destination_not_allowed"
-        plain = api.client.post(
+        plain = api.operator.post(
             "/v1/mcp/servers",
             json={
                 "transport": "streamable_http",
@@ -465,7 +498,7 @@ def test_restricted_policy_blocks_commands_and_private_hosts(tmp_path):
 def test_management_off(tmp_path):
     api = Api(tmp_path, McpPolicy("off"))
     try:
-        response = api.client.post("/v1/mcp/servers", json=api.stdio())
+        response = api.operator.post("/v1/mcp/servers", json=api.stdio())
         assert response.status_code == 403
         assert _detail(response)["code"] == "management_disabled"
     finally:
@@ -480,6 +513,82 @@ def test_api_key_protects_the_routes(tmp_path):
         assert ok.status_code == 200
     finally:
         api.close()
+
+
+def _catalog_changes(api, server_id):
+    """Every catalog route that changes what a granted agent can run."""
+    return [
+        ("POST", "/v1/mcp/servers", api.stdio("Other")),
+        ("POST", f"/v1/mcp/servers/{server_id}/update", {"version": "1.2.0"}),
+        ("PATCH", f"/v1/mcp/servers/{server_id}", {"active": False}),
+        ("PUT", f"/v1/mcp/servers/{server_id}", {"server": api.stdio("Edited")}),
+        ("DELETE", f"/v1/mcp/servers/{server_id}", None),
+    ]
+
+
+def _send(client, method, path, payload):
+    kwargs = {"json": payload} if payload is not None else {}
+    return client.request(method, path, **kwargs)
+
+
+def _catalog(api):
+    return [
+        (row["id"], row["name"], row["revision"], row["active"])
+        for row in api.manager.list_mcp_servers()
+    ]
+
+
+def test_catalog_changes_need_the_operator_session(api, registry):
+    _package_server(api)
+    other = OperatorAuthority(bootstrap="o" * 40, local=True)
+    token, _ = other.exchange("o" * 40)
+    refused_clients = (
+        api.client,
+        TestClient(
+            api.app, base_url="http://127.0.0.1", headers={OPERATOR_HEADER: "forged"}
+        ),
+        # A session another server issued is not this server's operator.
+        TestClient(
+            api.app, base_url="http://127.0.0.1", headers={OPERATOR_HEADER: token}
+        ),
+    )
+    before = _catalog(api)
+    for method, path, payload in _catalog_changes(api, "mem"):
+        for client in refused_clients:
+            response = _send(client, method, path, payload)
+            assert response.status_code == 401, (method, path, response.text)
+            assert "operator session" in response.json()["detail"]
+    assert _catalog(api) == before
+
+    for method, path, payload in _catalog_changes(api, "mem"):
+        if method == "PUT":
+            revision = api.manager.get_mcp_server("mem")["revision"]
+            payload = {"server": api.stdio("Edited"), "expected_revision": revision}
+        response = _send(api.operator, method, path, payload)
+        assert response.status_code in (200, 201), (method, path, response.text)
+    assert [row["name"] for row in api.manager.list_mcp_servers()] == ["Other"]
+
+
+def test_catalog_changes_are_refused_without_an_operator_authority(api):
+    server = api.create(api.stdio())
+    api.app.state.operator_authority = OperatorAuthority(bootstrap=None, local=True)
+    for method, path, payload in _catalog_changes(api, server["id"]):
+        response = _send(api.operator, method, path, payload)
+        assert response.status_code == 403, (method, path, response.text)
+        assert "not available" in response.json()["detail"]
+    assert [row["id"] for row in api.manager.list_mcp_servers()] == [server["id"]]
+
+
+def test_tests_refreshes_and_update_checks_need_no_operator_session(api, registry):
+    server = api.create(api.stdio())
+    draft = api.client.post("/v1/mcp/servers/test", json={"server": api.stdio()})
+    assert draft.status_code == 200, draft.text
+    tested = api.client.post(f"/v1/mcp/servers/{server['id']}/test")
+    assert tested.status_code == 200, tested.text
+    refreshed = api.client.post(f"/v1/mcp/servers/{server['id']}/refresh")
+    assert refreshed.status_code == 200, refreshed.text
+    checked = api.client.post("/v1/mcp/updates/check")
+    assert checked.status_code == 200, checked.text
 
 
 # ── Attachments ───────────────────────────────────────────────────
@@ -498,11 +607,11 @@ def test_attach_select_tools_and_detach(api):
     other = api.manager.create_agent("B", "simple")
     base = f"/v1/managed-agents/{agent['id']}/mcp-servers/{server['id']}"
 
-    created = api.client.put(base, json={})
+    created = api.operator.put(base, json={})
     assert created.status_code == 201
     assert created.json()["active"] is True
     assert created.json()["tools_mode"] == "all"
-    assert api.client.put(base, json={}).status_code == 200
+    assert api.operator.put(base, json={}).status_code == 200
 
     api.client.post(f"/v1/mcp/servers/{server['id']}/refresh")
     view = _attachments(api, agent["id"])
@@ -511,14 +620,14 @@ def test_attach_select_tools_and_detach(api):
     assert [t["name"] for t in attachment["tools"] if t["granted"]] == ["echo"]
     assert [c["source"] for c in view["config_servers"]] == ["config"]
 
-    empty = api.client.put(
+    empty = api.operator.put(
         base, json={"tools": {"mode": "selected", "names": []}}
     ).json()
     assert empty["tools_mode"] == "selected"
     assert empty["selected_tools"] == []
     assert empty["effective_state"] == "no_tools"
 
-    gone = api.client.put(
+    gone = api.operator.put(
         base, json={"tools": {"mode": "selected", "names": ["gone"]}}
     ).json()
     assert {t["name"]: t["available"] for t in gone["tools"]} == {
@@ -526,60 +635,68 @@ def test_attach_select_tools_and_detach(api):
         "gone": False,
     }
 
-    inactive = api.client.put(base, json={"active": False}).json()
+    inactive = api.operator.put(base, json={"active": False}).json()
     assert inactive["effective_state"] == "attachment_inactive"
 
-    api.client.put(
+    api.operator.put(
         f"/v1/managed-agents/{other['id']}/mcp-servers/{server['id']}", json={}
     )
-    shared = api.client.put(base, json={"active": True}).json()
-    assert shared["shared_with"] == [
-        {"id": other["id"], "name": "B", "active": True, "implicit": False}
-    ]
-    assert shared["implicit"] is False
+    shared = api.operator.put(base, json={"active": True}).json()
+    assert shared["shared_with"] == [{"id": other["id"], "name": "B", "active": True}]
 
-    # Removing the agent's own row restores the default: on, every tool.
-    assert api.client.delete(base).status_code == 200
-    assert api.client.delete(base).status_code == 404
-    [default] = _attachments(api, agent["id"])["attachments"]
-    assert default["server_id"] == server["id"]
-    assert default["implicit"] is True
-    assert default["active"] is True
-    assert default["tools_mode"] == "all"
+    # Detaching revokes the grant; the other agent keeps its own.
+    assert api.operator.delete(base).status_code == 200
+    assert api.operator.delete(base).status_code == 404
+    view = _attachments(api, agent["id"])
+    assert view["attachments"] == []
+    assert [a["server_id"] for a in view["available_servers"]] == [server["id"]]
     assert len(_attachments(api, other["id"])["attachments"]) == 1
 
 
-def test_every_server_is_listed_for_an_agent_without_rows(api):
+def test_an_agent_without_grants_has_no_attachments(api):
     first = api.create(api.stdio("First"))
     second = api.create(api.stdio("Second"))
     agent = api.manager.create_agent("A", "simple")
     other = api.manager.create_agent("B", "simple")
     view = _attachments(api, agent["id"])
-    assert {a["server_id"] for a in view["attachments"]} == {first["id"], second["id"]}
-    assert all(a["implicit"] and a["active"] for a in view["attachments"])
-    # Turning a server off for one agent leaves it on for the others.
-    api.client.put(
-        f"/v1/managed-agents/{other['id']}/mcp-servers/{first['id']}",
-        json={"active": False},
+    assert view["attachments"] == []
+    assert {a["server_id"] for a in view["available_servers"]} == {
+        first["id"],
+        second["id"],
+    }
+    # A grant to one agent gives the other nothing.
+    api.operator.put(
+        f"/v1/managed-agents/{other['id']}/mcp-servers/{first['id']}", json={}
     )
-    shared = {
-        a["server_id"]: a["shared_with"]
-        for a in _attachments(api, agent["id"])["attachments"]
-    }
-    assert shared[first["id"]] == []
-    assert shared[second["id"]] == [
-        {"id": other["id"], "name": "B", "active": True, "implicit": True}
-    ]
-    others = {
-        a["server_id"]: (a["active"], a["implicit"])
-        for a in _attachments(api, other["id"])["attachments"]
-    }
-    assert others == {first["id"]: (False, False), second["id"]: (True, True)}
+    assert _attachments(api, agent["id"])["attachments"] == []
+    others = _attachments(api, other["id"])
+    assert [a["server_id"] for a in others["attachments"]] == [first["id"]]
+    assert [a["server_id"] for a in others["available_servers"]] == [second["id"]]
+
+
+def test_detaching_from_one_agent_keeps_the_other_agents_access(api):
+    server = api.create(api.stdio())
+    a = api.manager.create_agent("A", "simple")
+    b = api.manager.create_agent("B", "simple")
+    for agent in (a, b):
+        api.operator.put(
+            f"/v1/managed-agents/{agent['id']}/mcp-servers/{server['id']}", json={}
+        )
+    response = api.operator.delete(
+        f"/v1/managed-agents/{a['id']}/mcp-servers/{server['id']}"
+    )
+    assert response.status_code == 200
+    assert api.manager.mcp_grant_state(a["id"], server["id"]) is None
+    assert api.manager.mcp_grant_state(b["id"], server["id"]) is not None
+    again = api.operator.delete(
+        f"/v1/managed-agents/{a['id']}/mcp-servers/{server['id']}"
+    )
+    assert again.status_code == 404
 
 
 def test_create_and_attach_in_one_request(api):
     agent = api.manager.create_agent("A", "simple")
-    response = api.client.post(
+    response = api.operator.post(
         f"/v1/managed-agents/{agent['id']}/mcp-servers",
         json={"server": api.stdio(), "tools": {"mode": "selected", "names": ["echo"]}},
     )
@@ -592,7 +709,7 @@ def test_create_and_attach_in_one_request(api):
 def test_create_and_attach_failure_leaves_no_server_or_secret(api):
     agent = api.manager.create_agent("A", "simple")
     api.manager.delete_agent(agent["id"])
-    response = api.client.post(
+    response = api.operator.post(
         f"/v1/managed-agents/{agent['id']}/mcp-servers", json={"server": api.stdio()}
     )
     assert response.status_code == 409
@@ -611,7 +728,7 @@ def test_create_and_attach_failure_leaves_no_server_or_secret(api):
 def test_effective_state_for_agent_limits(api, agent_type, config, state):
     server = api.create(api.stdio())
     agent = api.manager.create_agent("A", agent_type, config)
-    api.client.put(
+    api.operator.put(
         f"/v1/managed-agents/{agent['id']}/mcp-servers/{server['id']}", json={}
     )
     view = _attachments(api, agent["id"])
@@ -622,10 +739,10 @@ def test_effective_state_for_agent_limits(api, agent_type, config, state):
 def test_inactive_server_shows_on_attachment(api):
     server = api.create(api.stdio())
     agent = api.manager.create_agent("A", "simple")
-    api.client.put(
+    api.operator.put(
         f"/v1/managed-agents/{agent['id']}/mcp-servers/{server['id']}", json={}
     )
-    api.client.patch(f"/v1/mcp/servers/{server['id']}", json={"active": False})
+    api.operator.patch(f"/v1/mcp/servers/{server['id']}", json={"active": False})
     attachment = _attachments(api, agent["id"])["attachments"][0]
     assert attachment["effective_state"] == "server_inactive"
 
@@ -634,7 +751,7 @@ def test_archived_agents_cannot_attach(api):
     server = api.create(api.stdio())
     agent = api.manager.create_agent("A", "simple")
     api.manager.delete_agent(agent["id"])
-    response = api.client.put(
+    response = api.operator.put(
         f"/v1/managed-agents/{agent['id']}/mcp-servers/{server['id']}", json={}
     )
     assert response.status_code == 409
@@ -645,11 +762,42 @@ def test_archived_agents_cannot_attach(api):
 def test_unknown_agent_and_server(api):
     assert api.client.get("/v1/managed-agents/nope/mcp-servers").status_code == 404
     agent = api.manager.create_agent("A", "simple")
-    response = api.client.put(
+    response = api.operator.put(
         f"/v1/managed-agents/{agent['id']}/mcp-servers/nope", json={}
     )
     assert response.status_code == 404
     assert _detail(response)["code"] == "server_not_found"
+
+
+def test_grant_changes_need_the_operator_session(api):
+    server = api.create(api.stdio())
+    agent = api.manager.create_agent("A", "simple")
+    base = f"/v1/managed-agents/{agent['id']}/mcp-servers"
+    changes = [
+        ("POST", base, {"server": api.stdio("Other")}),
+        ("PUT", f"{base}/{server['id']}", {}),
+        ("DELETE", f"{base}/{server['id']}", None),
+        ("PUT", f"{base}/config/From config", {}),
+        ("DELETE", f"{base}/config/From config", None),
+    ]
+    forged = TestClient(
+        api.app, base_url="http://127.0.0.1", headers={OPERATOR_HEADER: "forged"}
+    )
+    for client in (api.client, forged):
+        for method, path, payload in changes:
+            kwargs = {"json": payload} if payload is not None else {}
+            response = client.request(method, path, **kwargs)
+            assert response.status_code == 401, (method, path)
+    assert api.manager.grants(agent["id"]).mcp == ()
+    assert api.manager.grants(agent["id"]).config_mcp == ()
+    assert len(api.manager.list_mcp_servers()) == 1
+    # Reading the grants needs only the API key.
+    assert api.client.get(base).status_code == 200
+    # The operator may grant and revoke.
+    for method, path, payload in changes:
+        kwargs = {"json": payload} if payload is not None else {}
+        response = api.operator.request(method, path, **kwargs)
+        assert response.status_code in (200, 201), (method, path, response.text)
 
 
 # ── Package updates ───────────────────────────────────────────────
@@ -727,7 +875,7 @@ def test_update_check_needs_management(tmp_path, registry):
 
 def test_update_pins_the_version_and_bumps_the_revision(api):
     _package_server(api, args=("-y", "@s/mem@1.0.0", "--flag"))
-    response = api.client.post(
+    response = api.operator.post(
         "/v1/mcp/servers/mem/update",
         json={"version": "1.2.0", "expected_revision": 1},
     )
@@ -762,7 +910,7 @@ def test_update_errors(api, server_id, body, status, code):
         transport="stdio",
         config={"command": "node", "args": ["server.js"]},
     )
-    response = api.client.post(f"/v1/mcp/servers/{server_id}/update", json=body)
+    response = api.operator.post(f"/v1/mcp/servers/{server_id}/update", json=body)
     assert response.status_code == status, response.text
     assert _detail(response)["code"] == code
     assert api.manager.get_mcp_server("mem")["revision"] == 1
@@ -770,7 +918,7 @@ def test_update_errors(api, server_id, body, status, code):
 
 def test_update_rejects_unknown_fields(api):
     _package_server(api)
-    response = api.client.post(
+    response = api.operator.post(
         "/v1/mcp/servers/mem/update", json={"version": "1.2.0", "args": ["x"]}
     )
     assert response.status_code == 422

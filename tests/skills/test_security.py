@@ -10,7 +10,6 @@ from alp.skills.security import (
     classify_trust_tier,
     has_dangerous_capabilities,
     unknown_capabilities,
-    validate_capabilities,
 )
 from alp.skills.types import SkillManifest
 
@@ -24,19 +23,6 @@ class TestTrustTiers:
 
     def test_workspace_tier(self):
         assert classify_trust_tier(is_workspace=True) == TrustTier.WORKSPACE
-
-
-class TestCapabilityValidation:
-    def test_valid_capabilities(self):
-        manifest = SkillManifest(name="test", required_capabilities=["network:fetch"])
-        allowed = {"network:fetch", "file:read"}
-        assert validate_capabilities(manifest, allowed) == []
-
-    def test_missing_capability(self):
-        manifest = SkillManifest(name="test", required_capabilities=["code:execute"])
-        allowed = {"network:fetch"}
-        violations = validate_capabilities(manifest, allowed)
-        assert "code:execute" in violations
 
 
 class TestKnownCapabilities:

@@ -4,7 +4,7 @@ The ALP app is the same interface in the desktop app and in the browser at the a
 serve` prints. It has three areas:
 
 - **Sidebar** (left). It shows the model in use and where it runs, then the main sections
-  (Chat, Agents, Connectors, Dashboard, Logs). Below those are your chats grouped by date,
+  (Chat, Agents, Teams, MCP Server, Connectors, Skills, Dashboard, Logs). Below those are your chats grouped by date,
   and at the bottom Get Started and Settings. Hide it with the panel button at its top. In a
   narrow window it starts hidden and floats over the chat. Get Started opens with ALP's
   version, what ALP is and links to the repository and the changelog, then whether the server
@@ -67,6 +67,25 @@ The progress screen shows each step. If a step fails, it says why in your langua
 **Try Again** (and **Download Ollama** when Ollama is missing) and keeps the full error under
 **Technical details**.
 
+## The operator session in the desktop app
+
+Approving a guarded action, such as a send, a connector or MCP write, or a shell or code
+run, takes an operator session. The desktop app is the operator of the server it starts:
+each time it starts `alp serve`, it creates a new random operator credential and gives it to
+that server only, in the `ALP_OPERATOR_TOKEN` environment variable. The app's main window
+exchanges the credential for an operator session. The credential stays in the app's memory.
+It is never written to disk, logs or settings, and a restart of the server replaces it.
+
+When the app is connected to a server it didn't start, such as an `alp serve` you started in
+a terminal, it has no credential to give. That server writes its own credential to
+`~/.alp/operator-token` (readable only by you) when it listens on a loopback address and
+`ALP_OPERATOR_TOKEN` isn't set. Sign in with that token in **Settings → Operator**.
+
+The app sends its credential only to its own server: the one whose scheme, host and port
+match the server the app started. If Settings points the app at another server, even another
+port on this computer, the app doesn't sign in on its own. See
+[Approvals](approvals.md#the-operator-session).
+
 ## Models in Settings
 
 ALP uses every model source at the same time: Ollama, each OpenAI-compatible server it finds
@@ -102,7 +121,10 @@ agents, the model picker and setup offer.
   asked), each with a switch. Long lists show the models that are on and the first few others,
   with a search and **Show More Models**. A cloud model sends your messages to that provider.
 
-Settings → Tools holds the Tavily key for the web search tool.
+Settings → Tools holds the Tavily key for the web search tool. In the desktop app it goes to
+the system keychain. In the browser the ALP server saves it, and saving or removing it needs
+the [operator session](approvals.md#what-needs-the-operator-session) (**Settings →
+Operator**); signed out, the field says so and links there.
 
 ## Embeddings, memory and voice in Settings
 
@@ -180,6 +202,61 @@ Russian or Arabic, press the keys in the same positions as on an English layout.
   is removed at once, and **Undo** in the notification brings it back.
 - **Scrolling:** you can keep typing while an answer streams. If you scroll up to read, the
   view stays put; **Jump to Latest** takes you back to the end.
+
+## Approvals in chat
+
+When a call in your chat needs your approval, the chat shows an approval card with the
+tool, its effect, the reason it asks, the arguments (redacted) and a countdown, with
+**Approve** and **Deny**. A change to an agent or a team also shows ALP's plan: a summary,
+what will change and any warnings. The **Approval Bell** lists the same requests, plans
+included. See [Approvals](approvals.md).
+
+## Agents
+
+Each managed agent has the tabs Interact, Overview, Skills, MCP Servers, Connectors,
+Messaging Channels, Tasks, Memory, Learning and Logs. An agent uses only the skills, MCP
+servers and connectors you grant it on those tabs
+([Grants](agents.md#grants-what-a-managed-agent-may-use)):
+
+- **Skills** assigns and unassigns installed skills, turns one on or off for the agent and
+  shows whether the agent has what the skill needs. For a skill with MCP slots, choose the
+  server each slot uses; a server the agent isn't granted is marked **(not granted)**, with
+  a reminder to grant it on the MCP Servers tab. Install and write skills on the **Skills**
+  page.
+- **MCP Servers** grants and revokes managed servers and the servers from `config.toml`,
+  and for each grant chooses **All permitted tools** (tools added later included) or
+  **Selected tools**. **New Server** creates a server and grants it to this agent only.
+- **Connectors** grants and revokes connected connectors, chooses their tools the same way
+  and whether the agent's connector search includes what the connector synced (**Search
+  its synced data**). **Let this agent use connectors** turns all of them off for the agent
+  and keeps the grants.
+
+Changes on these tabs wait until you choose **Review Changes**. ALP then checks them and
+shows its plan (what will change, and warnings), and nothing changes until you choose
+**Apply Changes**. Editing the instruction, switching the model and the connectors switch
+work the same way, and send only the setting you changed. If the agent was changed
+elsewhere in the meantime, for example in chat or another window, ALP loads the latest
+version and offers **Review Again** instead of overwriting it.
+
+**Archive Agent…** (in the agent's header and its list menu) shows what stops, then
+archives the agent: it stops running, its grants stop giving access, and its history stays
+on this computer. An archived agent leaves the list and can't be changed.
+
+**New Agent** works the same way: after the template and settings, **Review Agent…** shows
+the agent ALP would create, with its settings and any warnings, and nothing is created until
+you choose **Create Agent**. Cancelling the review keeps what you typed.
+
+A notice at the top of the Agents page lists the agents that have no skill, MCP server or
+connector at all, with a link to each. **Dismiss** hides it until that list of agents
+changes.
+
+## Teams
+
+The **Teams** page lists your teams with their status, lead, member count and schedule;
+**Show archived teams** adds the archived ones. Create a team, import one from a template,
+and open a team to see who takes part in a run (each agent's model and where it runs, its
+tools and the data it receives), run it, read its past runs and its change log. Every change
+shows its plan first, as on the Agents page. See [Teams](teams.md).
 
 ## Language, appearance and accessibility
 

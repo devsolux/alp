@@ -214,6 +214,8 @@ class MCPServer:
             from alp.core.registry import ToolRegistry
 
             known_names = {t.spec.name for t in tools}
+            from alp.tools._stubs import is_control_tool
+
             for key in ToolRegistry.keys():
                 if key not in known_names:
                     try:
@@ -229,7 +231,8 @@ class MCPServer:
                             else {}
                         )
                         tool = ToolRegistry.create(key, **kwargs)
-                        if isinstance(tool, BaseTool):
+                        # Operator control tools are never served over MCP.
+                        if isinstance(tool, BaseTool) and not is_control_tool(tool):
                             tools.append(tool)
                     except Exception as exc:
                         logger.warning("Failed to register user tool: %s", exc)

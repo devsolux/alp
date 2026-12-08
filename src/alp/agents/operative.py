@@ -56,8 +56,6 @@ class OperativeAgent(ToolUsingAgent):
         operator_id: str | None = None,
         session_store: Any | None = None,
         memory_backend: Any | None = None,
-        interactive: bool = False,
-        confirm_callback=None,
         prompt_builder: Any | None = None,
         **kwargs: Any,
     ) -> None:
@@ -69,8 +67,6 @@ class OperativeAgent(ToolUsingAgent):
             max_turns=max_turns,
             temperature=temperature,
             max_tokens=max_tokens,
-            interactive=interactive,
-            confirm_callback=confirm_callback,
             prompt_builder=prompt_builder,
             **kwargs,
         )

@@ -23,6 +23,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `GET /v1/models` names the engine that serves each model in a new `engine` field.
 - Desktop commands `get_server_hosts` and `set_server_host` read and write
   `[engine.<server>] host` in `~/.alp/config.toml` for the five OpenAI-compatible server types.
+- **The desktop app is the operator of the server it starts.** Each start of `alp serve`
+  gets a new operator credential (32 bytes of OS randomness) in `ALP_OPERATOR_TOKEN`, so the
+  server writes no `~/.alp/operator-token`. The desktop command `operator_bootstrap` returns
+  it to the main window, which exchanges it for an operator session. The credential is kept
+  in memory only. See [Using the app](docs/user-guide/app.md#the-operator-session-in-the-desktop-app).
 - **Settings → Embeddings.** Pick the Ollama embedding model (`[tools.storage] embedding_model`,
   default `nomic-embed-text`) from recommended and downloaded models, download it, and see how
   much of the knowledge index it has embedded. **Re-embed** brings passages embedded by another
@@ -39,16 +44,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   See [API server](docs/deployment/api-server.md).
 - Kokoro voices `ff_siwis`, `if_sara`, `im_nicola`, `ef_dora`, `em_alex`, `pf_dora`, `pm_alex`,
   `hf_alpha` and `hm_omega`, and the OpenAI voices `ash`, `coral` and `sage`.
-- **Agents use your connectors.** Every tool-using managed agent gets the live tools of every
-  connected connector, to read and change data in the service itself (create a reminder,
-  draft an email, update a spreadsheet, append to a note), plus `connectors_search` over
-  everything the connectors synced. Each tool says whether it only reads or changes data,
-  and requires the `tool:invoke` capability. No connector tool sends a message to other
-  people: agents create drafts. An agent's **Connectors** tab lists the tools and turns them
-  off for that agent (agent config `connector_tools = false`).
-- **Google agent tools.** Every connected Google source gives agents the live tools of its
-  Google Workspace MCP server, read from the server at most every 5 minutes and named
-  `gmail_*`, `gdrive_*`, `gcalendar_*`, `gtasks_*`, `gpeople_*`, `gchat_*`, `gdocs_*`,
+- **Agents use the connectors you grant them.** A managed agent granted a connected connector
+  gets its live tools, to read and change data in the service itself (create a reminder,
+  draft an email, update a spreadsheet, append to a note), and `connectors_search` over what
+  that connector synced unless the grant turns search off. Each tool says whether it only
+  reads or changes data, and requires the `tool:invoke` capability. No connector tool sends
+  a message to other people: agents create drafts. An agent's **Connectors** tab grants and
+  revokes connectors and picks their tools; **Let this agent use connectors** turns them all
+  off for that agent (agent config `connector_tools = false`) and keeps the grants.
+- **Google agent tools.** A connected Google source gives the agents granted it the live
+  tools of its Google Workspace MCP server, read from the server at most every 5 minutes
+  and named `gmail_*`, `gdrive_*`, `gcalendar_*`, `gtasks_*`, `gpeople_*`, `gchat_*`, `gdocs_*`,
   `gsheets_*` and `gslides_*`. Tools that send, reply to, forward or share are never offered,
   nor Gmail's `create_filter`.
 - **Google Chat connector.** Indexes the messages of your Chat spaces, group chats and direct
@@ -100,22 +106,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`find_tools` and `call_tool`.** When an agent's connector and MCP tools are more than
   `[tools] max_advertised_tools` (new, default 40), the model sees these two tools instead of
   each one: `find_tools` returns the best matches for keywords with their input schemas, and
-  `call_tool` runs one by name. `call_tool` requires every capability of the tools it can run.
+  `call_tool` runs one by name. `call_tool` requires `tool:invoke`; the tool it runs passes
+  the same capability, grant and approval checks as a direct call.
 - **MCP Server page.** A new sidebar item above Connectors manages external MCP servers:
   stdio programs (command and arguments, working directory, environment variables) and
   Streamable HTTP endpoints (URL, optional bearer token). Each server shows Active/Inactive,
   its health and tool count, and has Edit, Remove, Activate/Deactivate, **Test connection**
   (handshake and tool list, no tool call, nothing saved) and **Refresh tools**. Servers from
   `config.toml` are listed read-only.
-- **MCP Server tab on each managed agent**, before Connectors. Every active server gives
-  every tool-using agent all the tools its filters permit; the tab lists every server and
-  turns one off for this agent, picks a selection of its tools (an empty selection grants
-  none) or resets to that default, creates a server, and edits a shared server with the
-  affected agents shown. The agent's settings and the server's state are checked again
-  before every call. Their tools are named `mcp_<server id>_<tool>`, so two servers can
-  offer the same tool name. An archived agent uses no server and keeps its settings.
+- **MCP Servers tab on each managed agent**, before Connectors. An agent uses only the
+  servers granted to it. The tab grants and revokes managed servers and the servers from
+  `config.toml`, picks all of a granted server's permitted tools or a selection (an empty
+  selection grants none), turns a grant off for this agent, creates a server granted to this
+  agent only, and edits a shared server with the affected agents shown. The grant and the
+  server's state are checked again before every call. Managed servers' tools are named
+  `mcp_<server id>_<tool>`, so two servers can offer the same tool name. An archived agent
+  uses no server and keeps its grants.
 - `/v1/mcp/servers` (list, create, edit, rename/activate, delete, test, refresh, draft test),
-  `/v1/mcp/policy` and `/v1/managed-agents/{id}/mcp-servers` behind the usual API
+  `/v1/mcp/policy` and `/v1/managed-agents/{id}/mcp-servers` (with `PUT` and `DELETE
+  /config/{server_name}` for `config.toml` servers) behind the usual API
   authentication. Secrets are write-only (`keep` / `replace` / `clear`) and never returned.
 - `[tools.mcp] management` (`auto`, `local`, `restricted`, `off`) and `allowed_hosts`. On a
   server reachable from the network (`auto` with a non-loopback bind), the UI can't start
@@ -151,6 +160,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
     pinned packages once a day and logs major ones.
   - These lookups contact `registry.npmjs.org` and `pypi.org` with the package name only
     (see `docs/telemetry.md`).
+- **MCP directory search** (`[tools.mcp] directory_search`, off by default). The operator can
+  look up servers to add on mcpservers.org: `GET /v1/mcp/directory/search?query=` with an
+  operator session, or the `mcp_directory_search` tool in the operator's chats, where every
+  suggested search waits for approval and shows the destination and the exact term. ALP sends
+  only the term to `https://mcpservers.org/search` (5 second timeout, two requests at a time,
+  no redirect to another site) and reads at most five candidates from the page: name, listing,
+  publisher or GitHub repository, transport, authentication and access scope when stated, and
+  a short description, all marked unverified. Sponsored entries and off-site links are dropped,
+  and nothing is installed. Answers are cached for 15 minutes; a failed search names its
+  outcome (`no_match`, `unreadable`, `throttled`, `offline`, `disabled`, `invalid_query`) with
+  a link to the same search in the browser. The audit log records the outcome and result count,
+  never the term. See [Directory search](docs/user-guide/mcp-external-servers.md#directory-search).
 
 - **Google Tasks card** on the Connectors page. The connector existed but had no card.
 - MCP HTTP transport errors carry the code `rate_limited` for HTTP 429, so a caller can wait
@@ -158,17 +179,314 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `alp.connectors.oauth.SetupRequiredError`: a provider refused a request until the user
   changes their setup (an API to enable). Like `ReconnectRequiredError`, its message is shown
   unchanged.
+- **Skill packages.** Every skill has a package ID: `builtin:<name>`, `workspace:<name>`
+  (`./skills/<name>/` of the current project), `local:<name>` (`<skills_dir>/local/<name>/`)
+  or `imported:<source>/<name>` (`<skills_dir>/<source>/<name>/`). Kinds never shadow each
+  other. One service, `alp.skills.packages.SkillPackageService`, lists, installs, writes,
+  syncs, validates and removes packages for `alp skill`, `/v1/skills` and the `skill_manage`
+  chat tool. See [Skills](docs/user-guide/skills.md).
+  - Installs and edits are staged next to the package and renamed into place, so nothing
+    ever reads half a package; an interrupted write is cleaned up or rolled back the next
+    time ALP opens `skills_dir`.
+  - Each install writes its own record, `.source`: source, commit, digests of the upstream
+    and installed files, trust tier and translated tools. A `.source` or
+    `metadata.alp.source` shipped inside a package is ignored, and an imported package whose
+    files changed since the install is listed with a problem and not used.
+  - A package holds at most 256 files and 5 MiB, no file over 1 MiB, no symbolic links.
+  - Removing a package that a managed agent is assigned is refused. Built-in and workspace
+    packages cannot be removed, and only local packages can be edited.
+- `alp skill new <name> --description ... --body-file <file>` writes a local package, and
+  `alp skill validate <id, name or path>` checks one without using it.
+- `alp skill refresh [<source>]` downloads source catalogs and is the only skill command that
+  touches the network; `search`, `install` and `sync` read the cached catalog, and `install`
+  and `sync` take `--refresh`. A failed refresh keeps a usable cache and says it may be
+  stale.
+- `alp skill install <source>:<category>/<name>` picks a category when names repeat; the
+  install shows what it will copy and installs exactly that. `--replace` updates an
+  installed package. `--with-scripts` prints a warning before it copies `scripts/`; only the
+  CLI can import scripts.
+- `alp skill sync` shows its plan (new, updated, unchanged, invalid), asks, then applies that
+  plan package by package; `--dry-run` and `--yes` skip the question either way. A package
+  that changed since the plan fails on its own, and nothing is applied if the source's commit
+  moved.
+- `/v1/skills` routes over the package service: `GET /v1/skills`, `GET /v1/skills/{id}`,
+  `GET /v1/skills/sources`, `GET /v1/skills/catalog`, `POST /v1/skills/validate`,
+  `POST /v1/skills/install/preview` and `POST /v1/skills/sync/preview` read; `POST
+  /v1/skills/catalog/refresh`, `POST /v1/skills/install`, `POST /v1/skills/sync/apply`,
+  `POST /v1/skills/local`, `PUT /v1/skills/{id}` and `DELETE /v1/skills/{id}` need an
+  operator session. An edit carries the digest it read and is refused (`409`) if the package
+  changed. Errors answer `{"detail": {"code", "message", "details"}}`.
+- **Skills page** (`/skills`, in the sidebar after Connectors). It lists the installed skills
+  by source with their problems and the agents that use each, searches the catalogs saved on
+  this computer (only **Refresh Catalogs** downloads them), and installs a skill after showing
+  exactly what it copies (never its scripts). **New Skill** writes a local skill; local
+  skills can be edited, any skill checked for an update, and a skill no agent uses removed.
+  Browsing and searching work for everyone; installing, writing, editing and removing need
+  the operator session.
+
+- **Teams.** A team is a lead managed agent and the members it hands tasks to with a
+  `delegate` tool. Each membership names the member's tools (intersected with what the agent
+  is granted at the time; admin and control tools are never offered), a description, whether
+  it receives the lead's context, and optionally a team it leads, which it can delegate on to.
+  Runs share one deadline, delegation count, set of active slots and token budget across
+  every level; each delegation reserves tokens before it starts, and a run whose usage
+  can't be measured dispatches nothing more. A busy member answers `busy` at once. Members on
+  a cloud model need the team's `allow_remote_models`. In an interactive run members ask you
+  to approve guarded actions; in a background, API or scheduled run those actions are not
+  done and the run ends `review_needed`. Teams can run on a `cron` or `interval` schedule.
+  Runs of a stopped process are marked `interrupted` at the next start. Each finished run is
+  written to the audit log (IDs, status and counts, never the task). See
+  [Teams](docs/user-guide/teams.md).
+  - `alp team` creates, edits, runs, exports and imports teams: `list`, `show`, `create`,
+    `edit`, `member add|update|remove`, `pause`, `resume`, `archive`, `run`, `runs`,
+    `run-show`, `export`, `import` and `templates`. Every change shows its plan first.
+  - `/v1/teams`: lifecycle with `dry_run` plans and `expected_revision`, templates, import and
+    export, and runs (`stream: true` for server-sent events with approval cards, or a `202`
+    background run; `Idempotency-Key` makes retries return the same run). Each change is
+    logged with who made it. `delegation_start` and `delegation_end` carry the member's run
+    as `member_run_id`, which the member's own events, approval requests included, carry as
+    their `run_id`.
+  - The `team_manage` control tool in operator chats lists, plans and changes teams and starts
+    runs; the approval card shows each agent's model and provider, tools and the data it
+    receives, and a run happens inside the chat.
+  - Team templates (`format = "alp-team"`, `version = 1`) carry names and portable references
+    (`local:<skill>`, `mcp:<server>`, `connector:<id>`), never IDs or credentials. Importing
+    lists the agents, skills and services this install lacks and grants nothing. ALP ships a
+    **Marketing** template (lead, video producer, Instagram editor, n8n automation).
+  - `[teams]` sets the instance limits: `max_members`, `max_depth`, `max_delegations`,
+    `max_active_delegations`, `max_root_runs`, `run_timeout_seconds`, `run_token_budget`,
+    `delegation_token_reservation` and `schedule_poll_seconds`. A team's settings can only
+    lower them.
+  - **Teams page** in the web UI and the desktop app, next to Agents in the sidebar. It lists
+    teams with their status, lead, member count and schedule (archived ones on request),
+    creates and edits teams (members' tools picked from what each agent holds, remote models,
+    instructions, the six run limits, schedule), and pauses, resumes, exports and archives
+    them. Every change shows its plan first and offers **Review Again** after a conflict;
+    archiving says it is permanent. A team's page shows who takes part in a run, its
+    problems, its change log and removed members. **Run** streams the delegation tree, with
+    each approval card in the task of the member that asked, and **Stop**; **Run in Background** starts a `202` run and checks on it
+    while the page is open. Each start sends a new `Idempotency-Key`. Past runs show their
+    task, result, reason, budget, tree and trace IDs. **Import Template** maps each member to
+    an agent, links missing skills and services to the agent's tab and shows the plan. See
+    [Teams](docs/user-guide/teams.md).
+- Desktop command `save_text_file` saves a file the web UI made, such as an exported team,
+  where you choose in the system's Save dialog. The desktop webview ignores download links.
+
+- **Approvals for guarded tool calls.** Every tool call, made directly, through `call_tool`,
+  by a skill pipeline, a managed agent or a team member, passes one guarded path: rate limit,
+  the run's cancellation and deadline, its arguments, the outbound data check, the capability
+  policy, the agent's live grant, the taint check, then the call's effect. ALP decides the
+  effect (`read`, `write`, `send`, `admin` or `privileged`) from what the tool is; an MCP
+  server's annotations are shown but never trusted. A model's call waits for your approval
+  when it sends, changes ALP, runs code or commands, changes data through a connector or an
+  MCP server, or is marked as requiring confirmation. A run nobody can answer doesn't wait:
+  the call changes nothing and returns `approval_required`. See
+  [Approvals](docs/user-guide/approvals.md).
+  - Who can answer: the operator's chat in the web UI or the desktop app, a streamed
+    `/v1/chat/completions` or managed-agent message sent with an operator session, and
+    `alp ask`, `alp chat`, `alp agents ask` and `alp team run` on a terminal (`y`/`N`).
+    Schedules, non-streamed requests, the **Run** button and the Python SDK without an
+    approver can't.
+  - An approval covers exactly the arguments (by digest) and the tool as it was when the
+    card appeared. If the tool, the policy, the effect or the agent's grant changed in
+    between, the call ends `conflict` and doesn't run. A change to an agent or a team is
+    planned first, shown on the card, and applied only if planning it again gives the same
+    digest.
+  - A call waits up to `[security] approval_timeout_seconds` (300) and never past the run's
+    deadline; at most `[security] max_approval_waiters` (8) wait at once, and others answer
+    `busy`. Requests left open by a stopped server are cancelled at the next start, and one
+    that was running is marked `unknown`.
+  - `[security] trusted_read_tools` lists MCP tools (`mcp:<server>/<tool>`) that may run as
+    reads without asking.
+  - Every step of a request is written to the audit log with the request, tool, run and
+    actor, never the arguments. Decisions are kept in `~/.alp/approvals.db`.
+- **Approval cards.** The chat shows each request with the tool, its effect and service, the
+  reason, the redacted arguments, a countdown, **Approve** and **Deny**, then how the call
+  ended. A change to an agent or a team also shows the plan: a summary, what changes and the
+  warnings. The **Approval Bell** lists the same requests, plans included. Streams carry
+  `approval_required` and `approval_decision` events for their own run and the runs it
+  started.
+- **The operator session.** An API key no longer lets a client approve anything; the
+  operator session does. `POST /v1/operator/session` exchanges the operator credential for a
+  session (8 hours, sent in `X-ALP-Operator`), `GET` reports whether sessions and control
+  tools are available, and `DELETE` ends one. `alp serve` on a loopback address without
+  `ALP_OPERATOR_TOKEN` writes a new credential to `~/.alp/operator-token` (owner-only) at
+  each start, prints its path and deletes it on shutdown. **Settings → Operator** signs in
+  with it and shows the session, local mode and control tools.
+- `/v1/approvals`: `GET /pending`, `GET /{id}`, `GET /runs/{run_id}`, `POST /{id}/approve`
+  and `POST /{id}/deny`. A run's request is seen and decided only with the session of the
+  operator who started the run; deciding a request that isn't pending answers `409`.
+- **Control tools** (`[server] control_tools`, off by default). The operator's chat can
+  manage agents (`agent_manage`), their skills, MCP servers and connectors
+  (`agent_skill_manage`, `agent_mcp_manage`, `agent_connector_manage`), skills
+  (`skill_manage`) and teams (`team_manage`). They are offered only on a server bound to a
+  loopback address, and only to runs an operator session started, never to agents, team
+  members or runs another run started. Reads run directly; every change shows its plan and
+  asks.
+- **Explicit grants for managed agents.** An agent uses a connector, a managed MCP server, a
+  `[tools.mcp]` server (by name) or a skill only through a grant. A grant has an on/off
+  state and, for connectors and MCP servers, all permitted tools or a selection; a connector
+  grant also says whether `connectors_search` covers its data. Every change to an agent's
+  settings or grants gives it a new revision and a history entry (`agents.db` schema version
+  3), and a change prepared against an older revision is refused with `revision_conflict`.
+  See [Agents](docs/user-guide/agents.md#grants-what-a-managed-agent-may-use).
+  - `/v1/managed-agents`: `POST` takes `grants` and `dry_run`; `PATCH` takes `grants`,
+    `expected_revision` and `dry_run`; `POST /{id}/grants` changes grants alone;
+    `GET /{id}/access` shows the grants, revisions and skill readiness;
+    `GET /access/ungranted` lists live agents with no grant; `DELETE /{id}` archives with
+    `expected_revision` and `dry_run`. Every change returns its `plan` (diff, warnings and
+    the revision it applies to).
+  - `alp agents create` (with `--connector`, `--mcp`, `--config-mcp`, `--skill`), `access`,
+    `grant` (with `--tools`, `--slot`, `--search/--no-search`), `revoke`, `ungranted` and
+    `delete`. Changes show their plan; `--dry-run` stops there and `--yes` skips the
+    question.
+- **Reviewed agent edits in the web UI.** Editing an agent's instruction or model, the
+  connectors switch, grant changes and archiving show ALP's plan (what changes, warnings)
+  before anything changes; on the grant tabs that is **Review Changes**, then **Apply
+  Changes**. An edit sends only the setting that changed, with the revision you saw; if the
+  agent changed elsewhere, the dialog reloads it and offers **Review Again**.
+- **Skills tab on each managed agent.** It assigns and unassigns installed skills, turns one
+  on or off for the agent, shows whether the agent has what each skill needs, and binds a
+  skill's MCP slots to servers, warning when the chosen server isn't granted to the agent.
+- **Agents without access.** The Agents page lists, in a notice you can dismiss, the agents
+  that have no skill, MCP server or connector (`GET /v1/managed-agents/access/ungranted`).
+- `alp ask --yes` and `alp agents ask --yes` approve every guarded call of that command up
+  front and record each one.
 
 ### Changed
 
+- **The web UI and the desktop app start faster.** Chat and the app shell load first; every
+  other page (Agents, Teams, MCP Servers, Connectors, Skills, Dashboard, Logs, Settings, Get
+  Started) loads the first time you open it. The first screen now downloads about a third
+  less JavaScript, and the charts library loads only with the Dashboard. The service worker
+  still caches every page, so the web UI keeps working offline.
+
+- **New Agent shows its plan before it creates the agent.** The wizard's last button is now
+  **Review Agent…**: ALP checks the new agent and shows its settings and warnings, and
+  nothing is created until you choose **Create Agent**. Cancelling the review keeps what you
+  typed.
+- **Breaking:** managed agents use only what they are granted. Until now every tool-using
+  agent got the tools of every connected connector, every active managed MCP server and
+  every `[tools.mcp]` server, with `connectors_search` over everything synced. After the
+  upgrade an agent has none of these until you grant them. Upgrade: list the agents to
+  re-grant with `alp agents ungranted` (or `GET /v1/managed-agents/access/ungranted`; it
+  lists only agents with no grant at all, so check the others with `alp agents access
+  AGENT`), then grant what each one used: `alp agents grant AGENT --connector <id> --mcp
+  <server id> --config-mcp <name> --skill <id>`, or `POST /v1/managed-agents/{id}/grants`
+  with an operator session and `{"grants": {"connectors": [{"id": "<id>"}], "mcp": [{"id": "<server id>"}],
+  "config_mcp": [{"id": "<name>"}], "skills": [{"id": "<id>"}]}}`, or the agent's
+  Connectors, MCP Servers and Skills tabs. A connector must be connected before it can be
+  granted.
+- **Breaking:** guarded calls are no longer approved for you. The server, the desktop app and
+  managed-agent streams approved every tool marked as requiring confirmation, and `alp ask`
+  and `alp agents ask` did too (`alp agents ask --no-yes` turned prompts on). Now a call that
+  needs approval asks the operator or doesn't run ([Approvals](docs/user-guide/approvals.md)).
+  Upgrade: sign in under **Settings → Operator** to approve from chat; on the CLI answer the
+  prompt, or pass `--yes` to `alp ask` or `alp agents ask` to approve a command's calls up
+  front. `--no-yes` is gone.
+- `[security] enforce_tool_confirmation` now has an effect: while it is on (the default), a
+  model's call to a tool marked as requiring confirmation, such as `git_commit`, asks first.
+  The loader used to accept it and nothing read it.
+- **Breaking (HTTP API):** `PATCH /v1/managed-agents/{id}` merges `config` instead of
+  replacing it: named fields change, `null` clears a field that can be cleared, and the
+  others stay. Creating or editing an agent with an unknown `config` field answers `422
+  unknown_config_field`, and a change with a stale `expected_revision` answers `409
+  revision_conflict`; errors are `{"detail": {"code", "message", ...}}`. Upgrade: send only
+  the fields you change, and `null` for one you want removed.
+- **Breaking (HTTP API):** creating and changing managed agents and teams needs the operator
+  session, as approvals and `/v1/skills` changes already do. An API key alone could grant an
+  agent MCP servers and connectors. These requests now answer `401` without an
+  `X-ALP-Operator` session (`403` on a server that offers no operator sessions) and change
+  nothing:
+  - `POST /v1/managed-agents`, `POST /v1/templates/{id}/instantiate`,
+    `PATCH /v1/managed-agents/{id}`, `POST /v1/managed-agents/{id}/grants` and
+    `DELETE /v1/managed-agents/{id}`;
+  - `POST /v1/managed-agents/{id}/mcp-servers`, and `PUT` and `DELETE` on
+    `/v1/managed-agents/{id}/mcp-servers/{server_id}` and `.../mcp-servers/config/{name}`;
+  - `POST /v1/teams`, `POST /v1/teams/import` with `"dry_run": false`,
+    `PATCH /v1/teams/{id}`, `POST /v1/teams/{id}/status` and `DELETE /v1/teams/{id}`.
+
+  A `dry_run` of any of them, every read, runs, messages, tasks, pause and resume still need
+  only the API key. The agent's and team's revision log now names the operator
+  (`operator:<id>`) instead of `api`. The **Agents** and **Teams** pages say when you aren't
+  signed in, and a refused **Apply** links to **Settings → Operator**. Upgrade: sign in under
+  **Settings → Operator** (the desktop app does it for you). A script exchanges the operator
+  credential at `POST /v1/operator/session` and sends the returned session in the
+  `X-ALP-Operator` header; on the server, `alp agents` and `alp team` need no session. See
+  [Approvals](docs/user-guide/approvals.md#what-needs-the-operator-session).
+- **Breaking (HTTP API):** changing the MCP server catalog, an agent's messaging channels or a
+  tool's keys needs the operator session too. With the API key alone, `PUT
+  /v1/mcp/servers/{id}` could rewrite the command or URL of a server already granted to an
+  agent, and a channel binding or a saved key changes who reaches an agent and on whose
+  account its tools run. These requests now answer `401` without an `X-ALP-Operator` session
+  (`403` on a server that offers no operator sessions) and change nothing:
+  - `POST /v1/mcp/servers`, `PUT`, `PATCH` and `DELETE /v1/mcp/servers/{id}` and
+    `POST /v1/mcp/servers/{id}/update`;
+  - `POST /v1/managed-agents/{id}/channels` and
+    `DELETE /v1/managed-agents/{id}/channels/{binding_id}`;
+  - `POST /v1/tools/{tool}/credentials` and `DELETE /v1/tools/{tool}/credentials/{key}`.
+
+  Reads, `POST /v1/mcp/servers/test`, `POST /v1/mcp/servers/{id}/test`, `.../refresh` and
+  `POST /v1/mcp/updates/check` still need only the API key: they save no settings. The **MCP
+  Server** page says when you aren't signed in and turns its changes off on a server without
+  operator sessions; a refused save, channel connection or tool key links to **Settings →
+  Operator**. Upgrade: sign in under **Settings → Operator**; a script sends the session from
+  `POST /v1/operator/session` in the `X-ALP-Operator` header with these requests. See
+  [Approvals](docs/user-guide/approvals.md#what-needs-the-operator-session).
+- **Breaking (Python API):** agents and `ToolExecutor` no longer take `interactive` or
+  `confirm_callback`. Approvals come from the active run's approver. Upgrade: run the agent
+  inside `use_run(RunContext(..., approver=...))`, for example with a `PromptApprover` (see
+  [Approvals](docs/user-guide/approvals.md#in-python)). `AgentManager.update_agent` changes
+  only runtime state and raises `TypeError` for `name`, `agent_type` or `config`; change
+  those through `alp.agents.service.AgentService` (`plan_update`, then `apply`).
+- **Breaking (Python API):** `CallToolTool.execute()` refuses to run anything; the tool
+  executor resolves `call_tool` to the tool it names and checks that tool. Upgrade: run
+  `call_tool` through a `ToolExecutor`.
+- **Breaking (web UI):** **Delete** on a managed agent is now **Archive Agent…**, and it shows
+  what stops before it archives. It did the same (archive) before. Upgrade: nothing to do.
+- **Breaking:** `[skills] active` selects the skills chat (`alp ask` and chats on `alp serve`)
+  uses by package ID, and defaults to `""`, which selects none. `"*"` selects every installed
+  package without problems. Chat also skips a selected package whose required tools or
+  connectors it lacks, one that requires an MCP slot, and packages that share a name.
+  Managed agents keep using their own assignments. Upgrade: run `alp skill list` and set
+  `active` to the IDs you want, for example
+  `alp config set skills.active "builtin:email-draft,local:my-skill"`, or to `"*"`.
+- **Breaking:** skills placed directly in `skills_dir` (`<skills_dir>/<name>.toml`,
+  `<skills_dir>/<name>/`) and the old `<skills_dir>/discovered/` folder are no longer
+  loaded, and packages imported by an earlier version have no valid install record, so they
+  are listed with a problem. Upgrade: move each skill you wrote to
+  `<skills_dir>/local/<name>/` (a flat `<name>.toml` becomes
+  `<skills_dir>/local/<name>/skill.toml`); for each imported skill, run
+  `alp skill remove imported:<source>/<name>` and install it again with
+  `alp skill refresh` and `alp skill install <source>:<name>`.
+- **Breaking:** the `skill_manage` chat tool has the actions `list`, `info`, `search`,
+  `validate`, `refresh`, `install`, `sync_preview`, `sync_apply`, `create`, `update` and
+  `remove`, and takes package IDs. `load` is now `info` and `delete` is `remove`; `create`
+  writes a local `SKILL.md` package and takes no steps. It is offered only in chats started
+  with an operator session; its reads are `read` effects and every change an `admin` effect
+  that waits for approval. It never imports scripts or confirms dangerous capabilities.
+  Upgrade: nothing to do unless you call the tool directly; use the new action names.
+- **Breaking:** `alp skill` commands take a package ID, or a name that only one package
+  has. `alp skill update` is replaced by `alp skill refresh`; `install --url` is replaced by a
+  `[[skills.sources]]` entry with `source = "github"` and `url` (its source ID is
+  `github-<repository name>`); `install --force` is replaced by `--replace`; `sync`
+  updates changed packages itself, so its `--force` and `--tag` are gone.
+  `alp skill discover` saves each pattern as a local
+  package instead of writing `~/.alp/skills/discovered/`. Upgrade: run `alp skill refresh`
+  before the first `search`, `install` or `sync`, and update scripts that call the removed
+  options.
+- **Breaking (HTTP API):** `GET /v1/skills` answers `{skills, active, skipped,
+  active_setting, enabled}` with full package records instead of names, and the placeholder
+  `POST /v1/skills` and `DELETE /v1/skills/{name}` (which changed nothing) are replaced by
+  the routes listed under Added. Upgrade: send package IDs and an operator session.
 - The default `timezone` of `[digest]` and `[proactive]`, and the one `alp init` writes, is
   `Europe/Berlin` (was `America/Los_Angeles`). Set it to your own zone if you rely on the
   default.
 - **Breaking:** Apple connectors (Notes, Calendar, Contacts, Health, Music, Reminders, Mail,
   iCloud Drive), iMessage and Hacker News connect only when you connect them. They used to
-  count as connected as soon as their data was on the Mac, which would now give every agent
-  their tools, writing ones included, and added them to the morning digest. **Connect** on
-  the card, or `alp connect <id>`, turns one on and says what to fix when ALP can't read it
+  count as connected as soon as their data was on the Mac, so their tools, writing ones
+  included, could be granted to agents, and they were added to the morning digest.
+  **Connect** on the card, or `alp connect <id>`, turns one on and says what to fix when ALP can't read it
   (Full Disk Access, an app that isn't installed, no data found); **Disconnect** turns it off
   and deletes what ALP indexed. `alp deep-research-setup` turns on the Mac apps you agree to
   ingest. Upgrade: click **Connect** (or run `alp connect <id>`) on each of these you want to
@@ -340,16 +658,44 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Removed
 
+- **Breaking (HTTP API):** `GET /v1/agents`, `POST /v1/agents`, `DELETE /v1/agents/{id}` and
+  `POST /v1/agents/{id}/message`, which spawned and messaged short-lived agents. Upgrade: use
+  managed agents (`/v1/managed-agents`) or teams.
+- **Breaking:** the `agent_spawn`, `agent_send`, `agent_list` and `agent_kill` tools
+  (`alp.tools.agent_tools`). Upgrade: remove them from agents' tool lists and `[tools]
+  enabled`; manage agents with `alp agents`, the Agents page or the operator's control tools.
+- `alp.server.stream_bridge`. Streams carry run events through `alp.server.runs`.
 - **Breaking:** the `[skills]` keys `index_repo`, `index_dir` and `sandbox_dangerous`. Nothing
   read them: skills come from `[[skills.sources]]`, and the check for dangerous capabilities
   always runs. The skill index module (`alp.skills.index`) and the `indexed` trust tier, which
   only that index could grant, are gone too. Upgrade: delete the three keys from
   `config.toml` (ALP warns about keys it doesn't know).
+- **Breaking:** the `[skills]` keys `auto_discover`, `auto_sync`, `nudge_interval` and
+  `max_depth`, the `[[skills.sources]]` key `auto_update`, and the data-boundary scan's
+  `skills-auto-sync-enabled` finding. Nothing read them: skills change only when you install,
+  sync, write or remove them. Upgrade: delete the keys from `config.toml`.
+- **Breaking (Python API):** skill APIs that nothing in ALP called, or whose options did
+  nothing:
+  - `alp.skills.discover_skills`, `to_skill_manifests`, and `SkillManager.discover()`,
+    `find_installed_paths()`, `remove()` and `discover_from_traces()`
+  - the `verify_signature`, `public_key` and `scan_for_injection` options of `load_skill`,
+    `SkillManifest.signature` and `SkillManifest.manifest_bytes()`
+  - `compute_capability_union`, `validate_capabilities` and
+    `SkillExecutor(allowed_capabilities=...)`
+  - the `capability_policy` argument of `SkillManager`
+
+  `SkillOptimizer.optimize()` takes the installed skill names instead of a `SkillManager`.
+  Upgrade: build a manager with `skill_manager_for(packages, bus, overlay_dir=...)` or
+  `SkillManager(bus, manifests, overlay_dir=...)`; list and remove packages with
+  `SkillPackageService.list()` and `.remove()`; find skills in traces with `alp skill
+  discover` or `SkillDiscovery`; pass `installed_skill_names(config)` to the optimizer; and
+  give the capability policy to the `ToolExecutor` that runs the skill tools, which checks a
+  skill's declared capabilities and every tool it calls.
 - `GET /v1/memory/config`. Upgrade: read the memory context settings from `GET /v1/settings`
   and the backend from `GET /v1/memory/stats`, which answers `503` with the cause when memory
   can't start.
 - The executor's fallback that offered every MCP tool to an agent whose toolkit came up empty.
-  An agent now gets exactly the MCP tools its **MCP Server** tab allows.
+  An agent now gets exactly the MCP tools it is granted.
 - The tool specs the Google connectors listed but nothing implemented: `gmail_search_emails`,
   `gmail_get_thread`, `gmail_list_unread`, `gdrive_search_files`, `gdrive_get_document`,
   `gdrive_list_recent`, `calendar_get_events_today`, `calendar_search_events`,
@@ -379,6 +725,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   names that folder when it runs, so the agent can open the files its instructions link to.
 - `alp skill sync` says why it skipped a skill, not only when the skill needs
   `--yes-dangerous`.
+- `alp skill bench` runs its skill conditions with every installed skill package (or the
+  `active_skills` you set), not with whatever `[skills] active` selects, which could be
+  nothing. A run no longer changes the configuration other code in the same process reads.
+- `alp skill optimize` and `[learning.skills] auto_optimize` optimize only installed skills.
+  A skill name found in traces but not installed is reported as `not_installed`, and never
+  names an overlay file.
+- `alp skill discover` saves each skill it finds as a `local:` package, which `alp skill
+  list` shows and agents can be assigned.
+- `alp skill show-overlay` reads the overlay folder `[learning.skills] overlay_dir` names,
+  the one the optimizer writes to.
 - A Google source whose refresh token Google refuses now asks you to disconnect it and
   connect it again, like the other OAuth sources, instead of failing with "Google token
   refresh failed". Google Contacts no longer finishes an empty sync without a stored token.
@@ -490,8 +846,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `alp ask` never closed its MCP connections, and `alp chat` leaked them when tool discovery
   failed. Closing a stdio MCP server now also closes its output pipes.
 - An agent archived by setting its status (not only through delete) could still use its MCP
-  servers. An archived agent now uses none, and keeps its MCP settings for when you restore
-  it.
+  servers. An archived agent now uses no MCP server or connector, and keeps its grants.
 - Slack syncs failed silently. A failed `auth.test` let a sync go on with an empty workspace
   name, which re-keyed and duplicated every message; a refused token or channel list ended as
   a successful sync of 0 messages; and an HTTP error skipped a channel. Each now fails the
@@ -555,6 +910,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Security
 
+- The desktop webview gets one new permission, `allow-save-text-file`, for the
+  `save_text_file` command. The webview passes only a file name and the text: the person
+  picks the folder in the native Save dialog, which also asks before replacing a file, and
+  cancelling writes nothing. The command refuses a name with a path, a leading dot, control,
+  reserved or bidirectional characters, more than 120 characters or an extension other than
+  `.toml`, and text over 1 MiB. The webview still has no file system permission and no Save
+  dialog of its own.
+- **An API key can't approve.** Approving a guarded call takes an operator session, and a
+  run's request can be decided only by the operator who started the run. The launcher's
+  `ALP_OPERATOR_TOKEN` must be at least 24 characters and is removed from the server's
+  environment once read, so no shell tool or MCP server inherits it. After 10 wrong
+  credentials in a minute, exchanges are refused until the minute has passed.
+- Approvals are bound to the call's argument digest and the tool's revision (its name,
+  description, parameters, capabilities and server), and the capability policy, effect and
+  grant are checked again after the decision. An approved request is claimed once,
+  atomically, before it runs. ALP stores a redacted preview of the arguments and their
+  digest, never the arguments, and the audit log holds neither.
+- MCP tool calls count as writes and ask first whatever the server's `readOnlyHint` says.
+- Control tools are offered only on a loopback-bound server, to runs an operator session
+  started, and never to a run another run started. Called anywhere else, they refuse with
+  `control_disabled`.
+- The desktop app sends its operator credential only to its own server: when the web UI's
+  API base has the same scheme, host and port as the server the app started. Pointed at
+  another server, even another port on this computer, the app doesn't sign in on its own.
 - **Breaking:** the install check for dangerous skill capabilities looked for
   `shell:execute`, `network:listen` and `filesystem:write`, labels no ALP tool uses, so a
   skill asking for `code:execute` or `file:write` installed without confirmation. Installing
@@ -577,6 +956,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and program name only.
 - On a network-reachable `alp serve` the MCP Server page can't start programs or reach
   private, loopback, link-local or metadata addresses (`[tools.mcp] management`).
+- Desktop app commands are deny-by-default. `build.rs` declares every command to Tauri's ACL,
+  and the `default` capability (window `main`) grants each one by name (`allow-<command>`),
+  so a window or webview without that capability can call none of them. Before, any local
+  webview could call every command. The new `operator_bootstrap` command is granted to `main`
+  only and checks the caller's label in Rust too. It returns the operator credential only
+  while the server the app started is running and ready, and `null` when the app is attached
+  to a server it didn't start. No CSP changed.
 
 ## [1.0.0] - 2026-12-04
 

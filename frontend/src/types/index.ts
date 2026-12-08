@@ -22,26 +22,71 @@ export interface InferenceEndEvent {
   turn: number;
 }
 
-export interface ToolCallStartEvent {
-  tool: string;
-  arguments: string;
-}
-
-export interface ToolCallEndEvent {
-  tool: string;
-  success: boolean;
-  latency: number;
-}
-
 // --- Chat Types ---
 
 export interface ToolCallInfo {
   id: string;
   tool: string;
+  /** The stream's `call_id`, which tells parallel calls of one tool apart. */
+  callId?: string;
   arguments: string;
   status: 'running' | 'success' | 'error';
   result?: string;
   latency?: number;
+}
+
+/**
+ * How an approval request stands. `pending` waits for the operator; the rest
+ * are the server's `approval_decision` statuses, plus `ended` for one this
+ * version does not know.
+ */
+export type ToolApprovalStatus =
+  | 'pending'
+  | 'claimed'
+  | 'denied'
+  | 'expired'
+  | 'cancelled'
+  | 'conflict'
+  | 'busy'
+  | 'unavailable'
+  | 'executed'
+  | 'failed'
+  | 'unknown'
+  | 'ended';
+
+/**
+ * The change a guarded call would make, prepared before it asks: chat's
+ * agent controls send the summary, each change and the warnings. English,
+ * from the server.
+ */
+export interface ApprovalPlan {
+  summary: string;
+  changes: string[];
+  warnings: string[];
+}
+
+/** A guarded tool call that waits for the operator (`approval_required`). */
+export interface ToolApproval {
+  /** The approval id the decision endpoints take. */
+  id: string;
+  tool: string;
+  target: string;
+  /** `read`, `write`, `send`, `admin`, `privileged` or empty when unknown. */
+  effect: string;
+  /** The connector or MCP server the call goes to, when there is one. */
+  service?: string;
+  /** The provider's own claim about the effect; shown, never trusted. */
+  advisory?: string;
+  reason: string;
+  description: string;
+  /** The call's arguments, redacted by the server. */
+  preview: Record<string, unknown>;
+  /** The prepared change, for calls that change agents. */
+  plan?: ApprovalPlan;
+  /** When the request expires, in milliseconds on this device's clock. */
+  deadline: number;
+  runId: string;
+  status: ToolApprovalStatus;
 }
 
 export interface TokenUsage {
@@ -121,6 +166,8 @@ export interface ChatMessage {
   content: string;
   timestamp: number;
   toolCalls?: ToolCallInfo[];
+  /** Guarded tool calls of this answer that asked for the operator's approval. */
+  approvals?: ToolApproval[];
   researchTraces?: ResearchSearchTrace[];
   researchSources?: ResearchSource[];
   isResearch?: boolean;

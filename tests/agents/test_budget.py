@@ -1,6 +1,7 @@
 from alp.agents._stubs import AgentResult
 from alp.agents.executor import AgentExecutor
 from alp.agents.manager import AgentManager
+from alp.agents.service import AgentService
 from alp.core.events import EventBus, EventType
 
 
@@ -109,7 +110,7 @@ def test_per_response_max_tokens_is_not_a_lifetime_budget(tmp_path):
     mgr.close()
 
 
-def test_bundled_template_agent_survives_a_tick(tmp_path):
+def test_bundled_template_agent_survives_a_tick(tmp_path, builtin_agent_types):  # noqa: ARG001
     """An agent created from a bundled template keeps running after one tick.
 
     ``personal_deep_research`` ships with ``max_tokens = 4096``; a single
@@ -119,7 +120,9 @@ def test_bundled_template_agent_survives_a_tick(tmp_path):
     bus = EventBus()
     executor = AgentExecutor(mgr, bus)
 
-    agent = mgr.create_from_template("personal_deep_research", "researcher")
+    agent = AgentService(mgr).create(
+        actor="test", name="researcher", template_id="personal_deep_research"
+    )
     assert agent["config"]["max_tokens"] == 4096
     mgr.start_tick(agent["id"])
 

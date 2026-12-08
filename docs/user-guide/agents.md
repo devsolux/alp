@@ -724,36 +724,76 @@ If `mount_allowlist_path` is not set, no root restriction is applied. Blocked pa
 
 ---
 
-## Connectors and MCP servers for managed agents
+## Grants: what a managed agent may use
 
-Every tool-using managed agent gets, without any setup per agent:
+A managed agent uses a connector, an MCP server or a skill only when you grant it to
+that agent. A new agent has no grants, and nothing is shared between agents implicitly:
+connecting a connector or adding an MCP server makes it available to grant, nothing more.
 
-- **`connectors_search`**: full-text search over everything the connected
-  connectors have synced;
-- **the tools of every connected connector**, to read and change data in the
-  service itself: create a reminder, draft an email, update a spreadsheet,
-  append to a note. Each tool says whether it only reads or changes data. No
-  connector tool sends a message to other people on your behalf; agents
-  create drafts instead. The agent's **Connectors** tab shows how many tools
-  each connected connector gives; turn off **Let this agent use connector
-  tools** to keep this agent off all of them (`connector_tools = false` in its
-  config). The **Connectors** page lists each connector's tools under
-  **Agent tools**;
-- **the tools of every active MCP server**. On the agent's **MCP Server** tab
-  (before **Connectors**) you can turn a server off for this agent, choose a
-  selection of its tools, or create a server. ALP checks the server's state
-  and the agent's settings again before every call, so turning a server off
-  also stops a run that is already going.
+| Grant | What the agent gets | Where |
+|---|---|---|
+| Connector | The connector's tools, to read and change data in the service itself (create a reminder, draft an email, append to a note), and, with **Search its synced data**, what the connector synced through `connectors_search`. The connector must be connected first. | The agent's **Connectors** tab, or `--connector <id>` |
+| MCP server | The server's tools, named `mcp_<server id>_<tool>`. The server must exist on the **MCP Server** page. | The agent's **MCP Servers** tab, or `--mcp <server id>` |
+| `[tools.mcp]` server | The tools of a server from `config.toml` or `alp add`, by its name, with its own tool names. | The agent's **MCP Servers** tab, or `--config-mcp <name>` |
+| Skill | The skill, with the MCP server bound to each of its slots. | The agent's **Skills** tab, or `--skill <id>` ([Skills](skills.md)) |
 
-Servers from `config.toml` or `alp add` are offered to every tool-using agent
-too. Set `mcp_tools = false` in an agent's config to give it no MCP tools at
-all. When an agent's connector and MCP tools are more than
-`[tools] max_advertised_tools` (40 by default), the model finds them with
-`find_tools` and runs them with `call_tool`. Agent types that drive an
-external program (`claude_code`, `opencode`) do not use ALP tools, and an
-archived agent uses none.
+A connector or MCP grant gives every tool the service's own filters permit, tools added
+later included, or a selection of them; an empty selection gives none. A connector
+grant includes its synced data in `connectors_search` unless you turn that off. No
+connector tool sends a message to other people on your behalf: agents create drafts.
 
-See [External MCP Servers](mcp-external-servers.md) for adding servers,
+Two switches in an agent's config take precedence over its grants and keep the grants as
+they are: `connector_tools = false` (**Let this agent use connectors** on the
+**Connectors** tab) and `mcp_tools = false`.
+
+ALP checks the grant again before every call, so revoking one stops the next call of a
+run that is already going (it returns `access_revoked`). Deleting an MCP server removes
+every grant of it and every skill slot bound to it. An archived agent uses nothing and
+can't be changed; its grants are kept.
+
+When an agent's connector and MCP tools are more than `[tools] max_advertised_tools` (40
+by default), the model finds them with `find_tools` and runs them with `call_tool`.
+`call_tool` requires only `tool:invoke`: the tool it runs passes the same checks as a
+direct call. Agent types that drive an external program (`claude_code`, `opencode`) do
+not use ALP tools.
+
+### Changing an agent
+
+Every change goes through one service, from the web UI, the CLI, the HTTP API or the
+operator's [control tools](approvals.md#control-tools):
+
+1. ALP checks the change and shows the plan: what changes, warnings (an inactive server,
+   a skill with problems) and the agent's revision. On the agent's tabs this is
+   **Review Changes**; on the CLI, `--dry-run` or the confirmation prompt; on the API,
+   `"dry_run": true`.
+2. Applying writes the whole change in one transaction and gives the agent a new
+   revision. A change prepared against an older revision is refused with `409`
+   `revision_conflict`, so an edit made elsewhere in the meantime is never overwritten.
+
+In the web UI and over the HTTP API, applying a change (creating, editing, granting,
+archiving) needs the [operator session](approvals.md#what-needs-the-operator-session);
+the plan in step 1 doesn't. Without it the **Agents** page says so and links to
+**Settings → Operator**. The CLI on the server needs no session.
+
+Config edits are merges: only the fields you name change, `null` clears a field that can
+be cleared, and an unknown field is refused with `422` `unknown_config_field`.
+
+The sampler settings `top_p` and `min_p` (0 to 1), `top_k`, `repetition_penalty`, and
+`frequency_penalty` and `presence_penalty` (-2 to 2) are sent to the engine only when set,
+so leave them out for engines that don't support them.
+
+```bash
+alp agents create --name research-tracker --connector notion --mcp <server id> \
+  --skill builtin:<skill name>
+alp agents access research-tracker        # grants, revision, active state
+alp agents grant research-tracker --connector gmail_imap --tools gmail_imap_search,gmail_imap_read_message
+alp agents grant research-tracker --connector gmail_imap --no-search
+alp agents revoke research-tracker --mcp <server id>
+alp agents ungranted                      # live agents with no grant at all
+```
+
+See [CLI](cli.md#alp-agents) for every option, [API server](../deployment/api-server.md#v1managed-agents-managed-agents-and-their-grants)
+for the routes, and [External MCP Servers](mcp-external-servers.md) for adding servers,
 tool naming, the deployment policy and security notes.
 
 ## Agent Registration
@@ -808,7 +848,8 @@ For multi-turn tool-calling agents, the streaming loop automatically:
 1. Yields content tokens to the client as they arrive.
 2. Accumulates tool-call fragments (OpenAI sends these incrementally).
 3. Executes tools when `finish_reason="tool_calls"` is received.
-4. Emits tool results as named SSE events (`event: tool_result`).
+4. Emits each call as named SSE events (`event: tool_call_start`, `event: tool_call_end`), with
+   the approval events in between when a call needs your approval.
 5. Feeds results back to the LLM for the next turn.
 6. Repeats until the model produces a final text response or `max_turns` is reached.
 
@@ -823,10 +864,11 @@ curl -N -X POST http://localhost:8000/v1/managed-agents/{id}/messages \
 The response follows the OpenAI SSE format:
 
 1. **Content chunks** -- `data: {"choices": [{"delta": {"content": "token"}}]}`
-2. **Tool calls** (if the model requests tool use) -- `event: tool_calls\ndata: {"calls": [{"tool_name": "...", "arguments": "..."}]}`
-3. **Tool results** -- `event: tool_result\ndata: {"tool_name": "...", "output": "..."}`
-4. **Final chunk** -- `data: {"choices": [{"delta": {}, "finish_reason": "stop"}]}`
-5. **Done sentinel** -- `data: [DONE]`
+2. **Tool call start** (if the model requests tool use) -- `event: tool_call_start\ndata: {"tool": "...", "call_id": "...", "arguments": "..."}`
+3. **Approval events** (when a call needs your approval) -- `event: approval_required` and, once it is decided, `event: approval_decision`; see [Approvals](approvals.md#in-a-stream)
+4. **Tool call end** -- `event: tool_call_end\ndata: {"tool": "...", "call_id": "...", "success": true, "latency": 12.5, "result": "..."}`
+5. **Final chunk** -- `data: {"choices": [{"delta": {}, "finish_reason": "stop"}]}`
+6. **Done sentinel** -- `data: [DONE]`
 
 When `stream: false` (the default), the endpoint behaves exactly as before -- the message is queued and the agent must be triggered separately via `/run`.
 
@@ -837,7 +879,7 @@ When `stream: false` (the default), the endpoint behaves exactly as before -- th
 - Conversation history from prior messages is automatically loaded as LLM context.
 - The engine's `stream_full()` method is used for real token streaming. Engines that do not override it fall back to the default implementation which wraps the plain `stream()` method.
 - If the engine is not available on the server, a `503` error is returned.
-- Tool execution during streaming uses the `ToolRegistry` to find and instantiate tools.
+- The agent's tools are its own toolkit plus what it is [granted](#grants-what-a-managed-agent-may-use), and every call goes through the same guarded path as chat. A call that needs approval asks on the stream only when the request carries an operator session; otherwise it returns `approval_required` ([Approvals](approvals.md)).
 
 ### Python Example
 

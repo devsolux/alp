@@ -19,12 +19,20 @@ import {
   unbindAgentChannel,
   fetchTemplates,
   createManagedAgent,
+  previewCreateManagedAgent,
   pauseManagedAgent,
   resumeManagedAgent,
-  deleteManagedAgent,
+  archiveManagedAgent,
+  previewArchiveManagedAgent,
+  previewManagedAgentUpdate,
+  fetchAgentAccess,
+  changeAgentGrants,
+  previewAgentGrants,
+  fetchUngrantedAgents,
   runManagedAgent,
   recoverManagedAgent,
-  askAgent,
+  sendAgentMessage,
+  ApiError,
   fetchLearningLog,
   triggerLearning,
   fetchAgentTraces,
@@ -38,7 +46,20 @@ import {
   sendblueTest,
   sendblueHealth,
 } from '@/lib/api';
-import type { AgentTask, ChannelBinding, AgentTemplate, ManagedAgent, LearningLogEntry, AgentTrace, AgentTraceDetail, ToolInfo } from '@/lib/api';
+import type {
+  AgentTask,
+  ChannelBinding,
+  AgentTemplate,
+  ManagedAgent,
+  LearningLogEntry,
+  AgentTrace,
+  AgentTraceDetail,
+  ToolInfo,
+  AgentAccess,
+  AgentConfigPatch,
+  CreateAgentInput,
+  UngrantedAgent,
+} from '@/lib/api';
 import { useActiveModels } from '@/hooks/useActiveModels';
 import { useAgentEvents } from '@/lib/useAgentEvents';
 import type { AgentEvent } from '@/lib/useAgentEvents';
@@ -51,7 +72,6 @@ import {
   Bot,
   Pause,
   Play,
-  Trash2,
   ChevronLeft,
   ListTodo,
   Brain,
@@ -73,16 +93,38 @@ import {
   Pencil,
   Loader2,
   Plug,
+  Square,
+  BookOpen,
+  Archive,
 } from 'lucide-react';
 import { connectorIcon } from '@/lib/connector-icons';
 import { SOURCE_CATALOG } from '@/types/connectors';
-import type { ConnectRequest, SetupStep } from '@/types/connectors';
+import type { ConnectRequest, ConnectorTool, SetupStep } from '@/types/connectors';
 import { listConnectors, connectSource, getConnectorTools, startServerOAuth } from '@/lib/connectors-api';
 import { Switch } from '@/components/settings/controls';
-import type { ToolCallInfo } from '@/types';
+import type { ToolApproval, ToolCallInfo } from '@/types';
 import { ToolCallCard } from '@/components/Chat/ToolCallCard';
+import { ApprovalCard } from '@/components/Chat/ApprovalCard';
+import type { ApprovalDecision } from '@/lib/approvals';
+import { findRunningToolCall, parseToolCallEnd, parseToolCallStart, type ToolCallEnd, type ToolCallStart } from '@/lib/tool-call';
 import { getAgentSchedule, normalizeAgentSchedule } from '@/lib/agent-schedule';
 import { AgentMcpServersTab } from '@/components/agents/AgentMcpServersTab';
+import { AgentSkillsTab } from '@/components/agents/AgentSkillsTab';
+import { ConnectorGrantControls, connectorGrantState } from '@/components/agents/ConnectorGrantControls';
+import { GrantReviewBar } from '@/components/agents/GrantControls';
+import { usePlanReview, type PlannedChange } from '@/components/agents/PlanReview';
+import { OperatorChangesNotice, OperatorRefusalText } from '@/components/operator/OperatorNotice';
+import { operatorRefusal, useOperatorAccess, type OperatorAccess } from '@/lib/operator-access';
+import {
+  configPatch,
+  emptyGrantDraft,
+  grantDraftRequest,
+  grantDraftSize,
+  withGrantChange,
+  withoutGrantChange,
+  type GrantDraft,
+} from '@/lib/agent-plan';
+import { useLocation, useNavigate } from 'react-router';
 
 // Class names are joined with template strings in this file, not cn():
 // tailwind-merge reads text-footnote and text-callout as colours and would
@@ -338,7 +380,7 @@ function serializeInterval(hours: number, minutes: number, seconds: number): str
   return String(hours * 3600 + minutes * 60 + seconds);
 }
 
-interface WizardState {
+export interface WizardState {
   step: 1 | 2;
   templateId: string;
   templateData: AgentTemplate | null;
@@ -381,6 +423,22 @@ function FieldHint({ id, children }: { id: string; children: ReactNode }) {
   );
 }
 
+/** Why creating and changing agents needs the operator, and how to do it. Nothing while signed in. */
+export function AgentsOperatorNotice({ operator }: { operator: OperatorAccess }) {
+  const t = useTranslation();
+  return (
+    <div className="mb-4 empty:hidden">
+      <OperatorChangesNotice
+        operator={operator}
+        signInTitle={t('Sign in as the operator to change agents')}
+        signInText={t('Creating agents, changing their settings and what they can reach, and archiving them needs the operator session. You can still view, run and chat with agents.')}
+        unavailableTitle={t('Agents can’t be changed from here')}
+        unavailableText={t('This server doesn’t offer operator sessions. You can view, run and chat with agents; create and change them with the alp agents commands on the server.')}
+      />
+    </div>
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Actions that report their own failures
 // ---------------------------------------------------------------------------
@@ -393,6 +451,17 @@ const CHECK_SERVER = 'Check that the ALP server is running, then try again.';
  * Pass the title and the fix already translated; the default fix is translated here.
  */
 export function reportFailure(title: string, err: unknown, t: Translate, fix: string = t(CHECK_SERVER)): void {
+  // A change the server refused for want of the operator: say how to make it.
+  // The page's operator notice carries the link to sign in.
+  const refusal = operatorRefusal(err);
+  if (refusal) {
+    toast.error(title, {
+      description: refusal === 'unavailable'
+        ? t('This server doesn’t offer operator sessions, so this can’t be changed from here.')
+        : t('This needs the operator session. Sign in as the operator in Settings, then try again.'),
+    });
+    return;
+  }
   const reason = err instanceof Error ? err.message.trim() : '';
   // The API helpers' bare status ("Failed: 500") tells the reader nothing.
   const informative = reason !== '' && !/^Failed: \d+$/.test(reason);
@@ -400,36 +469,80 @@ export function reportFailure(title: string, err: unknown, t: Translate, fix: st
   toast.error(title, { description: informative ? `${sentence} ${fix}` : fix });
 }
 
-/** Saves the agent's instruction. Resolves to false, after a toast, when it failed. */
-export async function saveAgentInstruction(agent: ManagedAgent, instruction: string, t: Translate): Promise<boolean> {
-  try {
-    await updateManagedAgent(agent.id, { config: { ...(agent.config || {}), instruction: instruction.trim() } });
-    return true;
-  } catch (err) {
-    reportFailure(
-      t('Couldn’t save the instruction'),
-      err,
-      t,
-      t('Your text is still in the editor. Check that the ALP server is running, then choose Save Instruction again.'),
-    );
-    return false;
-  }
+/**
+ * A change to the agent's settings, reviewed before it applies: the preview
+ * asks the server for its plan (`dry_run`) against the revision the person
+ * saw, and Apply sends only the changed fields with the plan's revision.
+ */
+export function agentSettingsChange(
+  agent: Pick<ManagedAgent, 'id' | 'revision'>,
+  config: AgentConfigPatch,
+  text: Pick<PlannedChange, 'title' | 'applyLabel' | 'description'>,
+): PlannedChange {
+  const edit = { config };
+  return {
+    ...text,
+    revision: agent.revision,
+    preview: (revision) => previewManagedAgentUpdate(agent.id, edit, revision),
+    apply: (plan) => updateManagedAgent(agent.id, edit, plan.expected_revision),
+  };
 }
 
-/** Switches the agent's model. Resolves to false, after a toast, when it failed. */
-export async function changeAgentModel(agent: ManagedAgent, model: string, t: Translate): Promise<boolean> {
-  try {
-    await updateManagedAgent(agent.id, { config: { ...(agent.config || {}), model } });
-    return true;
-  } catch (err) {
-    reportFailure(
-      t('Couldn’t switch to {1}', { 1: model }),
-      err,
-      t,
-      t('The agent keeps its current model. Check that the ALP server is running, then choose the model again.'),
-    );
-    return false;
-  }
+/**
+ * The agent the create wizard describes, as the create request sends it.
+ * Null when the name is empty or the token budget isn't a whole number.
+ */
+export function wizardCreateInput(wizard: WizardState): CreateAgentInput | null {
+  const name = wizard.name.trim();
+  const maxTotalTokens = parseTokenBudget(wizard.tokenBudget);
+  if (!name || maxTotalTokens === null) return null;
+  const { type: scheduleType, value: scheduleValue } = normalizeAgentSchedule(wizard.scheduleType, wizard.scheduleValue);
+  const config: Record<string, unknown> = {
+    schedule_type: scheduleType,
+    schedule_value: scheduleValue || undefined,
+    tools: wizard.selectedTools,
+    learning_enabled: !!wizard.routerPolicy,
+    memory_extraction: wizard.memoryExtraction,
+    observation_compression: wizard.observationCompression,
+    retrieval_strategy: wizard.retrievalStrategy,
+    task_decomposition: wizard.taskDecomposition,
+    max_turns: wizard.maxTurns,
+    temperature: wizard.temperature,
+  };
+  if (maxTotalTokens > 0) config.max_total_tokens = maxTotalTokens;
+  if (wizard.instruction.trim()) config.instruction = wizard.instruction.trim();
+  if (wizard.model) config.model = wizard.model;
+  if (wizard.routerPolicy) config.router_policy = wizard.routerPolicy;
+  return { name, template_id: wizard.templateId || undefined, config };
+}
+
+/**
+ * Creating an agent, reviewed first: the plan lists its settings, the
+ * server's warnings and how its skills could be bound. Nothing is created
+ * until the person applies it; the server checks the request again then.
+ */
+export function createAgentChange(input: CreateAgentInput, t: Translate): PlannedChange {
+  return {
+    title: t('Create “{1}”?', { 1: input.name }),
+    description: t('ALP checked the new agent. Nothing is created until you create it.'),
+    applyLabel: t('Create Agent'),
+    revision: null,
+    preview: () => previewCreateManagedAgent(input),
+    apply: () => createManagedAgent(input),
+  };
+}
+
+/** Archiving the agent, reviewed first: the plan lists what stops. */
+export function archiveAgentChange(agent: Pick<ManagedAgent, 'id' | 'name' | 'revision'>, t: Translate): PlannedChange {
+  return {
+    title: t('Archive “{1}”?', { 1: agent.name }),
+    description: t('The agent stops running, and its skills, MCP servers and connectors stop giving it access. Its history stays on this computer.'),
+    applyLabel: t('Archive Agent'),
+    destructive: true,
+    revision: agent.revision,
+    preview: (revision) => previewArchiveManagedAgent(agent.id, revision),
+    apply: (plan) => archiveManagedAgent(agent.id, plan.expected_revision),
+  };
 }
 
 /**
@@ -476,23 +589,6 @@ export async function connectAgentConnector(
  *  config sets `connector_tools` to false. */
 export function connectorToolsEnabled(agent: Pick<ManagedAgent, 'config'>): boolean {
   return agent.config?.connector_tools !== false;
-}
-
-/** Turns connector tools on or off for one agent. Resolves to false, after a
- *  toast, when it failed. */
-export async function setAgentConnectorTools(agent: ManagedAgent, on: boolean, t: Translate): Promise<boolean> {
-  try {
-    await updateManagedAgent(agent.id, { config: { ...(agent.config || {}), connector_tools: on } });
-    return true;
-  } catch (err) {
-    reportFailure(
-      on ? t('Couldn’t turn on connector tools') : t('Couldn’t turn off connector tools'),
-      err,
-      t,
-      t('The agent keeps its current setting. Check that the ALP server is running, then try again.'),
-    );
-    return false;
-  }
 }
 
 /** Connects a messaging channel such as Slack. Resolves to false, after a toast, when it failed. */
@@ -865,7 +961,14 @@ function LaunchWizard({
     routerPolicy: '',
     ...UNIVERSAL_DEFAULTS,
   });
-  const [launching, setLaunching] = useState(false);
+  // The review stays on top of the wizard, so cancelling it keeps what was typed.
+  const review = usePlanReview({
+    onApplied: (plan) => {
+      toast.success(t('Agent “{1}” created', { 1: plan.name }));
+      onLaunched();
+    },
+  });
+  const launching = review.state.step !== 'closed';
   const [recommendedModel, setRecommendedModel] = useState('');
   const [availableTools, setAvailableTools] = useState<ToolInfo[]>([]);
   const [toolsState, setToolsState] = useState<ToolsLoadState>('loading');
@@ -949,48 +1052,11 @@ function LaunchWizard({
     }
   }
 
-  async function handleLaunch() {
+  function handleLaunch() {
     if (!wizard.name.trim()) { toast.error(t('Enter a name for the agent.')); return; }
-    const maxTotalTokens = parseTokenBudget(wizard.tokenBudget);
-    if (maxTotalTokens === null) { toast.error(t('Enter the token budget as a whole number of tokens.')); return; }
-    setLaunching(true);
-    try {
-      const { type: apiScheduleType, value: apiScheduleValue } = normalizeAgentSchedule(
-        wizard.scheduleType,
-        wizard.scheduleValue,
-      );
-
-      const config: Record<string, unknown> = {
-        schedule_type: apiScheduleType,
-        schedule_value: apiScheduleValue || undefined,
-        tools: wizard.selectedTools,
-        learning_enabled: !!wizard.routerPolicy,
-        memory_extraction: wizard.memoryExtraction,
-        observation_compression: wizard.observationCompression,
-        retrieval_strategy: wizard.retrievalStrategy,
-        task_decomposition: wizard.taskDecomposition,
-        max_turns: wizard.maxTurns,
-        temperature: wizard.temperature,
-      };
-      if (maxTotalTokens > 0) config.max_total_tokens = maxTotalTokens;
-      if (wizard.instruction.trim()) config.instruction = wizard.instruction.trim();
-      if (wizard.model) config.model = wizard.model;
-      if (wizard.routerPolicy) config.router_policy = wizard.routerPolicy;
-
-      await createManagedAgent({
-        name: wizard.name.trim(),
-        template_id: wizard.templateId || undefined,
-        config,
-      });
-      toast.success(t('Agent “{1}” created', { 1: wizard.name.trim() }));
-      onLaunched();
-    } catch (err: any) {
-      toast.error(t('Couldn’t create the agent'), {
-        description: err.message || t('Check that the ALP server is running, then try again.'),
-      });
-    } finally {
-      setLaunching(false);
-    }
+    const input = wizardCreateInput(wizard);
+    if (!input) { toast.error(t('Enter the token budget as a whole number of tokens.')); return; }
+    review.start(createAgentChange(input, t));
   }
 
   const formatScheduleLabel = (type: string, value: string) => {
@@ -1368,13 +1434,14 @@ function LaunchWizard({
                   onClick={handleLaunch}
                   disabled={launching || !wizard.name.trim()}
                 >
-                  {launching ? t('Launching…') : t('Launch Agent')}
+                  {t('Review Agent…')}
                 </Button>
               </div>
             </div>
           </>
         )}
       </DialogContent>
+      {review.dialog}
     </Dialog>
   );
 }
@@ -1386,11 +1453,11 @@ function LaunchWizard({
 function OverflowMenu({
   agentId,
   agentName,
-  onDelete,
+  onArchive,
 }: {
   agentId: string;
   agentName: string;
-  onDelete: (id: string) => void;
+  onArchive: (id: string) => void;
 }) {
   const t = useTranslation();
   return (
@@ -1412,11 +1479,11 @@ function OverflowMenu({
         <Menu.Positioner align="end" sideOffset={4} className="z-50 outline-none">
           <Menu.Popup className="min-w-[150px] rounded-lg border border-line bg-elevated p-1 text-sm text-fg shadow-raised outline-none">
             <Menu.Item
-              onClick={() => onDelete(agentId)}
+              onClick={() => onArchive(agentId)}
               className="flex cursor-default items-center gap-2 rounded-md px-2.5 py-1.5 text-xs text-danger outline-none select-none data-highlighted:bg-danger/10"
             >
-              <Trash2 size={12} aria-hidden="true" />
-              {t('Delete Agent…')}
+              <Archive size={12} aria-hidden="true" />
+              {t('Archive Agent…')}
             </Menu.Item>
           </Menu.Popup>
         </Menu.Positioner>
@@ -1436,7 +1503,7 @@ export function AgentCard({
   onResume,
   onRun,
   onRecover,
-  onDelete,
+  onArchive,
   onChat,
   onEdit,
 }: {
@@ -1446,7 +1513,7 @@ export function AgentCard({
   onResume: (id: string) => void;
   onRun: (id: string) => void;
   onRecover: (id: string) => void;
-  onDelete: (id: string) => void;
+  onArchive: (id: string) => void;
   onChat: (id: string) => void;
   onEdit: (id: string) => void;
 }) {
@@ -1588,7 +1655,7 @@ export function AgentCard({
           </Button>
         )}
         <div className="ms-auto">
-          <OverflowMenu agentId={agent.id} agentName={agent.name} onDelete={onDelete} />
+          <OverflowMenu agentId={agent.id} agentName={agent.name} onArchive={onArchive} />
         </div>
       </div>
     </div>
@@ -1599,22 +1666,34 @@ export function AgentCard({
 // Detail view — Configuration grid with editable model
 // ---------------------------------------------------------------------------
 
-function AgentInstructionSection({ agent, onAgentUpdated }: { agent: ManagedAgent; onAgentUpdated: () => void }) {
+function AgentInstructionSection({ agent, onAgentUpdated }: { agent: ManagedAgent; onAgentUpdated: () => Promise<void> | void }) {
   const t = useTranslation();
   const [editing, setEditing] = useState(false);
-  const [saving, setSaving] = useState(false);
   const [draft, setDraft] = useState('');
   const headingId = useId();
   const currentInstruction = (agent.config?.instruction as string) || '';
+  // Cancelling or failing the review keeps the editor open, so the text isn't lost.
+  const review = usePlanReview({
+    onApplied: async () => {
+      setEditing(false);
+      toast.success(t('Saved the instruction.'));
+      await onAgentUpdated();
+    },
+    onConflict: onAgentUpdated,
+  });
+  const saving = review.state.step !== 'closed';
 
-  async function save() {
-    setSaving(true);
-    const saved = await saveAgentInstruction(agent, draft, t);
-    setSaving(false);
-    // A failed save keeps the editor open, so the text isn't lost.
-    if (!saved) return;
-    onAgentUpdated();
-    setEditing(false);
+  function save() {
+    const config = configPatch(agent.config ?? {}, { instruction: draft });
+    if (Object.keys(config).length === 0) {
+      setEditing(false);
+      return;
+    }
+    review.start(agentSettingsChange(agent, config, {
+      title: t('Save the instruction?'),
+      description: t('ALP checked the change. Nothing changes until you save it.'),
+      applyLabel: t('Save Instruction'),
+    }));
   }
 
   return (
@@ -1650,7 +1729,7 @@ function AgentInstructionSection({ agent, onAgentUpdated }: { agent: ManagedAgen
           />
           <div className="flex gap-2">
             <Button size="sm" onClick={save} disabled={saving}>
-              {saving ? t('Saving…') : t('Save Instruction')}
+              {t('Save Instruction…')}
             </Button>
             <Button variant="outline" size="sm" onClick={() => setEditing(false)}>{t('Cancel')}</Button>
           </div>
@@ -1660,15 +1739,24 @@ function AgentInstructionSection({ agent, onAgentUpdated }: { agent: ManagedAgen
           {currentInstruction || t('No instruction yet. Choose Edit to tell the agent what to do.')}
         </p>
       )}
+      {review.dialog}
     </section>
   );
 }
 
-function AgentConfigGrid({ agent, onAgentUpdated }: { agent: ManagedAgent; onAgentUpdated: () => void }) {
+function AgentConfigGrid({ agent, onAgentUpdated }: { agent: ManagedAgent; onAgentUpdated: () => Promise<void> | void }) {
   const t = useTranslation();
   const locale = useLocale();
   const [editingModel, setEditingModel] = useState(false);
-  const [changingModel, setChangingModel] = useState(false);
+  const review = usePlanReview({
+    onApplied: async (plan) => {
+      const model = (plan.diff.config as Record<string, { after?: unknown }> | undefined)?.model?.after;
+      toast.success(typeof model === 'string' && model ? t('Model changed to {1}', { 1: model }) : t('The agent now uses the default model.'));
+      await onAgentUpdated();
+    },
+    onConflict: onAgentUpdated,
+  });
+  const changingModel = review.state.step === 'applying';
   // Empty when the agent uses the server's default model.
   const currentModel = (agent.config?.model as string) || '';
   const available = useAppStore((s) => s.models);
@@ -1694,14 +1782,15 @@ function AgentConfigGrid({ agent, onAgentUpdated }: { agent: ManagedAgent; onAge
     ...activeModels.map((m) => m.id),
   ];
 
-  async function changeModel(newModel: string) {
-    setChangingModel(true);
-    if (await changeAgentModel(agent, newModel, t)) {
-      onAgentUpdated();
-      toast.success(t('Model changed to {1}', { 1: newModel }));
-    }
+  function changeModel(newModel: string) {
     setEditingModel(false);
-    setChangingModel(false);
+    const config = configPatch(agent.config ?? {}, { model: newModel });
+    if (Object.keys(config).length === 0) return;
+    review.start(agentSettingsChange(agent, config, {
+      title: t('Switch to {1}?', { 1: newModel }),
+      description: t('ALP checked the change. The agent keeps its current model until you switch.'),
+      applyLabel: t('Switch Model'),
+    }));
   }
 
   const modelStatus = modelAvailable === 'available'
@@ -1761,14 +1850,17 @@ function AgentConfigGrid({ agent, onAgentUpdated }: { agent: ManagedAgent; onAge
   ];
 
   return (
-    <dl className="grid grid-cols-2 gap-x-6 gap-y-1.5">
-      {rows.map(([label, value]) => (
-        <div key={label as string} className="flex items-center gap-2 text-sm">
-          <dt className="min-w-[110px] font-medium text-fg-2">{t(String(label))}</dt>
-          <dd className="text-fg">{value}</dd>
-        </div>
-      ))}
-    </dl>
+    <>
+      <dl className="grid grid-cols-2 gap-x-6 gap-y-1.5">
+        {rows.map(([label, value]) => (
+          <div key={label as string} className="flex items-center gap-2 text-sm">
+            <dt className="min-w-[110px] font-medium text-fg-2">{t(String(label))}</dt>
+            <dd className="text-fg">{value}</dd>
+          </div>
+        ))}
+      </dl>
+      {review.dialog}
+    </>
   );
 }
 
@@ -1776,10 +1868,76 @@ function AgentConfigGrid({ agent, onAgentUpdated }: { agent: ManagedAgent; onAge
 // Detail view — Interact tab
 // ---------------------------------------------------------------------------
 
-/** One entry in the live activity feed assembled from agent events. */
-type LiveItem =
+/** One entry in the live activity feed, from the run's stream or agent events. */
+export type LiveItem =
   | { kind: 'note'; id: string; label: string }
-  | { kind: 'tool'; id: string; tool: ToolCallInfo };
+  | { kind: 'tool'; id: string; tool: ToolCallInfo }
+  | { kind: 'approval'; id: string; approval: ToolApproval };
+
+/** `items` with a running call for `call`. */
+export function liveItemsWithToolStart(items: readonly LiveItem[], call: ToolCallStart, id: string): LiveItem[] {
+  return [
+    ...items,
+    { kind: 'tool', id, tool: { id, tool: call.tool, callId: call.callId, arguments: call.arguments, status: 'running' } },
+  ];
+}
+
+/**
+ * `items` with the call `end` finishes marked done: matched on `call_id` when
+ * the stream has one, else the oldest running call of that tool (the
+ * managed-agent stream runs tools one at a time and sends no `call_id`).
+ */
+export function liveItemsWithToolEnd(items: readonly LiveItem[], end: ToolCallEnd): LiveItem[] {
+  const tools = items.flatMap((item, index) => (item.kind === 'tool' ? [{ index, ...item.tool }] : []));
+  const match = findRunningToolCall(tools, end);
+  if (match === -1) return [...items];
+  const index = tools[match].index;
+  const item = items[index] as Extract<LiveItem, { kind: 'tool' }>;
+  const next = [...items];
+  next[index] = {
+    ...item,
+    tool: {
+      ...item.tool,
+      status: end.success ? 'success' : 'error',
+      result: end.result ?? item.tool.result,
+      latency: end.latency ?? item.tool.latency,
+    },
+  };
+  return next;
+}
+
+/** `items` with the approval request added, or updated when it is already there. */
+export function liveItemsWithApproval(items: readonly LiveItem[], approval: ToolApproval): LiveItem[] {
+  const index = items.findIndex((item) => item.kind === 'approval' && item.approval.id === approval.id);
+  if (index === -1) return [...items, { kind: 'approval', id: `approval-${approval.id}`, approval }];
+  const next = [...items];
+  next[index] = { kind: 'approval', id: `approval-${approval.id}`, approval };
+  return next;
+}
+
+/** `items` with the decided request in its final state. */
+export function liveItemsWithDecision(items: readonly LiveItem[], decision: ApprovalDecision): LiveItem[] {
+  return items.map((item) =>
+    item.kind === 'approval' && item.approval.id === decision.approvalId
+      ? { ...item, approval: { ...item.approval, status: decision.status } }
+      : item,
+  );
+}
+
+/** The run this tab streams: its activity, the answer so far, and whether it ended. */
+interface StreamedRun {
+  items: LiveItem[];
+  answer: string;
+  done: boolean;
+}
+
+/** What to say when a run can't start. */
+export function runStartError(error: unknown, t: Translate): string {
+  if (error instanceof ApiError && error.status === 409) {
+    return t('The agent is already running. Wait for it to finish, then ask again.');
+  }
+  return t('Couldn’t start the run. Check that the ALP server is running, then ask again.');
+}
 
 /** Convert a persisted trace step into a ToolCallInfo for ToolCallCard. */
 function stepToToolCall(
@@ -1808,14 +1966,36 @@ function stepToToolCall(
   };
 }
 
+/** The activity of a run: notes, tool calls and approval requests, in order. */
+function LiveItems({ items, live }: { items: readonly LiveItem[]; live: boolean }) {
+  return (
+    <>
+      {items.map((it) =>
+        it.kind === 'tool' ? (
+          <ToolCallCard key={it.id} toolCall={it.tool} />
+        ) : it.kind === 'approval' ? (
+          <ApprovalCard key={it.id} approval={it.approval} live={live} />
+        ) : (
+          <div key={it.id} className="flex items-center gap-2 text-sm text-fg-2">
+            <span aria-hidden="true" className="inline-block size-2 rounded-full bg-tint" />
+            {it.label}
+          </div>
+        ),
+      )}
+    </>
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Interact tab — trace viewer (top) + follow-up chat (bottom).
 //
-// The chat input doesn't open a side-channel chat; it triggers a real ad-hoc
-// agent run (execute_tick) with the user's question as input. The trace area
-// shows that run live (tick + tool calls over the events WebSocket) and, when
-// idle, the last run's trace steps plus the agent's resulting findings — so
-// users can interrogate the agent about its work ("tell me more about X").
+// The chat input sends the question to the agent and streams the run it
+// starts: tool calls, approval cards for guarded calls (the operator decides
+// in place; the run waits), and the answer. Stop closes the stream, which
+// cancels the run and any request still waiting for approval. Runs started
+// elsewhere (the scheduler, Run) show live over the events WebSocket and,
+// when idle, the last run's trace steps plus the agent's resulting findings —
+// so users can interrogate the agent about its work ("tell me more about X").
 // ---------------------------------------------------------------------------
 function InteractTab({ agentId, agentStatus, onRunStateChange }: { agentId: string; agentStatus: string; onRunStateChange?: () => void }) {
   const t = useTranslation();
@@ -1826,7 +2006,10 @@ function InteractTab({ agentId, agentStatus, onRunStateChange }: { agentId: stri
   const [liveItems, setLiveItems] = useState<LiveItem[]>([]);
   const [lastTrace, setLastTrace] = useState<AgentTraceDetail | null>(null);
   const [input, setInput] = useState('');
-  const [sending, setSending] = useState(false);
+  // The run started by a question here, streamed so a guarded tool call can
+  // ask for approval in place. Runs started elsewhere arrive as agent events.
+  const [stream, setStream] = useState<StreamedRun | null>(null);
+  const streamRef = useRef<AbortController | null>(null);
   const [errorMsg, setErrorMsg] = useState('');
   const [question, setQuestion] = useState(''); // question driving the current/last run
   const [elapsedMs, setElapsedMs] = useState(0);
@@ -1908,50 +2091,29 @@ function InteractTab({ agentId, agentStatus, onRunStateChange }: { agentId: stri
           setElapsedMs(0);
           setRunning(true);
           setErrorMsg('');
+          // A run started elsewhere (the scheduler, Run) replaces the last streamed one.
+          if (!streamRef.current) setStream(null);
           setLiveItems([{ kind: 'note', id: `start-${ev.timestamp}`, label: t('Run started') }]);
           break;
         }
         case 'tool_call_start': {
+          // The streamed run reports its own tool calls.
+          if (streamRef.current) break;
+          const call = parseToolCallStart({ ...data, tool: data.tool || 'tool' });
+          if (!call) break;
           const id = `tc-${ev.timestamp}-${Math.random().toString(36).slice(2, 6)}`;
-          const args = data.arguments;
-          const tc: ToolCallInfo = {
-            id,
-            tool: String(data.tool || 'tool'),
-            arguments:
-              typeof args === 'string' ? args : args != null ? JSON.stringify(args) : '',
-            status: 'running',
-          };
-          setLiveItems((prev) => [...prev, { kind: 'tool', id, tool: tc }]);
+          setLiveItems((prev) => liveItemsWithToolStart(prev, call, id));
           break;
         }
         case 'tool_call_end': {
-          setLiveItems((prev) => {
-            const next = [...prev];
-            for (let i = next.length - 1; i >= 0; i--) {
-              const it = next[i];
-              if (
-                it.kind === 'tool' &&
-                it.tool.tool === String(data.tool) &&
-                it.tool.status === 'running'
-              ) {
-                next[i] = {
-                  ...it,
-                  tool: {
-                    ...it.tool,
-                    status: data.success === false ? 'error' : 'success',
-                    result:
-                      typeof data.result === 'string' ? data.result : it.tool.result,
-                    latency:
-                      typeof data.latency === 'number'
-                        ? data.latency * 1000
-                        : it.tool.latency,
-                  },
-                };
-                break;
-              }
-            }
-            return next;
-          });
+          if (streamRef.current) break;
+          const end = parseToolCallEnd({ ...data, success: data.success !== false });
+          if (!end) break;
+          // Agent events give the latency in seconds.
+          setLiveItems((prev) => liveItemsWithToolEnd(prev, {
+            ...end,
+            latency: end.latency != null ? end.latency * 1000 : undefined,
+          }));
           break;
         }
         case 'agent_tick_end':
@@ -1994,38 +2156,88 @@ function InteractTab({ agentId, agentStatus, onRunStateChange }: { agentId: stri
     return () => clearInterval(iv);
   }, [agentId, finishRun]);
 
+  const streaming = !!stream && !stream.done;
+
   // Keep pinned to the newest live item.
   useEffect(() => {
-    if (!running) return;
+    if (!running && !streaming) return;
     const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     bottomRef.current?.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth' });
-  }, [liveItems, running]);
+  }, [liveItems, running, stream, streaming]);
 
   async function handleAsk() {
     const q = input.trim();
-    if (!q || running || sending) return;
+    if (!q || running || streaming) return;
     setInput('');
     setQuestion(q);
     setErrorMsg('');
-    setSending(true);
-    setLiveItems([{ kind: 'note', id: 'queued', label: t('Starting run…') }]);
     startRef.current = Date.now();
     setElapsedMs(0);
+    const controller = new AbortController();
+    streamRef.current = controller;
+    setStream({ items: [{ kind: 'note', id: 'queued', label: t('Starting run…') }], answer: '', done: false });
+    const update = (change: (run: StreamedRun) => StreamedRun) => {
+      // A newer question owns the view; this run's late events are dropped.
+      if (streamRef.current === controller) setStream((run) => (run ? change(run) : run));
+    };
+    // Render the answer at most every 80 ms, not per token.
+    let answer = '';
+    let lastFlush = 0;
+    let toolCount = 0;
     try {
-      // immediate, non-streamed → triggers a real agent run that consumes the
-      // question as input. tick_start over the WS confirms; poll is the backstop.
-      await askAgent(agentId, q);
-      setRunning(true);
-      onRunStateChange?.(); // flip the parent status badge to "running" now
-    } catch {
-      setErrorMsg(t('Couldn’t start the run. Check that the ALP server is running, then ask again.'));
-      setLiveItems([]);
+      // The run streams in this request: a guarded tool call shows its
+      // approval card here and waits for the operator. Stop closes the
+      // stream, which cancels the run and any request still waiting.
+      await sendAgentMessage(agentId, q, 'immediate', {
+        signal: controller.signal,
+        onOpen: () => {
+          setRunning(true);
+          onRunStateChange?.(); // flip the parent status badge to "running" now
+          update((run) => ({
+            ...run,
+            items: run.items.map((item) => (item.id === 'queued' ? { kind: 'note', id: 'started', label: t('Run started') } : item)),
+          }));
+        },
+        onToolCallStart: (call) => update((run) => ({
+          ...run,
+          items: liveItemsWithToolStart(run.items, call, `tc-${++toolCount}`),
+        })),
+        onToolCallEnd: (end) => update((run) => ({ ...run, items: liveItemsWithToolEnd(run.items, end) })),
+        onApprovalRequired: (approval) => update((run) => ({ ...run, items: liveItemsWithApproval(run.items, approval) })),
+        onApprovalDecision: (decision) => update((run) => ({ ...run, items: liveItemsWithDecision(run.items, decision) })),
+        onContentDelta: (_delta, full) => {
+          answer = full;
+          const now = Date.now();
+          if (now - lastFlush >= 80) {
+            lastFlush = now;
+            update((run) => ({ ...run, answer }));
+          }
+        },
+        onDone: (full) => update((run) => ({ ...run, answer: full, done: true })),
+      });
+      update((run) => ({ ...run, done: true }));
+      finishRun();
+    } catch (err) {
+      if (controller.signal.aborted) {
+        update((run) => ({
+          ...run,
+          answer,
+          done: true,
+          items: [...run.items, { kind: 'note', id: 'stopped', label: t('Run stopped.') }],
+        }));
+        finishRun();
+      } else if (streamRef.current === controller) {
+        setErrorMsg(runStartError(err, t));
+        setStream(null);
+      }
     } finally {
-      setSending(false);
+      if (streamRef.current === controller) streamRef.current = null;
     }
   }
 
-  const isBusy = running || sending;
+  const stopRun = () => streamRef.current?.abort();
+
+  const isBusy = running || streaming;
   const findings = agent?.summary_memory?.trim() || '';
   const traceSteps = lastTrace?.steps ?? [];
 
@@ -2077,19 +2289,29 @@ function InteractTab({ agentId, agentStatus, onRunStateChange }: { agentId: stri
           {errorMsg}
         </LiveMessage>
 
-        {isBusy ? (
+        {stream ? (
+          /* STREAMED view — the run a question here started */
+          <>
+            <LiveItems items={stream.items} live={streaming} />
+            {stream.answer && (
+              <div className="rounded-lg border border-line bg-canvas px-3 py-2 text-sm text-fg">
+                <div className="mb-1 text-xs text-fg-3">{t('Result')}</div>
+                <div className="prose max-w-none">
+                  <ReactMarkdown remarkPlugins={[remarkGfm]}>{stream.answer}</ReactMarkdown>
+                </div>
+              </div>
+            )}
+            {streaming && (
+              <div className="flex items-center gap-2 text-sm text-fg-2">
+                <Loader2 size={13} aria-hidden="true" className="animate-spin text-tint" />
+                {activity || t('Agent is working…')}
+              </div>
+            )}
+          </>
+        ) : isBusy ? (
           /* LIVE view — current tick */
           <>
-            {liveItems.map((it) =>
-              it.kind === 'tool' ? (
-                <ToolCallCard key={it.id} toolCall={it.tool} />
-              ) : (
-                <div key={it.id} className="flex items-center gap-2 text-sm text-fg-2">
-                  <span aria-hidden="true" className="inline-block size-2 rounded-full bg-tint" />
-                  {it.label}
-                </div>
-              ),
-            )}
+            <LiveItems items={liveItems} live />
             <div className="flex items-center gap-2 text-sm text-fg-2">
               <Loader2 size={13} aria-hidden="true" className="animate-spin text-tint" />
               {activity || t('Agent is working…')}
@@ -2144,14 +2366,21 @@ function InteractTab({ agentId, agentStatus, onRunStateChange }: { agentId: stri
           <span id={inputHelpId} className="text-xs text-fg-3">
             {t('Sends your question as a one-off run. Results appear in the trace above.')}
           </span>
-          <Button onClick={handleAsk} disabled={isBusy || !input.trim()} className="gap-1.5">
-            {isBusy ? (
-              <Loader2 aria-hidden="true" className="size-3.5 animate-spin" />
-            ) : (
-              <Send aria-hidden="true" className="size-3.5" />
-            )}
-            {isBusy ? t('Running…') : t('Ask')}
-          </Button>
+          {streaming ? (
+            <Button variant="outline" onClick={stopRun} className="gap-1.5">
+              <Square aria-hidden="true" className="size-3" fill="currentColor" />
+              {t('Stop')}
+            </Button>
+          ) : (
+            <Button onClick={handleAsk} disabled={isBusy || !input.trim()} className="gap-1.5">
+              {isBusy ? (
+                <Loader2 aria-hidden="true" className="size-3.5 animate-spin" />
+              ) : (
+                <Send aria-hidden="true" className="size-3.5" />
+              )}
+              {isBusy ? t('Running…') : t('Ask')}
+            </Button>
+          )}
         </div>
       </div>
     </div>
@@ -2222,11 +2451,11 @@ export function ConnectorToolsSwitch({
   return (
     <div className="flex items-start gap-3 rounded-lg border border-line bg-fill-1 p-3">
       <div className="min-w-0 flex-1">
-        <label htmlFor={base} className="text-sm font-medium text-fg">{t('Let this agent use connector tools')}</label>
+        <label htmlFor={base} className="text-sm font-medium text-fg">{t('Let this agent use connectors')}</label>
         <p id={`${base}-hint`} className="mt-0.5 text-xs text-fg-2">
           {checked
-            ? t('The agent can search what your connectors indexed and use the tools of every connected connector.')
-            : t('The agent can’t search your connectors or use their tools. The connectors stay connected for other agents.')}
+            ? t('The agent uses the connectors granted to it below, and nothing else.')
+            : t('The agent can’t use any connector, even the ones granted to it. The grants stay as they are.')}
         </p>
       </div>
       <Switch id={base} checked={checked} disabled={saving} describedBy={`${base}-hint`} onCheckedChange={onChange} />
@@ -2237,15 +2466,47 @@ export function ConnectorToolsSwitch({
 function AgentConnectorsTab({ agent, onAgentUpdated }: { agent: ManagedAgent; onAgentUpdated: () => Promise<void> | void }) {
   const t = useTranslation();
   const [connectors, setConnectors] = useState<AgentConnector[]>([]);
-  // Tools per connected connector: a count, or null when it couldn't be loaded.
-  const [toolCounts, setToolCounts] = useState<Record<string, number | null>>({});
+  // Tools per connected connector: the list, or null when it couldn't be loaded.
+  const [toolLists, setToolLists] = useState<Record<string, ConnectorTool[] | null>>({});
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   // The connector whose provider consent page is open, while ALP waits for it.
   const [signingInId, setSigningInId] = useState<string | null>(null);
-  // The value being saved, shown at once; null when nothing is saving.
-  const [savingTools, setSavingTools] = useState<boolean | null>(null);
-  const toolsOn = savingTools ?? connectorToolsEnabled(agent);
+  // The agent's grants, and the unsaved changes to them.
+  const [access, setAccess] = useState<AgentAccess | null>(null);
+  const [accessError, setAccessError] = useState('');
+  const [draft, setDraft] = useState<GrantDraft>(emptyGrantDraft);
+  const toolsOn = connectorToolsEnabled(agent);
+
+  const loadAccess = useCallback(async () => {
+    try {
+      setAccess(await fetchAgentAccess(agent.id));
+      setAccessError('');
+    } catch (err) {
+      setAccessError(err instanceof Error ? err.message : '');
+    }
+  }, [agent.id]);
+
+  useEffect(() => {
+    setAccess(null);
+    setDraft(emptyGrantDraft());
+    void loadAccess();
+  }, [loadAccess]);
+
+  const reloadAll = useCallback(async () => {
+    await Promise.all([loadAccess(), onAgentUpdated()]);
+  }, [loadAccess, onAgentUpdated]);
+
+  const grantReview = usePlanReview({
+    onApplied: async () => {
+      setDraft(emptyGrantDraft());
+      toast.success(t('Saved the agent’s connector access.'));
+      await reloadAll();
+    },
+    onConflict: reloadAll,
+  });
+  const settingReview = usePlanReview({ onApplied: reloadAll, onConflict: reloadAll });
+  const reviewing = [grantReview.state.step, settingReview.state.step].some((step) => step === 'loading' || step === 'applying');
 
   const loadConnectors = useCallback(() => {
     listConnectors()
@@ -2285,10 +2546,10 @@ function AgentConnectorsTab({ agent, onAgentUpdated }: { agent: ManagedAgent; on
     for (const id of connectedKey.split(',')) {
       getConnectorTools(id)
         .then((tools) => {
-          if (!cancelled) setToolCounts((prev) => ({ ...prev, [id]: tools.length }));
+          if (!cancelled) setToolLists((prev) => ({ ...prev, [id]: tools }));
         })
         .catch(() => {
-          if (!cancelled) setToolCounts((prev) => ({ ...prev, [id]: null }));
+          if (!cancelled) setToolLists((prev) => ({ ...prev, [id]: null }));
         });
     }
     return () => {
@@ -2296,14 +2557,54 @@ function AgentConnectorsTab({ agent, onAgentUpdated }: { agent: ManagedAgent; on
     };
   }, [connectedKey]);
 
-  const changeToolsSetting = async (on: boolean) => {
-    setSavingTools(on);
-    try {
-      if (await setAgentConnectorTools(agent, on, t)) await onAgentUpdated();
-    } finally {
-      setSavingTools(null);
-    }
+  const changeToolsSetting = (on: boolean) => {
+    settingReview.start(agentSettingsChange(agent, { connector_tools: on }, {
+      title: on ? t('Let this agent use connectors?') : t('Stop this agent using connectors?'),
+      description: t('ALP checked the change. Nothing changes until you apply it.'),
+      applyLabel: on ? t('Turn On') : t('Turn Off'),
+    }));
   };
+
+  const connectorName = (id: string) =>
+    connectors.find((c) => c.connector_id === id)?.display_name
+    ?? SOURCE_CATALOG.find((source) => source.connector_id === id)?.display_name
+    ?? id;
+
+  const startGrantReview = () => {
+    if (!access) return;
+    const request = grantDraftRequest(draft);
+    grantReview.start({
+      title: t('Review connector access'),
+      description: t('ALP checked these changes. Nothing changes until you apply them.'),
+      applyLabel: t('Apply Changes'),
+      revision: access.agent.revision,
+      names: (kind, id) => (kind === 'connectors' ? connectorName(id) : undefined),
+      preview: (revision) => previewAgentGrants(agent.id, request, revision),
+      apply: (plan) => changeAgentGrants(agent.id, request, plan.expected_revision),
+    });
+  };
+
+  const savedGrant = (id: string) => access?.grants.connectors.find((grant) => grant.connector_id === id);
+  const grantControls = (c: AgentConnector) => (
+    <ConnectorGrantControls
+      name={c.display_name}
+      connected={c.connected}
+      syncs={c.syncs}
+      saved={connectorGrantState(savedGrant(c.connector_id))}
+      change={draft.connectors[c.connector_id]}
+      tools={c.connected ? (toolLists[c.connector_id] === undefined ? 'loading' : toolLists[c.connector_id]) : null}
+      canChange={!!access && !reviewing && agent.status !== 'archived'}
+      onChange={(change) => setDraft((state) => withGrantChange(state, 'connectors', { id: c.connector_id, ...change }))}
+      onUndo={() => setDraft((state) => withoutGrantChange(state, 'connectors', c.connector_id))}
+      // A new grant gets every tool and searches the connector's data, as the server would.
+      onGrant={() => setDraft((state) => withGrantChange(state, 'connectors', {
+        id: c.connector_id,
+        active: true,
+        tools: null,
+        ...(c.syncs ? { search: true } : {}),
+      }))}
+    />
+  );
 
   const handleConnect = async (id: string, req: ConnectRequest) => {
     setLoading(true);
@@ -2339,22 +2640,29 @@ function AgentConnectorsTab({ agent, onAgentUpdated }: { agent: ManagedAgent; on
 
   return (
     <div className="space-y-3 p-4">
-      <ConnectorToolsSwitch checked={toolsOn} saving={savingTools !== null} onChange={(on) => void changeToolsSetting(on)} />
+      <ConnectorToolsSwitch checked={toolsOn} saving={reviewing} onChange={changeToolsSetting} />
       <p className="text-xs text-fg-2">
-        {t('Connectors are shared: connecting one here connects it for every agent.')}
+        {t('Connectors are shared: connecting one here connects it for every agent. This agent uses only the connectors you grant it.')}
       </p>
+      {accessError && (
+        <div role="alert" className="flex flex-wrap items-center gap-2 rounded-lg border border-danger/25 bg-danger/8 px-3 py-2 text-sm text-fg">
+          <span className="min-w-0 flex-1">{t('Couldn’t load which connectors this agent may use.')} <span dir="auto" className="text-fg-2">{accessError}</span></span>
+          <Button variant="outline" size="sm" onClick={() => void loadAccess()}>{t('Try Again')}</Button>
+        </div>
+      )}
 
-      {/* Connected connectors grid */}
+      {/* Connected connectors */}
       {connected.length > 0 && (
-        <ul aria-label={t('Connected')} className="grid grid-cols-2 gap-1.5">
+        <ul aria-label={t('Connected')} className="space-y-2">
           {connected.map((c) => {
             const meta = getMeta(c.connector_id);
             const isReconnecting = expandedId === c.connector_id;
-            const summary = connectedConnectorSummary(c, meta?.unitLabel, toolCounts[c.connector_id], t);
+            const tools = toolLists[c.connector_id];
+            const summary = connectedConnectorSummary(c, meta?.unitLabel, tools === undefined ? undefined : tools === null ? null : tools.length, t);
             return (
             <li
               key={c.connector_id}
-              className={`overflow-hidden rounded-md border border-positive/25 bg-fill-1 ${isReconnecting ? 'col-span-full' : ''}`}
+              className="overflow-hidden rounded-md border border-positive/25 bg-fill-1"
             >
               <div className="flex items-center gap-2 px-3.5 py-3">
                 <ConnectorIcon id={c.connector_id} />
@@ -2379,6 +2687,7 @@ function AgentConnectorsTab({ agent, onAgentUpdated }: { agent: ManagedAgent; on
                   </Button>
                 )}
               </div>
+              <div className="border-t border-line px-3.5 py-3">{grantControls(c)}</div>
               {isReconnecting && meta?.steps && (
                 <div className="border-t border-line p-3">
                   <p className="mb-2 text-xs text-caution">{t('Enter your credentials again to reconnect this connector.')}</p>
@@ -2468,11 +2777,24 @@ function AgentConnectorsTab({ agent, onAgentUpdated }: { agent: ManagedAgent; on
                     </p>
                   </div>
                 )}
+                {/* A grant left from before the connector was disconnected. */}
+                {(savedGrant(c.connector_id) || draft.connectors[c.connector_id]) && (
+                  <div className="border-t border-line px-3.5 py-3">{grantControls(c)}</div>
+                )}
               </li>
             );
           })}
         </ul>
       )}
+
+      <GrantReviewBar
+        count={grantDraftSize(draft)}
+        disabled={reviewing || agent.status === 'archived'}
+        onReview={startGrantReview}
+        onDiscard={() => setDraft(emptyGrantDraft())}
+      />
+      {grantReview.dialog}
+      {settingReview.dialog}
     </div>
   );
 }
@@ -2716,7 +3038,8 @@ function SendBlueWizard({
   const [apiSecret, setApiSecret] = useState('');
   const [numbers, setNumbers] = useState<string[]>([]);
   const [selectedNumber, setSelectedNumber] = useState('');
-  const [error, setError] = useState('');
+  // A sentence, or the operator sign-in line when the server refused the change.
+  const [error, setError] = useState<ReactNode>('');
   const [testNumber, setTestNumber] = useState('');
   const [testSent, setTestSent] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
@@ -2799,7 +3122,8 @@ function SendBlueWizard({
       setStep('done');
       onDone();
     } catch (e) {
-      setError((e as Error).message);
+      const refusal = operatorRefusal(e);
+      setError(refusal ? <OperatorRefusalText refusal={refusal} /> : (e as Error).message);
       setStep('verified');
     }
   };
@@ -3569,12 +3893,13 @@ function LogsTab({ agentId }: { agentId: string }) {
 // Main page component
 // ---------------------------------------------------------------------------
 
-export type DetailTab = 'overview' | 'interact' | 'mcp' | 'connectors' | 'messaging' | 'tasks' | 'memory' | 'learning' | 'logs';
+export type DetailTab = 'overview' | 'interact' | 'skills' | 'mcp' | 'connectors' | 'messaging' | 'tasks' | 'memory' | 'learning' | 'logs';
 
 export const DETAIL_TABS = [
   { id: 'interact', label: 'Interact', icon: MessageSquare },
   { id: 'overview', label: 'Overview', icon: Activity },
-  { id: 'mcp', label: 'MCP Server', icon: Plug },
+  { id: 'skills', label: 'Skills', icon: BookOpen },
+  { id: 'mcp', label: 'MCP Servers', icon: Plug },
   { id: 'connectors', label: 'Connectors', icon: Database },
   { id: 'messaging', label: 'Messaging Channels', icon: Wifi },
   { id: 'tasks', label: 'Tasks', icon: ListTodo },
@@ -3674,9 +3999,89 @@ export function DetailTabList({
   );
 }
 
+const DETAIL_TAB_IDS: ReadonlySet<string> = new Set(DETAIL_TABS.map((tab) => tab.id));
+
+/**
+ * The agent and tab another page asked to open, from the navigation state
+ * (`navigate('/agents', { state: { agentId, tab } })`), or null.
+ */
+export function agentLinkTarget(state: unknown): { agentId: string; tab: DetailTab } | null {
+  if (!state || typeof state !== 'object') return null;
+  const { agentId, tab } = state as Record<string, unknown>;
+  if (typeof agentId !== 'string' || !agentId) return null;
+  return { agentId, tab: typeof tab === 'string' && DETAIL_TAB_IDS.has(tab) ? (tab as DetailTab) : 'overview' };
+}
+
+const UNGRANTED_DISMISSED_KEY = 'alp.agents.ungranted-dismissed';
+
+/** The key a dismissal is stored under: the agents it covered, so a new one shows the notice again. */
+export function ungrantedNoticeKey(agents: readonly Pick<UngrantedAgent, 'id'>[]): string {
+  return agents.map((agent) => agent.id).sort().join(',');
+}
+
+function readDismissedUngranted(): string {
+  try {
+    return localStorage.getItem(UNGRANTED_DISMISSED_KEY) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Says which agents have no skill, MCP server or connector at all: access
+ * is explicit, so they run with their built-in tools only until granted some.
+ */
+export function UngrantedAgentsNotice({
+  agents,
+  onOpen,
+  onDismiss,
+}: {
+  agents: readonly UngrantedAgent[];
+  onOpen: (agentId: string) => void;
+  onDismiss: () => void;
+}) {
+  const t = useTranslation();
+  const headingId = useId();
+  if (agents.length === 0) return null;
+  return (
+    <section
+      aria-labelledby={headingId}
+      className="mb-4 flex items-start gap-3 rounded-lg border border-caution/25 bg-caution/10 px-4 py-3 text-sm"
+    >
+      <AlertTriangle size={16} aria-hidden="true" className="mt-0.5 shrink-0 text-caution" />
+      <div className="min-w-0 flex-1 text-fg-2">
+        <h2 id={headingId} className="font-medium text-fg">
+          {t.plural(agents.length, '{1} agent has no skills, MCP servers or connectors', '{1} agents have no skills, MCP servers or connectors')}
+        </h2>
+        <p className="mt-0.5">
+          {t('Agents use only what you grant them. Open an agent to grant it the MCP servers, connectors and skills it needs.')}
+        </p>
+        <ul className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1">
+          {agents.map((agent) => (
+            <li key={agent.id}>
+              <button
+                type="button"
+                onClick={() => onOpen(agent.id)}
+                aria-label={t('Grant access to {1}', { 1: agent.name })}
+                className={LINK}
+              >
+                <bdi>{agent.name}</bdi>
+              </button>
+            </li>
+          ))}
+        </ul>
+      </div>
+      <Button variant="ghost" size="icon-sm" onClick={onDismiss} aria-label={t('Dismiss')} title={t('Dismiss')}>
+        <X aria-hidden="true" />
+      </Button>
+    </section>
+  );
+}
+
 export function AgentsPage() {
   const t = useTranslation();
   const locale = useLocale();
+  const operator = useOperatorAccess();
   const managedAgents = useAppStore((s) => s.managedAgents);
   const setManagedAgents = useAppStore((s) => s.setManagedAgents);
   const selectedAgentId = useAppStore((s) => s.selectedAgentId);
@@ -3688,8 +4093,10 @@ export function AgentsPage() {
   const [templates, setTemplates] = useState<AgentTemplate[]>([]);
   const [showWizard, setShowWizard] = useState(false);
   const [detailTab, setDetailTab] = useState<DetailTab>('interact');
-  const [deleteTarget, setDeleteTarget] = useState<ManagedAgent | null>(null);
-  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [ungranted, setUngranted] = useState<UngrantedAgent[]>([]);
+  const [dismissedUngranted, setDismissedUngranted] = useState(readDismissedUngranted);
+  const location = useLocation();
+  const navigate = useNavigate();
 
   const refresh = useCallback(async () => {
     try {
@@ -3706,10 +4113,35 @@ export function AgentsPage() {
     }
   }, [setManagedAgents]);
 
+  const loadUngranted = useCallback(() => {
+    fetchUngrantedAgents().then(setUngranted).catch(() => setUngranted([]));
+  }, []);
+
   useEffect(() => {
     refresh();
+    loadUngranted();
     fetchTemplates().then(setTemplates).catch(() => {});
-  }, [refresh]);
+  }, [refresh, loadUngranted]);
+
+  // Another page (Skills) can open an agent at a tab. Clear the state after,
+  // so Back and a reload don't open it again.
+  useEffect(() => {
+    const target = agentLinkTarget(location.state);
+    if (!target) return;
+    setSelectedAgentId(target.agentId);
+    setDetailTab(target.tab);
+    navigate(location.pathname, { replace: true, state: null });
+  }, [location.state, location.pathname, navigate, setSelectedAgentId]);
+
+  const dismissUngranted = () => {
+    const key = ungrantedNoticeKey(ungranted);
+    setDismissedUngranted(key);
+    try {
+      localStorage.setItem(UNGRANTED_DISMISSED_KEY, key);
+    } catch {
+      // Without storage the notice stays dismissed until the page reloads.
+    }
+  };
 
   const selectedAgent = managedAgents.find((a) => a.id === selectedAgentId);
 
@@ -3730,24 +4162,24 @@ export function AgentsPage() {
     await refresh();
   };
 
-  const handleDelete = async (id: string) => {
-    try {
-      await deleteManagedAgent(id);
-    } catch (err: any) {
-      toast.error(t('Couldn’t delete the agent'), {
-        description: err?.message || t('Check that the ALP server is running, then try again.'),
-      });
+  // Archiving shows the server's plan first; the agent leaves the list once archived.
+  const archiveTarget = useRef<ManagedAgent | null>(null);
+  const archiveReview = usePlanReview({
+    onApplied: async () => {
+      const agent = archiveTarget.current;
+      if (agent) {
+        toast.success(t('Archived “{1}”', { 1: agent.name }));
+        if (useAppStore.getState().selectedAgentId === agent.id) setSelectedAgentId(null);
+      }
       await refresh();
-      return;
-    }
-    if (selectedAgentId === id) setSelectedAgentId(null);
-    await refresh();
-  };
+      loadUngranted();
+    },
+    onConflict: refresh,
+  });
 
-  /** Asks before deleting: the agent can't be brought back from the UI. */
-  const requestDelete = (agent: ManagedAgent) => {
-    setDeleteTarget(agent);
-    setDeleteOpen(true);
+  const requestArchive = (agent: ManagedAgent) => {
+    archiveTarget.current = agent;
+    archiveReview.start(archiveAgentChange(agent, t));
   };
 
   const handleRun = async (id: string) => {
@@ -3825,6 +4257,8 @@ export function AgentsPage() {
   }
 
   const newAgentDisabled = agentManagerAvailable === false;
+  // Nothing could be created on a server without operator sessions.
+  const createDisabled = newAgentDisabled || operator === 'unavailable';
   let view: ReactNode;
 
   // ── Detail View ─────────────────────────────────────────────────────────
@@ -3900,12 +4334,12 @@ export function AgentsPage() {
             <Button
               variant="ghost"
               size="icon"
-              onClick={() => requestDelete(selectedAgent)}
-              aria-label={t('Delete Agent')}
-              title={t('Delete Agent')}
+              onClick={() => requestArchive(selectedAgent)}
+              aria-label={t('Archive Agent…')}
+              title={t('Archive Agent…')}
               className="text-danger hover:bg-danger/10 hover:text-danger"
             >
-              <Trash2 aria-hidden="true" />
+              <Archive aria-hidden="true" />
             </Button>
           </div>
         </div>
@@ -4027,7 +4461,10 @@ export function AgentsPage() {
         )}
 
         {/* Tab: Interact */}
-        {detailTab === 'interact' && <InteractTab agentId={selectedAgent.id} agentStatus={selectedAgent.status} onRunStateChange={refresh} />}
+        {detailTab === 'interact' && <InteractTab key={selectedAgent.id} agentId={selectedAgent.id} agentStatus={selectedAgent.status} onRunStateChange={refresh} />}
+
+        {/* Tab: Skills */}
+        {detailTab === 'skills' && <AgentSkillsTab agentId={selectedAgent.id} />}
 
         {/* Tab: MCP servers */}
         {detailTab === 'mcp' && <AgentMcpServersTab agentId={selectedAgent.id} />}
@@ -4114,7 +4551,7 @@ export function AgentsPage() {
             {managedAgents.length > 0 && (
               <Button
                 onClick={() => agentManagerAvailable && setShowWizard(true)}
-                disabled={newAgentDisabled}
+                disabled={createDisabled}
                 className="gap-2"
               >
                 <Plus aria-hidden="true" />
@@ -4142,6 +4579,19 @@ export function AgentsPage() {
           </div>
         )}
 
+        {agentManagerAvailable && <AgentsOperatorNotice operator={operator} />}
+
+        {ungrantedNoticeKey(ungranted) !== dismissedUngranted && (
+          <UngrantedAgentsNotice
+            agents={ungranted}
+            onOpen={(id) => {
+              setSelectedAgentId(id);
+              setDetailTab('mcp');
+            }}
+            onDismiss={dismissUngranted}
+          />
+        )}
+
         {/* Agent cards grid */}
         {managedAgents.length > 0 && (
           <ul className="grid grid-cols-[repeat(auto-fill,minmax(300px,1fr))] gap-3">
@@ -4157,7 +4607,7 @@ export function AgentsPage() {
                   onResume={handleResume}
                   onRun={handleRun}
                   onRecover={handleRecover}
-                  onDelete={() => requestDelete(a)}
+                  onArchive={() => requestArchive(a)}
                   onChat={(id) => {
                     setSelectedAgentId(id);
                     setDetailTab('interact');
@@ -4182,7 +4632,7 @@ export function AgentsPage() {
             <Button
               size="lg"
               onClick={() => agentManagerAvailable && setShowWizard(true)}
-              disabled={newAgentDisabled}
+              disabled={createDisabled}
               className="gap-2 px-4"
             >
               <Plus aria-hidden="true" />
@@ -4199,18 +4649,7 @@ export function AgentsPage() {
     <>
       {view}
       {/* One dialog for both views, so it survives the switch back to the list. */}
-      {/* deleteTarget is set before the dialog opens; the fallback only covers the first, closed render. */}
-      <ConfirmDialog
-        open={deleteOpen}
-        onOpenChange={setDeleteOpen}
-        title={deleteTarget ? t('Delete “{1}”?', { 1: deleteTarget.name }) : t('Delete Agent')}
-        description={t('The agent stops running and is removed from your agents. You can’t undo this.')}
-        confirmLabel={t('Delete Agent')}
-        destructive
-        onConfirm={async () => {
-          if (deleteTarget) await handleDelete(deleteTarget.id);
-        }}
-      />
+      {archiveReview.dialog}
     </>
   );
 }

@@ -6,12 +6,26 @@ Mark: live
 
 from __future__ import annotations
 
+import copy
+
 import pytest
 
+from alp.core.config import load_config
 from alp.core.events import EventBus, EventType
-from alp.skills.manager import SkillManager
+from alp.skills.packages import SkillPackageService, skill_manager_for
 from alp.skills.tool_adapter import SkillTool
 from alp.system import SystemBuilder
+
+
+def _all_skills_config():
+    """The user's config with every installed skill package active."""
+    config = copy.deepcopy(load_config())
+    config.skills.active = "*"
+    return config
+
+
+def _all_skills_manager(bus: EventBus, service: SkillPackageService):
+    return skill_manager_for(service.select_active("*").packages, bus)
 
 
 @pytest.mark.live
@@ -19,8 +33,13 @@ class TestSkillSystemIntegration:
     """Integration tests verifying skills flow end-to-end with a real engine."""
 
     def test_system_builder_discovers_skills(self):
-        """SystemBuilder.build() discovers installed skills and adds them to tools."""
-        system = SystemBuilder().engine("ollama").model("qwen3.5:4b").build()
+        """SystemBuilder.build() loads the active packages and adds them to tools."""
+        system = (
+            SystemBuilder(_all_skills_config())
+            .engine("ollama")
+            .model("qwen3.5:4b")
+            .build()
+        )
         try:
             assert system.skill_manager is not None, "SkillManager should be created"
             skill_names = system.skill_manager.skill_names()
@@ -39,29 +58,30 @@ class TestSkillSystemIntegration:
                     pass
 
     def test_skill_catalog_in_system_prompt(self):
-        """The skill catalog XML should be generated correctly."""
-        bus = EventBus()
-        mgr = SkillManager(bus=bus)
-        from pathlib import Path
-
-        mgr.discover(paths=[Path("~/.alp/skills/").expanduser()])
+        """The skill catalog XML lists the built-in packages."""
+        service = SkillPackageService.from_config(load_config())
+        mgr = _all_skills_manager(EventBus(), service)
 
         catalog = mgr.get_catalog_xml()
         assert "<available_skills>" in catalog
-        assert "research-and-summarize" in catalog
-        assert "code-explainer" in catalog
-        assert "math-solver" in catalog
+        assert "email-draft" in catalog
+        assert "web-summarize" in catalog
         print(f"  Catalog XML:\n{catalog}")
 
-    def test_skill_tool_invocation_returns_content(self):
-        """Invoking a skill tool returns meaningful content."""
+    def test_skill_tool_invocation_returns_content(self, tmp_path):
+        """Invoking an instruction-only skill tool returns its instructions."""
+        service = SkillPackageService(
+            skills_dir=tmp_path / "skills", workspace_dir=None
+        )
+        created = service.create_local(
+            "code-explainer",
+            "Explain code in plain language",
+            "Explain what the code does in plain language, step by step.",
+        )
+        assert created.ok, created.error
         bus = EventBus(record_history=True)
-        mgr = SkillManager(bus=bus)
-        from pathlib import Path
+        mgr = _all_skills_manager(bus, service)
 
-        mgr.discover(paths=[Path("~/.alp/skills/").expanduser()])
-
-        # Test instruction-only skill
         tools = mgr.get_skill_tools()
         code_explainer = next(
             (t for t in tools if "code-explainer" in t.spec.name), None
@@ -70,10 +90,9 @@ class TestSkillSystemIntegration:
 
         result = code_explainer.execute(task="explain a for loop")
         assert result.success
-        assert (
-            "programming language" in result.content.lower()
-            or "plain language" in result.content.lower()
-        ), f"Should return instructions, got: {result.content[:200]}"
+        assert "plain language" in result.content.lower(), (
+            f"Should return instructions, got: {result.content[:200]}"
+        )
         print(f"  code-explainer returned: {result.content[:200]}...")
 
         # Verify the bus is reachable (instruction-only skills don't run
@@ -84,7 +103,7 @@ class TestSkillSystemIntegration:
     def test_agent_ask_with_skills_available(self):
         """Agent can answer a query with skills available in the tool list."""
         system = (
-            SystemBuilder()
+            SystemBuilder(_all_skills_config())
             .engine("ollama")
             .model("qwen3.5:4b")
             .tools(
@@ -96,7 +115,7 @@ class TestSkillSystemIntegration:
             .build()
         )
         try:
-            # Skills should be auto-discovered and added
+            # The active packages should be loaded and added
             assert system.skill_manager is not None
             skill_count = len(system.skill_manager.skill_names())
             total_tools = len(system.tools)

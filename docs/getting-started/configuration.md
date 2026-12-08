@@ -389,7 +389,7 @@ max_advertised_tools = 40
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `enabled` | string or list | `""` | Default tools of agents that name none. |
-| `max_advertised_tools` | integer | `40` | Every tool-using agent gets the tools of every connected connector and every active MCP server. When an agent has more of those than this, the model sees two tools instead, `find_tools` (search them by keywords, with their input schemas) and `call_tool` (run one by name), plus `connectors_search`. `0` always uses `find_tools` and `call_tool`. |
+| `max_advertised_tools` | integer | `40` | A managed agent gets the tools of the connectors and MCP servers it is [granted](../user-guide/agents.md#grants-what-a-managed-agent-may-use). When an agent has more of those than this, the model sees two tools instead, `find_tools` (search them by keywords, with their input schemas) and `call_tool` (run one by name), plus `connectors_search`. `0` always uses `find_tools` and `call_tool`. |
 
 ### `[tools.storage]` — Storage Backend
 
@@ -507,16 +507,18 @@ management = "auto"
 # allowed_hosts = ["mcp.example.com", "*.example.org"]
 auto_update = false               # daily same-major package updates in `alp serve`
 update_min_age_days = 3           # a release must be this old before ALP pins it
+directory_search = false          # let the operator's chat search mcpservers.org
 ```
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `enabled` | bool | `true` | Turns external MCP servers on. `false` disconnects config servers and turns management off. |
-| `servers` | string | `""` | Operator-defined servers: inline JSON or a path (relative to the ALP home directory) to a JSON file. They are offered to every tool-using agent and are read-only in the web UI. |
+| `servers` | string | `""` | Operator-defined servers: inline JSON or a path (relative to the ALP home directory) to a JSON file. Their tools go to the server's chat agent, `alp ask` and `alp chat`, and to a managed agent once it is granted the server by name. They are read-only in the web UI. |
 | `management` | string | `"auto"` | Who may manage servers from the web UI. `auto` is `local` when `alp serve` listens on loopback and `restricted` otherwise. `local` allows commands (stdio) and any HTTP endpoint. `restricted` allows only public HTTPS endpoints and no commands. `off` hides management and keeps managed servers disconnected. |
 | `allowed_hosts` | list of strings | `[]` | Restricted mode only: the hosts managed HTTP servers may reach. `*.example.com` matches subdomains. When set, only these hosts are allowed. |
 | `auto_update` | bool | `false` | While `alp serve` runs, check the npm and PyPI packages of `npx`/`uvx` servers once a day and move pinned ones to the newest release in the same major line (UI-managed servers and the servers file; not inline `servers`). Contacts `registry.npmjs.org` and `pypi.org`. See [Package updates](../user-guide/mcp-external-servers.md#package-updates). |
 | `update_min_age_days` | int | `3` | How many days old a release must be before `alp add`, `alp add --update`, **Check for Updates** or `auto_update` pins it, so a broken or compromised release can be pulled first. `0` to `365`; another value logs a warning and uses `3`. |
+| `directory_search` | bool | `false` | Gives the operator's chat the `mcp_directory_search` tool, which searches the public directory at `mcpservers.org` for servers to add. Sends only the search words. See [Telemetry and network calls](../telemetry.md). |
 
 Each entry of `servers` is an object with `name`, then either `command`
 (with optional `args`, `cwd` and `env`) for a stdio server or `url` (with an
@@ -566,6 +568,7 @@ port = 8000
 agent = "orchestrator"
 model = ""
 workers = 1
+control_tools = false
 ```
 
 | Field | Type | Default | Description |
@@ -575,6 +578,7 @@ workers = 1
 | `agent` | string | `"orchestrator"` | Agent to use for chat completion requests. |
 | `model` | string | `""` | Default model for the server. When empty, uses `intelligence.default_model` or the first available model. |
 | `workers` | int | `1` | Number of uvicorn worker processes. |
+| `control_tools` | bool | `false` | Offers the chat tools that manage agents, skills, MCP servers, connector grants and teams. They are offered only when the server listens on a loopback address and only to runs started with an operator session, and every change they make asks for your approval first. See [Approvals and the operator session](../user-guide/approvals.md). |
 
 CLI options override config values:
 
@@ -630,36 +634,29 @@ db_path = "~/.alp/traces.db"
 
 ### `[skills]` — Skills System
 
-Controls the skills system — reusable compositions of tools and agent instructions. Skills teach agents how to better use tools and improve their reasoning. See the [Skills User Guide](../user-guide/skills.md) for full documentation.
+Controls skill packages: reusable agent instructions and tool pipelines. See the [Skills User Guide](../user-guide/skills.md) for full documentation.
 
 ```toml
 [skills]
 enabled = true
-skills_dir = "~/.alp/skills/"
-active = "*"
-auto_discover = true
-auto_sync = false
-max_depth = 5
+skills_dir = "~/.alp/skills"
+active = "builtin:email-draft,local:code-explainer"
 ```
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `enabled` | bool | `true` | Whether to enable the skills system. When disabled, no skills are loaded or exposed to agents. |
-| `skills_dir` | string | `~/.alp/skills/` | Directory where skills are installed. |
-| `active` | string | `"*"` | Comma-separated list of skill names to activate, or `"*"` for all discovered skills. |
-| `auto_discover` | bool | `true` | Whether to scan `skills_dir` for skills on startup. |
-| `auto_sync` | bool | `false` | Whether to pull from configured sources on session start (checks freshness every 24h). |
-| `max_depth` | int | `5` | Maximum sub-skill nesting depth for composed skills. |
+| `enabled` | bool | `true` | Whether to enable skills. When disabled, chat loads no skills. |
+| `skills_dir` | string | `~/.alp/skills` | Where packages live: local ones in `local/<name>/`, imported ones in `<source ID>/<name>/`. Files placed directly in this folder are not loaded. |
+| `active` | string | `""` | The packages chat (`alp ask`, chats on `alp serve`) uses: comma-separated package IDs such as `"builtin:email-draft,imported:hermes/apple-notes"`, or exactly `"*"` for every installed package without problems. Empty uses none. `alp skill list` shows the IDs. Managed agents use their own skill assignments instead. |
 
-#### `[[skills.sources]]` — Skill Import Sources
+#### `[[skills.sources]]` — Skill Catalog Sources
 
-Configure one or more skill sources for automatic import. Each `[[skills.sources]]` entry defines a source to pull from.
+Each `[[skills.sources]]` entry is a catalog that `alp skill search`, `install` and `sync` read. Only `alp skill refresh` downloads a catalog.
 
 ```toml
 [[skills.sources]]
 source = "hermes"
 filter = { category = ["research", "coding", "productivity"] }
-auto_update = true
 
 [[skills.sources]]
 source = "openclaw"
@@ -668,15 +665,13 @@ filter = { search = "web3|crypto" }
 [[skills.sources]]
 source = "github"
 url = "https://github.com/myorg/internal-skills"
-auto_update = true
 ```
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `source` | string | `""` | Source type: `"hermes"`, `"openclaw"`, or `"github"`. |
+| `source` | string | `""` | Source type: `"hermes"`, `"openclaw"`, or `"github"`. The source ID is `hermes`, `openclaw`, or `github-<repository name>` (`github-internal-skills` above); installed packages are `imported:<source ID>/<name>`. |
 | `url` | string | `""` | Repository URL. Required when `source = "github"`. |
-| `filter` | table | `{}` | Filter criteria. Supported keys: `category` (list of strings), `search` (regex string). |
-| `auto_update` | bool | `false` | Whether to pull latest commits when syncing this source. |
+| `filter` | table | `{}` | What `alp skill sync` picks. Supported keys: `category` (list of strings), `search` (regex string). |
 
 #### `[learning.skills]` — Skills Learning Loop
 
@@ -735,6 +730,42 @@ default_agent = "simple"
 
 ---
 
+### `[teams]` — Agent Teams
+
+Limits for [teams](../user-guide/teams.md): a lead agent that delegates tasks to member
+agents. Each team's settings can lower the run limits for that team, never raise them.
+
+```toml
+[teams]
+enabled = true
+max_members = 8
+max_depth = 2
+max_delegations = 12
+max_active_delegations = 3
+max_root_runs = 2
+run_timeout_seconds = 600
+run_token_budget = 40000
+delegation_token_reservation = 4000
+schedule_poll_seconds = 5
+```
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `enabled` | bool | `true` | Teams on this install: `/v1/teams`, `alp team`, the `team_manage` chat tool and scheduled team runs. |
+| `max_members` | int | `8` | Agents on one team, the lead included. |
+| `max_depth` | int | `2` | Delegation depth: lead → member → member of a team that member leads. |
+| `max_delegations` | int | `12` | Delegations in one run, at every depth. |
+| `max_active_delegations` | int | `3` | Member tasks running at once in one run. |
+| `max_root_runs` | int | `2` | Team runs at once on this server; more are refused with `429`. |
+| `run_timeout_seconds` | int | `600` | Wall-clock time of one run, approvals included. |
+| `run_token_budget` | int | `40000` | Tokens all members of one run may use. |
+| `delegation_token_reservation` | int | `4000` | Tokens reserved for each delegation, and the most one member reply may use. |
+| `schedule_poll_seconds` | float | `5` | How often `alp serve` checks for scheduled team runs that are due. |
+
+A value that is not a positive number falls back to its default, with a warning in the log.
+
+---
+
 ### `[security]` — Security Guardrails
 
 Controls the security scanning pipeline for input/output content.
@@ -748,6 +779,9 @@ scan_output = true
 secret_scanner = true
 pii_scanner = true
 enforce_tool_confirmation = true
+approval_timeout_seconds = 300
+max_approval_waiters = 8
+trusted_read_tools = []
 ```
 
 | Field | Type | Default | Description |
@@ -758,7 +792,10 @@ enforce_tool_confirmation = true
 | `scan_output` | bool | `true` | Whether to scan model output. |
 | `secret_scanner` | bool | `true` | Enable secret detection (API keys, tokens, passwords). |
 | `pii_scanner` | bool | `true` | Enable PII detection (emails, SSNs, credit cards). |
-| `enforce_tool_confirmation` | bool | `true` | Accepted but **not currently enforced**. Whether you get prompts depends on the entry point. See [System Access](../user-guide/system-access.md#confirmation-behaviour). |
+| `enforce_tool_confirmation` | bool | `true` | Asks before tools that declare they need confirmation. Sends, connector and MCP writes, admin changes and privileged tools (shell, code) always ask, whatever this says. See [Approvals and the operator session](../user-guide/approvals.md). |
+| `approval_timeout_seconds` | int | `300` | How long a guarded call waits for your decision before it expires and changes nothing. Also capped by the run's own deadline. `10` to `3600`; another value logs a warning and uses `300`. |
+| `max_approval_waiters` | int | `8` | How many guarded calls may wait for a decision at once. Another call is refused as busy. `1` to `64`; another value logs a warning and uses `8`. |
+| `trusted_read_tools` | list of strings | `[]` | MCP tools you trust to only read, as `"mcp:<server>/<tool>"`: a managed server's ID, or `config:<name>` for a `[tools.mcp] servers` entry. They run without asking. Every other MCP tool counts as a write and asks first; a server's own read-only annotation is not trusted. |
 
 !!! tip "Choosing a security mode"
     Use `"warn"` during development to see what would be flagged without disrupting output.

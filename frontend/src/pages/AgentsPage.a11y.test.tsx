@@ -10,8 +10,11 @@ import {
   DETAIL_TABS,
   DetailTabList,
   ToolsPicker,
+  UngrantedAgentsNotice,
+  agentLinkTarget,
   detailTabForKey,
   nextTabIndex,
+  ungrantedNoticeKey,
 } from './AgentsPage';
 import type { ManagedAgent, ToolInfo } from '@/lib/api';
 
@@ -27,6 +30,7 @@ function makeAgent(overrides: Partial<ManagedAgent> = {}): ManagedAgent {
     summary_memory: '',
     created_at: 0,
     updated_at: 0,
+    revision: 1,
     ...overrides,
   };
 }
@@ -40,7 +44,7 @@ function renderCard(agent: ManagedAgent): string {
       onResume={noop}
       onRun={noop}
       onRecover={noop}
-      onDelete={noop}
+      onArchive={noop}
       onChat={noop}
       onEdit={noop}
     />,
@@ -82,19 +86,19 @@ describe('DetailTabList', () => {
 
     expect(html).toContain('role="tablist"');
     expect(html).toContain('aria-label="Agent sections"');
-    expect(html.match(/role="tab"/g)).toHaveLength(9);
+    expect(html.match(/role="tab"/g)).toHaveLength(10);
     expect(html.match(/aria-selected="true"/g)).toHaveLength(1);
     expect(html).toMatch(/id="agent-detail-tab-logs"[^>]*aria-selected="true"[^>]*tabindex="0"/);
-    expect(html.match(/tabindex="-1"/g)).toHaveLength(8);
-    expect(html.match(/aria-controls="agent-detail-panel"/g)).toHaveLength(9);
+    expect(html.match(/tabindex="-1"/g)).toHaveLength(9);
+    expect(html.match(/aria-controls="agent-detail-panel"/g)).toHaveLength(10);
   });
 
-  it('puts MCP Server directly before Connectors', () => {
+  it('puts Skills, MCP Servers and Connectors together, after Overview', () => {
     const html = renderToStaticMarkup(<DetailTabList active="mcp" onChange={noop} />);
     const labels = [...html.matchAll(/<button[^>]*role="tab"[^>]*>(?:<svg.*?<\/svg>)?([^<]*)<\/button>/g)].map(([, label]) => label);
 
     expect(labels).toEqual([
-      'Interact', 'Overview', 'MCP Server', 'Connectors', 'Messaging Channels', 'Tasks', 'Memory', 'Learning', 'Logs',
+      'Interact', 'Overview', 'Skills', 'MCP Servers', 'Connectors', 'Messaging Channels', 'Tasks', 'Memory', 'Learning', 'Logs',
     ]);
     expect(html).toMatch(/id="agent-detail-tab-mcp"[^>]*aria-selected="true"[^>]*tabindex="0"/);
     expect(DETAIL_TABS.map((tab) => tab.id).indexOf('mcp')).toBe(DETAIL_TABS.map((tab) => tab.id).indexOf('connectors') - 1);
@@ -102,16 +106,18 @@ describe('DetailTabList', () => {
 });
 
 describe('detailTabForKey', () => {
-  it('reaches the MCP Server tab with the arrow keys', () => {
-    expect(detailTabForKey('ArrowRight', 'overview', 'ltr')).toBe('mcp');
+  it('reaches the Skills and MCP Servers tabs with the arrow keys', () => {
+    expect(detailTabForKey('ArrowRight', 'overview', 'ltr')).toBe('skills');
+    expect(detailTabForKey('ArrowRight', 'skills', 'ltr')).toBe('mcp');
     expect(detailTabForKey('ArrowRight', 'mcp', 'ltr')).toBe('connectors');
     expect(detailTabForKey('ArrowLeft', 'connectors', 'ltr')).toBe('mcp');
-    expect(detailTabForKey('ArrowLeft', 'mcp', 'ltr')).toBe('overview');
+    expect(detailTabForKey('ArrowLeft', 'mcp', 'ltr')).toBe('skills');
+    expect(detailTabForKey('ArrowLeft', 'skills', 'ltr')).toBe('overview');
   });
 
   it('follows the reading direction in right-to-left languages', () => {
-    expect(detailTabForKey('ArrowLeft', 'overview', 'rtl')).toBe('mcp');
-    expect(detailTabForKey('ArrowRight', 'mcp', 'rtl')).toBe('overview');
+    expect(detailTabForKey('ArrowLeft', 'overview', 'rtl')).toBe('skills');
+    expect(detailTabForKey('ArrowRight', 'skills', 'rtl')).toBe('overview');
   });
 
   it('jumps to the ends and ignores other keys', () => {
@@ -244,9 +250,9 @@ describe('ConnectorToolsSwitch', () => {
     expect(control).toContain('aria-checked="true"');
     expect(control).not.toMatch(/\sdisabled=""/);
     expect(html).toContain(`<label for="${id}"`);
-    expect(html).toMatch(new RegExp(`<label[^>]*>Let this agent use connector tools</label>`));
+    expect(html).toMatch(new RegExp(`<label[^>]*>Let this agent use connectors</label>`));
     expect(html).toContain(
-      `id="${hint}" class="mt-0.5 text-xs text-fg-2">The agent can search what your connectors indexed and use the tools of every connected connector.`,
+      `id="${hint}" class="mt-0.5 text-xs text-fg-2">The agent uses the connectors granted to it below, and nothing else.`,
     );
   });
 
@@ -254,12 +260,48 @@ describe('ConnectorToolsSwitch', () => {
     const html = renderToStaticMarkup(<ConnectorToolsSwitch checked={false} saving={false} onChange={noop} />);
     expect(switchOf(html)).toContain('aria-checked="false"');
     expect(html).toContain(
-      'The agent can’t search your connectors or use their tools. The connectors stay connected for other agents.',
+      'The agent can’t use any connector, even the ones granted to it. The grants stay as they are.',
     );
   });
 
   it('holds the switch while the setting saves', () => {
     const html = renderToStaticMarkup(<ConnectorToolsSwitch checked saving onChange={noop} />);
     expect(switchOf(html)).toMatch(/\sdisabled=""/);
+  });
+});
+
+// Access is explicit: agents without any grant get a notice that links to each one.
+describe('UngrantedAgentsNotice', () => {
+  const agents = [
+    { id: 'a2', name: 'Writer', agent_type: 'operative' },
+    { id: 'a1', name: 'Scout', agent_type: 'monitor' },
+  ];
+
+  it('names the agents with a button each and a labelled Dismiss', () => {
+    const html = renderToStaticMarkup(<UngrantedAgentsNotice agents={agents} onOpen={noop} onDismiss={noop} />);
+    const headingId = html.match(/<section aria-labelledby="([^"]+)"/)?.[1];
+    expect(html).toContain(`<h2 id="${headingId}" class="font-medium text-fg">2 agents have no skills, MCP servers or connectors</h2>`);
+    expect(html).toMatch(/<button type="button" aria-label="Grant access to Writer"/);
+    expect(html).toMatch(/<button type="button" aria-label="Grant access to Scout"/);
+    expect(html).toMatch(/<button[^>]*aria-label="Dismiss"/);
+  });
+
+  it('renders nothing without such agents', () => {
+    expect(renderToStaticMarkup(<UngrantedAgentsNotice agents={[]} onOpen={noop} onDismiss={noop} />)).toBe('');
+  });
+
+  it('keys a dismissal by the agents it covered, so a new one brings the notice back', () => {
+    expect(ungrantedNoticeKey(agents)).toBe('a1,a2');
+    expect(ungrantedNoticeKey([...agents, { id: 'a3', name: 'New', agent_type: 'monitor' }])).not.toBe(ungrantedNoticeKey(agents));
+  });
+});
+
+describe('agentLinkTarget', () => {
+  it('opens the agent and tab another page asked for', () => {
+    expect(agentLinkTarget({ agentId: 'a1', tab: 'skills' })).toEqual({ agentId: 'a1', tab: 'skills' });
+    expect(agentLinkTarget({ agentId: 'a1', tab: 'nope' })).toEqual({ agentId: 'a1', tab: 'overview' });
+    expect(agentLinkTarget({ agentId: '' })).toBeNull();
+    expect(agentLinkTarget(null)).toBeNull();
+    expect(agentLinkTarget('a1')).toBeNull();
   });
 });

@@ -224,33 +224,13 @@ describe('MCP package updates', () => {
   });
 });
 
-describe('agent server settings requests', () => {
-  it('saves one agent’s own settings for a server', async () => {
-    fetchMock.mockResolvedValue(json({ server_id: 'abc' }, 201));
-    const { updateAgentMcpServer } = await import('./api');
-
-    await updateAgentMcpServer('agent 1', 'abc', { tools: { mode: 'selected', names: [] } });
-    expect(sent()).toEqual([
-      '/v1/managed-agents/agent%201/mcp-servers/abc',
-      'PUT',
-      { tools: { mode: 'selected', names: [] } },
-    ]);
-  });
-
-  it('creates a server with the agent’s settings in one request', async () => {
+describe('agent server requests', () => {
+  it('creates a server and grants it to the agent in one request', async () => {
     fetchMock.mockResolvedValue(json({ server_id: 'new' }, 201));
     const { createAgentMcpServer } = await import('./api');
     const server = { transport: 'stdio' as const, name: 'Files', command: 'npx' };
 
     await createAgentMcpServer('a1', { server, active: true });
     expect(sent()).toEqual(['/v1/managed-agents/a1/mcp-servers', 'POST', { server, active: true }]);
-  });
-
-  it('resets one agent to the server’s default', async () => {
-    fetchMock.mockResolvedValue(json({ detached: 'abc', agent_id: 'a1' }));
-    const { resetAgentMcpServer } = await import('./api');
-
-    await resetAgentMcpServer('a1', 'abc');
-    expect(sent()).toEqual(['/v1/managed-agents/a1/mcp-servers/abc', 'DELETE', undefined]);
   });
 });

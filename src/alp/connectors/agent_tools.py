@@ -2,10 +2,14 @@
 
 A connector gives agents tools through :meth:`BaseConnector.agent_tools`. The
 tools act on the service directly (search, read, create, update), unlike the
-KnowledgeStore, which holds what the last sync indexed. Every tool-using
-managed agent gets the tools of every connector that is connected right now,
-plus :class:`ConnectorsSearchTool` over everything the connectors indexed.
-An agent opts out with ``config["connector_tools"] = false``.
+KnowledgeStore, which holds what the last sync indexed.
+
+A managed agent gets a connector only through an active grant
+(``alp.agents.grants``): the granted, connected connectors' tools, limited to
+the grant's tool selection, plus :class:`ConnectorsSearchTool` over the data
+of the granted connectors whose grant includes search. Every call rechecks
+the live grant, so revoking a connector stops the next call.
+``config["connector_tools"] = false`` turns all of it off.
 
 Contract for a connector's tools:
 
@@ -30,6 +34,7 @@ Contract for a connector's tools:
 
 from __future__ import annotations
 
+import copy
 import inspect
 import json
 import logging
@@ -136,6 +141,9 @@ class ConnectorTool(BaseTool):
         )
 
     def execute(self, **params: Any) -> ToolResult:
+        problem = _access_problem(self)
+        if problem:
+            return ToolResult(tool_name=self._name, content=problem, success=False)
         if self._signature is not None:
             # Unknown or missing keyword arguments from the model. Checked
             # before the call, so a TypeError raised inside the handler is
@@ -234,8 +242,18 @@ def optional_bool(params: Mapping[str, Any], key: str, *, default: bool) -> bool
 # ---------------------------------------------------------------------------
 
 
+def _access_problem(tool: Any) -> str | None:
+    """Why the agent may no longer call *tool* (a bound grant check), or None."""
+    check = getattr(tool, "recheck_access", None)
+    return check() if callable(check) else None
+
+
 class ConnectorsSearchTool(BaseTool):
-    """Full-text search over the KnowledgeStore, per connector or all."""
+    """Full-text search over the KnowledgeStore, per connector or all.
+
+    With *allowed*, the search is a managed agent's: every call asks which of
+    *sources* the agent may still search and searches only those.
+    """
 
     tool_id = "connectors_search"
 
@@ -244,10 +262,13 @@ class ConnectorsSearchTool(BaseTool):
         sources: Mapping[str, tuple[str, ...]],
         names: Mapping[str, str],
         knowledge_db_path: str | Path | None = None,
+        *,
+        allowed: Callable[[], set[str]] | None = None,
     ) -> None:
         self._sources = dict(sources)
         self._names = dict(names)
         self._db_path = knowledge_db_path
+        self._allowed = allowed
 
     @property
     def spec(self) -> ToolSpec:
@@ -309,11 +330,21 @@ class ConnectorsSearchTool(BaseTool):
                 tool_name=self.tool_id, content="'query' is required.", success=False
             )
         connector = params.get("connector")
-        if connector not in (None, "") and connector not in self._sources:
+        searchable = self._sources
+        if self._allowed is not None:
+            live = self._allowed()
+            searchable = {cid: s for cid, s in self._sources.items() if cid in live}
+            if not searchable:
+                return ToolResult(
+                    tool_name=self.tool_id,
+                    content="This agent no longer has access to any connector data.",
+                    success=False,
+                )
+        if connector not in (None, "") and connector not in searchable:
             return ToolResult(
                 tool_name=self.tool_id,
-                content=f"Unknown or disconnected connector {connector!r}. "
-                f"Use one of: {', '.join(sorted(self._sources))}.",
+                content=f"Unknown, disconnected or not granted connector "
+                f"{connector!r}. Use one of: {', '.join(sorted(searchable))}.",
                 success=False,
             )
         try:
@@ -329,9 +360,16 @@ class ConnectorsSearchTool(BaseTool):
                 if isinstance(params.get(key), str) and params[key]
             },
         }
-        sources: Iterable[str | None] = (
-            self._sources[connector] if connector else (None,)
-        )
+        sources: Iterable[str | None]
+        if connector:
+            sources = searchable[connector]
+        elif self._allowed is not None:
+            # A managed agent searches only its granted connectors' data.
+            sources = tuple(
+                dict.fromkeys(src for group in searchable.values() for src in group)
+            )
+        else:
+            sources = (None,)
         store = KnowledgeStore(str(self._db_path) if self._db_path else "")
         try:
             search = KnowledgeSearchTool(retriever=TwoStageRetriever(store))
@@ -448,24 +486,113 @@ def connected_connector_tools(
     return tools
 
 
-def agent_connector_tools(
-    agent: Mapping[str, Any], *, knowledge_db_path: str | Path | None = None
-) -> list[BaseTool]:
-    """Return the connector tools a managed *agent* gets.
+def _bind_access(tool: BaseTool, check: Callable[[], str | None]) -> BaseTool:
+    """A copy of *tool* that rechecks the agent's grant before every call.
 
-    Every connected connector's tools, unless the agent is archived or sets
-    ``config["connector_tools"] = false``.
+    Connectors may cache their tool objects, so the original is never
+    changed. The executor asks ``recheck_access`` before it runs any call.
+    """
+    bound = copy.copy(tool)
+    bound.recheck_access = check  # type: ignore[attr-defined]
+    return bound
+
+
+def agent_connector_tools(
+    agent: Mapping[str, Any],
+    grants: Any,
+    *,
+    knowledge_db_path: str | Path | None = None,
+) -> list[BaseTool]:
+    """Return the connector tools a managed *agent* is granted.
+
+    *grants* is the agent store (``AgentManager``): its ``grants(agent_id)``
+    lists the agent's connector grants and ``connector_grant`` reads one live
+    grant. Only connected connectors with an active grant count; a grant's
+    tool selection limits their tools (``None``: all, ``[]``: none) and its
+    ``search`` flag adds their synced data to ``connectors_search``.
     """
     config = agent.get("config") or {}
     if isinstance(config, Mapping) and config.get("connector_tools", True) is False:
         return []
-    if agent.get("status") == "archived":
+    agent_id = agent.get("id")
+    if agent.get("status") == "archived" or not agent_id or grants is None:
         return []
     try:
-        return connected_connector_tools(knowledge_db_path=knowledge_db_path)
+        rows = [g for g in grants.grants(agent_id).connectors if g["active"]]
     except Exception:
-        logger.warning("Could not load connector tools", exc_info=True)
+        logger.warning("Could not read connector grants", exc_info=True)
         return []
+    if not rows:
+        return []
+    granted = {row["connector_id"]: row for row in rows}
+    connectors = [
+        connector
+        for connector in _in_parallel(_connected_instance, sorted(granted))
+        if connector is not None
+    ]
+
+    def live(connector_id: str) -> dict[str, Any] | None:
+        try:
+            return grants.connector_grant(agent_id, connector_id)
+        except Exception:
+            logger.warning("Could not read a connector grant", exc_info=True)
+            return None
+
+    def tool_check(connector_id: str, name: str) -> Callable[[], str | None]:
+        def check() -> str | None:
+            grant = live(connector_id)
+            if grant is None:
+                return (
+                    "This agent no longer has access to this connector (it was "
+                    "revoked or turned off for this agent)."
+                )
+            selection = grant["tool_selection"]
+            if selection is not None and name not in selection:
+                return "This connector tool is no longer allowed for this agent."
+            return None
+
+        return check
+
+    def searchable() -> set[str]:
+        out: set[str] = set()
+        for connector_id in granted:
+            grant = live(connector_id)
+            if grant is not None and grant.get("search"):
+                out.add(connector_id)
+        return out
+
+    tools: list[BaseTool] = []
+    seen: set[str] = set()
+    sources: dict[str, tuple[str, ...]] = {}
+    names: dict[str, str] = {}
+    for connector in connectors:
+        cid = connector.connector_id
+        if granted[cid].get("search") and getattr(connector, "syncs", True):
+            sources[cid] = tuple(connector.knowledge_sources())
+            names[cid] = connector.display_name
+    if sources:
+        search = ConnectorsSearchTool(
+            sources, names, knowledge_db_path, allowed=searchable
+        )
+        tools.append(search)
+        seen.add(search.tool_id)
+    for connector, listed in zip(
+        connectors, _in_parallel(_listed_tools, connectors), strict=True
+    ):
+        cid = connector.connector_id
+        selection = granted[cid]["tool_selection"]
+        for tool in listed or ():
+            name = tool.spec.name
+            if selection is not None and name not in selection:
+                continue
+            if name in seen:
+                logger.warning(
+                    "Connector tool %s of %s is a duplicate name; skipped", name, cid
+                )
+                continue
+            seen.add(name)
+            tools.append(_bind_access(tool, tool_check(cid, name)))
+    return tools
 
 
 __all__ = [

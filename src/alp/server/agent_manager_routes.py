@@ -21,7 +21,9 @@ from alp.agents.tool_resolver import (
 from alp.agents.tool_resolver import (
     ensure_registries_populated as _ensure_registries_populated,
 )
+from alp.core.run_context import RunContext, use_run
 from alp.server.model_capabilities import is_embed_only_model
+from alp.server.runs import RunEventStream, StreamDone, request_run, sse_event
 
 try:
     from fastapi import APIRouter, HTTPException, Request
@@ -96,6 +98,11 @@ class CreateAgentRequest(BaseModel):
     agent_type: str = "monitor_operative"
     config: dict[str, Any] | None = None
     template_id: str | None = None
+    # Grants to create with the agent, in one transaction: ``{"skills": [...],
+    # "mcp": [...], "config_mcp": [...], "connectors": [...]}``.
+    grants: dict[str, Any] | None = None
+    # Validate and return the plan without creating anything.
+    dry_run: bool = False
 
     @field_validator("config")
     @classmethod
@@ -106,12 +113,76 @@ class CreateAgentRequest(BaseModel):
 class UpdateAgentRequest(BaseModel):
     name: str | None = None
     agent_type: str | None = None
+    # A PATCH of public config fields: named fields change, null clears a
+    # clearable field, every other setting is kept.
     config: dict[str, Any] | None = None
+    grants: dict[str, Any] | None = None
+    # The revision the edit was prepared against; a newer one refuses it.
+    expected_revision: int | None = None
+    dry_run: bool = False
 
     @field_validator("config")
     @classmethod
     def _token_budget(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
         return _check_token_budget(value)
+
+
+class GrantsRequest(BaseModel):
+    grants: dict[str, Any]
+    expected_revision: int | None = None
+    dry_run: bool = False
+
+
+def agent_service(app_state: Any, manager: AgentManager) -> Any:
+    """The :class:`~alp.agents.service.AgentService` for this app."""
+    from alp.agents.service import AgentService
+    from alp.server.mcp_routes import get_mcp_runtime
+
+    def config_servers() -> list[str]:
+        try:
+            runtime = get_mcp_runtime(app_state)
+        except Exception:
+            runtime = None
+        if runtime is None:
+            return []
+        return [server.spec.name for server in runtime.config_servers()]
+
+    packages = getattr(app_state, "skill_packages", None)
+    return AgentService(
+        manager,
+        skill_lookup=getattr(packages, "get", None),
+        config_servers=config_servers,
+        scheduler=getattr(app_state, "agent_scheduler", None),
+    )
+
+
+def request_actor(request: Request) -> str:
+    """Who made a change, for the agent's revision log."""
+    from alp.server.operator import request_operator
+
+    session = request_operator(request)
+    return f"operator:{session.operator_id}" if session is not None else "api"
+
+
+def require_change(request: Request, *, dry_run: bool = False) -> None:
+    """A change to what an agent can do needs the operator session (401/403).
+
+    That covers agents, teams, channel bindings and tool credentials. A dry
+    run writes nothing and returns only the plan, which the reads show too, so
+    previews keep working with the API key alone.
+    """
+    from alp.server.operator import require_operator
+
+    if not dry_run:
+        require_operator(request)
+
+
+def _service_error(exc: Exception) -> HTTPException:
+    from alp.agents.service import AgentServiceError
+
+    if isinstance(exc, AgentServiceError):
+        return HTTPException(status_code=exc.status_code, detail=exc.to_json())
+    raise exc
 
 
 class CreateTaskRequest(BaseModel):
@@ -363,8 +434,10 @@ def build_tools_list() -> list[dict[str, Any]]:
 
     items: list[dict[str, Any]] = []
 
+    from alp.tools._stubs import is_control_tool
+
     for name, tool_cls in ToolRegistry.items():
-        if name in _BROWSER_SUB_TOOLS:
+        if name in _BROWSER_SUB_TOOLS or is_control_tool(tool_cls):
             continue
         # `spec` is an instance @property on BaseTool subclasses, so
         # we have to instantiate the tool to read it. The earlier
@@ -621,6 +694,24 @@ def _tool_progress_label(tool_name: str, args: str) -> str:
     return label
 
 
+_APPROVAL_EVENTS = frozenset({"approval_required", "approval_decision"})
+
+
+def _preview_tool_args(raw: str) -> str:
+    """The redacted preview of a tool call's JSON arguments, for the stream."""
+    import json
+
+    from alp.security.approvals import preview_arguments
+
+    try:
+        parsed = json.loads(raw) if raw else {}
+    except (TypeError, ValueError):
+        parsed = {"input": raw}
+    if not isinstance(parsed, dict):
+        parsed = {"input": parsed}
+    return json.dumps(preview_arguments(parsed), default=str)
+
+
 async def _stream_managed_agent(
     *,
     manager: AgentManager,
@@ -631,6 +722,7 @@ async def _stream_managed_agent(
     bus: Any,
     app_state: Any = None,
     on_complete: Callable[[], None] | None = None,
+    run: RunContext | None = None,
 ) -> StreamingResponse:
     """Run a managed agent with real LLM token streaming via SSE.
 
@@ -639,6 +731,11 @@ async def _stream_managed_agent(
     they are executed and the results fed back for the next turn. When
     ``on_complete`` is provided, it runs after either streaming branch has
     finished its response-local cleanup.
+
+    Tool calls run on worker threads inside *run* (the request's run, see
+    :func:`alp.server.runs.request_run`). A guarded call made by an operator
+    run streams an ``approval_required`` event and waits for the decision;
+    without an approver it returns ``approval_required`` to the model.
     """
     import json
     import uuid
@@ -648,6 +745,10 @@ async def _stream_managed_agent(
     from alp.core.types import Message, Role
 
     agent_id = agent_record["id"]
+    if run is None:
+        run = RunContext(agent_id=agent_id)
+    else:
+        run.agent_id = run.agent_id or agent_id
 
     completion_lock = threading.Lock()
     completion_called = False
@@ -719,7 +820,7 @@ async def _stream_managed_agent(
                 exc_info=True,
             )
 
-    # Every connected connector's live tools (Gmail, Reminders, Notion, ...).
+    # The connectors this agent is granted (Gmail, Reminders, Notion, ...).
     connector_tools: list[Any] = []
     if config.get("connector_tools", True) is not False and agent_supports_tools(
         agent_type
@@ -733,6 +834,7 @@ async def _stream_managed_agent(
             connector_tools = await asyncio.to_thread(
                 agent_connector_tools,
                 agent_record,
+                manager,
                 knowledge_db_path=getattr(app_state, "knowledge_db_path", None),
             )
         except Exception as exc:
@@ -746,6 +848,16 @@ async def _stream_managed_agent(
     channel_backend = getattr(app_state, "channel_backend", None) or getattr(
         app_state, "channel_bridge", None
     )
+    assigned_skills: list[Any] = []
+    if agent_supports_tools(agent_type):
+        from alp.agents.skill_access import load_assigned_skills, skill_packages_for
+
+        try:
+            assigned_skills = load_assigned_skills(
+                manager, agent_id, skill_packages_for(app_state, app_config)
+            )
+        except Exception as exc:
+            logger.warning("Could not load the agent's skills: %s", exc)
     resolved_toolkit = resolve_agent_tools(
         agent_record,
         engine=engine,
@@ -756,6 +868,10 @@ async def _stream_managed_agent(
         connector_tools=connector_tools,
         knowledge_db_path=getattr(app_state, "knowledge_db_path", None),
         app_config=app_config,
+        skills=assigned_skills,
+        bus=getattr(app_state, "bus", None),
+        capability_policy=getattr(app_state, "capability_policy", None),
+        rate_limiter=getattr(app_state, "rate_limiter", None),
     )
 
     # Load prior conversation context (DESC order, reverse for chronological).
@@ -823,8 +939,6 @@ async def _stream_managed_agent(
                     agent_id=agent_id,
                     max_turns=int(config.get("max_turns", 8)),
                     temperature=float(config.get("temperature", 0.3)),
-                    interactive=True,
-                    confirm_callback=lambda _prompt: True,
                 )
 
                 # Wrap the executor to capture tool calls
@@ -929,10 +1043,19 @@ async def _stream_managed_agent(
                         }
                     )
 
+                def _forward_run_event(name: str, data: dict[str, Any]) -> None:
+                    if name in _APPROVAL_EVENTS:
+                        progress_q.put(
+                            {"type": "run_event", "name": name, "data": data}
+                        )
+
                 def _run_with_tick_cleanup():
+                    run.add_sink(_forward_run_event)
                     try:
-                        _run_agent()
+                        with use_run(run):
+                            _run_agent()
                     finally:
+                        run.remove_sink(_forward_run_event)
                         _complete_stream()
 
                 worker_owns_tick.set()
@@ -977,7 +1100,7 @@ async def _stream_managed_agent(
                         # Structured event so the UI can render a tool_call
                         # message card (same shape as the non-DR path).
                         _start_payload = json.dumps(
-                            {"tool": tool, "arguments": full_args}
+                            {"tool": tool, "arguments": _preview_tool_args(full_args)}
                         )
                         yield f"event: tool_call_start\ndata: {_start_payload}\n\n"
                         # Keep the human-readable progress label for the
@@ -1021,6 +1144,9 @@ async def _stream_managed_agent(
                             }
                         )
                         yield f"event: tool_call_end\ndata: {_end_payload}\n\n"
+
+                    elif event["type"] == "run_event":
+                        yield sse_event(event["name"], event["data"])
 
                     elif event["type"] in ("done", "error"):
                         content = event["content"]
@@ -1078,10 +1204,16 @@ async def _stream_managed_agent(
                         break
 
             async def guarded_deep_research():
+                finished = False
                 try:
                     async for chunk in generate_deep_research():
                         yield chunk
+                    finished = True
                 finally:
+                    if not finished:
+                        # The client went away: stop new tool calls and close
+                        # any approval the research run is waiting on.
+                        run.cancel("disconnected")
                     _complete_research_response()
 
             return StreamingResponse(
@@ -1109,8 +1241,6 @@ async def _stream_managed_agent(
     stream_tool_executor = ToolExecutor(
         tools=resolved_toolkit.instances,
         bus=bus,
-        interactive=True,
-        confirm_callback=lambda _prompt: True,
         capability_policy=getattr(app_state, "capability_policy", None),
         rate_limiter=getattr(app_state, "rate_limiter", None),
         agent_id=agent_id,
@@ -1119,7 +1249,7 @@ async def _stream_managed_agent(
     # from replayed history so data returned by a tool in an earlier request
     # remains protected in this turn.
     stream_tool_executor.begin_session(
-        [message.text for message in llm_messages if message.text]
+        [message.text for message in llm_messages if message.text], run=run
     )
 
     # Forward any per-agent sampler params (repetition_penalty, top_p, …) so
@@ -1286,8 +1416,8 @@ async def _stream_managed_agent(
 
                 # Execute each tool call and append results. Emit
                 # tool_call_start/tool_call_end around each call so the UI
-                # can render them live (same event names as the main chat
-                # in stream_bridge.py).
+                # can render them live (the same events as the main chat;
+                # call_id pairs a call's start and end).
                 import time as _time
 
                 for tc in sorted_tcs:
@@ -1297,7 +1427,11 @@ async def _stream_managed_agent(
                     tool_succeeded = False
 
                     _start_payload = json.dumps(
-                        {"tool": tool_name, "arguments": tool_args}
+                        {
+                            "tool": tool_name,
+                            "call_id": tc.get("id", ""),
+                            "arguments": _preview_tool_args(tool_args),
+                        }
                     )
                     yield f"event: tool_call_start\ndata: {_start_payload}\n\n"
                     try:
@@ -1313,13 +1447,22 @@ async def _stream_managed_agent(
 
                     try:
                         if tool_name in resolved_by_name:
-                            result = stream_tool_executor.execute(
-                                MsgToolCall(
-                                    id=tc["id"],
-                                    name=tool_name,
-                                    arguments=tool_args,
-                                )
+                            call = MsgToolCall(
+                                id=tc["id"], name=tool_name, arguments=tool_args
                             )
+                            result = None
+                            events = RunEventStream(run, _APPROVAL_EVENTS)
+                            async for item in events.run(
+                                lambda call=call: stream_tool_executor.execute(
+                                    call, run=run
+                                )
+                            ):
+                                if not isinstance(item, StreamDone):
+                                    yield item
+                                elif item.error is not None:
+                                    raise item.error
+                                else:
+                                    result = item.value
                             tool_result_content = result.content
                             tool_succeeded = bool(result.success)
                         else:
@@ -1367,6 +1510,7 @@ async def _stream_managed_agent(
                     _end_payload = json.dumps(
                         {
                             "tool": tool_name,
+                            "call_id": tc.get("id", ""),
                             "success": tool_succeeded,
                             "latency": tool_latency_ms,
                             "result": tool_result_content,
@@ -1440,23 +1584,30 @@ def create_agent_manager_router(
         return {"agents": manager.list_agents()}
 
     @agents_router.post("")
-    async def create_agent(req: CreateAgentRequest, request: Request):
-        if req.template_id:
-            agent = manager.create_from_template(
-                req.template_id, req.name, overrides=req.config
-            )
-        else:
-            agent = manager.create_agent(
-                name=req.name, agent_type=req.agent_type, config=req.config
-            )
+    def create_agent(req: CreateAgentRequest, request: Request):
+        from alp.agents.service import AgentServiceError, GrantRequest
 
-        # Register with scheduler if cron/interval
-        scheduler = getattr(request.app.state, "agent_scheduler", None)
-        sched_type = (req.config or {}).get("schedule_type", "manual")
-        if scheduler and sched_type in ("cron", "interval"):
-            scheduler.register_agent(agent["id"])
+        require_change(request, dry_run=req.dry_run)
+        service = agent_service(request.app.state, manager)
+        try:
+            plan = service.plan_create(
+                name=req.name,
+                agent_type=req.agent_type,
+                config=req.config,
+                template_id=req.template_id,
+                grants=GrantRequest.from_json(req.grants),
+            )
+            if req.dry_run:
+                return {"plan": plan.to_json()}
+            agent = service.apply(plan, actor=request_actor(request))
+        except AgentServiceError as exc:
+            raise _service_error(exc) from None
+        return {**agent, "plan": plan.to_json()}
 
-        return agent
+    @agents_router.get("/access/ungranted")
+    def ungranted_agents():
+        """Live agents with no MCP, connector or skill grant (to re-grant)."""
+        return {"agents": manager.agents_without_grants()}
 
     @agents_router.get("/{agent_id}")
     async def get_agent(agent_id: str):
@@ -1465,38 +1616,114 @@ def create_agent_manager_router(
             raise HTTPException(status_code=404, detail="Agent not found")
         return agent
 
+    @agents_router.get("/{agent_id}/access")
+    def get_access(agent_id: str, request: Request):
+        """The agent's grants, revision history and skill readiness."""
+        from alp.agents.service import AgentServiceError
+        from alp.agents.skill_access import describe_skills
+
+        service = agent_service(request.app.state, manager)
+        try:
+            described = service.describe(agent_id)
+        except AgentServiceError as exc:
+            raise _service_error(exc) from None
+        described["skills"] = describe_skills(
+            manager,
+            described["agent"],
+            packages=getattr(request.app.state, "skill_packages", None),
+            app_state=request.app.state,
+        )
+        return described
+
     @agents_router.patch("/{agent_id}")
-    async def update_agent(agent_id: str, req: UpdateAgentRequest):
-        if not manager.get_agent(agent_id):
-            raise HTTPException(status_code=404, detail="Agent not found")
-        kwargs: dict[str, Any] = {}
-        if req.name is not None:
-            kwargs["name"] = req.name
-        if req.agent_type is not None:
-            kwargs["agent_type"] = req.agent_type
-        if req.config is not None:
-            kwargs["config"] = req.config
-        return manager.update_agent(agent_id, **kwargs)
+    def update_agent(agent_id: str, req: UpdateAgentRequest, request: Request):
+        from alp.agents.service import AgentServiceError, GrantRequest
+
+        require_change(request, dry_run=req.dry_run)
+        service = agent_service(request.app.state, manager)
+        try:
+            plan = service.plan_update(
+                agent_id,
+                expected_revision=req.expected_revision,
+                name=req.name,
+                agent_type=req.agent_type,
+                config=req.config,
+                grants=GrantRequest.from_json(req.grants),
+            )
+            if req.dry_run:
+                return {"plan": plan.to_json()}
+            agent = (
+                service.get(agent_id)
+                if plan.is_empty()
+                else service.apply(plan, actor=request_actor(request))
+            )
+        except AgentServiceError as exc:
+            raise _service_error(exc) from None
+        return {**agent, "plan": plan.to_json()}
+
+    @agents_router.post("/{agent_id}/grants")
+    def change_grants(agent_id: str, req: GrantsRequest, request: Request):
+        """Grant, update or revoke skills, MCP servers and connectors at once."""
+        from alp.agents.service import AgentServiceError, GrantRequest
+
+        require_change(request, dry_run=req.dry_run)
+        service = agent_service(request.app.state, manager)
+        try:
+            plan = service.plan_update(
+                agent_id,
+                expected_revision=req.expected_revision,
+                grants=GrantRequest.from_json(req.grants),
+            )
+            if req.dry_run:
+                return {"plan": plan.to_json()}
+            agent = service.apply(plan, actor=request_actor(request))
+        except AgentServiceError as exc:
+            raise _service_error(exc) from None
+        return {
+            "agent": agent,
+            "grants": manager.grants(agent_id).to_json(),
+            "plan": plan.to_json(),
+        }
 
     @agents_router.delete("/{agent_id}")
-    async def delete_agent(agent_id: str):
+    def delete_agent(
+        agent_id: str,
+        request: Request,
+        expected_revision: int | None = None,
+        dry_run: bool = False,
+    ):
+        from alp.agents.service import AgentServiceError
+
+        require_change(request, dry_run=dry_run)
+        service = agent_service(request.app.state, manager)
+        try:
+            plan = service.plan_archive(agent_id, expected_revision=expected_revision)
+            if dry_run:
+                return {"plan": plan.to_json()}
+            service.apply(plan, actor=request_actor(request))
+        except AgentServiceError as exc:
+            raise _service_error(exc) from None
+        return {"status": "archived", "plan": plan.to_json()}
+
+    def _store_call(call: Any, agent_id: str) -> Any:
+        from alp.agents.grants import AgentStoreError
+        from alp.agents.service import AgentServiceError
+
         if not manager.get_agent(agent_id):
             raise HTTPException(status_code=404, detail="Agent not found")
-        manager.delete_agent(agent_id)
-        return {"status": "archived"}
+        try:
+            return call(agent_id)
+        except AgentStoreError as exc:
+            raise _service_error(AgentServiceError.from_store(exc)) from None
 
     @agents_router.post("/{agent_id}/pause")
     async def pause_agent(agent_id: str):
-        if not manager.get_agent(agent_id):
-            raise HTTPException(status_code=404, detail="Agent not found")
-        manager.pause_agent(agent_id)
+        _store_call(manager.pause_agent, agent_id)
         return {"status": "paused"}
 
     @agents_router.post("/{agent_id}/resume")
     async def resume_agent(agent_id: str):
-        if not manager.get_agent(agent_id):
-            raise HTTPException(status_code=404, detail="Agent not found")
-        manager.resume_agent(agent_id)
+        _store_call(manager.resume_agent, agent_id)
         return {"status": "idle"}
 
     @agents_router.post("/{agent_id}/run")
@@ -1582,9 +1809,7 @@ def create_agent_manager_router(
 
     @agents_router.post("/{agent_id}/recover")
     def recover_agent(agent_id: str):
-        if not manager.get_agent(agent_id):
-            raise HTTPException(status_code=404, detail="Agent not found")
-        checkpoint = manager.recover_agent(agent_id)
+        checkpoint = _store_call(manager.recover_agent, agent_id)
         return {"recovered": True, "checkpoint": checkpoint}
 
     # ── Tasks ────────────────────────────────────────────────
@@ -1636,6 +1861,7 @@ def create_agent_manager_router(
         req: BindChannelRequest,
         request: Request,
     ):
+        require_change(request)
         if not manager.get_agent(agent_id):
             raise HTTPException(status_code=404, detail="Agent not found")
         binding = manager.bind_channel(
@@ -1680,8 +1906,6 @@ def create_agent_manager_router(
                                         request.app.state, "rate_limiter", None
                                     ),
                                     agent_id=agent_id,
-                                    interactive=True,
-                                    confirm_callback=lambda _prompt: True,
                                 )
 
                                 def handler(text: str) -> str:
@@ -1761,8 +1985,6 @@ def create_agent_manager_router(
                                         request.app.state, "rate_limiter", None
                                     ),
                                     agent_id=agent_id,
-                                    interactive=True,
-                                    confirm_callback=lambda _prompt: True,
                                 )
                         bus = getattr(request.app.state, "bus", None)
                         if bus is None:
@@ -1827,6 +2049,7 @@ def create_agent_manager_router(
         binding_id: str,
         request: Request,
     ):
+        require_change(request)
         try:
             binding = manager._get_binding(binding_id)
             if binding:
@@ -1987,6 +2210,12 @@ def create_agent_manager_router(
                 bus=bus,
                 app_state=request.app.state,
                 on_complete=lambda: manager.end_tick(agent_id),
+                run=request_run(
+                    request,
+                    model=str(agent_record.get("config", {}).get("model", "") or ""),
+                    agent_id=agent_id,
+                    interactive=True,
+                ),
             )
         except Exception:
             if stream_tick_acquired:
@@ -2101,8 +2330,11 @@ def create_agent_manager_router(
         return {"templates": AgentManager.list_templates()}
 
     @templates_router.post("/{template_id}/instantiate")
-    async def instantiate_template(template_id: str, req: CreateAgentRequest):
-        return manager.create_from_template(template_id, req.name, overrides=req.config)
+    def instantiate_template(
+        template_id: str, req: CreateAgentRequest, request: Request
+    ):
+        req = req.model_copy(update={"template_id": template_id})
+        return create_agent(req, request)
 
     # ── Global agent endpoints ───────────────────────────────
 
@@ -2176,6 +2408,7 @@ def create_agent_manager_router(
     async def save_tool_credentials(tool_name: str, request: Request):
         from alp.core.credentials import TOOL_CREDENTIALS, save_credential
 
+        require_change(request)
         try:
             body = await request.json()
         except ValueError:
@@ -2203,9 +2436,10 @@ def create_agent_manager_router(
         return {"saved": list(body)}
 
     @tools_router.delete("/{tool_name}/credentials/{key}")
-    def remove_tool_credential(tool_name: str, key: str):
+    def remove_tool_credential(tool_name: str, key: str, request: Request):
         from alp.core.credentials import delete_credential
 
+        require_change(request)
         try:
             delete_credential(tool_name, key)
         except ValueError as exc:

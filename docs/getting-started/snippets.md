@@ -117,19 +117,28 @@ complex = j.ask("Analyze this research paper...")  # routes to capable model
 j.close()
 ```
 
-## Human-in-the-Loop Confirmation (6 lines)
+## Human-in-the-Loop Confirmation
 
 ```python
 from alp import ALP
+from alp.core.run_context import Actor, RunContext, use_run
+from alp.security.approvals import PromptApprover
+from alp.tools.approval_store import ApprovalStore
 
-with ALP() as j:
+def ask(card: str) -> bool:
+    return input(f"{card}\nApprove? [y/N] ").strip().lower() == "y"
+
+approver = PromptApprover(ApprovalStore(), ask, operator_id="me")
+run = RunContext(actor=Actor(kind="cli", id="me", operator_id="me"), approver=approver)
+with ALP() as j, use_run(run):
     result = j.ask_full(
         "Delete old log files in /tmp",
         agent="orchestrator",
         tools=["shell_exec", "file_read"],
     )
-    print(f"Agent took {result['turns']} turns")
     print(result["content"])
 ```
 
-Tools like `shell_exec` can be configured with `requires_confirmation: true` in TOML for interactive approval.
+A call that runs a command, such as `shell_exec`, always needs approval. Without a run
+whose approver asks, it does nothing and returns `approval_required`. See
+[Approvals](../user-guide/approvals.md#in-python).

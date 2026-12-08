@@ -231,18 +231,10 @@ class SystemBuilder:
         skill_few_shot_examples: list[str] = []
         if config.skills.enabled:
             try:
-                from pathlib import Path
+                from alp.skills.packages import chat_skill_manager
 
-                from alp.skills.manager import SkillManager
-
-                skill_manager = SkillManager(
-                    bus, capability_policy=sec.capability_policy
-                )
-                skill_paths = [Path(config.skills.skills_dir).expanduser()]
-                workspace_skills = Path("./skills")
-                if workspace_skills.exists():
-                    skill_paths.insert(0, workspace_skills)
-                skill_manager.discover(paths=skill_paths)
+                # Only the packages [skills].active selects, never a download.
+                skill_manager, _selection = chat_skill_manager(config, bus, tool_list)
                 if tool_executor:
                     skill_manager.set_tool_executor(tool_executor)
                 skill_tools = skill_manager.get_skill_tools(

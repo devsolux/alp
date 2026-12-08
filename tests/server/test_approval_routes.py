@@ -152,13 +152,13 @@ class TestListPendingApprovals:
 
     def test_does_not_return_approved_actions(self, client, approval_store):
         action_id = _queue(approval_store)
-        approval_store.update_status(action_id, STATUS_APPROVED)
+        approval_store.decide(action_id, approved=True, decided_by="test")
         resp = client.get("/v1/approvals/pending")
         assert resp.json()["count"] == 0
 
     def test_does_not_return_denied_actions(self, client, approval_store):
         action_id = _queue(approval_store)
-        approval_store.update_status(action_id, STATUS_DENIED)
+        approval_store.decide(action_id, approved=False, decided_by="test")
         resp = client.get("/v1/approvals/pending")
         assert resp.json()["count"] == 0
 
@@ -370,7 +370,9 @@ class TestDecisionsOnlyApplyToPendingActions:
         from alp.tools.approval_store import STATUS_EXECUTED
 
         action_id = _queue(approval_store)
-        approval_store.update_status(action_id, STATUS_EXECUTED)
+        approval_store.decide(action_id, approved=True, decided_by="test")
+        assert approval_store.claim(action_id).ok
+        approval_store.finish(action_id, STATUS_EXECUTED)
 
         resp = client.post(f"/v1/approvals/{action_id}/approve")
 
@@ -406,3 +408,59 @@ class TestDecisionsOnlyApplyToPendingActions:
 
         assert resp.status_code == 409
         assert approval_store.get_action(action_id).status == STATUS_APPROVED
+
+
+@pytest.mark.skipif(not HAS_FASTAPI, reason="fastapi not installed")
+class TestRunApprovals:
+    """``GET /v1/approvals/runs/{run_id}`` lists one operator's run approvals."""
+
+    BOOTSTRAP = "run-approvals-bootstrap-credential-0123"
+
+    def _client(self) -> tuple[TestClient, str]:
+        from alp.server.approval_routes import router
+        from alp.server.operator import OPERATOR_HEADER, OperatorAuthority
+
+        app = FastAPI()
+        app.state.operator_authority = OperatorAuthority(
+            bootstrap=self.BOOTSTRAP, local=True
+        )
+        app.include_router(router)
+        token, session = app.state.operator_authority.exchange(self.BOOTSTRAP)
+        client = TestClient(app)
+        client.headers[OPERATOR_HEADER] = token
+        return client, session.operator_id
+
+    def _interactive(self, store: ApprovalStore, *, run_id: str, operator_id: str):
+        return store.create_interactive(
+            action_type="file_write",
+            description="Write notes.md",
+            target="notes.md",
+            effect="write",
+            run_id=run_id,
+            root_run_id=run_id,
+            actor_id="agent:a",
+            operator_id=operator_id,
+            args_digest="d" * 64,
+            expected_revision="",
+            preview={},
+            ttl_seconds=60,
+        )
+
+    def test_lists_the_operators_approvals_of_the_run(self, approval_store):
+        client, operator_id = self._client()
+        mine = self._interactive(
+            approval_store, run_id="run_1", operator_id=operator_id
+        )
+        self._interactive(approval_store, run_id="run_1", operator_id="op_other")
+        self._interactive(approval_store, run_id="run_2", operator_id=operator_id)
+
+        resp = client.get("/v1/approvals/runs/run_1")
+
+        assert resp.status_code == 200
+        assert [a["id"] for a in resp.json()["actions"]] == [mine.id]
+
+    def test_needs_an_operator_session(self, approval_store):  # noqa: ARG002
+        client, _ = self._client()
+        del client.headers["X-ALP-Operator"]
+
+        assert client.get("/v1/approvals/runs/run_1").status_code == 401

@@ -187,15 +187,29 @@ class ServerUnavailableError(RuntimeError):
 
 
 class ConfigMcpTool(BaseTool):
-    """A config-defined server's tool, bound to the runtime's live connection."""
+    """A config-defined server's tool, bound to the runtime's live connection.
+
+    With *agent_id*, the tool is a managed agent's grant of the server: every
+    call checks that grant first.
+    """
 
     tool_id = "mcp_config"
     is_local = False
 
-    def __init__(self, runtime: McpRuntime, key: str, spec: ToolSpec) -> None:
+    def __init__(
+        self,
+        runtime: McpRuntime,
+        key: str,
+        spec: ToolSpec,
+        *,
+        agent_id: str = "",
+        server_name: str = "",
+    ) -> None:
         self._runtime = runtime
         self._key = key
         self._spec = spec
+        self._agent_id = agent_id
+        self._server_name = server_name
 
     @property
     def spec(self) -> ToolSpec:
@@ -205,7 +219,28 @@ class ConfigMcpTool(BaseTool):
     def server_key(self) -> str:
         return self._key
 
+    @property
+    def server_id(self) -> str:
+        """The stable ``config:<name>`` ID that grants, skill slots and
+        ``[security] trusted_read_tools`` use (the key is only positional)."""
+        from alp.agents.grants import config_server_id
+
+        return config_server_id(self._server_name) if self._server_name else ""
+
+    def recheck_access(self) -> str | None:
+        """Why the agent may no longer call this tool, or ``None``."""
+        if not self._agent_id:
+            return None
+        return self._runtime.config_access(
+            agent_id=self._agent_id,
+            server_name=self._server_name,
+            upstream_name=self._spec.name,
+        )
+
     def execute(self, **params: Any) -> ToolResult:
+        problem = self.recheck_access()
+        if problem:
+            return ToolResult(tool_name=self._spec.name, content=problem, success=False)
         return self._runtime.call_config_tool(self._key, self._spec.name, params)
 
 
@@ -241,6 +276,19 @@ class ManagedMcpTool(BaseTool):
     @property
     def upstream_name(self) -> str:
         return self._upstream
+
+    def recheck_access(self) -> str | None:
+        """Why this agent may no longer call the tool, or ``None``.
+
+        The executor asks right before an approved call dispatches, so access
+        removed while the approval was pending stops the call.
+        """
+        grant, problem = self._runtime.managed_access(
+            agent_id=self._agent_id,
+            server_id=self._server_id,
+            upstream_name=self._upstream,
+        )
+        return None if grant is not None else problem
 
     def execute(self, **params: Any) -> ToolResult:
         return self._runtime.call_managed_tool(
@@ -724,7 +772,9 @@ class McpRuntime:
                 if spec.name in seen:
                     continue
                 seen.add(spec.name)
-                tools.append(ConfigMcpTool(self, key, spec))
+                tools.append(
+                    ConfigMcpTool(self, key, spec, server_name=server.spec.name)
+                )
         return tools
 
     def call_config_tool(
@@ -747,46 +797,69 @@ class McpRuntime:
 
     # ── Managed servers ───────────────────────────────────────────
 
-    def agent_tools(
-        self,
-        agent: Mapping[str, Any],
-        *,
-        include_config: bool = True,
-        allowed_config_names: set[str] | None = None,
-    ) -> list[BaseTool]:
+    def agent_tools(self, agent: Mapping[str, Any]) -> list[BaseTool]:
         """Return exactly the MCP tools *agent* may use right now.
 
-        Config-server tools come first (upstream names), then the tools of
-        every active managed server, except a server the agent turned off
-        (an inactive attachment) and limited to the attachment's tool
-        selection when it has one. ``config["mcp_tools"] = false`` returns
-        nothing.
+        Access is explicit: only servers the agent holds an active grant for,
+        limited to the grant's tool selection (``None``: every tool the
+        server's filters permit; ``[]``: none). ``[tools.mcp] servers``
+        entries are granted by name, managed servers by ID. An archived agent
+        and ``config["mcp_tools"] = false`` get nothing.
         """
         config = agent.get("config") or {}
         if isinstance(config, Mapping) and config.get("mcp_tools", True) is False:
             return []
         if agent.get("status") == "archived":
             return []
-        tools: list[BaseTool] = []
-        if include_config:
-            tools.extend(self.config_tools(allowed_names=allowed_config_names))
         agent_id = agent.get("id")
-        if not agent_id or self._manager is None or not self._policy.management_enabled:
+        if not agent_id or self._manager is None:
+            return []
+        try:
+            grants = self._manager.grants(agent_id)
+        except Exception:
+            logger.warning("Failed to read MCP grants", exc_info=True)
+            return []
+        tools: list[BaseTool] = []
+        seen: set[str] = set()
+        for grant in grants.config_mcp:
+            if not grant["active"]:
+                continue
+            key = self.config_server_key(grant["server_name"])
+            if key is None:
+                continue
+            try:
+                conn = self._ensure_config(key)
+            except Exception:
+                continue
+            server = self._config.get(key)
+            if server is None:
+                continue
+            selection = grant["tool_selection"]
+            for spec in conn.tools:
+                if not server.spec.permits(spec.name) or spec.name in seen:
+                    continue
+                if selection is not None and spec.name not in selection:
+                    continue
+                seen.add(spec.name)
+                tools.append(
+                    ConfigMcpTool(
+                        self,
+                        key,
+                        spec,
+                        agent_id=agent_id,
+                        server_name=grant["server_name"],
+                    )
+                )
+        if not self._policy.management_enabled or not grants.mcp:
             return tools
         try:
-            bindings = {
-                binding["server_id"]: binding
-                for binding in self._manager.list_mcp_bindings(agent_id=agent_id)
-            }
-            rows = self._manager.list_mcp_servers()
+            rows = {row["id"]: row for row in self._manager.list_mcp_servers()}
         except Exception:
             logger.warning("Failed to read MCP servers", exc_info=True)
             return tools
-        for row in rows:
-            if not row["active"]:
-                continue
-            binding = bindings.get(row["id"])
-            if binding is not None and not binding["active"]:
+        for binding in grants.mcp:
+            row = rows.get(binding["server_id"])
+            if row is None or not row["active"] or not binding["active"]:
                 continue
             try:
                 conn = self._ensure_managed(row)
@@ -799,7 +872,7 @@ class McpRuntime:
                 )
                 continue
             spec = self.spec_for_row(row)
-            selection = binding["tool_selection"] if binding is not None else None
+            selection = binding["tool_selection"]
             for tool_spec in conn.tools:
                 if not spec.permits(tool_spec.name):
                     continue
@@ -815,6 +888,31 @@ class McpRuntime:
                     )
                 )
         return tools
+
+    def config_access(
+        self, *, agent_id: str, server_name: str, upstream_name: str
+    ) -> str | None:
+        """Why *agent_id* may not call a config server's tool, or ``None``."""
+        if self._manager is None:
+            return "MCP server access is not available"
+        try:
+            grant = self._manager.config_mcp_grant(agent_id, server_name)
+        except Exception:
+            logger.warning("Failed to read MCP grant", exc_info=True)
+            return "Could not verify access to the MCP server"
+        if grant is None:
+            return (
+                "This agent no longer has access to the MCP server (it was "
+                "revoked or turned off for this agent)."
+            )
+        key = self.config_server_key(server_name)
+        server = self._config.get(key) if key else None
+        selection = grant["tool_selection"]
+        if server is None or not server.spec.permits(upstream_name):
+            return "The MCP server no longer offers this tool"
+        if selection is not None and upstream_name not in selection:
+            return "This MCP tool is no longer allowed for this agent"
+        return None
 
     @staticmethod
     def _advertised_spec(row: Mapping[str, Any], tool_spec: ToolSpec) -> ToolSpec:
@@ -835,6 +933,36 @@ class McpRuntime:
             },
         )
 
+    def managed_access(
+        self, *, agent_id: str, server_id: str, upstream_name: str
+    ) -> tuple[dict[str, Any] | None, str]:
+        """The live grant for one managed tool, or why the agent may not call it.
+
+        Reads the grant only; it never connects to the server.
+        """
+        if self._manager is None or not self._policy.management_enabled:
+            return None, "MCP server access is not available"
+        try:
+            grant = self._manager.mcp_grant_state(agent_id, server_id)
+        except Exception:
+            logger.warning("Failed to read MCP grant", exc_info=True)
+            return None, "Could not verify access to the MCP server"
+        if grant is None:
+            return None, (
+                "This agent no longer has access to the MCP server (it was "
+                "turned off for this agent, deactivated or removed)."
+            )
+        try:
+            spec = self.spec_for_row(grant)
+        except ServerSpecError:
+            return None, "The MCP server's saved configuration is invalid"
+        selection = grant["tool_selection"]
+        if not spec.permits(upstream_name) or (
+            selection is not None and upstream_name not in selection
+        ):
+            return None, "This MCP tool is no longer allowed for this agent"
+        return grant, ""
+
     def call_managed_tool(
         self,
         *,
@@ -849,27 +977,11 @@ class McpRuntime:
         def denied(message: str) -> ToolResult:
             return ToolResult(tool_name=advertised_name, content=message, success=False)
 
-        if self._manager is None or not self._policy.management_enabled:
-            return denied("MCP server access is not available")
-        try:
-            grant = self._manager.mcp_grant_state(agent_id, server_id)
-        except Exception:
-            logger.warning("Failed to read MCP grant", exc_info=True)
-            return denied("Could not verify access to the MCP server")
+        grant, problem = self.managed_access(
+            agent_id=agent_id, server_id=server_id, upstream_name=upstream_name
+        )
         if grant is None:
-            return denied(
-                "This agent no longer has access to the MCP server (it was "
-                "turned off for this agent, deactivated or removed)."
-            )
-        try:
-            spec = self.spec_for_row(grant)
-        except ServerSpecError:
-            return denied("The MCP server's saved configuration is invalid")
-        selection = grant["tool_selection"]
-        if not spec.permits(upstream_name) or (
-            selection is not None and upstream_name not in selection
-        ):
-            return denied("This MCP tool is no longer allowed for this agent")
+            return denied(problem)
         try:
             conn = self._ensure_managed(grant)
         except Exception as exc:

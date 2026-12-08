@@ -339,12 +339,14 @@ class TestToolExecutor:
         assert result.success is False
         assert result.content == ("Invalid arguments: expected a JSON object, got str.")
 
-    def test_execute_empty_arguments(self):
+    def test_execute_empty_arguments_are_checked_against_the_schema(self):
         executor = ToolExecutor([_EchoTool()])
         call = ToolCall(id="1", name="echo", arguments="")
         result = executor.execute(call)
-        assert result.success is True
-        assert result.content == ""
+        assert result.success is False
+        assert result.content == (
+            "Invalid arguments for 'echo': Missing required argument 'text'."
+        )
 
     def test_execute_tool_error(self):
         executor = ToolExecutor([_ErrorTool()])

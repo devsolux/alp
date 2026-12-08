@@ -228,7 +228,7 @@ class LearningOrchestrator:
         optimizer: str = "dspy",
         min_traces_per_skill: int = 20,
     ) -> dict | None:
-        """Optionally run the skill optimizer.
+        """Optionally run the skill optimizer over the installed skill packages.
 
         Called from :meth:`run` when ``learning.skills.auto_optimize`` is
         true.  Returns the per-skill result dict or ``None`` if disabled.
@@ -236,17 +236,15 @@ class LearningOrchestrator:
         if not auto_optimize:
             return None
         try:
-            from alp.core.events import EventBus
+            from alp.core.config import load_config
             from alp.learning.agents.skill_optimizer import SkillOptimizer
-            from alp.skills.manager import SkillManager
+            from alp.skills.packages import installed_skill_names
 
-            mgr = SkillManager(bus=EventBus())
-            mgr.discover()
             opt = SkillOptimizer(
                 min_traces_per_skill=min_traces_per_skill,
                 optimizer=optimizer,
             )
-            return opt.optimize(self._trace_store, mgr)
+            return opt.optimize(self._trace_store, installed_skill_names(load_config()))
         except Exception as exc:
             import logging
 

@@ -66,6 +66,7 @@ alp ask "What is the capital of France?"
 | `--no-context`                | flag    | off        | Skip automatic recall of indexed documents and saved facts |
 | `-a`, `--agent AGENT`         | string  | config (`simple`) | Agent to use; `""` selects direct mode            |
 | `--tools TOOLS`               | string  | none       | Comma-separated tool names to enable                   |
+| `--yes`                       | flag    | off        | Approve every tool call that needs approval without asking; each one is still recorded in the audit log. Without it, a terminal asks for each one and a run without a terminal doesn't run them ([Approvals](approvals.md)) |
 | `-i`, `--image PATH`          | path    | none       | Image file for a vision model (e.g. `gemma3:4b`); repeatable |
 | `-S`, `--screen`              | flag    | off        | Capture the current screen and send it to the vision model  |
 
@@ -463,6 +464,112 @@ alp channel status
 
 ---
 
+## `alp agents`
+
+Create and manage persistent (managed) agents. A managed agent uses only the skills, MCP
+servers and connectors you grant it; see
+[Grants](agents.md#grants-what-a-managed-agent-may-use). Commands that take `AGENT` accept
+the agent's ID or its exact name (case-insensitive).
+
+### Creating, granting and archiving
+
+```bash
+alp agents create --name researcher --instruction "Track new papers on reasoning" \
+  --connector notion --mcp <server id> --config-mcp <name> --skill <skill id>
+alp agents access researcher
+alp agents grant researcher --mcp <server id> --tools search,fetch
+alp agents grant researcher --skill <skill id> --slot docs=<server id>
+alp agents revoke researcher --connector notion
+alp agents ungranted
+alp agents delete researcher
+```
+
+| Command | What it does |
+|---|---|
+| `create --name NAME` | Creates an agent with the grants you name. Also `--template`, `--type` (default `monitor_operative`), `--instruction`, `--model`. |
+| `access AGENT` | Shows the agent's revision and every grant: kind, ID, whether it is active, and its tools, slots or search flag. |
+| `grant AGENT` | Grants skills, MCP servers or connectors, or changes an existing grant. |
+| `revoke AGENT` | Takes skills, MCP servers or connectors away. |
+| `ungranted` | Lists the live agents with no grant at all. |
+| `delete AGENT` | Archives the agent: its schedule stops and its grants stop giving access. |
+
+Options of `create`, `grant` and `revoke`, each repeatable:
+
+| Option | Grants |
+|---|---|
+| `--connector ID` | A connector. It must be connected first. |
+| `--mcp SERVER_ID` | A managed MCP server (from the MCP Server page or `/v1/mcp/servers`). |
+| `--config-mcp NAME` | A `[tools.mcp] servers` entry, by name. |
+| `--skill ID` | A skill package. |
+
+`grant` also takes:
+
+| Option | Meaning |
+|---|---|
+| `--tools a,b` | Only these tools, for exactly one `--mcp`, `--config-mcp` or `--connector`. `--tools ""` grants none. Without it a new grant gives every tool the service permits. |
+| `--slot SLOT=SERVER_ID` | Binds a slot of exactly one `--skill` to a server; `config:<name>` names a `[tools.mcp]` server, and `SLOT=` unbinds it. |
+| `--search` / `--no-search` | Whether the agent's `connectors_search` covers what exactly one `--connector` synced (on for a new grant). |
+
+`grant`, `revoke` and `delete` show the plan (what changes, warnings, the revision) and ask
+before they apply it; `--yes` (`-y`) skips the question, and `--dry-run` shows the plan and
+changes nothing. `create` shows the plan and applies it without asking; `create --dry-run` only shows it. A change applies only to the revision it
+was planned against: if the agent changed in the meantime, the command fails with
+`revision_conflict` and changes nothing.
+
+### Asking an agent
+
+```bash
+alp agents ask researcher "Summarize this week's findings"
+alp agents ask researcher "Clean up the notes folder" --yes
+```
+
+On a terminal, each call that needs approval asks first. `--yes` approves them all up front
+and records each one in the audit log. Without a terminal and without `--yes`, such calls
+don't run and return `approval_required`. `alp agents run AGENT` (one tick) never asks: its
+guarded calls return `approval_required`. See [Approvals](approvals.md).
+
+---
+
+## `alp team`
+
+Teams of managed agents: a lead hands tasks to its members. See [Teams](teams.md). Commands
+that take `TEAM` or `AGENT` accept an ID or the exact name (case-insensitive).
+
+```bash
+alp team create Marketing --lead "Marketing Lead" --member Writer --member Publisher \
+  --tools Publisher=instagram_publish_post --share-context Writer
+alp team show Marketing
+alp team run Marketing "Plan the spring launch"
+alp team runs Marketing
+alp team run-show <run id>
+```
+
+| Command | What it does |
+|---|---|
+| `list` | Teams that are not archived; `--all` adds archived ones. |
+| `show TEAM` | Members, what a run may reach, effective limits and recent runs. |
+| `create NAME --lead AGENT` | Creates a team. `--member AGENT`, `--tools AGENT=a,b`, `--share-context AGENT` and `--link AGENT=TEAM` repeat; also `--description` and `--allow-remote-models`. |
+| `edit TEAM` | Changes `--name`, `--description`, `--lead`, `--allow-remote-models`, a `--setting KEY=VALUE` (instructions or a lower limit; `KEY=` clears it), or the schedule (`--schedule`, `--schedule-value`, `--schedule-task`). |
+| `member add\|update\|remove TEAM AGENT` | Adds, changes (`--tools`, `--description`, `--share-context`, `--link`; `--link ""` removes the link) or removes one member. |
+| `pause TEAM`, `resume TEAM`, `archive TEAM` | Changes the team's status. Archiving is final; the run history stays. |
+| `run TEAM TASK` | Runs the team here and shows each delegation as it happens. Ctrl+C cancels the run. |
+| `runs TEAM` | The team's runs, newest first (`--limit`, default 20). |
+| `run-show RUN_ID` | A run's record and delegation tree. |
+| `export TEAM` | The team as a template, with agent names and no IDs or credentials (`-o FILE`). |
+| `import SOURCE` | Imports a template file or a built-in template; `--map KEY=AGENT` picks the agent for a member key, `--name` names the team. |
+| `templates` | The templates that ship with ALP. |
+
+`create`, `edit`, `member`, `pause`, `resume`, `archive` and `import` show the plan and ask
+before they apply it; `--yes` (`-y`) applies without asking. Without a terminal nothing
+changes without `--yes`. A change applies only to the revision it was planned against.
+
+`run` asks on the terminal for each call that needs approval. `--yes` approves them all and
+records each one in the audit log; without a terminal and without `--yes`, such calls don't
+run and the run ends `review_needed`. `--idempotency-key KEY` starts at most one run per key:
+a repeat shows the run the key started.
+
+---
+
 ## `alp serve`
 
 Start an OpenAI-compatible API server.
@@ -482,6 +589,11 @@ alp serve --agent orchestrator            # Route requests through an agent
 | `-e`, `--engine ENGINE`  | string | auto    | Engine backend                           |
 | `-m`, `--model MODEL`    | string | config  | Default model for inference              |
 | `-a`, `--agent AGENT`    | string | none    | Agent for non-streaming requests         |
+
+On a loopback address without `ALP_OPERATOR_TOKEN`, the server creates an operator
+credential at each start and prints where it is (`~/.alp/operator-token`). Sign in with it
+in the web UI under **Settings → Operator** to approve actions from chat. See
+[Approvals](approvals.md#the-operator-session).
 
 !!! note "Server Dependencies"
     The `serve` command requires the server extra:

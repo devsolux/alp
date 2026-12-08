@@ -154,6 +154,7 @@ describe('AgentCard token budget', () => {
       summary_memory: '',
       created_at: 0,
       updated_at: 0,
+      revision: 1,
       ...overrides,
     };
     return renderToStaticMarkup(
@@ -164,7 +165,7 @@ describe('AgentCard token budget', () => {
         onResume={noop}
         onRun={noop}
         onRecover={noop}
-        onDelete={noop}
+        onArchive={noop}
         onChat={noop}
         onEdit={noop}
       />,

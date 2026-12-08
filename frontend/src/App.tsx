@@ -1,25 +1,50 @@
-import { useEffect, useState, useCallback } from 'react';
+import { lazy, Suspense, useEffect, useState, useCallback, type ReactNode } from 'react';
 import { Routes, Route, useNavigate } from 'react-router';
+import { Loader2 } from 'lucide-react';
 import { Layout } from './components/Layout';
 import { ChatPage } from './pages/ChatPage';
-import { DashboardPage } from './pages/DashboardPage';
-import { SettingsPage } from './pages/SettingsPage';
-import { GetStartedPage } from './pages/GetStartedPage';
-import { AgentsPage } from './pages/AgentsPage';
-import { ConnectorsPage } from './pages/ConnectorsPage';
-import { McpServersPage } from './pages/McpServersPage';
-import { LogsPage } from './pages/LogsPage';
 import { CommandPalette } from './components/CommandPalette';
 import { SetupScreen } from './components/SetupScreen';
 import { Toaster } from './components/ui/sonner';
 import { useAppStore } from './lib/store';
-import { fetchServerInfo, fetchUsage, isTauri, loadAvailableModels } from './lib/api';
+import { fetchServerInfo, fetchUsage, isTauri, loadAvailableModels, syncOperatorSession } from './lib/api';
+import { useOperatorSession } from './lib/operator-session';
 import { UpdateChecker } from './components/Desktop/UpdateChecker';
 import { useNewChat } from './hooks/useNewChat';
 import { hasModKey, shortcutKey } from './lib/platform';
 import { applyTextSize, applyTheme, watchSystemTheme } from './lib/theme';
 import { useLocale, useTranslation } from '@/lib/i18n';
 import { localeDirection } from '@/lib/locale';
+
+// Chat is the start page, so it ships in the main chunk with the shell. Every
+// other page is its own chunk, fetched on first visit. The service worker
+// precaches those chunks too, so they still open offline, and the desktop app
+// loads them from its bundled files.
+const DashboardPage = lazy(() => import('./pages/DashboardPage').then((m) => ({ default: m.DashboardPage })));
+const SettingsPage = lazy(() => import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage })));
+const GetStartedPage = lazy(() => import('./pages/GetStartedPage').then((m) => ({ default: m.GetStartedPage })));
+const AgentsPage = lazy(() => import('./pages/AgentsPage').then((m) => ({ default: m.AgentsPage })));
+const TeamsPage = lazy(() => import('./pages/TeamsPage').then((m) => ({ default: m.TeamsPage })));
+const SkillsPage = lazy(() => import('./pages/SkillsPage').then((m) => ({ default: m.SkillsPage })));
+const ConnectorsPage = lazy(() => import('./pages/ConnectorsPage').then((m) => ({ default: m.ConnectorsPage })));
+const McpServersPage = lazy(() => import('./pages/McpServersPage').then((m) => ({ default: m.McpServersPage })));
+const LogsPage = lazy(() => import('./pages/LogsPage').then((m) => ({ default: m.LogsPage })));
+
+function PageLoading() {
+  const t = useTranslation();
+  return (
+    <div role="status" className="flex items-center gap-3 p-4 text-sm text-fg-2">
+      <Loader2 aria-hidden="true" size={16} className="animate-spin text-tint motion-reduce:animate-none" />
+      {t('Loading…')}
+    </div>
+  );
+}
+
+// One boundary per route: the sidebar and toolbar stay put while a page's
+// chunk loads, and only the page area shows the spinner.
+function LazyPage({ children }: { children: ReactNode }) {
+  return <Suspense fallback={<PageLoading />}>{children}</Suspense>;
+}
 
 export default function App() {
   const t = useTranslation();
@@ -79,6 +104,24 @@ export default function App() {
     fetchServerInfo().then(setServerInfo).catch(() => {});
   }, [setupDone, setServerInfo]);
 
+  // The operator session: drop one the server no longer knows and, in the
+  // desktop app, sign in with the launcher's credential. Again when the API
+  // server changes, and when the session expires, so the desktop app stays
+  // signed in.
+  const apiUrl = settings.apiUrl;
+  const operatorExpiry = useOperatorSession((s) => s.session?.expiresAt ?? 0);
+  useEffect(() => {
+    if (!setupDone) return;
+    void syncOperatorSession();
+  }, [setupDone, apiUrl]);
+  useEffect(() => {
+    if (!setupDone || !operatorExpiry) return;
+    // setTimeout runs at once for delays past 2^31 - 1 ms.
+    const delay = Math.min(Math.max(0, operatorExpiry * 1000 - Date.now()) + 1000, 2 ** 31 - 1);
+    const timer = setTimeout(() => { void syncOperatorSession(); }, delay);
+    return () => clearTimeout(timer);
+  }, [setupDone, operatorExpiry]);
+
   // Poll the local token usage the ALP server counts from its own telemetry.
   useEffect(() => {
     const refresh = () => fetchUsage().then(setUsage).catch(() => {});
@@ -132,13 +175,15 @@ export default function App() {
       <Routes>
         <Route element={<Layout />}>
           <Route index element={<ChatPage />} />
-          <Route path="dashboard" element={<DashboardPage />} />
-          <Route path="settings" element={<SettingsPage />} />
-          <Route path="get-started" element={<GetStartedPage />} />
-          <Route path="mcp-servers" element={<McpServersPage />} />
-          <Route path="connectors" element={<ConnectorsPage />} />
-          <Route path="agents" element={<AgentsPage />} />
-          <Route path="logs" element={<LogsPage />} />
+          <Route path="dashboard" element={<LazyPage><DashboardPage /></LazyPage>} />
+          <Route path="settings" element={<LazyPage><SettingsPage /></LazyPage>} />
+          <Route path="get-started" element={<LazyPage><GetStartedPage /></LazyPage>} />
+          <Route path="mcp-servers" element={<LazyPage><McpServersPage /></LazyPage>} />
+          <Route path="connectors" element={<LazyPage><ConnectorsPage /></LazyPage>} />
+          <Route path="skills" element={<LazyPage><SkillsPage /></LazyPage>} />
+          <Route path="agents" element={<LazyPage><AgentsPage /></LazyPage>} />
+          <Route path="teams" element={<LazyPage><TeamsPage /></LazyPage>} />
+          <Route path="logs" element={<LazyPage><LogsPage /></LazyPage>} />
         </Route>
       </Routes>
       {/* Top centre, below the 48 px toolbar: clear of the composer and its Send button. */}

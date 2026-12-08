@@ -679,6 +679,7 @@ class TestChatAgents:
                 "alp.cli._runtime_panel.tty_wants_runtime_panel",
                 return_value=False,
             ),
+            patch("alp.cli._approvals._stdin_is_tty", return_value=True),
         ):
             result = CliRunner().invoke(
                 chat,
@@ -687,7 +688,8 @@ class TestChatAgents:
             )
 
         assert result.exit_code == 0
-        assert "Confirm:" in result.output
+        assert "Approval needed" in result.output
+        assert "dangerous_chat" in result.output
         assert "chat executed!" in result.output
 
     def test_tool_agent_uses_configured_policy_rate_and_identity(self) -> None:

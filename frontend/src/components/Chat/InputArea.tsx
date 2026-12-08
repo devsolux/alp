@@ -6,7 +6,8 @@ import { useAppStore, generateId } from '../../lib/store';
 import { streamChat, streamResearch } from '../../lib/sse';
 import { fetchUsage } from '../../lib/api';
 import { listConnectors, getSyncStatus } from '../../lib/connectors-api';
-import { serializeToolCallArguments } from '../../lib/tool-call';
+import { findRunningToolCall, parseToolCallEnd, parseToolCallStart } from '../../lib/tool-call';
+import { applyApprovalDecision, parseApprovalDecision, parseApprovalRequired, upsertApproval } from '../../lib/approvals';
 import {
   audioFromCompletionChunk,
   engineFromCompletionChunk,
@@ -22,6 +23,7 @@ import type {
   ResearchSearchTrace,
   ResearchSource,
   TokenUsage,
+  ToolApproval,
   ToolCallInfo,
 } from '../../types';
 
@@ -81,6 +83,15 @@ function useResearchCorpusSync(enabled: boolean): {
   }, [enabled]);
 
   return state;
+}
+
+/** A stream event's JSON data, or null when it is not JSON. */
+function parseJson(data: string): unknown {
+  try {
+    return JSON.parse(data);
+  } catch {
+    return null;
+  }
 }
 
 export function InputArea() {
@@ -228,6 +239,7 @@ export function InputArea() {
     let audioMeta: { url: string } | undefined;
     let routedEngine: string | undefined;
     const toolCalls: ToolCallInfo[] = [];
+    let approvals: ToolApproval[] = [];
     const researchTraces: ResearchSearchTrace[] = [];
     const researchSourcesByRef = new Map<number, ResearchSource>();
     const flushSources = () =>
@@ -396,43 +408,75 @@ export function InputArea() {
             message: t('Generating with {1}...', { 1: selectedModel }),
           });
         } else if (eventName === 'tool_call_start') {
-          try {
-            const data = JSON.parse(sseEvent.data);
-            const tc: ToolCallInfo = {
+          const call = parseToolCallStart(parseJson(sseEvent.data));
+          if (call) {
+            toolCalls.push({
               id: generateId(),
-              tool: data.tool,
-              arguments: serializeToolCallArguments(data.arguments),
+              tool: call.tool,
+              callId: call.callId,
+              arguments: call.arguments,
               status: 'running',
-            };
-            toolCalls.push(tc);
+            });
             setStreamState({
-              phase: t('Calling {1}…', { 1: data.tool }),
+              phase: t('Calling {1}…', { 1: call.tool }),
               activeToolCalls: [...toolCalls],
             });
             updateLastAssistant(convId, accumulatedContent, [...toolCalls]);
             useAppStore.getState().addLogEntry({
               timestamp: Date.now(), level: 'info', category: 'tool',
-              message: t('Calling {1}({2})', { 1: data.tool, 2: serializeToolCallArguments(data.arguments) }),
+              message: t('Calling {1}({2})', { 1: call.tool, 2: call.arguments }),
             });
-          } catch {}
+          }
         } else if (eventName === 'tool_call_end') {
-          try {
-            const data = JSON.parse(sseEvent.data);
-            const tc = toolCalls.find(
-              (t) => t.tool === data.tool && t.status === 'running',
-            );
-            if (tc) {
-              tc.status = data.success ? 'success' : 'error';
-              tc.latency = data.latency;
-              tc.result = data.result;
+          const end = parseToolCallEnd(parseJson(sseEvent.data));
+          if (end) {
+            // Matched on call_id, so parallel calls of one tool keep their own results.
+            const index = findRunningToolCall(toolCalls, end);
+            if (index !== -1) {
+              toolCalls[index] = {
+                ...toolCalls[index],
+                status: end.success ? 'success' : 'error',
+                latency: end.latency,
+                result: end.result,
+              };
             }
             setStreamState({
               phase: t('Generating…'),
               activeToolCalls: [...toolCalls],
             });
             updateLastAssistant(convId, accumulatedContent, [...toolCalls]);
-          } catch {}
-        } else {
+          }
+        } else if (eventName === 'approval_required') {
+          const approval = parseApprovalRequired(parseJson(sseEvent.data));
+          if (approval) {
+            approvals = upsertApproval(approvals, approval);
+            setStreamState({ phase: t('Waiting for your approval…') });
+            updateLastAssistant(
+              convId, accumulatedContent, [...toolCalls],
+              undefined, undefined, undefined, undefined, undefined, approvals,
+            );
+            useAppStore.getState().addLogEntry({
+              timestamp: Date.now(), level: 'info', category: 'tool',
+              message: t('{1} is waiting for your approval', { 1: approval.tool }),
+            });
+          }
+        } else if (eventName === 'approval_decision') {
+          const decision = parseApprovalDecision(parseJson(sseEvent.data));
+          if (decision) {
+            approvals = applyApprovalDecision(approvals, decision);
+            setStreamState({
+              phase: decision.status === 'claimed' && decision.tool
+                ? t('Calling {1}…', { 1: decision.tool })
+                : t('Generating…'),
+            });
+            updateLastAssistant(
+              convId, accumulatedContent, [...toolCalls],
+              undefined, undefined, undefined, undefined, undefined, approvals,
+            );
+          }
+        } else if (!eventName) {
+          // The answer's OpenAI-style chunks. Other run events (delegation)
+          // have no place in the answer yet.
           try {
             const data = JSON.parse(sseEvent.data);
             const delta = data.choices?.[0]?.delta;
@@ -512,6 +556,7 @@ export function InputArea() {
         audioMeta,
         researchTraces.length > 0 ? researchTraces : undefined,
         researchSourcesByRef.size > 0 ? flushSources() : undefined,
+        approvals.length > 0 ? approvals : undefined,
       );
       clearInterval(timer);
       // Stop already cleared the state; a newer stream's state is not ours.

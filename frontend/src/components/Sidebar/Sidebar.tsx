@@ -16,6 +16,8 @@ import {
   SquarePen,
   Cloud,
   X,
+  BookOpen,
+  Users,
   type LucideIcon,
 } from 'lucide-react';
 import { ConversationList } from './ConversationList';
@@ -30,8 +32,10 @@ import { Kbd } from '../ui/kbd';
 export const PRIMARY_NAV: { path: string; icon: LucideIcon; label: string }[] = [
   { path: '/', icon: MessageSquare, label: 'Chat' },
   { path: '/agents', icon: Bot, label: 'Agents' },
+  { path: '/teams', icon: Users, label: 'Teams' },
   { path: '/mcp-servers', icon: Plug, label: 'MCP Server' },
   { path: '/connectors', icon: Database, label: 'Connectors' },
+  { path: '/skills', icon: BookOpen, label: 'Skills' },
   { path: '/dashboard', icon: BarChart3, label: 'Dashboard' },
   { path: '/logs', icon: ScrollText, label: 'Logs' },
 ];

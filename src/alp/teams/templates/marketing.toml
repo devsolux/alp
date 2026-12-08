@@ -1,0 +1,51 @@
+# ALP team template: a small marketing team.
+#
+# Import it with `alp team import marketing` (or from the Teams page), map
+# each member to an agent of yours, then grant each agent the services and
+# skills listed here. Nothing in this file is a credential.
+format = "alp-team"
+version = 1
+
+[team]
+name = "Marketing"
+description = "Plans a campaign, drafts a short video and an Instagram post, and prepares the publishing schedule."
+lead = "lead"
+
+[team.settings]
+max_delegations = 6
+instructions = """Ask the video producer for a video draft and the Instagram editor for a \
+post draft. Ask the automation member to prepare the publishing schedule. Publishing a \
+post or activating a workflow needs the operator's approval: report it as pending if \
+it was not approved."""
+
+[[members]]
+key = "lead"
+name = "Marketing Lead"
+description = "Plans the campaign and reviews the drafts."
+tools = []
+
+[[members]]
+key = "video"
+name = "Video Producer"
+description = "Drafts short campaign videos from a brief."
+tools = ["video_create_draft", "video_get_draft"]
+share_context = true
+skills = ["local:video-brief"]
+services = ["mcp:video"]
+
+[[members]]
+key = "instagram"
+name = "Instagram Editor"
+description = "Writes captions and prepares Instagram posts."
+tools = ["instagram_draft_post", "instagram_publish_post"]
+share_context = true
+skills = ["local:instagram-caption"]
+services = ["mcp:instagram"]
+
+[[members]]
+key = "automation"
+name = "Automation"
+description = "Prepares n8n workflows that schedule the posts."
+tools = ["n8n_create_workflow", "n8n_activate_workflow"]
+skills = ["local:n8n-schedule"]
+services = ["mcp:n8n"]

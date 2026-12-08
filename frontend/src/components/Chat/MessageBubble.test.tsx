@@ -53,3 +53,32 @@ describe('message text direction', () => {
     expect(html).toContain('<td dir="auto">English</td>');
   });
 });
+
+describe('approval requests in a reply', () => {
+  const approval = {
+    id: 'ap1',
+    tool: 'gmail_send',
+    target: 'connector:gmail/send',
+    effect: 'send',
+    reason: 'Sends an email for you',
+    description: '',
+    preview: { to: 'bob@example.com' },
+    deadline: Date.now() + 120_000,
+    runId: 'run-1',
+    status: 'pending' as const,
+  };
+
+  it('shows the card with Approve and Deny while the reply streams', () => {
+    const html = renderToStaticMarkup(
+      <MessageBubble isLive message={{ id: 'm1', timestamp: 0, role: 'assistant', content: '', approvals: [approval] } as ChatMessage} />,
+    );
+    expect(html).toContain('gmail_send needs your approval');
+    expect(html).toMatch(/<button[^>]*aria-label="Approve gmail_send"/);
+  });
+
+  it('shows a request left open by a finished reply as interrupted, without buttons', () => {
+    const html = render({ role: 'assistant', content: 'Done.', approvals: [approval] });
+    expect(html).toContain('The run ended before you decided, so it didn’t run. Nothing was changed.');
+    expect(html).not.toContain('aria-label="Approve gmail_send"');
+  });
+});

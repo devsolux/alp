@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock
 
+import pytest
+
 from alp.agents._stubs import AgentContext
 from alp.agents.rlm import RLMAgent
 from alp.core.events import EventBus, EventType
@@ -14,6 +16,11 @@ from alp.tools._stubs import BaseTool, ToolSpec
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+# The RLM REPL runs model-written Python (a privileged effect), so every
+# test runs inside a run that approves it.
+pytestmark = pytest.mark.usefixtures("approving_run")
 
 
 class _CalcStub(BaseTool):

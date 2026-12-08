@@ -15,7 +15,7 @@ import importlib
 import logging
 import sys
 import weakref
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -136,6 +136,8 @@ class ResolvedAgentTools:
     extra_specs: list[dict[str, Any]] = field(default_factory=list)
     advertised_specs: list[dict[str, Any]] = field(default_factory=list)
     owned_resources: list[Any] = field(default_factory=list, repr=False)
+    # Readiness of each assigned skill (skill ID -> status JSON).
+    skill_status: dict[str, dict[str, Any]] = field(default_factory=dict)
     _closed: bool = field(default=False, init=False, repr=False)
     _finalizer: weakref.finalize = field(init=False, repr=False)
 
@@ -269,7 +271,11 @@ def instantiate_registered_tool(
     app_config: Any = None,
 ) -> Any:
     """Instantiate a registry tool with its runtime dependencies."""
+    from alp.tools._stubs import is_control_tool
 
+    if is_control_tool(tool_cls):
+        # Control tools belong to the operator's chat, never to an agent.
+        raise ValueError(f"{name!r} is a control tool")
     if name in _MEMORY_TOOLS:
         if memory_backend is None:
             logger.warning(
@@ -354,15 +360,31 @@ def resolve_agent_tools(
     connector_tools: Iterable[Any] = (),
     knowledge_db_path: str | Path | None = None,
     app_config: Any = None,
+    skills: Sequence[Any] = (),
+    bus: Any = None,
+    tool_scope: frozenset[str] | None = None,
+    extra_tools: Sequence[Any] = (),
+    capability_policy: Any = None,
+    rate_limiter: Any = None,
 ) -> ResolvedAgentTools:
     """Resolve the effective live toolkit for a managed agent.
 
     Resolution is stable and first-wins: agent-type grants take precedence
     over configured registry tools, then connector tools, then MCP tools.
     *mcp_tools* must already be the agent's grant (``McpRuntime.agent_tools``)
-    and *connector_tools* the connected connectors' tools
+    and *connector_tools* its granted connectors' tools
     (``agent_connector_tools``); ``config["mcp_tools"] = false`` and
     ``config["connector_tools"] = false`` still exclude them here.
+
+    *skills* are the agent's assigned skills
+    (``alp.agents.skill_access.load_assigned_skills``). Each runnable one is
+    added as a tool whose pipeline is limited to this toolkit; the others are
+    left out and reported in ``skill_status``. Skill steps run under
+    *capability_policy* and *rate_limiter*, like the agent's direct calls.
+
+    *tool_scope* (a delegated team task) keeps only the named tools, never an
+    admin or control tool, and builds skills over that narrowed toolkit.
+    *extra_tools* are added last, outside the scope (a lead's ``delegate``).
     """
 
     ensure_registries_populated()
@@ -378,13 +400,19 @@ def resolve_agent_tools(
     owned_resources: list[Any] = []
     seen: set[str] = set()
 
+    def in_scope(tool: Any) -> bool:
+        if tool_scope is None:
+            return True
+        name = _tool_name(tool)
+        return bool(name) and name in tool_scope and not is_admin_tool(tool)
+
     def add_instance(
         tool: Any,
         *,
         advertised_spec: dict[str, Any] | None = None,
     ) -> None:
         name = _tool_name(tool)
-        if not name or name in seen:
+        if not name or name in seen or not in_scope(tool):
             return
         instances.append(tool)
         advertised_specs.append(advertised_spec or _openai_spec(tool))
@@ -497,11 +525,29 @@ def resolve_agent_tools(
     service_names: set[str] = set()
     for tool in [*connector_tool_list, *mcp_tool_list]:
         name = _tool_name(tool)
-        if name and name not in seen and name not in service_names:
+        if name and name not in seen and name not in service_names and in_scope(tool):
             service_tools.append(tool)
             service_names.add(name)
+    # Skills check their requirements against every tool the agent has,
+    # including service tools that end up behind find_tools/call_tool.
+    skill_toolkit = None
+    if skills:
+        from alp.agents.skill_access import build_skill_tools
+
+        skill_toolkit = build_skill_tools(
+            skills,
+            [*instances, *service_tools],
+            bus=bus,
+            agent_id=str(agent_record.get("id") or ""),
+            capability_policy=capability_policy,
+            rate_limiter=rate_limiter,
+        )
+        for tool in skill_toolkit.tools:
+            add_instance(tool)
+
     budget = _max_advertised_tools(app_config)
-    if len(service_tools) <= budget:
+    # A scoped toolkit names every tool explicitly: advertise them all.
+    if tool_scope is not None or len(service_tools) <= budget:
         for tool in service_tools:
             add_instance(tool)
     else:
@@ -525,12 +571,33 @@ def resolve_agent_tools(
             budget,
         )
 
+    if tool_scope is not None:
+        extra_specs = []
+    for tool in extra_tools:
+        name = _tool_name(tool)
+        if name and name not in seen:
+            instances.append(tool)
+            advertised_specs.append(_openai_spec(tool))
+            seen.add(name)
+
     return ResolvedAgentTools(
         instances=instances,
         extra_specs=extra_specs,
         advertised_specs=advertised_specs,
         owned_resources=owned_resources,
+        skill_status=skill_toolkit.statuses if skill_toolkit is not None else {},
     )
+
+
+def is_admin_tool(tool: Any) -> bool:
+    """A control tool or one that needs ``system:admin`` (kept out of teams)."""
+    from alp.tools._stubs import is_control_tool
+
+    if is_control_tool(tool):
+        return True
+    spec = getattr(tool, "spec", None)
+    caps = getattr(spec, "required_capabilities", None) or ()
+    return any(str(getattr(cap, "value", cap)) == "system:admin" for cap in caps)
 
 
 def _max_advertised_tools(app_config: Any) -> int:

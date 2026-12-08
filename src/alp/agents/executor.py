@@ -16,8 +16,16 @@ from alp.agents.errors import (
     classify_error,
     retry_delay,
 )
-from alp.agents.tool_resolver import resolve_agent_tools
+from alp.agents.tasks import AgentTask, TaskResult
+from alp.agents.tool_resolver import ResolvedAgentTools, resolve_agent_tools
 from alp.core.events import EventBus, EventType
+from alp.core.run_context import (
+    ACTOR_SCHEDULER,
+    Actor,
+    RunContext,
+    current_run,
+    use_run,
+)
 
 if TYPE_CHECKING:
     from alp.agents.manager import AgentManager
@@ -173,10 +181,14 @@ class AgentExecutor:
         from alp.tools._stubs import BaseTool
 
         instances = []
+        from alp.tools._stubs import is_control_tool
+
         for name in tools:
             if not ToolRegistry.contains(name):
                 continue
             registered = ToolRegistry.get(name)
+            if is_control_tool(registered):
+                continue
             if isinstance(registered, BaseTool):
                 instances.append(registered)
             elif isinstance(registered, type) and issubclass(registered, BaseTool):
@@ -285,9 +297,11 @@ class AgentExecutor:
         tick_start = time.time()
         result = None
         error_info = None
+        run = self._tick_run(agent_id)
 
         try:
-            result = self._run_with_retries(agent)
+            with use_run(run):
+                result = self._run_with_retries(agent)
         except AgentTickError as e:
             error_info = e
         finally:
@@ -311,6 +325,238 @@ class AgentExecutor:
                     tick_duration,
                     trace_steps,
                 )
+
+    # ── One-shot tasks (team delegation) ─────────────────────────
+
+    def task_availability(self, agent: dict) -> str | None:
+        """Why *agent* cannot take a delegated task now, or ``None``."""
+        from alp.agents.tool_resolver import agent_supports_tools
+        from alp.server.model_capabilities import is_embed_only_model
+
+        status = agent.get("status")
+        if status == "archived":
+            return "The agent is archived."
+        if status not in {"idle", "running", "error"}:
+            return f"The agent is {status}."
+        if not agent_supports_tools(agent.get("agent_type", "")):
+            return (
+                f"Agent type {agent.get('agent_type')!r} cannot call tools, so it "
+                "cannot follow the team's tool policy."
+            )
+        if self._system is None or getattr(self._system, "engine", None) is None:
+            return "No engine is available to run the agent."
+        model = _resolve_tick_model(agent.get("config") or {}, self._system)
+        if not model:
+            return "No model is configured for the agent."
+        if is_embed_only_model(model):
+            return f"Model {model!r} cannot run with tools."
+        return None
+
+    def task_model(self, agent: dict) -> str:
+        """The model a task or tick of *agent* runs on."""
+        return _resolve_tick_model(agent.get("config") or {}, self._system)
+
+    def run_task(
+        self, agent_id: str, task: AgentTask, *, run: RunContext | None = None
+    ) -> TaskResult:
+        """Run a one-shot *task* for a managed agent (see :mod:`alp.agents.tasks`).
+
+        It shares the tick's per-agent lock: an agent that is already busy
+        returns ``busy`` at once, with no queue and no retry. Its tokens count
+        toward the agent's usage and budget; its pending messages, summary
+        memory and conversation are not touched. The task runs in *run*, by
+        default a child of the current run, so the approver, cancellation and
+        the deadline carry over.
+        """
+        from alp.agents.tasks import (
+            TASK_BUSY,
+            TASK_CANCELLED,
+            TASK_FAILED,
+            TASK_OK,
+            TASK_TIMEOUT,
+            TASK_UNAVAILABLE,
+        )
+
+        agent = self._manager.get_agent(agent_id)
+        if agent is None:
+            return TaskResult(TASK_UNAVAILABLE, reason="The agent does not exist.")
+        problem = self.task_availability(agent)
+        if problem:
+            return TaskResult(TASK_UNAVAILABLE, reason=problem)
+        if run is None:
+            parent = current_run()
+            run = (
+                parent.child(agent_id=agent_id)
+                if parent is not None
+                else RunContext(agent_id=agent_id)
+            )
+
+        def stopped() -> TaskResult | None:
+            if not run.cancelled:
+                return None
+            if run.cancel_reason == "deadline":
+                return TaskResult(TASK_TIMEOUT, reason="The run's time ran out.")
+            return TaskResult(TASK_CANCELLED, reason=run.cancel_reason)
+
+        early = stopped()
+        if early is not None:
+            return early
+        try:
+            self._manager.start_tick(agent_id)
+        except ValueError:
+            return TaskResult(TASK_BUSY, reason="The agent is busy with other work.")
+
+        started = time.time()
+        result: AgentResult | None = None
+        error: Exception | None = None
+        try:
+            self._set_activity(agent_id, "Working on a delegated task...")
+            with use_run(run):
+                result = self._invoke_agent(agent, task)
+        except Exception as exc:
+            error = exc
+            logger.warning("Agent %s: delegated task failed: %s", agent_id, exc)
+        finally:
+            self._manager.end_tick(agent_id)
+            tokens = self._account_task(agent_id, result)
+
+        outcome = TaskResult(
+            TASK_OK,
+            content=(result.content or "") if result is not None else "",
+            tokens=tokens,
+            duration=time.time() - started,
+            tool_calls=(_tool_calls_for_storage(result) or []) if result else [],
+            trace_id=run.run_id,
+        )
+        late = stopped()
+        if late is not None:
+            outcome.status, outcome.reason = late.status, late.reason
+        elif error is not None:
+            outcome.status = TASK_FAILED
+            outcome.reason = str(error)[:500] or type(error).__name__
+        self._save_task_trace(agent, task, run, outcome, started)
+        return outcome
+
+    def _save_task_trace(
+        self,
+        agent: dict,
+        task: AgentTask,
+        run: RunContext,
+        outcome: TaskResult,
+        started: float,
+    ) -> None:
+        """Record a delegated task in the local trace store (when on)."""
+        if self._trace_store is None:
+            return
+        from alp.core.types import StepType, Trace, TraceStep
+
+        steps = [
+            TraceStep(
+                step_type=StepType.TOOL_CALL,
+                input={
+                    "tool": call.get("tool", ""),
+                    "arguments": call.get("arguments"),
+                },
+                output={
+                    "result": str(call.get("result", ""))[:500],
+                    "success": bool(call.get("success")),
+                },
+                timestamp=started,
+            )
+            for call in outcome.tool_calls
+            if isinstance(call, dict)
+        ]
+        trace = Trace(
+            trace_id=run.run_id,
+            agent=str(agent.get("id") or ""),
+            query=task.task[:200],
+            result=outcome.content[:200],
+            model=self.task_model(agent),
+            outcome="success" if outcome.ok else "failure",
+            steps=steps,
+            started_at=started,
+            ended_at=started + outcome.duration,
+            total_tokens=outcome.tokens or 0,
+            total_latency_seconds=outcome.duration,
+            metadata={
+                "kind": "delegated_task",
+                "status": outcome.status,
+                "reason": outcome.reason,
+                "root_run_id": run.root_run_id,
+                "parent_run_id": run.parent_run_id,
+            },
+        )
+        try:
+            self._trace_store.save(trace)
+        except Exception:
+            logger.warning(
+                "Failed to save the trace of a delegated task", exc_info=True
+            )
+
+    def _account_task(self, agent_id: str, result: AgentResult | None) -> int | None:
+        """Add a task's usage to the agent; return its tokens (``None``: unknown)."""
+        if result is None:
+            return 0
+        metadata = result.metadata or {}
+        tokens = next(
+            (
+                value
+                for value in (metadata.get("total_tokens"), metadata.get("tokens_used"))
+                if isinstance(value, int) and not isinstance(value, bool)
+            ),
+            None,
+        )
+        usage: dict[str, Any] = {}
+        if isinstance(tokens, int) and tokens > 0:
+            usage["total_tokens_increment"] = tokens
+        for key, field_name in (
+            ("prompt_tokens", "input_tokens_increment"),
+            ("completion_tokens", "output_tokens_increment"),
+        ):
+            value = metadata.get(key)
+            if isinstance(value, int) and value > 0:
+                usage[field_name] = value
+        if usage:
+            self._manager.update_agent(agent_id, **usage)
+            self._check_token_budget(agent_id)
+        return None if tokens is None else max(0, tokens)
+
+    def _check_token_budget(self, agent_id: str) -> None:
+        """Mark the agent ``budget_exceeded`` once it is over its lifetime budget."""
+        agent_data = self._manager.get_agent(agent_id)
+        if not agent_data:
+            return
+        config = agent_data.get("config", {})
+        # Lifetime token budget. Deliberately not "max_tokens": that key is
+        # the per-response generation limit.
+        max_total_tokens = config.get("max_total_tokens", 0)
+        if max_total_tokens > 0 and agent_data["total_tokens"] > max_total_tokens:
+            self._manager.update_agent(agent_id, status="budget_exceeded")
+            self._bus.publish(
+                EventType.AGENT_BUDGET_EXCEEDED,
+                {
+                    "agent_id": agent_id,
+                    "total_tokens": agent_data["total_tokens"],
+                    "max_total_tokens": max_total_tokens,
+                },
+            )
+
+    @staticmethod
+    def _tick_run(agent_id: str) -> RunContext:
+        """The run of one tick.
+
+        A tick started from an interactive run (``alp agent ask`` on a TTY, a
+        chat message) is a child of that run and can ask its approver. A
+        scheduled tick is a run of its own with no approver: a guarded call
+        returns ``approval_required`` and changes nothing.
+        """
+        parent = current_run()
+        if parent is not None:
+            return parent.child(agent_id=agent_id)
+        return RunContext(
+            actor=Actor(kind=ACTOR_SCHEDULER, id=f"scheduler:{agent_id}"),
+            agent_id=agent_id,
+        )
 
     def _run_with_retries(self, agent: dict) -> AgentResult:
         """Invoke the agent, retrying on RetryableError up to _MAX_RETRIES."""
@@ -351,21 +597,151 @@ class AgentExecutor:
         # Should not reach here, but just in case
         raise last_error or FatalError("max retries exhausted")
 
-    def _invoke_agent(self, agent: dict) -> AgentResult:
+    def _resolve_toolkit(
+        self,
+        agent: dict,
+        *,
+        engine: Any,
+        model: str,
+        with_tools: bool,
+        task: AgentTask | None = None,
+    ) -> ResolvedAgentTools:
+        """The agent's live toolkit: its own tools plus its granted MCP
+        servers, connectors and skills (scoped by *task*, if any)."""
+        config = agent.get("config", {})
+        # The system decides the agent's MCP grant (config servers plus its
+        # active attachments). There is deliberately no fallback to other
+        # MCP tools the system happens to hold: that could hand the agent a
+        # server it was never attached to, or one that was just revoked.
+        mcp_tools: list[Any] = []
+        if (
+            config.get("mcp_tools", True) is not False
+            and self._system is not None
+            and with_tools
+        ):
+            provider = getattr(self._system, "get_managed_agent_mcp_tools", None)
+            if callable(provider):
+                try:
+                    mcp_tools = list(provider(agent))
+                except Exception as exc:
+                    logger.warning("Managed-agent MCP discovery failed: %s", exc)
+
+        # The connectors this agent is granted, unless it opted out.
+        connector_tools: list[Any] = []
+        if config.get("connector_tools", True) is not False and (with_tools):
+            from alp.connectors.agent_tools import agent_connector_tools
+
+            connector_tools = agent_connector_tools(
+                agent,
+                self._manager,
+                knowledge_db_path=getattr(self._system, "knowledge_db_path", None),
+            )
+
+        assigned_skills: list[Any] = []
+        if with_tools:
+            from alp.agents.skill_access import (
+                load_assigned_skills,
+                skill_packages_for,
+            )
+
+            try:
+                assigned_skills = load_assigned_skills(
+                    self._manager,
+                    str(agent.get("id") or ""),
+                    skill_packages_for(
+                        self._system, getattr(self._system, "config", None)
+                    ),
+                )
+            except Exception as exc:
+                logger.warning("Could not load the agent's skills: %s", exc)
+
+        return resolve_agent_tools(
+            agent,
+            engine=engine,
+            model=model,
+            memory_backend=getattr(self._system, "memory_backend", None),
+            channel_backend=getattr(self._system, "channel_backend", None),
+            mcp_tools=mcp_tools,
+            connector_tools=connector_tools,
+            knowledge_db_path=getattr(self._system, "knowledge_db_path", None),
+            app_config=getattr(self._system, "config", None),
+            skills=assigned_skills,
+            bus=self._bus,
+            tool_scope=task.tool_scope if task is not None else None,
+            extra_tools=task.extra_tools if task is not None else (),
+            capability_policy=getattr(self._system, "capability_policy", None),
+            rate_limiter=getattr(self._system, "rate_limiter", None),
+        )
+
+    def toolkit_tools(self, agent_id: str) -> list[dict[str, Any]]:
+        """Name, description and admin flag of each tool the agent has now.
+
+        Team memberships name the tools a delegated task may use; this is the
+        list to choose them from. The toolkit is resolved as for a tick
+        (connecting to granted MCP servers) and closed again.
+        """
+        from alp.agents.tool_resolver import agent_supports_tools, is_admin_tool
+        from alp.core.registry import AgentRegistry
+
+        agent = self._manager.get_agent(agent_id)
+        if agent is None:
+            raise ValueError("The agent does not exist.")
+        agent_cls = AgentRegistry.get(agent.get("agent_type", ""))
+        with_tools = agent_supports_tools(agent.get("agent_type", "")) or bool(
+            getattr(agent_cls, "supports_managed_tool_fallback", False)
+        )
+        engine = self._system.engine if self._system else None
+        model = _resolve_tick_model(agent.get("config") or {}, self._system)
+        toolkit = self._resolve_toolkit(
+            agent, engine=engine, model=model, with_tools=with_tools
+        )
+        from alp.agents.tool_catalog import CallToolTool, FindToolsTool
+
+        tools: list[Any] = []
+        for tool in toolkit.instances:
+            if isinstance(tool, FindToolsTool):
+                tools.extend(tool.catalog)  # deferred: still nameable
+            elif not isinstance(tool, CallToolTool):
+                tools.append(tool)
+        try:
+            out = []
+            for tool in tools:
+                spec = getattr(tool, "spec", None)
+                out.append(
+                    {
+                        "name": str(getattr(spec, "name", "") or ""),
+                        "description": str(getattr(spec, "description", "") or "")[
+                            :300
+                        ],
+                        "admin": is_admin_tool(tool),
+                    }
+                )
+            return [t for t in out if t["name"]]
+        finally:
+            toolkit.close()
+
+    def _invoke_agent(self, agent: dict, task: AgentTask | None = None) -> AgentResult:
         """Invoke one agent while owning every resource its resolver opens."""
 
         previous = getattr(self._toolkit_local, "current", None)
         self._toolkit_local.current = None
         try:
-            return self._invoke_agent_impl(agent)
+            return self._invoke_agent_impl(agent, task)
         finally:
             current = getattr(self._toolkit_local, "current", None)
             if current is not None:
                 current.close()
             self._toolkit_local.current = previous
 
-    def _invoke_agent_impl(self, agent: dict) -> AgentResult:
-        """Implementation split out so the wrapper owns resolver lifetime."""
+    def _invoke_agent_impl(
+        self, agent: dict, task: AgentTask | None = None
+    ) -> AgentResult:
+        """Implementation split out so the wrapper owns resolver lifetime.
+
+        Without *task* this is a tick: the input is the standing instruction
+        and pending messages. With *task* the input is the task alone and the
+        toolkit is limited to ``task.tool_scope``.
+        """
         from alp.core.registry import AgentRegistry
 
         agent_type = agent.get("agent_type", "monitor_operative")
@@ -417,45 +793,12 @@ class AgentExecutor:
             except Exception:
                 pass  # Fall back to configured model
 
-        # The system decides the agent's MCP grant (config servers plus its
-        # active attachments). There is deliberately no fallback to other
-        # MCP tools the system happens to hold: that could hand the agent a
-        # server it was never attached to, or one that was just revoked.
-        mcp_tools: list[Any] = []
-        if (
-            config.get("mcp_tools", True) is not False
-            and self._system is not None
-            and (agent_accepts_tools or supports_tool_fallback)
-        ):
-            provider = getattr(self._system, "get_managed_agent_mcp_tools", None)
-            if callable(provider):
-                try:
-                    mcp_tools = list(provider(agent))
-                except Exception as exc:
-                    logger.warning("Managed-agent MCP discovery failed: %s", exc)
-
-        # Every connected connector's live tools, unless the agent opted out.
-        connector_tools: list[Any] = []
-        if config.get("connector_tools", True) is not False and (
-            agent_accepts_tools or supports_tool_fallback
-        ):
-            from alp.connectors.agent_tools import agent_connector_tools
-
-            connector_tools = agent_connector_tools(
-                agent,
-                knowledge_db_path=getattr(self._system, "knowledge_db_path", None),
-            )
-
-        resolved_toolkit = resolve_agent_tools(
+        resolved_toolkit = self._resolve_toolkit(
             agent,
             engine=engine,
             model=model,
-            memory_backend=getattr(self._system, "memory_backend", None),
-            channel_backend=getattr(self._system, "channel_backend", None),
-            mcp_tools=mcp_tools,
-            connector_tools=connector_tools,
-            knowledge_db_path=getattr(self._system, "knowledge_db_path", None),
-            app_config=getattr(self._system, "config", None),
+            with_tools=agent_accepts_tools or supports_tool_fallback,
+            task=task,
         )
         self._toolkit_local.current = resolved_toolkit
         tool_instances = resolved_toolkit.instances
@@ -508,12 +851,6 @@ class AgentExecutor:
             if rate_limiter is not None:
                 agent_kwargs["rate_limiter"] = rate_limiter
         agent_kwargs["agent_id"] = agent["id"]
-        # Propagate confirmation policy from the AgentExecutor down to the
-        # agent's own ToolExecutor. Set by CLI paths like `alp agents ask`
-        # so non-interactive runs can auto-approve tool execution.
-        if getattr(self, "_confirm_callback", None) is not None:
-            agent_kwargs["interactive"] = True
-            agent_kwargs["confirm_callback"] = self._confirm_callback
 
         # Wire cross-tick state plumbing into agent classes that accept it.
         # Without this, MonitorOperative/Operative agents have no working
@@ -536,6 +873,8 @@ class AgentExecutor:
         # wiring.
         if sys_prompt is not None and _accepts("system_prompt"):
             agent_kwargs["system_prompt"] = sys_prompt
+        if task is not None and task.max_tokens and _accepts("max_tokens"):
+            agent_kwargs["max_tokens"] = task.max_tokens
         agent_kwargs = {
             name: value for name, value in agent_kwargs.items() if _accepts(name)
         }
@@ -617,6 +956,13 @@ class AgentExecutor:
             ", ".join(t.spec.name for t in tool_instances) or "none",
             execution_agent_cls.__name__,
         )
+
+        if task is not None:
+            from alp.agents._stubs import AgentContext
+
+            return self._run_agent_instance(
+                agent, agent_instance, task.prompt(), AgentContext(), resolved_toolkit
+            )
 
         # Build input from instruction + summary_memory + pending messages.
         # NB: we deliberately do NOT inject the full previous response back
@@ -723,6 +1069,19 @@ class AgentExecutor:
                 pass  # Don't break agent tick if memory retrieval fails
 
         agent_ctx.memory_results = memory_results
+        return self._run_agent_instance(
+            agent, agent_instance, input_text, agent_ctx, resolved_toolkit
+        )
+
+    def _run_agent_instance(
+        self,
+        agent: dict,
+        agent_instance: Any,
+        input_text: str,
+        agent_ctx: Any,
+        resolved_toolkit: Any,
+    ) -> AgentResult:
+        """Run the constructed agent once (retrying an empty answer once)."""
         self._set_activity(agent["id"], "Generating response...")
         logger.info(
             "Agent %s: calling agent.run() with %d chars input",
@@ -840,28 +1199,7 @@ class AgentExecutor:
                     tool_calls=_tool_calls_for_storage(result),
                 )
 
-            # Token budget enforcement (post-tick check)
-            agent_data = self._manager.get_agent(agent_id)
-            if agent_data:
-                config = agent_data.get("config", {})
-                # Lifetime token budget. Deliberately not "max_tokens": that
-                # key is the per-response generation limit (agent templates
-                # and the agent chat route use it that way), so reading it
-                # here disabled agents after a few thousand tokens in total.
-                max_total_tokens = config.get("max_total_tokens", 0)
-                if (
-                    max_total_tokens > 0
-                    and agent_data["total_tokens"] > max_total_tokens
-                ):
-                    self._manager.update_agent(agent_id, status="budget_exceeded")
-                    self._bus.publish(
-                        EventType.AGENT_BUDGET_EXCEEDED,
-                        {
-                            "agent_id": agent_id,
-                            "total_tokens": agent_data["total_tokens"],
-                            "max_total_tokens": max_total_tokens,
-                        },
-                    )
+            self._check_token_budget(agent_id)
             self._bus.publish(
                 EventType.AGENT_TICK_END,
                 {

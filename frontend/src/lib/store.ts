@@ -11,11 +11,13 @@ import type {
   ResearchSource,
   ServerInfo,
   StreamState,
+  ToolApproval,
   ToolCallInfo,
   TokenUsage,
   UsageData,
 } from '../types';
 import type { ManagedAgent } from './api';
+import { sanitizeApproval } from './approvals';
 import { activeModelList } from './active-models';
 import { isEmbedOnlyModel } from './model-capabilities';
 import type { TextSize, ThemeMode } from './theme';
@@ -79,10 +81,15 @@ function sanitizeMessage(value: unknown, fallbackId: string): ChatMessage | null
     id: typeof value.id === 'string' && value.id ? value.id : fallbackId,
     timestamp: typeof value.timestamp === 'number' ? value.timestamp : 0,
   } as ChatMessage;
-  for (const key of ['toolCalls', 'researchTraces', 'researchSources'] as const) {
+  for (const key of ['toolCalls', 'approvals', 'researchTraces', 'researchSources'] as const) {
     if (key in message && !Array.isArray(message[key])) delete message[key];
   }
   if (message.toolCalls) message.toolCalls = message.toolCalls.filter(isRenderableToolCall);
+  if (message.approvals) {
+    message.approvals = message.approvals
+      .map(sanitizeApproval)
+      .filter((approval): approval is ToolApproval => approval !== null);
+  }
   return message;
 }
 
@@ -309,6 +316,7 @@ interface AppState {
     audio?: { url: string },
     researchTraces?: ResearchSearchTrace[],
     researchSources?: ResearchSource[],
+    approvals?: ToolApproval[],
   ) => void;
   setStreamState: (state: Partial<StreamState>) => void;
   resetStream: () => void;
@@ -578,6 +586,7 @@ export const useAppStore = create<AppState>((set, get) => {
       audio?: { url: string },
       researchTraces?: ResearchSearchTrace[],
       researchSources?: ResearchSource[],
+      approvals?: ToolApproval[],
     ) => {
       const store = loadConversations();
       const conv = store.conversations[conversationId];
@@ -591,6 +600,7 @@ export const useAppStore = create<AppState>((set, get) => {
         if (audio) lastMsg.audio = audio;
         if (researchTraces) lastMsg.researchTraces = researchTraces;
         if (researchSources) lastMsg.researchSources = researchSources;
+        if (approvals) lastMsg.approvals = approvals;
         conv.updatedAt = Date.now();
         saveConversations(store);
         if (get().activeId === conversationId) {

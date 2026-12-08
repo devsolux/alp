@@ -317,6 +317,8 @@ def _build_tools(
         if not ToolRegistry.contains(name):
             continue
         tool_cls = ToolRegistry.get(name)
+        if getattr(tool_cls, "control_tool", False):
+            continue  # Control tools run only in the operator's server chat.
         # Instantiate with appropriate arguments
         if name in _MEMORY_TOOLS:
             backend = _get_memory_backend(config)
@@ -374,6 +376,7 @@ def _run_agent_body(
     rate_limiter=None,
     memory_files_config=None,
     no_context: bool = False,
+    auto_approve: bool = False,
     *,
     cleanup: contextlib.ExitStack,
 ):
@@ -427,9 +430,7 @@ def _run_agent_body(
     skill_tools_added = False
     if accepts_tools and config.skills.enabled:
         try:
-            from pathlib import Path
-
-            from alp.skills.manager import SkillManager
+            from alp.skills.packages import chat_skill_manager
             from alp.tools._stubs import ToolExecutor
 
             pipeline_executor = ToolExecutor(
@@ -437,18 +438,9 @@ def _run_agent_body(
                 bus,
                 capability_policy=capability_policy,
                 agent_id=getattr(agent_cls, "agent_id", agent_name),
-                interactive=True,
-                confirm_callback=lambda prompt: True,
             )
-            skill_manager = SkillManager(
-                bus,
-                capability_policy=capability_policy,
-            )
-            skill_paths = [Path(config.skills.skills_dir).expanduser()]
-            workspace_skills = Path("./skills")
-            if workspace_skills.exists():
-                skill_paths.insert(0, workspace_skills)
-            skill_manager.discover(paths=skill_paths)
+            # Only the packages [skills].active selects, never a download.
+            skill_manager, _selection = chat_skill_manager(config, bus, tools)
             skill_manager.set_tool_executor(pipeline_executor)
 
             existing = {tool.spec.name for tool in tools}
@@ -475,8 +467,6 @@ def _run_agent_body(
     if accepts_tools:
         agent_kwargs["tools"] = tools
         agent_kwargs["max_turns"] = config.agent.max_turns
-        agent_kwargs["interactive"] = True
-        agent_kwargs["confirm_callback"] = lambda prompt: True
         agent_kwargs["agent_id"] = agent_name
         if capability_policy is not None:
             agent_kwargs["capability_policy"] = capability_policy
@@ -561,15 +551,25 @@ def _run_agent_body(
         except Exception as exc:
             logger.warning("Failed to initialize TraceStore: %s", exc)
 
-    try:
-        if trace_store is not None:
-            from alp.traces.collector import TraceCollector
+    from alp.cli._approvals import cli_run
+    from alp.core.run_context import use_run
 
-            return TraceCollector(agent, store=trace_store, bus=bus).run(
-                query_text,
-                context=ctx,
-            )
-        return agent.run(query_text, context=ctx)
+    run = cli_run(
+        console=Console(stderr=True),
+        auto_approve=auto_approve,
+        agent_id=agent_name,
+        model=model_name,
+    )
+    try:
+        with use_run(run):
+            if trace_store is not None:
+                from alp.traces.collector import TraceCollector
+
+                return TraceCollector(agent, store=trace_store, bus=bus).run(
+                    query_text,
+                    context=ctx,
+                )
+            return agent.run(query_text, context=ctx)
     finally:
         if trace_store is not None:
             trace_store.close()
@@ -793,6 +793,15 @@ def _print_profile(
         "Routing policy to select model (e.g. heuristic, learned). Overrides config."
     ),
 )
+@click.option(
+    "--yes",
+    "auto_approve",
+    is_flag=True,
+    help=(
+        "Approve every tool call that needs approval (commands, writes, sends) "
+        "without asking. Each one is still recorded in the audit log."
+    ),
+)
 @click.pass_context
 def ask(
     ctx: click.Context,
@@ -813,6 +822,7 @@ def ask(
     image_paths: tuple[str, ...] = (),
     capture_screen: bool = False,
     router_policy: str | None = None,
+    auto_approve: bool = False,
 ) -> None:
     """Ask ALP a question."""
     console = Console(stderr=True)
@@ -1102,6 +1112,7 @@ def ask(
                 rate_limiter=getattr(sec, "rate_limiter", None),
                 memory_files_config=effective_mf,
                 no_context=no_context,
+                auto_approve=auto_approve,
             )
         except EngineContextLengthError as exc:
             # Not a reachability problem — pointing the user at server/host

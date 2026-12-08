@@ -141,54 +141,9 @@ def validate_dependencies(
     return order
 
 
-def compute_capability_union(
-    skill_name: str,
-    skills: dict[str, SkillManifest],
-) -> list[str]:
-    """Compute the union of all required_capabilities transitively needed by a skill.
-
-    Performs a DFS over the dependency graph, collecting ``required_capabilities``
-    from the skill itself and all of its transitive dependencies.  Duplicates are
-    removed while preserving a deterministic order (first-seen wins).
-
-    Args:
-        skill_name: Name of the root skill to start from.
-        skills: Mapping of skill name → SkillManifest.
-
-    Returns:
-        Deduplicated list of capability strings.  Returns an empty list if the
-        skill is not found.
-    """
-    if skill_name not in skills:
-        return []
-
-    graph = build_dependency_graph(skills)
-    seen_skills: set[str] = set()
-    seen_caps: set[str] = set()
-    caps_ordered: list[str] = []
-
-    def _dfs(name: str) -> None:
-        if name in seen_skills:
-            return
-        seen_skills.add(name)
-        manifest = skills.get(name)
-        if manifest is None:
-            return
-        for cap in manifest.required_capabilities:
-            if cap not in seen_caps:
-                seen_caps.add(cap)
-                caps_ordered.append(cap)
-        for dep in graph.get(name, set()):
-            _dfs(dep)
-
-    _dfs(skill_name)
-    return caps_ordered
-
-
 __all__ = [
     "DependencyCycleError",
     "DepthExceededError",
     "build_dependency_graph",
     "validate_dependencies",
-    "compute_capability_union",
 ]

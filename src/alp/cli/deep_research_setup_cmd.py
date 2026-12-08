@@ -366,7 +366,6 @@ def _launch_chat(store: KnowledgeStore, console: Console) -> None:
         engine=engine,
         model=_OLLAMA_MODEL,
         tools=tools,
-        interactive=True,
         bus=bus,
         capability_policy=security.capability_policy,
         rate_limiter=security.rate_limiter,
@@ -392,7 +391,11 @@ def _launch_chat(store: KnowledgeStore, console: Console) -> None:
             break
 
         try:
-            result = agent.run(query)
+            from alp.cli._approvals import cli_run
+            from alp.core.run_context import use_run
+
+            with use_run(cli_run(console=console, agent_id="cli:deep-research")):
+                result = agent.run(query)
             console.print(f"\n{result.content}\n")
             if result.metadata and result.metadata.get("sources"):
                 console.print("[dim]Sources:[/dim]")

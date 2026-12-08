@@ -46,6 +46,8 @@ import {
   type UpdateTarget,
 } from '@/components/mcp/mcp-updates';
 import type { Translate } from '@/lib/locale';
+import { useOperatorAccess, type OperatorAccess } from '@/lib/operator-access';
+import { OperatorChangesNotice } from '@/components/operator/OperatorNotice';
 
 export type McpLoadState = 'loading' | 'error' | 'ready';
 export type McpBusy = 'test' | 'refresh' | 'toggle' | 'update';
@@ -108,8 +110,7 @@ function ServerCard({
   const locale = useLocale();
   const fromConfig = server.source === 'config';
   const headingId = `mcp-server-${server.id}-name`;
-  // The agents that get the server's tools: every agent that uses tools,
-  // except one that turned the server off.
+  // The agents that get the server's tools: those granted it, with the grant on.
   const agents = (server.agents ?? []).filter((agent) => agent.active);
   const status = server.status;
   return (
@@ -167,16 +168,14 @@ function ServerCard({
       )}
 
       <p className="mt-3 text-xs text-fg-2">
-        {fromConfig
-          ? t('Every agent that uses tools gets this server. To change it, edit config.toml.')
-          : agents.length
-            ? (
-                <LocalizedText
-                  message={'Used by {agents}'}
-                  slots={{ agents: <bdi className="text-fg">{listNames(agents.map((agent) => agent.name), locale)}</bdi> }}
-                />
-              )
-            : t('No agent gets this server’s tools yet. Every agent that uses tools gets them, unless the agent turns the server off on its MCP Server tab.')}
+        {agents.length
+          ? (
+              <LocalizedText
+                message={'Used by {agents}'}
+                slots={{ agents: <bdi className="text-fg">{listNames(agents.map((agent) => agent.name), locale)}</bdi> }}
+              />
+            )
+          : t('No agent is granted this server yet. Grant it on an agent’s MCP Servers tab.')}
       </p>
 
       <div className="mt-3 flex flex-wrap gap-2">
@@ -273,6 +272,7 @@ export function McpServersView({
   error,
   servers,
   policy,
+  operator,
   busy = {},
   outcomes = {},
   updateCheck = null,
@@ -293,6 +293,9 @@ export function McpServersView({
   error?: string;
   servers: McpServer[];
   policy: McpPolicy | null;
+  /** Whether this tab may change the catalog: adding, editing, turning a
+   *  server on or off, updating and removing need the operator session. */
+  operator: OperatorAccess;
   busy?: Record<string, McpBusy>;
   outcomes?: Record<string, McpTestOutcome>;
   /** The last update check; null until someone checks. */
@@ -312,9 +315,12 @@ export function McpServersView({
 }) {
   const t = useTranslation();
   const canManage = !!policy?.management_enabled;
+  // Tests, refreshes and update checks need only the API key; changes also
+  // need an operator session, which a server without them can't give.
+  const canChange = canManage && operator !== 'unavailable';
   const updating = Object.values(busy).includes('update');
   const addButton = (
-    <Button onClick={onAdd} disabled={!canManage} className="gap-2">
+    <Button onClick={onAdd} disabled={!canChange} className="gap-2">
       <Plus aria-hidden="true" />
       {t('Add Server')}
     </Button>
@@ -350,7 +356,7 @@ export function McpServersView({
             )}
           </div>
           <p className="mt-2 max-w-2xl text-sm text-fg-2">
-            {t('Connect external MCP servers to give your agents more tools. Every active server gives its tools to every agent that uses tools. To turn one off for a single agent, use that agent’s MCP Server tab.')}
+            {t('Connect external MCP servers to give your agents more tools. An agent gets a server’s tools only when you grant the server on that agent’s MCP Servers tab.')}
           </p>
         </header>
 
@@ -373,6 +379,15 @@ export function McpServersView({
 
         {load === 'ready' && (
           <div className="space-y-4">
+            {canManage && (
+              <OperatorChangesNotice
+                operator={operator}
+                signInTitle={t('Sign in as the operator to change MCP servers')}
+                signInText={t('Adding, editing, turning on or off, updating and removing servers needs the operator session, because each change reaches every agent that uses the server. You can still view and test servers, refresh their tools and check for updates.')}
+                unavailableTitle={t('MCP servers can’t be changed from here')}
+                unavailableText={t('This server doesn’t offer operator sessions. You can view and test servers, refresh their tools and check for updates; servers listed under [tools.mcp] in config.toml are changed there.')}
+              />
+            )}
             <PolicyNotice policy={policy} />
             {updateCheck && servers.length > 0 && <UpdateSummary check={updateCheck} />}
             {servers.length === 0 ? (
@@ -380,7 +395,7 @@ export function McpServersView({
                 <Plug size={40} aria-hidden="true" className="mx-auto mb-4 text-fg-3" />
                 <h2 className="mb-2 font-medium text-fg-2">{t('No MCP servers yet')}</h2>
                 <p className="mx-auto mb-6 max-w-md text-sm text-fg-3">
-                  {t('Add a server by its command or URL. New servers are active, and every agent that uses tools gets their tools.')}
+                  {t('Add a server by its command or URL. New servers are active; an agent gets their tools once you grant them on its MCP Servers tab.')}
                 </p>
                 {addButton}
               </div>
@@ -390,7 +405,7 @@ export function McpServersView({
                   <ServerCard
                     key={server.id}
                     server={server}
-                    canManage={canManage}
+                    canManage={canChange}
                     busy={busy[server.id]}
                     outcome={outcomes[server.id]}
                     update={packageUpdateFor(updateCheck, server)}
@@ -418,6 +433,7 @@ const POLL_MS = 3000;
 export function McpServersPage() {
   const t = useTranslation();
   const locale = useLocale();
+  const operator = useOperatorAccess();
   const [load, setLoad] = useState<McpLoadState>('loading');
   const [error, setError] = useState('');
   const [servers, setServers] = useState<McpServer[]>([]);
@@ -607,6 +623,7 @@ export function McpServersPage() {
         error={error}
         servers={servers}
         policy={policy}
+        operator={operator}
         busy={busy}
         outcomes={outcomes}
         updateCheck={updateCheck}

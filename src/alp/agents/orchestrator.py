@@ -13,6 +13,7 @@ Supports two modes:
 from __future__ import annotations
 
 import concurrent.futures
+import contextvars
 import json
 import logging
 import re
@@ -97,8 +98,6 @@ class OrchestratorAgent(ToolUsingAgent):
         system_prompt: str | None = None,
         prompt_builder: Any | None = None,
         parallel_tools: bool = True,
-        interactive: bool = False,
-        confirm_callback=None,
         capability_policy: Any | None = None,
         agent_id: str | None = None,
         rate_limiter: Any | None = None,
@@ -112,8 +111,6 @@ class OrchestratorAgent(ToolUsingAgent):
             max_turns=max_turns,
             temperature=temperature,
             max_tokens=max_tokens,
-            interactive=interactive,
-            confirm_callback=confirm_callback,
             prompt_builder=prompt_builder,
             capability_policy=capability_policy,
             agent_id=agent_id,
@@ -524,8 +521,13 @@ class OrchestratorAgent(ToolUsingAgent):
                     with concurrent.futures.ThreadPoolExecutor(
                         max_workers=len(approved_calls),
                     ) as pool:
+                        # Each worker runs in a copy of this context, so the
+                        # call keeps the run: its approver, deadline and taint.
                         futures = {
-                            pool.submit(_exec_tool, tc): tc for tc in approved_calls
+                            pool.submit(
+                                contextvars.copy_context().run, _exec_tool, tc
+                            ): tc
+                            for tc in approved_calls
                         }
                         for future in concurrent.futures.as_completed(futures):
                             tc_orig = futures[future]

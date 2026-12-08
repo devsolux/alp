@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import time
 from pathlib import Path
 from typing import Any
@@ -14,7 +15,9 @@ class ALPAgentBackend(InferenceBackend):
     """Agent-level inference via SystemBuilder + ALPSystem.ask().
 
     Supports tool calling via the agent harness. Works for both local
-    and cloud models.
+    and cloud models. *active_skills* selects skill packages the way
+    ``[skills] active`` does (package IDs, ``"*"`` or ``""``); ``None`` keeps
+    the config's selection.
     """
 
     backend_id = "alp-agent"
@@ -30,10 +33,12 @@ class ALPAgentBackend(InferenceBackend):
         model: str | None = None,
         max_turns: int | None = None,
         skills_enabled: bool = True,
+        active_skills: str | None = None,
         overlay_dir: Path | None = None,
         base_url: str | None = None,
         api_key: str | None = None,
     ) -> None:
+        from alp.core.config import load_config
         from alp.system import SystemBuilder
 
         self._agent_name = agent_name
@@ -41,7 +46,9 @@ class ALPAgentBackend(InferenceBackend):
         self._telemetry = telemetry
         self._gpu_metrics = gpu_metrics
 
-        builder = SystemBuilder()
+        # The overrides below change this backend's copy only, never the
+        # config that load_config() hands every other caller.
+        builder = SystemBuilder(copy.deepcopy(load_config()))
         if base_url:
             # Explicit endpoint targeting (--base-url): pin the eval to
             # exactly this OpenAI-compatible endpoint. Fails fast if it is
@@ -72,6 +79,8 @@ class ALPAgentBackend(InferenceBackend):
         # Per-condition skill switches.  Mutate the builder's
         # config directly so SystemBuilder picks them up at build time.
         builder._config.skills.enabled = skills_enabled
+        if active_skills is not None:
+            builder._config.skills.active = active_skills
         if overlay_dir is not None:
             builder._config.learning.skills.overlay_dir = str(overlay_dir)
         self._system = builder.telemetry(telemetry).traces(telemetry).build()

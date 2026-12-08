@@ -31,19 +31,39 @@ except ImportError:
     HAS_FASTAPI = False
 
 
+BOOTSTRAP = "agent-routes-bootstrap-credential-0123"
+
+
 @pytest.mark.skipif(not HAS_FASTAPI, reason="fastapi not installed")
 class TestAgentManagerRoutes:
     @pytest.fixture
-    def client(self, manager):
+    def app(self, manager, builtin_agent_types):  # noqa: ARG002
         from fastapi import FastAPI
 
         from alp.server.agent_manager_routes import create_agent_manager_router
+        from alp.server.operator import OperatorAuthority
 
         app = FastAPI()
         routers = create_agent_manager_router(manager)
         for r in routers:
             app.include_router(r)
+        app.state.operator_authority = OperatorAuthority(
+            bootstrap=BOOTSTRAP, local=True
+        )
+        return app
+
+    @pytest.fixture
+    def client(self, app):
+        """A client with the API key only: no operator session."""
         return TestClient(app)
+
+    @pytest.fixture
+    def operator(self, app):
+        """A client signed in as the operator."""
+        from alp.server.operator import OPERATOR_HEADER
+
+        token, _ = app.state.operator_authority.exchange(BOOTSTRAP)
+        return TestClient(app, headers={OPERATOR_HEADER: token})
 
     def test_list_agents_empty(self, client):
         resp = client.get("/v1/managed-agents")
@@ -115,8 +135,8 @@ class TestAgentManagerRoutes:
         assert resp.json()["sent"] is True
         instance.post.assert_awaited_once()
 
-    def test_create_agent(self, client):
-        resp = client.post(
+    def test_create_agent(self, operator):
+        resp = operator.post(
             "/v1/managed-agents",
             json={
                 "name": "researcher",
@@ -128,8 +148,8 @@ class TestAgentManagerRoutes:
         assert data["name"] == "researcher"
         assert data["status"] == "idle"
 
-    def test_create_agent_with_a_token_budget(self, client):
-        resp = client.post(
+    def test_create_agent_with_a_token_budget(self, operator):
+        resp = operator.post(
             "/v1/managed-agents",
             json={"name": "bounded", "config": {"max_total_tokens": 50_000}},
         )
@@ -140,23 +160,23 @@ class TestAgentManagerRoutes:
         assert "total_cost" not in data
 
     @pytest.mark.parametrize("budget", [-1, 2.5, "5000", True])
-    def test_create_agent_rejects_a_malformed_token_budget(self, client, budget):
-        resp = client.post(
+    def test_create_agent_rejects_a_malformed_token_budget(self, operator, budget):
+        resp = operator.post(
             "/v1/managed-agents",
             json={"name": "bad", "config": {"max_total_tokens": budget}},
         )
         assert resp.status_code == 422
 
-    def test_update_agent_rejects_a_malformed_token_budget(self, client):
-        agent_id = client.post("/v1/managed-agents", json={"name": "a"}).json()["id"]
-        resp = client.patch(
+    def test_update_agent_rejects_a_malformed_token_budget(self, operator):
+        agent_id = operator.post("/v1/managed-agents", json={"name": "a"}).json()["id"]
+        resp = operator.patch(
             f"/v1/managed-agents/{agent_id}",
             json={"config": {"max_total_tokens": -5}},
         )
         assert resp.status_code == 422
 
-    def test_get_agent(self, client):
-        create_resp = client.post("/v1/managed-agents", json={"name": "test"})
+    def test_get_agent(self, client, operator):
+        create_resp = operator.post("/v1/managed-agents", json={"name": "test"})
         agent_id = create_resp.json()["id"]
         resp = client.get(f"/v1/managed-agents/{agent_id}")
         assert resp.status_code == 200
@@ -166,21 +186,21 @@ class TestAgentManagerRoutes:
         resp = client.get("/v1/managed-agents/nonexistent")
         assert resp.status_code == 404
 
-    def test_update_agent(self, client):
-        create_resp = client.post("/v1/managed-agents", json={"name": "old"})
+    def test_update_agent(self, operator):
+        create_resp = operator.post("/v1/managed-agents", json={"name": "old"})
         agent_id = create_resp.json()["id"]
-        resp = client.patch(f"/v1/managed-agents/{agent_id}", json={"name": "new"})
+        resp = operator.patch(f"/v1/managed-agents/{agent_id}", json={"name": "new"})
         assert resp.status_code == 200
         assert resp.json()["name"] == "new"
 
-    def test_delete_agent(self, client):
-        create_resp = client.post("/v1/managed-agents", json={"name": "doomed"})
+    def test_delete_agent(self, operator):
+        create_resp = operator.post("/v1/managed-agents", json={"name": "doomed"})
         agent_id = create_resp.json()["id"]
-        resp = client.delete(f"/v1/managed-agents/{agent_id}")
+        resp = operator.delete(f"/v1/managed-agents/{agent_id}")
         assert resp.status_code == 200
 
-    def test_pause_resume(self, client):
-        create_resp = client.post("/v1/managed-agents", json={"name": "pausable"})
+    def test_pause_resume(self, client, operator):
+        create_resp = operator.post("/v1/managed-agents", json={"name": "pausable"})
         agent_id = create_resp.json()["id"]
         client.post(f"/v1/managed-agents/{agent_id}/pause")
         resp = client.get(f"/v1/managed-agents/{agent_id}")
@@ -189,8 +209,21 @@ class TestAgentManagerRoutes:
         resp = client.get(f"/v1/managed-agents/{agent_id}")
         assert resp.json()["status"] == "idle"
 
-    def test_create_task(self, client):
-        create_resp = client.post("/v1/managed-agents", json={"name": "worker"})
+    @pytest.mark.parametrize("action", ["pause", "resume", "recover"])
+    def test_an_archived_agent_stays_archived(self, client, operator, action):
+        agent_id = operator.post("/v1/managed-agents", json={"name": "gone"}).json()[
+            "id"
+        ]
+        assert operator.delete(f"/v1/managed-agents/{agent_id}").status_code == 200
+        resp = client.post(f"/v1/managed-agents/{agent_id}/{action}")
+        assert resp.status_code == 409
+        assert resp.json()["detail"]["code"] == "agent_archived"
+        assert client.get(f"/v1/managed-agents/{agent_id}").json()["status"] == (
+            "archived"
+        )
+
+    def test_create_task(self, client, operator):
+        create_resp = operator.post("/v1/managed-agents", json={"name": "worker"})
         agent_id = create_resp.json()["id"]
         resp = client.post(
             f"/v1/managed-agents/{agent_id}/tasks",
@@ -201,19 +234,19 @@ class TestAgentManagerRoutes:
         assert resp.status_code == 200
         assert resp.json()["description"] == "Find papers on reasoning"
 
-    def test_list_tasks(self, client):
-        create_resp = client.post("/v1/managed-agents", json={"name": "worker"})
+    def test_list_tasks(self, client, operator):
+        create_resp = operator.post("/v1/managed-agents", json={"name": "worker"})
         agent_id = create_resp.json()["id"]
         client.post(f"/v1/managed-agents/{agent_id}/tasks", json={"description": "t1"})
         client.post(f"/v1/managed-agents/{agent_id}/tasks", json={"description": "t2"})
         resp = client.get(f"/v1/managed-agents/{agent_id}/tasks")
         assert len(resp.json()["tasks"]) == 2
 
-    def test_channel_binding_crud(self, client):
-        create_resp = client.post("/v1/managed-agents", json={"name": "slacker"})
+    def test_channel_binding_crud(self, client, operator):
+        create_resp = operator.post("/v1/managed-agents", json={"name": "slacker"})
         agent_id = create_resp.json()["id"]
         # Bind
-        bind_resp = client.post(
+        bind_resp = operator.post(
             f"/v1/managed-agents/{agent_id}/channels",
             json={
                 "channel_type": "slack",
@@ -227,7 +260,7 @@ class TestAgentManagerRoutes:
         assert len(list_resp.json()["bindings"]) == 1
         # Unbind
         url = f"/v1/managed-agents/{agent_id}/channels/{binding_id}"
-        unbind_resp = client.delete(url)
+        unbind_resp = operator.delete(url)
         assert unbind_resp.status_code == 200
 
     def test_templates(self, client):
@@ -235,6 +268,183 @@ class TestAgentManagerRoutes:
         assert resp.status_code == 200
         templates = resp.json()["templates"]
         assert any(t["id"] == "research_monitor" for t in templates)
+
+    # ── Operator session ─────────────────────────────────────
+
+    CHANGES = [
+        ("POST", "/v1/managed-agents", {"name": "new"}),
+        ("POST", "/v1/templates/research_monitor/instantiate", {"name": "new"}),
+        ("PATCH", "/v1/managed-agents/{id}", {"name": "renamed"}),
+        ("POST", "/v1/managed-agents/{id}/grants", {"grants": {}}),
+        ("DELETE", "/v1/managed-agents/{id}", None),
+    ]
+
+    @staticmethod
+    def _send(client, method, path, payload, agent_id, **params):
+        kwargs = {"json": payload} if payload is not None else {}
+        if params:
+            kwargs["params"] = params
+        return client.request(method, path.format(id=agent_id), **kwargs)
+
+    @pytest.mark.parametrize("method, path, payload", CHANGES)
+    def test_every_change_needs_an_operator_session(
+        self, app, manager, client, operator, method, path, payload
+    ):
+        from alp.server.operator import OPERATOR_HEADER, OperatorAuthority
+
+        agent = operator.post("/v1/managed-agents", json={"name": "kept"}).json()
+        before = manager.get_agent(agent["id"])
+
+        refused = self._send(client, method, path, payload, agent["id"])
+        assert refused.status_code == 401
+        assert "operator session" in refused.json()["detail"]
+        forged = TestClient(app, headers={OPERATOR_HEADER: "alp_op_forged"})
+        assert self._send(forged, method, path, payload, agent["id"]).status_code == (
+            401
+        )
+        # A session another server issued is not this server's operator.
+        other = OperatorAuthority(bootstrap="o" * 40, local=True)
+        token, _ = other.exchange("o" * 40)
+        stranger = TestClient(app, headers={OPERATOR_HEADER: token})
+        assert self._send(stranger, method, path, payload, agent["id"]).status_code == (
+            401
+        )
+        assert [a["id"] for a in manager.list_agents()] == [agent["id"]]
+        assert manager.get_agent(agent["id"]) == before
+
+        done = self._send(operator, method, path, payload, agent["id"])
+        assert done.status_code == 200, done.text
+
+    def test_the_revision_log_names_the_operator(self, operator):
+        agent = operator.post("/v1/managed-agents", json={"name": "a"}).json()
+        operator.patch(f"/v1/managed-agents/{agent['id']}", json={"name": "b"})
+        access = operator.get(f"/v1/managed-agents/{agent['id']}/access").json()
+        actors = {revision["actor"] for revision in access["revisions"]}
+        assert actors and all(actor.startswith("operator:op_") for actor in actors)
+
+    @pytest.mark.parametrize("method, path, payload", CHANGES)
+    def test_dry_runs_need_no_operator_session(
+        self, manager, client, operator, method, path, payload
+    ):
+        agent = operator.post("/v1/managed-agents", json={"name": "kept"}).json()
+        before = manager.get_agent(agent["id"])
+        if method == "DELETE":
+            resp = self._send(client, method, path, None, agent["id"], dry_run="true")
+        else:
+            resp = self._send(
+                client, method, path, {**payload, "dry_run": True}, agent["id"]
+            )
+        assert resp.status_code == 200, resp.text
+        assert "plan" in resp.json()
+        assert [a["id"] for a in manager.list_agents()] == [agent["id"]]
+        assert manager.get_agent(agent["id"]) == before
+
+    def test_changes_are_refused_without_an_operator_authority(self, app, operator):
+        from alp.server.operator import OperatorAuthority
+
+        app.state.operator_authority = OperatorAuthority(bootstrap=None, local=True)
+        resp = operator.post("/v1/managed-agents", json={"name": "x"})
+        assert resp.status_code == 403
+        assert "not available" in resp.json()["detail"]
+
+    # Channel bindings and tool credentials change what an agent can reach and
+    # use, so they need the operator session too.
+    SETUP_CHANGES = ["bind", "unbind", "save credential", "delete credential"]
+
+    @pytest.fixture
+    def credentials_home(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("ALP_HOME", str(tmp_path / "alp-home"))
+        # Recorded so the key a save puts in os.environ is removed afterwards.
+        monkeypatch.setenv("OPENWEATHERMAP_API_KEY", "")
+        monkeypatch.delenv("OPENWEATHERMAP_API_KEY")
+
+    def _setup_change(self, client, change, agent_id, binding_id):
+        if change == "bind":
+            return client.post(
+                f"/v1/managed-agents/{agent_id}/channels",
+                json={"channel_type": "slack", "config": {"channel": "#ops"}},
+            )
+        if change == "unbind":
+            return client.delete(f"/v1/managed-agents/{agent_id}/channels/{binding_id}")
+        if change == "save credential":
+            return client.post(
+                "/v1/tools/get_weather/credentials",
+                json={"OPENWEATHERMAP_API_KEY": "weather-key"},
+            )
+        return client.delete("/v1/tools/get_weather/credentials/OPENWEATHERMAP_API_KEY")
+
+    @staticmethod
+    def _setup_state(manager, agent_id):
+        from alp.core.credentials import load_credentials
+
+        return manager.list_channel_bindings(agent_id), load_credentials()
+
+    @pytest.mark.parametrize("change", SETUP_CHANGES)
+    @pytest.mark.usefixtures("credentials_home")
+    def test_channel_and_credential_changes_need_an_operator_session(
+        self, app, manager, client, operator, change
+    ):
+        from alp.server.operator import OPERATOR_HEADER, OperatorAuthority
+
+        agent_id = operator.post("/v1/managed-agents", json={"name": "a"}).json()["id"]
+        binding_id = operator.post(
+            f"/v1/managed-agents/{agent_id}/channels",
+            json={"channel_type": "slack", "config": {"channel": "#research"}},
+        ).json()["id"]
+        saved = operator.post(
+            "/v1/tools/get_weather/credentials",
+            json={"OPENWEATHERMAP_API_KEY": "kept-key"},
+        )
+        assert saved.status_code == 200
+        before = self._setup_state(manager, agent_id)
+
+        other = OperatorAuthority(bootstrap="o" * 40, local=True)
+        token, _ = other.exchange("o" * 40)
+        for refused_client in (
+            client,
+            TestClient(app, headers={OPERATOR_HEADER: "alp_op_forged"}),
+            TestClient(app, headers={OPERATOR_HEADER: token}),
+        ):
+            refused = self._setup_change(refused_client, change, agent_id, binding_id)
+            assert refused.status_code == 401
+            assert "operator session" in refused.json()["detail"]
+        assert self._setup_state(manager, agent_id) == before
+
+        done = self._setup_change(operator, change, agent_id, binding_id)
+        assert done.status_code == 200, done.text
+        assert self._setup_state(manager, agent_id) != before
+
+    @pytest.mark.parametrize("change", SETUP_CHANGES)
+    @pytest.mark.usefixtures("credentials_home")
+    def test_channel_and_credential_changes_without_an_operator_authority(
+        self, app, operator, change
+    ):
+        from alp.server.operator import OperatorAuthority
+
+        agent_id = operator.post("/v1/managed-agents", json={"name": "a"}).json()["id"]
+        app.state.operator_authority = OperatorAuthority(bootstrap=None, local=True)
+        resp = self._setup_change(operator, change, agent_id, "missing")
+        assert resp.status_code == 403
+        assert "not available" in resp.json()["detail"]
+
+    @pytest.mark.usefixtures("credentials_home")
+    def test_channel_and_credential_reads_need_no_operator_session(
+        self, client, operator
+    ):
+        agent_id = operator.post("/v1/managed-agents", json={"name": "a"}).json()["id"]
+        assert client.get(f"/v1/managed-agents/{agent_id}/channels").status_code == 200
+        status = client.get("/v1/tools/get_weather/credentials/status")
+        assert status.status_code == 200
+        assert status.json() == {"OPENWEATHERMAP_API_KEY": False}
+
+    def test_reads_and_runs_need_no_operator_session(self, client, operator):
+        agent_id = operator.post("/v1/managed-agents", json={"name": "a"}).json()["id"]
+        assert client.get("/v1/managed-agents").status_code == 200
+        assert client.get(f"/v1/managed-agents/{agent_id}").status_code == 200
+        assert client.get(f"/v1/managed-agents/{agent_id}/access").status_code == 200
+        assert client.get("/v1/managed-agents/access/ungranted").status_code == 200
+        assert client.post(f"/v1/managed-agents/{agent_id}/pause").status_code == 200
+        assert client.post(f"/v1/managed-agents/{agent_id}/resume").status_code == 200
 
     def test_recover_agent(self, manager, client):
         # Create agent, save checkpoint, set error status
@@ -676,11 +886,7 @@ class TestResolveToolSpecs:
         from alp.core.registry import ToolRegistry
 
         for mod_name in list(sys.modules):
-            if (
-                mod_name.startswith("alp.tools.")
-                and not mod_name.endswith("_stubs")
-                and not mod_name.endswith("agent_tools")
-            ):
+            if mod_name.startswith("alp.tools.") and not mod_name.endswith("_stubs"):
                 try:
                     importlib.reload(sys.modules[mod_name])
                 except Exception:

@@ -12,18 +12,29 @@ This tutorial walks through the complete skills lifecycle: installing skills fro
 
 ## Step 1: Install Skills from Hermes Agent
 
-ALP can import skills from the [Hermes Agent](https://github.com/NousResearch/hermes-agent) skill library maintained by NousResearch. Let's install a few useful ones.
+ALP can import skills from the [Hermes Agent](https://github.com/NousResearch/hermes-agent) skill library maintained by NousResearch. Add it as a source in `~/.alp/config.toml`:
+
+```toml
+[[skills.sources]]
+source = "hermes"
+```
+
+Download its catalog. This is the only step that uses the network: it clones the Hermes repo to `~/.alp/skill-cache/hermes/` (~5s the first time).
+
+```bash
+alp skill refresh hermes
+```
+
+Now install a few skills from the cached catalog:
 
 ```bash
 # Install individual skills
 alp skill install hermes:llm-wiki
 alp skill install hermes:arxiv
 
-# Or bulk install an entire category
+# Or bulk install an entire category (shows the plan and asks first)
 alp skill sync hermes --category research
 ```
-
-The first install clones the Hermes repo to `~/.alp/skill-cache/hermes/` (one-time, ~5s). Subsequent installs reuse the cache.
 
 Verify what's installed:
 
@@ -31,17 +42,17 @@ Verify what's installed:
 alp skill list
 ```
 
-You should see a table with each skill's name, description, version, and tags.
+You should see a table with each package's ID (such as `imported:hermes/llm-wiki`), its description and its status.
 
 ## Step 2: Inspect an Installed Skill
 
 Let's look at what the `llm-wiki` skill contains:
 
 ```bash
-alp skill info llm-wiki
+alp skill info imported:hermes/llm-wiki
 ```
 
-This shows the skill's metadata — author, description, tags, capabilities, whether it has structured steps or markdown instructions, and its invocation flags.
+This shows the skill's metadata — author, description, tags, capabilities, requirements, whether it has structured steps or markdown instructions, and where it came from.
 
 You can also inspect the raw SKILL.md:
 
@@ -49,15 +60,21 @@ You can also inspect the raw SKILL.md:
 cat ~/.alp/skills/hermes/llm-wiki/SKILL.md | head -40
 ```
 
-The `.source` file records provenance:
+The `.source` file is the install record ALP wrote:
 
 ```bash
 cat ~/.alp/skills/hermes/llm-wiki/.source
 ```
 
-This shows the source (`hermes:llm-wiki`), the git commit it was imported from, which tool names were translated (e.g., `Edit→apply_patch`), and the install timestamp.
+It shows the source (`hermes`), the git commit it was imported from, digests of the upstream and installed files, which tool names were translated (e.g., `Edit->apply_patch`), and the install timestamp. If the package's files change after the install, ALP stops using it until you reinstall it.
 
 ## Step 3: Use Skills with an Agent
+
+Installing a skill does not hand it to chat. Choose the skills chat may use:
+
+```bash
+alp config set skills.active "imported:hermes/llm-wiki,imported:hermes/arxiv"
+```
 
 Now let's ask the agent a question that should trigger skill usage:
 
@@ -83,27 +100,10 @@ The `simple` agent intentionally cannot call tools. Use `orchestrator` or anothe
 
 ## Step 4: Create Your Own Skill
 
-Create a new skill directory:
+Write the instructions to a file:
 
 ```bash
-mkdir -p ~/.alp/skills/my-reviewer
-```
-
-Write a SKILL.md:
-
-```bash
-cat > ~/.alp/skills/my-reviewer/SKILL.md << 'EOF'
----
-name: my-reviewer
-description: Review code changes with a security-first approach
-license: MIT
-metadata:
-  alp:
-    version: "0.1.0"
-    author: me
-    tags: [coding, review, security]
----
-
+cat > reviewer.md << 'EOF'
 When asked to review code, follow this approach:
 
 1. **Security scan first** — check for injection vulnerabilities, hardcoded secrets, unsafe deserialization
@@ -115,13 +115,20 @@ Always start with security. If you find a security issue, flag it as BLOCKING re
 EOF
 ```
 
-Verify it's discovered:
+Create the skill as a local package and check it:
 
 ```bash
-alp skill list
+alp skill new my-reviewer \
+  --description "Review code changes with a security-first approach" \
+  --body-file reviewer.md
+alp skill validate local:my-reviewer
 ```
 
-You should see `my-reviewer` in the table. Try it:
+ALP writes it to `~/.alp/skills/local/my-reviewer/SKILL.md`. Add it to the active skills and try it:
+
+```bash
+alp config set skills.active "imported:hermes/llm-wiki,imported:hermes/arxiv,local:my-reviewer"
+```
 
 ```bash
 alp ask --agent orchestrator "Use the my-reviewer skill to review this function: def login(user, pwd): return db.query(f'SELECT * FROM users WHERE name={user} AND pass={pwd}')" \
@@ -157,11 +164,11 @@ Mine the trace store for recurring tool sequences:
 # Preview without writing
 alp skill discover --dry-run --min-frequency 2 --min-outcome 0
 
-# Write discovered patterns as skill manifests
+# Save discovered patterns as local packages
 alp skill discover --min-frequency 2 --min-outcome 0
 ```
 
-Discovered skills land in `~/.alp/skills/discovered/` and automatically appear in `alp skill list` on the next session.
+Each discovered pattern becomes a local package (`local:<name>`) and appears in `alp skill list`. Add its ID to `[skills] active` to use it in chat.
 
 Discovery requires recurring sequences of at least two tool calls. `--min-outcome 0` includes new traces that have not yet been scored.
 
@@ -199,19 +206,18 @@ alp bench skills --max-samples 5 --seeds 42
 
 This runs the PinchBench benchmark in four conditions (no skills, skills on, DSPy-optimized, GEPA-optimized) and produces a markdown report in `~/.alp/results/skill-benchmark/`.
 
-## Step 9: Configure Auto-Import and Auto-Optimization
+## Step 9: Configure Sources and Auto-Optimization
 
-For a hands-off experience, add this to `~/.alp/config.toml`:
+Add this to `~/.alp/config.toml`:
 
 ```toml
 [skills]
 enabled = true
-auto_sync = true
+active = "imported:hermes/llm-wiki,local:my-reviewer"
 
 [[skills.sources]]
 source = "hermes"
 filter = { category = ["research", "coding"] }
-auto_update = true
 
 [learning.skills]
 auto_optimize = true
@@ -219,20 +225,21 @@ optimizer = "dspy"
 min_traces_per_skill = 20
 ```
 
-With this configuration, skills sync from Hermes on session start, and the optimizer runs after each learning cycle when enough traces accumulate.
+Run `alp skill refresh` and then `alp skill sync` to keep the research and coding skills from Hermes up to date; ALP never downloads skills on its own. The optimizer runs after each learning cycle when enough traces accumulate.
 
 ## What You Learned
 
 | Concept | What you did |
 |---------|-------------|
-| **Installing skills** | `alp skill install hermes:arxiv` — imported from public sources |
+| **Installing skills** | `alp skill refresh hermes`, then `alp skill install hermes:arxiv` — imported from public sources |
+| **Choosing skills** | `[skills] active` — the package IDs chat may use |
 | **Using skills** | `alp ask --agent orchestrator "Use the llm-wiki skill..."` — a tool-capable agent invokes skills |
-| **Creating skills** | Wrote a `SKILL.md` with YAML frontmatter and markdown instructions |
+| **Creating skills** | `alp skill new` — wrote a local package with Markdown instructions |
 | **Generating traces** | Enabled tracing and ran skill-using queries to populate the trace store |
 | **Discovering patterns** | `alp skill discover` — mined traces for recurring tool sequences |
 | **Optimizing skills** | `alp optimize skills --policy dspy` — improved descriptions + few-shot examples |
 | **Benchmarking** | `alp bench skills` — measured the impact across 4 conditions |
-| **Auto configuration** | Added `[skills]` and `[learning.skills]` config sections |
+| **Configuration** | Added `[skills]`, `[[skills.sources]]` and `[learning.skills]` config sections |
 
 ## Next Steps
 

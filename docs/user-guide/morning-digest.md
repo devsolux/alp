@@ -103,8 +103,8 @@ click **Connect** on their cards, or run `alp connect hackernews` (and `imessage
 `apple_music`). iMessage needs Full Disk Access and Apple Music needs Automation access to
 Music; see [Apple connectors](channels-and-connectors.md#apple-connectors).
 
-These sources also give every tool-using agent read-only tools while they are connected (see
-[Connectors](channels-and-connectors.md#connectors)):
+These sources also give read-only tools, while they are connected, to the managed agents you
+grant them (see [Connectors](channels-and-connectors.md#connectors)):
 
 | Source | Agent tools |
 |---|---|

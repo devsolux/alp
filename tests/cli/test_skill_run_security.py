@@ -14,11 +14,12 @@ from alp.cli import cli
 from alp.core.config import ALPConfig
 from alp.core.events import EventBus, EventType
 from alp.core.types import ToolResult
+from alp.skills.packages import SkillPackageService
 
 
 def write_skill(root: Path, name: str, steps: list[dict]) -> None:
-    folder = root / name
-    folder.mkdir()
+    folder = root / "local" / name
+    folder.mkdir(parents=True)
     lines = [f'[skill]\nname = "{name}"\nversion = "1.0.0"\n']
     for step in steps:
         lines.append("[[skill.steps]]")
@@ -41,8 +42,11 @@ def skill_cli(tmp_path):
     cfg.security.rate_limit_enabled = False
     cfg.learning.skills.overlay_dir = str(tmp_path / "overlays")
     bus = EventBus(record_history=True)
+    service = SkillPackageService(
+        skills_dir=tmp_path, workspace_dir=None, cache_dir=tmp_path / "cache"
+    )
     with (
-        patch("alp.cli.skill_cmd._get_skill_paths", return_value=[tmp_path]),
+        patch("alp.cli.skill_cmd._get_service", return_value=service),
         patch("alp.cli.skill_cmd.load_config", return_value=cfg),
         patch("alp.core.config.load_config", return_value=cfg),
         patch("alp.cli.skill_cmd.EventBus", return_value=bus),
@@ -82,8 +86,8 @@ def test_executes_real_registered_tool_and_nested_skill(skill_cli):
 @pytest.mark.parametrize("nested", [False, True])
 def test_prose_skill_is_not_reported_as_success(skill_cli, nested):
     root, _, _ = skill_cli
-    folder = root / "prose"
-    folder.mkdir()
+    folder = root / "local" / "prose"
+    folder.mkdir(parents=True)
     (folder / "SKILL.md").write_text(
         "---\nname: prose\ndescription: Instructions\n---\nRead this."
     )
@@ -167,17 +171,21 @@ def test_granted_shell_still_requires_user_confirmation(
             }
         ],
     )
-    with patch(
-        "alp.tools.shell_exec.ShellExecTool.execute",
-        return_value=ToolResult(
-            tool_name="shell_exec",
-            content="STEP_RAN",
-            success=True,
-        ),
-    ) as execute:
+    with (
+        patch(
+            "alp.tools.shell_exec.ShellExecTool.execute",
+            return_value=ToolResult(
+                tool_name="shell_exec",
+                content="STEP_RAN",
+                success=True,
+            ),
+        ) as execute,
+        patch("alp.cli._approvals._stdin_is_tty", return_value=True),
+    ):
         result = CliRunner().invoke(cli, ["skill", "run", "shell"], input=answer + "\n")
     assert execute.call_count == expected_calls
-    assert "Allow execution" in result.output
+    assert "Approval needed" in result.output
+    assert "shell_exec" in result.output
     assert (result.exit_code == 0) is bool(expected_calls), result.output
     assert ("STEP_RAN" in result.output) is bool(expected_calls)
 

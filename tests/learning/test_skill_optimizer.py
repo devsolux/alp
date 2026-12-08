@@ -5,9 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from alp.core.events import EventBus
 from alp.core.types import StepType, Trace, TraceStep
-from alp.skills.manager import SkillManager
 
 
 class _FakeTraceStore:
@@ -37,17 +35,6 @@ def _make_skill_trace(skill_name: str, feedback: float = 1.0) -> Trace:
         feedback=feedback,
         result="result text",
     )
-
-
-def _make_manager_with_skill(name: str, tmp_path: Path) -> SkillManager:
-    skill_dir = tmp_path / "skills" / name
-    skill_dir.mkdir(parents=True)
-    (skill_dir / "SKILL.md").write_text(
-        f"---\nname: {name}\ndescription: Original description\n---\nBody"
-    )
-    mgr = SkillManager(bus=EventBus())
-    mgr.discover(paths=[tmp_path / "skills"])
-    return mgr
 
 
 class TestSkillOptimizerBucketing:
@@ -94,10 +81,10 @@ class TestSkillOptimizerOptimize:
 
         traces = [_make_skill_trace("research-skill") for _ in range(3)]
         store = _FakeTraceStore(traces)
-        mgr = _make_manager_with_skill("research-skill", tmp_path)
-
         optimizer = SkillOptimizer(min_traces_per_skill=20)
-        results = optimizer.optimize(store, mgr, overlay_dir=tmp_path / "overlays")
+        results = optimizer.optimize(
+            store, {"research-skill"}, overlay_dir=tmp_path / "overlays"
+        )
 
         assert "research-skill" in results
         assert results["research-skill"].status == "skipped"
@@ -113,7 +100,6 @@ class TestSkillOptimizerOptimize:
 
         traces = [_make_skill_trace("research-skill") for _ in range(25)]
         store = _FakeTraceStore(traces)
-        mgr = _make_manager_with_skill("research-skill", tmp_path)
 
         # Mock the underlying DSPy call
         def fake_run(self_unused, skill_name, skill_traces):
@@ -127,7 +113,9 @@ class TestSkillOptimizerOptimize:
         monkeypatch.setattr(SkillOptimizer, "_run_dspy", fake_run)
 
         optimizer = SkillOptimizer(min_traces_per_skill=10)
-        results = optimizer.optimize(store, mgr, overlay_dir=tmp_path / "overlays")
+        results = optimizer.optimize(
+            store, {"research-skill"}, overlay_dir=tmp_path / "overlays"
+        )
 
         assert results["research-skill"].status == "optimized"
         assert results["research-skill"].trace_count == 25
@@ -150,7 +138,6 @@ class TestSkillOptimizerOptimize:
 
         traces = [_make_skill_trace("research-skill")]
         store = _FakeTraceStore(traces)
-        manager = _make_manager_with_skill("research-skill", tmp_path)
 
         def fake_optimize(self, trace_store):
             assert trace_store.list_traces(limit=100)[0] is traces[0]
@@ -170,7 +157,7 @@ class TestSkillOptimizerOptimize:
         monkeypatch.setattr(DSPyAgentOptimizer, "optimize", fake_optimize)
         overlay_dir = tmp_path / "overlays"
         result = SkillOptimizer(min_traces_per_skill=1).optimize(
-            store, manager, overlay_dir=overlay_dir
+            store, {"research-skill"}, overlay_dir=overlay_dir
         )
 
         assert result["research-skill"].status == "optimized"
@@ -180,3 +167,67 @@ class TestSkillOptimizerOptimize:
         assert overlay.few_shot == [
             {"input": "synthesized question", "output": "synthesized answer"}
         ]
+
+
+class TestSkillOptimizerInstalledSkillsOnly:
+    """Only installed skills are optimized; trace metadata decides nothing else."""
+
+    def test_skill_that_is_not_installed_is_not_optimized(
+        self, tmp_path: Path, monkeypatch: Any
+    ) -> None:
+        from alp.learning.agents.skill_optimizer import (
+            SkillOptimizer,
+            _OptimizerOutput,
+        )
+
+        traces = [_make_skill_trace("research-skill") for _ in range(3)]
+        traces += [_make_skill_trace("removed-skill") for _ in range(3)]
+        calls: list[str] = []
+
+        def fake_run(self_unused, skill_name, skill_traces):
+            calls.append(skill_name)
+            return _OptimizerOutput(description="Better")
+
+        monkeypatch.setattr(SkillOptimizer, "_run_dspy", fake_run)
+        overlay_dir = tmp_path / "overlays"
+        results = SkillOptimizer(min_traces_per_skill=1).optimize(
+            _FakeTraceStore(traces), {"research-skill"}, overlay_dir=overlay_dir
+        )
+
+        assert calls == ["research-skill"]
+        assert results["research-skill"].status == "optimized"
+        assert results["removed-skill"].status == "not_installed"
+        assert results["removed-skill"].trace_count == 3
+        assert not (overlay_dir / "removed-skill").exists()
+
+    def test_traced_name_never_picks_the_overlay_path(
+        self, tmp_path: Path, monkeypatch: Any
+    ) -> None:
+        """A skill name in trace metadata (which tool results can set) that
+        is not an installed package never reaches write_overlay."""
+        from alp.learning.agents.skill_optimizer import (
+            SkillOptimizer,
+            _OptimizerOutput,
+        )
+
+        monkeypatch.setattr(
+            SkillOptimizer,
+            "_run_dspy",
+            lambda self, name, traces: _OptimizerOutput(description="x"),
+        )
+        overlay_dir = tmp_path / "learning" / "overlays"
+        traces = [_make_skill_trace("../../escaped") for _ in range(3)]
+        results = SkillOptimizer(min_traces_per_skill=1).optimize(
+            _FakeTraceStore(traces), set(), overlay_dir=overlay_dir
+        )
+
+        assert results["../../escaped"].status == "not_installed"
+        assert not (tmp_path / "escaped").exists()
+        assert not overlay_dir.exists()
+
+    def test_non_text_skill_metadata_is_ignored(self) -> None:
+        from alp.learning.agents.skill_optimizer import SkillOptimizer
+
+        trace = _make_skill_trace("research-skill")
+        trace.steps[0].metadata["skill"] = ["not", "a", "name"]
+        assert SkillOptimizer()._bucket_traces_by_skill([trace]) == {}

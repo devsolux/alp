@@ -68,13 +68,24 @@ export default defineConfig({
       output: {
         codeSplitting: {
           groups: [
-            { name: 'react', test: /node_modules[\\/](react|react-dom)[\\/]/ },
+            // use-sync-external-store (zustand, Base UI) and the transpiler's helpers are
+            // shared by the shell and the lazy pages. A group of their own keeps them out of
+            // `charts`, which would otherwise capture them as recharts dependencies and load
+            // recharts with the first screen.
+            {
+              name: 'react',
+              test: /node_modules[\\/](react|react-dom|use-sync-external-store)[\\/]/,
+            },
+            { name: 'helpers', test: /@oxc-project\+runtime/ },
             {
               name: 'markdown',
               test: /node_modules[\\/](react-markdown|rehype-highlight|remark-gfm)[\\/]/,
             },
             { name: 'charts', test: /node_modules[\\/]recharts[\\/]/ },
             { name: 'router', test: /node_modules[\\/]react-router[\\/]/ },
+            // The interface text in seven languages, about 1 MB. Its own file keeps the
+            // app's main chunk under the 2 MiB that the service worker precaches.
+            { name: 'translations', test: /[\\/]src[\\/]locales[\\/]/ },
           ],
         },
       },

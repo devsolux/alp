@@ -12,11 +12,29 @@ import sqlite3
 import threading
 import time
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from functools import wraps
 from types import EllipsisType
 from typing import Any
 from uuid import uuid4
 
+from alp.agents.grants import (
+    AgentChanges,
+    AgentGrants,
+    McpChange,
+    RevisionEntry,
+    StoreConflict,
+    StoreNotFound,
+    agents_without_grants,
+    apply_changes,
+    live_grant,
+    parse_selection,
+    read_grants,
+    read_revisions,
+    read_skill_assignments,
+    record_revision,
+)
 from alp.core.paths import get_config_dir
 from alp.core.sqlite_migrations import Migration, execute_all, migrate
 
@@ -144,6 +162,218 @@ CREATE INDEX IF NOT EXISTS idx_agent_mcp_bindings_server
     ON agent_mcp_bindings (server_id);
 """
 
+# Version 3: access is explicit. ``revision`` counts changes to an agent's
+# settings and grants (see alp.agents.grants); each change is logged in
+# ``agent_config_revisions``. Grants of ``[tools.mcp] servers`` entries are by
+# server name, connector grants by connector ID, skill assignments by package
+# ID. A skill slot names its server by ID: a managed server's ID or
+# ``config:<name>``, so it carries no foreign key and is removed with its
+# server explicitly.
+_ADD_AGENT_REVISION = """\
+ALTER TABLE managed_agents ADD COLUMN revision INTEGER NOT NULL DEFAULT 1;
+"""
+
+_CREATE_AGENT_CONFIG_REVISIONS = """\
+CREATE TABLE IF NOT EXISTS agent_config_revisions (
+    agent_id     TEXT NOT NULL REFERENCES managed_agents(id) ON DELETE CASCADE,
+    revision     INTEGER NOT NULL,
+    actor        TEXT NOT NULL DEFAULT '',
+    summary_json TEXT NOT NULL DEFAULT '{}',
+    created_at   REAL NOT NULL,
+    PRIMARY KEY (agent_id, revision)
+);
+"""
+
+_CREATE_AGENT_CONFIG_MCP_GRANTS = """\
+CREATE TABLE IF NOT EXISTS agent_config_mcp_grants (
+    agent_id       TEXT NOT NULL REFERENCES managed_agents(id) ON DELETE CASCADE,
+    server_name    TEXT NOT NULL,
+    active         INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+    tool_selection TEXT,
+    created_at     REAL NOT NULL,
+    updated_at     REAL NOT NULL,
+    PRIMARY KEY (agent_id, server_name)
+);
+"""
+
+_CREATE_AGENT_CONNECTOR_GRANTS = """\
+CREATE TABLE IF NOT EXISTS agent_connector_grants (
+    agent_id       TEXT NOT NULL REFERENCES managed_agents(id) ON DELETE CASCADE,
+    connector_id   TEXT NOT NULL,
+    active         INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+    tool_selection TEXT,
+    search         INTEGER NOT NULL DEFAULT 1 CHECK (search IN (0, 1)),
+    created_at     REAL NOT NULL,
+    updated_at     REAL NOT NULL,
+    PRIMARY KEY (agent_id, connector_id)
+);
+"""
+
+_CREATE_AGENT_SKILL_ASSIGNMENTS = """\
+CREATE TABLE IF NOT EXISTS agent_skill_assignments (
+    agent_id    TEXT NOT NULL REFERENCES managed_agents(id) ON DELETE CASCADE,
+    skill_id    TEXT NOT NULL,
+    active      INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+    created_at  REAL NOT NULL,
+    updated_at  REAL NOT NULL,
+    PRIMARY KEY (agent_id, skill_id)
+);
+"""
+
+_CREATE_AGENT_SKILL_ASSIGNMENTS_SKILL_INDEX = """\
+CREATE INDEX IF NOT EXISTS idx_agent_skill_assignments_skill
+    ON agent_skill_assignments (skill_id);
+"""
+
+_CREATE_AGENT_SKILL_MCP_SLOTS = """\
+CREATE TABLE IF NOT EXISTS agent_skill_mcp_slots (
+    agent_id   TEXT NOT NULL,
+    skill_id   TEXT NOT NULL,
+    slot       TEXT NOT NULL,
+    server_id  TEXT NOT NULL,
+    PRIMARY KEY (agent_id, skill_id, slot),
+    FOREIGN KEY (agent_id, skill_id)
+        REFERENCES agent_skill_assignments (agent_id, skill_id) ON DELETE CASCADE
+);
+"""
+
+_CREATE_AGENT_SKILL_MCP_SLOTS_SERVER_INDEX = """\
+CREATE INDEX IF NOT EXISTS idx_agent_skill_mcp_slots_server
+    ON agent_skill_mcp_slots (server_id);
+"""
+
+# Version 4: teams. A team has one lead (also a member row) and members that
+# the lead may delegate to; an agent can be on several teams. Teams, members
+# and runs are archived, never deleted, so run history keeps its references.
+# A run is a tree: ``team_runs`` holds the root run, ``team_delegations`` each
+# delegated task with its parent delegation (NULL for the lead's own).
+_CREATE_TEAMS = """\
+CREATE TABLE IF NOT EXISTS teams (
+    id             TEXT PRIMARY KEY,
+    name           TEXT NOT NULL,
+    description    TEXT NOT NULL DEFAULT '',
+    lead_agent_id  TEXT NOT NULL REFERENCES managed_agents(id),
+    status         TEXT NOT NULL DEFAULT 'active'
+                   CHECK (status IN ('active', 'paused', 'archived')),
+    revision       INTEGER NOT NULL DEFAULT 1,
+    settings_json  TEXT NOT NULL DEFAULT '{}',
+    schedule_type  TEXT NOT NULL DEFAULT 'manual'
+                   CHECK (schedule_type IN ('manual', 'cron', 'interval')),
+    schedule_value TEXT NOT NULL DEFAULT '',
+    schedule_task  TEXT NOT NULL DEFAULT '',
+    created_at     REAL NOT NULL,
+    updated_at     REAL NOT NULL
+);
+"""
+
+_CREATE_TEAMS_LEAD_INDEX = """\
+CREATE INDEX IF NOT EXISTS idx_teams_lead ON teams (lead_agent_id);
+"""
+
+_CREATE_TEAM_MEMBERS = """\
+CREATE TABLE IF NOT EXISTS team_members (
+    team_id        TEXT NOT NULL REFERENCES teams(id),
+    agent_id       TEXT NOT NULL REFERENCES managed_agents(id),
+    role           TEXT NOT NULL CHECK (role IN ('lead', 'member')),
+    description    TEXT NOT NULL DEFAULT '',
+    tool_scope     TEXT NOT NULL DEFAULT '[]',
+    share_context  INTEGER NOT NULL DEFAULT 0 CHECK (share_context IN (0, 1)),
+    leads_team_id  TEXT REFERENCES teams(id),
+    active         INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+    created_at     REAL NOT NULL,
+    updated_at     REAL NOT NULL,
+    PRIMARY KEY (team_id, agent_id)
+);
+"""
+
+_CREATE_TEAM_REVISIONS = """\
+CREATE TABLE IF NOT EXISTS team_revisions (
+    team_id      TEXT NOT NULL REFERENCES teams(id),
+    revision     INTEGER NOT NULL,
+    actor        TEXT NOT NULL DEFAULT '',
+    changes_json TEXT NOT NULL DEFAULT '[]',
+    created_at   REAL NOT NULL,
+    PRIMARY KEY (team_id, revision)
+);
+"""
+
+_CREATE_TEAM_MEMBERS_AGENT_INDEX = """\
+CREATE INDEX IF NOT EXISTS idx_team_members_agent ON team_members (agent_id);
+"""
+
+_CREATE_TEAM_RUNS = """\
+CREATE TABLE IF NOT EXISTS team_runs (
+    id              TEXT PRIMARY KEY,
+    team_id         TEXT NOT NULL REFERENCES teams(id),
+    team_revision   INTEGER NOT NULL,
+    lead_agent_id   TEXT NOT NULL,
+    actor           TEXT NOT NULL,
+    trigger         TEXT NOT NULL DEFAULT 'api',
+    owner           TEXT NOT NULL DEFAULT '',
+    idempotency_key TEXT,
+    request_digest  TEXT NOT NULL DEFAULT '',
+    task            TEXT NOT NULL,
+    status          TEXT NOT NULL,
+    reason          TEXT NOT NULL DEFAULT '',
+    result          TEXT NOT NULL DEFAULT '',
+    tokens_used     INTEGER NOT NULL DEFAULT 0,
+    delegations     INTEGER NOT NULL DEFAULT 0,
+    trace_id        TEXT NOT NULL DEFAULT '',
+    started_at      REAL NOT NULL,
+    ended_at        REAL
+);
+"""
+
+_CREATE_TEAM_RUNS_TEAM_INDEX = """\
+CREATE INDEX IF NOT EXISTS idx_team_runs_team ON team_runs (team_id, started_at);
+"""
+
+_CREATE_TEAM_RUNS_STATUS_INDEX = """\
+CREATE INDEX IF NOT EXISTS idx_team_runs_status ON team_runs (status);
+"""
+
+_CREATE_TEAM_RUNS_IDEMPOTENCY_INDEX = """\
+CREATE UNIQUE INDEX IF NOT EXISTS idx_team_runs_idempotency
+    ON team_runs (actor, idempotency_key) WHERE idempotency_key IS NOT NULL;
+"""
+
+_CREATE_TEAM_DELEGATIONS = """\
+CREATE TABLE IF NOT EXISTS team_delegations (
+    id              TEXT PRIMARY KEY,
+    run_id          TEXT NOT NULL REFERENCES team_runs(id),
+    parent_id       TEXT REFERENCES team_delegations(id),
+    team_id         TEXT NOT NULL,
+    from_agent_id   TEXT NOT NULL,
+    agent_id        TEXT NOT NULL,
+    depth           INTEGER NOT NULL,
+    task            TEXT NOT NULL,
+    context         TEXT NOT NULL DEFAULT '',
+    status          TEXT NOT NULL,
+    reason          TEXT NOT NULL DEFAULT '',
+    result          TEXT NOT NULL DEFAULT '',
+    tokens_reserved INTEGER NOT NULL DEFAULT 0,
+    tokens_used     INTEGER NOT NULL DEFAULT 0,
+    trace_id        TEXT NOT NULL DEFAULT '',
+    started_at      REAL NOT NULL,
+    ended_at        REAL
+);
+"""
+
+_CREATE_TEAM_DELEGATIONS_RUN_INDEX = """\
+CREATE INDEX IF NOT EXISTS idx_team_delegations_run
+    ON team_delegations (run_id, started_at);
+"""
+
+_CREATE_TEAM_DELEGATIONS_PARENT_INDEX = """\
+CREATE INDEX IF NOT EXISTS idx_team_delegations_parent
+    ON team_delegations (parent_id);
+"""
+
+_CREATE_TEAM_DELEGATIONS_STATUS_INDEX = """\
+CREATE INDEX IF NOT EXISTS idx_team_delegations_status
+    ON team_delegations (status);
+"""
+
 # Schema history, oldest first. Append new steps; never edit released ones
 # (see alp.core.sqlite_migrations).
 MIGRATIONS = (
@@ -169,27 +399,43 @@ MIGRATIONS = (
             _CREATE_AGENT_MCP_BINDINGS_SERVER_INDEX,
         ),
     ),
+    Migration(
+        3,
+        "explicit grants: revisions, connector and config-server grants, skills",
+        execute_all(
+            _ADD_AGENT_REVISION,
+            _CREATE_AGENT_CONFIG_REVISIONS,
+            _CREATE_AGENT_CONFIG_MCP_GRANTS,
+            _CREATE_AGENT_CONNECTOR_GRANTS,
+            _CREATE_AGENT_SKILL_ASSIGNMENTS,
+            _CREATE_AGENT_SKILL_ASSIGNMENTS_SKILL_INDEX,
+            _CREATE_AGENT_SKILL_MCP_SLOTS,
+            _CREATE_AGENT_SKILL_MCP_SLOTS_SERVER_INDEX,
+        ),
+    ),
+    Migration(
+        4,
+        "teams, team members, team runs and delegations",
+        execute_all(
+            _CREATE_TEAMS,
+            _CREATE_TEAMS_LEAD_INDEX,
+            _CREATE_TEAM_MEMBERS,
+            _CREATE_TEAM_MEMBERS_AGENT_INDEX,
+            _CREATE_TEAM_REVISIONS,
+            _CREATE_TEAM_RUNS,
+            _CREATE_TEAM_RUNS_TEAM_INDEX,
+            _CREATE_TEAM_RUNS_STATUS_INDEX,
+            _CREATE_TEAM_RUNS_IDEMPOTENCY_INDEX,
+            _CREATE_TEAM_DELEGATIONS,
+            _CREATE_TEAM_DELEGATIONS_RUN_INDEX,
+            _CREATE_TEAM_DELEGATIONS_PARENT_INDEX,
+            _CREATE_TEAM_DELEGATIONS_STATUS_INDEX,
+        ),
+    ),
 )
 
 # MCP catalog updates use ``...`` for "leave unchanged": unlike a module-level
 # object() sentinel it stays the same object if this module is reloaded.
-
-
-class McpCatalogError(Exception):
-    """A catalog operation failed; *code* is stable for API responses."""
-
-    def __init__(self, code: str, message: str) -> None:
-        super().__init__(message)
-        self.code = code
-        self.message = message
-
-
-class McpNotFound(McpCatalogError):
-    """The MCP server, agent or binding does not exist."""
-
-
-class McpConflict(McpCatalogError):
-    """The request conflicts with the catalog's current state."""
 
 
 # Rolling summary fed back into the next tick's prompt, so it stays bounded.
@@ -239,6 +485,22 @@ class AgentManager:
         if clear_stale_running:
             self._clear_stale_running_state()
 
+    @contextmanager
+    def transaction(self) -> Iterator[sqlite3.Connection]:
+        """The store's connection, locked, in one transaction.
+
+        For stores that share ``agents.db`` (teams): the block commits on
+        success and rolls back on an exception.
+        """
+        with self._db_lock, self._conn:
+            yield self._conn
+
+    @contextmanager
+    def reading(self) -> Iterator[sqlite3.Connection]:
+        """The store's connection, locked, for reads."""
+        with self._db_lock:
+            yield self._conn
+
     @_db_locked
     def _clear_stale_running_state(self) -> None:
         """Reset any agent stuck in ``status='running'`` on startup.
@@ -278,20 +540,109 @@ class AgentManager:
         name: str,
         agent_type: str = "monitor_operative",
         config: dict[str, Any] | None = None,
+        *,
+        grants: AgentChanges | None = None,
+        actor: str = "",
     ) -> dict[str, Any]:
+        """Create an agent, with its first grants in the same transaction."""
         agent_id = uuid.uuid4().hex[:12]
         now = time.time()
-        config = dict(config or {})
-        config_json = json.dumps(config)
-        self._conn.execute(
-            "INSERT INTO managed_agents"
-            " (id, name, agent_type, config_json,"
-            " status, summary_memory, created_at, updated_at)"
-            " VALUES (?, ?, ?, ?, 'idle', '', ?, ?)",
-            (agent_id, name, agent_type, config_json, now, now),
-        )
-        self._conn.commit()
+        config_json = json.dumps(dict(config or {}))
+        with self._conn:
+            self._conn.execute(
+                "INSERT INTO managed_agents"
+                " (id, name, agent_type, config_json,"
+                " status, summary_memory, created_at, updated_at, revision)"
+                " VALUES (?, ?, ?, ?, 'idle', '', ?, ?, 1)",
+                (agent_id, name, agent_type, config_json, now, now),
+            )
+            record_revision(self._conn, agent_id, 1, actor, {"created": True}, now=now)
+            if grants is not None and not grants.is_empty():
+                apply_changes(
+                    self._conn,
+                    agent_id,
+                    grants,
+                    expected_revision=1,
+                    actor=actor,
+                    now=now,
+                )
         return self.get_agent(agent_id)  # type: ignore[return-value]
+
+    @_db_locked
+    def apply_changes(
+        self,
+        agent_id: str,
+        changes: AgentChanges,
+        *,
+        expected_revision: int | None,
+        actor: str,
+    ) -> dict[str, Any]:
+        """Apply settings and grant changes atomically; return the agent.
+
+        Raises :class:`StoreConflict` when *expected_revision* is stale.
+        """
+        with self._conn:
+            apply_changes(
+                self._conn,
+                agent_id,
+                changes,
+                expected_revision=expected_revision,
+                actor=actor,
+            )
+        return self.get_agent(agent_id)  # type: ignore[return-value]
+
+    @_db_locked
+    def grants(self, agent_id: str) -> AgentGrants:
+        """Every grant row of *agent_id* (also of an archived agent)."""
+        return read_grants(self._conn, agent_id)
+
+    @_db_locked
+    def revisions(self, agent_id: str, *, limit: int = 50) -> list[RevisionEntry]:
+        return read_revisions(self._conn, agent_id, limit=limit)
+
+    @_db_locked
+    def list_skill_assignments(
+        self, *, skill_id: str | None = None, agent_id: str | None = None
+    ) -> list[dict[str, Any]]:
+        """Skill assignments of agents that are not archived."""
+        return read_skill_assignments(self._conn, agent_id=agent_id, skill_id=skill_id)
+
+    @_db_locked
+    def connector_grant(
+        self, agent_id: str, connector_id: str
+    ) -> dict[str, Any] | None:
+        """The live connector grant, or ``None`` (missing, off, or archived)."""
+        return live_grant(
+            self._conn, "agent_connector_grants", "connector_id", agent_id, connector_id
+        )
+
+    @_db_locked
+    def config_mcp_grant(
+        self, agent_id: str, server_name: str
+    ) -> dict[str, Any] | None:
+        """The live grant of a ``[tools.mcp] servers`` entry, or ``None``."""
+        return live_grant(
+            self._conn,
+            "agent_config_mcp_grants",
+            "server_name",
+            agent_id,
+            server_name.strip().lower(),
+        )
+
+    @_db_locked
+    def config_mcp_grantees(self, server_name: str) -> list[dict[str, Any]]:
+        """``{agent_id, active}`` of every agent granted a ``[tools.mcp]`` server."""
+        rows = self._conn.execute(
+            "SELECT agent_id, active FROM agent_config_mcp_grants "
+            "WHERE server_name = ?",
+            (server_name.strip().lower(),),
+        ).fetchall()
+        return [{"agent_id": r["agent_id"], "active": bool(r["active"])} for r in rows]
+
+    @_db_locked
+    def agents_without_grants(self) -> list[dict[str, Any]]:
+        """Live agents with no grant at all (to re-grant after the upgrade)."""
+        return agents_without_grants(self._conn)
 
     @_db_locked
     def list_agents(self, include_archived: bool = False) -> list[dict[str, Any]]:
@@ -311,15 +662,26 @@ class AgentManager:
 
     @_db_locked
     def update_agent(self, agent_id: str, **kwargs: Any) -> dict[str, Any]:
+        """Update runtime state: status, activity and usage counters.
+
+        Settings (name, type, config) and grants change only through
+        :meth:`apply_changes`, which checks and bumps the revision.
+        """
+        settings = {"name", "agent_type", "config"} & kwargs.keys()
+        if settings:
+            raise TypeError(
+                f"update_agent does not change {sorted(settings)}; use apply_changes"
+            )
         sets: list[str] = []
         vals: list[Any] = []
-        for key in ("name", "agent_type", "status", "current_activity"):
-            if key in kwargs:
-                sets.append(f"{key} = ?")
-                vals.append(kwargs[key])
-        if "config" in kwargs:
-            sets.append("config_json = ?")
-            vals.append(json.dumps(kwargs["config"]))
+        if "status" in kwargs:
+            # Runtime updates never bring an archived agent back (a tick that
+            # ends after the agent was archived must not reactivate it).
+            sets.append("status = CASE WHEN status = 'archived' THEN status ELSE ? END")
+            vals.append(kwargs["status"])
+        if "current_activity" in kwargs:
+            sets.append("current_activity = ?")
+            vals.append(kwargs["current_activity"])
         total_runs_increment = kwargs.get("total_runs_increment", 0)
         if total_runs_increment:
             sets.append("total_runs = total_runs + ?")
@@ -350,24 +712,23 @@ class AgentManager:
         self._conn.execute(
             f"UPDATE managed_agents SET {', '.join(sets)} WHERE id = ?", vals
         )
-        # Archiving keeps the agent's own MCP rows: an archived agent has no
-        # MCP grant (mcp_grant_state), and a resumed one keeps the servers it
-        # turned off instead of falling back to every active server.
         self._conn.commit()
         return self.get_agent(agent_id)  # type: ignore[return-value]
 
     @_db_locked
-    def delete_agent(self, agent_id: str) -> None:
+    def delete_agent(self, agent_id: str, *, actor: str = "") -> None:
         """Archive an agent.
 
-        An archived agent has no MCP grant and no connector tools. Its own
-        MCP rows stay, so a resumed agent keeps the servers it turned off.
+        An archived agent can be read but not changed, and none of its grants
+        give access (they are kept as a record of what it had).
         """
         with self._conn:
-            self._conn.execute(
-                "UPDATE managed_agents SET status = 'archived', updated_at = ? "
-                "WHERE id = ?",
-                (time.time(), agent_id),
+            apply_changes(
+                self._conn,
+                agent_id,
+                AgentChanges(archive=True),
+                expected_revision=None,
+                actor=actor,
             )
 
     @_db_locked
@@ -380,11 +741,26 @@ class AgentManager:
 
     @_db_locked
     def _set_status(self, agent_id: str, status: str) -> None:
-        self._conn.execute(
-            "UPDATE managed_agents SET status = ?, updated_at = ? WHERE id = ?",
-            (status, time.time(), agent_id),
-        )
-        self._conn.commit()
+        """Set an operator-chosen status; an archived agent stays archived."""
+        with self._conn:
+            cursor = self._conn.execute(
+                "UPDATE managed_agents SET status = ?, updated_at = ?"
+                " WHERE id = ? AND status != 'archived'",
+                (status, time.time(), agent_id),
+            )
+            if cursor.rowcount == 0:
+                self._refuse_missing_or_archived(agent_id)
+
+    def _refuse_missing_or_archived(self, agent_id: str) -> None:
+        row = self._conn.execute(
+            "SELECT status FROM managed_agents WHERE id = ?", (agent_id,)
+        ).fetchone()
+        if row is None:
+            raise StoreNotFound("agent_not_found", f"No agent {agent_id!r}")
+        if row["status"] == "archived":
+            raise StoreConflict(
+                "agent_archived", "The agent is archived and cannot be changed"
+            )
 
     # ── Tick concurrency guard ────────────────────────────────────
 
@@ -516,9 +892,9 @@ class AgentManager:
 
     @_db_locked
     def recover_agent(self, agent_id: str) -> dict[str, Any] | None:
+        """Clear an error state back to idle; refused for an archived agent."""
         checkpoint = self.get_latest_checkpoint(agent_id)
-        # Always reset to idle — clearing the error state is the primary purpose
-        self.update_agent(agent_id, status="idle")
+        self._set_status(agent_id, "idle")
         return checkpoint
 
     @staticmethod
@@ -683,19 +1059,11 @@ class AgentManager:
 
     @staticmethod
     def _row_to_mcp_binding(row: sqlite3.Row) -> dict[str, Any]:
-        raw = row["tool_selection"]
-        selection = None
-        if raw is not None:
-            try:
-                parsed = json.loads(raw)
-            except (json.JSONDecodeError, TypeError):
-                parsed = []
-            selection = [str(n) for n in parsed] if isinstance(parsed, list) else []
         return {
             "agent_id": row["agent_id"],
             "server_id": row["server_id"],
             "active": bool(row["active"]),
-            "tool_selection": selection,
+            "tool_selection": parse_selection(row["tool_selection"]),
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
         }
@@ -705,23 +1073,6 @@ class AgentManager:
             "SELECT id FROM mcp_servers WHERE name = ? COLLATE NOCASE", (name,)
         ).fetchone()
         return row is not None and row["id"] != exclude_id
-
-    def _require_attachable_agent(self, agent_id: str) -> None:
-        row = self._conn.execute(
-            "SELECT status FROM managed_agents WHERE id = ?", (agent_id,)
-        ).fetchone()
-        if row is None:
-            raise McpNotFound("agent_not_found", "Agent not found")
-        if row["status"] == "archived":
-            raise McpConflict(
-                "agent_archived", "Archived agents cannot use MCP servers"
-            )
-
-    @staticmethod
-    def _selection_json(tool_selection: list[str] | None) -> str | None:
-        if tool_selection is None:
-            return None
-        return json.dumps(sorted(dict.fromkeys(tool_selection)))
 
     @_db_locked
     def list_mcp_servers(self) -> list[dict[str, Any]]:
@@ -757,16 +1108,15 @@ class AgentManager:
         attach_agent_id: str | None = None,
         binding_active: bool = True,
         tool_selection: list[str] | None = None,
+        actor: str = "",
     ) -> dict[str, Any]:
         """Insert a server, optionally attaching it to an agent atomically."""
         now = time.time()
         with self._conn:
             if self._name_conflict(name):
-                raise McpConflict(
+                raise StoreConflict(
                     "name_taken", f"An MCP server named {name!r} already exists"
                 )
-            if attach_agent_id is not None:
-                self._require_attachable_agent(attach_agent_id)
             self._conn.execute(
                 "INSERT INTO mcp_servers (id, name, transport, config_json,"
                 " secret_ref, active, revision, created_at, updated_at)"
@@ -783,18 +1133,21 @@ class AgentManager:
                 ),
             )
             if attach_agent_id is not None:
-                self._conn.execute(
-                    "INSERT INTO agent_mcp_bindings (agent_id, server_id, active,"
-                    " tool_selection, created_at, updated_at)"
-                    " VALUES (?, ?, ?, ?, ?, ?)",
-                    (
-                        attach_agent_id,
-                        server_id,
-                        int(binding_active),
-                        self._selection_json(tool_selection),
-                        now,
-                        now,
+                apply_changes(
+                    self._conn,
+                    attach_agent_id,
+                    AgentChanges(
+                        mcp=(
+                            McpChange(
+                                server_id,
+                                active=binding_active,
+                                tool_selection=tool_selection,
+                            ),
+                        )
                     ),
+                    expected_revision=None,
+                    actor=actor,
+                    now=now,
                 )
         return self.get_mcp_server(server_id)  # type: ignore[return-value]
 
@@ -813,19 +1166,19 @@ class AgentManager:
 
         Connection settings, secrets and the active flag bump ``revision``; a
         rename alone does not. With *expected_revision*, a concurrent change
-        raises :class:`McpConflict` instead of being overwritten.
+        raises :class:`StoreConflict` instead of being overwritten.
         """
         with self._conn:
             current = self._conn.execute(
                 "SELECT * FROM mcp_servers WHERE id = ?", (server_id,)
             ).fetchone()
             if current is None:
-                raise McpNotFound("server_not_found", "MCP server not found")
+                raise StoreNotFound("server_not_found", "MCP server not found")
             if (
                 expected_revision is not None
                 and int(current["revision"]) != expected_revision
             ):
-                raise McpConflict(
+                raise StoreConflict(
                     "revision_conflict",
                     "The MCP server was changed elsewhere; reload and try again",
                 )
@@ -834,7 +1187,7 @@ class AgentManager:
             bump = False
             if name is not None and name != current["name"]:
                 if self._name_conflict(name, exclude_id=server_id):
-                    raise McpConflict(
+                    raise StoreConflict(
                         "name_taken", f"An MCP server named {name!r} already exists"
                     )
                 sets.append("name = ?")
@@ -867,26 +1220,61 @@ class AgentManager:
         return self.get_mcp_server(server_id), replaced_ref  # type: ignore[return-value]
 
     @_db_locked
-    def delete_mcp_server(self, server_id: str) -> tuple[dict[str, Any], list[str]]:
-        """Delete a server and every grant of it; return it and the agent ids."""
+    def delete_mcp_server(
+        self, server_id: str, *, actor: str = ""
+    ) -> tuple[dict[str, Any], list[str]]:
+        """Delete a server, every grant of it and every skill slot bound to it.
+
+        Returns the server and the IDs of the agents that lost a grant or a
+        slot binding; each live one gets a new revision.
+        """
+        now = time.time()
         with self._conn:
             row = self._conn.execute(
                 "SELECT * FROM mcp_servers WHERE id = ?", (server_id,)
             ).fetchone()
             if row is None:
-                raise McpNotFound("server_not_found", "MCP server not found")
-            agent_ids = [
-                r["agent_id"]
-                for r in self._conn.execute(
-                    "SELECT agent_id FROM agent_mcp_bindings WHERE server_id = ?"
-                    " ORDER BY agent_id",
-                    (server_id,),
-                ).fetchall()
-            ]
+                raise StoreNotFound("server_not_found", "MCP server not found")
+            agent_ids = sorted(
+                {
+                    r["agent_id"]
+                    for r in self._conn.execute(
+                        "SELECT agent_id FROM agent_mcp_bindings WHERE server_id = ?"
+                        " UNION SELECT agent_id FROM agent_skill_mcp_slots"
+                        " WHERE server_id = ?",
+                        (server_id, server_id),
+                    ).fetchall()
+                }
+            )
+            self._conn.execute(
+                "DELETE FROM agent_skill_mcp_slots WHERE server_id = ?", (server_id,)
+            )
             self._conn.execute(
                 "DELETE FROM agent_mcp_bindings WHERE server_id = ?", (server_id,)
             )
             self._conn.execute("DELETE FROM mcp_servers WHERE id = ?", (server_id,))
+            for agent_id in agent_ids:
+                live = self._conn.execute(
+                    "SELECT revision FROM managed_agents"
+                    " WHERE id = ? AND status != 'archived'",
+                    (agent_id,),
+                ).fetchone()
+                if live is None:
+                    continue
+                revision = int(live["revision"]) + 1
+                self._conn.execute(
+                    "UPDATE managed_agents SET revision = ?, updated_at = ?"
+                    " WHERE id = ?",
+                    (revision, now, agent_id),
+                )
+                record_revision(
+                    self._conn,
+                    agent_id,
+                    revision,
+                    actor,
+                    {"mcp_server_deleted": server_id},
+                    now=now,
+                )
         return self._row_to_mcp_server(row), agent_ids
 
     @_db_locked
@@ -924,101 +1312,89 @@ class AgentManager:
         *,
         active: bool | None = None,
         tool_selection: list[str] | None | EllipsisType = ...,
+        expected_revision: int | None = None,
+        actor: str = "",
     ) -> tuple[dict[str, Any], bool]:
-        """Attach a server to an agent or update the attachment.
+        """Grant a managed server to an agent or update the grant.
 
-        Returns ``(binding, created)``. A new attachment is active and grants
-        every permitted tool unless told otherwise.
+        Returns ``(binding, created)``. A new grant is active and covers every
+        permitted tool unless told otherwise.
         """
-        now = time.time()
         with self._conn:
-            self._require_attachable_agent(agent_id)
-            if (
+            created = (
                 self._conn.execute(
-                    "SELECT 1 FROM mcp_servers WHERE id = ?", (server_id,)
+                    "SELECT 1 FROM agent_mcp_bindings"
+                    " WHERE agent_id = ? AND server_id = ?",
+                    (agent_id, server_id),
                 ).fetchone()
                 is None
-            ):
-                raise McpNotFound("server_not_found", "MCP server not found")
-            existing = self._conn.execute(
-                "SELECT * FROM agent_mcp_bindings WHERE agent_id = ? AND server_id = ?",
-                (agent_id, server_id),
-            ).fetchone()
-            if existing is None:
-                selection = None if tool_selection is ... else tool_selection
-                self._conn.execute(
-                    "INSERT INTO agent_mcp_bindings (agent_id, server_id, active,"
-                    " tool_selection, created_at, updated_at)"
-                    " VALUES (?, ?, ?, ?, ?, ?)",
-                    (
-                        agent_id,
-                        server_id,
-                        int(True if active is None else active),
-                        self._selection_json(selection),
-                        now,
-                        now,
-                    ),
-                )
-                created = True
-            else:
-                sets = ["updated_at = ?"]
-                vals: list[Any] = [now]
-                if active is not None:
-                    sets.append("active = ?")
-                    vals.append(int(active))
-                if tool_selection is not ...:
-                    sets.append("tool_selection = ?")
-                    vals.append(self._selection_json(tool_selection))
-                vals.extend([agent_id, server_id])
-                self._conn.execute(
-                    f"UPDATE agent_mcp_bindings SET {', '.join(sets)}"
-                    " WHERE agent_id = ? AND server_id = ?",
-                    vals,
-                )
-                created = False
+            )
+            apply_changes(
+                self._conn,
+                agent_id,
+                AgentChanges(
+                    mcp=(
+                        McpChange(
+                            server_id, active=active, tool_selection=tool_selection
+                        ),
+                    )
+                ),
+                expected_revision=expected_revision,
+                actor=actor,
+            )
         return self.get_mcp_binding(agent_id, server_id), created  # type: ignore[return-value]
 
     @_db_locked
-    def delete_mcp_binding(self, agent_id: str, server_id: str) -> bool:
+    def delete_mcp_binding(
+        self,
+        agent_id: str,
+        server_id: str,
+        *,
+        expected_revision: int | None = None,
+        actor: str = "",
+    ) -> bool:
+        """Revoke a managed server from an agent. Its slot bindings stay."""
         with self._conn:
-            cur = self._conn.execute(
-                "DELETE FROM agent_mcp_bindings WHERE agent_id = ? AND server_id = ?",
-                (agent_id, server_id),
+            if (
+                self._conn.execute(
+                    "SELECT 1 FROM agent_mcp_bindings"
+                    " WHERE agent_id = ? AND server_id = ?",
+                    (agent_id, server_id),
+                ).fetchone()
+                is None
+            ):
+                return False
+            apply_changes(
+                self._conn,
+                agent_id,
+                AgentChanges(mcp=(McpChange(server_id, remove=True),)),
+                expected_revision=expected_revision,
+                actor=actor,
             )
-        return cur.rowcount > 0
+        return True
 
     @_db_locked
     def mcp_grant_state(self, agent_id: str, server_id: str) -> dict[str, Any] | None:
         """Return the live grant of *server_id* to *agent_id*, or ``None``.
 
-        Every active server is granted to every agent that is not archived,
-        with all its permitted tools. The agent's own attachment row, when it
-        has one, narrows that: an inactive row turns the server off for the
-        agent and a tool selection limits the tools. Callers check this
-        immediately before every tool call.
+        The agent must not be archived, the server must be active, and the
+        agent needs an active grant row; its tool selection limits the tools
+        (``None``: every permitted tool). Callers check this immediately
+        before every tool call.
         """
         row = self._conn.execute(
             "SELECT s.*, b.tool_selection AS b_tool_selection"
             " FROM mcp_servers s"
-            " JOIN managed_agents a ON a.id = ?"
-            " LEFT JOIN agent_mcp_bindings b"
-            " ON b.server_id = s.id AND b.agent_id = a.id"
-            " WHERE s.id = ? AND s.active = 1 AND a.status != 'archived'"
-            " AND (b.agent_id IS NULL OR b.active = 1)",
+            " JOIN agent_mcp_bindings b ON b.server_id = s.id"
+            " JOIN managed_agents a ON a.id = b.agent_id"
+            " WHERE b.agent_id = ? AND s.id = ? AND s.active = 1 AND b.active = 1"
+            " AND a.status != 'archived'",
             (agent_id, server_id),
         ).fetchone()
         if row is None:
             return None
         server = self._row_to_mcp_server(row)
-        raw = row["b_tool_selection"]
-        selection = None
-        if raw is not None:
-            try:
-                parsed = json.loads(raw)
-            except (json.JSONDecodeError, TypeError):
-                parsed = []
-            selection = [str(n) for n in parsed] if isinstance(parsed, list) else []
-        server["tool_selection"] = selection
+        server["tool_selection"] = parse_selection(row["b_tool_selection"])
         return server
 
     # ── Templates ─────────────────────────────────────────────────
@@ -1056,30 +1432,6 @@ class AgentManager:
                     pass
 
         return templates
-
-    def create_from_template(
-        self, template_id: str, name: str, overrides: dict[str, Any] | None = None
-    ) -> dict[str, Any]:
-        """Create an agent from a template with optional overrides."""
-        templates = self.list_templates()
-        tpl = next((t for t in templates if t.get("id") == template_id), None)
-        if not tpl:
-            raise ValueError(f"Template not found: {template_id}")
-        skip = {"id", "name", "description", "source"}
-        config = {k: v for k, v in tpl.items() if k not in skip}
-        if overrides:
-            config.update(overrides)
-        agent_type = config.pop("agent_type", "monitor_operative")
-
-        # Expand system_prompt_template with instruction
-        prompt_tpl = config.pop("system_prompt_template", "")
-        if prompt_tpl:
-            instruction = config.get("instruction", "")
-            config["system_prompt"] = prompt_tpl.format(
-                instruction=instruction or "(No specific instruction provided)",
-            )
-
-        return self.create_agent(name=name, agent_type=agent_type, config=config)
 
     # ── Message queue ─────────────────────────────────────────────
 
@@ -1277,6 +1629,7 @@ class AgentManager:
             "current_activity": row["current_activity"] or "",
             "input_tokens": row["input_tokens"] or 0,
             "output_tokens": row["output_tokens"] or 0,
+            "revision": int(row["revision"]),
         }
 
     @staticmethod

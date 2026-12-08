@@ -10,7 +10,6 @@ from typing import Any
 
 from alp.core.events import EventBus, EventType
 from alp.core.types import ToolCall, ToolResult
-from alp.skills.security import validate_capabilities
 from alp.skills.types import SkillManifest
 from alp.tools._stubs import ToolExecutor
 
@@ -39,16 +38,10 @@ class SkillExecutor:
         tool_executor: ToolExecutor,
         *,
         bus: EventBus | None = None,
-        allowed_capabilities: set[str] | None = None,
     ) -> None:
         self._tool_executor = tool_executor
         self._bus = bus
         self._skill_resolver: SkillResolver | None = None
-        # None means "no capability policy" — every skill runs, matching the
-        # behavior before capability enforcement existed. Pass a set (even an
-        # empty one) to enforce: skills whose required_capabilities are not a
-        # subset of it are blocked before any step runs.
-        self._allowed_capabilities: set[str] | None = allowed_capabilities
 
     def set_skill_resolver(self, resolver: SkillResolver) -> None:
         """Register a callback used to delegate ``skill_name`` steps."""
@@ -61,38 +54,6 @@ class SkillExecutor:
         initial_context: dict[str, Any] | None = None,
     ) -> SkillResult:
         """Execute all steps in a skill manifest."""
-        missing = (
-            validate_capabilities(manifest, self._allowed_capabilities)
-            if self._allowed_capabilities is not None
-            else []
-        )
-        if missing:
-            if self._bus:
-                self._bus.publish(
-                    EventType.SKILL_EXECUTE_START,
-                    {"skill": manifest.name, "steps": len(manifest.steps)},
-                )
-                self._bus.publish(
-                    EventType.SKILL_EXECUTE_END,
-                    {"skill": manifest.name, "success": False},
-                )
-            return SkillResult(
-                skill_name=manifest.name,
-                success=False,
-                step_results=[
-                    ToolResult(
-                        tool_name=manifest.name,
-                        content=(
-                            f"Blocked: skill '{manifest.name}' requires "
-                            f"capabilities {missing} that were not granted "
-                            "for this session."
-                        ),
-                        success=False,
-                    )
-                ],
-                context=dict(initial_context or {}),
-            )
-
         ctx: dict[str, Any] = dict(initial_context or {})
         all_results: list[ToolResult] = []
 

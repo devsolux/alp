@@ -1,4 +1,4 @@
-"""Tests for ALPAgentBackend skills_enabled / overlay_dir kwargs."""
+"""Tests for ALPAgentBackend skills_enabled / active_skills / overlay_dir kwargs."""
 
 from __future__ import annotations
 
@@ -67,4 +67,5 @@ class TestALPAgentBackendSkillsKwargs:
 
         sig = inspect.signature(ALPAgentBackend.__init__)
         assert "skills_enabled" in sig.parameters
+        assert "active_skills" in sig.parameters
         assert "overlay_dir" in sig.parameters

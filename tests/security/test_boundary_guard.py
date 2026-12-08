@@ -274,7 +274,11 @@ class TestToolExecutorBoundaryIntegration:
         result = executor.execute(tc)
         assert "sk-proj-" in result.content
 
-    def test_mcp_adapter_blocks_outbound_secrets_and_fences_injections(self) -> None:
+    def test_mcp_adapter_blocks_outbound_secrets_and_fences_injections(
+        self, approving_run
+    ) -> None:
+        # MCP tools count as writes and ask first; the run approves them, so
+        # this checks the boundary guard and the output fence.
         from unittest.mock import MagicMock
 
         from alp.tools._stubs import ToolExecutor, ToolSpec

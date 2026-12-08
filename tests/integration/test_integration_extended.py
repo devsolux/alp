@@ -174,7 +174,8 @@ class TestReActPipeline:
 class TestOpenHandsPipeline:
     """End-to-end: OpenHands agent with code execution."""
 
-    def test_openhands_code_execution_e2e(self):
+    def test_openhands_code_execution_e2e(self, approving_run):
+        # Running code is privileged: the operator's run approves it.
         _register_all()
         from alp.agents.native_openhands import NativeOpenHandsAgent
         from alp.tools.code_interpreter import (

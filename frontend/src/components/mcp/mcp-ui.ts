@@ -327,6 +327,10 @@ export function apiErrorMessage(err: unknown, t: Translate): string {
       return t('Couldn’t reach the ALP server. Check that it’s running, then try again.');
     case 'management_disabled':
       return t('MCP server management is turned off on this ALP server.');
+    case 'operator_required':
+      return t('Sign in as the operator to do this.');
+    case 'operator_unavailable':
+      return t('This server doesn’t offer operator sessions, so this can’t be changed from here.');
     case 'stdio_unavailable':
       return t('This ALP server can’t start commands. Connect by URL instead.');
     case 'https_required':

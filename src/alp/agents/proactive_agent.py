@@ -8,10 +8,11 @@ Lifecycle per run
 2. Collect overnight data from connected sources via ``digest_collect``.
 3. Use the LLM to classify each item and propose actions with a tier + permission key.
 4. For each proposed action:
-   - TRIVIAL tier          → queue + immediately approve
-   - Known always_approve  → queue + immediately approve
+   - Unsupported type or invalid payload → skip
+   - Known always_approve  → queue + approve by that rule
+   - Draft proposed as TRIVIAL (changes nothing) → queue + approve
    - Known always_deny     → skip silently
-   - Everything else       → queue as pending, notify user
+   - Everything else, including any send or change → queue as pending, notify user
 5. Execute all approved actions via ``execute_pending_actions``.
 6. Send the user a concise summary: what was done + numbered list of what needs approval.
 
@@ -47,15 +48,13 @@ from alp.core.config import load_config
 from alp.core.paths import get_config_dir
 from alp.core.registry import AgentRegistry
 from alp.core.types import Message, Role, ToolCall
+from alp.tools._stubs import ORIGIN_SYSTEM
 from alp.tools.approval_store import (
-    DECISION_ALWAYS_APPROVE,
     DECISION_ALWAYS_DENY,
-    STATUS_APPROVED,
     TIER_MEDIUM,
-    TIER_TRIVIAL,
     ApprovalStore,
 )
-from alp.tools.proactive_tools import get_store
+from alp.tools.proactive_tools import PROACTIVE_ACTIONS, auto_approval, get_store
 
 logger = logging.getLogger(__name__)
 
@@ -469,25 +468,31 @@ class ProactiveAgent(ToolUsingAgent):
 
             if not action_type or action_type == "no_action":
                 continue
+            spec = PROACTIVE_ACTIONS.get(action_type)
+            if spec is None or not isinstance(payload, dict):
+                logger.info("Skipping unsupported proactive action %r", action_type)
+                continue
+            error = spec.validate(payload)
+            if error:
+                logger.info("Skipping proactive action %r: %s", action_type, error)
+                continue
 
             # Check remembered permission first
             rule = store.get_permission(permission_key)
             if rule and rule.decision == DECISION_ALWAYS_DENY:
                 continue
 
-            # Queue the action
             action = store.queue_action(
                 action_type=action_type,
                 description=description,
                 payload=payload,
                 permission_key=permission_key,
                 tier=tier,
+                effect=spec.effect.value,
             )
 
-            if tier == TIER_TRIVIAL or (
-                rule and rule.decision == DECISION_ALWAYS_APPROVE
-            ):
-                store.update_status(action.id, STATUS_APPROVED)
+            reason = auto_approval(action_type, tier, rule)
+            if reason and store.approve_by_rule(action.id, reason).ok:
                 auto_approve_ids.append(action.id)
             else:
                 pending_actions.append(action)
@@ -500,8 +505,8 @@ class ProactiveAgent(ToolUsingAgent):
                 name="execute_pending_actions",
                 arguments=json.dumps({"action_ids": auto_approve_ids}),
             )
-            exec_result = self._executor.execute(exec_call)
-            if exec_result.success and exec_result.content:
+            exec_result = self._executor.execute(exec_call, origin=ORIGIN_SYSTEM)
+            if exec_result.content:
                 try:
                     executed_results = json.loads(exec_result.content)
                 except json.JSONDecodeError:
@@ -521,9 +526,12 @@ class ProactiveAgent(ToolUsingAgent):
                     }
                 ),
             )
-            self._executor.execute(send_call)
-            for action in pending_actions:
-                store.update_status(action.id, action.status, notification_sent=True)
+            # The agent's own report to the destination its operator
+            # configured, not a message the model chose to send.
+            sent = self._executor.execute(send_call, origin=ORIGIN_SYSTEM)
+            if sent.success:
+                for action in pending_actions:
+                    store.mark_notified(action.id)
 
         self._emit_turn_end(turns=1)
         return AgentResult(

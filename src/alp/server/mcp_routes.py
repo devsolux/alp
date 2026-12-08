@@ -7,6 +7,13 @@ app's normal authentication (API key or the local request guard), and every
 write or connection test is also checked against the deployment's MCP
 policy (:mod:`alp.mcp.policy`).
 
+Changes that alter what an agent can run also need the operator session
+(:func:`alp.server.operator.require_operator`): adding, editing, switching on
+or off, deleting or updating a catalog server (an edit reaches every agent the
+server is granted to), and granting, changing or revoking an attachment.
+Connection tests, refreshes and the update check stay on the API key: they
+save no settings.
+
 Secrets are write-only: responses say whether a token or an environment
 variable is set, never its value. Inputs use ``keep`` / ``replace`` /
 ``clear`` so an edit form can leave a saved secret untouched.
@@ -26,7 +33,7 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from alp.agents import manager as agent_store
+from alp.agents import grants as agent_store
 from alp.mcp.policy import McpPolicy, PolicyError
 from alp.mcp.runtime import McpRuntime, ServerStatus, ServerUnavailableError
 from alp.mcp.specs import (
@@ -50,6 +57,7 @@ from alp.mcp.specs import (
     validate_token,
     validate_url,
 )
+from alp.server.operator import require_operator
 
 logger = logging.getLogger("alp.server.mcp")
 
@@ -139,18 +147,18 @@ def _map_error(exc: Exception) -> HTTPException:
         return _error(403, exc.code, exc.message)
     if isinstance(exc, ServerSpecError):
         return _error(422, "invalid", exc.message, field=exc.field)
-    if isinstance(exc, agent_store.McpNotFound):
+    if isinstance(exc, agent_store.StoreNotFound):
         return _error(404, exc.code, exc.message)
-    if isinstance(exc, agent_store.McpConflict):
+    if isinstance(exc, agent_store.StoreConflict):
         return _error(409, exc.code, exc.message)
-    if isinstance(exc, agent_store.McpCatalogError):
+    if isinstance(exc, agent_store.AgentStoreError):
         return _error(400, exc.code, exc.message)
     logger.exception("MCP management request failed")
     return _error(500, "internal_error", "The request failed; see the server log")
 
 
 def _server_not_found() -> Exception:
-    return agent_store.McpNotFound("server_not_found", "MCP server not found")
+    return agent_store.StoreNotFound("server_not_found", "MCP server not found")
 
 
 # ── Request models ────────────────────────────────────────────────
@@ -354,45 +362,39 @@ def _status_json(status: ServerStatus, *, active: bool) -> dict[str, Any]:
     return data
 
 
-def _agent_refs(manager: Any, server_id: str) -> list[dict[str, Any]]:
-    """The tool-using agents that get *server_id*'s tools.
+def _agent_refs(
+    manager: Any, server_id: str, *, config_name: str | None = None
+) -> list[dict[str, Any]]:
+    """The tool-using agents granted a server (active or turned off).
 
-    Every such agent does, unless its own attachment row turned the server
-    off (``active`` false). ``implicit`` is true for an agent without a row.
+    *config_name* names a ``[tools.mcp] servers`` entry instead of a
+    UI-managed server.
     """
     from alp.agents.tool_resolver import agent_supports_tools
 
-    bindings = {
-        binding["agent_id"]: binding
-        for binding in manager.list_mcp_bindings(server_id=server_id)
-    }
+    agents = {agent["id"]: agent for agent in manager.list_agents()}
+    grants = (
+        manager.config_mcp_grantees(config_name)
+        if config_name is not None
+        else manager.list_mcp_bindings(server_id=server_id)
+    )
     refs: list[dict[str, Any]] = []
-    for agent in manager.list_agents():
-        if not agent_supports_tools(agent.get("agent_type", "")):
+    for binding in grants:
+        agent = agents.get(binding["agent_id"])
+        if agent is None or not agent_supports_tools(agent.get("agent_type", "")):
             continue
-        binding = bindings.get(agent["id"])
         refs.append(
-            {
-                "id": agent["id"],
-                "name": agent["name"],
-                "active": binding["active"] if binding is not None else True,
-                "implicit": binding is None,
-            }
+            {"id": agent["id"], "name": agent["name"], "active": binding["active"]}
         )
-    return refs
+    return sorted(refs, key=lambda ref: ref["name"].lower())
 
 
-def _default_binding(agent_id: str, server_id: str) -> dict[str, Any]:
-    """The grant an agent has to a server it has no own row for."""
-    return {
-        "agent_id": agent_id,
-        "server_id": server_id,
-        "active": True,
-        "tool_selection": None,
-        "created_at": None,
-        "updated_at": None,
-        "implicit": True,
-    }
+def _actor(request: Request) -> str:
+    """Who made a change, for the agent's revision log."""
+    from alp.server.operator import request_operator
+
+    session = request_operator(request)
+    return f"operator:{session.operator_id}" if session is not None else "api"
 
 
 def _managed_server_json(
@@ -442,7 +444,9 @@ def _managed_server_json(
     return data
 
 
-def _config_server_json(runtime: McpRuntime, key: str) -> dict[str, Any]:
+def _config_server_json(
+    runtime: McpRuntime, key: str, manager: Any = None
+) -> dict[str, Any]:
     server = runtime.config_server(key)
     assert server is not None
     spec = server.spec
@@ -458,7 +462,12 @@ def _config_server_json(runtime: McpRuntime, key: str) -> dict[str, Any]:
         "exclude_tools": list(spec.exclude_tools),
         "status": _status_json(runtime.status(key), active=True),
         "policy_error": None,
-        "agents": None,
+        # Agents granted this entry; None when agent management is off.
+        "agents": (
+            _agent_refs(manager, key, config_name=spec.name)
+            if manager is not None
+            else None
+        ),
     }
     if spec.transport == "stdio":
         # Arguments of operator-configured servers may hold credentials
@@ -554,13 +563,14 @@ def create_mcp_router() -> APIRouter:
                 for row in manager.list_mcp_servers()
             )
         servers.extend(
-            _config_server_json(runtime, server.key)
+            _config_server_json(runtime, server.key, manager)
             for server in runtime.config_servers()
         )
         return {"servers": servers, "policy": runtime.policy.describe()}
 
     @router.post("/servers", status_code=201)
     def create_server(body: ServerInput, request: Request):
+        require_operator(request)
         runtime = _runtime(request)
         manager = _manager(request)
         try:
@@ -592,7 +602,11 @@ def create_mcp_router() -> APIRouter:
     def get_server(server_id: str, request: Request):
         runtime = _runtime(request)
         if runtime.config_server(server_id) is not None:
-            return _config_server_json(runtime, server_id)
+            return _config_server_json(
+                runtime,
+                server_id,
+                getattr(request.app.state, "agent_manager", None),
+            )
         manager = _manager(request)
         row = manager.get_mcp_server(server_id)
         if row is None:
@@ -609,6 +623,7 @@ def create_mcp_router() -> APIRouter:
 
     @router.put("/servers/{server_id}")
     def replace_server(server_id: str, body: ServerUpdate, request: Request):
+        require_operator(request)
         runtime = _runtime(request)
         manager = _manager(request)
         _require_managed(runtime, server_id)
@@ -647,6 +662,7 @@ def create_mcp_router() -> APIRouter:
 
     @router.patch("/servers/{server_id}")
     def patch_server(server_id: str, body: ServerPatch, request: Request):
+        require_operator(request)
         runtime = _runtime(request)
         manager = _manager(request)
         _require_managed(runtime, server_id)
@@ -678,12 +694,15 @@ def create_mcp_router() -> APIRouter:
 
     @router.delete("/servers/{server_id}")
     def delete_server(server_id: str, request: Request):
+        require_operator(request)
         runtime = _runtime(request)
         manager = _manager(request)
         _require_managed(runtime, server_id)
         try:
             agents = _agent_refs(manager, server_id)
-            removed, _agent_ids = manager.delete_mcp_server(server_id)
+            removed, _agent_ids = manager.delete_mcp_server(
+                server_id, actor=_actor(request)
+            )
         except Exception as exc:
             raise _map_error(exc) from None
         runtime.forget(server_id)
@@ -727,7 +746,11 @@ def create_mcp_router() -> APIRouter:
         runtime = _runtime(request)
         if runtime.config_server(server_id) is not None:
             runtime.refresh(server_id)
-            return _config_server_json(runtime, server_id)
+            return _config_server_json(
+                runtime,
+                server_id,
+                getattr(request.app.state, "agent_manager", None),
+            )
         manager = _manager(request)
         try:
             runtime.policy.require_management()
@@ -785,6 +808,7 @@ def create_mcp_router() -> APIRouter:
         """Pin a managed server's package to ``version`` (a catalog edit)."""
         from alp.mcp.updates import UpdateError, update_managed_server
 
+        require_operator(request)
         runtime = _runtime(request)
         manager = _manager(request)
         _require_managed(runtime, server_id)
@@ -909,9 +933,6 @@ def _attachment_json(
         "server_active": row["active"],
         "server_status": _status_json(status, active=row["active"]),
         "active": binding["active"],
-        # True when the agent has no own row: the default grant of an active
-        # server (on, every permitted tool).
-        "implicit": bool(binding.get("implicit", False)),
         "tools_mode": "all" if selection is None else "selected",
         "selected_tools": selection,
         "tools": tools,
@@ -944,38 +965,62 @@ def create_agent_mcp_router() -> APIRouter:
         from alp.agents.tool_resolver import agent_supports_tools
 
         supports_tools = agent_supports_tools(agent.get("agent_type", ""))
-        # Every managed server, with the agent's own row where it has one
-        # and the default grant (on, all permitted tools) where it has not.
+        # Access is explicit: attachments are the agent's grants; every other
+        # server is listed as available to attach.
         bindings = {
             binding["server_id"]: binding
             for binding in manager.list_mcp_bindings(agent_id=agent["id"])
         }
-        attachments = [
-            item
-            for row in manager.list_mcp_servers()
-            if (
-                item := _attachment_json(
-                    runtime,
-                    manager,
-                    agent,
-                    bindings.get(row["id"]) or _default_binding(agent["id"], row["id"]),
-                    supports_tools=supports_tools,
+        attachments: list[dict[str, Any]] = []
+        available: list[dict[str, Any]] = []
+        for row in manager.list_mcp_servers():
+            binding = bindings.get(row["id"])
+            if binding is None:
+                available.append(
+                    {
+                        "server_id": row["id"],
+                        "server_name": row["name"],
+                        "transport": row["transport"],
+                        "server_active": row["active"],
+                    }
                 )
+                continue
+            item = _attachment_json(
+                runtime, manager, agent, binding, supports_tools=supports_tools
             )
-            is not None
-        ]
+            if item is not None:
+                attachments.append(item)
+        config_grants = {
+            grant["server_name"]: grant
+            for grant in manager.grants(agent["id"]).config_mcp
+        }
+        config_servers = []
+        for server in runtime.config_servers():
+            data = _config_server_json(runtime, server.key)
+            grant = config_grants.get(server.spec.name.strip().lower())
+            data["grant"] = (
+                None
+                if grant is None
+                else {
+                    "active": grant["active"],
+                    "tools_mode": "all"
+                    if grant["tool_selection"] is None
+                    else "selected",
+                    "selected_tools": grant["tool_selection"],
+                }
+            )
+            config_servers.append(data)
         config = agent.get("config") or {}
         return {
             "agent_id": agent["id"],
+            "revision": agent["revision"],
             "archived": agent["status"] == "archived",
             "supports_tools": supports_tools,
             "mcp_opt_out": config.get("mcp_tools", True) is False,
             "policy": runtime.policy.describe(),
             "attachments": attachments,
-            "config_servers": [
-                _config_server_json(runtime, server.key)
-                for server in runtime.config_servers()
-            ],
+            "available_servers": available,
+            "config_servers": config_servers,
         }
 
     @router.get("")
@@ -986,6 +1031,7 @@ def create_agent_mcp_router() -> APIRouter:
 
     @router.post("", status_code=201)
     def create_and_attach(agent_id: str, body: CreateAndAttach, request: Request):
+        require_operator(request)
         runtime = _runtime(request)
         manager = _manager(request)
         _agent(manager, agent_id)
@@ -1020,6 +1066,7 @@ def create_agent_mcp_router() -> APIRouter:
         request: Request,
         response: Response,
     ):
+        require_operator(request)
         runtime = _runtime(request)
         manager = _manager(request)
         try:
@@ -1029,7 +1076,9 @@ def create_agent_mcp_router() -> APIRouter:
                 kwargs["active"] = body.active
             if body.tools is not None:
                 kwargs["tool_selection"] = _grant_selection(body.tools)
-            binding, created = manager.upsert_mcp_binding(agent_id, server_id, **kwargs)
+            binding, created = manager.upsert_mcp_binding(
+                agent_id, server_id, actor=_actor(request), **kwargs
+            )
         except Exception as exc:
             raise _map_error(exc) from None
         response.status_code = 201 if created else 200
@@ -1046,17 +1095,79 @@ def create_agent_mcp_router() -> APIRouter:
 
     @router.delete("/{server_id}")
     def detach(agent_id: str, server_id: str, request: Request):
+        require_operator(request)
         manager = _manager(request)
         _agent(manager, agent_id)
-        # Removes the agent's own row: the server is back to the default
-        # grant (on, every permitted tool).
-        if not manager.delete_mcp_binding(agent_id, server_id):
+        # Revokes the grant: the agent loses the server's tools at once.
+        try:
+            detached = manager.delete_mcp_binding(
+                agent_id, server_id, actor=_actor(request)
+            )
+        except Exception as exc:
+            raise _map_error(exc) from None
+        if not detached:
             raise _error(
-                404,
-                "attachment_not_found",
-                "This agent has no own settings for the server",
+                404, "attachment_not_found", "This agent is not granted the server"
             )
         return {"detached": server_id, "agent_id": agent_id}
+
+    @router.put("/config/{server_name}")
+    def grant_config_server(
+        agent_id: str,
+        server_name: str,
+        body: AttachmentInput,
+        request: Request,
+    ):
+        """Grant a ``[tools.mcp] servers`` entry, by name, or update the grant."""
+        from alp.agents.grants import KEEP, AgentChanges, ConfigMcpChange
+
+        require_operator(request)
+        runtime = _runtime(request)
+        manager = _manager(request)
+        _agent(manager, agent_id)
+        if runtime.config_server_key(server_name) is None:
+            raise _error(404, "server_not_found", "No configured server by that name")
+        change = ConfigMcpChange(
+            server_name,
+            active=body.active,
+            tool_selection=KEEP if body.tools is None else _grant_selection(body.tools),
+        )
+        try:
+            manager.apply_changes(
+                agent_id,
+                AgentChanges(config_mcp=(change,)),
+                expected_revision=None,
+                actor=_actor(request),
+            )
+        except Exception as exc:
+            raise _map_error(exc) from None
+        return _view(runtime, manager, _agent(manager, agent_id))
+
+    @router.delete("/config/{server_name}")
+    def revoke_config_server(agent_id: str, server_name: str, request: Request):
+        from alp.agents.grants import AgentChanges, ConfigMcpChange
+
+        require_operator(request)
+        runtime = _runtime(request)
+        manager = _manager(request)
+        _agent(manager, agent_id)
+        wanted = server_name.strip().lower()
+        if not any(
+            g["server_name"] == wanted for g in manager.grants(agent_id).config_mcp
+        ):
+            raise _error(
+                404, "attachment_not_found", "This agent is not granted the server"
+            )
+        try:
+            manager.apply_changes(
+                agent_id,
+                AgentChanges(config_mcp=(ConfigMcpChange(wanted, remove=True),)),
+                expected_revision=None,
+                actor=_actor(request),
+            )
+        except Exception as exc:
+            raise _map_error(exc) from None
+        return _view(runtime, manager, _agent(manager, agent_id))
 
     return router
 

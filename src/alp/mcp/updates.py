@@ -272,20 +272,20 @@ def update_managed_server(
 ) -> dict[str, Any]:
     """Pin a catalog server's package to *version*; return the updated row.
 
-    Raises :class:`~alp.agents.manager.McpNotFound`,
-    :class:`~alp.agents.manager.McpConflict` (the server changed since
+    Raises :class:`~alp.agents.grants.StoreNotFound`,
+    :class:`~alp.agents.grants.StoreConflict` (the server changed since
     *expected_revision*; ``None`` skips that check, as ``PUT`` does),
     :class:`~alp.mcp.policy.PolicyError` or :class:`UpdateError`.
     """
-    from alp.agents.manager import McpConflict, McpNotFound
+    from alp.agents.grants import StoreConflict, StoreNotFound
 
     runtime.policy.require_management()
     manager = runtime.manager
     row = manager.get_mcp_server(server_id) if manager is not None else None
     if row is None:
-        raise McpNotFound("server_not_found", "MCP server not found")
+        raise StoreNotFound("server_not_found", "MCP server not found")
     if expected_revision is not None and int(row["revision"]) != expected_revision:
-        raise McpConflict(
+        raise StoreConflict(
             "revision_conflict",
             "The MCP server was changed elsewhere; reload and try again",
         )

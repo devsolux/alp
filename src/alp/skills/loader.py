@@ -1,8 +1,12 @@
-"""Skill loader — load and verify skill manifests from TOML files."""
+"""Skill loader: read one skill manifest from TOML, SKILL.md or a package folder.
+
+:class:`alp.skills.packages.SkillPackageService` decides which folders are
+packages and where their provenance comes from; this module only parses.
+"""
 
 from __future__ import annotations
 
-import logging
+import dataclasses
 import tomllib
 from pathlib import Path
 
@@ -10,40 +14,8 @@ import yaml
 
 from alp.skills.types import SkillManifest, SkillStep
 
-LOGGER = logging.getLogger(__name__)
 
-
-def _read_source_metadata(path: Path) -> dict:
-    """Read .source TOML file if present, returning the parsed dict.
-
-    Returns an empty dict if the file is missing or malformed.  Never
-    raises — bad sidecar files should never break skill loading.  Logs
-    a warning when a malformed file is encountered so users can debug
-    why their imported source provenance is missing.
-    """
-    source_path = path / ".source"
-    if not source_path.exists():
-        return {}
-    try:
-        with open(source_path, "rb") as fh:
-            return tomllib.load(fh)
-    except Exception as exc:
-        LOGGER.warning(
-            "Malformed .source sidecar at %s (skill source provenance "
-            "will be missing): %s",
-            source_path,
-            exc,
-        )
-        return {}
-
-
-def load_skill(
-    path: str | Path,
-    *,
-    verify_signature: bool = False,
-    public_key: bytes | None = None,
-    scan_for_injection: bool = False,
-) -> SkillManifest:
+def load_skill(path: str | Path) -> SkillManifest:
     """Load a skill manifest from a TOML file.
 
     Expected format:
@@ -54,7 +26,6 @@ def load_skill(
     description = "Search web and summarize results"
     author = "alp"
     required_capabilities = ["network:fetch"]
-    signature = ""
 
     [[skill.steps]]
     tool_name = "web_search"
@@ -84,57 +55,28 @@ def load_skill(
             )
         )
 
-    manifest = SkillManifest(
+    return SkillManifest(
         name=skill_data.get("name", path.stem),
         version=skill_data.get("version", "0.1.0"),
         description=skill_data.get("description", ""),
         author=skill_data.get("author", ""),
         steps=steps,
         required_capabilities=skill_data.get("required_capabilities", []),
-        signature=skill_data.get("signature", ""),
         metadata=skill_data.get("metadata", {}),
         tags=skill_data.get("tags", []),
         depends=skill_data.get("depends", []),
         user_invocable=skill_data.get("user_invocable", True),
         disable_model_invocation=skill_data.get("disable_model_invocation", False),
+        allowed_tools=_toml_allowed_tools(skill_data),
     )
 
-    # Verify signature if requested
-    if verify_signature and public_key and manifest.signature:
-        try:
-            from alp.security.signing import verify_b64
 
-            valid = verify_b64(
-                manifest.manifest_bytes(),
-                manifest.signature,
-                public_key,
-            )
-            if not valid:
-                raise ValueError(f"Invalid signature for skill '{manifest.name}'")
-        except ImportError:
-            raise ImportError(
-                "Signature verification requires 'cryptography'. "
-                "Install with: uv sync --extra security-signing"
-            )
+def _toml_allowed_tools(skill_data: dict) -> list[str]:
+    """``allowed_tools`` (or the spec spelling ``allowed-tools``) of a TOML skill."""
+    from alp.skills.parser import _allowed_tools
 
-    # Scan for prompt injection if requested
-    if scan_for_injection:
-        try:
-            from alp.security.scanner import SecretScanner
-
-            scanner = SecretScanner()
-            for step in manifest.steps:
-                scan_result = scanner.scan(step.arguments_template)
-                if scan_result.findings:
-                    raise ValueError(
-                        f"Potential prompt injection in skill '{manifest.name}', "
-                        f"step '{step.tool_name}': "
-                        f"{scan_result.findings[0].description}"
-                    )
-        except ImportError:
-            pass
-
-    return manifest
+    raw = skill_data.get("allowed_tools", skill_data.get("allowed-tools"))
+    return _allowed_tools(raw)
 
 
 def _read_skill_markdown(path: Path) -> tuple[dict, str]:
@@ -209,98 +151,17 @@ def load_skill_directory(path: str | Path) -> SkillManifest:
             # skill.toml is authoritative for every structured field, so only
             # the markdown body is taken from SKILL.md.
             _, markdown_content = _read_skill_markdown(md_path)
-            # Merge markdown content into the TOML-sourced manifest
-            manifest = SkillManifest(
-                name=manifest.name,
-                version=manifest.version,
-                description=manifest.description,
-                author=manifest.author,
-                steps=manifest.steps,
-                required_capabilities=manifest.required_capabilities,
-                signature=manifest.signature,
-                metadata=manifest.metadata,
-                tags=manifest.tags,
-                depends=manifest.depends,
-                user_invocable=manifest.user_invocable,
-                disable_model_invocation=manifest.disable_model_invocation,
-                markdown_content=markdown_content,
-            )
+            manifest = dataclasses.replace(manifest, markdown_content=markdown_content)
     else:
         # Only markdown present
         manifest = load_skill_markdown(md_path)
 
     manifest.skill_dir = str(path.expanduser().resolve())
-
-    # Promote .source file's source field into manifest.metadata.alp.source
-    source_data = _read_source_metadata(path)
-    if source_data:
-        # Extract just the source name (e.g. "hermes" from "hermes:apple-notes")
-        source_str = source_data.get("source", "")
-        source_name = source_str.partition(":")[0] if source_str else ""
-        if source_name:
-            new_metadata = dict(manifest.metadata) if manifest.metadata else {}
-            alp_meta = dict(new_metadata.get("alp", {}) or {})
-            alp_meta["source"] = source_name
-            new_metadata["alp"] = alp_meta
-            manifest.metadata = new_metadata
-
     return manifest
-
-
-def discover_skills(directory: str | Path) -> list[SkillManifest]:
-    """Scan a directory for skill definitions and load them.
-
-    Handles three layouts:
-    - Flat ``*.toml`` files directly inside *directory*.
-    - Skill directories: ``<directory>/<name>/{skill.toml,SKILL.md}``.
-    - Sourced layout: ``<directory>/<source>/<name>/{skill.toml,SKILL.md}``.
-    """
-    directory = Path(directory).expanduser()
-    if not directory.exists():
-        return []
-
-    manifests: list[SkillManifest] = []
-
-    # Flat *.toml files at the top level
-    for toml_file in sorted(directory.glob("*.toml")):
-        try:
-            manifests.append(load_skill(toml_file))
-        except Exception as exc:
-            LOGGER.warning("Failed to load skill from %s: %s", toml_file, exc)
-            continue
-
-    # Walk one or two levels deep looking for skill packages
-    for child in sorted(directory.iterdir()):
-        if not child.is_dir():
-            continue
-        # Direct skill package: <child>/{skill.toml,SKILL.md}
-        if (child / "skill.toml").exists() or (child / "SKILL.md").exists():
-            try:
-                manifests.append(load_skill_directory(child))
-            except Exception as exc:
-                LOGGER.warning("Failed to load skill from %s: %s", child, exc)
-                continue
-            continue
-
-        # Sourced layout: <child>/<grandchild>/{skill.toml,SKILL.md}
-        for grandchild in sorted(child.iterdir()):
-            if not grandchild.is_dir():
-                continue
-            if (grandchild / "skill.toml").exists() or (
-                grandchild / "SKILL.md"
-            ).exists():
-                try:
-                    manifests.append(load_skill_directory(grandchild))
-                except Exception as exc:
-                    LOGGER.warning("Failed to load skill from %s: %s", grandchild, exc)
-                    continue
-
-    return manifests
 
 
 __all__ = [
     "load_skill",
     "load_skill_markdown",
     "load_skill_directory",
-    "discover_skills",
 ]

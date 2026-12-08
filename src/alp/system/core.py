@@ -296,12 +296,11 @@ class ALPSystem:
 
     def get_managed_agent_mcp_tools(self, agent: dict[str, Any]) -> list[BaseTool]:
         """Return exactly the MCP tools the managed *agent* may use."""
+        # Grants live in the runtime's agent store; without it there is
+        # nothing to check, so the agent gets no MCP tools.
         if self.mcp_runtime is not None:
             return self.mcp_runtime.agent_tools(agent)
-        config = agent.get("config") or {}
-        if isinstance(config, dict) and config.get("mcp_tools", True) is False:
-            return []
-        return list(self.mcp_tools)
+        return []
 
     def _close_mcp_clients(self) -> None:
         """Close the MCP runtime and its connections."""

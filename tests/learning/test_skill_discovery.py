@@ -122,25 +122,6 @@ class TestSkillDiscovery:
         for skill in result2:
             assert len(skill.tool_sequence) == 2
 
-    def test_to_skill_manifests(self):
-        """Verify manifest dict format has expected keys."""
-        sd = SkillDiscovery(min_frequency=2, min_outcome=0.0)
-        traces = [_make_trace(["calc", "save"], outcome=0.9) for _ in range(3)]
-        sd.analyze_traces(traces)
-        manifests = sd.to_skill_manifests()
-        assert len(manifests) >= 1
-        m = manifests[0]
-        assert "name" in m
-        assert "description" in m
-        assert "steps" in m
-        assert "metadata" in m
-        assert m["metadata"]["auto_discovered"] is True
-        assert m["metadata"]["frequency"] >= 2
-        assert isinstance(m["steps"], list)
-        for step in m["steps"]:
-            assert "tool" in step
-            assert "params" in step
-
     def test_sort_by_quality(self):
         """Higher frequency*outcome skills should come first."""
         sd = SkillDiscovery(min_frequency=2, min_outcome=0.0)

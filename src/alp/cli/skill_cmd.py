@@ -1,10 +1,20 @@
-"""CLI commands for skill management."""
+"""``alp skill``: list, install, author, sync, validate, remove and run skills.
+
+Package operations go through :class:`alp.skills.packages.SkillPackageService`,
+the same code as ``/v1/skills`` and the ``skill_manage`` chat tool. Only
+``alp skill refresh`` (or ``--refresh``) downloads anything, and only the CLI
+can import a package's scripts (``--with-scripts``).
+"""
 
 from __future__ import annotations
 
+import json
+import re
 from pathlib import Path
+from typing import Any
 
 import click
+import yaml
 from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
@@ -13,12 +23,25 @@ from alp.core.config import load_config
 from alp.core.events import EventBus
 from alp.core.paths import get_config_dir
 from alp.skills.manager import SkillManager
+from alp.skills.packages import (
+    REFRESHED,
+    STALE,
+    SkillError,
+    SkillPackage,
+    SkillPackageService,
+    agent_store_assignments,
+    overlay_dir_for,
+    skill_manager_for,
+)
+
+_NO_SOURCES = (
+    "No skill sources are configured. Add [[skills.sources]] entries to config.toml."
+)
 
 
 def _get_trace_store():
     """Return a TraceStore instance from the user config (or None)."""
     try:
-        from alp.core.config import load_config
         from alp.traces.store import TraceStore
 
         cfg = load_config()
@@ -27,89 +50,204 @@ def _get_trace_store():
         return None
 
 
-def _get_discovered_dir() -> Path:
-    """Return the directory where discovered skill manifests are written."""
-    return get_config_dir() / "skills" / "discovered"
-
-
 def _get_overlay_dir() -> Path:
-    """Return the directory where optimization overlays are stored."""
-    return get_config_dir() / "learning" / "skills"
+    """The folder ``[learning.skills] overlay_dir`` names, where the optimizer
+    writes overlays."""
+    return overlay_dir_for(load_config()) or get_config_dir() / "learning" / "skills"
 
 
-def _get_skill_paths() -> list[Path]:
-    paths: list[Path] = []
-    workspace = Path("./skills")
-    if workspace.exists():
-        paths.append(workspace)
-    user_dir = get_config_dir() / "skills"
-    paths.append(user_dir)
-    return paths
+def _get_service(config: Any) -> SkillPackageService:
+    """The package service for *config*, with the agent store's assignments."""
+    return SkillPackageService.from_config(
+        config, assignments=agent_store_assignments(config)
+    )
 
 
-def _get_manager(bus: EventBus | None = None) -> SkillManager:
-    mgr = SkillManager(bus=bus if bus is not None else EventBus())
-    mgr.discover(paths=_get_skill_paths())
-    return mgr
+def _print(console: Console, text: str, style: str = "") -> None:
+    """Print text that may come from a package or a catalog, never as markup."""
+    console.print(text, style=style or None, markup=False, highlight=False)
+
+
+def _fail(console: Console, error: SkillError | None, hint: str = "") -> None:
+    message = error.message if error is not None else "The operation failed"
+    _print(console, message, "red")
+    problems = error.details.get("problems") if error is not None else None
+    if isinstance(problems, list):
+        for problem in problems[:10]:
+            _print(console, f"  - {problem}", "red")
+    if error is not None and error.code == "needs_refresh":
+        source = error.details.get("source", "<source>")
+        hint = hint or f"Run `alp skill refresh {source}` or pass --refresh."
+    if hint:
+        _print(console, hint, "yellow")
+    raise SystemExit(1)
+
+
+def _resolve(service: SkillPackageService, ref: str) -> SkillPackage:
+    """A package by ID, or by name when exactly one package has that name."""
+    if ":" in ref:
+        package = service.get(ref)
+        if package is None:
+            raise click.ClickException(
+                f"No installed skill package has the ID {ref!r}."
+            )
+        return package
+    matches = [package for package in service.list() if package.name == ref]
+    if not matches:
+        raise click.ClickException(f"No installed skill package is named {ref!r}.")
+    if len(matches) > 1:
+        ids = ", ".join(package.id for package in matches)
+        raise click.ClickException(
+            f"Several packages are named {ref!r} ({ids}); use the package ID."
+        )
+    return matches[0]
+
+
+def _status(package: SkillPackage) -> str:
+    return "ok" if package.eligible else "problem"
 
 
 @click.group()
 def skill():
-    """Manage reusable skills."""
+    """Manage skill packages."""
+
+
+# ── Reading ──────────────────────────────────────────────────────
 
 
 @skill.command("list")
-def list_skills():
-    """List installed skills."""
-    console = Console()
-    mgr = _get_manager()
-    names = mgr.skill_names()
-    if not names:
+@click.option("--json", "as_json", is_flag=True, help="Print JSON.")
+def list_skills(as_json: bool):
+    """List installed skill packages and whether chat uses them."""
+    console = Console(emoji=False)
+    cfg = load_config()
+    service = _get_service(cfg)
+    packages = service.list()
+    active = set(service.select_active(cfg.skills.active).ids)
+    if as_json:
+        click.echo(
+            json.dumps(
+                {
+                    "skills": [package.to_json() for package in packages],
+                    "active": sorted(active),
+                },
+                indent=2,
+            )
+        )
+        return
+    if not packages:
         console.print("[dim]No skills installed.[/dim]")
         return
-    table = Table(title="Installed Skills")
-    table.add_column("Name", style="cyan")
+    table = Table(title="Skill packages")
+    table.add_column("ID", style="cyan")
     table.add_column("Description", max_width=50)
-    table.add_column("Version")
-    table.add_column("Tags")
-    for name in sorted(names):
-        m = mgr.resolve(name)
-        tags = ", ".join(m.tags) if m.tags else ""
-        desc = m.description[:50] + "..." if len(m.description) > 50 else m.description
-        table.add_row(name, desc, m.version, tags)
+    table.add_column("Status")
+    table.add_column("Chat")
+    for package in packages:
+        description = package.description
+        if len(description) > 50:
+            description = description[:47] + "..."
+        table.add_row(
+            escape(package.id),
+            escape(description),
+            _status(package),
+            "active" if package.id in active else "",
+        )
     console.print(table)
+    console.print(
+        "[dim]Chat uses the packages listed in [skills] active "
+        '(IDs, or "*" for every eligible one).[/dim]'
+    )
 
 
 @skill.command("info")
-@click.argument("skill_name")
-def info(skill_name: str):
-    """Show detailed information about a skill."""
-    console = Console()
-    mgr = _get_manager()
-    try:
-        m = mgr.resolve(skill_name)
-    except KeyError:
-        console.print(f"[red]Skill '{skill_name}' not found.[/red]")
+@click.argument("ref")
+def info(ref: str):
+    """Show a skill package: its ID, provenance, requirements and problems."""
+    console = Console(emoji=False)
+    cfg = load_config()
+    service = _get_service(cfg)
+    package = _resolve(service, ref)
+    result = service.info(package.id)
+    if not result.ok or result.package is None:
+        _fail(console, result.error)
+    package = result.package
+    manifest = package.manifest
+    _print(console, package.id, "bold")
+    _print(console, f"Kind: {package.kind.value}")
+    if package.source:
+        _print(console, f"Source: {package.source}")
+    _print(console, f"Path: {package.path}")
+    _print(console, f"Digest: {package.digest}")
+    if manifest is not None:
+        _print(console, f"Version: {manifest.version}")
+        if manifest.author:
+            _print(console, f"Author: {manifest.author}")
+        if manifest.description:
+            _print(console, f"Description: {manifest.description}")
+        if manifest.tags:
+            _print(console, f"Tags: {', '.join(map(str, manifest.tags))}")
+        if manifest.required_capabilities:
+            _print(
+                console,
+                f"Capabilities: {', '.join(map(str, manifest.required_capabilities))}",
+            )
+        if manifest.allowed_tools:
+            _print(console, f"Allowed tools: {', '.join(manifest.allowed_tools)}")
+        if manifest.depends:
+            _print(console, f"Dependencies: {', '.join(map(str, manifest.depends))}")
+        if manifest.steps:
+            _print(console, f"Steps: {len(manifest.steps)}")
+        _print(console, f"Has instructions: {'yes' if result.instructions else 'no'}")
+        _print(
+            console,
+            "Model invocation: "
+            + ("disabled" if manifest.disable_model_invocation else "enabled"),
+        )
+    if not package.requirements.is_empty():
+        _print(
+            console,
+            "Requirements: " + json.dumps(package.requirements.to_json(), indent=None),
+        )
+    if package.has_scripts:
+        _print(console, "Scripts: yes (scripts/)", "yellow")
+    for key, value in package.provenance.items():
+        _print(console, f"Provenance {key}: {value}")
+    if result.agents:
+        names = ", ".join(agent["name"] or agent["id"] for agent in result.agents)
+        _print(console, f"Assigned to: {names}")
+    if package.problems:
+        _print(console, "Problems:", "red")
+        for problem in package.problems:
+            _print(console, f"  - {problem}", "red")
+
+
+@skill.command("validate")
+@click.argument("ref")
+def validate(ref: str):
+    """Dry-run a package by ID or name, or a package folder by path."""
+    console = Console(emoji=False)
+    cfg = load_config()
+    service = _get_service(cfg)
+    path = Path(ref).expanduser()
+    if ":" not in ref and (path.exists() or path.is_symlink()):
+        result = service.validate(path)
+    else:
+        result = service.validate(_resolve(service, ref).id)
+    label = result.package_id or result.name or ref
+    if result.valid:
+        _print(console, f"{label}: valid", "green")
+    else:
+        _print(console, f"{label}: not valid", "red")
+    for problem in result.problems:
+        _print(console, f"  problem: {problem}", "red")
+    for warning in result.warnings:
+        _print(console, f"  warning: {warning}", "yellow")
+    if not result.valid:
         raise SystemExit(1)
-    console.print(f"[bold]{m.name}[/bold] v{m.version}")
-    if m.author:
-        console.print(f"Author: {m.author}")
-    if m.description:
-        console.print(f"Description: {m.description}")
-    if m.tags:
-        console.print(f"Tags: {', '.join(m.tags)}")
-    if m.required_capabilities:
-        console.print(f"Capabilities: {', '.join(m.required_capabilities)}")
-    if m.depends:
-        console.print(f"Dependencies: {', '.join(m.depends)}")
-    if m.steps:
-        console.print(f"Steps: {len(m.steps)}")
-    if m.markdown_content:
-        console.print("Has instructions: yes")
-    console.print(f"User invocable: {m.user_invocable}")
-    console.print(
-        f"Model invocation: {'disabled' if m.disable_model_invocation else 'enabled'}"
-    )
+
+
+# ── Running ──────────────────────────────────────────────────────
 
 
 def _skill_tool_names(mgr: SkillManager, skill_name: str) -> list[str]:
@@ -140,10 +278,26 @@ def _skill_tool_names(mgr: SkillManager, skill_name: str) -> list[str]:
     return names
 
 
+def _run_manager(
+    service: SkillPackageService, target: SkillPackage, bus: EventBus, cfg: Any
+) -> SkillManager:
+    """The target package plus every other eligible one, for nested steps."""
+    if not target.eligible:
+        raise click.ClickException(
+            f"{target.id} cannot run: " + "; ".join(target.problems)
+        )
+    others = [
+        package
+        for package in service.list()
+        if package.eligible and package.id != target.id
+    ]
+    return skill_manager_for([target, *others], bus, overlay_dir=overlay_dir_for(cfg))
+
+
 @skill.command("run")
-@click.argument("skill_name")
+@click.argument("ref")
 @click.option("--arg", "-a", multiple=True, help="Arguments as key=value pairs.")
-def run(skill_name: str, arg: tuple):
+def run(ref: str, arg: tuple):
     """Execute a stepped skill using configured security and tool permissions."""
     import alp.tools  # noqa: F401
     from alp.cli._tool_names import resolve_tool_names
@@ -152,11 +306,14 @@ def run(skill_name: str, arg: tuple):
     from alp.security import setup_security
     from alp.tools._stubs import ToolExecutor
 
-    console = Console()
+    console = Console(emoji=False)
     bus = EventBus()
-    mgr = _get_manager(bus)
-    names = _skill_tool_names(mgr, skill_name)
     cfg = load_config()
+    service = _get_service(cfg)
+    target = _resolve(service, ref)
+    mgr = _run_manager(service, target, bus, cfg)
+    skill_name = target.name
+    names = _skill_tool_names(mgr, skill_name)
     enabled = resolve_tool_names(None, cfg.tools.enabled)
     unavailable = [
         name
@@ -182,11 +339,13 @@ def run(skill_name: str, arg: tuple):
                 capability_policy=sec.capability_policy,
                 rate_limiter=sec.rate_limiter,
                 agent_id="skill:cli",
-                interactive=True,
-                confirm_callback=lambda prompt: click.confirm(prompt, default=False),
             )
         )
-        result = mgr.execute(skill_name, context)
+        from alp.cli._approvals import cli_run
+        from alp.core.run_context import use_run
+
+        with use_run(cli_run(console=console, agent_id="skill:cli")):
+            result = mgr.execute(skill_name, context)
     finally:
         if sec.audit_logger is not None:
             sec.audit_logger.close()
@@ -200,55 +359,118 @@ def run(skill_name: str, arg: tuple):
         raise SystemExit(1)
 
 
-def _parse_source_query(query: str) -> tuple[str, str]:
-    """Parse a ``<source>:<name>`` query into (source, name).
+# ── Catalog sources ──────────────────────────────────────────────
 
-    Raises ``click.BadParameter`` if the format is wrong.
-    """
-    if ":" not in query:
+
+def _print_refresh(console: Console, service: SkillPackageService, source: str | None):
+    result = service.refresh(source)
+    if result.error is not None:
+        _fail(console, result.error)
+    failed = False
+    for outcome in result.outcomes:
+        if outcome.status == REFRESHED:
+            _print(console, f"{outcome.source}: {outcome.message}", "green")
+        elif outcome.status == STALE:
+            _print(console, f"{outcome.source}: {outcome.message}", "yellow")
+        else:
+            failed = True
+            _print(console, f"{outcome.source}: {outcome.message}", "red")
+    return not failed
+
+
+@skill.command("sources")
+def sources():
+    """List configured skill sources and their IDs."""
+    console = Console(emoji=False)
+    cfg = load_config()
+    service = _get_service(cfg)
+    for problem in service.source_problems:
+        _print(console, problem, "yellow")
+    listed = service.sources()
+    if not listed:
+        _print(console, _NO_SOURCES, "dim")
+        return
+    table = Table(title="Skill sources")
+    table.add_column("ID", style="cyan")
+    table.add_column("Kind")
+    table.add_column("URL")
+    table.add_column("Filter")
+    for src in listed:
+        filt = ", ".join(f"{k}={v}" for k, v in src["filter"].items()) or "-"
+        table.add_row(
+            escape(src["id"]),
+            escape(src["kind"]),
+            escape(src["url"] or "(default)"),
+            escape(filt),
+        )
+    console.print(table)
+
+
+@skill.command("refresh")
+@click.argument("source", required=False)
+def refresh(source: str | None):
+    """Download the catalog of one or every configured source (network)."""
+    console = Console(emoji=False)
+    cfg = load_config()
+    if not _print_refresh(console, _get_service(cfg), source):
+        raise SystemExit(1)
+
+
+@skill.command("search")
+@click.argument("query")
+@click.option("--source", "-s", default=None, help="Search one source only.")
+def search(query: str, source: str | None):
+    """Search the cached catalogs of the configured sources (no network)."""
+    console = Console(emoji=False)
+    cfg = load_config()
+    service = _get_service(cfg)
+    result = service.search_catalog(query, source)
+    if result.error is not None:
+        _fail(console, result.error)
+    for status in result.sources:
+        if status.error is not None:
+            _print(console, f"{status.source}: {status.error.message}", "yellow")
+        elif status.needs_refresh:
+            _print(
+                console,
+                f"{status.source}: no cached catalog. Run `alp skill refresh "
+                f"{status.source}`.",
+                "yellow",
+            )
+    if not result.entries:
+        _print(console, f"No skills matching {query!r}.", "dim")
+        return
+    table = Table(title=f"Catalog matches for {escape(query)!r}")
+    table.add_column("Source", style="cyan")
+    table.add_column("Name", style="bold")
+    table.add_column("Category")
+    table.add_column("Description", max_width=60)
+    table.add_column("Installed")
+    for entry in result.entries:
+        table.add_row(
+            escape(entry.source),
+            escape(entry.name),
+            escape(entry.category),
+            escape(entry.description[:60]),
+            "yes" if entry.installed else "",
+        )
+    console.print(table)
+    more = " (more not shown)" if result.truncated else ""
+    console.print(
+        f"[dim]{len(result.entries)} match(es){more}. "
+        "Install with: alp skill install <source>:<name>[/dim]"
+    )
+
+
+def _parse_query(query: str) -> tuple[str, str, str | None]:
+    """``<source>:<name>`` or ``<source>:<category>/<name>``."""
+    source, sep, rest = query.partition(":")
+    if not sep or not source or not rest:
         raise click.BadParameter(
-            f"Expected '<source>:<name>' format (e.g. 'hermes:apple-notes'), "
-            f"got: {query!r}"
+            f"Expected '<source>:<name>' (e.g. 'hermes:apple-notes'), got: {query!r}"
         )
-    source, _, name = query.partition(":")
-    if not source or not name:
-        raise click.BadParameter(
-            f"Both source and name are required: got source={source!r}, name={name!r}"
-        )
-    return source, name
-
-
-def _get_resolver(source: str, url: str = ""):
-    """Return a resolver instance for the given source name."""
-    if source == "hermes":
-        from alp.skills.sources.hermes import HermesResolver
-
-        return HermesResolver()
-    if source == "openclaw":
-        from alp.skills.sources.openclaw import OpenClawResolver
-
-        return OpenClawResolver()
-    if source == "github":
-        if not url:
-            raise click.BadParameter("github source requires --url")
-        from pathlib import Path as _Path
-
-        from alp.skills.sources.github import GitHubResolver
-
-        cache = _Path(
-            str(get_config_dir() / "skill-cache" / "github")
-            + "/"
-            + url.rstrip("/").rsplit("/", 1)[-1]
-        )
-        return GitHubResolver(cache_root=cache, repo_url=url)
-    raise click.BadParameter(f"Unknown source: {source!r}")
-
-
-def _sync_resolver(resolver, console: Console) -> None:
-    resolver.sync()
-    warning = getattr(resolver, "refresh_warning", "")
-    if warning:
-        console.print(warning, style="yellow", markup=False)
+    category, slash, name = rest.rpartition("/")
+    return source, name, (category if slash else None)
 
 
 @skill.command("install")
@@ -256,377 +478,297 @@ def _sync_resolver(resolver, console: Console) -> None:
 @click.option(
     "--with-scripts",
     is_flag=True,
-    default=False,
-    help="Import the skill's scripts/ directory (security-sensitive).",
-)
-@click.option(
-    "--force", is_flag=True, default=False, help="Overwrite existing install."
-)
-@click.option(
-    "--url",
-    default="",
-    help="Repo URL (required when source is 'github').",
+    help="Also import the package's scripts/ folder (executable code).",
 )
 @click.option(
     "--yes-dangerous",
     is_flag=True,
-    default=False,
     help=(
-        "Confirm installing an unreviewed skill that requests dangerous "
-        "capabilities (code:execute, file:write, system:admin)."
+        "Confirm an unreviewed skill that requests dangerous capabilities "
+        "(code:execute, file:write, system:admin)."
     ),
 )
-def install(query: str, with_scripts: bool, force: bool, url: str, yes_dangerous: bool):
-    """Install a skill from a source.
+@click.option("--replace", is_flag=True, help="Update an installed package.")
+@click.option("--refresh", "do_refresh", is_flag=True, help="Refresh the source first.")
+def install(
+    query: str,
+    with_scripts: bool,
+    yes_dangerous: bool,
+    replace: bool,
+    do_refresh: bool,
+):
+    """Install a skill from a configured source's catalog.
 
     Example: ``alp skill install hermes:apple-notes``
     """
-    console = Console()
-    source, name = _parse_source_query(query)
-
-    resolver = _get_resolver(source, url=url)
-    try:
-        _sync_resolver(resolver, console)
-    except Exception as exc:
-        console.print(f"[red]Failed to sync source {source}: {exc}[/red]")
-        raise SystemExit(1)
-
-    # Support category/name queries (e.g. openclaw:owner/slug, hermes:apple/apple-notes)
-    if "/" in name:
-        category, _, skill_name = name.partition("/")
-        matches = [
-            s
-            for s in resolver.list_skills()
-            if s.name == skill_name and s.category == category
-        ]
-    else:
-        matches = [s for s in resolver.list_skills() if s.name == name]
-    if not matches:
-        console.print(f"[red]No skill named '{name}' found in source '{source}'[/red]")
-        raise SystemExit(1)
-
-    from alp.skills.importer import SkillImporter
-    from alp.skills.parser import SkillParser
-    from alp.skills.tool_translator import ToolTranslator
-
-    importer = SkillImporter(parser=SkillParser(), tool_translator=ToolTranslator())
-    result = importer.import_skill(
-        matches[0],
-        with_scripts=with_scripts,
-        force=force,
-        confirm_dangerous=yes_dangerous,
+    console = Console(emoji=False)
+    source, name, category = _parse_query(query)
+    cfg = load_config()
+    service = _get_service(cfg)
+    if do_refresh:
+        _print_refresh(console, service, source)
+    preview = service.preview_install(source, name, category=category)
+    if preview.error is not None:
+        _fail(console, preview.error)
+    _print(console, f"{preview.package_id} ({preview.action})", "bold")
+    if preview.description:
+        _print(console, f"  {preview.description}")
+    _print(
+        console,
+        f"  {len(preview.files)} files, {preview.total_bytes} bytes, "
+        f"commit {preview.commit[:12] or 'unknown'}",
     )
-
-    if result.success:
-        if result.skipped:
-            console.print("[yellow]Skill already installed[/yellow]")
-        else:
-            console.print(f"[green]Installed:[/green] {result.target_path}")
-        if result.translated_tools:
-            console.print(f"  Translated tools: {', '.join(result.translated_tools)}")
-        if result.untranslated_tools:
-            console.print(
-                f"  [yellow]Untranslated tools:[/yellow] "
-                f"{', '.join(result.untranslated_tools)}"
-            )
-        for warning in result.warnings:
-            console.print(f"  [yellow]{warning}[/yellow]")
-    else:
-        console.print(
-            "[red]Install failed: "
-            + "; ".join(result.warnings or ["unknown error"])
-            + "[/red]"
+    if preview.required_capabilities:
+        _print(console, f"  Capabilities: {', '.join(preview.required_capabilities)}")
+    for problem in preview.problems:
+        _print(console, f"  problem: {problem}", "red")
+    if preview.has_scripts and with_scripts:
+        _print(
+            console,
+            "  WARNING: --with-scripts imports this package's scripts/ folder. "
+            "Scripts are executable code from an unreviewed source; review them "
+            "before an agent runs them.",
+            "bold red",
+        )
+    elif preview.has_scripts:
+        _print(console, "  scripts/ will not be imported (see --with-scripts).", "dim")
+    if preview.action == "unchanged" and not replace:
+        _print(console, f"{preview.package_id} is installed and up to date.", "green")
+        return
+    if preview.action == "update" and not replace:
+        _print(
+            console,
+            f"{preview.package_id} is installed; pass --replace to update it.",
+            "yellow",
         )
         raise SystemExit(1)
+    result = service.install(
+        source,
+        name,
+        category=category,
+        with_scripts=with_scripts,
+        allow_scripts=True,
+        confirm_dangerous=yes_dangerous,
+        replace=replace,
+        expected_digest=preview.source_digest,
+    )
+    if result.error is not None:
+        hint = (
+            "Re-run with --yes-dangerous only if you trust the source and have "
+            "reviewed the skill."
+            if result.error.code == "confirmation_required"
+            else ""
+        )
+        _fail(console, result.error, hint)
+    verb = "Updated" if result.action == "updated" else "Installed"
+    path = result.package.path if result.package else ""
+    _print(console, f"{verb}: {result.package_id} ({path})", "green")
+    if result.translated_tools:
+        _print(console, f"  Translated tools: {', '.join(result.translated_tools)}")
+    if result.untranslated_tools:
+        _print(
+            console,
+            f"  Untranslated tools: {', '.join(result.untranslated_tools)}",
+            "yellow",
+        )
+    for warning in result.warnings:
+        _print(console, f"  {warning}", "yellow")
+    _print(
+        console,
+        f"Add {result.package_id} to [skills] active to use it in chat.",
+        "dim",
+    )
 
 
 @skill.command("sync")
 @click.argument("source", required=False)
-@click.option("--category", default="", help="Filter by category.")
-@click.option("--tag", default="", help="Filter by tag.")
-@click.option("--search", default="", help="Substring search across name+description.")
-@click.option(
-    "--with-scripts",
-    is_flag=True,
-    default=False,
-    help="Import scripts/ directories.",
-)
-@click.option("--force", is_flag=True, default=False, help="Re-import existing skills.")
+@click.option("--category", multiple=True, help="Only these categories.")
+@click.option("--search", default=None, help="Only names/descriptions matching this.")
+@click.option("--with-scripts", is_flag=True, help="Import scripts/ folders too.")
 @click.option(
     "--yes-dangerous",
     is_flag=True,
-    default=False,
-    help=(
-        "Confirm installing unreviewed skills that request dangerous "
-        "capabilities (code:execute, file:write, system:admin)."
-    ),
+    help="Confirm skills that request dangerous capabilities.",
 )
+@click.option("--refresh", "do_refresh", is_flag=True, help="Refresh sources first.")
+@click.option("--dry-run", is_flag=True, help="Show the plan without applying it.")
+@click.option("--yes", "-y", is_flag=True, help="Apply without asking.")
 def sync(
-    source: str,
-    category: str,
-    tag: str,
-    search: str,
+    source: str | None,
+    category: tuple[str, ...],
+    search: str | None,
     with_scripts: bool,
-    force: bool,
     yes_dangerous: bool,
+    do_refresh: bool,
+    dry_run: bool,
+    yes: bool,
 ):
-    """Bulk install + update from a source (or all configured sources)."""
-    console = Console()
-
+    """Install and update packages from a source's catalog (all sources if none)."""
+    console = Console(emoji=False)
     cfg = load_config()
-
-    # Determine which sources to sync
-    source_configs: list = []
-    if source:
-        source_configs.append({"source": source, "filter": {}, "url": ""})
-    else:
-        for src_cfg in cfg.skills.sources:
-            source_configs.append(
-                {
-                    "source": src_cfg.source,
-                    "filter": dict(src_cfg.filter or {}),
-                    "url": src_cfg.url,
-                }
-            )
-
-    if not source_configs:
-        console.print(
-            "[yellow]No sources to sync. "
-            f"Add sources to {escape('[skills.sources]')} in config.toml "
-            "or pass a source name.[/yellow]"
-        )
+    service = _get_service(cfg)
+    targets = [source] if source else list(service.source_ids)
+    if not targets:
+        _print(console, _NO_SOURCES, "yellow")
         return
-
-    from alp.skills.importer import SkillImporter
-    from alp.skills.parser import SkillParser
-    from alp.skills.tool_translator import ToolTranslator
-
-    importer = SkillImporter(parser=SkillParser(), tool_translator=ToolTranslator())
-
-    total_installed = 0
-    for src in source_configs:
-        console.print(f"[cyan]Syncing {src['source']}...[/cyan]")
-        try:
-            resolver = _get_resolver(src["source"], url=src["url"])
-            _sync_resolver(resolver, console)
-        except Exception as exc:
-            console.print(f"[red]Failed to sync {src['source']}: {exc}[/red]")
+    failed = False
+    for target in targets:
+        if do_refresh:
+            _print_refresh(console, service, target)
+        preview = service.preview_sync(
+            target, categories=list(category) or None, search=search
+        )
+        if preview.error is not None or preview.snapshot is None:
+            failed = True
+            _print(console, f"{target}: {preview.error.message}", "red")
             continue
-
-        skills_to_import = resolver.list_skills()
-
-        # Apply CLI filters
-        if category:
-            skills_to_import = [s for s in skills_to_import if s.category == category]
-        if search:
-            sl = search.lower()
-            skills_to_import = [
-                s
-                for s in skills_to_import
-                if sl in s.name.lower() or sl in s.description.lower()
-            ]
-
-        # Apply config filter (categories list)
-        cfg_categories = src["filter"].get("category") or []
-        if cfg_categories:
-            skills_to_import = [
-                s for s in skills_to_import if s.category in cfg_categories
-            ]
-
-        installed_count = 0
-        for resolved in skills_to_import:
-            r = importer.import_skill(
-                resolved,
-                with_scripts=with_scripts,
-                force=force,
-                confirm_dangerous=yes_dangerous,
+        snapshot = preview.snapshot
+        counts = snapshot.counts()
+        _print(
+            console,
+            f"{target}: {counts['added']} new, {counts['updated']} updated, "
+            f"{counts['unchanged']} unchanged, {counts['invalid']} invalid "
+            f"(commit {snapshot.commit[:12] or 'unknown'})",
+            "cyan",
+        )
+        for warning in preview.warnings:
+            _print(console, f"  {warning}", "yellow")
+        for item in snapshot.items:
+            if item.status in ("added", "updated"):
+                _print(console, f"  {item.status}: {item.name}")
+            elif item.status == "invalid":
+                _print(console, f"  invalid: {item.name}: {item.reason}", "yellow")
+        if dry_run or not (counts["added"] or counts["updated"]):
+            continue
+        if with_scripts:
+            _print(
+                console,
+                "  WARNING: --with-scripts imports executable scripts from an "
+                "unreviewed source.",
+                "bold red",
             )
-            if r.success and not r.skipped:
-                installed_count += 1
-            elif not r.success and r.requires_confirmation:
-                console.print(
-                    f"  [yellow]Skipped {resolved.name}: requests dangerous "
-                    f"capabilities {r.dangerous_capabilities} "
-                    "(re-run with --yes-dangerous to install)[/yellow]"
-                )
-            elif not r.success:
-                reason = "; ".join(r.warnings) or "unknown error"
-                console.print(
-                    f"  [yellow]Skipped {escape(resolved.name)}: "
-                    f"{escape(reason)}[/yellow]"
-                )
-        console.print(f"  Imported {installed_count}/{len(skills_to_import)} skills")
-        total_installed += installed_count
-
-    console.print(f"[green]Total installed: {total_installed}[/green]")
-
-
-@skill.command("sources")
-def sources():
-    """List configured skill sources."""
-    console = Console()
-
-    cfg = load_config()
-
-    if not cfg.skills.sources:
-        console.print(
-            "[dim]No skill sources configured. "
-            f"Add entries to {escape('[skills.sources]')} in config.toml.[/dim]"
+        if not yes and not click.confirm(
+            f"Apply this plan for {target}?", default=False
+        ):
+            _print(console, "Skipped.", "dim")
+            continue
+        result = service.apply_sync(
+            snapshot,
+            with_scripts=with_scripts,
+            allow_scripts=True,
+            confirm_dangerous=yes_dangerous,
         )
-        return
-
-    table = Table(title="Configured Skill Sources")
-    table.add_column("Source", style="cyan")
-    table.add_column("URL")
-    table.add_column("Filter")
-    table.add_column("Auto-update")
-    for s in cfg.skills.sources:
-        filt = ", ".join(f"{k}={v}" for k, v in (s.filter or {}).items()) or "—"
-        table.add_row(
-            s.source,
-            s.url or "(default)",
-            filt,
-            "yes" if s.auto_update else "no",
-        )
-    console.print(table)
-
-
-@skill.command("remove")
-@click.argument("skill_name")
-@click.option(
-    "--yes",
-    "-y",
-    is_flag=True,
-    default=False,
-    help="Skip confirmation prompt.",
-)
-def remove(skill_name: str, yes: bool):
-    """Remove an installed skill by name.
-
-    Searches ``~/.alp/skills/`` and ``./skills`` for a directory whose
-    name (or parsed manifest name) matches ``skill_name`` and deletes it.
-    """
-    console = Console()
-    mgr = SkillManager(bus=EventBus())
-    paths = mgr.find_installed_paths(skill_name, roots=_get_skill_paths())
-    if not paths:
-        console.print(f"[red]No installed skill named '{skill_name}' found.[/red]")
+        if result.error is not None:
+            failed = True
+            _print(console, f"{target}: {result.error.message}", "red")
+            continue
+        for outcome in result.outcomes:
+            if outcome.status == "failed":
+                failed = True
+                message = outcome.error.message if outcome.error else "failed"
+                _print(console, f"  failed: {outcome.name}: {message}", "red")
+            elif outcome.status in ("installed", "updated"):
+                _print(console, f"  {outcome.status}: {outcome.package_id}", "green")
+    if failed:
         raise SystemExit(1)
 
-    console.print(f"[bold]Will remove {len(paths)} location(s):[/bold]")
-    for p in paths:
-        console.print(f"  - {p}")
 
-    if not yes:
-        if not click.confirm("Proceed?", default=False):
-            console.print("[dim]Aborted.[/dim]")
-            return
+# ── Local authoring ──────────────────────────────────────────────
 
+
+@skill.command("new")
+@click.argument("name")
+@click.option("--description", "-d", required=True, help="When to use the skill.")
+@click.option(
+    "--body-file",
+    type=click.File("r", encoding="utf-8", lazy=False),
+    required=True,
+    help="Markdown instructions ('-' reads stdin).",
+)
+@click.option("--allowed-tool", "allowed_tools", multiple=True, help="A tool it uses.")
+@click.option(
+    "--requirements-file",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="YAML or JSON with 'requires' and 'optional'.",
+)
+def new(
+    name: str,
+    description: str,
+    body_file: Any,
+    allowed_tools: tuple[str, ...],
+    requirements_file: Path | None,
+):
+    """Write a new local skill package, local:<name>."""
+    console = Console(emoji=False)
     try:
-        removed = mgr.remove(skill_name, roots=_get_skill_paths())
-    except FileNotFoundError as exc:
-        console.print(f"[red]{exc}[/red]")
-        raise SystemExit(1)
-    for p in removed:
-        console.print(f"[green]Removed:[/green] {p}")
-
-
-@skill.command("search")
-@click.argument("query")
-@click.option(
-    "--source",
-    "-s",
-    default="",
-    help="Restrict search to a single configured source.",
-)
-def search(query: str, source: str):
-    """Search available skills across configured sources.
-
-    Matches ``query`` (case-insensitive substring) against skill name,
-    description, and tags.
-    """
-    console = Console()
-    cfg = load_config()
-
-    if not cfg.skills.sources:
-        console.print(
-            "[yellow]No skill sources configured. "
-            f"Add entries to {escape('[skills.sources]')} in config.toml.[/yellow]"
-        )
-        raise SystemExit(1)
-
-    sources_to_search = [
-        s for s in cfg.skills.sources if not source or s.source == source
-    ]
-    if source and not sources_to_search:
-        console.print(f"[red]No configured source named '{source}'.[/red]")
-        raise SystemExit(1)
-
-    q = query.lower().strip()
-    rows: list[tuple[str, str, str, str]] = []  # source, name, category, description
-    for src_cfg in sources_to_search:
+        body = body_file.read()
+    except UnicodeDecodeError:
+        raise click.ClickException("The body file is not UTF-8 text.") from None
+    requirements = None
+    if requirements_file is not None:
         try:
-            resolver = _get_resolver(src_cfg.source, url=src_cfg.url)
-            _sync_resolver(resolver, console)
-        except Exception as exc:
-            console.print(f"[yellow]Skipped {src_cfg.source}: {exc}[/yellow]")
-            continue
-
-        for resolved in resolver.list_skills():
-            haystack = " ".join(
-                [
-                    resolved.name or "",
-                    resolved.description or "",
-                    resolved.category or "",
-                ]
-            ).lower()
-            if q in haystack:
-                rows.append(
-                    (
-                        src_cfg.source,
-                        resolved.name,
-                        getattr(resolved, "category", "") or "",
-                        (getattr(resolved, "description", "") or "")[:60],
-                    )
-                )
-
-    if not rows:
-        console.print(f"[dim]No skills matching '{query}'.[/dim]")
-        return
-
-    table = Table(title=f"Search results for '{query}'")
-    table.add_column("Source", style="cyan")
-    table.add_column("Name", style="bold")
-    table.add_column("Category")
-    table.add_column("Description", max_width=60)
-    for row in rows:
-        table.add_row(*row)
-    console.print(table)
-    console.print(
-        f"[dim]{len(rows)} match(es). "
-        f"Install with: alp skill install <source>:<name>[/dim]"
+            requirements = yaml.safe_load(requirements_file.read_text(encoding="utf-8"))
+        except yaml.YAMLError as exc:
+            raise click.ClickException(f"Cannot read the requirements: {exc}") from None
+    cfg = load_config()
+    service = _get_service(cfg)
+    result = service.create_local(
+        name,
+        description,
+        body,
+        requirements=requirements,
+        allowed_tools=list(allowed_tools),
+    )
+    if result.error is not None:
+        _fail(console, result.error)
+    path = result.package.path if result.package else ""
+    _print(console, f"Created {result.package_id} at {path}", "green")
+    for warning in result.warnings:
+        _print(console, warning, "yellow")
+    _print(
+        console,
+        f"Add {result.package_id} to [skills] active to use it in chat.",
+        "dim",
     )
 
 
-@skill.command("update")
-def update():
-    """Pull latest commits for all installed skill sources."""
-    console = Console()
+# ── Removing ─────────────────────────────────────────────────────
 
+
+@skill.command("remove")
+@click.argument("ref")
+@click.option("--yes", "-y", is_flag=True, help="Skip the confirmation prompt.")
+def remove(ref: str, yes: bool):
+    """Remove a local or imported skill package."""
+    console = Console(emoji=False)
     cfg = load_config()
-    if not cfg.skills.sources:
-        console.print("[dim]No sources configured.[/dim]")
+    service = _get_service(cfg)
+    try:
+        package = _resolve(service, ref)
+    except click.ClickException as exc:
+        _print(console, exc.message, "red")
+        raise SystemExit(1) from None
+    _print(console, f"Will remove {package.id} ({package.path})", "bold")
+    if not yes and not click.confirm("Proceed?", default=False):
+        _print(console, "Aborted.", "dim")
         return
+    result = service.remove(package.id)
+    if result.error is not None:
+        _fail(console, result.error)
+    _print(console, f"Removed: {package.id}", "green")
 
-    for src in cfg.skills.sources:
-        console.print(f"[cyan]Updating {src.source}...[/cyan]")
-        try:
-            resolver = _get_resolver(src.source, url=src.url)
-            _sync_resolver(resolver, console)
-            if not getattr(resolver, "refresh_warning", ""):
-                console.print("  [green]OK[/green]")
-        except Exception as exc:
-            console.print(f"  [red]Failed: {exc}[/red]")
+
+# ── Trace discovery and optimization overlays ───────────────────
+
+
+def _discovered_name(raw: str) -> str:
+    """The package name for a discovered tool sequence.
+
+    ``web_search_calculator`` becomes ``web-search-calculator``: lowercase
+    letters and digits joined by single hyphens, at most 64 characters.
+    """
+    name = re.sub(r"[^a-z0-9]+", "-", raw.lower()).strip("-")
+    return name[:64].rstrip("-") or "discovered-skill"
 
 
 @skill.command("discover")
@@ -650,12 +792,14 @@ def update():
     "--dry-run",
     is_flag=True,
     default=False,
-    help="Print discovered patterns without writing manifests.",
+    help="Print discovered patterns without creating packages.",
 )
 def discover(min_frequency: int, min_outcome: float, dry_run: bool) -> None:
-    """Mine the trace store for recurring tool sequences and write them as
-    discovered skill manifests under ~/.alp/skills/discovered/."""
-    console = Console()
+    """Mine the trace store for recurring tool sequences and save them as
+    local skill packages (local:<name>)."""
+    from alp.learning.agents.skill_discovery import SkillDiscovery
+
+    console = Console(emoji=False)
     store = _get_trace_store()
     if store is None:
         console.print(
@@ -665,54 +809,53 @@ def discover(min_frequency: int, min_outcome: float, dry_run: bool) -> None:
         )
         raise SystemExit(1)
 
-    output_dir = _get_discovered_dir()
-    mgr = SkillManager(bus=EventBus())
-
-    if dry_run:
-        # Use a temporary directory so nothing is persisted
-        import tempfile
-
-        tmp = Path(tempfile.mkdtemp(prefix="alp-discover-dryrun-"))
-        try:
-            written = mgr.discover_from_traces(
-                store,
-                min_frequency=min_frequency,
-                min_outcome=min_outcome,
-                output_dir=tmp,
+    discovered = SkillDiscovery(
+        min_frequency=min_frequency, min_outcome=min_outcome
+    ).analyze_traces(store.list_traces(limit=10000))
+    service = None if dry_run else _get_service(load_config())
+    rows: list[tuple[str, str]] = []
+    for pattern in discovered:
+        name = _discovered_name(pattern.name)
+        if service is None:
+            rows.append((name, "discovered"))
+            continue
+        description = pattern.description or f"Discovered skill: {name}"
+        result = service.create_local(
+            name,
+            " ".join(description.split())[:1024],
+            steps=[
+                {"tool_name": tool, "arguments_template": "{}"}
+                for tool in pattern.tool_sequence
+            ],
+        )
+        rows.append(
+            (
+                result.package_id or name,
+                "created" if result.ok else f"skipped: {result.error.message}",
             )
-        finally:
-            import shutil
-
-            shutil.rmtree(tmp, ignore_errors=True)
-    else:
-        written = mgr.discover_from_traces(
-            store,
-            min_frequency=min_frequency,
-            min_outcome=min_outcome,
-            output_dir=output_dir,
         )
 
-    if not written:
+    if not rows:
         console.print(
             "[dim]No recurring tool sequences found above the threshold.[/dim]"
         )
         return
 
-    table = Table(title="Discovered Skills")
-    table.add_column("Name", style="cyan")
-    table.add_column("Path")
-    for item in written:
-        table.add_row(item["name"], item["path"])
+    table = Table(title="Discovered skills")
+    table.add_column("Package", style="cyan")
+    table.add_column("Result")
+    for package_id, outcome in rows:
+        table.add_row(escape(package_id), escape(outcome))
     console.print(table)
     if dry_run:
-        console.print("[yellow]--dry-run: no files were written.[/yellow]")
+        console.print("[yellow]--dry-run: no packages were created.[/yellow]")
 
 
 @skill.command("show-overlay")
 @click.argument("skill_name")
 def show_overlay(skill_name: str) -> None:
     """Show the optimization overlay for a skill, if one exists."""
-    console = Console()
+    console = Console(emoji=False)
     from alp.skills.overlay import SkillOverlayLoader
 
     loader = SkillOverlayLoader(_get_overlay_dir())

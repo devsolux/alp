@@ -1554,16 +1554,6 @@ def _audit_skills_and_digest(config: Any, builder: _FindingBuilder) -> None:
             ),
         )
 
-    if bool(_get(config, "skills.auto_sync", False)):
-        builder.add(
-            finding_id="skills-auto-sync-enabled",
-            status="warn",
-            title="Skill auto-sync is enabled",
-            potential_data_path="configured skill source -> local skill directory",
-            evidence="skills.auto_sync = true",
-            recommendation="Review external skill sources before enabling auto-sync.",
-        )
-
     if bool(_get(config, "digest.enabled", False)):
         sources = sorted(set(_iter_digest_sources(config)) & PERSONAL_DIGEST_SOURCES)
         builder.add(

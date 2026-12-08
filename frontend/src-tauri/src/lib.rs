@@ -6,6 +6,7 @@ use tauri::tray::TrayIconBuilder;
 use tauri_plugin_autostart::MacosLauncher;
 use tokio::sync::Mutex;
 
+mod save_file;
 mod updater;
 
 const OLLAMA_PORT: u16 = 11434;
@@ -541,9 +542,95 @@ type StderrTail = Arc<Mutex<Vec<u8>>>;
 
 const STDERR_TAIL_LIMIT: usize = 16 * 1024;
 
+// ---------------------------------------------------------------------------
+// Operator bootstrap credential
+// ---------------------------------------------------------------------------
+
+/// The variable `alp serve` reads its operator bootstrap credential from.
+const OPERATOR_TOKEN_ENV: &str = "ALP_OPERATOR_TOKEN";
+
+/// Bytes of OS randomness in an operator bootstrap credential.
+const OPERATOR_CREDENTIAL_BYTES: usize = 32;
+
+/// The only webview that may receive the operator credential: the app's own UI.
+const OPERATOR_WEBVIEW: &str = "main";
+
+/// The bootstrap credential the app gives the `alp serve` child it starts.
+///
+/// The main window exchanges it for an operator session
+/// (`POST /v1/operator/session`), which lets the user approve guarded tool
+/// calls from chat. Every spawn gets a fresh one. It exists only in
+/// [`BackendManager`] and in that child's environment: never on disk, in a log
+/// or in config. `Debug` redacts it, and it has no `Display`, `Clone` or
+/// `Serialize`.
+struct OperatorCredential(String);
+
+impl OperatorCredential {
+    /// A fresh credential: [`OPERATOR_CREDENTIAL_BYTES`] bytes from the OS
+    /// random source, as 64 lowercase hex characters.
+    fn generate() -> Result<Self, getrandom::Error> {
+        let mut bytes = [0u8; OPERATOR_CREDENTIAL_BYTES];
+        getrandom::fill(&mut bytes)?;
+        Ok(Self(hex_lower(&bytes)))
+    }
+
+    fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for OperatorCredential {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("OperatorCredential(<redacted>)")
+    }
+}
+
+fn hex_lower(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push(char::from(DIGITS[usize::from(byte >> 4)]));
+        out.push(char::from(DIGITS[usize::from(byte & 0x0f)]));
+    }
+    out
+}
+
+/// The operator credential of the `alp serve` child this app started.
+///
+/// [`BackendManager`] sets it together with that child and clears it together
+/// with it, so a restart replaces it and a stop or reset drops it.
+#[derive(Debug, Default)]
+struct OperatorBootstrap {
+    current: Option<OperatorCredential>,
+}
+
+impl OperatorBootstrap {
+    /// Make `credential` current, dropping the one before it.
+    fn set(&mut self, credential: OperatorCredential) {
+        self.current = Some(credential);
+    }
+
+    fn clear(&mut self) {
+        self.current = None;
+    }
+
+    fn current(&self) -> Option<&str> {
+        self.current.as_ref().map(OperatorCredential::expose)
+    }
+}
+
+/// Whether a webview may receive the operator credential. The capability in
+/// `capabilities/` already limits `operator_bootstrap` to the main window;
+/// this keeps that true if a capability is ever widened.
+fn may_receive_operator_credential(webview_label: &str) -> bool {
+    webview_label == OPERATOR_WEBVIEW
+}
+
 struct BackendManager {
     ollama: Option<ChildHandle>,
     alp: Option<ChildHandle>,
+    /// The credential `alp` was started with; set and cleared with `alp`.
+    alp_operator: OperatorBootstrap,
     alp_stderr_tail: StderrTail,
     boot_task: Option<tauri::async_runtime::JoinHandle<()>>,
 }
@@ -553,6 +640,7 @@ impl Default for BackendManager {
         Self {
             ollama: None,
             alp: None,
+            alp_operator: OperatorBootstrap::default(),
             alp_stderr_tail: Arc::new(Mutex::new(Vec::new())),
             boot_task: None,
         }
@@ -572,10 +660,33 @@ impl BackendManager {
             h.kill().await;
         }
         self.alp = None;
+        self.alp_operator.clear();
         if let Some(ref mut h) = self.ollama {
             h.kill().await;
         }
         self.ollama = None;
+    }
+
+    /// Track the `alp serve` child and the operator credential it was given.
+    fn register_alp(&mut self, handle: ChildHandle, operator: OperatorCredential) {
+        self.alp = Some(handle);
+        self.alp_operator.set(operator);
+    }
+
+    /// The operator credential of our own `alp serve`, while that child runs.
+    ///
+    /// Once the child has exited, the credential opens nothing, and the port
+    /// may belong to another process; it is dropped instead of returned.
+    fn running_alp_operator_credential(&mut self) -> Option<String> {
+        let running = self
+            .alp
+            .as_mut()
+            .is_some_and(|handle| matches!(handle.child.try_wait(), Ok(None)));
+        if !running {
+            self.alp_operator.clear();
+            return None;
+        }
+        self.alp_operator.current().map(str::to_owned)
     }
 }
 
@@ -1848,6 +1959,20 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
     for (key, value) in cloud_keys_for_inference(&cfg) {
         cmd.env(&key, &value);
     }
+    // A fresh operator credential for this child only, in its environment
+    // (never argv, which other users can list). With it set, `alp serve`
+    // writes no token file.
+    let operator = match OperatorCredential::generate() {
+        Ok(credential) => credential,
+        Err(err) => {
+            let mut s = status.lock().await;
+            s.error = Some(format!(
+                "Could not create the operator credential for the API server: {err}"
+            ));
+            return;
+        }
+    };
+    cmd.env(OPERATOR_TOKEN_ENV, operator.expose());
     let alp_child = spawn_backend_child(&mut cmd);
 
     match alp_child {
@@ -1859,7 +1984,7 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
             let stderr_handle = child.stderr.take();
             let mut mgr = backend.lock().await;
             let tail = mgr.alp_stderr_tail.clone();
-            mgr.alp = Some(ChildHandle { child });
+            mgr.register_alp(ChildHandle { child }, operator);
             drop(mgr);
             if let Some(stderr) = stderr_handle {
                 spawn_alp_stderr_drainer(stderr, tail);
@@ -2009,6 +2134,28 @@ async fn start_backend(
 async fn stop_backend(backend: tauri::State<'_, SharedBackend>) -> Result<(), String> {
     backend.lock().await.stop_all().await;
     Ok(())
+}
+
+/// The operator bootstrap credential of the `alp serve` this app started, for
+/// the main window to exchange for an operator session
+/// (`POST /v1/operator/session`).
+///
+/// `None` until that server is ready, after it stops or exits, and whenever
+/// the app is attached to a server it did not start. The caller must send the
+/// credential only to that server, the address `get_api_base` returns.
+#[tauri::command]
+async fn operator_bootstrap(
+    webview: tauri::Webview,
+    backend: tauri::State<'_, SharedBackend>,
+    status: tauri::State<'_, SharedStatus>,
+) -> Result<Option<String>, String> {
+    if !may_receive_operator_credential(webview.label()) {
+        return Err("Only the main ALP window can sign in as the operator.".into());
+    }
+    if !status.lock().await.server_ready {
+        return Ok(None);
+    }
+    Ok(backend.lock().await.running_alp_operator_credential())
 }
 
 /// Abort startup, stop every child, discard an unworkable source, and return
@@ -4406,6 +4553,7 @@ pub fn run() {
             start_backend,
             stop_backend,
             reset_inference_source,
+            operator_bootstrap,
             check_health,
             fetch_energy,
             fetch_telemetry,
@@ -4429,6 +4577,7 @@ pub fn run() {
             get_overlay_conversation,
             updater::check_for_update,
             updater::install_update,
+            save_file::save_text_file,
         ])
         .build(tauri::generate_context!())
         .expect("error while building ALP Desktop")
@@ -6478,6 +6627,18 @@ mod ipc_boundary_tests {
     }
 
     #[test]
+    fn webview_cannot_write_files_itself() {
+        // An export is saved through the `save_text_file` command, where the
+        // person picks the place in the Save dialog. The webview gets no file
+        // system permission and no Save dialog of its own.
+        let ids = permission_ids();
+        let fs: Vec<&String> = ids.iter().filter(|id| id.starts_with("fs:")).collect();
+        assert!(fs.is_empty(), "fs: permissions: {fs:?}");
+        let dialog: Vec<&String> = ids.iter().filter(|id| id.starts_with("dialog:")).collect();
+        assert_eq!(dialog, ["dialog:allow-open"]);
+    }
+
+    #[test]
     fn shell_open_accepts_only_https_urls() {
         // tauri-plugin-shell anchors this pattern as ^...$.
         assert_eq!(json(TAURI_CONF)["plugins"]["shell"]["open"], "https://\\S+");
@@ -6511,6 +6672,235 @@ mod ipc_boundary_tests {
         // Without tauri-plugin-deep-link nothing would handle alp:// URLs,
         // yet the bundler would still register the scheme with the OS.
         assert!(json(TAURI_CONF)["plugins"].get("deep-link").is_none());
+    }
+
+    const BUILD_SCRIPT: &str = include_str!("../build.rs");
+    const LIB_SOURCE: &str = include_str!("lib.rs");
+
+    /// `APP_COMMANDS` in build.rs: the commands Tauri generates permissions for.
+    fn manifest_commands() -> Vec<String> {
+        let start = BUILD_SCRIPT
+            .find("const APP_COMMANDS: &[&str] = &[")
+            .expect("build.rs declares APP_COMMANDS");
+        let list = &BUILD_SCRIPT[start..];
+        let list = &list[..list.find("];").expect("APP_COMMANDS is closed")];
+        list.split('"')
+            .skip(1)
+            .step_by(2)
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// The commands registered in `invoke_handler`.
+    fn handler_commands() -> Vec<String> {
+        let marker = concat!(".invoke_handler(tauri::", "generate_handler![");
+        let start = LIB_SOURCE.find(marker).expect("run() registers commands") + marker.len();
+        let list = &LIB_SOURCE[start..];
+        let list = &list[..list.find(']').expect("generate_handler! is closed")];
+        list.split(',')
+            .map(str::trim)
+            .filter(|entry| !entry.is_empty())
+            .map(|entry| entry.rsplit("::").next().unwrap_or(entry).to_owned())
+            .collect()
+    }
+
+    fn sorted(mut names: Vec<String>) -> Vec<String> {
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn every_app_command_needs_a_capability_grant() {
+        // With an app ACL manifest, Tauri refuses an app command that no
+        // capability grants. A command missing from build.rs could not be
+        // granted, and one missing from the capability would fail in the UI.
+        let handler = sorted(handler_commands());
+        assert!(handler.contains(&"operator_bootstrap".to_owned()));
+        assert_eq!(
+            sorted(manifest_commands()),
+            handler,
+            "list every invoke_handler command in APP_COMMANDS in build.rs"
+        );
+
+        let granted: Vec<String> = permission_ids()
+            .into_iter()
+            .filter_map(|id| id.strip_prefix("allow-").map(|cmd| cmd.replace('-', "_")))
+            .collect();
+        assert_eq!(
+            sorted(granted),
+            handler,
+            "grant each command the main window calls as allow-<command> in \
+             capabilities/default.json"
+        );
+        assert!(
+            !permission_ids().iter().any(|id| id.starts_with("deny-")),
+            "the default capability should grant, not deny, app commands"
+        );
+    }
+
+    #[test]
+    fn only_the_main_window_may_fetch_the_operator_credential() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");
+        let mut granting = Vec::new();
+        for entry in std::fs::read_dir(&dir).expect("capabilities/ is readable") {
+            let path = entry.expect("capability entry").path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+                continue;
+            }
+            let capability = json(&std::fs::read_to_string(&path).expect("capability file"));
+            let grants = capability["permissions"]
+                .as_array()
+                .expect("permissions must be an array")
+                .iter()
+                .any(|entry| {
+                    entry.as_str() == Some("allow-operator-bootstrap")
+                        || entry["identifier"].as_str() == Some("allow-operator-bootstrap")
+                });
+            if grants {
+                let name = path.display().to_string();
+                assert_eq!(capability["windows"], serde_json::json!(["main"]), "{name}");
+                for widening in ["webviews", "remote"] {
+                    assert!(capability.get(widening).is_none(), "{name} sets {widening}");
+                }
+                granting.push(name);
+            }
+        }
+        assert_eq!(granting.len(), 1, "granted by {granting:?}");
+    }
+}
+
+#[cfg(test)]
+mod operator_bootstrap_tests {
+    use super::{
+        BackendManager, ChildHandle, OPERATOR_CREDENTIAL_BYTES, OperatorBootstrap,
+        OperatorCredential, hex_lower, may_receive_operator_credential,
+    };
+
+    fn credential(value: &str) -> OperatorCredential {
+        OperatorCredential(value.to_owned())
+    }
+
+    #[test]
+    fn credentials_are_64_lowercase_hex_characters() {
+        let generated = OperatorCredential::generate().unwrap();
+        let value = generated.expose();
+        assert_eq!(value.len(), OPERATOR_CREDENTIAL_BYTES * 2);
+        // `alp serve` turns sessions off below 24 characters; the brief asks
+        // for at least 43 (32 bytes of URL-safe base64).
+        assert!(value.len() >= 43);
+        // The message names no characters: a failing run must not print it.
+        assert!(
+            value
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+            "the credential is not lowercase hex"
+        );
+    }
+
+    #[test]
+    fn every_credential_is_new() {
+        let first = OperatorCredential::generate().unwrap();
+        let second = OperatorCredential::generate().unwrap();
+        assert_ne!(first.expose(), second.expose());
+    }
+
+    #[test]
+    fn hex_encoding_keeps_every_bit() {
+        assert_eq!(hex_lower(&[]), "");
+        assert_eq!(hex_lower(&[0x00, 0x0f, 0xa5, 0xff]), "000fa5ff");
+    }
+
+    #[test]
+    fn debug_output_never_shows_the_credential() {
+        let secret = credential("0123456789abcdef0123456789abcdef");
+        assert!(!format!("{secret:?}").contains("0123456789abcdef"));
+        let mut state = OperatorBootstrap::default();
+        state.set(secret);
+        assert!(!format!("{state:?}").contains("0123456789abcdef"));
+    }
+
+    #[test]
+    fn state_sets_replaces_and_clears_the_credential() {
+        let mut state = OperatorBootstrap::default();
+        assert_eq!(state.current(), None);
+
+        state.set(credential("first"));
+        assert_eq!(state.current(), Some("first"));
+
+        state.set(credential("second"));
+        assert_eq!(state.current(), Some("second"));
+
+        state.clear();
+        assert_eq!(state.current(), None);
+        state.clear();
+        assert_eq!(state.current(), None);
+    }
+
+    #[test]
+    fn only_the_main_webview_receives_the_credential() {
+        assert!(may_receive_operator_credential("main"));
+        for label in ["", "overlay", "Main", "main ", "main-2", "settings"] {
+            assert!(!may_receive_operator_credential(label), "{label:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn without_an_owned_server_there_is_no_credential() {
+        let mut manager = BackendManager::default();
+        manager.alp_operator.set(credential("orphan"));
+        assert_eq!(manager.running_alp_operator_credential(), None);
+        assert_eq!(manager.alp_operator.current(), None);
+    }
+
+    #[tokio::test]
+    async fn stopping_the_backend_clears_the_credential() {
+        let mut manager = BackendManager::default();
+        manager.alp_operator.set(credential("stale"));
+        manager.stop_all().await;
+        assert_eq!(manager.alp_operator.current(), None);
+    }
+
+    #[cfg(unix)]
+    fn sleeping_child() -> ChildHandle {
+        let mut cmd = tokio::process::Command::new("/bin/sleep");
+        cmd.arg("30")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        ChildHandle {
+            child: super::spawn_backend_child(&mut cmd).unwrap(),
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_credential_follows_the_owned_server() {
+        let mut manager = BackendManager::default();
+
+        manager.register_alp(sleeping_child(), credential("first"));
+        assert_eq!(
+            manager.running_alp_operator_credential().as_deref(),
+            Some("first")
+        );
+
+        // A restart registers a new child with a new credential.
+        manager.register_alp(sleeping_child(), credential("second"));
+        assert_eq!(
+            manager.running_alp_operator_credential().as_deref(),
+            Some("second")
+        );
+
+        // Once the child is gone, nothing is handed out and nothing is kept.
+        if let Some(handle) = manager.alp.as_mut() {
+            handle.child.kill().await.unwrap();
+        }
+        assert_eq!(manager.running_alp_operator_credential(), None);
+        assert_eq!(manager.alp_operator.current(), None);
+
+        manager.register_alp(sleeping_child(), credential("third"));
+        manager.stop_all().await;
+        assert!(manager.alp.is_none());
+        assert_eq!(manager.running_alp_operator_credential(), None);
     }
 }
 

@@ -1,54 +1,76 @@
 ---
 title: Skills
-description: Reusable compositions of tools and agent instructions — discover, import, optimize, and share
+description: Skill packages — install them from catalogs, write your own, choose the ones chat uses, optimize and share them
 search.boost: 2.0
 ---
 
 # Skills
 
-Skills teach agents **how to better use tools and improve their reasoning**. They are reusable compositions of tools, sub-skills, and agent instructions that can be shared via public registries.
+Skills teach agents **how to better use tools and improve their reasoning**. A skill is a package of agent instructions (`SKILL.md`), a pipeline of tool calls (`skill.toml`), or both.
 
-Every skill is a tool. Skills appear in a lightweight catalog in the agent's system prompt, and when the agent invokes one, its content (pipeline results, markdown instructions, or both) gets injected into the conversation context.
+Every skill an agent can use is offered to it as a tool. The skills appear in a short catalog in the system prompt. When the agent invokes one, its pipeline results, its Markdown instructions or both are added to the conversation.
 
 ## Overview
 
 | Concept | Description |
 |---------|-------------|
-| **Skill** | A directory containing `skill.toml` (structured pipeline), `SKILL.md` (markdown instructions), or both |
-| **SkillManager** | Central coordinator for discovery, resolution, catalog generation, and tool wrapping |
-| **SkillTool** | Adapter that wraps any skill as a `BaseTool` so agents can invoke it |
-| **Overlay** | Sidecar file at `~/.alp/learning/skills/` storing optimized descriptions and few-shot examples |
-| **Source** | A resolver for importing skills from Hermes Agent, OpenClaw, or any GitHub repo |
+| **Skill package** | A folder with `SKILL.md`, `skill.toml` or both, plus optional `references/`, `assets/`, `templates/` and `scripts/`. Every package has a stable **package ID**. |
+| **Package service** | `SkillPackageService` (`alp.skills.packages`) lists, installs, writes, syncs, validates and removes packages. `alp skill`, the `/v1/skills` API and the `skill_manage` chat tool all use it. |
+| **Source** | A catalog to install skills from: Hermes Agent, OpenClaw or a GitHub repository, configured under `[[skills.sources]]`. |
+| **Active skills** | The packages chat may use, chosen with `[skills] active`. |
+| **Overlay** | A file in `~/.alp/learning/skills/` with an optimized description and few-shot examples. |
 
 ## Quick Start
 
 ```bash
-# List installed skills
+# List installed packages and their IDs
 alp skill list
 
-# Install a skill from Hermes Agent
+# Write your own skill
+alp skill new code-explainer -d "Explain code in plain language" --body-file explainer.md
+
+# Download a source's catalog, then search and install from it
+alp skill refresh hermes
+alp skill search notes
 alp skill install hermes:apple-notes
 
-# Bulk install a category
-alp skill sync hermes --category research
+# Let chat use them
+alp config set skills.active "local:code-explainer,imported:hermes/apple-notes"
 
-# Run a skill directly
-alp skill run math-solver -a expression="41 + 82"
-
-# See skill details
-alp skill info research-and-summarize
+# Run a stepped skill directly
+alp skill run builtin:email-draft -a context="..." -a intent="..."
 ```
 
-`alp skill run` executes structured tool steps, including nested skills. It
+`alp skill run` executes a skill's tool steps, including nested skills. It
 loads only the tools that the pipeline needs; a nonempty `tools.enabled` list
 restricts that selection. Capability checks, rate limits, and audit events use
 the `skill:cli` identity, and sensitive tools ask for confirmation. Instruction-only
 skills have no executable pipeline and exit with an explanation instead of
 reporting success. A failed step also produces a nonzero exit status.
 
-## Skill Definition Format
+## Package IDs and Where Packages Live
 
-A skill is a directory containing a `skill.toml`, a `SKILL.md`, or both.
+Every package has an ID that says what kind it is. Kinds never shadow each
+other: two packages can share a name, and you tell them apart by ID.
+
+| Kind | ID | Location | Can be edited / removed |
+|------|----|----------|-------------------------|
+| Built-in | `builtin:<name>` | Shipped with ALP | No / no |
+| Workspace | `workspace:<name>` | `./skills/<name>/` in the directory you run ALP from | Edit the files yourself / no |
+| Local | `local:<name>` | `<skills_dir>/local/<name>/` | Yes / yes |
+| Imported | `imported:<source>/<name>` | `<skills_dir>/<source>/<name>/` | No (reinstall it) / yes |
+
+`skills_dir` defaults to `~/.alp/skills`. Names are 1 to 64 lowercase letters,
+digits and single hyphens, such as `apple-notes`.
+
+Only these folders hold packages. A `*.toml` file or a skill folder placed
+directly in `skills_dir` is not loaded; write a local package with
+`alp skill new` instead, or move the folder to `<skills_dir>/local/<name>/`.
+
+Commands that take a package accept its ID, or its name when only one installed
+package has that name.
+
+## Skill Definition Format
 
 ### Directory Structure
 
@@ -56,12 +78,15 @@ A skill is a directory containing a `skill.toml`, a `SKILL.md`, or both.
 research-and-summarize/
 ├── SKILL.md              # Markdown instructions (loaded on invocation)
 ├── skill.toml            # Structured pipeline steps
-├── templates/            # Optional Jinja2 templates
-├── scripts/              # Optional executable helpers
+├── templates/            # Optional templates
 ├── references/           # Optional detailed docs
 ├── assets/               # Optional static resources
-└── examples/             # Optional usage examples
+└── scripts/              # Optional executable helpers (see Scripts below)
 ```
+
+A package holds at most 256 files and 5 MiB, no file larger than 1 MiB, no
+symbolic links and nothing nested deeper than 8 folders. A package that breaks
+these limits is listed with a problem and is not used.
 
 ### skill.toml (Structured Pipeline)
 
@@ -92,7 +117,7 @@ Steps can call tools (`tool_name`) or other skills (`skill_name`). Template plac
 
 ### SKILL.md (Instructional Content)
 
-Instructional skills provide markdown guidance that agents follow using their other tools:
+Instructional skills provide Markdown guidance that agents follow using their other tools:
 
 ```markdown
 ---
@@ -104,6 +129,8 @@ metadata:
     version: "0.1.0"
     author: alp
     tags: [coding, explanation]
+    requires:
+      tools: [file_read]
 ---
 
 When asked to explain code, follow this approach:
@@ -111,107 +138,206 @@ When asked to explain code, follow this approach:
 1. Identify the programming language
 2. Break the code into logical sections
 3. Explain each section in plain language
-4. Highlight any patterns, idioms, or potential issues
-5. Provide a one-sentence summary at the end
+4. Provide a one-sentence summary at the end
 ```
 
 The YAML frontmatter follows the [agentskills.io](https://agentskills.io/specification) open standard. Required fields: `name`, `description`. Optional: `license`, `compatibility`, `metadata`, `allowed-tools`.
+
+### Requirements
+
+`metadata.alp.requires` lists what a skill cannot work without and
+`metadata.alp.optional` what it can use when present. Each may name `tools`,
+`connectors` and `mcp` slots (`mcp: [{slot: notes, tools: [search]}]`); a
+managed agent binds each slot to one of its MCP servers. Chat skips a skill
+whose required tools or connectors it does not have, and every skill that
+requires an MCP slot. Declaring a requirement grants nothing: what a skill may
+use is decided by the agent's tools and the security policy.
 
 ### What Happens on Invocation
 
 | Skill has | On invocation |
 |-----------|---------------|
 | `skill.toml` steps only | Execute the pipeline, return results |
-| `SKILL.md` only | Return the markdown instructions — agent follows them in subsequent turns |
-| Both | Execute pipeline steps AND return the markdown guidance alongside results |
+| `SKILL.md` only | Return the Markdown instructions — the agent follows them in later turns |
+| Both | Execute the pipeline steps and return the Markdown guidance alongside the results |
 
 When the skill's folder holds more than its definition (`references/`, `scripts/`, `assets/`), the instructions start with the folder's absolute path, so the agent can open linked files with `file_read`. If you restrict file access with `[security] allowed_dirs`, include your `skills_dir` there.
 
-## Installing Skills
-
-### From Hermes Agent
+## Writing Your Own Skills
 
 ```bash
-# Single skill
-alp skill install hermes:apple-notes
-
-# Bulk install by category
-alp skill sync hermes --category research
-alp skill sync hermes --category coding
-alp skill sync hermes  # everything (~150 skills)
+alp skill new code-explainer \
+  --description "Explain code in plain language with examples" \
+  --body-file explainer.md \
+  --allowed-tool file_read \
+  --requirements-file requirements.yaml
 ```
 
-### From OpenClaw
+This writes `local:code-explainer` to `<skills_dir>/local/code-explainer/SKILL.md`.
+`--body-file -` reads the instructions from standard input. The requirements
+file is YAML or JSON with `requires` and `optional`:
+
+```yaml
+requires:
+  tools: [file_read]
+optional:
+  connectors: [notion]
+```
+
+Check a package before you use it:
 
 ```bash
-# Single skill (owner/slug format)
-alp skill install openclaw:0xv4l3nt1n3/etherscan
-
-# Bulk install with search filter
-alp skill sync openclaw --search "web3|crypto"
+alp skill validate local:code-explainer   # an installed package
+alp skill validate ./my-draft             # a package folder anywhere
 ```
 
-### From Any GitHub Repo
+Validation loads the package, checks its requirements and capabilities, and
+warns about tools and connectors this installation does not know.
 
-```bash
-alp skill install github:user/repo/path/to/skill --url https://github.com/user/repo
-```
+You can also keep skills with a project: a folder `./skills/<name>/` in the
+directory you run ALP from is the package `workspace:<name>`.
 
-For example, install the Hermes Tweet skill when you want an agent to search
-Twitter/X, read tweet replies, monitor tweets, export followers, and run
-gated post, reply, or DM workflows:
+The web UI and the `skill_manage` chat tool edit local packages too. Every edit
+sends the digest of the version it read, so an edit made from an old copy is
+refused instead of overwriting a newer one.
 
-```bash
-alp skill install github:Xquik-dev/hermes-tweet/skills/hermes-tweet --url https://github.com/Xquik-dev/hermes-tweet
-```
+## Installing Skills From Catalogs
 
-### Config-Driven Auto Import
-
-Add sources to `~/.alp/config.toml` for automatic syncing:
+### Configure Sources
 
 ```toml
-[skills]
-enabled = true
-auto_sync = true
-
 [[skills.sources]]
 source = "hermes"
-filter = { category = ["research", "coding", "productivity"] }
-auto_update = true
+filter = { category = ["research", "coding"] }
 
 [[skills.sources]]
 source = "openclaw"
 filter = { search = "web3|crypto" }
+
+[[skills.sources]]
+source = "github"
+url = "https://github.com/myorg/internal-skills"
 ```
 
-When `auto_sync = true`, the SkillManager checks source freshness on each session start and pulls updates in the background.
+Each source has an ID: `hermes`, `openclaw`, or `github-<repository name>` for
+a GitHub source (`github-internal-skills` above). `alp skill sources` lists
+them. Packages installed from a source live under `<skills_dir>/<source ID>/`.
 
-### Managing Sources
+### Refresh, Search, Install
+
+Only `alp skill refresh` downloads anything. It clones or updates each source's
+catalog in `~/.alp/skill-cache/`. Search, install and sync read that cache.
 
 ```bash
-# List configured sources
-alp skill sources
+alp skill refresh            # every source
+alp skill refresh hermes     # one source
 
-# Update all configured sources
-alp skill update
+alp skill search notes
+alp skill search arxiv --source hermes
+
+alp skill install hermes:apple-notes
+alp skill install hermes:research/arxiv   # pick a category when names repeat
+alp skill install hermes:apple-notes --refresh   # refresh the source first
 ```
 
-If an upstream refresh fails but the source cache still contains skills,
-installation can use that copy and prints a warning that it may be stale.
-Initial clone failures and missing requested skills still fail. `skill update`
-reports a stale-cache warning instead of claiming that the refresh succeeded.
+If a refresh fails but the source already has a cached catalog, ALP keeps using
+it and says it may be stale. A source that has never been refreshed has no
+catalog; search, install and sync tell you to refresh it.
+
+`alp skill install` shows what it will install (files, size, commit,
+capabilities) and installs exactly the files it showed: if the catalog changed
+in between, it refuses. An installed package is not overwritten unless you pass
+`--replace`, and a folder that holds a different package is never overwritten.
+
+Each install writes an install record, `.source`, next to the package. It notes
+the source, commit, the digest of the upstream files and of the installed
+files, the trust tier and which tool names were translated. ALP writes this
+record itself; a `.source` file or `metadata.alp.source` inside the upstream
+package is ignored. If an installed package's files change afterwards, or the
+record is missing, the package is listed with a problem and is not used until
+you reinstall it.
+
+### Sync a Whole Source
+
+```bash
+alp skill sync hermes --dry-run           # show the plan only
+alp skill sync hermes                     # show the plan, ask, then apply it
+alp skill sync hermes --category research --yes
+alp skill sync                            # every source
+```
+
+Sync compares the cached catalog with what is installed and plans new, updated
+and unchanged packages. It then applies exactly that plan, one package at a
+time: a package whose upstream or installed files changed since the plan was
+made fails on its own, and if the source's commit moved, nothing is applied.
+`--category` and `--search` replace the source's configured `filter`.
+
+## Choosing the Skills Chat Uses
+
+Chat (`alp ask` and chats on `alp serve`) uses only the packages named in
+`[skills] active`:
+
+```toml
+[skills]
+enabled = true
+active = "builtin:email-draft,local:code-explainer,imported:hermes/apple-notes"
+```
+
+| `active` | Chat uses |
+|----------|-----------|
+| `""` (default) | No skills |
+| Comma-separated package IDs | Those packages |
+| `"*"` | Every installed package without problems |
+
+Chat skips, with a warning in the log, a listed package that is not installed or
+has problems, a package whose required tools or connectors the chat does not
+have, and a package that requires an MCP slot. If two selected packages share a
+name, both are skipped; select one of them by ID. `alp skill list` shows which
+packages chat uses. Installing a package never activates it.
+
+Managed agents do not use `active`: each agent uses the skills assigned to it.
+A package assigned to an agent cannot be removed until it is unassigned.
+
+## Managing Skills From Chat and the Web
+
+The `skill_manage` chat tool offers `list`, `info`, `search` and `validate`
+(reads) and `refresh`, `install`, `sync_preview`, `sync_apply`, `create`,
+`update` and `remove` (changes). It is a control tool: it is offered only in
+chats started with an operator session, and every change waits for your
+approval. Chat never imports scripts and never confirms dangerous capabilities.
+
+The web UI talks to `/v1/skills`:
+
+| Method and path | What it does | Needs an operator session |
+|-----------------|--------------|---------------------------|
+| `GET /v1/skills` | Installed packages and the `active` selection | No |
+| `GET /v1/skills/{id}` | One package, its instructions as plain text, files and assigned agents | No |
+| `GET /v1/skills/sources` | Configured sources and their IDs | No |
+| `GET /v1/skills/catalog?query=&source=` | Search the cached catalogs | No |
+| `POST /v1/skills/validate` | Validate a package (`id`) or a `draft` | No |
+| `POST /v1/skills/install/preview` | What an install would do | No |
+| `POST /v1/skills/sync/preview` | A sync plan (`snapshot`) | No |
+| `POST /v1/skills/catalog/refresh` | Download catalogs | Yes |
+| `POST /v1/skills/install` | Install a catalog skill (never its scripts) | Yes |
+| `POST /v1/skills/sync/apply` | Apply a `snapshot` from the preview | Yes |
+| `POST /v1/skills/local` | Write a local package | Yes |
+| `PUT /v1/skills/{id}` | Edit a local package (`expected_digest` required) | Yes |
+| `DELETE /v1/skills/{id}` | Remove a local or imported package | Yes |
+
+Errors return `{"detail": {"code", "message", "details"}}`, for example
+`not_found` (404), `digest_mismatch`, `assigned` or `changed` (409), and
+`not_editable` or `not_removable` (403).
 
 ## How Agents Use Skills
 
 ### Skill Catalog in the System Prompt
 
-All available skills appear as a lightweight XML catalog in the agent's system prompt:
+The skills an agent may use appear as a short XML catalog in its system prompt:
 
 ```xml
 <available_skills>
   <skill name="research-and-summarize" description="Search the web and produce a structured summary" />
   <skill name="code-explainer" description="Explain code in plain language with examples" />
-  <skill name="math-solver" description="Solve a math problem step by step using the calculator" />
 </available_skills>
 ```
 
@@ -236,24 +362,24 @@ disable_model_invocation = false   # hide from agent catalog (default: false)
 
 ### Pipeline vs. Instructional Skills
 
-Agents handle both skill types correctly:
-
 - **Pipeline skills** (with `skill.toml` steps) execute deterministically and return computed results. The agent uses the result directly in its answer.
-- **Instructional skills** (with `SKILL.md` only) return markdown text describing HOW to accomplish a task. The agent reads the instructions and follows them using its other tools (web_search, shell_exec, calculator, etc.).
+- **Instructional skills** (with `SKILL.md` only) return Markdown describing how to do a task. The agent follows the instructions with its other tools.
 
 ## Skill Discovery from Traces
 
-ALP can automatically mine your trace history for recurring tool sequences and surface them as candidate skills:
+ALP can mine your trace history for recurring tool sequences and save them as
+local packages:
 
 ```bash
-# Preview discovered patterns without writing
+# Preview discovered patterns without creating anything
 alp skill discover --dry-run --min-frequency 3
 
-# Write discovered skills to ~/.alp/skills/discovered/
+# Save each pattern as local:<name>
 alp skill discover
 ```
 
-Discovered skills land in `~/.alp/skills/discovered/` and automatically appear in `alp skill list` on the next session.
+Discovered skills become ordinary local packages. Add their IDs to
+`[skills] active` to use them in chat.
 
 ## Skill Optimization
 
@@ -279,8 +405,6 @@ Optimization results are stored as sidecar overlays at `~/.alp/learning/skills/<
 
 ### Auto-Optimization
 
-Enable automatic optimization in config:
-
 ```toml
 [learning.skills]
 auto_optimize = false       # set to true to enable
@@ -292,8 +416,6 @@ When enabled, the `LearningOrchestrator` runs skill optimization after each lear
 
 ## Benchmarking Skills
 
-Measure whether skills improve agent performance:
-
 ```bash
 # Full sweep: 4 conditions × 3 seeds
 alp bench skills
@@ -304,8 +426,6 @@ alp bench skills --max-samples 5 --seeds 42
 # Single condition
 alp bench skills --condition skills_optimized_dspy
 ```
-
-The four benchmark conditions are:
 
 | Condition | What it tests |
 |---|---|
@@ -320,15 +440,21 @@ Results are written to `~/.alp/results/skill-benchmark/pinchbench-skills-eval-{d
 
 ### Trust Tiers
 
-| Tier | Source | Verification | Runtime |
-|------|--------|-------------|---------|
-| **Bundled** | Ships with ALP | Implicit trust | Full access within declared capabilities |
-| **Unreviewed** | Arbitrary GitHub URL | SHA256 only | Capability-gated + sandbox warning |
-| **Workspace** | Local `./skills/` directory | None (user code) | Trusted |
+| Tier | Packages | Notes |
+|------|----------|-------|
+| **Bundled** | `builtin:` | Ships with ALP |
+| **Workspace** | `workspace:` | Your project's own files |
+| **Unreviewed** | `local:`, `imported:` | Written through ALP or installed from a catalog |
+
+Installing or writing a skill grants it nothing. A skill can only use the tools
+of the agent that runs it, under the same capability policy and approvals.
 
 ### Capability Enforcement
 
-Skills declare the capabilities they need in `required_capabilities`, using ALP's labels. At runtime, the SkillExecutor checks that each tool call falls within the skill's declared capabilities:
+Skills declare the capabilities they need in `required_capabilities`, using
+ALP's labels. When a capability policy is on, calling a skill checks its declared
+capabilities against the policy, and each tool the skill then calls is checked
+again, exactly as if the agent had called it directly:
 
 - `file:read` / `file:write` — file access
 - `network:fetch` — outbound HTTP requests
@@ -339,15 +465,19 @@ Skills declare the capabilities they need in `required_capabilities`, using ALP'
 - `schedule:create` — create scheduled tasks
 - `system:admin` — change system settings
 
-Installing an unreviewed skill that asks for `code:execute`, `file:write` or `system:admin` needs `--yes-dangerous`. ALP refuses to install a skill that names any other label.
+Installing or writing an unreviewed skill that asks for `code:execute`, `file:write` or `system:admin` needs explicit confirmation (`--yes-dangerous` on the CLI). ALP refuses a skill that names any other label.
 
 ### Scripts
 
-Imported skills may include `scripts/` directories with executable code. These are **skipped by default** for security. Use `--with-scripts` to opt in:
+Imported skills may include a `scripts/` folder with executable code. It is
+**not imported by default**. Only the CLI can import it, and only when you ask:
 
 ```bash
 alp skill install hermes:arxiv --with-scripts
 ```
+
+The install prints a warning before it copies scripts. The web UI and chat
+never import scripts.
 
 ## Skill Composition
 
@@ -360,11 +490,13 @@ arguments_template = '{"text": "{search_results}"}'
 output_key = "summary"
 ```
 
-The SkillManager builds a dependency graph at discovery time and validates:
+The SkillManager validates the dependency graph when it loads skills:
 
-1. **No cycles** — `A → B → C → A` is rejected with a clear error
-2. **Max depth** — default 5 levels (configurable)
-3. **Capability unions** — parent must declare all capabilities its children need
+1. **No cycles** — skills in a cycle such as `A → B → C → A` are skipped with a warning
+2. **Max depth** — 5 levels; a deeper chain logs a warning
+
+Capabilities are checked per package, when it is installed or written. A skill
+that calls another does not re-declare the other skill's capabilities.
 
 ## Configuration Reference
 
@@ -372,22 +504,18 @@ The SkillManager builds a dependency graph at discovery time and validates:
 
 ```toml
 [skills]
-enabled = true                    # enable/disable the skill system
-skills_dir = "~/.alp/skills/"  # where skills are installed
-active = "*"                      # which skills to activate ("*" = all)
-auto_discover = true              # scan skills_dir on startup
-auto_sync = false                 # pull from configured sources on startup
-max_depth = 5                     # max sub-skill nesting depth
+enabled = true                    # turn the skill system on or off
+skills_dir = "~/.alp/skills"      # local and imported packages
+active = ""                       # package IDs chat uses, or "*"
 ```
 
 ### `[[skills.sources]]` Section
 
 ```toml
 [[skills.sources]]
-source = "hermes"                 # "hermes", "openclaw", or "github"
+source = "hermes"                 # "hermes", "openclaw" or "github"
 url = ""                          # required when source = "github"
-filter = { category = ["research", "coding"] }
-auto_update = true                # pull latest on sync
+filter = { category = ["research", "coding"] }   # or { search = "regex" }
 ```
 
 ### `[learning.skills]` Section
@@ -401,27 +529,21 @@ optimization_interval_seconds = 86400  # at most once per day
 overlay_dir = "~/.alp/learning/skills/"
 ```
 
-## Name Precedence
-
-When the same skill name exists in multiple locations, closest scope wins:
-
-1. **Workspace** `./skills/` (highest priority)
-2. **User** `~/.alp/skills/`
-3. **Bundled** (shipped with ALP)
-
 ## CLI Reference
 
 | Command | Description |
 |---------|-------------|
-| `alp skill list` | List installed skills |
-| `alp skill info <name>` | Show detailed skill information |
-| `alp skill run <name> [-a key=value]` | Execute a skill directly |
-| `alp skill install <source>:<name>` | Install from Hermes, OpenClaw, or GitHub |
-| `alp skill sync [<source>] [--category C]` | Bulk install + update from sources |
-| `alp skill sources` | List configured skill sources |
-| `alp skill update` | Pull latest from configured sources |
-| `alp skill remove <name>` | Remove an installed skill |
-| `alp skill search <query>` | Search configured skill sources |
+| `alp skill list [--json]` | List installed packages, their status and whether chat uses them |
+| `alp skill info <id or name>` | Show a package: provenance, requirements, problems, assigned agents |
+| `alp skill validate <id, name or path>` | Check a package without using it |
+| `alp skill new <name> -d <text> --body-file <file>` | Write a local package |
+| `alp skill remove <id or name> [--yes]` | Remove a local or imported package |
+| `alp skill run <id or name> [-a key=value]` | Execute a stepped skill directly |
+| `alp skill sources` | List configured sources and their IDs |
+| `alp skill refresh [<source>]` | Download source catalogs (the only command that does) |
+| `alp skill search <query> [--source S]` | Search the cached catalogs |
+| `alp skill install <source>:[<category>/]<name>` | Install from a catalog (`--replace`, `--refresh`, `--yes-dangerous`, `--with-scripts`) |
+| `alp skill sync [<source>]` | Install and update from catalogs (`--dry-run`, `--yes`, `--category`, `--search`) |
 | `alp skill discover [--dry-run]` | Mine traces for recurring tool patterns |
 | `alp skill show-overlay <name>` | Inspect optimization output for a skill |
 | `alp optimize skills [--policy dspy\|gepa]` | Optimize skill descriptions + few-shot examples |

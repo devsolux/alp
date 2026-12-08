@@ -57,9 +57,38 @@ class TestAgentCRUD:
         assert manager.get_agent("nonexistent") is None
 
     def test_update_agent(self, manager):
+        from alp.agents.grants import AgentChanges
+
         created = manager.create_agent(name="old", agent_type="simple")
-        updated = manager.update_agent(created["id"], name="new")
+        updated = manager.apply_changes(
+            created["id"],
+            AgentChanges(name="new"),
+            expected_revision=created["revision"],
+            actor="test",
+        )
         assert updated["name"] == "new"
+        assert updated["revision"] == created["revision"] + 1
+
+    def test_update_agent_refuses_settings(self, manager):
+        created = manager.create_agent(name="old", agent_type="simple")
+        with pytest.raises(TypeError):
+            manager.update_agent(created["id"], name="new")
+
+    def test_a_stale_revision_is_refused(self, manager):
+        from alp.agents.grants import AgentChanges, StoreConflict
+
+        created = manager.create_agent(name="old", agent_type="simple")
+        manager.apply_changes(
+            created["id"], AgentChanges(name="mid"), expected_revision=None, actor="a"
+        )
+        with pytest.raises(StoreConflict):
+            manager.apply_changes(
+                created["id"],
+                AgentChanges(name="new"),
+                expected_revision=created["revision"],
+                actor="b",
+            )
+        assert manager.get_agent(created["id"])["name"] == "mid"
 
     def test_delete_agent_soft(self, manager):
         created = manager.create_agent(name="doomed", agent_type="simple")

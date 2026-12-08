@@ -10,6 +10,7 @@ import pytest
 
 from alp.core.types import ToolCall, ToolResult
 from alp.security.capabilities import (
+    CONTROL_TOOL_CAPABILITIES,
     DEFAULT_TOOL_CAPABILITIES,
     Capability,
     CapabilityPolicy,
@@ -249,6 +250,8 @@ class TestCapabilityPolicy:
                         registered.add(decorator.args[0].value)
 
         assert registered == set(DEFAULT_TOOL_CAPABILITIES)
+        # Control tools are never registered, so no name list can reach them.
+        assert not registered & set(CONTROL_TOOL_CAPABILITIES)
 
     def test_real_repl_cannot_execute_under_default_deny(self):
         from alp.tools.repl import ReplTool

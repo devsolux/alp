@@ -67,6 +67,7 @@ import {
 import { ActiveModelsRow, ModelProviderSections } from '@/components/settings/ModelProviders';
 import { loadCloudModelList, loadServerModelList, type ModelListState } from '@/components/settings/model-lists';
 import { EmbeddingSettings } from '@/components/settings/EmbeddingSettings';
+import { OperatorSettings } from '@/components/settings/OperatorSettings';
 import { MemoryContextRows } from '@/components/settings/MemoryContextRows';
 import { SpeechInputRows, SpokenReplySettings, useSpeechSettings } from '@/components/settings/VoiceSettings';
 import { useServerSettings } from '@/hooks/useServerSettings';
@@ -598,6 +599,14 @@ export function SettingsPage() {
                 className={`w-56 ${FIELD_CLASS}`}
               />
             </SettingRow>
+          </Section>
+
+          <Section
+            id="settings-operator"
+            title={t('Operator')}
+            description={t('The operator approves the actions that chat and agents ask to take. The API key alone can’t approve them.')}
+          >
+            <OperatorSettings apiUrl={settings.apiUrl} />
           </Section>
 
           <Section

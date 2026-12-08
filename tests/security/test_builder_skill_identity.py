@@ -25,9 +25,6 @@ class _PipelineSkillManager:
     def __init__(self, *args, **kwargs) -> None:
         self._executor = None
 
-    def discover(self, paths=None) -> None:
-        pass
-
     def set_tool_executor(self, executor) -> None:
         self._executor = executor
 
@@ -76,7 +73,10 @@ def test_builder_nested_skill_cannot_fall_back_to_default_identity(
             audit_logger=None,
         ),
     )
-    monkeypatch.setattr("alp.skills.manager.SkillManager", _PipelineSkillManager)
+    monkeypatch.setattr(
+        "alp.skills.packages.skill_manager_for",
+        lambda *args, **kwargs: _PipelineSkillManager(),
+    )
 
     builder = (
         SystemBuilder(config)

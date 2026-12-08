@@ -11,7 +11,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from alp.agents.manager import AgentManager, McpConflict, McpNotFound
+from alp.agents.grants import StoreConflict, StoreNotFound
+from alp.agents.manager import AgentManager
 from alp.mcp.packages import RegistryError, Release, now_utc
 from alp.mcp.policy import McpPolicy, PolicyError
 from alp.mcp.runtime import ConfigServer, McpRuntime, ServerStatus
@@ -179,7 +180,7 @@ def test_update_managed_server_detects_a_concurrent_edit(manager, runtime):
     manager.update_mcp_server(
         "mem", config={"command": "npx", "args": ["-y", "@s/mem@1.1.0"]}
     )
-    with pytest.raises(McpConflict):
+    with pytest.raises(StoreConflict):
         update_managed_server(runtime, "mem", "1.2.0", expected_revision=1)
     assert manager.get_mcp_server("mem")["config"]["args"] == ["-y", "@s/mem@1.1.0"]
 
@@ -210,7 +211,7 @@ def test_update_managed_server_keeps_an_inactive_server_inactive(manager, runtim
 def test_update_managed_server_errors(manager, runtime):
     _add(manager, "local", ["server.js"], command="node")
     _add(manager, "mem", ["-y", "@s/mem@1.0.0"])
-    with pytest.raises(McpNotFound):
+    with pytest.raises(StoreNotFound):
         update_managed_server(runtime, "nope", "1.0.0", expected_revision=None)
     with pytest.raises(UpdateError) as not_package:
         update_managed_server(runtime, "local", "1.0.0", expected_revision=1)

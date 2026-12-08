@@ -170,8 +170,6 @@ class DeepResearchAgent(ToolUsingAgent):
         max_turns: int | None = None,
         temperature: float | None = None,
         max_tokens: int | None = None,
-        interactive: bool = False,
-        confirm_callback=None,
         system_prompt: str | None = None,
         **kwargs: Any,
     ) -> None:
@@ -183,8 +181,6 @@ class DeepResearchAgent(ToolUsingAgent):
             max_turns=max_turns,
             temperature=temperature,
             max_tokens=max_tokens,
-            interactive=interactive,
-            confirm_callback=confirm_callback,
             **kwargs,
         )
 

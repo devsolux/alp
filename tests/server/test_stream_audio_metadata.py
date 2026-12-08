@@ -17,6 +17,7 @@ import pytest
 
 pytest.importorskip("fastapi")
 
+from alp.core.run_context import RunContext  # noqa: E402
 from alp.server.models import (  # noqa: E402
     AudioMeta,
     ChatCompletionRequest,
@@ -60,7 +61,9 @@ def _collect(monkeypatch, response: ChatCompletionResponse) -> list[dict]:
     )
 
     async def run() -> list[dict]:
-        streaming = await _handle_agent_stream(object(), "test-model", req)
+        streaming = await _handle_agent_stream(
+            object(), "test-model", req, run=RunContext()
+        )
         payloads = []
         async for raw in streaming.body_iterator:
             for line in raw.splitlines():

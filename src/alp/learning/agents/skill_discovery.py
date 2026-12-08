@@ -27,7 +27,8 @@ class SkillDiscovery:
     - "file_read -> calculator -> file_write" (read-compute-save)
 
     When a sequence appears >= min_frequency times with positive outcomes,
-    it's surfaced as a DiscoveredSkill that can be registered.
+    it's surfaced as a DiscoveredSkill; ``alp skill discover`` saves each
+    one as a local skill package.
     """
 
     def __init__(
@@ -179,26 +180,6 @@ class SkillDiscovery:
     def discovered_skills(self) -> list[DiscoveredSkill]:
         """Return the most recently discovered skills."""
         return list(self._discovered)
-
-    def to_skill_manifests(self) -> list[dict[str, Any]]:
-        """Convert discovered skills to TOML-compatible manifest dicts."""
-        manifests = []
-        for skill in self._discovered:
-            manifests.append(
-                {
-                    "name": skill.name,
-                    "description": skill.description,
-                    "steps": [
-                        {"tool": tool, "params": {}} for tool in skill.tool_sequence
-                    ],
-                    "metadata": {
-                        "auto_discovered": True,
-                        "frequency": skill.frequency,
-                        "avg_outcome": skill.avg_outcome,
-                    },
-                }
-            )
-        return manifests
 
 
 __all__ = ["DiscoveredSkill", "SkillDiscovery"]

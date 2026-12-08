@@ -24,16 +24,6 @@ logger = logging.getLogger(__name__)
 # ---- Request/Response models ----
 
 
-class AgentCreateRequest(BaseModel):
-    agent_type: str
-    tools: list[str] | None = None
-    agent_id: str | None = None
-
-
-class AgentMessageRequest(BaseModel):
-    message: str
-
-
 class SpeechSynthesizeRequest(BaseModel):
     text: str
     voice_id: str | None = None
@@ -73,131 +63,6 @@ class OptimizeRunRequest(BaseModel):
 
 
 # ---- Agent routes ----
-
-agents_router = APIRouter(prefix="/v1/agents", tags=["agents"])
-
-
-def _execute_agent_admin_tool(request: Request, tool: Any, params: dict[str, Any]):
-    """Execute an agent lifecycle operation through server security gates."""
-    from alp.security.runtime import execute_secured_tool
-
-    state = request.app.state
-    return execute_secured_tool(
-        tool,
-        params,
-        bus=getattr(state, "bus", None),
-        capability_policy=getattr(state, "capability_policy", None),
-        rate_limiter=getattr(state, "rate_limiter", None),
-        agent_id="server:api",
-    )
-
-
-def _raise_agent_tool_failure(result: Any, *, not_found: bool = False) -> None:
-    if result.success:
-        return
-    if "Capability '" in result.content and " denied " in result.content:
-        raise HTTPException(status_code=403, detail=result.content)
-    if result.content.startswith("Rate limit exceeded"):
-        raise HTTPException(status_code=429, detail=result.content)
-    raise HTTPException(status_code=404 if not_found else 400, detail=result.content)
-
-
-@agents_router.get("")
-async def list_agents(request: Request):
-    """List available agent types and running agents."""
-    try:
-        from alp.tools.agent_tools import AgentListTool
-
-        # Registry names and live agent metadata are administrative state,
-        # just like spawn/send/kill.  Authorize before reading either source
-        # so default-deny and rate-limit policies cannot be bypassed by GET.
-        result = _execute_agent_admin_tool(request, AgentListTool(), {})
-        _raise_agent_tool_failure(result)
-    except ImportError:
-        raise HTTPException(status_code=501, detail="Agent tools not available")
-
-    registered = []
-    try:
-        import alp.agents  # noqa: F401 — side-effect registration
-        from alp.core.registry import AgentRegistry
-
-        for key in sorted(AgentRegistry.keys()):
-            cls = AgentRegistry.get(key)
-            registered.append(
-                {
-                    "key": key,
-                    "class": cls.__name__,
-                    "accepts_tools": getattr(cls, "accepts_tools", False),
-                }
-            )
-    except Exception as exc:
-        logger.warning("Failed to list registered agents: %s", exc)
-
-    running = []
-    try:
-        from alp.tools.agent_tools import _SPAWNED_AGENTS
-
-        running = [{"id": k, **v} for k, v in _SPAWNED_AGENTS.items()]
-    except ImportError:
-        pass
-
-    return {"registered": registered, "running": running}
-
-
-@agents_router.post("")
-async def create_agent(req: AgentCreateRequest, request: Request):
-    """Spawn a new agent."""
-    try:
-        from alp.tools.agent_tools import AgentSpawnTool
-
-        tool = AgentSpawnTool()
-        params = {"agent_type": req.agent_type}
-        if req.tools:
-            params["tools"] = ",".join(req.tools)
-        if req.agent_id:
-            params["agent_id"] = req.agent_id
-        result = _execute_agent_admin_tool(request, tool, params)
-        _raise_agent_tool_failure(result)
-        return {
-            "status": "created",
-            "content": result.content,
-            "metadata": result.metadata,
-        }
-    except ImportError:
-        raise HTTPException(status_code=501, detail="Agent tools not available")
-
-
-@agents_router.delete("/{agent_id}")
-async def kill_agent(agent_id: str, request: Request):
-    """Kill a running agent."""
-    try:
-        from alp.tools.agent_tools import AgentKillTool
-
-        tool = AgentKillTool()
-        result = _execute_agent_admin_tool(request, tool, {"agent_id": agent_id})
-        _raise_agent_tool_failure(result, not_found=True)
-        return {"status": "stopped", "agent_id": agent_id}
-    except ImportError:
-        raise HTTPException(status_code=501, detail="Agent tools not available")
-
-
-@agents_router.post("/{agent_id}/message")
-async def message_agent(agent_id: str, req: AgentMessageRequest, request: Request):
-    """Send a message to a running agent."""
-    try:
-        from alp.tools.agent_tools import AgentSendTool
-
-        tool = AgentSendTool()
-        result = _execute_agent_admin_tool(
-            request,
-            tool,
-            {"agent_id": agent_id, "message": req.message},
-        )
-        _raise_agent_tool_failure(result, not_found=True)
-        return {"status": "sent", "content": result.content}
-    except ImportError:
-        raise HTTPException(status_code=501, detail="Agent tools not available")
-
 
 # ---- Memory routes ----
 
@@ -503,44 +368,6 @@ async def telemetry_energy(request: Request):
             agg.close()
     except Exception as exc:
         return {"error": str(exc)}
-
-
-# ---- Skills routes ----
-
-skills_router = APIRouter(prefix="/v1/skills", tags=["skills"])
-
-
-@skills_router.get("")
-async def list_skills(request: Request):
-    """List installed skills."""
-    try:
-        from alp.core.registry import SkillRegistry
-
-        skills = []
-        for key in sorted(SkillRegistry.keys()):
-            skills.append({"name": key})
-        return {"skills": skills}
-    except Exception as exc:
-        logger.warning("Failed to list skills: %s", exc)
-        return {"skills": []}
-
-
-@skills_router.post("")
-async def install_skill(request: Request):
-    """Install a skill (placeholder)."""
-    return {
-        "status": "not_implemented",
-        "message": "Use TOML files in ~/.alp/skills/",
-    }
-
-
-@skills_router.delete("/{skill_name}")
-async def remove_skill(skill_name: str, request: Request):
-    """Remove a skill (placeholder)."""
-    return {
-        "status": "not_implemented",
-        "message": "Skill removal not yet supported via API",
-    }
 
 
 # ---- Sessions routes ----
@@ -1289,9 +1116,15 @@ def include_all_routes(app) -> None:
     from alp.server.approval_routes import (
         router as approval_router,  # noqa: PLC0415
     )
+    from alp.server.operator_routes import (
+        router as operator_router,  # noqa: PLC0415
+    )
+    from alp.server.skills_routes import (
+        router as skills_router,  # noqa: PLC0415
+    )
 
     app.include_router(approval_router)
-    app.include_router(agents_router)
+    app.include_router(operator_router)
     app.include_router(memory_router)
     app.include_router(traces_router)
     app.include_router(telemetry_router)
@@ -1315,6 +1148,12 @@ def include_all_routes(app) -> None:
     )
 
     app.include_router(create_mcp_router())
+    from alp.server.mcp_directory_routes import router as mcp_dir_router  # noqa: PLC0415
+
+    app.include_router(mcp_dir_router)
+    from alp.server.teams_routes import router as teams_router  # noqa: PLC0415
+
+    app.include_router(teams_router)
 
     # Agent Manager routes (if available)
     try:
@@ -1356,11 +1195,9 @@ def include_all_routes(app) -> None:
 
 __all__ = [
     "include_all_routes",
-    "agents_router",
     "memory_router",
     "traces_router",
     "telemetry_router",
-    "skills_router",
     "sessions_router",
     "budget_router",
     "metrics_router",
