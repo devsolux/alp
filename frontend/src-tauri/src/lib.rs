@@ -1865,7 +1865,7 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
             "--extra",
             "inference-google",
             // alp_rust lives in a uv dependency group (not the published
-            // `desktop` extra) so pip installs from PyPI don't require it (#584).
+            // `desktop` extra) so a wheel install doesn't require it (#584).
             "--group",
             "desktop-native",
             // Install what is missing while retaining unrelated packages.

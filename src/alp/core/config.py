@@ -624,7 +624,7 @@ class ACEOptimizerConfig:
     inference time.
 
     See https://github.com/ace-agent/ace for the upstream reference.
-    Install via ``pip install -e alp[learning-ace]`` once the
+    Install via ``uv sync --extra learning-ace`` once the
     optional dep is available (ACE is not on PyPI as of v1.0.1; the
     extra installs from the upstream git repo).
     """

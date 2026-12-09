@@ -315,7 +315,7 @@ dev = [
 # alp_rust is the native PyO3 extension, built from the local Rust
 # workspace. It lives in a uv dependency group (PEP 735) — not the published
 # `desktop` extra — so `uv sync --group desktop-native` builds it from source
-# for the desktop app, while `pip install alp[desktop]` from PyPI does
+# for the desktop app, while a wheel install of the `desktop` extra does
 # NOT try to resolve alp-rust from PyPI, where it isn't published
 # (dependency groups are excluded from wheel metadata). See #584 / #615.
 desktop-native = [

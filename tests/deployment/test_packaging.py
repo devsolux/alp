@@ -2,7 +2,7 @@
 
 ``alp_rust`` is the native PyO3 extension. It is NOT published to PyPI,
 so it must not appear in the published ``desktop`` extra — listing it there
-breaks ``pip install alp[desktop]`` at install time. It lives in the uv
+breaks a wheel install of the ``desktop`` extra. It lives in the uv
 ``desktop-native`` dependency group instead (excluded from wheel metadata),
 which the desktop app installs from source via
 ``uv sync --group desktop-native``.
@@ -36,7 +36,7 @@ def test_alp_rust_not_in_published_desktop_extra() -> None:
     desktop = _pyproject()["project"]["optional-dependencies"]["desktop"]
     assert not any("alp-rust" in dep for dep in desktop), (
         "alp-rust must not be in the published `desktop` extra — it is "
-        "not on PyPI, so it breaks `pip install alp[desktop]`."
+        "not on PyPI, so it breaks a wheel install of the `desktop` extra."
     )
 
 
