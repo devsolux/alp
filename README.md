@@ -31,9 +31,30 @@ latency and tokens next to accuracy, and a learning loop that improves from your
 - **Local inference first.** Ollama, vLLM, SGLang, llama.cpp, MLX, LM Studio, Exo, Nexa,
   Lemonade and Apple Foundation Models, with optional OpenAI, Anthropic and Google engines.
 - **Agents** for single-turn chat, ReAct, CodeAct, orchestration, deep research, scheduled
-  briefings and long-running monitoring.
-- **Tools, memory and skills.** Built-in tools, MCP servers, SQLite/BM25/vector memory, and
-  skills that follow the [agentskills.io](https://agentskills.io/specification) standard.
+  briefings and long-running monitoring. Guarded tools ask for your approval before they act.
+- **Teams.** A lead agent plans the work, hands parts of it to member agents and combines
+  their results into one answer. Members use only the tools you granted them, teams run on a
+  schedule if you want, and they import and export as TOML. See [Teams](docs/user-guide/teams.md).
+- **Skills** that follow the [agentskills.io](https://agentskills.io/specification) standard:
+  instructions (`SKILL.md`), tool pipelines (`skill.toml`) or both. Install them from the
+  Hermes Agent, OpenClaw or GitHub catalogs, write your own, choose the ones chat uses and
+  optimize them from your own traces. See [Skills](docs/user-guide/skills.md).
+- **MCP Server.** Add any [Model Context Protocol](https://modelcontextprotocol.io/) server,
+  a local program (stdio) or a URL (Streamable HTTP), on the MCP Server page or with
+  `alp add`, from tested templates or a directory search. Grant each server to the agents
+  that may use it, and keep its pinned package up to date. See
+  [External MCP Servers](docs/user-guide/mcp-external-servers.md).
+- **Connectors** that let agents read your own data, synced into a local index or read live.
+  See [Connectors](docs/user-guide/channels-and-connectors.md#connectors).
+  - **Google:** Gmail (OAuth or IMAP), Google Calendar, Drive, Docs, Sheets, Slides,
+    Contacts, Tasks and Chat.
+  - **Apple** (on a Mac, no account needed): Mail, Calendar, Contacts, Notes, Reminders,
+    Music, Health, iMessage and iCloud Drive.
+  - **Other services:** Outlook / Microsoft 365, Slack, Notion, Dropbox, GitHub
+    notifications, Obsidian / Markdown, Granola, WhatsApp, any IMAP mailbox, Spotify, Strava,
+    Oura Ring, Hacker News, RSS news and weather.
+- **Tools and memory.** Built-in tools for the web, files, code and more, with
+  SQLite/BM25/vector memory.
 - **Channels** for Slack, Discord, Telegram, WhatsApp, Signal, Matrix, email and more.
 - **Evaluations and benchmarks** that report energy, FLOPs, latency and tokens.
 - **Three ways in:** the `alp` CLI, a Python SDK, and a web UI that also ships as a desktop app

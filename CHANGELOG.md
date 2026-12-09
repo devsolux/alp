@@ -8,8 +8,205 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Stable desktop releases reach the update channel.** tauri-action writes `latest.json`
+  while the release is a draft, with API asset addresses; the channel accepts only the
+  release's public download links, so desktop-v1.0.0 published but `desktop-latest` was never
+  created. After publishing, the workflow now points the manifest at the download links
+  (`frontend/src-tauri/scripts/point-updater-manifest.mjs`).
+- **Edge desktop builds no longer race to create `desktop-edge`.** The workflow creates the
+  release once before the platform builds; the Windows x64 build of v1.0.0 lost that race with
+  "Published releases must have a valid tag".
+
+## [1.0.0] - 2026-12-09
+
+First release of ALP, a local-first AI agent framework: the Python package `alp`, a Rust core
+exposed to Python as `alp_rust` (PyO3), a FastAPI server, a React web UI and a Tauri 2 desktop
+app. The Python package, the `alp-rust` wheel, every Rust crate and the desktop app are 1.0.0.
+
 ### Added
 
+- **Runtimes:**
+  - Python 3.13 and 3.14 (`requires-python = ">=3.13,<3.15"`), managed with uv.
+  - Rust 1.100.1, edition 2024, pinned for every crate by one `rust-toolchain.toml` at the
+    repository root. The Cargo workspace uses resolver 3.
+  - Node.js 24 or newer with npm 11.21.3, for the web UI, the desktop build, the Claude Code
+    runner and the WhatsApp bridge.
+- **Token counts.** ALP counts input, output and total tokens and shows them shortened in the
+  interface language (`950`, `12.3K`, `4.6M`): in the System panel, the Dashboard,
+  `alp telemetry stats`, managed agents, evaluations, optimization, spec search and the hybrid
+  agents. ALP does not estimate prices.
+  - `GET /v1/usage` and the Usage Dashboard (`/dashboard`) report the session's local
+    inference from local telemetry: token counts, plus the estimated energy and FLOPs the same
+    tokens would take on GPT-6.2 Sol, Claude Fable 5.2 and Gemini 3.1 Pro.
+  - Managed agents budget in tokens with `config.max_total_tokens`, a whole number (`0` for
+    none; the API answers `422` to anything else). An agent over budget enters
+    `budget_exceeded`, and `AGENT_BUDGET_EXCEEDED` carries
+    `{agent_id, total_tokens, max_total_tokens}`.
+  - Evaluations report `total_tokens` per result and `total_tokens_per_query` in the summary,
+    and the optimizer can minimize `total_tokens`. Spec search caps the teacher's tokens with
+    `max_tokens_per_session` (default 1,000,000) and `max_total_tokens` (default 10,000,000).
+  - The hybrid agents report `cloud_prompt_tokens` and `cloud_completion_tokens`.
+    ToolOrchestra and SkillOrchestra route on a unitless cost tier (`local`, `cheap`,
+    `medium`, `premium`).
+- **App languages:** English, Turkish, German, French, Italian, Dutch, Russian and Arabic in
+  the web and desktop interface. ALP uses the first supported language in your device or browser
+  preferences and falls back to English. Choose a language during desktop setup or in Settings →
+  Appearance; ALP saves the choice locally and follows your device again when you select
+  Automatic. German and Turkish use informal singular address, and Arabic uses right-to-left
+  layout and navigation. Counts, numbers, download sizes and dates follow the chosen language,
+  and keyboard shortcuts work on layouts that type non-Latin letters, such as Russian and
+  Arabic. See [Using the app](docs/user-guide/app.md#language-appearance-and-accessibility).
+- **Dictation language:** the speech API uses the server's `[speech].language` setting when a
+  request names no language. An empty setting uses detection.
+- **App interface**, reviewed against Apple's Human Interface Guidelines and WCAG 2.2 AA. See
+  [Using the app](docs/user-guide/app.md) and the
+  [design system](docs/development/design-system.md).
+  - **Look:** quiet system neutrals, with the icon's cyan kept for primary actions, selection
+    and live activity.
+  - **Sidebar:** main sections at the top; the current model shows where it runs, Local or
+    Cloud, as the server reports it; chats are grouped by date (Today, Yesterday, Previous 7
+    Days…); Settings and Get Started sit at the bottom.
+  - **Chat:** a toolbar with the chat's title; a composer with Deep Research, dictation and send
+    in one place, where you can keep typing while an answer streams; each answer's actions and
+    how it was made on one line; **Jump to Latest** after you scroll up.
+  - **Model picker:** tabs; each model shows where it runs; cloud models say that messages go
+    to their provider; downloaded models can be deleted from here, after a confirmation.
+  - **Settings** is grouped like macOS System Settings: Appearance, Connection, Models, Model
+    Defaults, API Keys, Memory, Voice, Keyboard Shortcuts, Data, Updates and About. Every field
+    has a label, and the theme picker works with the arrow keys. Updates and the inference
+    source appear only in the desktop app. Memory shows the values the server uses and where
+    to change them in `config.toml` ([Memory](docs/user-guide/memory.md#settings-in-the-app)).
+  - **Settings → About:** a card with the app icon, the version, a short description and links
+    to the repository and the changelog. In the desktop app the links open in the system
+    browser.
+  - **Agents, Data Sources and first-run setup** use the same controls and colours as the rest
+    of the app. Tabs, menus and the New Agent dialog work from the keyboard.
+  - **Undo** after deleting a chat. Notifications appear at the top of the window, clear of
+    the message field.
+  - **Confirmations** before irreversible actions: deleting an agent; removing a messaging
+    channel's saved credentials; disconnecting a data source, which deletes what ALP indexed
+    from it (when Gmail is connected both with an app password and with Google OAuth,
+    disconnecting one keeps the mail, and the confirmation says so); deleting all
+    conversations, or importing conversations over existing ones; removing a cloud API key.
+  - **Keyboard shortcuts:** ⌘, opens Settings; ⇧⌘O starts a new chat (⌘N too in the desktop
+    app); ⌘. or Esc stops an answer. Shortcuts show ⌘ on macOS and Ctrl elsewhere.
+  - **Accessibility:** a visible focus ring on every control; labels on icon-only buttons;
+    screen readers hear when an answer starts and ends, and hear errors and progress; a hidden
+    sidebar leaves the tab order; status is never shown by colour alone; the energy chart has a
+    caption and a text summary; the app follows Reduce Motion, Increase Contrast and
+    forced-colours modes.
+- **App icon:** a cyan "A" with an agent node on a dark tile, used for the desktop bundles
+  (macOS, Windows, Linux), the PWA icons (with a maskable icon for Android home screens), the
+  favicon and Apple touch icon, the docs site, Settings → About and the first-run setup screen.
+  On macOS the menu bar shows a template glyph that follows light and dark mode.
+- **Desktop first-run setup** offers three sources, each with its own step. See
+  [Using the app](docs/user-guide/app.md#first-run-setup-in-the-desktop-app).
+  - **Local Ollama:** the app looks for Ollama before anything starts, including the
+    `Ollama.app` bundle on macOS. When Ollama is missing, the card and the consent step say so
+    and link to [ollama.com/download](https://ollama.com/download), and **Check Again** looks
+    once more after you install it. You choose the model: the one recommended for this
+    computer's memory, a chat model Ollama has already downloaded, another Qwen model with its
+    download size, or any name from ollama.com. Setup preselects a downloaded model when there
+    is one, so nothing new downloads unless you pick it.
+  - **OpenAI-compatible server:** LM Studio, vLLM, SGLang, llama.cpp or MLX. Each type shows
+    what it is, the command that starts it and a link to get it, and fills in its usual
+    address. With the model left blank, **Find Models** lists the server's models. **Check and
+    Connect** asks the server for `/v1/models` and saves nothing until it answers; it reports a
+    server that is down, a rejected API key, an address that isn't an OpenAI-compatible server,
+    and a model the server doesn't list. The vLLM default is port 8001, because ALP uses 8000.
+  - **Cloud provider:** Anthropic, OpenAI, Google Gemini, OpenRouter, DeepSeek, MiniMax and
+    Atlas Cloud, each with a link to its API key page. **Verify Key** checks the key with the
+    provider and loads its current chat models, ALP's suggestions first; a saved key can be
+    kept. You pick a model or type any ID, and **Continue** saves the key to the keychain. ALP
+    then starts with `--engine cloud` and no Ollama.
+- **Settings → Models → Inference source** switches the desktop app between local and cloud
+  providers and models.
+- **Model lists:** wherever you choose a model, ALP asks the source for its models and falls
+  back to its built-in list, and **Other model…** (or a model ID field) takes any ID. See
+  [Using the app](docs/user-guide/app.md) and [Privacy](docs/telemetry.md) for when each list
+  is fetched.
+  - Desktop setup and Settings list Ollama's downloaded chat models, an OpenAI-compatible
+    server's `/v1/models` (**Find Models**, **Load Models**) and a cloud provider's model list,
+    fetched with the key once it checks out. Lists leave out embedding, image, audio, speech
+    and moderation models, keep at most 1,000 entries and read at most 4 MiB. The key goes only
+    to the provider's fixed HTTPS host, with no redirects; OpenRouter's list is public and gets
+    no key.
+  - `GET /v1/cloud/models` returns each cloud provider's models: `live` from the provider when
+    the server has its key, `builtin` otherwise. Answers are cached for 10 minutes per key;
+    `?refresh=true` asks again after 30 seconds. The model picker's Cloud tab uses it for all
+    seven providers, shows the first eight models with a search for the rest, and has a field
+    for any cloud model ID.
+  - The desktop overlay lists your local models and each configured provider's models from
+    the server.
+- **`GET /v1/models` says where each model runs:** every entry has a `location` field,
+  `"local"` or `"cloud"`, taken from the engine that serves it. Ollama and ALP's other local
+  engines are `local`; LiteLLM is `cloud`; NVIDIA NIM is `local` when `NIM_HOST` is a loopback
+  or private-network address and `cloud` otherwise, including the default
+  `integrate.api.nvidia.com`. The app labels models from this field. See the
+  [API server reference](docs/deployment/api-server.md#get-v1models).
+- **`POST /v1/models/load`** loads a model on the Ollama host the server uses, and skips every
+  other engine. The model picker calls it when you choose a model. See the
+  [API server reference](docs/deployment/api-server.md#post-v1modelsload).
+- **Cloud providers:** the `cloud` engine and the cloud router reach Anthropic, OpenAI (and
+  Codex), Google Gemini, OpenRouter (including `openrouter/auto`), DeepSeek
+  (`DEEPSEEK_API_KEY`), MiniMax and Atlas Cloud; any one of their keys enables cloud models in
+  `alp serve`. First-run defaults are `claude-sonnet-5-5`, `gpt-6.2-sol`, `gemini-4-hydrogen`,
+  `deepseek-flash`, `MiniMax-M4` and `openrouter/anthropic/claude-sonnet-5.5`; the eval,
+  optimize and recipe judge is `gpt-6.1-terra`. Model names with a `:` are Ollama tags and stay
+  local, and MiniMax names match case-insensitively. The full list is in
+  [Intelligence](docs/architecture/intelligence.md).
+- **Local models:** eight Qwen 3.5, 3.6, 3.8 and Qwen 4 Ollama models, the same in the desktop
+  app, `alp init`, the installer, the model catalog (Python and Rust) and the Download tab.
+  `alp init` picks by usable memory, from `qwen3.5:0.8b` (1.3 GB) to `qwen3.5:122b` (81 GB),
+  and steps down to a model the chosen engine can load, so MLX, llama.cpp and vLLM never get an
+  Ollama-only tag. The desktop app picks the second-largest model that fits. See
+  [Installation](docs/getting-started/installation.md).
+- **Privacy:**
+  - No usage analytics. No event, installation ID or usage figure about how ALP is used is
+    sent anywhere, by the installer, the CLI, the server, the web UI or the desktop app.
+  - Local telemetry (`[telemetry]`) is off by default. When on, it writes to
+    `~/.alp/telemetry.db` and nothing leaves the machine.
+  - [Privacy](docs/telemetry.md) lists every outgoing connection and how to turn it off.
+- **Configuration and data:**
+  - Configuration is the `ALPConfig` dataclass tree, read from `~/.alp/config.toml`.
+    `load_config` logs every unknown section and key; `alp init --full` writes a complete
+    reference config.
+  - The SQLite stores (knowledge, traces, audit, telemetry, optimization, digest, agents,
+    scheduler, sessions and spec-search sessions) version their schema in `PRAGMA user_version`
+    and apply the steps a file is missing in one transaction. A store refuses a database
+    written by a newer release with a `SchemaVersionError` that names the file.
+- **Desktop app:** bundle identifier `com.devsolux.alp`. The Linux `.deb`, `.rpm` and
+  AppImage are built on Ubuntu 24.04 and need glibc 2.39 (Ubuntu 24.04, Debian 13, Fedora 40,
+  RHEL 10 or later).
+- **Deployment:** the launchd plists in `deploy/launchd/` are `com.devsolux.alp` (the server)
+  and `com.devsolux.alp.ci-audit` (the weekly audit). On macOS, `alp gateway start --install`
+  installs `com.devsolux.alp.gateway`, which logs to
+  `~/Library/Logs/com.devsolux.alp.gateway.log`, the file `alp gateway logs` names.
+- **Command line:** `alp` shows a one-line notice when the repository has a newer stable
+  release tag, never a pre-release. `ALP_NO_UPDATE_CHECK=1`, `CI=true` or `[updates] auto_update = false` turn it
+  off.
+- **Development:**
+  - `./dev.sh` wraps setup, the dev servers, builds, checks and docs; `./dev.sh doctor` checks
+    the tools and the checkout without changing anything.
+  - The Makefile is the CI. `make ci` (lint, tests, Rust, frontend, installer bats, docs) runs
+    as the pre-push hook, `make lint` and gitleaks as the pre-commit hook. `make security`
+    (gitleaks, trivy, bandit, semgrep) and `make audit` run on demand; `make check` runs
+    `make ci`, then `make security`. `make versions` fails unless every manifest names the same
+    release.
+  - Git and GitHub targets for `devsolux/alp`, with `main` as the only branch:
+    `make github-bootstrap` (a public repository by default), `make github-public`,
+    `make github-push` (a Conventional Commits subject, `make check`, never a forced push),
+    `make github-pull`, `make github-release` (`v<version>`) and `make github-release-desktop`
+    (`desktop-v<version>`). Release targets tag only a clean, pushed `main` and never move a
+    tag.
+  - GitHub Actions runs release workflows only (`v*` and `desktop-v*` tags, or a manual
+    dispatch), with read-only default permissions, job-level write scopes, full-SHA action pins
+    and concurrency groups.
+  - `AGENTS.md` holds the rules for AI coding agents and contributors; `CLAUDE.md` imports it.
+    `.claude/skills/` and `.claude/agents/` hold the Claude Code project skills and subagents,
+    adapted from the MIT-licensed Agents Skills collection.
 - `make docs-wiki` exports the documentation, sidebar and screenshots as a GitHub Wiki archive.
 - **Several model sources at once in Settings → Models.** ALP already runs every engine it
   discovers and the cloud engine side by side; Settings now shows them that way:
@@ -743,14 +940,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
-- **Stable desktop releases reach the update channel.** tauri-action writes `latest.json`
-  while the release is a draft, with API asset addresses; the channel accepts only the
-  release's public download links, so desktop-v1.0.0 published but `desktop-latest` was never
-  created. After publishing, the workflow now points the manifest at the download links
-  (`frontend/src-tauri/scripts/point-updater-manifest.mjs`).
-- **Edge desktop builds no longer race to create `desktop-edge`.** The workflow creates the
-  release once before the platform builds; the Windows x64 build of v1.0.0 lost that race with
-  "Published releases must have a valid tag".
 - The desktop installation guide now reflects first-run setup and how the app starts ALP.
 - The empty chat's greeting follows the time of day: "Good morning" from 5:00, "Good
   afternoon" from 12:00 and "Good evening" from 18:00 until 5:00. It said "Good morning"
@@ -950,251 +1139,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Security
 
-- The desktop webview gets one new permission, `allow-save-text-file`, for the
-  `save_text_file` command. The webview passes only a file name and the text: the person
-  picks the folder in the native Save dialog, which also asks before replacing a file, and
-  cancelling writes nothing. The command refuses a name with a path, a leading dot, control,
-  reserved or bidirectional characters, more than 120 characters or an extension other than
-  `.toml`, and text over 1 MiB. The webview still has no file system permission and no Save
-  dialog of its own.
-- **An API key can't approve.** Approving a guarded call takes an operator session, and a
-  run's request can be decided only by the operator who started the run. The launcher's
-  `ALP_OPERATOR_TOKEN` must be at least 24 characters and is removed from the server's
-  environment once read, so no shell tool or MCP server inherits it. After 10 wrong
-  credentials in a minute, exchanges are refused until the minute has passed.
-- Approvals are bound to the call's argument digest and the tool's revision (its name,
-  description, parameters, capabilities and server), and the capability policy, effect and
-  grant are checked again after the decision. An approved request is claimed once,
-  atomically, before it runs. ALP stores a redacted preview of the arguments and their
-  digest, never the arguments, and the audit log holds neither.
-- MCP tool calls count as writes and ask first whatever the server's `readOnlyHint` says.
-- Control tools are offered only on a loopback-bound server, to runs an operator session
-  started, and never to a run another run started. Called anywhere else, they refuse with
-  `control_disabled`.
-- The desktop app sends its operator credential only to its own server: when the web UI's
-  API base has the same scheme, host and port as the server the app started. Pointed at
-  another server, even another port on this computer, the app doesn't sign in on its own.
-- **Breaking:** the install check for dangerous skill capabilities looked for
-  `shell:execute`, `network:listen` and `filesystem:write`, labels no ALP tool uses, so a
-  skill asking for `code:execute` or `file:write` installed without confirmation. Installing
-  an unreviewed skill that asks for `code:execute`, `file:write` or `system:admin` now needs
-  `--yes-dangerous`, and a skill that names a capability ALP doesn't define is refused.
-  Upgrade: change `required_capabilities` in your own skills to ALP's labels (see
-  [Skills](docs/user-guide/skills.md#capability-enforcement)).
-- The desktop webview may now save five more fixed keychain entries, the optional keys of the
-  OpenAI-compatible servers: `LMSTUDIO_API_KEY`, `VLLM_API_KEY`, `SGLANG_API_KEY`,
-  `LLAMACPP_API_KEY` and `MLX_API_KEY`. `set_server_host` accepts only those five engines and
-  an `http`/`https` address without credentials, query or fragment. No capability or CSP
-  changed.
-- The desktop webview may also save three speech keys in the keychain: `DEEPGRAM_API_KEY`,
-  `CARTESIA_API_KEY` and `ELEVENLABS_API_KEY`. Like the others, they are fixed names the shell
-  checks, and the webview can't read them back. No capability or CSP changed.
-- MCP server tokens, environment values and URL query strings (which often carry API keys)
-  set in the UI are stored owner-only in `~/.alp/mcp-secrets.json`, referenced from
-  `agents.db`, and never returned by the API, logged, traced or shown to a model. Server URLs
-  are listed with query values masked (`?api_key=***`), and config-file servers with origin
-  and program name only.
-- On a network-reachable `alp serve` the MCP Server page can't start programs or reach
-  private, loopback, link-local or metadata addresses (`[tools.mcp] management`).
-- Desktop app commands are deny-by-default. `build.rs` declares every command to Tauri's ACL,
-  and the `default` capability (window `main`) grants each one by name (`allow-<command>`),
-  so a window or webview without that capability can call none of them. Before, any local
-  webview could call every command. The new `operator_bootstrap` command is granted to `main`
-  only and checks the caller's label in Rust too. It returns the operator credential only
-  while the server the app started is running and ready, and `null` when the app is attached
-  to a server it didn't start. No CSP changed.
-
-## [1.0.0] - 2026-12-04
-
-First release of ALP, a local-first AI agent framework: the Python package `alp`, a Rust core
-exposed to Python as `alp_rust` (PyO3), a FastAPI server, a React web UI and a Tauri 2 desktop
-app. The Python package, the `alp-rust` wheel, every Rust crate and the desktop app are 1.0.0.
-
-### Added
-
-- **Runtimes:**
-  - Python 3.13 and 3.14 (`requires-python = ">=3.13,<3.15"`), managed with uv.
-  - Rust 1.100.1, edition 2024, pinned for every crate by one `rust-toolchain.toml` at the
-    repository root. The Cargo workspace uses resolver 3.
-  - Node.js 24 or newer with npm 11.21.3, for the web UI, the desktop build, the Claude Code
-    runner and the WhatsApp bridge.
-- **Token counts.** ALP counts input, output and total tokens and shows them shortened in the
-  interface language (`950`, `12.3K`, `4.6M`): in the System panel, the Dashboard,
-  `alp telemetry stats`, managed agents, evaluations, optimization, spec search and the hybrid
-  agents. ALP does not estimate prices.
-  - `GET /v1/usage` and the Usage Dashboard (`/dashboard`) report the session's local
-    inference from local telemetry: token counts, plus the estimated energy and FLOPs the same
-    tokens would take on GPT-6.2 Sol, Claude Fable 5.2 and Gemini 3.1 Pro.
-  - Managed agents budget in tokens with `config.max_total_tokens`, a whole number (`0` for
-    none; the API answers `422` to anything else). An agent over budget enters
-    `budget_exceeded`, and `AGENT_BUDGET_EXCEEDED` carries
-    `{agent_id, total_tokens, max_total_tokens}`.
-  - Evaluations report `total_tokens` per result and `total_tokens_per_query` in the summary,
-    and the optimizer can minimize `total_tokens`. Spec search caps the teacher's tokens with
-    `max_tokens_per_session` (default 1,000,000) and `max_total_tokens` (default 10,000,000).
-  - The hybrid agents report `cloud_prompt_tokens` and `cloud_completion_tokens`.
-    ToolOrchestra and SkillOrchestra route on a unitless cost tier (`local`, `cheap`,
-    `medium`, `premium`).
-- **App languages:** English, Turkish, German, French, Italian, Dutch, Russian and Arabic in
-  the web and desktop interface. ALP uses the first supported language in your device or browser
-  preferences and falls back to English. Choose a language during desktop setup or in Settings →
-  Appearance; ALP saves the choice locally and follows your device again when you select
-  Automatic. German and Turkish use informal singular address, and Arabic uses right-to-left
-  layout and navigation. Counts, numbers, download sizes and dates follow the chosen language,
-  and keyboard shortcuts work on layouts that type non-Latin letters, such as Russian and
-  Arabic. See [Using the app](docs/user-guide/app.md#language-appearance-and-accessibility).
-- **Dictation language:** the speech API uses the server's `[speech].language` setting when a
-  request names no language. An empty setting uses detection.
-- **App interface**, reviewed against Apple's Human Interface Guidelines and WCAG 2.2 AA. See
-  [Using the app](docs/user-guide/app.md) and the
-  [design system](docs/development/design-system.md).
-  - **Look:** quiet system neutrals, with the icon's cyan kept for primary actions, selection
-    and live activity.
-  - **Sidebar:** main sections at the top; the current model shows where it runs, Local or
-    Cloud, as the server reports it; chats are grouped by date (Today, Yesterday, Previous 7
-    Days…); Settings and Get Started sit at the bottom.
-  - **Chat:** a toolbar with the chat's title; a composer with Deep Research, dictation and send
-    in one place, where you can keep typing while an answer streams; each answer's actions and
-    how it was made on one line; **Jump to Latest** after you scroll up.
-  - **Model picker:** tabs; each model shows where it runs; cloud models say that messages go
-    to their provider; downloaded models can be deleted from here, after a confirmation.
-  - **Settings** is grouped like macOS System Settings: Appearance, Connection, Models, Model
-    Defaults, API Keys, Memory, Voice, Keyboard Shortcuts, Data, Updates and About. Every field
-    has a label, and the theme picker works with the arrow keys. Updates and the inference
-    source appear only in the desktop app. Memory shows the values the server uses and where
-    to change them in `config.toml` ([Memory](docs/user-guide/memory.md#settings-in-the-app)).
-  - **Settings → About:** a card with the app icon, the version, a short description and links
-    to the repository and the changelog. In the desktop app the links open in the system
-    browser.
-  - **Agents, Data Sources and first-run setup** use the same controls and colours as the rest
-    of the app. Tabs, menus and the New Agent dialog work from the keyboard.
-  - **Undo** after deleting a chat. Notifications appear at the top of the window, clear of
-    the message field.
-  - **Confirmations** before irreversible actions: deleting an agent; removing a messaging
-    channel's saved credentials; disconnecting a data source, which deletes what ALP indexed
-    from it (when Gmail is connected both with an app password and with Google OAuth,
-    disconnecting one keeps the mail, and the confirmation says so); deleting all
-    conversations, or importing conversations over existing ones; removing a cloud API key.
-  - **Keyboard shortcuts:** ⌘, opens Settings; ⇧⌘O starts a new chat (⌘N too in the desktop
-    app); ⌘. or Esc stops an answer. Shortcuts show ⌘ on macOS and Ctrl elsewhere.
-  - **Accessibility:** a visible focus ring on every control; labels on icon-only buttons;
-    screen readers hear when an answer starts and ends, and hear errors and progress; a hidden
-    sidebar leaves the tab order; status is never shown by colour alone; the energy chart has a
-    caption and a text summary; the app follows Reduce Motion, Increase Contrast and
-    forced-colours modes.
-- **App icon:** a cyan "A" with an agent node on a dark tile, used for the desktop bundles
-  (macOS, Windows, Linux), the PWA icons (with a maskable icon for Android home screens), the
-  favicon and Apple touch icon, the docs site, Settings → About and the first-run setup screen.
-  On macOS the menu bar shows a template glyph that follows light and dark mode.
-- **Desktop first-run setup** offers three sources, each with its own step. See
-  [Using the app](docs/user-guide/app.md#first-run-setup-in-the-desktop-app).
-  - **Local Ollama:** the app looks for Ollama before anything starts, including the
-    `Ollama.app` bundle on macOS. When Ollama is missing, the card and the consent step say so
-    and link to [ollama.com/download](https://ollama.com/download), and **Check Again** looks
-    once more after you install it. You choose the model: the one recommended for this
-    computer's memory, a chat model Ollama has already downloaded, another Qwen model with its
-    download size, or any name from ollama.com. Setup preselects a downloaded model when there
-    is one, so nothing new downloads unless you pick it.
-  - **OpenAI-compatible server:** LM Studio, vLLM, SGLang, llama.cpp or MLX. Each type shows
-    what it is, the command that starts it and a link to get it, and fills in its usual
-    address. With the model left blank, **Find Models** lists the server's models. **Check and
-    Connect** asks the server for `/v1/models` and saves nothing until it answers; it reports a
-    server that is down, a rejected API key, an address that isn't an OpenAI-compatible server,
-    and a model the server doesn't list. The vLLM default is port 8001, because ALP uses 8000.
-  - **Cloud provider:** Anthropic, OpenAI, Google Gemini, OpenRouter, DeepSeek, MiniMax and
-    Atlas Cloud, each with a link to its API key page. **Verify Key** checks the key with the
-    provider and loads its current chat models, ALP's suggestions first; a saved key can be
-    kept. You pick a model or type any ID, and **Continue** saves the key to the keychain. ALP
-    then starts with `--engine cloud` and no Ollama.
-- **Settings → Models → Inference source** switches the desktop app between local and cloud
-  providers and models.
-- **Model lists:** wherever you choose a model, ALP asks the source for its models and falls
-  back to its built-in list, and **Other model…** (or a model ID field) takes any ID. See
-  [Using the app](docs/user-guide/app.md) and [Privacy](docs/telemetry.md) for when each list
-  is fetched.
-  - Desktop setup and Settings list Ollama's downloaded chat models, an OpenAI-compatible
-    server's `/v1/models` (**Find Models**, **Load Models**) and a cloud provider's model list,
-    fetched with the key once it checks out. Lists leave out embedding, image, audio, speech
-    and moderation models, keep at most 1,000 entries and read at most 4 MiB. The key goes only
-    to the provider's fixed HTTPS host, with no redirects; OpenRouter's list is public and gets
-    no key.
-  - `GET /v1/cloud/models` returns each cloud provider's models: `live` from the provider when
-    the server has its key, `builtin` otherwise. Answers are cached for 10 minutes per key;
-    `?refresh=true` asks again after 30 seconds. The model picker's Cloud tab uses it for all
-    seven providers, shows the first eight models with a search for the rest, and has a field
-    for any cloud model ID.
-  - The desktop overlay lists your local models and each configured provider's models from
-    the server.
-- **`GET /v1/models` says where each model runs:** every entry has a `location` field,
-  `"local"` or `"cloud"`, taken from the engine that serves it. Ollama and ALP's other local
-  engines are `local`; LiteLLM is `cloud`; NVIDIA NIM is `local` when `NIM_HOST` is a loopback
-  or private-network address and `cloud` otherwise, including the default
-  `integrate.api.nvidia.com`. The app labels models from this field. See the
-  [API server reference](docs/deployment/api-server.md#get-v1models).
-- **`POST /v1/models/load`** loads a model on the Ollama host the server uses, and skips every
-  other engine. The model picker calls it when you choose a model. See the
-  [API server reference](docs/deployment/api-server.md#post-v1modelsload).
-- **Cloud providers:** the `cloud` engine and the cloud router reach Anthropic, OpenAI (and
-  Codex), Google Gemini, OpenRouter (including `openrouter/auto`), DeepSeek
-  (`DEEPSEEK_API_KEY`), MiniMax and Atlas Cloud; any one of their keys enables cloud models in
-  `alp serve`. First-run defaults are `claude-sonnet-5-5`, `gpt-6.2-sol`, `gemini-4-hydrogen`,
-  `deepseek-flash`, `MiniMax-M4` and `openrouter/anthropic/claude-sonnet-5.5`; the eval,
-  optimize and recipe judge is `gpt-6.1-terra`. Model names with a `:` are Ollama tags and stay
-  local, and MiniMax names match case-insensitively. The full list is in
-  [Intelligence](docs/architecture/intelligence.md).
-- **Local models:** eight Qwen 3.5, 3.6, 3.8 and Qwen 4 Ollama models, the same in the desktop
-  app, `alp init`, the installer, the model catalog (Python and Rust) and the Download tab.
-  `alp init` picks by usable memory, from `qwen3.5:0.8b` (1.3 GB) to `qwen3.5:122b` (81 GB),
-  and steps down to a model the chosen engine can load, so MLX, llama.cpp and vLLM never get an
-  Ollama-only tag. The desktop app picks the second-largest model that fits. See
-  [Installation](docs/getting-started/installation.md).
-- **Privacy:**
-  - No usage analytics. No event, installation ID or usage figure about how ALP is used is
-    sent anywhere, by the installer, the CLI, the server, the web UI or the desktop app.
-  - Local telemetry (`[telemetry]`) is off by default. When on, it writes to
-    `~/.alp/telemetry.db` and nothing leaves the machine.
-  - [Privacy](docs/telemetry.md) lists every outgoing connection and how to turn it off.
-- **Configuration and data:**
-  - Configuration is the `ALPConfig` dataclass tree, read from `~/.alp/config.toml`.
-    `load_config` logs every unknown section and key; `alp init --full` writes a complete
-    reference config.
-  - The SQLite stores (knowledge, traces, audit, telemetry, optimization, digest, agents,
-    scheduler, sessions and spec-search sessions) version their schema in `PRAGMA user_version`
-    and apply the steps a file is missing in one transaction. A store refuses a database
-    written by a newer release with a `SchemaVersionError` that names the file.
-- **Desktop app:** bundle identifier `com.devsolux.alp`. The Linux `.deb`, `.rpm` and
-  AppImage are built on Ubuntu 24.04 and need glibc 2.39 (Ubuntu 24.04, Debian 13, Fedora 40,
-  RHEL 10 or later).
-- **Deployment:** the launchd plists in `deploy/launchd/` are `com.devsolux.alp` (the server)
-  and `com.devsolux.alp.ci-audit` (the weekly audit). On macOS, `alp gateway start --install`
-  installs `com.devsolux.alp.gateway`, which logs to
-  `~/Library/Logs/com.devsolux.alp.gateway.log`, the file `alp gateway logs` names.
-- **Command line:** `alp` shows a one-line notice when the repository has a newer stable
-  release tag, never a pre-release. `ALP_NO_UPDATE_CHECK=1`, `CI=true` or `[updates] auto_update = false` turn it
-  off.
-- **Development:**
-  - `./dev.sh` wraps setup, the dev servers, builds, checks and docs; `./dev.sh doctor` checks
-    the tools and the checkout without changing anything.
-  - The Makefile is the CI. `make ci` (lint, tests, Rust, frontend, installer bats, docs) runs
-    as the pre-push hook, `make lint` and gitleaks as the pre-commit hook. `make security`
-    (gitleaks, trivy, bandit, semgrep) and `make audit` run on demand; `make check` runs
-    `make ci`, then `make security`. `make versions` fails unless every manifest names the same
-    release.
-  - Git and GitHub targets for `devsolux/alp`, with `main` as the only branch:
-    `make github-bootstrap` (a public repository by default), `make github-public`,
-    `make github-push` (a Conventional Commits subject, `make check`, never a forced push),
-    `make github-pull`, `make github-release` (`v<version>`) and `make github-release-desktop`
-    (`desktop-v<version>`). Release targets tag only a clean, pushed `main` and never move a
-    tag.
-  - GitHub Actions runs release workflows only (`v*` and `desktop-v*` tags, or a manual
-    dispatch), with read-only default permissions, job-level write scopes, full-SHA action pins
-    and concurrency groups.
-  - `AGENTS.md` holds the rules for AI coding agents and contributors; `CLAUDE.md` imports it.
-    `.claude/skills/` and `.claude/agents/` hold the Claude Code project skills and subagents,
-    adapted from the MIT-licensed Agents Skills collection.
-
-### Security
-
 - Server:
   - Without an API key, the server answers only requests addressed to `localhost`, a
     `*.localhost` name or a loopback IP (`400 Invalid Host header`), and refuses requests and
@@ -1276,3 +1220,56 @@ app. The Python package, the `alp-rust` wheel, every Rust crate and the desktop 
   - A stable release without `TAURI_SIGNING_PRIVATE_KEY` stops before the build.
   - The release jobs have time limits, and the Rust toolchain comes from `rust-toolchain.toml`
     through the runner's rustup.
+- The desktop webview gets one new permission, `allow-save-text-file`, for the
+  `save_text_file` command. The webview passes only a file name and the text: the person
+  picks the folder in the native Save dialog, which also asks before replacing a file, and
+  cancelling writes nothing. The command refuses a name with a path, a leading dot, control,
+  reserved or bidirectional characters, more than 120 characters or an extension other than
+  `.toml`, and text over 1 MiB. The webview still has no file system permission and no Save
+  dialog of its own.
+- **An API key can't approve.** Approving a guarded call takes an operator session, and a
+  run's request can be decided only by the operator who started the run. The launcher's
+  `ALP_OPERATOR_TOKEN` must be at least 24 characters and is removed from the server's
+  environment once read, so no shell tool or MCP server inherits it. After 10 wrong
+  credentials in a minute, exchanges are refused until the minute has passed.
+- Approvals are bound to the call's argument digest and the tool's revision (its name,
+  description, parameters, capabilities and server), and the capability policy, effect and
+  grant are checked again after the decision. An approved request is claimed once,
+  atomically, before it runs. ALP stores a redacted preview of the arguments and their
+  digest, never the arguments, and the audit log holds neither.
+- MCP tool calls count as writes and ask first whatever the server's `readOnlyHint` says.
+- Control tools are offered only on a loopback-bound server, to runs an operator session
+  started, and never to a run another run started. Called anywhere else, they refuse with
+  `control_disabled`.
+- The desktop app sends its operator credential only to its own server: when the web UI's
+  API base has the same scheme, host and port as the server the app started. Pointed at
+  another server, even another port on this computer, the app doesn't sign in on its own.
+- **Breaking:** the install check for dangerous skill capabilities looked for
+  `shell:execute`, `network:listen` and `filesystem:write`, labels no ALP tool uses, so a
+  skill asking for `code:execute` or `file:write` installed without confirmation. Installing
+  an unreviewed skill that asks for `code:execute`, `file:write` or `system:admin` now needs
+  `--yes-dangerous`, and a skill that names a capability ALP doesn't define is refused.
+  Upgrade: change `required_capabilities` in your own skills to ALP's labels (see
+  [Skills](docs/user-guide/skills.md#capability-enforcement)).
+- The desktop webview may now save five more fixed keychain entries, the optional keys of the
+  OpenAI-compatible servers: `LMSTUDIO_API_KEY`, `VLLM_API_KEY`, `SGLANG_API_KEY`,
+  `LLAMACPP_API_KEY` and `MLX_API_KEY`. `set_server_host` accepts only those five engines and
+  an `http`/`https` address without credentials, query or fragment. No capability or CSP
+  changed.
+- The desktop webview may also save three speech keys in the keychain: `DEEPGRAM_API_KEY`,
+  `CARTESIA_API_KEY` and `ELEVENLABS_API_KEY`. Like the others, they are fixed names the shell
+  checks, and the webview can't read them back. No capability or CSP changed.
+- MCP server tokens, environment values and URL query strings (which often carry API keys)
+  set in the UI are stored owner-only in `~/.alp/mcp-secrets.json`, referenced from
+  `agents.db`, and never returned by the API, logged, traced or shown to a model. Server URLs
+  are listed with query values masked (`?api_key=***`), and config-file servers with origin
+  and program name only.
+- On a network-reachable `alp serve` the MCP Server page can't start programs or reach
+  private, loopback, link-local or metadata addresses (`[tools.mcp] management`).
+- Desktop app commands are deny-by-default. `build.rs` declares every command to Tauri's ACL,
+  and the `default` capability (window `main`) grants each one by name (`allow-<command>`),
+  so a window or webview without that capability can call none of them. Before, any local
+  webview could call every command. The new `operator_bootstrap` command is granted to `main`
+  only and checks the caller's label in Rust too. It returns the operator credential only
+  while the server the app started is running and ready, and `null` when the app is attached
+  to a server it didn't start. No CSP changed.
