@@ -41,7 +41,7 @@ endif
 PY_EXTRAS   := --extra dev --extra framework-comparison --extra server --extra inference-cloud
 TEST_MARKS  := not live and not cloud and not hub
 COV_MIN     := 60
-# Interpreter for the stdlib-only audit scripts (never the project venv).
+# Interpreter for stdlib-only maintenance scripts (never the project venv).
 PY_TOOL     := uv run --no-project --python 3.13 python
 
 BANDIT_VERSION     := 1.9.4
@@ -85,7 +85,7 @@ GUARD_STAGED_SECRETS = \
 	fi
 
 .PHONY: help setup build format hooks \
-        check ci lint workflows versions test test-py314 rust frontend bash-test docs desktop-check \
+        check ci lint workflows versions test test-py314 rust frontend bash-test docs docs-wiki desktop-check \
         security secrets trivy trivy-image bandit semgrep \
         audit audit-python audit-rust audit-npm \
         ci-full docker-validate docker-validate-gpu installer-matrix \
@@ -182,6 +182,9 @@ bash-test: ## Installer bats tests (in Docker by default; BATS_MODE=local to use
 
 docs: ## Build the MkDocs site
 	uv run --extra docs mkdocs build
+
+docs-wiki: ## Export GitHub Wiki pages to dist/alp-wiki.zip
+	$(PY_TOOL) scripts/export_wiki.py dist/alp-wiki.zip
 
 desktop-check: ## Tauri desktop crate: type-check and cargo test (native macOS)
 	cd frontend && npm ci && npx tsc --noEmit

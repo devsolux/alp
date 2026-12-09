@@ -147,7 +147,12 @@ nav:
   - Home: index.md
   - Getting Started:
       - Installation: getting-started/installation.md
+      - Downloads: downloads.md
+      - Installer Reference: getting-started/install.md
       - macOS Guide: getting-started/macos.md
+      - Linux Guide: getting-started/linux.md
+      - Windows Guide: getting-started/windows-native.md
+      - WSL2 Guide: getting-started/wsl2.md
       - Quick Start: getting-started/quickstart.md
       - Code Snippets: getting-started/snippets.md
       - Configuration: getting-started/configuration.md
@@ -166,6 +171,14 @@ nav:
       - Scheduled Personal Ops: tutorials/scheduled-ops.md
       - Messaging Hub: tutorials/messaging-hub.md
       - Code Companion: tutorials/code-companion.md
+      - Skills Workflow: tutorials/skills-workflow.md
+  - Deployment:
+      - Overview: deployment/index.md
+      - API Server: deployment/api-server.md
+      - Docker: deployment/docker.md
+      - systemd: deployment/systemd.md
+      - launchd: deployment/launchd.md
+      - Render: deployment/render.md
   - Architecture:
       - Overview: architecture/overview.md
       - Intelligence: architecture/intelligence.md
@@ -193,6 +206,7 @@ nav:
       - Teams: user-guide/teams.md
       - Channels & Connectors: user-guide/channels-and-connectors.md
       - Tools: user-guide/tools.md
+      - Skills: user-guide/skills.md
       - Memory: user-guide/memory.md
       - External MCP Servers: user-guide/mcp-external-servers.md
       - Scheduler: user-guide/scheduler.md

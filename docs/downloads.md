@@ -5,21 +5,15 @@ description: Download the ALP desktop app, browser app, CLI, or Python SDK
 
 # Downloads
 
-ALP runs entirely on your hardware. Choose the interface that fits your workflow.
+ALP runs locally by default. Choose the interface that fits your workflow.
 
 ---
 
 ## Desktop App
 
-The desktop app is a native window for the ALP chat UI. All inference and backend
-processing happens on your local machine — the app connects to the backend you start locally.
-
-!!! info "Backend required"
-    Start the backend before opening the desktop app. The quickstart script handles everything:
-    ```bash
-    git clone https://github.com/devsolux/alp.git && cd alp
-    ./scripts/quickstart.sh
-    ```
+The desktop app runs the ALP chat UI in a native window and can start the local ALP server.
+After installing it, open the app and follow
+[first-run setup](user-guide/app.md#first-run-setup-in-the-desktop-app) to choose a model source.
 
 ### Download
 
@@ -89,7 +83,7 @@ The desktop app provides:
 - **Telemetry dashboard** — token throughput, latency, and token counts
 - **System tray** — quick access without keeping a terminal open
 
-The backend (Ollama, Python API server, inference) runs separately on your machine.
+The ALP API server runs on your machine. Inference runs on the model source you chose during setup.
 
 ### Build from source
 

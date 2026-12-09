@@ -58,6 +58,7 @@ missing.
 | `make frontend` | `npm ci`, Vitest, `tsc --noEmit` and the production build |
 | `make bash-test` | The installer's bats tests, in an Ubuntu container (`BATS_MODE=local` uses your bats) |
 | `make docs` | The MkDocs build |
+| `make docs-wiki` | Export `docs/` for GitHub Wiki. See [publishing the wiki](contributing.md#github-wiki). |
 | `make ci` | All of the above |
 | `make security` | gitleaks over the history, trivy, Bandit, Semgrep |
 | `make audit` | Advisories for `uv.lock`, both `Cargo.lock` files and `package-lock.json` |

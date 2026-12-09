@@ -1,4 +1,4 @@
-# Installation
+# Installer reference
 
 ## Platform-specific guides
 

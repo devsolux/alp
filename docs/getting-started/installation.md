@@ -7,7 +7,7 @@ search:
 
 # Installation
 
-ALP runs entirely on your hardware. Choose the interface that fits your workflow.
+ALP runs locally by default. Choose the interface that fits your workflow.
 
 ---
 
@@ -77,20 +77,11 @@ Then open [http://localhost:5173](http://localhost:5173).
 
 ## Desktop App
 
-The desktop app is a native window for the ALP chat UI. All inference and backend
-processing happens on your local machine — the app connects to the backend you start locally.
+The desktop app runs the ALP chat UI in a native window and can start the local ALP server.
 
 ### Setup
 
-**Step 1.** Start the backend (same as Browser App):
-
-```bash
-git clone https://github.com/devsolux/alp.git
-cd alp
-./scripts/quickstart.sh
-```
-
-**Step 2.** Download and open the desktop app:
+Download the app for your platform:
 
 | Platform | Download |
 |----------|----------|
@@ -101,7 +92,10 @@ cd alp
 | Linux (RPM) | [:material-download: **ALP.rpm**](https://github.com/devsolux/alp/releases/latest/download/alp_x86_64.rpm) |
 | Linux (AppImage) | [:material-download: **ALP.AppImage**](https://github.com/devsolux/alp/releases/latest/download/alp_amd64.AppImage) |
 
-The app connects to `http://localhost:8000` automatically.
+Open the app and follow [first-run setup](../user-guide/app.md#first-run-setup-in-the-desktop-app)
+to choose local Ollama, an OpenAI-compatible server, or a cloud provider.
+The app starts ALP after you confirm your choice. If a healthy ALP server is already
+running on its configured address, the app can connect to it.
 
 !!! warning "macOS: \"app is damaged\""
     If macOS says the app is damaged, clear the Gatekeeper quarantine flag:

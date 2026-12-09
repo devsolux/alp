@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `make docs-wiki` exports the documentation, sidebar and screenshots as a GitHub Wiki archive.
 - **Several model sources at once in Settings → Models.** ALP already runs every engine it
   discovers and the cloud engine side by side; Settings now shows them that way:
   - **Local Models** groups Ollama and each OpenAI-compatible server type (LM Studio, vLLM,
@@ -733,6 +734,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- The desktop installation guide now reflects first-run setup and how the app starts ALP.
 - The empty chat's greeting follows the time of day: "Good morning" from 5:00, "Good
   afternoon" from 12:00 and "Good evening" from 18:00 until 5:00. It said "Good morning"
   after midnight, and it changed only when the chat redrew; now it changes at the boundary

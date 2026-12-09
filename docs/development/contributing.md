@@ -123,14 +123,34 @@ pass `tsc --noEmit` (`make frontend`).
 
 ## Building Documentation
 
-The site uses [MkDocs Material](https://squidfunnel.com/mkdocs-material/). Configuration is in
-`mkdocs.yml`; API reference pages are generated from NumPy-style docstrings by
-[mkdocstrings](https://mkdocstrings.github.io/).
+The site uses [Material for MkDocs](https://squidfunnel.com/mkdocs-material/) and reads
+its navigation from `mkdocs.yml`. [mkdocstrings](https://mkdocstrings.github.io/) generates
+the API reference from NumPy-style docstrings.
 
 ```bash
 ./dev.sh docs     # live preview on http://127.0.0.1:8001 (port 8000 is the API server's)
 make docs         # build the static site into site/
 ```
+
+### GitHub Wiki
+
+Edit `docs/` and run `make docs-wiki` from the ALP checkout. The command creates
+`dist/alp-wiki.zip` with `Home.md`, `_Sidebar.md`, the guide pages and their images.
+The wiki links to the API reference on the documentation site.
+
+A maintainer can publish the archive through the wiki's [separate Git repository](https://docs.github.com/en/communities/documenting-your-project-with-wikis/adding-or-editing-wiki-pages#adding-or-editing-wiki-pages-locally).
+For a new wiki, create its Home page in the GitHub Wiki tab first. From the ALP checkout,
+clone the wiki to a separate directory and extract the archive there:
+
+```bash
+git clone https://github.com/devsolux/alp.wiki.git ../alp-wiki
+unzip -o dist/alp-wiki.zip -d ../alp-wiki
+git -C ../alp-wiki status --short
+git -C ../alp-wiki diff
+```
+
+Review the changed and new pages, then commit and push them on the wiki's default branch.
+If a source page was renamed or removed, remove its old wiki page as part of the same review.
 
 ---
 

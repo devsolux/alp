@@ -55,28 +55,11 @@ ALP is that stack: a framework for local-first AI agents, built around three ide
 
 === "Desktop App"
 
-    The desktop app is a native window for the ALP UI.
-    The backend (Ollama + inference) runs on your machine — start it first, then open the app.
+    Download the native app for your platform and open it to choose a model source.
+    The app starts the local ALP server after you confirm your choice.
 
-    **Step 1.** Start the backend:
-
-    ```bash
-    git clone https://github.com/devsolux/alp.git
-    cd alp
-    ./scripts/quickstart.sh
-    ```
-
-    **Step 2.** Download and open the desktop app:
-
-    [Download for macOS](https://github.com/devsolux/alp/releases/latest/download/alp_universal.dmg){ .md-button .md-button--primary }
-
-    Also available for [Windows](https://github.com/devsolux/alp/releases/latest/download/alp_x64-setup.exe), [Linux (DEB)](https://github.com/devsolux/alp/releases/latest/download/alp_amd64.deb), and [Linux (RPM)](https://github.com/devsolux/alp/releases/latest/download/alp_x86_64.rpm). See the [Downloads](downloads.md) page for details.
-
-    The app connects to `http://localhost:8000` automatically.
-
-    !!! warning "macOS first launch"
-
-        Run `xattr -cr /Applications/alp.app` if the app shows as "damaged".
+    [Desktop downloads](downloads.md){ .md-button .md-button--primary }
+    · [First-run setup](user-guide/app.md#first-run-setup-in-the-desktop-app)
 
 === "Python SDK"
 
@@ -205,7 +188,7 @@ ALP is built around five composable layers. Each has a clean interface and can b
 
     Auto-generated reference for every module.
 
--   **[Deployment](deployment/docker.md)**
+-   **[Deployment](deployment/index.md)**
 
     ---
 
