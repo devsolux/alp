@@ -377,7 +377,7 @@ jobs:
             } >> "$GITHUB_OUTPUT"
           elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             # Auto-tagged rolling build from autotag.yml — use the same
-            # version as the CLI/PyPI release so all surfaces stay in sync.
+            # version as the v* release so all surfaces stay in sync.
             # Rolling/dev builds go to the `desktop-edge` channel, NOT the
             # `desktop-latest` channel the installed app polls — so users on
             # stable are never auto-updated onto an unvetted dev build.

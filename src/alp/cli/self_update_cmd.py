@@ -2,11 +2,12 @@
 
 Runs the right upgrade command for how the user installed ALP:
 
-- PyPI installs get ``pip install --upgrade alp``.
+- Editable Git checkouts (the installer) recover release-tag history,
+  fast-forward, and rebuild ALP in the running environment. The inexact sync
+  keeps packages already installed through extras and dependency groups.
 - uv-tool installs get ``uv tool upgrade alp``.
-- Editable Git checkouts recover release-tag history, fast-forward, and rebuild
-  ALP in the running environment. The inexact sync keeps packages already
-  installed through extras and dependency groups.
+- Anything else only gets the installer command printed: ALP is not on PyPI,
+  and the ``alp`` package there belongs to another project.
 
 The detection logic is shared with the post-command "new version
 available" hint in ``_version_check.py`` so both surfaces stay in sync.
@@ -93,8 +94,8 @@ def _update_git_checkout(repo_root: Path) -> int:
     "self-update",
     help=(
         "Upgrade ALP to the latest release. Detects how you "
-        "installed (pip, uv tool, editable git) and runs the right "
-        "command. Use --check to only print the upgrade command "
+        "installed (the installer's git checkout or a uv tool) and runs "
+        "the right command. Use --check to only print the upgrade command "
         "without running it."
     ),
 )
@@ -124,16 +125,18 @@ def self_update(check: bool, yes: bool) -> None:
     else:
         click.echo(f"Upgrade command: {info.upgrade_command}")
 
-    if check:
-        return
-
-    if info.kind == "unknown":
+    if not info.self_updates:
         click.echo(
-            "\nCould not determine install method with confidence. The "
-            "command above is a best guess; verify it matches how you "
-            "installed before running.",
+            "\nALP can't update this install by itself: it isn't the installer's "
+            "git checkout or a uv tool. Run the installer again to update it.",
             err=True,
         )
+        if check:
+            return
+        sys.exit(1)
+
+    if check:
+        return
 
     if not yes:
         if not click.confirm("\nRun the upgrade command now?", default=True):

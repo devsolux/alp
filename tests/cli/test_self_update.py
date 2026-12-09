@@ -1,7 +1,7 @@
 """Smoke tests for `alp self-update`.
 
 Focus on the surface that's easy to corrupt (output formatting, exit
-codes, --check short-circuit). We don't actually run pip/uv from a
+codes, --check short-circuit). We don't actually run git/uv from a
 unit test; the subprocess call is mocked.
 """
 
@@ -14,18 +14,18 @@ from unittest.mock import MagicMock, patch
 import pytest
 from click.testing import CliRunner
 
-from alp.cli._install_detect import InstallInfo
+from alp.cli._install_detect import REINSTALL_COMMAND, InstallInfo
 from alp.cli.self_update_cmd import self_update
 
 
-def _mock_info(kind: str = "pypi") -> InstallInfo:
+def _mock_info(kind: str = "uv-tool") -> InstallInfo:
     return InstallInfo(
         kind=kind,
         upgrade_command={
-            "pypi": "pip install --upgrade alp",
+            "package": REINSTALL_COMMAND,
             "uv-tool": "uv tool upgrade alp",
             "editable-git": "alp self-update",
-            "unknown": "pip install --upgrade alp",
+            "unknown": REINSTALL_COMMAND,
         }[kind],
         repo_root=Path("/tmp/repo with spaces") if kind == "editable-git" else None,
     )
@@ -34,16 +34,16 @@ def _mock_info(kind: str = "pypi") -> InstallInfo:
 def test_check_flag_prints_command_and_exits_clean():
     with patch(
         "alp.cli.self_update_cmd.detect_install",
-        return_value=_mock_info("pypi"),
+        return_value=_mock_info("uv-tool"),
     ):
         runner = CliRunner()
         result = runner.invoke(self_update, ["--check"])
     assert result.exit_code == 0
-    assert "pip install --upgrade alp" in result.output
-    assert "Install method: pypi" in result.output
+    assert "uv tool upgrade alp" in result.output
+    assert "Install method: uv-tool" in result.output
 
 
-@pytest.mark.parametrize("kind", ["pypi", "editable-git"])
+@pytest.mark.parametrize("kind", ["uv-tool", "editable-git", "package", "unknown"])
 def test_check_does_not_invoke_subprocess(kind):
     with (
         patch(
@@ -61,7 +61,7 @@ def test_yes_skips_confirmation_and_runs():
     with (
         patch(
             "alp.cli.self_update_cmd.detect_install",
-            return_value=_mock_info("pypi"),
+            return_value=_mock_info("uv-tool"),
         ),
         patch(
             "alp.cli.self_update_cmd.subprocess.run",
@@ -71,10 +71,10 @@ def test_yes_skips_confirmation_and_runs():
         result = CliRunner().invoke(self_update, ["-y"])
     assert result.exit_code == 0
     mock_run.assert_called_once()
-    # PyPI path uses shlex.split (no shell=True)
+    # The uv tool path uses shlex.split (no shell=True)
     args, kwargs = mock_run.call_args
     assert kwargs.get("shell") is not True
-    assert args[0] == ["pip", "install", "--upgrade", "alp"]
+    assert args[0] == ["uv", "tool", "upgrade", "alp"]
 
 
 @pytest.mark.parametrize("shallow", ["true", "false"])
@@ -174,7 +174,7 @@ def test_failed_upgrade_propagates_exit_code():
     with (
         patch(
             "alp.cli.self_update_cmd.detect_install",
-            return_value=_mock_info("pypi"),
+            return_value=_mock_info("uv-tool"),
         ),
         patch(
             "alp.cli.self_update_cmd.subprocess.run",
@@ -185,28 +185,40 @@ def test_failed_upgrade_propagates_exit_code():
     assert result.exit_code == 3
 
 
-def test_unknown_install_kind_warns_but_proceeds():
-    mock_proc = MagicMock(returncode=0)
+@pytest.mark.parametrize("kind", ["package", "unknown"])
+def test_an_install_it_cannot_update_only_gets_the_installer(kind):
+    """ALP is not on PyPI, so nothing but a checkout or a uv tool is updated."""
     with (
         patch(
             "alp.cli.self_update_cmd.detect_install",
-            return_value=_mock_info("unknown"),
+            return_value=_mock_info(kind),
         ),
-        patch(
-            "alp.cli.self_update_cmd.subprocess.run",
-            return_value=mock_proc,
-        ),
+        patch("alp.cli.self_update_cmd.subprocess.run") as mock_run,
     ):
         result = CliRunner().invoke(self_update, ["-y"])
+    assert result.exit_code == 1
+    assert REINSTALL_COMMAND in result.output
+    assert "can't update this install by itself" in result.output
+    assert "pip" not in result.output
+    mock_run.assert_not_called()
+
+
+def test_check_explains_an_install_it_cannot_update():
+    with patch(
+        "alp.cli.self_update_cmd.detect_install",
+        return_value=_mock_info("package"),
+    ):
+        result = CliRunner().invoke(self_update, ["--check"])
     assert result.exit_code == 0
-    assert "Could not determine install method" in result.output
+    assert REINSTALL_COMMAND in result.output
+    assert "can't update this install by itself" in result.output
 
 
 def test_decline_confirmation_exits_nonzero():
     with (
         patch(
             "alp.cli.self_update_cmd.detect_install",
-            return_value=_mock_info("pypi"),
+            return_value=_mock_info("uv-tool"),
         ),
         patch("alp.cli.self_update_cmd.subprocess.run") as mock_run,
     ):

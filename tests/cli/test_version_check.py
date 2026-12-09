@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import io
 import json
 import sys
 import time
@@ -11,6 +10,7 @@ from unittest.mock import patch
 import pytest
 
 from alp.cli import _version_check
+from alp.cli._install_detect import REINSTALL_COMMAND, InstallInfo
 from alp.cli._version_check import (
     _check_disabled,
     _config_disabled,
@@ -30,15 +30,11 @@ def _clean_env(monkeypatch, tmp_path):
     monkeypatch.setattr(_version_check, "_CACHE_PATH", tmp_path / "version-check.json")
 
 
-def _pypi_response(
-    versions: dict[str, list] | None = None, info_version: str = ""
-) -> io.BytesIO:
-    """Build a minimal PyPI JSON payload."""
-    payload = {
-        "info": {"version": info_version},
-        "releases": versions if versions is not None else {},
-    }
-    return io.BytesIO(json.dumps(payload).encode())
+def _tags_response(*versions: str) -> bytes:
+    """GitHub's answer for refs/tags/v: one ``ref`` per ``v<version>`` tag."""
+    return json.dumps(
+        [{"ref": f"refs/tags/v{v}", "object": {"type": "commit"}} for v in versions]
+    ).encode()
 
 
 class _FakeResponse:
@@ -123,37 +119,53 @@ class TestConfigDisabled:
 
 class TestFetchLatestStable:
     def test_picks_highest_non_dev_release(self):
-        body = _pypi_response(
-            versions={
-                "1.0.0": [{}],
-                "1.0.1": [{}],
-                "1.0.2.dev500": [{}],
-                "1.0.2.dev499": [{}],
-            },
-            info_version="1.0.2.dev500",  # PyPI's "latest upload" may be a dev
-        )
-        with patch(
-            "urllib.request.urlopen", return_value=_FakeResponse(body.getvalue())
-        ):
+        body = _tags_response("1.0.0", "1.0.1", "1.0.2.dev500", "1.0.2.dev499")
+        with patch("urllib.request.urlopen", return_value=_FakeResponse(body)):
             assert _fetch_latest_stable() == "1.0.1"
 
     def test_no_stable_release_means_no_update(self):
-        """Only stable releases are offered, even when PyPI has nothing else."""
-        body = _pypi_response(
-            versions={"1.0.0.dev1": [{}], "1.0.0rc1": [{}]},
-            info_version="1.0.0rc1",
-        )
-        with patch(
-            "urllib.request.urlopen", return_value=_FakeResponse(body.getvalue())
-        ):
+        """Only stable releases are offered, even when nothing else is tagged."""
+        body = _tags_response("1.0.0.dev1", "1.0.0rc1")
+        with patch("urllib.request.urlopen", return_value=_FakeResponse(body)):
             assert _fetch_latest_stable() is None
 
     def test_post_release_is_stable(self):
-        body = _pypi_response(versions={"1.0.0": [{}], "1.0.0.post1": [{}]})
-        with patch(
-            "urllib.request.urlopen", return_value=_FakeResponse(body.getvalue())
-        ):
+        body = _tags_response("1.0.0", "1.0.0.post1")
+        with patch("urllib.request.urlopen", return_value=_FakeResponse(body)):
             assert _fetch_latest_stable() == "1.0.0.post1"
+
+    def test_only_v_tags_count(self):
+        """Desktop tags, branches and malformed entries are never releases."""
+        body = json.dumps(
+            [
+                {"ref": "refs/tags/v1.0.0"},
+                {"ref": "refs/tags/desktop-v9.0.0"},
+                {"ref": "refs/heads/v5.0.0"},
+                {"ref": 7},
+                "refs/tags/v8.0.0",
+            ]
+        ).encode()
+        with patch("urllib.request.urlopen", return_value=_FakeResponse(body)):
+            assert _fetch_latest_stable() == "1.0.0"
+
+    def test_unexpected_answer_returns_none(self):
+        body = json.dumps({"message": "Not Found"}).encode()
+        with patch("urllib.request.urlopen", return_value=_FakeResponse(body)):
+            assert _fetch_latest_stable() is None
+
+    def test_asks_github_for_the_release_tags_without_credentials(self):
+        body = _tags_response("1.0.0")
+        with patch(
+            "urllib.request.urlopen", return_value=_FakeResponse(body)
+        ) as mock_open:
+            _fetch_latest_stable()
+        request = mock_open.call_args.args[0]
+        assert request.full_url == (
+            "https://api.github.com/repos/devsolux/alp/git/matching-refs/tags/v"
+        )
+        assert "pypi" not in request.full_url
+        assert request.get_header("Authorization") is None
+        assert request.get_header("Cookie") is None
 
     def test_without_packaging_nothing_is_fetched(self):
         with (
@@ -164,17 +176,8 @@ class TestFetchLatestStable:
         mock_open.assert_not_called()
 
     def test_skips_invalid_version_strings(self):
-        body = _pypi_response(
-            versions={
-                "1.0.0": [{}],
-                "garbage-version": [{}],
-                "1.1.0": [{}],
-            },
-            info_version="1.1.0",
-        )
-        with patch(
-            "urllib.request.urlopen", return_value=_FakeResponse(body.getvalue())
-        ):
+        body = _tags_response("1.0.0", "garbage-version", "1.1.0")
+        with patch("urllib.request.urlopen", return_value=_FakeResponse(body)):
             assert _fetch_latest_stable() == "1.1.0"
 
     def test_network_error_returns_none(self):
@@ -182,13 +185,8 @@ class TestFetchLatestStable:
             assert _fetch_latest_stable() is None
 
     def test_filters_prereleases(self):
-        body = _pypi_response(
-            versions={"1.0.0": [{}], "1.1.0rc1": [{}], "1.1.0b2": [{}]},
-            info_version="1.1.0rc1",
-        )
-        with patch(
-            "urllib.request.urlopen", return_value=_FakeResponse(body.getvalue())
-        ):
+        body = _tags_response("1.0.0", "1.1.0rc1", "1.1.0b2")
+        with patch("urllib.request.urlopen", return_value=_FakeResponse(body)):
             assert _fetch_latest_stable() == "1.0.0"
 
 
@@ -209,19 +207,15 @@ class TestGetLatestVersion:
         cache.write_text(
             json.dumps({"last_check": time.time() - 999_999, "latest_version": "0.0.1"})
         )
-        body = _pypi_response(versions={"1.2.3": [{}]}, info_version="1.2.3")
-        with patch(
-            "urllib.request.urlopen", return_value=_FakeResponse(body.getvalue())
-        ):
+        body = _tags_response("1.2.3")
+        with patch("urllib.request.urlopen", return_value=_FakeResponse(body)):
             assert _get_latest_version("1.0.0") == "1.2.3"
 
     def test_empty_version_is_not_cached(self, tmp_path):
-        """An empty PyPI ``info.version`` must not poison the cache for 24h."""
+        """An answer without a release tag must not poison the cache for 24h."""
         cache = _version_check._CACHE_PATH
-        body = _pypi_response(versions={}, info_version="")
-        with patch(
-            "urllib.request.urlopen", return_value=_FakeResponse(body.getvalue())
-        ):
+        body = _tags_response()
+        with patch("urllib.request.urlopen", return_value=_FakeResponse(body)):
             assert _get_latest_version("1.0.0") is None
         assert not cache.exists(), "empty version must not be written to cache"
 
@@ -232,10 +226,8 @@ class TestGetLatestVersion:
         cache.write_text(
             json.dumps({"last_check": time.time(), "latest_version": cached})
         )
-        body = _pypi_response(versions={"1.2.3": [{}], "9.9.9rc1": [{}]})
-        with patch(
-            "urllib.request.urlopen", return_value=_FakeResponse(body.getvalue())
-        ):
+        body = _tags_response("1.2.3", "9.9.9rc1")
+        with patch("urllib.request.urlopen", return_value=_FakeResponse(body)):
             assert _get_latest_version("1.0.0") == "1.2.3"
 
     def test_cached_empty_string_returns_none(self, tmp_path):
@@ -275,16 +267,39 @@ class TestCheckForUpdates:
         self, monkeypatch, capsys, current, releases, offered
     ):
         monkeypatch.setattr("alp.__version__", current)
-        body = _pypi_response(versions={r: [{}] for r in releases})
-        with patch(
-            "urllib.request.urlopen", return_value=_FakeResponse(body.getvalue())
-        ):
+        body = _tags_response(*releases)
+        with patch("urllib.request.urlopen", return_value=_FakeResponse(body)):
             _version_check._do_check()
         err = capsys.readouterr().err
         if offered:
             assert f"v{current} → v{offered}" in err
         else:
             assert err == ""
+
+    @pytest.mark.parametrize(
+        ("kind", "command", "alternative"),
+        [
+            ("editable-git", "alp self-update", False),
+            ("uv-tool", "uv tool upgrade alp", True),
+            ("package", REINSTALL_COMMAND, False),
+            ("unknown", REINSTALL_COMMAND, False),
+        ],
+    )
+    def test_notice_names_the_update_for_the_install(
+        self, monkeypatch, capsys, kind, command, alternative
+    ):
+        monkeypatch.setattr("alp.__version__", "1.0.0")
+        info = InstallInfo(kind=kind, upgrade_command=command)
+        body = _tags_response("1.0.1")
+        with (
+            patch("urllib.request.urlopen", return_value=_FakeResponse(body)),
+            patch("alp.cli._install_detect.detect_install", return_value=info),
+        ):
+            _version_check._do_check()
+        err = capsys.readouterr().err
+        assert f"Update: {command}" in err
+        assert ("Or run: alp self-update" in err) is alternative
+        assert "pip install" not in err
 
     @patch("alp.cli._version_check._do_check")
     def test_runs_for_ask_command(self, mock_do):

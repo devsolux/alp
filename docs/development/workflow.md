@@ -191,9 +191,12 @@ these manifests carry it by hand and must agree:
 
 | Tag | Workflows | Result |
 |---|---|---|
-| `v1.0.0` | `pypi-publish.yml`, `docs.yml`, `desktop.yml` | The package on PyPI, the docs and `install.sh` on GitHub Pages, desktop installers in the `desktop-edge` pre-release |
+| `v1.0.0` | `docs.yml`, `desktop.yml` | The docs and `install.sh` on GitHub Pages, desktop installers in the `desktop-edge` pre-release |
 | `desktop-v1.0.0` | `desktop.yml` | The stable desktop release. Built as a draft, published once every platform's signed update checks out, then offered to installed apps through the `desktop-latest` channel |
-| `v1.0.1.devN` | the same as `v*` | A dev build: TestPyPI instead of PyPI, the docs site, and `desktop-edge` (`make dev-tag`, `PUSH=1` to push) |
+| `v1.0.1.devN` | the same as `v*` | A dev build: the docs site and `desktop-edge` (`make dev-tag`, `PUSH=1` to push) |
+
+ALP is not published to PyPI: the `alp` name there belongs to another project. The installer
+clones the repository, so a `v*` tag is the release.
 
 Installed apps update only to stable `desktop-v*` releases. Edge builds are for testers: they
 carry no updater signature and no update manifest, so no installed app can take one as an
@@ -202,14 +205,11 @@ update. See [Desktop auto-update](../desktop-auto-update.md).
 ### Cutting a release
 
 1. Push the release commit: `make github-push GITHUB_COMMIT_MSG='chore: release 1.0.0'`.
-2. Dry run on GitHub: `make github-release-dry-run` starts `pypi-publish.yml` with `dry_run`. It
-   builds the web UI and the wheel and validates them; the only upload is to TestPyPI, and only
-   when a `TEST_PYPI_API_TOKEN` secret exists.
-3. Check the release secrets: `make github-secrets-check` starts `release-secrets.yml`. See
+2. Check the release secrets: `make github-secrets-check` starts `release-secrets.yml`. See
    [Checking the secrets](#checking-the-secrets).
-4. Work through the [release checklist](release-checklist.md).
-5. `make github-release` tags the pushed `main` as `v1.0.0` and pushes the tag.
-6. `make github-release-desktop` tags it as `desktop-v1.0.0`. The workflow checks that the tag
+3. Work through the [release checklist](release-checklist.md).
+4. `make github-release` tags the pushed `main` as `v1.0.0` and pushes the tag.
+5. `make github-release-desktop` tags it as `desktop-v1.0.0`. The workflow checks that the tag
    matches `tauri.conf.json`, builds and verifies every platform, publishes the release and
    points the `desktop-latest` update channel at it. A stable release needs the updater key
    (`TAURI_SIGNING_PRIVATE_KEY`); see [Desktop signing](#desktop-signing).

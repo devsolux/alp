@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Create the next rolling dev tag (vX.Y.(Z+1).devN) at HEAD, the same version
 # the manual autotag.yml workflow cuts. With PUSH=1 the tag is pushed,
-# which starts the tag-triggered release workflows (PyPI, desktop, docs).
+# which starts the tag-triggered release workflows (desktop, docs).
 # Keep the version logic in sync with .github/workflows/autotag.yml.
 set -euo pipefail
 # shellcheck source=scripts/ci/lib.sh

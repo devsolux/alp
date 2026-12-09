@@ -1,4 +1,8 @@
-"""Check for newer ALP releases on PyPI."""
+"""Check for newer ALP releases: the repository's ``v*`` tags on GitHub.
+
+ALP is not published to PyPI (the ``alp`` name there belongs to another
+project); the installer clones a release tag, so the tags are the releases.
+"""
 
 from __future__ import annotations
 
@@ -15,7 +19,10 @@ logger = logging.getLogger(__name__)
 
 _CACHE_PATH = get_config_dir() / "version-check.json"
 _CACHE_TTL = 86400  # 24 hours
-_PYPI_API = "https://pypi.org/pypi/alp/json"
+# Every tag under refs/tags/v in one answer (no paging); desktop-v* tags are the
+# desktop app's and never match.
+_TAGS_API = "https://api.github.com/repos/devsolux/alp/git/matching-refs/tags/v"
+_TAG_PREFIX = "refs/tags/v"
 
 
 def _config_path() -> Path:
@@ -97,7 +104,7 @@ def check_for_updates(command_name: str) -> None:
 
     Honors ``ALP_NO_UPDATE_CHECK=1`` and ``CI=true`` — any
     truthy value (``1``, ``true``, ``yes``, ``on``) disables both the
-    PyPI poll and the notice. See ``_check_disabled`` for the full list.
+    release lookup and the notice. See ``_check_disabled`` for the full list.
     """
     if command_name not in _CHECK_COMMANDS:
         return
@@ -113,7 +120,7 @@ def _do_check() -> None:
     import alp
 
     current = alp.__version__
-    # A source-build placeholder is not an old release. Comparing it with PyPI
+    # A source-build placeholder is not an old release. Comparing it with a tag
     # creates a permanent upgrade prompt even when Git is already up to date.
     if "unknown" in current.lower():
         return
@@ -127,10 +134,9 @@ def _do_check() -> None:
         if Version(latest) > Version(current):
             from alp.cli._install_detect import detect_install
 
-            cmd = detect_install().upgrade_command
-            alternative = (
-                "" if cmd == "alp self-update" else "Or run: alp self-update\n"
-            )
+            info = detect_install()
+            cmd = info.upgrade_command
+            alternative = "Or run: alp self-update\n" if info.kind == "uv-tool" else ""
             sys.stderr.write(
                 f"\033[33mA new version of ALP is available "
                 f"(v{current} → v{latest})\n"
@@ -152,7 +158,7 @@ def _is_stable(raw: str) -> bool:
 
 
 def _get_latest_version(current: str) -> str | None:
-    """Return the latest stable release from the cache or PyPI.
+    """Return the latest stable release from the cache or GitHub.
 
     Returns ``None`` on network/parse failures rather than caching a stale
     or empty result. Only stable releases count: users are never nudged to
@@ -194,10 +200,11 @@ def _get_latest_version(current: str) -> str | None:
 
 
 def _fetch_latest_stable() -> str | None:
-    """Query PyPI and return the highest stable release, or ``None``.
+    """Ask GitHub for the release tags and return the highest stable one, or ``None``.
 
-    Pre-releases and dev builds never count, even when PyPI has nothing else
-    yet. Without ``packaging`` no version can be compared, so nothing is fetched.
+    Pre-releases and dev builds (``v1.0.1.dev3``) never count, even when there
+    is nothing else yet. Without ``packaging`` no version can be compared, so
+    nothing is fetched. The request carries no token, cookie or identifier.
     """
     try:
         from packaging.version import InvalidVersion, Version
@@ -207,17 +214,29 @@ def _fetch_latest_stable() -> str | None:
     try:
         import urllib.request
 
-        # nosemgrep: dynamic-urllib-use-detected -- constant https PyPI URL
-        with urllib.request.urlopen(_PYPI_API, timeout=3) as resp:
+        request = urllib.request.Request(
+            _TAGS_API,
+            headers={
+                "Accept": "application/vnd.github+json",
+                "User-Agent": "alp-update-check",
+            },
+        )
+        # nosemgrep: dynamic-urllib-use-detected -- constant https GitHub URL
+        with urllib.request.urlopen(request, timeout=3) as resp:
             data = json.loads(resp.read())
     except Exception as exc:
-        logger.debug("PyPI poll failed: %s", exc)
+        logger.debug("release lookup failed: %s", exc)
         return None
 
+    if not isinstance(data, list):
+        return None
     stable: list[Version] = []
-    for raw in data.get("releases", {}):
+    for entry in data:
+        ref = entry.get("ref") if isinstance(entry, dict) else None
+        if not isinstance(ref, str) or not ref.startswith(_TAG_PREFIX):
+            continue
         try:
-            v = Version(raw)
+            v = Version(ref[len(_TAG_PREFIX) :])
         except InvalidVersion:
             continue
         if not v.is_prerelease:

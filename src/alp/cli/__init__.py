@@ -75,7 +75,7 @@ def cli(ctx: click.Context, verbose: bool, quiet: bool, pick_model_bare: bool) -
 
         from alp.cli._version_check import check_for_updates
 
-        # Run the PyPI version poll off the hot path: on a cache miss it does
+        # Run the release lookup off the hot path: on a cache miss it does
         # a blocking urlopen (up to 3s) that otherwise delays every command,
         # notably `alp serve` startup (#263). It's best-effort and never
         # raises, and the nudge prints to stderr, so a daemon thread is safe —

@@ -89,9 +89,6 @@ jobs:
           TAG: ${{ steps.version.outputs.tag }}
         run: |
           set -euo pipefail
-          echo "Dispatching pypi-publish.yml @ ${TAG}"
-          gh workflow run pypi-publish.yml --repo "$GITHUB_REPOSITORY" \
-            --ref "$TAG" -f tag="$TAG"
           # desktop.yml builds the ref it is dispatched on and takes no inputs.
           echo "Dispatching desktop.yml @ ${TAG}"
           gh workflow run desktop.yml --repo "$GITHUB_REPOSITORY" --ref "$TAG"

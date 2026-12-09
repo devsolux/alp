@@ -274,7 +274,7 @@ set up Spotify, Strava and News / RSS on the Connectors page.
 **Audio not playing** — Ensure `CARTESIA_API_KEY` or `OPENAI_API_KEY` is set. Check credits at https://play.cartesia.ai or https://platform.openai.com.
 
 On native Windows, install the playback dependencies with
-`pip install "alp[speech]"`. If an external audio player is unavailable,
+`uv sync --extra speech`. If an external audio player is unavailable,
 the digest command decodes the saved file and plays it through PortAudio. The
 command shows the digest text first, waits for playback to finish, and reports
 playback errors. Use `--text-only` to skip playback or Ctrl+C to stop playback.

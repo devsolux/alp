@@ -63,7 +63,7 @@ class DSPyAgentOptimizer:
         if not HAS_DSPY:
             return {
                 "status": "error",
-                "reason": ("dspy not installed (pip install 'alp[learning-dspy]')"),
+                "reason": ("dspy not installed (uv sync --extra learning-dspy)"),
             }
 
         try:

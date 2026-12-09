@@ -187,6 +187,6 @@ check the `Desktop Build & Release` workflow run.
 
 ## The command line
 
-`alp` itself shows a one-line notice after some commands when PyPI has a newer **stable**
-release. Pre-releases and dev builds are never offered. `ALP_NO_UPDATE_CHECK=1`, `CI=true` or
+`alp` itself shows a one-line notice after some commands when the repository has a newer
+**stable** release tag (`v*`; `desktop-v*` tags are the app's). Pre-releases and dev builds are never offered. `ALP_NO_UPDATE_CHECK=1`, `CI=true` or
 `[updates] auto_update = false` in `config.toml` turn the check off.

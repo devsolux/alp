@@ -103,7 +103,7 @@ def play_audio_file(path: str | Path) -> None:
     except ImportError:
         raise RuntimeError(
             "sounddevice and soundfile are required for audio playback. "
-            "Install with: pip install 'alp[speech]'"
+            "Install with: uv sync --extra speech"
         ) from None
 
     data, sample_rate = sf.read(str(path), dtype="float32")

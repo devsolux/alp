@@ -1,23 +1,24 @@
 """Detect how ALP was installed so we can show the right upgrade
 command (and run the right upgrade command for ``alp self-update``).
 
-Three install paths are supported today:
+ALP is not published to PyPI: the ``alp`` name there belongs to another
+project, so no upgrade path may ever run ``pip install alp``. Two install
+paths can update themselves:
 
-- **PyPI** (``pip install alp``). The package lives somewhere
-  inside ``site-packages``. Upgrade with ``pip install --upgrade alp``.
-- **uv tool** (``uv tool install alp``). Lives in a uv-managed
-  isolated venv under ``~/.local/share/uv/tools/``. Upgrade with
-  ``uv tool upgrade alp``.
-- **Editable git checkout** (``uv sync`` / ``pip install -e .`` from a
-  cloned repo). The package's ``__file__`` is inside a working tree
+- **Editable git checkout** (the installer, ``uv sync`` or ``pip install -e .``
+  from a cloned repo). The package's ``__file__`` is inside a working tree
   with a ``.git`` directory at the repo root. ``alp self-update`` repairs
   shallow Git history, fast-forwards the checkout, and rebuilds package metadata
   in the running environment without removing extras.
+- **uv tool** (``uv tool install git+https://github.com/devsolux/alp``). Lives
+  in a uv-managed isolated venv under ``~/.local/share/uv/tools/``. Upgrade
+  with ``uv tool upgrade alp``, which reinstalls from the recorded git source.
 
-We detect by inspecting ``alp.__file__``. If we can't tell with
-confidence we fall back to the PyPI command — that's the most common
-case and the worst outcome is a no-op for a user who has nothing to
-pull from PyPI.
+Anything else (a wheel in ``site-packages``, or an install we can't place) is
+updated by running the installer again; ``alp self-update`` only prints that
+command and never runs it.
+
+We detect by inspecting ``alp.__file__``.
 """
 
 from __future__ import annotations
@@ -25,14 +26,21 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
+REINSTALL_COMMAND = "curl -fsSL https://devsolux.github.io/alp/install.sh | bash"
+
 
 @dataclass(frozen=True)
 class InstallInfo:
     """How ALP was installed."""
 
-    kind: str  # "pypi" | "uv-tool" | "editable-git" | "unknown"
+    kind: str  # "editable-git" | "uv-tool" | "package" | "unknown"
     upgrade_command: str
     repo_root: Path | None = None  # only set for editable-git
+
+    @property
+    def self_updates(self) -> bool:
+        """Whether ``alp self-update`` can update this install by itself."""
+        return self.kind in {"editable-git", "uv-tool"}
 
 
 def detect_install() -> InstallInfo:
@@ -46,10 +54,7 @@ def detect_install() -> InstallInfo:
 
         pkg_file = Path(alp.__file__).resolve()
     except Exception:
-        return InstallInfo(
-            kind="unknown",
-            upgrade_command="pip install --upgrade alp",
-        )
+        return InstallInfo(kind="unknown", upgrade_command=REINSTALL_COMMAND)
 
     parts = [p.lower() for p in pkg_file.parts]
 
@@ -76,12 +81,6 @@ def detect_install() -> InstallInfo:
         candidate = candidate.parent
 
     if "site-packages" in parts:
-        return InstallInfo(
-            kind="pypi",
-            upgrade_command="pip install --upgrade alp",
-        )
+        return InstallInfo(kind="package", upgrade_command=REINSTALL_COMMAND)
 
-    return InstallInfo(
-        kind="unknown",
-        upgrade_command="pip install --upgrade alp",
-    )
+    return InstallInfo(kind="unknown", upgrade_command=REINSTALL_COMMAND)

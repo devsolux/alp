@@ -317,7 +317,7 @@ def _convert_mlx(hf_repo: str, output: str, mlx_4bit: bool, console: Console) ->
     except ImportError:
         console.print(
             "[red]MLX conversion needs the inference-mlx extra.[/red]\n"
-            'Install it: [cyan]pip install "alp[inference-mlx]"[/cyan]'
+            "Install it: [cyan]uv sync --extra inference-mlx[/cyan]"
         )
         return False
 

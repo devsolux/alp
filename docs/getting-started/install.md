@@ -109,6 +109,11 @@ Use `alp self-update --check` to preview the update plan, or `--yes` to skip
 the confirmation prompt. If Git reports a conflict or diverged branch, resolve
 it before retrying; self-update does not reset local changes.
 
+ALP is not published to PyPI: the `alp` package there is a different project, so never
+install or upgrade ALP with `pip install alp`. An install that is neither the installer's
+checkout nor a uv tool is updated by running the installer again; `alp self-update` prints
+that command.
+
 ## Troubleshooting
 
 ### "command not found: alp"

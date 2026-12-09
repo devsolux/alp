@@ -13,7 +13,7 @@
 #
 #   make github-bootstrap                               new machine or new repository
 #   make github-push GITHUB_COMMIT_MSG='feat: <what>'   check, commit and push main
-#   make github-release                                 tag v<version>: PyPI, docs, desktop edge
+#   make github-release                                 tag v<version>: docs, desktop edge
 #   make github-release-desktop                         tag desktop-v<version>: stable desktop
 #
 # `main` is the only branch, here and on GitHub. These targets never force push, never rewrite
@@ -93,7 +93,7 @@ GUARD_STAGED_SECRETS = \
         git-check github-check github-auth git-init git-main require-repo require-main \
         require-origin require-clean github-initial-commit github-repo-create github-remote-ssh \
         github-public github-verify github-pull github-push github-bootstrap \
-        github-release-dry-run github-secrets-check github-release github-release-desktop
+        github-secrets-check github-release github-release-desktop
 
 help: ## List targets
 	@grep -hE '^[a-zA-Z0-9_-]+:.*## ' $(MAKEFILE_LIST) | \
@@ -262,7 +262,7 @@ installer-matrix: ## Run install.sh end-to-end in Ubuntu 22.04/24.04 and Fedora 
 
 # -------------------------------------------------------------- release ----
 
-WORKFLOW ?= .github/workflows/pypi-publish.yml
+WORKFLOW ?= .github/workflows/desktop.yml
 EVENT    ?= workflow_dispatch
 ACT_FLAGS ?= --dryrun
 ACT_IMAGE ?= catthehacker/ubuntu:act-latest
@@ -509,19 +509,6 @@ github-bootstrap: ## New machine or new repository: init, hooks, first commit, c
 	@$(MAKE) --no-print-directory github-repo-create
 	@$(MAKE) --no-print-directory github-verify
 
-# The PyPI workflow started by hand with dry_run: it builds the web UI and the wheel and
-# validates them; the only upload is to TestPyPI, and only when a TEST_PYPI_API_TOKEN secret
-# exists. It uses Actions minutes, so it runs before a release tag, not after every push.
-github-release-dry-run: github-check require-main require-origin ## Build and validate the package on GitHub for the pushed main, without a PyPI upload
-	@$(STRICT); \
-	git fetch --quiet origin main; \
-	if [ "$$(git rev-parse HEAD)" != "$$(git rev-parse refs/remotes/origin/main)" ]; then \
-		echo "error: main and origin/main differ; the dry run would not build this commit. Run: make github-push"; \
-		exit 1; \
-	fi; \
-	gh workflow run pypi-publish.yml --repo "$(GITHUB_FULL)" --ref main -f dry_run=true; \
-	echo "Started the release dry run for $$(git rev-parse --short HEAD). Watch it with: gh run watch --repo $(GITHUB_FULL)"
-
 # Repository secrets cannot be read back. release-secrets.yml signs a sample with the updater key
 # and checks it against the app's public key, and logs in to Apple's notary service, so a changed
 # secret is confirmed before a release tag. It builds and publishes nothing.
@@ -554,9 +541,9 @@ push_release_tag = \
 	git push origin "refs/tags/$$TAG"; \
 	echo "Pushed $$TAG. Follow the release workflows with: gh run list --repo $(GITHUB_FULL) --limit 5"
 
-# v<version>: publishes to PyPI, deploys the docs site (and install.sh) to GitHub Pages, and
-# builds the desktop installers into the desktop-edge pre-release.
-github-release: github-check require-main require-origin require-clean ## Tag the pushed main as v<version>: PyPI, docs site, desktop edge build
+# v<version>: deploys the docs site (and install.sh) to GitHub Pages and builds the desktop
+# installers into the desktop-edge pre-release. ALP is not published to PyPI.
+github-release: github-check require-main require-origin require-clean ## Tag the pushed main as v<version>: docs site, desktop edge build
 	@$(STRICT); $(call push_release_tag,v,ALP)
 
 # desktop-v<version>: the stable desktop release, the only kind installed apps update to. The

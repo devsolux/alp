@@ -370,6 +370,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Updates come from GitHub, never PyPI.** The `alp` name on PyPI belongs to another project.
+  The CLI's update notice now reads the repository's `v*` release tags
+  (`api.github.com/repos/devsolux/alp/git/matching-refs/tags/v`, no identifier sent).
+  `alp self-update` updates the installer's git checkout and uv tools; for any other install
+  it prints the installer command and exits instead of running `pip install --upgrade alp`.
+  Hints for optional extras say `uv sync --extra <name>`.
 - The chat box suggests creating a team ("Create a team to plan our next campaign") when
   chat can do it: you are signed in to the operator session and `[server] control_tools` is
   on. Otherwise it keeps the plain "Message ALP".
@@ -676,6 +682,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Removed
 
+- **PyPI publishing.** Releases ship from GitHub only: a `v*` tag deploys the docs site with
+  `install.sh` and builds the desktop edge release. `pypi-publish.yml` and
+  `make github-release-dry-run` are gone, and `autotag.yml` no longer starts a PyPI upload.
 - **Breaking (HTTP API):** `GET /v1/agents`, `POST /v1/agents`, `DELETE /v1/agents/{id}` and
   `POST /v1/agents/{id}/message`, which spawned and messaged short-lived agents. Upgrade: use
   managed agents (`/v1/managed-agents`) or teams.
@@ -1152,8 +1161,8 @@ app. The Python package, the `alp-rust` wheel, every Rust crate and the desktop 
   and `com.devsolux.alp.ci-audit` (the weekly audit). On macOS, `alp gateway start --install`
   installs `com.devsolux.alp.gateway`, which logs to
   `~/Library/Logs/com.devsolux.alp.gateway.log`, the file `alp gateway logs` names.
-- **Command line:** `alp` shows a one-line notice when PyPI has a newer stable release, never
-  a pre-release. `ALP_NO_UPDATE_CHECK=1`, `CI=true` or `[updates] auto_update = false` turn it
+- **Command line:** `alp` shows a one-line notice when the repository has a newer stable
+  release tag, never a pre-release. `ALP_NO_UPDATE_CHECK=1`, `CI=true` or `[updates] auto_update = false` turn it
   off.
 - **Development:**
   - `./dev.sh` wraps setup, the dev servers, builds, checks and docs; `./dev.sh doctor` checks

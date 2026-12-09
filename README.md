@@ -23,6 +23,9 @@ latency and tokens next to accuracy, and a learning loop that improves from your
   <img src="docs/assets/screenshots/chat-light.png" alt="The ALP app: the sidebar with the model in use and the main sections, a new chat that greets you, and the System panel with session tokens and device power">
 </picture>
 
+**The app speaks your language:** 🇬🇧 English · 🇹🇷 Türkçe · 🇩🇪 Deutsch · 🇫🇷 Français ·
+🇮🇹 Italiano · 🇳🇱 Nederlands · 🇷🇺 Русский · 🇸🇦 العربية
+
 ## What you get
 
 - **Local inference first.** Ollama, vLLM, SGLang, llama.cpp, MLX, LM Studio, Exo, Nexa,
@@ -45,7 +48,7 @@ ALP is local-first. It has no usage analytics: nothing about how you use it is s
 |---|---|---|---|
 | Local telemetry: latency, tokens, energy per inference | **Off** | `alp config set telemetry.enabled true` | `~/.alp/telemetry.db`, on this machine only |
 | Cloud models, connectors, channels | **Off** | Configure a key, connector or channel | The service you configured |
-| Update checks (CLI notice, desktop app) | On | `ALP_NO_UPDATE_CHECK=1`; Settings → Updates in the app | PyPI and GitHub releases, with no identifier |
+| Update checks (CLI notice, desktop app) | On | `ALP_NO_UPDATE_CHECK=1`; Settings → Updates in the app | GitHub release tags and the desktop update channel, with no identifier |
 
 Restart `alp serve` (or the app) after you change a setting. The details are in
 [Telemetry & Traces](https://devsolux.github.io/alp/user-guide/telemetry/) and
@@ -209,12 +212,12 @@ crate, `frontend/package.json` and `tauri.conf.json` carry the same number, and 
 (part of `make lint`) fails when they drift apart.
 
 ```bash
-make github-release-dry-run   # build and validate the package on GitHub; no PyPI upload
 make github-release           # tag the pushed main as v1.0.0 and push the tag
 ```
 
-The `v1.0.0` tag starts the release workflows: PyPI, the docs site and an edge build of the
-desktop app. `make github-release-desktop` tags `desktop-v1.0.0`, the stable desktop release;
+ALP ships from GitHub, not PyPI: the installer clones a release, and the `alp` name on PyPI
+belongs to another project. The `v1.0.0` tag starts the release workflows: the docs site with
+`install.sh`, and an edge build of the desktop app. `make github-release-desktop` tags `desktop-v1.0.0`, the stable desktop release;
 installed apps update only to these, never to an edge build. A tag is never moved; a new release
 raises the version in every manifest first.
 
