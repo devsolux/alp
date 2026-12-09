@@ -134,9 +134,16 @@ make docs         # build the static site into site/
 
 ### GitHub Wiki
 
-Edit `docs/` and run `make docs-wiki` from the ALP checkout. The command creates
-`dist/alp-wiki.zip` with `Home.md`, `_Sidebar.md`, the guide pages and their images.
-The wiki links to the API reference on the documentation site.
+Edit `docs/`, `README.md` or `CHANGELOG.md` and run `make docs-wiki` from the ALP checkout.
+The command creates `dist/alp-wiki.zip` with:
+
+- `Home.md`, made from `README.md`
+- `Overview.md`, made from `docs/index.md`
+- `Changelog.md`, made from `CHANGELOG.md`
+- `_Sidebar.md`, the guide pages and their images
+
+Links between these files become wiki links, and the wiki links to the API reference on the
+documentation site. A broken link stops the export.
 
 A maintainer can publish the archive through the wiki's [separate Git repository](https://docs.github.com/en/communities/documenting-your-project-with-wikis/adding-or-editing-wiki-pages#adding-or-editing-wiki-pages-locally).
 For a new wiki, create its Home page in the GitHub Wiki tab first. From the ALP checkout,

@@ -1,6 +1,7 @@
-"""Export the hand-written ALP docs as a GitHub Wiki archive."""
+"""Export the ALP docs, README and changelog as a GitHub Wiki archive."""
 
 import argparse
+import os
 import re
 import unicodedata
 from collections import Counter, defaultdict
@@ -14,6 +15,11 @@ REPOSITORY = "https://github.com/devsolux/alp"
 WIKI = f"{REPOSITORY}/wiki"
 WIKI_ASSETS = "https://raw.githubusercontent.com/wiki/devsolux/alp"
 DOCS_SITE = "https://devsolux.github.io/alp"
+# Repository files that become wiki pages, and their page names. The README is the
+# wiki's Home, so the docs landing page (docs/index.md) becomes Overview.
+REPOSITORY_PAGES = {"README.md": "Home", "CHANGELOG.md": "Changelog"}
+# The sidebar lists these pages first, outside the sections.
+TOP_PAGES = ("Home", "Overview", "Changelog")
 
 FRONT_MATTER = re.compile(r"\A---\n(.*?)\n---\n", re.DOTALL)
 HEADING = re.compile(r"^#{1,6} (.+?)\s*#*\s*$", re.MULTILINE)
@@ -24,6 +30,7 @@ TAB = re.compile(r' *=== "(.+)"\s*$')
 INLINE = re.compile(
     r"(?P<code>(?P<ticks>`+)(?!`).+?(?<!`)(?P=ticks)(?!`))"
     r"|(?P<link>\]\((?P<url><[^>]+>|[^\s()]+)(?=[\s)]))"
+    r'|(?P<attribute>\b(?:src|srcset)=")(?P<source>[^"\s]+)(?=")'
     r"|:(?:material|octicons)-[\w-]+:[ ]?"
     r"|\{\s*\.[^{}\n]+\}"
     r"|\+\+(?P<keys>[\w+]+)\+\+"
@@ -96,7 +103,7 @@ def plain_blocks(lines, rewrite):
 
 def wiki_name(path):
     parts = path.parts[:-1] if path.name == "index.md" else path.with_suffix("").parts
-    return "-".join(parts).title() or "Home"
+    return "-".join(parts).title() or "Overview"
 
 
 def heading_anchors(markdown):
@@ -132,6 +139,7 @@ def heading_anchors(markdown):
 
 
 def export_wiki(root, destination):
+    root = root.resolve()
     docs = root / "docs"
     pages = {
         path.relative_to(docs): path.read_text(encoding="utf-8")
@@ -139,8 +147,15 @@ def export_wiki(root, destination):
         if path.relative_to(docs).parts[0] not in {"assets", "includes", "overrides"}
     }
     if Path("index.md") not in pages:
-        raise ValueError("docs/index.md is required for the wiki home page")
+        raise ValueError("docs/index.md is required for the wiki overview page")
     names = {path: wiki_name(path) for path in pages}
+    # Keyed relative to docs/ like the guide pages, so their links resolve alike.
+    for filename, name in REPOSITORY_PAGES.items():
+        if not (root / filename).is_file():
+            raise ValueError(f"{filename} is required for the wiki {name} page")
+        path = Path("..", filename)
+        pages[path] = (root / filename).read_text(encoding="utf-8")
+        names[path] = name
     if len(set(names.values())) != len(names):
         raise ValueError("documentation paths produce duplicate wiki page names")
     anchors = {path: heading_anchors(markdown) for path, markdown in pages.items()}
@@ -151,11 +166,13 @@ def export_wiki(root, destination):
         if url.scheme or url.netloc:
             return raw_url
         resolved = (
-            (docs / source.parent / unquote(url.path)).resolve()
-            if url.path
-            else docs / source
+            docs / source.parent / unquote(url.path) if url.path else docs / source
+        ).resolve()
+        target = (
+            Path(os.path.relpath(resolved, docs))
+            if resolved.is_relative_to(root)
+            else None
         )
-        target = resolved.relative_to(docs) if resolved.is_relative_to(docs) else None
         fragment = unquote(url.fragment)
         if target in pages:
             if fragment:
@@ -194,6 +211,8 @@ def export_wiki(root, destination):
             return match[0]
         if match["url"]:
             return f"]({link(source, match['url'])}"
+        if match["source"]:
+            return match["attribute"] + link(source, match["source"])
         if match["keys"]:
             return f"`{match['keys'].title()}`"
         return ""
@@ -212,7 +231,7 @@ def export_wiki(root, destination):
         )
         output[f"{name}.md"] = "\n".join(lines).strip() + "\n"
 
-        if name != "Home":
+        if name not in TOP_PAGES:
             metadata = FRONT_MATTER.match(original)
             title = (
                 re.search(r"^title: (.+)$", metadata[1], re.MULTILINE)
@@ -227,7 +246,11 @@ def export_wiki(root, destination):
             )
             groups[section].append(f"- [{title[1] if title else name}]({WIKI}/{name})")
 
-    sidebar = [f"**[Home]({WIKI}/Home)**"]
+    sidebar = [
+        f"**[Home]({WIKI}/Home)**",
+        "",
+        *(f"- [{name}]({WIKI}/{name})" for name in TOP_PAGES[1:]),
+    ]
     sections = (
         "ALP",
         "Getting Started",
