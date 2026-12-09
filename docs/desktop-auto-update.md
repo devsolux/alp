@@ -55,7 +55,7 @@ so a check from Settings shows the same banner.
 |---|---|---|
 | `desktop-latest` | A pre-release that holds only `latest.json`, copied from the newest stable release | **The only endpoint installed apps poll** |
 | `desktop-vX.Y.Z` | A stable release: installers, signed update bundles and its own `latest.json` | Downloads, and the source of `desktop-latest` |
-| `desktop-edge` | A rolling pre-release, rebuilt by every `v*` tag (`make github-release`, `make dev-tag PUSH=1`) and manual runs | Testers who install it by hand |
+| `desktop-edge` | A rolling pre-release, rebuilt by every `v*` tag (`make github-release`, `make dev-tag PUSH=1`) and manual runs. The workflow creates it once, before the platform builds upload to it | Testers who install it by hand |
 
 Edge builds carry no updater signature and no `latest.json`, and the updater signing key is not
 given to their builds. No installed app can take an edge build as an update, whatever the
@@ -80,7 +80,11 @@ workflow then:
 3. verifies that `latest.json` names the version, has a signed entry for `darwin-aarch64`,
    `darwin-x86_64`, `linux-x86_64`, `windows-x86_64` and `windows-aarch64`, and that each entry
    points at an asset of this release whose signature matches;
-4. publishes the release;
+4. publishes the release, then points each entry of its `latest.json` at the asset's public
+   download link (`releases/download/desktop-vX.Y.Z/<file>`). tauri-action wrote the manifest
+   while the release was a draft, when only API asset addresses existed; the signatures cover
+   the files, so they stay valid
+   ([`point-updater-manifest.mjs`](https://github.com/devsolux/alp/blob/main/frontend/src-tauri/scripts/point-updater-manifest.mjs));
 5. copies its `latest.json` into `desktop-latest`. It checks that the manifest names this
    stable version and points only at this release's assets. It never moves the channel to a
    version older than the one it offers, and two releases never update it at the same time.

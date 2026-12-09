@@ -743,6 +743,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Stable desktop releases reach the update channel.** tauri-action writes `latest.json`
+  while the release is a draft, with API asset addresses; the channel accepts only the
+  release's public download links, so desktop-v1.0.0 published but `desktop-latest` was never
+  created. After publishing, the workflow now points the manifest at the download links
+  (`frontend/src-tauri/scripts/point-updater-manifest.mjs`).
+- **Edge desktop builds no longer race to create `desktop-edge`.** The workflow creates the
+  release once before the platform builds; the Windows x64 build of v1.0.0 lost that race with
+  "Published releases must have a valid tag".
 - The desktop installation guide now reflects first-run setup and how the app starts ALP.
 - The empty chat's greeting follows the time of day: "Good morning" from 5:00, "Good
   afternoon" from 12:00 and "Good evening" from 18:00 until 5:00. It said "Good morning"

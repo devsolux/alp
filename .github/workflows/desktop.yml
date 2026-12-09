@@ -165,9 +165,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
-      contents: write # create the stable draft, empty the edge release
+      contents: write # create the stable draft, prepare and empty the edge release
     outputs:
       stable_release_id: ${{ steps.stable-draft.outputs.id }}
+      edge_release_id: ${{ steps.edge-release.outputs.id }}
     steps:
       - name: Prepare a shared draft for stable builds
         id: stable-draft
@@ -221,6 +222,26 @@ jobs:
           # an existing edge release would keep naming its first commit.
           gh release edit desktop-edge --repo "$GITHUB_REPOSITORY" \
             --notes "Desktop application built from $GITHUB_SHA"
+
+      # Every platform build uploads to this one release. Left to tauri-action, each build
+      # would create desktop-edge when it is missing, and the builds that lose the race fail
+      # with "Published releases must have a valid tag".
+      - name: Prepare the desktop-edge release
+        id: edge-release
+        if: "!startsWith(github.ref, 'refs/tags/desktop-v')"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if ! gh release view desktop-edge --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create desktop-edge --repo "$GITHUB_REPOSITORY" --prerelease \
+              --target "$GITHUB_SHA" --title "Desktop (Edge Build)" \
+              --notes "Desktop application built from $GITHUB_SHA"
+          fi
+          release_id=$(gh release view desktop-edge --repo "$GITHUB_REPOSITORY" \
+            --json databaseId --jq .databaseId)
+          test -n "$release_id" || { echo "::error::desktop-edge has no release"; exit 1; }
+          echo "id=$release_id" >> "$GITHUB_OUTPUT"
 
   build-and-release:
     needs: [validate, clean-release]
@@ -583,7 +604,7 @@ jobs:
         with:
           projectPath: frontend
           tauriScript: npx tauri
-          releaseId: ${{ needs.clean-release.outputs.stable_release_id }}
+          releaseId: ${{ needs.clean-release.outputs.stable_release_id || needs.clean-release.outputs.edge_release_id }}
           tagName: ${{ steps.release-info.outputs.tag }}
           releaseName: ${{ steps.release-info.outputs.name }}
           releaseBody: 'Desktop application built from ${{ github.sha }}'
@@ -834,7 +855,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
-      contents: write # upload the download aliases and publish the draft
+      contents: write # upload the download aliases, publish the draft, point its manifest
     steps:
       - name: Add stable download aliases
         env:
@@ -874,6 +895,31 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           STABLE_TAG: ${{ github.ref_name }}
         run: gh release edit "$STABLE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # tauri-action wrote latest.json while the release was a draft, so its links are API
+      # asset addresses. Now that the release is published, each asset has a public download
+      # link under this tag, the only kind refresh-stable-channel offers to installed apps.
+      - name: Point the update manifest at the published downloads
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          STABLE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/stable-manifest"
+          mkdir -p "$work"
+          gh release download "$STABLE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern latest.json --dir "$work" --clobber
+          release_id=$(gh release view "$STABLE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --json databaseId --jq .databaseId)
+          gh api "repos/$GITHUB_REPOSITORY/releases/$release_id/assets?per_page=100" \
+            --paginate --slurp > "$work/assets.json"
+          node frontend/src-tauri/scripts/point-updater-manifest.mjs \
+            "$work/latest.json" "$work/assets.json" "$GITHUB_REPOSITORY" "$STABLE_TAG"
+          gh release upload "$STABLE_TAG" "$work/latest.json" --repo "$GITHUB_REPOSITORY" --clobber
 
   # Points the `desktop-latest` channel, the only endpoint installed apps poll,
   # at the stable release just published. Its `latest.json` is copied verbatim,
