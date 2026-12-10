@@ -8,6 +8,7 @@ release line by hand, and AGENTS.md requires them to move together:
 - ``[package] version`` in ``frontend/src-tauri/Cargo.toml``
 - ``version`` in ``frontend/package.json``
 - ``version`` in ``frontend/src-tauri/tauri.conf.json``
+- ``extra.version.default`` in ``mkdocs.yml``, the docs site's ``vX.Y.Z`` badge
 
 ``--print`` prints the shared version alone (``make github-release`` tags it).
 Standard library only: the Makefile runs it outside the project venv.
@@ -23,6 +24,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 RELEASE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
+# mkdocs.yml holds Python tags (!!python/name), so the badge is read by pattern rather
+# than parsed: `extra:` at the top level, then its `version:` mapping's `default:` key.
+DOCS_BADGE = re.compile(
+    r"^extra:\n(?:[ #].*\n|\n)*?  version:\n    default: v(\S+)[ \t]*$", re.MULTILINE
+)
 
 
 def _toml(path: str) -> dict:
@@ -32,6 +38,13 @@ def _toml(path: str) -> dict:
 
 def _json(path: str) -> dict:
     return json.loads((ROOT / path).read_text(encoding="utf-8"))
+
+
+def _docs_badge() -> str:
+    match = DOCS_BADGE.search((ROOT / "mkdocs.yml").read_text(encoding="utf-8"))
+    if not match:
+        raise KeyError("mkdocs.yml extra.version.default (vX.Y.Z)")
+    return match[1]
 
 
 def read_versions() -> dict[str, str]:
@@ -47,6 +60,7 @@ def read_versions() -> dict[str, str]:
         "frontend/src-tauri/tauri.conf.json": _json(
             "frontend/src-tauri/tauri.conf.json"
         )["version"],
+        "mkdocs.yml extra.version.default": _docs_badge(),
     }
 
 

@@ -180,8 +180,8 @@ frontend: ## Frontend install, tests, type-check and build
 bash-test: ## Installer bats tests (in Docker by default; BATS_MODE=local to use host bats)
 	PLATFORM=$(PLATFORM) scripts/ci/bats.sh
 
-docs: ## Build the MkDocs site
-	uv run --extra docs mkdocs build
+docs: ## Build the MkDocs site; any warning fails it, as in the Pages deploy
+	uv run --extra docs mkdocs build --strict
 
 docs-wiki: ## Export GitHub Wiki pages to dist/alp-wiki.zip
 	$(PY_TOOL) scripts/export_wiki.py dist/alp-wiki.zip

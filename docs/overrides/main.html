@@ -9,14 +9,19 @@
   <meta property="og:image:alt" content="ALP: local-first AI agents" />
   <meta name="twitter:card" content="summary_large_image" />
   {% endif %}
-  {% if config.extra.algolia and config.extra.algolia.app_id and config.extra.algolia.api_key and config.extra.algolia.index_name %}
+  {#- DocSearch is opt-in: with extra.algolia unset the site loads nothing from its CDN. -#}
+  {% set algolia = config.extra.algolia %}
+  {% if algolia and algolia.app_id and algolia.api_key and algolia.index_name %}
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@docsearch/css@3" />
   <script>
     window.__DOCSEARCH_CONFIG__ = {
-      appId: "{{ config.extra.algolia.app_id }}",
-      apiKey: "{{ config.extra.algolia.api_key }}",
-      indexName: "{{ config.extra.algolia.index_name }}"
+      appId: {{ algolia.app_id | tojson }},
+      apiKey: {{ algolia.api_key | tojson }},
+      indexName: {{ algolia.index_name | tojson }}
     };
   </script>
+  <script src="https://cdn.jsdelivr.net/npm/@docsearch/js@3" defer></script>
+  <script src="{{ 'javascripts/docsearch-init.js' | url }}" defer></script>
   {% endif %}
   {% if config.extra.version and config.extra.version.default %}
   <script>
@@ -25,8 +30,8 @@
       if (!header || header.querySelector(".md-version-badge")) return;
       var badge = document.createElement("a");
       badge.className = "md-version-badge";
-      badge.textContent = "{{ config.extra.version.default }}";
-      badge.href = "https://github.com/devsolux/alp/releases";
+      badge.textContent = {{ config.extra.version.default | tojson }};
+      badge.href = {{ (config.repo_url ~ "/releases") | tojson }};
       badge.rel = "noopener";
       var source = header.querySelector(".md-header__source");
       if (source) {

@@ -81,7 +81,10 @@ class LearningOrchestrator:
         agent_id:
             When provided, only traces from this agent are considered.
 
-        Returns a dict with at least ``timestamp`` and ``status`` keys.
+        Returns
+        -------
+        dict[str, Any]
+            At least the ``timestamp`` and ``status`` keys.
 
         Steps
         -----

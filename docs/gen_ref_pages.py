@@ -1,4 +1,8 @@
-"""Generate the code reference pages."""
+"""Generate the code reference pages.
+
+Only public modules get a page: a module or package whose dotted path has a part that
+starts with ``_`` (``_runners.hermes_runner``, ``__main__``) is private and left out.
+"""
 
 from pathlib import Path
 
@@ -17,7 +21,7 @@ for path in sorted(src.rglob("*.py")):
         parts = parts[:-1]
         doc_path = doc_path.with_name("index.md")
         full_doc_path = full_doc_path.with_name("index.md")
-    elif parts[-1].startswith("_"):
+    if any(part.startswith("_") for part in parts):
         continue
 
     nav[parts] = doc_path.as_posix()

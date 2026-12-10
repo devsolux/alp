@@ -57,7 +57,7 @@ missing.
 | `make rust` | Clippy with `-D warnings` and the tests, for the workspace and `examples/cross_device_travel` |
 | `make frontend` | `npm ci`, Vitest, `tsc --noEmit` and the production build |
 | `make bash-test` | The installer's bats tests, in an Ubuntu container (`BATS_MODE=local` uses your bats) |
-| `make docs` | The MkDocs build |
+| `make docs` | The MkDocs build in strict mode: a warning, a broken link or anchor, or a page missing from the nav fails it. The Pages deploy builds the same way |
 | `make docs-wiki` | Export `docs/`, the README and the changelog for GitHub Wiki. See [publishing the wiki](contributing.md#github-wiki). |
 | `make ci` | All of the above |
 | `make security` | gitleaks over the history, trivy, Bandit, Semgrep |
@@ -178,6 +178,7 @@ these manifests carry it by hand and must agree:
 - `version` in `frontend/src-tauri/Cargo.toml`
 - `version` in `frontend/package.json`
 - `version` in `frontend/src-tauri/tauri.conf.json`
+- `extra.version.default` in `mkdocs.yml`, the `v<version>` badge on the docs site
 
 `make versions` (part of `make lint`, so of `make ci`) fails when they drift apart.
 
@@ -194,6 +195,14 @@ these manifests carry it by hand and must agree:
 | `v1.0.0` | `docs.yml`, `desktop.yml` | The docs and `install.sh` on GitHub Pages, desktop installers in the `desktop-edge` pre-release |
 | `desktop-v1.0.0` | `desktop.yml` | The stable desktop release. Built as a draft, published once every platform's signed update checks out, then offered to installed apps through the `desktop-latest` channel |
 | `v1.0.1.devN` | the same as `v*` | A dev build: the docs site and `desktop-edge` (`make dev-tag`, `PUSH=1` to push) |
+
+The docs site deploys only from these tags, so it describes the release. To publish a docs fix
+before the next release, run the workflow on the pushed `main` (the `github-pages` environment
+accepts `main` and `v*` tags):
+
+```bash
+gh workflow run docs.yml --repo devsolux/alp --ref main
+```
 
 ALP is not published to PyPI: the `alp` name there belongs to another project. The installer
 clones the repository, so a `v*` tag is the release.

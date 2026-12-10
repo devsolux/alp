@@ -8,7 +8,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- **The docs site loads nothing from a third party.** It no longer requests Google Fonts
+  (the typefaces come from the stylesheet and the reader's system), and it loads DocSearch's
+  files from jsDelivr only once `extra.algolia` in `mkdocs.yml` is filled in.
+- **Every docs page is in the site navigation.** Channels, Skills and the ACE optimizer under
+  Architecture; the interactive model picker and channels in Python & CLI under User Guide; the
+  agent QA runbook and NVIDIA mining validation under Development.
+- **`make docs` and the Pages deploy build in strict mode,** with MkDocs link validation: a
+  warning, a broken link or anchor, an absolute link or a page left out of the nav fails the
+  build instead of going live.
+- **`make versions` checks the docs site's version badge** (`extra.version.default` in
+  `mkdocs.yml`) with the other manifests.
+
 ### Fixed
+
+- **The docs site no longer publishes its build inputs.** `gen_ref_pages.py`,
+  `gen_install_script.py`, the abbreviations snippet and the theme overrides were copied into
+  the site as files and pages.
+- **The API reference leaves out private packages.** Modules inside a private package such as
+  `alp.evals.backends.external._runners` got a page and broke the strict build; the wiki export
+  now refuses a link to one, too.
+- **Three docstrings render their return value** in the API reference instead of a parameter
+  named `Returns`.
 
 - **Stable desktop releases reach the update channel.** tauri-action writes `latest.json`
   while the release is a draft, with API asset addresses; the channel accepts only the

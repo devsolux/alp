@@ -139,9 +139,19 @@ See `[Placeholder](missing.md)` for the link syntax.
 
 @pytest.mark.parametrize(
     ("target", "error"),
-    [("missing.md", "missing target"), ("#missing-section", "unknown heading")],
+    [
+        ("missing.md", "missing target"),
+        ("#missing-section", "unknown heading"),
+        # The site publishes no API page for a private module or package.
+        ("api-reference/alp/_runners/index.md", "unknown API reference"),
+        ("api-reference/alp/_runners/hermes_runner.md", "unknown API reference"),
+    ],
 )
 def test_rejects_broken_wiki_links(tmp_path: Path, target: str, error: str):
+    runners = tmp_path / "src" / "alp" / "_runners"
+    runners.mkdir(parents=True)
+    (runners / "__init__.py").touch()
+    (runners / "hermes_runner.py").touch()
     docs = tmp_path / "docs"
     docs.mkdir()
     (docs / "index.md").write_text(f"# ALP\n\n[Broken]({target})\n", encoding="utf-8")

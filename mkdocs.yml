@@ -6,6 +6,22 @@ repo_url: https://github.com/devsolux/alp
 repo_name: devsolux/alp
 edit_uri: edit/main/docs/
 
+# Build inputs that live under docs/ but are not pages: the gen-files scripts, the
+# abbreviations snippet and the theme overrides. Without this they are published as is.
+exclude_docs: |
+  /gen_*.py
+  /includes/
+  /overrides/
+
+# Fail the strict build (make docs, the Pages deploy) on links the site would serve broken:
+# a missing anchor, a page left out of the nav, or an absolute link, which drops the /alp/
+# prefix GitHub Pages serves the site under.
+validation:
+  omitted_files: warn
+  absolute_links: warn
+  unrecognized_links: warn
+  anchors: warn
+
 copyright: Copyright &copy; 2026 DevSolux
 
 theme:
@@ -14,9 +30,9 @@ theme:
   logo: assets/logo.png
   favicon: assets/favicon.png
   language: en
-  font:
-    text: Georgia
-    code: JetBrains Mono
+  # No Google Fonts request: the typefaces come from stylesheets/extra.css and the reader's
+  # own system, so the site loads nothing from a third party by default.
+  font: false
   features:
     - navigation.tabs
     - navigation.tabs.sticky
@@ -50,7 +66,6 @@ theme:
 
 extra_css:
   - stylesheets/extra.css
-  - https://cdn.jsdelivr.net/npm/@docsearch/css@3
 
 plugins:
   - search:
@@ -128,13 +143,11 @@ markdown_extensions:
       custom_checkbox: true
   - pymdownx.tilde
 
-extra_javascript:
-  - https://cdn.jsdelivr.net/npm/@docsearch/js@3
-  - javascripts/docsearch-init.js
-
 extra:
   version:
     default: v1.0.0
+  # DocSearch replaces the built-in search once all three are set; until then the site loads
+  # none of its files (overrides/main.html).
   algolia:
     app_id: ""       # Fill after DocSearch approval
     api_key: ""      # Search-only key
@@ -186,6 +199,9 @@ nav:
       - Agents: architecture/agents.md
       - Tools & Memory: architecture/memory.md
       - Learning: architecture/learning.md
+      - ACE Optimizer: learning/ace.md
+      - Skills: architecture/skills.md
+      - Channels: architecture/channels.md
       - Query Flow: architecture/query-flow.md
       - Security: architecture/security.md
       - Design Principles: architecture/design-principles.md
@@ -193,6 +209,7 @@ nav:
   - User Guide:
       - Using the App: user-guide/app.md
       - CLI: user-guide/cli.md
+      - Interactive Model Picker: user-guide/cli-interactive-picker.md
       - Pearl CLI: user-guide/pearl.md
       - Pearl Mining: user-guide/mining.md
       - Pearl Mining on Apple Silicon: user-guide/mining-apple-silicon.md
@@ -205,6 +222,7 @@ nav:
       - Agents: user-guide/agents.md
       - Teams: user-guide/teams.md
       - Channels & Connectors: user-guide/channels-and-connectors.md
+      - Channels in Python & CLI: user-guide/channels.md
       - Tools: user-guide/tools.md
       - Skills: user-guide/skills.md
       - Memory: user-guide/memory.md
@@ -225,5 +243,7 @@ nav:
       - Local Workflow & Releases: development/workflow.md
       - Design System: development/design-system.md
       - Release Checklist: development/release-checklist.md
+      - Agent QA Runbook: testing/agent-qa-runbook.md
       - Mining: development/mining.md
+      - NVIDIA Mining Validation: development/mining-nvidia-validation.md
       - Pearl Model Enablement: development/pearl-model-enablement.md

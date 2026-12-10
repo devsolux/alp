@@ -191,7 +191,9 @@ def export_wiki(root, destination):
             else:
                 module = module.with_suffix(".py")
                 target = target.with_suffix("")
-            if not module.is_file():
+            # docs/gen_ref_pages.py publishes no page for a private module or package.
+            private = any(part.startswith("_") for part in target.parts[1:])
+            if private or not module.is_file():
                 raise ValueError(f"{source}: unknown API reference {raw_url}")
             address = f"{DOCS_SITE}/{target.as_posix()}/"
         elif resolved.is_file() and target and target.parts[:1] == ("assets",):
