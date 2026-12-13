@@ -261,9 +261,10 @@ new dependency version.
    - `sync_state.db`, `attachments.db` and the ColBERT index use unversioned
      `CREATE TABLE IF NOT EXISTS`. Ask before you change their schema.
 7. **Dependencies.** Connectors use only the stdlib and `httpx` (a core dependency). Adding
-   an SDK or changing a version floor needs maintainer approval: load
-   `.claude/skills/dependency-and-runtime-standards/SKILL.md` and follow it. The lockfiles are
-   regenerated, never hand-edited.
+   an SDK or changing a version floor needs maintainer approval: load the
+   `dependency-and-runtime-standards` skill
+   (`.agents/skills/dependency-and-runtime-standards/SKILL.md`) and follow it. The lockfiles
+   are regenerated, never hand-edited.
 8. **Tests.**
    - Tests patch the module-level `_<svc>_api_*` helpers with inline payload dicts. There are
      no recorded fixture files. The Google MCP connectors patch their `_<product>_mcp`

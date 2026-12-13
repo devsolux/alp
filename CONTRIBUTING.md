@@ -120,8 +120,9 @@ Tools: `uv`, `cargo`, `node`/`npm`, Docker, `gitleaks`, `trivy`, `actionlint`,
 For detailed development setup, code conventions, and project structure, see the [Development Guide](docs/development/contributing.md).
 
 Using an AI coding agent? [`AGENTS.md`](AGENTS.md) holds the repository rules and
-commands for agents. Claude Code also loads `CLAUDE.md`, plus the project skills and
-subagents in `.claude/`.
+commands for agents. The project skills are in `.agents/skills/`. Claude Code also loads
+`CLAUDE.md`, the same skills through the symlinks in `.claude/skills/`, and the subagents in
+`.claude/agents/`.
 
 ---
 

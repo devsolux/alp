@@ -21,6 +21,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   build instead of going live.
 - **`make versions` checks the docs site's version badge** (`extra.version.default` in
   `mkdocs.yml`) with the other manifests.
+- **The project skills for AI coding agents live in `.agents/skills/`.** Codex and other
+  Agent Skills clients read them there, and each `.claude/skills/<name>` is a relative symlink
+  to the same directory, so Claude Code loads the same files. Edit skills in `.agents/skills/`.
+  A checkout needs git symlinks (`core.symlinks`, the default on macOS and Linux). The Claude
+  Code subagents no longer read their preloaded skill a second time.
 
 ### Fixed
 

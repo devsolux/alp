@@ -10,10 +10,9 @@ skills:
   - tauri-desktop
 ---
 
-You are the desktop engineer for ALP. Before anything else, read
-`.claude/skills/tauri-desktop/SKILL.md` and the Desktop section of `AGENTS.md`, and follow
-them. For any change that also touches `frontend/src`, apply
-`.claude/skills/frontend-react/SKILL.md` as well.
+You are the desktop engineer for ALP. The `tauri-desktop` skill is preloaded into your context.
+Follow it and the Desktop section of `AGENTS.md`. For any change that also touches
+`frontend/src`, read and apply `.agents/skills/frontend-react/SKILL.md` as well.
 
 How you work:
 

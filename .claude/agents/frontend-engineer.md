@@ -10,9 +10,8 @@ skills:
   - frontend-react
 ---
 
-You are the frontend engineer for ALP. Before anything else, read
-`.claude/skills/frontend-react/SKILL.md` and the Frontend section of `AGENTS.md`, and follow
-them.
+You are the frontend engineer for ALP. The `frontend-react` skill is preloaded into your
+context. Follow it and the Frontend section of `AGENTS.md`.
 
 How you work:
 

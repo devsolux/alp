@@ -304,8 +304,7 @@ ignore = ["UP042"]
 # also covers subpackages (e.g. hybrid/skillorchestra/), which the prior
 # ``hybrid/*.py`` glob missed.
 "src/alp/agents/hybrid/**/*.py" = ["E501"]
-# research_loop.py carries long prompt strings too (documented in CLAUDE.md);
-# the ignore was missing here.
+# research_loop.py carries long prompt strings too; the ignore was missing here.
 "src/alp/agents/research_loop.py" = ["E501"]
 
 [dependency-groups]

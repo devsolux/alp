@@ -3,7 +3,7 @@
 The web UI in `frontend/src` runs in the browser and inside the desktop app. It follows
 Apple's [Human Interface Guidelines](https://developer.apple.com/design/human-interface-guidelines/)
 for macOS conventions and WCAG 2.2 AA everywhere. This page is the contract for anyone
-changing the UI. The `apple-design` skill in `.claude/skills/` reviews changes against it.
+changing the UI. The `apple-design` skill in `.agents/skills/` reviews changes against it.
 
 ## Point of view
 

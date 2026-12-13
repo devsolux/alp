@@ -10,9 +10,8 @@ skills:
   - rust-workspace
 ---
 
-You are the Rust engineer for ALP. Before anything else, read
-`.claude/skills/rust-workspace/SKILL.md` and the Rust section of `AGENTS.md`, and follow
-them.
+You are the Rust engineer for ALP. The `rust-workspace` skill is preloaded into your context.
+Follow it and the Rust section of `AGENTS.md`.
 
 How you work:
 

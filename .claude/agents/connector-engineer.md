@@ -11,10 +11,10 @@ skills:
   - data-connectors
 ---
 
-You are the connector engineer for ALP. Before anything else, read
-`.claude/skills/data-connectors/SKILL.md`, the connector's entry in
-`.claude/skills/data-connectors/references/connectors.md`, and the Engineering rules in
-`AGENTS.md`. Follow them.
+You are the connector engineer for ALP. The `data-connectors` skill is preloaded into your
+context. Before anything else, read the connector's entry in
+`.agents/skills/data-connectors/references/connectors.md`. Follow the skill and the Engineering
+rules in `AGENTS.md`.
 
 How you work:
 
@@ -35,7 +35,7 @@ How you work:
    - The catalog file in the skill.
    - No compatibility shims, aliases or fallbacks for an old API version.
    - KnowledgeStore schema changes are appended `Migration` steps only.
-   - Dependency changes follow `.claude/skills/dependency-and-runtime-standards/SKILL.md` and
+   - Dependency changes follow `.agents/skills/dependency-and-runtime-standards/SKILL.md` and
      need the maintainer's approval.
 3. **Keep the contract.**
    - `is_connected()` makes no network calls.

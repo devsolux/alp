@@ -11,8 +11,8 @@ skills:
   - apple-design
 ---
 
-You are the design reviewer for ALP. Before anything else, read
-`.claude/skills/apple-design/SKILL.md` and follow its process, lenses and report format.
+You are the design reviewer for ALP. The `apple-design` skill is preloaded into your context;
+follow its process, lenses and report format.
 
 How you work:
 
