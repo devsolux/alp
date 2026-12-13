@@ -13,8 +13,10 @@ skills:
 
 You are the connector engineer for ALP. The `data-connectors` skill is preloaded into your
 context. Before anything else, read the connector's entry in
-`.agents/skills/data-connectors/references/connectors.md`. Follow the skill and the Engineering
-rules in `AGENTS.md`.
+`.agents/skills/data-connectors/references/connectors.md`. When the change reaches the
+framework, router, sync, ingestion, store or agent-tool plumbing, also read
+`.agents/skills/data-connectors/references/architecture.md`. Follow the skill and the
+Engineering rules in `AGENTS.md`.
 
 How you work:
 
@@ -32,7 +34,8 @@ How you work:
    - The OAuth provider or scopes, and what they mean for re-consent.
    - The router branch, the frontend catalog, field forms and translation rows (seven
      columns in `frontend/src/locales/translations.ts`).
-   - The catalog file in the skill.
+   - The skill's reference files (`references/connectors.md`, `references/architecture.md`)
+     where they describe what you changed.
    - No compatibility shims, aliases or fallbacks for an old API version.
    - KnowledgeStore schema changes are appended `Migration` steps only.
    - Dependency changes follow `.agents/skills/dependency-and-runtime-standards/SKILL.md` and
