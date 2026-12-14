@@ -367,7 +367,7 @@ API key: they save no settings.
 | `GET /v1/mcp/policy` | The management mode (`local`, `restricted` or `off`), whether stdio servers are allowed, `allowed_hosts` and the supported auth methods. | No |
 | `GET /v1/mcp/servers` | Managed servers, then the read-only servers from `config.toml`, each with transport, `active`, health (`status`) and the agents using it. | No |
 | `POST /v1/mcp/servers` | Creates a server. Body: `{"transport": "stdio", "name", "command", "args", "cwd", "env": [{"name", "value"}]}` or `{"transport": "streamable_http", "name", "url", "auth": "none" \| "bearer", "token": {"action": "replace", "value"}}`, plus optional `include_tools`, `exclude_tools` and `active`. `201`; `409 name_taken`; `403` when the policy forbids it; `422` names the `field`. | Yes |
-| `POST /v1/mcp/servers/test` | Tests unsaved values (`{"server": {...}, "server_id"?}`): handshake and tool list, no tool call, nothing saved. | No |
+| `POST /v1/mcp/servers/test` | Tests unsaved values (`{"server": {...}, "server_id"?}`): `server/discover` and tool list, no tool call, nothing saved. | No |
 | `PUT /v1/mcp/servers/{id}` | Replaces a server's settings (`{"server": {...}, "expected_revision"?}`). A token uses `keep`, `replace` or `clear`; an `env` entry without `value` keeps the saved value, and so does a URL query value sent back as `***`. `409 revision_conflict` when it changed meanwhile. | Yes |
 | `PATCH /v1/mcp/servers/{id}` | Renames, activates or deactivates (`{"name"?, "active"?}`). | Yes |
 | `DELETE /v1/mcp/servers/{id}` | Deletes the server, every agent's grant of it and every skill slot bound to it; each affected agent gets a new revision. Returns the `detached_agents`. | Yes |

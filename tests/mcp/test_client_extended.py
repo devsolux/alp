@@ -1,139 +1,154 @@
-"""Extended tests for MCPClient — initialize params, notify, context manager."""
+"""MCPClient request shape and result validation, against a mock transport."""
 
 from __future__ import annotations
 
+import json
 from unittest.mock import MagicMock
 
 import pytest
 
 import alp
-from alp.mcp.client import MCPClient
-from alp.mcp.protocol import LATEST_PROTOCOL_VERSION, MCPRequest, MCPResponse
+from alp.mcp import client as client_module
+from alp.mcp.client import MCPClient, header_values, mcp_header_paths
+from alp.mcp.protocol import (
+    META_CLIENT_CAPABILITIES,
+    META_CLIENT_INFO,
+    META_PROTOCOL_VERSION,
+    PROTOCOL_VERSION,
+    MCPError,
+    MCPRequest,
+    MCPResponse,
+    MCPTransportError,
+)
 from alp.tools._stubs import ToolSpec
+
+OBJECT = {"type": "object", "properties": {}}
+
+
+def _discover(versions=(PROTOCOL_VERSION,), **extra):
+    return {
+        "resultType": "complete",
+        "supportedVersions": list(versions),
+        "capabilities": {"tools": {}},
+        "ttlMs": 1000,
+        "cacheScope": "public",
+        **extra,
+    }
 
 
 @pytest.fixture
-def mock_transport():
-    """A mock transport that returns configurable responses."""
-    transport = MagicMock()
-    transport.send.return_value = MCPResponse(result={})
-    return transport
+def transport():
+    mock = MagicMock(spec=["send", "close"])
+    mock.send.return_value = MCPResponse(result=_discover())
+    return mock
 
 
-class TestInitialize:
-    def test_sends_correct_params(self, mock_transport):
-        """initialize() must send protocolVersion, capabilities, clientInfo."""
-        mock_transport.send.return_value = MCPResponse(
-            result={"protocolVersion": "2025-03-26", "capabilities": {"tools": {}}}
+def _sent(transport, index=-1) -> MCPRequest:
+    return transport.send.call_args_list[index][0][0]
+
+
+class TestRequestMeta:
+    def test_every_request_carries_meta(self, transport):
+        client = MCPClient(transport)
+        client.discover()
+        transport.send.return_value = MCPResponse(result={"tools": []})
+        client.list_tools()
+        transport.send.return_value = MCPResponse(result={"content": []})
+        client.call_tool("t", {})
+        for call in transport.send.call_args_list:
+            meta = call[0][0].params["_meta"]
+            assert meta[META_PROTOCOL_VERSION] == PROTOCOL_VERSION
+            assert meta[META_CLIENT_CAPABILITIES] == {}
+            assert meta[META_CLIENT_INFO]["name"] == "alp"
+            assert meta[META_CLIENT_INFO]["version"] == alp.__version__
+
+    def test_no_handshake_or_notifications(self, transport):
+        client = MCPClient(transport)
+        client.discover()
+        assert [
+            _sent(transport, i).method for i in range(transport.send.call_count)
+        ] == ["server/discover"]
+        for name in (
+            "initialize",
+            "notify",
+            "on_tools_changed",
+            "consume_tools_changed",
+        ):
+            assert not hasattr(client, name)
+
+    def test_request_line_is_single_compact_json(self, transport):
+        client = MCPClient(transport)
+        client.discover()
+        line = _sent(transport).to_json()
+        assert "\n" not in line
+        assert json.loads(line)["method"] == "server/discover"
+
+
+class TestDiscover:
+    def test_stores_capabilities_and_server_info(self, transport):
+        info = {"name": "srv", "version": "2.0", "title": "Server"}
+        transport.send.return_value = MCPResponse(
+            result=_discover(_meta={"io.modelcontextprotocol/serverInfo": info})
         )
-        client = MCPClient(mock_transport)
-        client.initialize()
+        client = MCPClient(transport)
+        client.discover()
+        assert client.capabilities == {"tools": {}}
+        assert client.protocol_version == PROTOCOL_VERSION
+        assert client.server_info == info
 
-        # First call is the initialize request
-        init_call = mock_transport.send.call_args_list[0]
-        req = init_call[0][0]
-        assert isinstance(req, MCPRequest)
-        assert req.method == "initialize"
-        assert req.params["protocolVersion"] == LATEST_PROTOCOL_VERSION
-        assert req.params["capabilities"] == {}
-        assert req.params["clientInfo"]["name"] == "alp"
-        assert req.params["clientInfo"]["version"] == alp.__version__
-
-    def test_sends_initialized_notification(self, mock_transport):
-        """After initialize, notifications/initialized must be sent via
-        send_notification."""
-        mock_transport.send.return_value = MCPResponse(
-            result={"protocolVersion": "2025-03-26", "capabilities": {}}
-        )
-        client = MCPClient(mock_transport)
-        client.initialize()
-
-        # initialize request goes via send(), notification via send_notification()
-        assert mock_transport.send.call_count == 1
-        mock_transport.send_notification.assert_called_once()
-        req = mock_transport.send_notification.call_args[0][0]
-        assert req.method == "notifications/initialized"
-        assert req.id is None  # notifications must not have an id
-
-    def test_stores_capabilities(self, mock_transport):
-        """initialize() should store server capabilities."""
-        mock_transport.send.return_value = MCPResponse(
-            result={
-                "protocolVersion": "2025-06-18",
-                "capabilities": {"tools": {"listChanged": True}},
-            }
-        )
-        client = MCPClient(mock_transport)
-        client.initialize()
-        assert client.capabilities == {"tools": {"listChanged": True}}
-        assert client.protocol_version == "2025-06-18"
-        mock_transport.set_protocol_version.assert_called_once_with("2025-06-18")
-
-    def test_rejects_unsupported_protocol_version(self, mock_transport):
-        """A server answering with an unknown revision is refused."""
-        from alp.mcp.protocol import MCPTransportError
-
-        mock_transport.send.return_value = MCPResponse(
-            result={"protocolVersion": "1999-01-01", "capabilities": {}}
-        )
-        client = MCPClient(mock_transport)
+    def test_refuses_server_without_the_revision(self, transport):
+        transport.send.return_value = MCPResponse(result=_discover(("2025-11-25",)))
+        client = MCPClient(transport)
         with pytest.raises(MCPTransportError) as exc_info:
-            client.initialize()
+            client.discover()
         assert exc_info.value.code == "unsupported_protocol"
-        mock_transport.send_notification.assert_not_called()
+        assert "2025-11-25" in str(exc_info.value)
+        assert client.protocol_version is None
 
+    def test_unsupported_version_error_maps_to_unsupported_protocol(self, transport):
+        transport.send.return_value = MCPResponse.error_response(
+            1, -32022, "Unsupported", {"supported": ["2099-01-01"], "requested": "x"}
+        )
+        with pytest.raises(MCPTransportError) as exc_info:
+            MCPClient(transport).discover()
+        assert exc_info.value.code == "unsupported_protocol"
+        assert "2099-01-01" in str(exc_info.value)
 
-class TestNotify:
-    def test_notify_sends_request(self, mock_transport):
-        """notify() should send a notification with the given method and params."""
-        client = MCPClient(mock_transport)
-        client.notify("notifications/cancelled", {"requestId": 42})
+    def test_legacy_server_method_not_found_is_unsupported(self, transport):
+        transport.send.return_value = MCPResponse.error_response(1, -32601, "nope")
+        with pytest.raises(MCPTransportError) as exc_info:
+            MCPClient(transport).discover()
+        assert exc_info.value.code == "unsupported_protocol"
+        assert transport.send.call_count == 1  # no fallback to initialize
 
-        mock_transport.send_notification.assert_called_once()
-        req = mock_transport.send_notification.call_args[0][0]
-        assert req.method == "notifications/cancelled"
-        assert req.params == {"requestId": 42}
-        assert req.id is None  # notifications must omit id
+    def test_timeout_names_the_likely_cause(self, transport):
+        transport.send.side_effect = MCPTransportError("timeout", "slow")
+        with pytest.raises(MCPTransportError) as exc_info:
+            MCPClient(transport).discover()
+        assert exc_info.value.code == "timeout"
+        assert "server/discover" in str(exc_info.value)
 
-    def test_notify_defaults_empty_params(self, mock_transport):
-        """notify() with no params should send empty dict."""
-        client = MCPClient(mock_transport)
-        client.notify("notifications/initialized")
-
-        req = mock_transport.send_notification.call_args[0][0]
-        assert req.params == {}
-
-    def test_notify_json_has_no_id(self, mock_transport):
-        """The serialized notification JSON must not contain an 'id' field."""
-        import json
-
-        client = MCPClient(mock_transport)
-        client.notify("notifications/initialized")
-
-        req = mock_transport.send_notification.call_args[0][0]
-        payload = json.loads(req.to_json())
-        assert "id" not in payload
-
-
-class TestContextManager:
-    def test_context_manager_calls_close(self, mock_transport):
-        """Using MCPClient as context manager should call close on exit."""
-        with MCPClient(mock_transport) as client:
-            assert client is not None
-        mock_transport.close.assert_called_once()
-
-    def test_context_manager_closes_on_exception(self, mock_transport):
-        """close() should be called even if an exception occurs."""
-        with pytest.raises(ValueError):
-            with MCPClient(mock_transport):
-                raise ValueError("test error")
-        mock_transport.close.assert_called_once()
+    @pytest.mark.parametrize(
+        "result",
+        [
+            {"resultType": "complete", "capabilities": {}},
+            {"resultType": "complete", "supportedVersions": "x", "capabilities": {}},
+            {"resultType": "complete", "supportedVersions": [PROTOCOL_VERSION]},
+            {**_discover(), "resultType": "input_required"},
+            {**_discover(), "resultType": "mystery"},
+            [],
+        ],
+    )
+    def test_invalid_discover_results(self, transport, result):
+        transport.send.return_value = MCPResponse(result=result)
+        with pytest.raises(MCPTransportError) as exc_info:
+            MCPClient(transport).discover()
+        assert exc_info.value.code == "protocol"
 
 
 class TestListTools:
-    def test_parses_tool_specs(self, mock_transport):
-        """list_tools() should return ToolSpec objects from server response."""
-        mock_transport.send.return_value = MCPResponse(
+    def test_parses_tool_specs(self, transport):
+        transport.send.return_value = MCPResponse(
             result={
                 "tools": [
                     {
@@ -143,53 +158,193 @@ class TestListTools:
                             "type": "object",
                             "properties": {"domain": {"type": "string"}},
                         },
+                        "annotations": {"readOnlyHint": True, "bogus": 1},
                     },
-                    {
-                        "name": "call_service",
-                        "description": "Call HA service",
-                        "inputSchema": {"type": "object", "properties": {}},
-                    },
+                    {"name": "call_service", "inputSchema": OBJECT},
                 ]
             }
         )
-        client = MCPClient(mock_transport)
+        client = MCPClient(transport)
         tools = client.list_tools()
-
-        assert len(tools) == 2
         assert all(isinstance(t, ToolSpec) for t in tools)
-        assert tools[0].name == "get_entities"
-        assert tools[0].description == "Get HA entities"
-        assert "properties" in tools[0].parameters
-        assert tools[1].name == "call_service"
+        assert [t.name for t in tools] == ["get_entities", "call_service"]
+        assert tools[0].metadata["annotations"] == {"readOnlyHint": True}
 
-    def test_empty_tools_list(self, mock_transport):
-        """list_tools() with no tools should return empty list."""
-        mock_transport.send.return_value = MCPResponse(result={"tools": []})
-        client = MCPClient(mock_transport)
-        assert client.list_tools() == []
+    def test_ttl_is_clamped(self, transport):
+        client = MCPClient(transport)
+        transport.send.return_value = MCPResponse(result={"tools": [], "ttlMs": 0})
+        client.list_tools()
+        assert client.tools_ttl_seconds == client_module.MIN_TOOLS_TTL_SECONDS
+        transport.send.return_value = MCPResponse(result={"tools": [], "ttlMs": 10**9})
+        client.list_tools()
+        assert client.tools_ttl_seconds == client_module.MAX_TOOLS_TTL_SECONDS
+        transport.send.return_value = MCPResponse(result={"tools": [], "ttlMs": 60_000})
+        client.list_tools()
+        assert client.tools_ttl_seconds == 60.0
+
+    def test_paginates_and_stops_on_repeated_cursor(self, transport):
+        pages = [
+            {"tools": [{"name": "a", "inputSchema": OBJECT}], "nextCursor": "p2"},
+            {"tools": [{"name": "b", "inputSchema": OBJECT}], "nextCursor": "p2"},
+        ]
+        transport.send.side_effect = [MCPResponse(result=p) for p in pages]
+        assert [t.name for t in MCPClient(transport).list_tools()] == ["a", "b"]
+        assert _sent(transport).params["cursor"] == "p2"
+
+    @pytest.mark.parametrize(
+        "tool",
+        [
+            {"name": "", "inputSchema": OBJECT},
+            {"name": "x" * 200, "inputSchema": OBJECT},
+            {"name": "bad", "inputSchema": {"type": "array"}},
+            {"name": "bad", "inputSchema": {"type": "object", "$ref": "https://e.x/s"}},
+            {
+                "name": "bad",
+                "inputSchema": {"$schema": "http://example.com/x", "type": "object"},
+            },
+            {"name": "bad", "inputSchema": OBJECT, "outputSchema": {"type": "string"}},
+            {
+                "name": "bad",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {"r": {"type": "object", "x-mcp-header": "R"}},
+                },
+            },
+            "not-a-tool",
+        ],
+    )
+    def test_unusable_tools_are_skipped(self, transport, tool):
+        transport.send.return_value = MCPResponse(
+            result={"tools": [tool, {"name": "ok", "inputSchema": OBJECT}]}
+        )
+        client = MCPClient(transport)
+        assert [t.name for t in client.list_tools()] == ["ok"]
+        assert len(client.skipped_tools) == 1
+
+    def test_duplicate_names_are_skipped(self, transport):
+        transport.send.return_value = MCPResponse(
+            result={
+                "tools": [
+                    {"name": "a", "inputSchema": OBJECT},
+                    {"name": "a", "inputSchema": OBJECT},
+                ]
+            }
+        )
+        client = MCPClient(transport)
+        assert [t.name for t in client.list_tools()] == ["a"]
+        assert client.skipped_tools == ["a"]
+
+    def test_output_schema_kept_in_metadata(self, transport):
+        out = {"type": "object", "properties": {"n": {"type": "integer"}}}
+        transport.send.return_value = MCPResponse(
+            result={
+                "tools": [{"name": "a", "inputSchema": OBJECT, "outputSchema": out}]
+            }
+        )
+        (spec,) = MCPClient(transport).list_tools()
+        assert spec.metadata["outputSchema"] == out
+
+    @pytest.mark.parametrize(
+        "result",
+        [
+            {"tools": "x"},
+            {"resultType": "input_required", "tools": []},
+            {"resultType": 1},
+        ],
+    )
+    def test_invalid_list_results(self, transport, result):
+        transport.send.return_value = MCPResponse(result=result)
+        with pytest.raises(MCPTransportError) as exc_info:
+            MCPClient(transport).list_tools()
+        assert exc_info.value.code == "protocol"
 
 
 class TestCallTool:
-    def test_call_tool_sends_correct_params(self, mock_transport):
-        """call_tool() should send method=tools/call with name and arguments."""
-        mock_transport.send.return_value = MCPResponse(
+    def test_call_tool_sends_name_and_arguments(self, transport):
+        transport.send.return_value = MCPResponse(
             result={"content": [{"type": "text", "text": "ok"}], "isError": False}
         )
-        client = MCPClient(mock_transport)
-        result = client.call_tool("get_entities", {"domain": "light"})
-
-        req = mock_transport.send.call_args[0][0]
+        result = MCPClient(transport).call_tool("get_entities", {"domain": "light"})
+        req = _sent(transport)
         assert req.method == "tools/call"
-        assert req.params == {"name": "get_entities", "arguments": {"domain": "light"}}
+        assert req.params["name"] == "get_entities"
+        assert req.params["arguments"] == {"domain": "light"}
         assert result["isError"] is False
 
-    def test_call_tool_no_arguments(self, mock_transport):
-        """call_tool() with no arguments passes empty dict."""
-        mock_transport.send.return_value = MCPResponse(
-            result={"content": [{"type": "text", "text": "done"}], "isError": False}
-        )
-        client = MCPClient(mock_transport)
-        client.call_tool("ping")
+    def test_call_tool_no_arguments(self, transport):
+        transport.send.return_value = MCPResponse(result={"content": []})
+        MCPClient(transport).call_tool("noop")
+        assert _sent(transport).params["arguments"] == {}
 
-        req = mock_transport.send.call_args[0][0]
-        assert req.params == {"name": "ping", "arguments": {}}
+    def test_header_params_from_declared_arguments(self, transport):
+        schema = {
+            "type": "object",
+            "properties": {
+                "region": {"type": "string", "x-mcp-header": "Region"},
+                "opts": {
+                    "type": "object",
+                    "properties": {"n": {"type": "integer", "x-mcp-header": "Count"}},
+                },
+            },
+        }
+        transport.send.return_value = MCPResponse(
+            result={"tools": [{"name": "t", "inputSchema": schema}]}
+        )
+        client = MCPClient(transport)
+        client.list_tools()
+        transport.send.return_value = MCPResponse(result={"content": []})
+        client.call_tool("t", {"region": "eu", "opts": {"n": 3}})
+        assert _sent(transport).header_params == {"Region": "eu", "Count": 3}
+
+    def test_errors_raise_mcp_error(self, transport):
+        transport.send.return_value = MCPResponse.error_response(
+            1, -32602, "Unknown tool"
+        )
+        with pytest.raises(MCPError) as exc_info:
+            MCPClient(transport).call_tool("x")
+        assert exc_info.value.code == -32602
+
+
+class TestHeaderPaths:
+    def test_rejects_duplicate_case_insensitive(self):
+        schema = {
+            "type": "object",
+            "properties": {
+                "a": {"type": "string", "x-mcp-header": "Region"},
+                "b": {"type": "string", "x-mcp-header": "region"},
+            },
+        }
+        assert mcp_header_paths(schema) is None
+
+    def test_rejects_non_token(self):
+        schema = {
+            "type": "object",
+            "properties": {"a": {"type": "string", "x-mcp-header": "Bad Name"}},
+        }
+        assert mcp_header_paths(schema) is None
+
+    def test_rejects_declaration_outside_properties(self):
+        schema = {
+            "type": "object",
+            "properties": {
+                "a": {"type": "array", "items": {"type": "string", "x-mcp-header": "A"}}
+            },
+        }
+        assert mcp_header_paths(schema) is None
+
+    def test_values_skip_null_and_unsafe_integers(self):
+        paths = {"A": ["a"], "B": ["b"], "C": ["c"]}
+        assert header_values(paths, {"a": None, "b": 2**60, "c": True}) == {"C": True}
+
+
+class TestContextManager:
+    def test_closes_on_exit(self, transport):
+        with MCPClient(transport):
+            pass
+        transport.close.assert_called_once()
+
+    def test_closes_on_exception(self, transport):
+        with pytest.raises(ValueError):
+            with MCPClient(transport):
+                raise ValueError("boom")
+        transport.close.assert_called_once()

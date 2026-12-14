@@ -9,7 +9,8 @@ from alp.channels._stubs import (
     ChannelHandler,
     ChannelStatus,
 )
-from alp.mcp.server import MCPServer
+from alp.mcp.server import exposure_problem
+from alp.tools.catalog import builtin_tools
 from alp.tools.channel_tools import (
     ChannelListTool,
     ChannelSendTool,
@@ -194,30 +195,15 @@ class TestChannelStatusTool:
         assert ChannelStatusTool.tool_id == "channel_status"
 
 
-class TestChannelToolsMCPDiscovery:
-    def test_auto_discover_finds_channel_tools(self):
-        """MCPServer auto-discovery finds channel tools."""
-        server = MCPServer()
-        from alp.mcp.protocol import MCPRequest
+class TestChannelToolsCatalogAndMCP:
+    def test_catalog_finds_channel_tools(self):
+        """The built-in tool catalog includes the channel tools."""
+        names = {tool.spec.name for tool in builtin_tools()}
+        assert {"channel_send", "channel_list", "channel_status"} <= names
 
-        req = MCPRequest(method="tools/list", id=1)
-        resp = server.handle(req)
-        names = {t["name"] for t in resp.result["tools"]}
-        assert "channel_send" in names
-        assert "channel_list" in names
-        assert "channel_status" in names
-
-    def test_channel_tool_annotations(self):
-        """Channel tools have correct MCP annotations."""
-        server = MCPServer()
-        from alp.mcp.protocol import MCPRequest
-
-        req = MCPRequest(method="tools/list", id=1)
-        resp = server.handle(req)
-        tools_by_name = {t["name"]: t for t in resp.result["tools"]}
-
-        send_tool = tools_by_name.get("channel_send", {})
-        assert send_tool.get("annotations", {}).get("destructiveHint") is True
-
-        list_tool = tools_by_name.get("channel_list", {})
-        assert list_tool.get("annotations", {}).get("readOnlyHint") is True
+    def test_mcp_server_serves_only_the_read_only_channel_tools(self):
+        """alp mcp serve may serve channel_list/status, never channel_send."""
+        tools = {tool.spec.name: tool for tool in builtin_tools()}
+        assert exposure_problem(tools["channel_list"]) is None
+        assert exposure_problem(tools["channel_status"]) is None
+        assert "effect is send" in exposure_problem(tools["channel_send"])

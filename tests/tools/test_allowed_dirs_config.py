@@ -100,7 +100,9 @@ def test_relative_path_resolves_inside_first_allowed_dir(tmp_path: Path) -> None
     assert read.execute(path="n.txt").content == "hi"
 
 
-@pytest.mark.parametrize("entry_point", ["cli_sdk", "system", "orchestrator", "mcp"])
+@pytest.mark.parametrize(
+    "entry_point", ["cli_sdk", "system", "orchestrator", "catalog"]
+)
 def test_active_config_controls_tools_instead_of_ambient_config(
     tmp_path, monkeypatch, entry_point
 ):
@@ -135,9 +137,13 @@ def test_active_config_controls_tools_instead_of_ambient_config(
         system = SimpleNamespace(config=cfg, memory_backend=None, engine=None, model="")
         tools = QueryOrchestrator(system)._build_tools(["file_read", "file_write"])
     else:
-        from alp.mcp.server import MCPServer
+        # The catalog that `alp mcp serve` and SystemBuilder build from.
+        from alp.tools._paths import validate_allowed_dirs
+        from alp.tools.catalog import builtin_tools
 
-        tools = MCPServer(allowed_dirs=cfg.security.allowed_dirs).get_tools()
+        tools = builtin_tools(
+            allowed_dirs=validate_allowed_dirs(cfg.security.allowed_dirs)
+        )
 
     file_tools = {tool.spec.name: tool for tool in tools}
     read, write = file_tools["file_read"], file_tools["file_write"]

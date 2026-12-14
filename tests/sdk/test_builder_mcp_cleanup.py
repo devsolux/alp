@@ -1,8 +1,8 @@
-"""Regression tests for #753: a failed MCP handshake during
+"""Regression tests for #753: a failed MCP discovery during
 ``SystemBuilder`` tool resolution must not leak the spawned subprocess /
 HTTP client.
 
-When ``initialize()`` raises (malformed output, auth errors, protocol
+When ``discover()`` raises (malformed output, auth errors, protocol
 issues), the client must still be closed. Nothing else holds a reference to
 it, so a missed ``close()`` leaves the underlying ``StdioTransport``
 subprocess or ``StreamableHTTPTransport`` connection pool running
@@ -27,7 +27,7 @@ FAKE_SERVER = str(Path(__file__).resolve().parents[1] / "mcp" / "fake_mcp_server
 
 
 class _FailingClient:
-    """An ``MCPClient`` whose handshake and cleanup both fail."""
+    """An ``MCPClient`` whose discovery and cleanup both fail."""
 
     instances: list[_FailingClient] = []
 
@@ -36,8 +36,8 @@ class _FailingClient:
         self.close_calls = 0
         _FailingClient.instances.append(self)
 
-    def initialize(self, *args, **kwargs):
-        raise MCPTransportError("protocol", "handshake failed")
+    def discover(self, *args, **kwargs):
+        raise MCPTransportError("protocol", "discovery failed")
 
     def close(self) -> None:
         self.close_calls += 1
@@ -56,7 +56,7 @@ def _resolve(builder: SystemBuilder, config: ALPConfig):
     return builder._resolve_tools(config, MagicMock(), "m", None)
 
 
-def test_failed_initialize_closes_the_client(tmp_path, monkeypatch, caplog):
+def test_failed_discovery_closes_the_client(tmp_path, monkeypatch, caplog):
     _FailingClient.instances = []
     monkeypatch.setattr("alp.mcp.runtime.MCPClient", _FailingClient)
     monkeypatch.setattr(
@@ -85,7 +85,7 @@ def test_failed_initialize_closes_the_client(tmp_path, monkeypatch, caplog):
     assert builder._mcp_runtime is None
 
 
-def test_server_that_exits_during_handshake_leaves_no_connection(tmp_path):
+def test_server_that_exits_during_discovery_leaves_no_connection(tmp_path):
     config = _config_with_servers(
         tmp_path,
         [

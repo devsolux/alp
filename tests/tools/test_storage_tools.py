@@ -7,7 +7,8 @@ import tempfile
 
 import pytest
 
-from alp.mcp.server import MCPServer
+from alp.mcp.server import exposure_problem
+from alp.tools.catalog import builtin_tools
 from alp.tools.storage._stubs import MemoryBackend, RetrievalResult
 from alp.tools.storage_tools import (
     MemoryIndexTool,
@@ -256,13 +257,14 @@ class TestStorageToolsRegistration:
         assert MemorySearchTool().spec.name == "memory_search"
         assert MemoryIndexTool().spec.name == "memory_index"
 
-    def test_auto_discover_finds_storage_tools(self):
-        """MCPServer auto-discovery finds storage tools."""
-        server = MCPServer()
-        from alp.mcp.protocol import MCPRequest
-
-        req = MCPRequest(method="tools/list", id=1)
-        resp = server.handle(req)
-        names = {t["name"] for t in resp.result["tools"]}
+    def test_catalog_finds_storage_tools(self):
+        """The built-in tool catalog includes the storage tools."""
+        names = {tool.spec.name for tool in builtin_tools()}
         assert "memory_store" in names
         assert "memory_retrieve" in names
+
+    def test_mcp_server_never_serves_memory_writes(self):
+        """alp mcp serve may serve memory_retrieve, never memory_store."""
+        tools = {tool.spec.name: tool for tool in builtin_tools()}
+        assert exposure_problem(tools["memory_retrieve"]) is None
+        assert "effect is write" in exposure_problem(tools["memory_store"])

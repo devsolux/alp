@@ -449,8 +449,6 @@ export function testErrorMessage(code: string | null, t: Translate): string {
       return t('The server rejected the token. Check it, then try again.');
     case 'forbidden':
       return t('The server refused access with this token.');
-    case 'session_expired':
-      return t('The server ended the session. Try again.');
     case 'process_exited':
       return t('The command exited before it connected. Check its arguments and environment variables.');
     case 'spawn_failed':
@@ -460,7 +458,7 @@ export function testErrorMessage(code: string | null, t: Translate): string {
     case 'protocol':
       return t('The server didn’t respond like an MCP server.');
     case 'unsupported_protocol':
-      return t('The server uses an MCP version that ALP doesn’t support.');
+      return t('The server doesn’t support MCP 2026-07-28, the only version ALP speaks. Update the server, then test it again.');
     case 'server_error':
       return t('The server returned an error.');
     case 'management_disabled':

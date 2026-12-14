@@ -227,6 +227,7 @@ nav:
       - Skills: user-guide/skills.md
       - Memory: user-guide/memory.md
       - External MCP Servers: user-guide/mcp-external-servers.md
+      - Use ALP from another MCP client: user-guide/mcp-server.md
       - Scheduler: user-guide/scheduler.md
       - Telemetry: user-guide/telemetry.md
       - Privacy: telemetry.md

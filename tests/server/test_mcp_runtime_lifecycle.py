@@ -175,10 +175,10 @@ def test_app_shutdown_stops_scheduler_before_closing_the_mcp_runtime() -> None:
         _start_managed_worker(app.state, lambda: None, name="too-late-worker")
 
 
-def test_shutdown_interrupts_a_server_that_hangs_during_initialize(
+def test_shutdown_interrupts_a_server_that_hangs_during_discovery(
     tmp_path, monkeypatch
 ) -> None:
-    """Closing the runtime aborts a handshake blocked on transport I/O."""
+    """Closing the runtime aborts a discovery blocked on transport I/O."""
 
     from fastapi.testclient import TestClient
 
@@ -198,13 +198,13 @@ def test_shutdown_interrupts_a_server_that_hangs_during_initialize(
     )
     runtime = create_config_runtime(mcp_cfg, config_dir=tmp_path, connect=False)
     started = threading.Event()
-    real_initialize = runtime_module.MCPClient.initialize
+    real_discover = runtime_module.MCPClient.discover
 
-    def _initialize(self, *args, **kwargs):
+    def _slow_discover(self, *args, **kwargs):
         started.set()
-        return real_initialize(self, *args, **kwargs)
+        return real_discover(self, *args, **kwargs)
 
-    monkeypatch.setattr(runtime_module.MCPClient, "initialize", _initialize)
+    monkeypatch.setattr(runtime_module.MCPClient, "discover", _slow_discover)
     discovery_done = threading.Event()
     outcome: list = []
 

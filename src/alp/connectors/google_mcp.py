@@ -177,9 +177,9 @@ GOOGLE_MCP_SERVERS: dict[str, GoogleMcpServer] = {
 }
 
 # Bounds for one connection and one tool call. read_file_content can take a
-# while on a large PDF, so a call gets more time than the handshake.
+# while on a large PDF, so a call gets more time than discovery.
 _CONNECT_TIMEOUT = 10.0
-_HANDSHAKE_TIMEOUT = 30.0
+_DISCOVERY_TIMEOUT = 30.0
 _CALL_TIMEOUT = 120.0
 # Room for the text of a large document (the transport default is 8 MiB).
 _MAX_MESSAGE_BYTES = 32 * 1024 * 1024
@@ -254,7 +254,7 @@ class GoogleMcpSession:
     """Tool calls to one Google MCP server with the user's stored token.
 
     The connection opens on the first call and is reused until :meth:`close`
-    (or the end of a ``with`` block), so a sync pays for one handshake. The
+    (or the end of a ``with`` block), so a sync pays for one discovery. The
     access token is read from *credentials_path* and renewed there when Google
     rejects it.
 
@@ -309,7 +309,7 @@ class GoogleMcpSession:
         )
         client = MCPClient(transport)
         try:
-            client.initialize(timeout=_HANDSHAKE_TIMEOUT)
+            client.discover(timeout=_DISCOVERY_TIMEOUT)
         except BaseException:
             client.close()
             raise
@@ -373,7 +373,7 @@ class GoogleMcpSession:
         """Return the server's tools (``tools/list``), validated by MCPClient."""
         return self._request(
             "tools/list",
-            lambda client: client.list_tools(timeout=_HANDSHAKE_TIMEOUT),
+            lambda client: client.list_tools(timeout=_DISCOVERY_TIMEOUT),
             read_only=True,
         )
 
@@ -470,7 +470,7 @@ SessionFactory = Callable[[str], GoogleMcpSession]
 # again after listing failed.
 _TOOLS_TTL = 300.0
 _TOOLS_RETRY_AFTER = 60.0
-# Tool calls get the call timeout plus room for a handshake and a renewal.
+# Tool calls get the call timeout plus room for discovery and a renewal.
 _AGENT_TOOL_TIMEOUT = 180.0
 # Tools that would message other people on the user's behalf. /mcp/v1self
 # leaves out send_message, reply and forward already; this keeps any such

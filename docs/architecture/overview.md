@@ -197,9 +197,19 @@ src/alp/
     cli/                CLI commands (Click-based)
         ask.py              alp ask -- query the assistant
         serve.py            alp serve -- start API server
+        mcp_cmd.py          alp mcp serve -- ALP as an MCP server
 
     sdk.py              ALP class -- high-level Python SDK
-    mcp/                MCP (Model Context Protocol) layer
+    mcp/                MCP 2026-07-28, both directions
+        protocol.py         wire contract shared by client and server
+        client.py           client for external servers (server/discover, tools)
+        transport.py        stdio and Streamable HTTP client transports
+        runtime.py          external servers' connections, grants and TTL refresh
+        server.py           server core and the tool exposure policy
+        stdio_server.py     alp mcp serve over stdio
+        http_server.py      alp mcp serve over loopback Streamable HTTP
+        identity.py         ALP's MCP identity (matches server.json)
+        schema.py           bounded JSON Schema checks for tool schemas
 ```
 
 ---

@@ -8,7 +8,47 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **`alp mcp serve` runs ALP as an MCP server** for other MCP clients (Claude Code, Codex
+  CLI and others), over stdio (the default) or loopback-only Streamable HTTP
+  (`--transport streamable-http`, `http://127.0.0.1:8765/mcp`). It serves `calculator`
+  and `think` by default; `--tool NAME` adds other built-in read-only tools that need no
+  approval, and over HTTP no capability either. Every call goes through ALP's rate limit,
+  capability policy, taint and approval checks. See
+  [Use ALP from another MCP client](docs/user-guide/mcp-server.md).
+- **`server.json`**, an MCP registry descriptor for ALP (`io.github.devsolux/alp`), with
+  the same identity ALP reports in every MCP message. `make versions` checks its version.
+  It is not published to a registry.
+
 ### Changed
+
+- **Breaking: ALP speaks only MCP 2026-07-28, as a client and as a server.** ALP no longer
+  negotiates 2025-11-25, 2025-06-18, 2025-03-26 or 2024-11-05: there is no `initialize`
+  handshake, no `ping`, no MCP session and no list-changed notice. Every request carries
+  the revision and ALP's identity in `_meta`, and ALP calls `server/discover` first.
+  **Upgrade:** update every external MCP server you use (MCP Server page, `alp add`,
+  `[tools.mcp] servers`) to a release that supports 2026-07-28, then choose **Test
+  connection** or run `alp add NAME --test`. A server that does not support it shows
+  *unsupported_protocol*; ALP does not fall back. The Google connectors use Google's
+  hosted MCP servers and need them to support 2026-07-28 too.
+- **External servers' tool lists refresh from their `ttlMs` hint** (between 5 seconds and
+  5 minutes) instead of `notifications/tools/list_changed`. ALP no longer opens an HTTP
+  `GET` listening stream or sends `DELETE` to end a session.
+- **External servers' tools are checked more strictly.** A tool whose input or output
+  schema names an unknown dialect, points to an external `$ref` or declares an invalid
+  `x-mcp-header` is skipped; a result that does not match a declared output schema, an
+  `input_required` result or a malformed result fails the call. Arguments declared with
+  `x-mcp-header` are sent as `Mcp-Param-*` headers over HTTP.
+- **Breaking (Python API):** `MCPClient.initialize()` is now `MCPClient.discover()`, and
+  `alp.mcp.client.HANDSHAKE_TIMEOUT` is `DISCOVERY_TIMEOUT`. `MCPServer` takes its tools
+  explicitly (`MCPServer(tools, binding=..., ...)`); pick them with
+  `alp.mcp.server.select_tools` and build the catalog with
+  `alp.tools.catalog.builtin_tools()`. The unused `ALPSystem.mcp_server` field is gone.
+  **Upgrade:** rename the calls; replace `MCPServer().get_tools()` with
+  `alp.tools.catalog.builtin_tools()`.
+- **A tool that raises now reports `status: "error"`** in its `ToolResult` metadata, so
+  callers can tell an internal failure from ALP's own refusals.
 
 - **The docs site loads nothing from a third party.** It no longer requests Google Fonts
   (the typefaces come from the stylesheet and the reader's system), and it loads DocSearch's
@@ -26,6 +66,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   to the same directory, so Claude Code loads the same files. Edit skills in `.agents/skills/`.
   A checkout needs git symlinks (`core.symlinks`, the default on macOS and Linux). The Claude
   Code subagents no longer read their preloaded skill a second time.
+
+### Removed
+
+- **Earlier MCP revisions and their transport features:** the `initialize` /
+  `notifications/initialized` handshake, `ping`, `Mcp-Session-Id` sessions, the HTTP
+  `GET` listening stream and session `DELETE`, list-changed handling, and
+  `MCPNotification`, `LATEST_PROTOCOL_VERSION`, `SUPPORTED_PROTOCOL_VERSIONS`,
+  `MCPClient.notify()`, `on_tools_changed`, `consume_tools_changed()` and the transports'
+  `send_notification()` / `set_protocol_version()`. The `session_expired` error code is
+  gone from the API and the UI.
 
 ### Fixed
 

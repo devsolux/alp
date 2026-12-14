@@ -1,8 +1,7 @@
-"""Tests for the MCP client."""
+"""MCPClient against ALP's own MCPServer over the in-process transport."""
 
 from __future__ import annotations
 
-import json
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -11,7 +10,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from alp.mcp.client import MCPClient
-from alp.mcp.protocol import MCPError, MCPResponse
+from alp.mcp.protocol import PROTOCOL_VERSION, MCPError, MCPResponse
 from alp.mcp.server import MCPServer
 from alp.mcp.transport import InProcessTransport
 from alp.tools._stubs import ToolSpec
@@ -21,41 +20,31 @@ from alp.tools.think import ThinkTool
 
 @pytest.fixture
 def client():
-    """MCP client connected via in-process transport."""
     server = MCPServer([CalculatorTool(), ThinkTool()])
-    transport = InProcessTransport(server)
-    return MCPClient(transport)
+    return MCPClient(InProcessTransport(server))
 
 
 class TestMCPClient:
-    def test_initialize_handshake(self, client):
-        result = client.initialize()
-        assert "protocolVersion" in result
-        assert "serverInfo" in result
-        assert result["serverInfo"]["name"] == "alp"
-        assert client._initialized is True
-
-    def test_initialize_sets_capabilities(self, client):
-        client.initialize()
-        assert "tools" in client._capabilities
+    def test_discover(self, client):
+        result = client.discover()
+        assert result["supportedVersions"] == [PROTOCOL_VERSION]
+        assert result["resultType"] == "complete"
+        assert client.protocol_version == PROTOCOL_VERSION
+        assert client.capabilities == {"tools": {}}
+        assert client.server_info["name"] == "alp"
 
     def test_list_tools(self, client):
         tools = client.list_tools()
-        assert len(tools) == 2
         assert all(isinstance(t, ToolSpec) for t in tools)
-        names = {t.name for t in tools}
-        assert "calculator" in names
-        assert "think" in names
+        assert [t.name for t in tools] == ["calculator", "think"]
+        for tool in tools:
+            assert tool.description
+            assert "properties" in tool.parameters
+            assert tool.metadata["annotations"]["readOnlyHint"] is True
 
-    def test_list_tools_have_descriptions(self, client):
-        tools = client.list_tools()
-        for t in tools:
-            assert t.description  # non-empty
-
-    def test_list_tools_have_parameters(self, client):
-        tools = client.list_tools()
-        for t in tools:
-            assert "properties" in t.parameters
+    def test_list_tools_records_ttl(self, client):
+        client.list_tools()
+        assert client.tools_ttl_seconds == 300.0
 
     def test_call_tool_calculator(self, client):
         result = client.call_tool("calculator", {"expression": "10 + 5"})
@@ -67,51 +56,38 @@ class TestMCPClient:
         assert result["isError"] is False
         assert "Reasoning step." in result["content"][0]["text"]
 
-    def test_call_tool_error(self, client):
-        # Rust calculator (meval) returns inf for 1/0 rather than an error
-        result = client.call_tool("calculator", {"expression": "1/0"})
-        assert result["isError"] is False
-        assert "inf" in result["content"][0]["text"]
-
     def test_call_unknown_tool_raises(self, client):
         with pytest.raises(MCPError) as exc_info:
             client.call_tool("nonexistent", {})
+        assert exc_info.value.code == -32602
         assert "Unknown tool" in str(exc_info.value)
 
-    def test_client_server_roundtrip(self, client):
-        """Full lifecycle: initialize -> list -> call -> close."""
-        info = client.initialize()
-        assert "serverInfo" in info
+    def test_invalid_arguments_are_a_tool_error(self, client):
+        """Schema violations come back as an isError result, not -32602."""
+        result = client.call_tool("think")
+        assert result["isError"] is True
+        assert "missing required property 'thought'" in result["content"][0]["text"]
 
-        tools = client.list_tools()
-        assert len(tools) >= 1
-
+    def test_round_trip_without_handshake(self, client):
+        """Any method works first: there is no initialize step."""
         result = client.call_tool("calculator", {"expression": "7 * 8"})
         assert "56" in result["content"][0]["text"]
-
+        assert client.list_tools()
         client.close()
 
-    def test_close(self, client):
+    def test_close_is_idempotent(self, client):
         client.close()
-        # Close should not raise even if called multiple times
         client.close()
 
     def test_incremental_ids(self, client):
-        """Each request should get a unique ID."""
-        id1 = client._next_id()
-        id2 = client._next_id()
-        assert id2 > id1
+        assert client._next_id() < client._next_id()
 
-    def test_call_tool_with_no_arguments(self, client):
-        """Arguments are checked against the tool's schema before it runs."""
-        result = client.call_tool("think")
-        assert result["isError"] is True
-        assert "Missing required argument 'thought'" in json.dumps(result)
 
+class TestConcurrency:
     def test_shared_client_serializes_transport_round_trips(self):
         """Concurrent agents cannot consume one another's MCP responses."""
 
-        class _ConcurrencyProbeTransport:
+        class _Probe:
             def __init__(self):
                 self.active = 0
                 self.max_active = 0
@@ -126,24 +102,19 @@ class TestMCPClient:
                     self.active -= 1
                 return MCPResponse(result={"tools": []}, id=request.id)
 
-            def send_notification(self, request):
-                return None
-
             def close(self):
                 return None
 
-        transport = _ConcurrencyProbeTransport()
-        shared_client = MCPClient(transport)
-
+        transport = _Probe()
+        shared = MCPClient(transport)
         with ThreadPoolExecutor(max_workers=8) as pool:
-            list(pool.map(lambda _: shared_client.list_tools(), range(24)))
-
+            list(pool.map(lambda _: shared.list_tools(), range(24)))
         assert transport.max_active == 1
 
     def test_close_interrupts_blocked_request_and_rejects_queued_request(self):
         """Shutdown reaches the transport without waiting on an in-flight call."""
 
-        class _BlockingTransport:
+        class _Blocking:
             def __init__(self):
                 self.send_started = threading.Event()
                 self.send_released = threading.Event()
@@ -156,88 +127,37 @@ class TestMCPClient:
                 self.send_released.wait()
                 raise RuntimeError("transport closed")
 
-            def send_notification(self, request):
-                return None
-
             def close(self):
                 self.close_called.set()
                 self.send_released.set()
 
-        transport = _BlockingTransport()
-        shared_client = MCPClient(transport)
-
+        transport = _Blocking()
+        shared = MCPClient(transport)
         with ThreadPoolExecutor(max_workers=3) as pool:
-            blocked_request = pool.submit(shared_client.list_tools)
+            blocked = pool.submit(shared.list_tools)
             assert transport.send_started.wait(timeout=1)
-
-            queued_request = pool.submit(shared_client.list_tools)
-            close_call = pool.submit(shared_client.close)
-
+            queued = pool.submit(shared.list_tools)
+            close_call = pool.submit(shared.close)
             try:
-                close_reached_transport = transport.close_called.wait(timeout=1)
+                reached = transport.close_called.wait(timeout=1)
             finally:
-                # Keep the test failure-safe against a regression that makes
-                # close wait behind the blocked request.
                 transport.send_released.set()
-
             close_call.result(timeout=1)
-            assert close_reached_transport
+            assert reached
             with pytest.raises(RuntimeError, match="transport closed"):
-                blocked_request.result(timeout=1)
+                blocked.result(timeout=1)
             with pytest.raises(RuntimeError, match="MCP client is closed"):
-                queued_request.result(timeout=1)
-
+                queued.result(timeout=1)
         assert transport.send_count == 1
 
     def test_close_retries_transport_cleanup_after_failure(self):
-        """A failed close keeps requests blocked but permits cleanup retry."""
-
         transport = MagicMock()
         transport.close.side_effect = [RuntimeError("terminate timed out"), None]
         client = MCPClient(transport)
-
         with pytest.raises(RuntimeError, match="terminate timed out"):
             client.close()
         with pytest.raises(RuntimeError, match="MCP client is closed"):
             client.list_tools()
-
         client.close()
         client.close()
-
         assert transport.close.call_count == 2
-
-
-def test_a_change_notice_during_list_tools_is_kept():
-    """A notice that arrives while the pages are read asks for another list."""
-
-    class _PagedTransport:
-        on_notification = None
-
-        def send(self, request, *, timeout=None):
-            cursor = request.params.get("cursor")
-            if cursor is None:
-                # The server changes its tools between page one and two.
-                self.on_notification("notifications/tools/list_changed", {})
-                return MCPResponse(
-                    result={
-                        "tools": [{"name": "a", "inputSchema": {"type": "object"}}],
-                        "nextCursor": "p2",
-                    },
-                    id=request.id,
-                )
-            return MCPResponse(
-                result={"tools": [{"name": "b", "inputSchema": {"type": "object"}}]},
-                id=request.id,
-            )
-
-        def send_notification(self, request):
-            return None
-
-        def close(self):
-            return None
-
-    paged = MCPClient(_PagedTransport())
-    assert [t.name for t in paged.list_tools()] == ["a", "b"]
-    assert paged.tools_changed is True
-    assert paged.consume_tools_changed() is True
-    assert paged.tools_changed is False

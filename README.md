@@ -39,11 +39,15 @@ latency and tokens next to accuracy, and a learning loop that improves from your
   instructions (`SKILL.md`), tool pipelines (`skill.toml`) or both. Install them from the
   Hermes Agent, OpenClaw or GitHub catalogs, write your own, choose the ones chat uses and
   optimize them from your own traces. See [Skills](docs/user-guide/skills.md).
-- **MCP Server.** Add any [Model Context Protocol](https://modelcontextprotocol.io/) server,
-  a local program (stdio) or a URL (Streamable HTTP), on the MCP Server page or with
-  `alp add`, from tested templates or a directory search. Grant each server to the agents
-  that may use it, and keep its pinned package up to date. See
-  [External MCP Servers](docs/user-guide/mcp-external-servers.md).
+- **MCP, both ways, MCP 2026-07-28 only.**
+  - *ALP uses MCP servers:* add any [Model Context Protocol](https://modelcontextprotocol.io/)
+    server that supports 2026-07-28, a local program (stdio) or a URL (Streamable HTTP), on
+    the MCP Server page or with `alp add`, from tested templates or a directory search. Grant
+    each server to the agents that may use it, and keep its pinned package up to date. See
+    [External MCP Servers](docs/user-guide/mcp-external-servers.md).
+  - *Other clients use ALP:* `alp mcp serve` serves ALP's read-only tools to Claude Code,
+    Codex CLI and other MCP clients over stdio or loopback Streamable HTTP. See
+    [Use ALP from another MCP client](#use-alp-from-another-mcp-client).
 - **Connectors** that let agents read your own data, synced into a local index or read live.
   See [Connectors](docs/user-guide/channels-and-connectors.md#connectors).
   - **Google:** Gmail (OAuth or IMAP), Google Calendar, Drive, Docs, Sheets, Slides,
@@ -145,6 +149,35 @@ alp bench skills --max-samples 5 --seeds 42     # measure the effect
 
 See the [skills guide](https://devsolux.github.io/alp/user-guide/skills/) and the
 [skills tutorial](https://devsolux.github.io/alp/tutorials/skills-workflow/).
+
+### Use ALP from another MCP client
+
+`alp mcp serve` makes ALP an MCP 2026-07-28 server. By default it serves `calculator` and
+`think`; `--tool NAME` adds other read-only tools that need no approval. Use the full path
+of your `alp` (`command -v alp`), since another program named `alp` may come first on the
+host's `PATH`.
+
+```bash
+/path/to/alp mcp serve                                   # stdio
+/path/to/alp mcp serve --transport streamable-http       # http://127.0.0.1:8765/mcp
+```
+
+Hosts, in order. "2026-07-28" says whether the host's own documentation or source says it
+speaks that revision (as of 2026-12-14); ALP's tests do not run these hosts.
+
+| Host | 2026-07-28 | Add ALP |
+|---|---|---|
+| Claude Code | Yes (stdio since 2.1.292, HTTP since 2.1.274) | `claude mcp add --transport stdio alp -- /path/to/alp mcp serve` |
+| Codex CLI | stdio yes; HTTP behind the `mcp_2026_07_28` feature flag | `codex mcp add alp -- /path/to/alp mcp serve` |
+| Antigravity CLI | Not established | `agy mcp add alp -- /path/to/alp mcp serve` |
+| DeepSeek Harness Desktop | Expected, not verified (pre-release only) | Settings → MCP: stdio, command `/path/to/alp`, arguments `mcp serve` |
+| Claude Desktop, Cursor, Windsurf / Devin | Not established | |
+| ChatGPT | Not usable (needs a public HTTPS endpoint) | |
+| VS Code (built-in), Gemini CLI | No (earlier revisions only) | |
+
+The HTTP endpoint is loopback-only and unauthenticated, so over HTTP ALP serves only tools
+that need no capability. Details, HTTP variants and troubleshooting:
+[Use ALP from another MCP client](docs/user-guide/mcp-server.md).
 
 ## Develop
 

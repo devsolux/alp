@@ -813,7 +813,7 @@ class ToolExecutor:
             try:
                 return tool.execute(**params)
             except Exception as exc:
-                return self._fail(name, f"Tool execution error: {exc}")
+                return self._fail(name, f"Tool execution error: {exc}", status="error")
         future = _TOOL_RUNNER.submit(tool.execute, **params)
         if future is None:
             return self._fail(
@@ -840,7 +840,7 @@ class ToolExecutor:
                 name, f"Tool '{name}' timed out after {timeout:.0f}s before it started."
             )
         except Exception as exc:
-            return self._fail(name, f"Tool execution error: {exc}")
+            return self._fail(name, f"Tool execution error: {exc}", status="error")
 
     def _scan_untrusted_output(self, tool: BaseTool, result: ToolResult) -> None:
         # Prompt-injection defense: content returned by NON-LOCAL tools is

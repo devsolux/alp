@@ -237,7 +237,7 @@ describe('MCP Server page', () => {
             ok: true,
             error_code: null,
             error: null,
-            protocol_version: '2025-06-18',
+            protocol_version: '2026-07-28',
             server_info: { name: 'search-server', version: '1.2.0' },
             capabilities: { tools: true },
             tools: [{ name: 'search', title: 'Search', description: 'Search the web' }],
@@ -250,7 +250,7 @@ describe('MCP Server page', () => {
 
     expect(textOf(html)).toContain('Connection works');
     expect(textOf(html)).toContain('search-server 1.2.0');
-    expect(textOf(html)).toContain('2025-06-18');
+    expect(textOf(html)).toContain('2026-07-28');
     expect(textOf(html)).toContain('The server offers 1 tool:');
     expect(textOf(html)).toContain('Search the web');
     expect(textOf(html)).toContain('ALP skipped 1 tool it can’t use: bad name');

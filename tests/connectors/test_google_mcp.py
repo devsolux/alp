@@ -42,8 +42,8 @@ def _refused(status: int, text: str) -> tuple[int, dict[str, Any]]:
 
 
 class FakeGoogleMcpServer:
-    """Answers ``initialize``, notifications, ``tools/list`` and
-    ``tools/call`` like Google's stateless servers (no ``Mcp-Session-Id``).
+    """Answers ``server/discover``, ``tools/list`` and ``tools/call`` as an
+    MCP 2026-07-28 server would (no handshake, no session).
 
     *tools* answers ``tools/list`` (with *list_status* for the HTTP status of
     each answer, used one per request, then 200).
@@ -68,16 +68,24 @@ class FakeGoogleMcpServer:
         self.requests.append((method, auth, request.url))
         if "id" not in body:
             return httpx.Response(202)
-        if method == "initialize":
+        if method == "server/discover":
             return httpx.Response(
                 200,
                 json={
                     "jsonrpc": "2.0",
                     "id": body["id"],
                     "result": {
-                        "protocolVersion": body["params"]["protocolVersion"],
-                        "capabilities": {"tools": {"listChanged": False}},
-                        "serverInfo": {"name": "StatelessServer", "version": "ESF"},
+                        "resultType": "complete",
+                        "supportedVersions": ["2026-07-28"],
+                        "capabilities": {"tools": {}},
+                        "ttlMs": 0,
+                        "cacheScope": "private",
+                        "_meta": {
+                            "io.modelcontextprotocol/serverInfo": {
+                                "name": "StatelessServer",
+                                "version": "ESF",
+                            }
+                        },
                     },
                 },
             )
@@ -90,7 +98,12 @@ class FakeGoogleMcpServer:
                 json={
                     "jsonrpc": "2.0",
                     "id": body["id"],
-                    "result": {"tools": self._tools},
+                    "result": {
+                        "resultType": "complete",
+                        "tools": self._tools,
+                        "ttlMs": 0,
+                        "cacheScope": "private",
+                    },
                 },
             )
         assert method == "tools/call"
@@ -105,7 +118,7 @@ class FakeGoogleMcpServer:
         return [auth for method, auth, _ in self.requests if method == "tools/call"]
 
     def handshakes(self) -> int:
-        return sum(1 for method, _, _ in self.requests if method == "initialize")
+        return sum(1 for method, _, _ in self.requests if method == "server/discover")
 
 
 def _credentials(tmp_path: Path, **tokens: Any) -> str:

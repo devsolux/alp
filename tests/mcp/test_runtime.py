@@ -216,20 +216,20 @@ def test_edit_reconnects_with_new_settings(env):
 
 
 def test_stale_discovery_cannot_restore_a_deactivated_server(env):
-    """Deactivation during a slow handshake must not publish the connection."""
+    """Deactivation during a slow discovery must not publish the connection."""
     from alp.mcp import runtime as runtime_module
 
     entered, release = threading.Event(), threading.Event()
-    real_initialize = runtime_module.MCPClient.initialize
+    real_discover = runtime_module.MCPClient.discover
 
-    def _slow_initialize(self, *args, **kwargs):
+    def _slow_discover(self, *args, **kwargs):
         entered.set()
         release.wait(timeout=5)
-        return real_initialize(self, *args, **kwargs)
+        return real_discover(self, *args, **kwargs)
 
     results: list = []
-    original = runtime_module.MCPClient.initialize
-    runtime_module.MCPClient.initialize = _slow_initialize
+    original = runtime_module.MCPClient.discover
+    runtime_module.MCPClient.discover = _slow_discover
     try:
         worker = threading.Thread(target=lambda: results.append(env.tools(env.b)))
         worker.start()
@@ -238,7 +238,7 @@ def test_stale_discovery_cannot_restore_a_deactivated_server(env):
         release.set()
         worker.join(timeout=10)
     finally:
-        runtime_module.MCPClient.initialize = original
+        runtime_module.MCPClient.discover = original
     assert results == [{}]
     assert env.runtime.live_clients() == []
     assert env.runtime.status("beta").state != "connected"
@@ -285,7 +285,6 @@ def _wait_for(condition, timeout=5.0):
 def test_tool_list_is_relisted_in_the_background_after_ttl(env, monkeypatch):
     from alp.mcp import runtime as runtime_module
 
-    monkeypatch.setattr(runtime_module, "RELIST_DEBOUNCE_SECONDS", 0.0)
     env.tools(env.b)
     calls = []
     real = runtime_module.McpRuntime._refresh_tools
@@ -307,22 +306,43 @@ def test_tool_list_is_relisted_in_the_background_after_ttl(env, monkeypatch):
     assert calls == ["beta"]
 
 
-def test_list_changed_while_idle_refreshes_tools_without_a_request(env, monkeypatch):
-    from alp.mcp import runtime as runtime_module
-
-    monkeypatch.setattr(runtime_module, "RELIST_DEBOUNCE_SECONDS", 0.0)
-    server = env.add_server("dyn", "Dyn", tools="echo,grow", FAKE_MCP_DYNAMIC="1")
+def test_new_server_tools_appear_after_the_servers_ttl(env):
+    """There are no change notices: a server's new tools show up when its
+    list goes stale (its ``ttlMs``, at least five seconds) and is re-read."""
+    server = env.add_server(
+        "dyn", "Dyn", tools="echo,grow", FAKE_MCP_DYNAMIC="1", FAKE_MCP_TTL_MS="5000"
+    )
     env.manager.upsert_mcp_binding(env.c["id"], server["id"])
     tools = env.tools(env.c)
-    assert managed_tool_name("dyn", "extra2") not in tools
-
+    assert env.runtime._connections["dyn"].client.tools_ttl_seconds == 5.0
     assert tools[managed_tool_name("dyn", "grow")].execute(text="x").success
-    # The notice arrives after the call's answer, while ALP sends nothing:
-    # the status updates without another request from ALP's side.
+    time.sleep(0.1)
+    assert managed_tool_name("dyn", "extra2") not in env.tools(env.c)
+
+    env.clock.now += 6
+    env.tools(env.c)  # serves the stale list and re-lists in the background
     assert _wait_for(
         lambda: "extra2" in {t["name"] for t in env.runtime.status("dyn").tools or []}
     )
     assert managed_tool_name("dyn", "extra2") in env.tools(env.c)
+
+
+def test_a_legacy_only_server_is_reported_as_incompatible(env):
+    legacy = env.add_server("old", "Old", FAKE_MCP_LEGACY="1")
+    env.manager.upsert_mcp_binding(env.c["id"], legacy["id"])
+    assert env.tools(env.c) == {}
+    status = env.runtime.status("old")
+    assert (status.state, status.error_code) == ("error", "unsupported_protocol")
+    assert "2026-07-28" in status.error
+
+
+def test_a_server_of_another_revision_is_reported_as_incompatible(env):
+    other = env.add_server("other", "Other", FAKE_MCP_PROTOCOL="2027-01-01")
+    env.manager.upsert_mcp_binding(env.c["id"], other["id"])
+    assert env.tools(env.c) == {}
+    status = env.runtime.status("other")
+    assert status.error_code == "unsupported_protocol"
+    assert "2027-01-01" in status.error
 
 
 def test_a_failed_relist_keeps_a_live_connection_and_retries(env, monkeypatch):
@@ -378,7 +398,6 @@ def test_unavailable_servers_have_their_own_error_code():
 def test_config_tools_relist_after_ttl(tmp_path, monkeypatch):
     from alp.mcp import runtime as runtime_module
 
-    monkeypatch.setattr(runtime_module, "RELIST_DEBOUNCE_SECONDS", 0.0)
     now = [0.0]
     spec = build_spec(
         name="cfg",

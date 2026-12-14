@@ -1,0 +1,19 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.devsolux/alp",
+  "title": "ALP Tool Server",
+  "description": "Local-first framework for building and running AI agents on your own hardware",
+  "version": "1.0.0",
+  "websiteUrl": "https://devsolux.github.io/alp/",
+  "icons": [
+    {
+      "src": "https://devsolux.github.io/alp/assets/logo.png",
+      "mimeType": "image/png",
+      "sizes": ["128x128"]
+    }
+  ],
+  "repository": {
+    "url": "https://github.com/devsolux/alp",
+    "source": "github"
+  }
+}

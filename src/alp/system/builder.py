@@ -211,9 +211,6 @@ class SystemBuilder:
             model,
             memory_backend,
             channel_backend,
-            bus=bus,
-            capability_policy=sec.capability_policy,
-            rate_limiter=sec.rate_limiter,
         )
         tool_executor = (
             ToolExecutor(
@@ -459,23 +456,15 @@ class SystemBuilder:
         model,
         memory_backend,
         channel_backend=None,
-        *,
-        bus=None,
-        capability_policy=None,
-        rate_limiter=None,
     ):
-        """Resolve tool instances via MCPServer (primary) + external MCP servers."""
-        from alp.mcp.server import MCPServer
+        """Resolve the native tool catalog plus external MCP servers' tools."""
         from alp.tools._paths import validate_allowed_dirs
+        from alp.tools.catalog import builtin_tools
 
-        internal_server = MCPServer(
-            bus=bus,
-            capability_policy=capability_policy,
-            rate_limiter=rate_limiter,
-            agent_id="system:mcp",
-            allowed_dirs=validate_allowed_dirs(config.security.allowed_dirs),
+        catalog = builtin_tools(
+            allowed_dirs=validate_allowed_dirs(config.security.allowed_dirs)
         )
-        for tool in internal_server.get_tools():
+        for tool in catalog:
             self._inject_tool_deps(tool, engine, model, memory_backend, channel_backend)
 
         tool_names = self._tool_names
@@ -492,7 +481,7 @@ class SystemBuilder:
                 tool_names = []
 
         if tool_names:
-            all_tools = {t.spec.name: t for t in internal_server.get_tools()}
+            all_tools = {t.spec.name: t for t in catalog}
             tools = [all_tools[n] for n in tool_names if n in all_tools]
         else:
             tools = []

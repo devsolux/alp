@@ -242,7 +242,7 @@ class TestOpenHandsPipeline:
 
 
 class TestMCPIntegration:
-    """MCP server + client with real tools."""
+    """MCP server + client with real tools, in process (MCP 2026-07-28)."""
 
     def test_mcp_server_with_all_tools(self):
         from alp.mcp.client import MCPClient
@@ -251,34 +251,22 @@ class TestMCPIntegration:
         from alp.tools.calculator import CalculatorTool
         from alp.tools.think import ThinkTool
 
-        tools = [CalculatorTool(), ThinkTool()]
-        server = MCPServer(tools)
-        transport = InProcessTransport(server)
-        client = MCPClient(transport)
+        server = MCPServer([CalculatorTool(), ThinkTool()])
+        client = MCPClient(InProcessTransport(server))
 
-        # Initialize
-        caps = client.initialize()
-        assert "serverInfo" in caps
+        discovery = client.discover()
+        assert "tools" in discovery["capabilities"]
+        assert client.server_info["name"] == "alp"
 
-        # List tools
-        specs = client.list_tools()
-        names = [s.name for s in specs]
+        names = [s.name for s in client.list_tools()]
         assert "calculator" in names
         assert "think" in names
 
-        # Call calculator
-        result = client.call_tool(
-            "calculator",
-            {"expression": "10*5"},
-        )
+        result = client.call_tool("calculator", {"expression": "10*5"})
         assert result["content"][0]["text"] == "50.0"
         assert result["isError"] is False
 
-        # Call think
-        result = client.call_tool(
-            "think",
-            {"thought": "reasoning step"},
-        )
+        result = client.call_tool("think", {"thought": "reasoning step"})
         assert result["content"][0]["text"] == "reasoning step"
 
         client.close()
@@ -290,9 +278,8 @@ class TestMCPIntegration:
         from alp.mcp.transport import InProcessTransport
         from alp.tools.calculator import CalculatorTool
 
-        server = MCPServer([CalculatorTool()])
-        client = MCPClient(InProcessTransport(server))
-        client.initialize()
+        client = MCPClient(InProcessTransport(MCPServer([CalculatorTool()])))
+        client.discover()
 
         with pytest.raises(MCPError):
             client.call_tool("nonexistent", {})
@@ -300,29 +287,27 @@ class TestMCPIntegration:
         client.close()
 
     def test_mcp_roundtrip_lifecycle(self):
-        """Full lifecycle: init -> list -> call -> result."""
+        """Full lifecycle: discover -> list -> call -> close."""
         from alp.mcp.client import MCPClient
+        from alp.mcp.protocol import PROTOCOL_VERSION
         from alp.mcp.server import MCPServer
         from alp.mcp.transport import InProcessTransport
         from alp.tools.calculator import CalculatorTool
 
-        server = MCPServer([CalculatorTool()])
-        client = MCPClient(InProcessTransport(server))
+        client = MCPClient(InProcessTransport(MCPServer([CalculatorTool()])))
 
-        # 1. Initialize
-        caps = client.initialize()
-        assert caps["protocolVersion"] == "2025-11-25"
+        # 1. Discover (no handshake)
+        discovery = client.discover()
+        assert discovery["supportedVersions"] == [PROTOCOL_VERSION]
+        assert client.protocol_version == PROTOCOL_VERSION
 
-        # 2. Discover tools
+        # 2. List tools
         tools = client.list_tools()
         assert len(tools) == 1
         assert tools[0].name == "calculator"
 
         # 3. Call tool
-        result = client.call_tool(
-            "calculator",
-            {"expression": "7+3"},
-        )
+        result = client.call_tool("calculator", {"expression": "7+3"})
         assert result["content"][0]["text"] == "10.0"
 
         # 4. Close

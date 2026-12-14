@@ -23,11 +23,9 @@ def _fake(name: str, tools: str = "echo") -> dict:
 
 
 def _resolve(builder, config):
-    with patch("alp.mcp.server.MCPServer") as mcp_server_cls:
-        mcp_server_cls.return_value.get_tools.return_value = []
-        return builder._resolve_tools(
-            config, engine=MagicMock(), model="test-model", memory_backend=None
-        )
+    return builder._resolve_tools(
+        config, engine=MagicMock(), model="test-model", memory_backend=None
+    )
 
 
 def test_builder_retains_full_mcp_pool_for_managed_agents() -> None:
@@ -47,35 +45,25 @@ def test_builder_retains_full_mcp_pool_for_managed_agents() -> None:
         builder._clear_mcp_discovery_state(close_clients=True)
 
 
-def test_builder_wires_security_context_into_internal_mcp_server() -> None:
-    """The builder's MCP construction site must not drop dispatch gates."""
+def test_builder_takes_native_tools_from_the_catalog() -> None:
+    """The builder builds its native tools from the shared catalog with the
+    configured filesystem policy; it no longer constructs an MCP server."""
     from alp.system import SystemBuilder
+    from alp.tools._paths import validate_allowed_dirs
 
     config = ALPConfig()
     config.security.allowed_dirs = ["/sandbox"]
-    policy, limiter, bus = object(), object(), object()
     builder = SystemBuilder(config)
 
-    with patch("alp.mcp.server.MCPServer") as mcp_server_cls:
-        mcp_server_cls.return_value.get_tools.return_value = []
-        builder._resolve_tools(
-            config,
-            engine=MagicMock(),
-            model="test-model",
-            memory_backend=None,
-            bus=bus,
-            capability_policy=policy,
-            rate_limiter=limiter,
-        )
+    with (
+        patch("alp.tools.catalog.builtin_tools", return_value=[]) as catalog,
+        patch("alp.mcp.server.MCPServer") as mcp_server_cls,
+    ):
+        _resolve(builder, config)
     builder._clear_mcp_discovery_state(close_clients=True)
 
-    mcp_server_cls.assert_called_once_with(
-        bus=bus,
-        capability_policy=policy,
-        rate_limiter=limiter,
-        agent_id="system:mcp",
-        allowed_dirs=["/sandbox"],
-    )
+    catalog.assert_called_once_with(allowed_dirs=validate_allowed_dirs(["/sandbox"]))
+    mcp_server_cls.assert_not_called()
 
 
 def test_builder_global_mcp_disable_prevents_discovery() -> None:

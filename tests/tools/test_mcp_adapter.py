@@ -24,7 +24,7 @@ def client(server):
     """Create an MCP client connected to the server via in-process transport."""
     transport = InProcessTransport(server)
     c = MCPClient(transport)
-    c.initialize()
+    c.discover()
     return c
 
 
@@ -126,7 +126,7 @@ class TestMCPAdapterRoundTrip:
         server = MCPServer([CalculatorTool(), ThinkTool()])
         transport = InProcessTransport(server)
         client = MCPClient(transport)
-        client.initialize()
+        client.discover()
         provider = MCPToolProvider(client)
         tools = provider.discover()
 
@@ -139,7 +139,7 @@ class TestMCPAdapterRoundTrip:
         server = MCPServer([CalculatorTool()])
         transport = InProcessTransport(server)
         client = MCPClient(transport)
-        client.initialize()
+        client.discover()
         provider = MCPToolProvider(client)
         tools = provider.discover()
 
@@ -152,7 +152,86 @@ class TestMCPAdapterRoundTrip:
         server = MCPServer([])
         transport = InProcessTransport(server)
         client = MCPClient(transport)
-        client.initialize()
+        client.discover()
         provider = MCPToolProvider(client)
         tools = provider.discover()
         assert tools == []
+
+
+class TestRenderToolResult:
+    """``render_tool_result`` treats every upstream result as untrusted."""
+
+    def test_text_blocks_are_joined(self):
+        from alp.tools.mcp_adapter import render_tool_result
+
+        text, is_error = render_tool_result(
+            {
+                "resultType": "complete",
+                "content": [
+                    {"type": "text", "text": "a"},
+                    {"type": "text", "text": "b"},
+                ],
+                "isError": False,
+            }
+        )
+        assert not is_error
+        assert "a" in text and "b" in text
+
+    def test_input_required_is_an_error(self):
+        from alp.tools.mcp_adapter import render_tool_result
+
+        text, is_error = render_tool_result(
+            {"resultType": "input_required", "inputRequests": {}}
+        )
+        assert is_error
+        assert "more input" in text
+
+    @pytest.mark.parametrize(
+        "result",
+        [
+            {"resultType": "mystery", "content": []},
+            {"resultType": 3, "content": []},
+            {"content": "text"},
+            {"content": [], "isError": "no"},
+            [],
+            None,
+        ],
+    )
+    def test_malformed_results_are_errors(self, result):
+        from alp.tools.mcp_adapter import MALFORMED_RESULT, render_tool_result
+
+        assert render_tool_result(result) == (MALFORMED_RESULT, True)
+
+    def test_unknown_blocks_become_placeholders(self):
+        from alp.tools.mcp_adapter import render_tool_result
+
+        text, is_error = render_tool_result(
+            {"content": [{"type": "hologram"}, "x"], "isError": False}
+        )
+        assert not is_error
+        assert "[unsupported content block]" in text
+        assert "[invalid content block]" in text
+
+    def test_output_schema_is_enforced(self):
+        from alp.tools.mcp_adapter import render_tool_result
+
+        schema = {
+            "type": "object",
+            "properties": {"n": {"type": "integer"}},
+            "required": ["n"],
+        }
+        ok = {"content": [], "structuredContent": {"n": 1}, "isError": False}
+        assert render_tool_result(ok, output_schema=schema) == ('{"n": 1}', False)
+        bad = {"content": [], "structuredContent": {"n": "x"}, "isError": False}
+        assert render_tool_result(bad, output_schema=schema)[1] is True
+        missing = {"content": [{"type": "text", "text": "hi"}], "isError": False}
+        assert render_tool_result(missing, output_schema=schema)[1] is True
+
+    def test_tool_errors_skip_output_schema(self):
+        from alp.tools.mcp_adapter import render_tool_result
+
+        result = {"content": [{"type": "text", "text": "nope"}], "isError": True}
+        assert render_tool_result(result, output_schema={"type": "object"}) == (
+            "nope",
+            True,
+        )

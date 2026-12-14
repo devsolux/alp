@@ -9,7 +9,12 @@ import time
 
 import pytest
 
-from alp.mcp.protocol import MCPRequest
+from alp.mcp.protocol import (
+    META_CLIENT_CAPABILITIES,
+    META_PROTOCOL_VERSION,
+    PROTOCOL_VERSION,
+    MCPRequest,
+)
 from alp.mcp.server import MCPServer
 from alp.mcp.transport import (
     InProcessTransport,
@@ -25,49 +30,46 @@ def server():
     return MCPServer([CalculatorTool(), ThinkTool()])
 
 
+def _req(method: str, params: dict | None = None, id: int = 1) -> MCPRequest:
+    meta = {META_PROTOCOL_VERSION: PROTOCOL_VERSION, META_CLIENT_CAPABILITIES: {}}
+    return MCPRequest(method=method, params={**(params or {}), "_meta": meta}, id=id)
+
+
 class TestInProcessTransport:
-    def test_direct_call(self, server):
-        transport = InProcessTransport(server)
-        req = MCPRequest(method="initialize", id=1)
-        resp = transport.send(req)
+    def test_discover(self, server):
+        resp = InProcessTransport(server).send(_req("server/discover"))
         assert resp.error is None
-        assert "serverInfo" in resp.result
+        assert resp.result["supportedVersions"] == [PROTOCOL_VERSION]
+
+    def test_legacy_initialize_is_rejected(self, server):
+        resp = InProcessTransport(server).send(MCPRequest(method="initialize", id=1))
+        assert resp.error["code"] == -32022
 
     def test_roundtrip_tools_list(self, server):
-        transport = InProcessTransport(server)
-        req = MCPRequest(method="tools/list", id=2)
-        resp = transport.send(req)
+        resp = InProcessTransport(server).send(_req("tools/list", id=2))
         assert resp.error is None
-        tools = resp.result["tools"]
-        assert len(tools) == 2
+        assert len(resp.result["tools"]) == 2
 
     def test_roundtrip_tools_call(self, server):
-        transport = InProcessTransport(server)
-        req = MCPRequest(
-            method="tools/call",
-            params={"name": "calculator", "arguments": {"expression": "5*5"}},
-            id=3,
+        resp = InProcessTransport(server).send(
+            _req(
+                "tools/call", {"name": "calculator", "arguments": {"expression": "5*5"}}
+            )
         )
-        resp = transport.send(req)
         assert resp.error is None
         assert "25" in resp.result["content"][0]["text"]
 
     def test_multiple_calls(self, server):
         transport = InProcessTransport(server)
         for i in range(5):
-            req = MCPRequest(method="tools/list", id=i)
-            resp = transport.send(req)
-            assert resp.error is None
+            assert transport.send(_req("tools/list", id=i)).error is None
 
     def test_close_is_noop(self, server):
-        transport = InProcessTransport(server)
-        transport.close()  # Should not raise
+        InProcessTransport(server).close()
 
     def test_error_method(self, server):
-        transport = InProcessTransport(server)
-        req = MCPRequest(method="unknown/method", id=1)
-        resp = transport.send(req)
-        assert resp.error is not None
+        resp = InProcessTransport(server).send(_req("unknown/method"))
+        assert resp.error["code"] == -32601
 
 
 class TestStdioTransport:
@@ -308,10 +310,9 @@ class TestStdioTransport:
 
         transport = StdioTransport([sys.executable, str(script)])
         try:
-            req = MCPRequest(method="initialize", id=1)
-            resp = transport.send(req)
+            resp = transport.send(_req("server/discover"))
             assert resp.error is None
-            assert resp.result == {"echo": "initialize"}
+            assert resp.result == {"echo": "server/discover"}
         finally:
             transport.close()
 
@@ -366,12 +367,12 @@ class TestStdioTransport:
         finally:
             transport.close()
 
-    def test_messages_sent_while_idle_are_handled_at_once(self, tmp_path):
-        """A notice or ping the server sends between requests is not left
-        queued until ALP's next request: the notice reaches the callback and
-        the ping is answered right away."""
-        answered = tmp_path / "answered.txt"
-        script = tmp_path / "idle_server.py"
+    def test_server_requests_and_notifications_are_dropped(self, tmp_path):
+        """A stdio server must not send requests. ALP answers none of them
+        and drops notifications; the next line the server reads is ALP's own
+        request, not a reply to the server's ``ping``."""
+        received = tmp_path / "received.txt"
+        script = tmp_path / "chatty_server.py"
         script.write_text(
             textwrap.dedent(f"""\
             import json
@@ -381,10 +382,9 @@ class TestStdioTransport:
             sys.stdout.write(json.dumps(notice) + "\\n")
             sys.stdout.write(json.dumps(ping) + "\\n")
             sys.stdout.flush()
-            reply = sys.stdin.readline()
-            with open({str(answered)!r}, "w") as handle:
-                handle.write(reply)
             for line in sys.stdin:
+                with open({str(received)!r}, "a") as handle:
+                    handle.write(line)
                 request = json.loads(line)
                 response = {{"jsonrpc": "2.0", "id": request["id"], "result": {{}}}}
                 sys.stdout.write(json.dumps(response) + "\\n")
@@ -392,24 +392,14 @@ class TestStdioTransport:
         """)
         )
 
-        notices: list[str] = []
         transport = StdioTransport([sys.executable, str(script)], response_timeout=5)
-        transport.on_notification = lambda method, params: notices.append(method)
         try:
-            deadline = time.monotonic() + 5
-            while time.monotonic() < deadline and not (
-                notices and answered.exists() and answered.read_text()
-            ):
-                time.sleep(0.02)
-            assert notices == ["notifications/tools/list_changed"]
-            assert json.loads(answered.read_text()) == {
-                "jsonrpc": "2.0",
-                "id": "srv-1",
-                "result": {},
-            }
-            # Requests still get their own responses afterwards.
-            response = transport.send(MCPRequest(method="test/echo", id=1))
+            time.sleep(0.2)
+            response = transport.send(_req("tools/list", id=7))
             assert response.result == {}
+            lines = [json.loads(x) for x in received.read_text().splitlines()]
+            assert [x.get("id") for x in lines] == [7]
+            assert lines[0]["method"] == "tools/list"
         finally:
             transport.close()
 
@@ -466,53 +456,42 @@ class TestStdioTransport:
         finally:
             transport.close()
 
-    def test_send_notification_does_not_read_stdout(self, tmp_path):
-        """Regression for #339: stdio servers don't reply to notifications.
-
-        The base ``MCPTransport.send_notification`` falls back to ``send()``,
-        which writes the request and then blocks on ``proc.stdout.readline()``.
-        For stdio MCP servers that never reply to a notification, that read
-        hangs forever, breaking the JSON-RPC ``notifications/initialized``
-        handshake. ``StdioTransport.send_notification`` must override that
-        behavior to be write-only.
-
-        This test spawns a subprocess that consumes stdin without ever
-        writing to stdout, then issues ``send_notification`` from a worker
-        thread. If the override is missing, the thread blocks on
-        ``readline()`` and the join timeout fires.
-        """
-        import threading
-
-        script = tmp_path / "silent_consumer.py"
+    def test_timeout_sends_cancelled_notification(self, tmp_path):
+        """A request that times out is cancelled with notifications/cancelled."""
+        received = tmp_path / "received.txt"
+        script = tmp_path / "slow_server.py"
         script.write_text(
-            textwrap.dedent("""\
+            textwrap.dedent(f"""\
             import sys
-            for _ in sys.stdin:
-                pass
+            for line in sys.stdin:
+                with open({str(received)!r}, "a") as handle:
+                    handle.write(line)
+                    handle.flush()
         """)
         )
 
-        transport = StdioTransport([sys.executable, str(script)])
+        transport = StdioTransport([sys.executable, str(script)], response_timeout=0.25)
         try:
-            notification = MCPRequest(method="notifications/initialized")
-            result_box: dict = {}
-
-            def call():
-                try:
-                    transport.send_notification(notification)
-                    result_box["ok"] = True
-                except Exception as exc:  # noqa: BLE001
-                    result_box["error"] = exc
-
-            worker = threading.Thread(target=call, daemon=True)
-            worker.start()
-            worker.join(timeout=2.0)
-            assert not worker.is_alive(), (
-                "send_notification blocked on stdout — override missing"
-            )
-            assert result_box.get("ok") is True, result_box
+            with pytest.raises(RuntimeError, match="Timed out waiting"):
+                transport.send(_req("tools/call", {"name": "x"}, id=42))
+            deadline = time.monotonic() + 5
+            lines: list[dict] = []
+            while time.monotonic() < deadline and len(lines) < 2:
+                if received.exists():
+                    lines = [json.loads(x) for x in received.read_text().splitlines()]
+                time.sleep(0.02)
+            assert lines[0]["id"] == 42
+            assert lines[1] == {
+                "jsonrpc": "2.0",
+                "method": "notifications/cancelled",
+                "params": {"requestId": 42, "reason": "timed out"},
+            }
         finally:
             transport.close()
+
+    def test_has_no_notification_api(self):
+        for name in ("send_notification", "set_protocol_version", "on_notification"):
+            assert not hasattr(StdioTransport, name)
 
     def test_survives_large_stderr_output(self, tmp_path):
         """Regression for #750: a child that fills the stderr pipe buffer

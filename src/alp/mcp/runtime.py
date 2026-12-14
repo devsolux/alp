@@ -26,10 +26,15 @@ Safety properties:
   server. Superseded and failed clients are closed.
 * A failed server is retried at most every ``RETRY_BACKOFF_SECONDS`` during
   normal resolution; an explicit refresh retries at once.
-* Tool lists stay current: a ``notifications/tools/list_changed`` from a
-  server triggers a background re-list (debounced, one at a time per
-  server), and a list older than ``TOOLS_TTL_SECONDS`` is re-listed the next
-  time the server's tools are resolved.
+* Tool lists stay current without any server-sent notice: a list older than
+  its freshness window (the server's ``ttlMs`` hint, at most
+  ``TOOLS_TTL_SECONDS``) is re-listed in the background, one at a time per
+  server, the next time the server's tools are resolved. Grants are never
+  cached with it.
+* Every connection speaks MCP ``2026-07-28`` only (:mod:`alp.mcp.protocol`).
+  A server that does not is reported as ``unsupported_protocol`` and offers
+  no tools; its saved definition, secrets and agent grants are kept, so it
+  works again after the server is updated and tested.
 * A tool call is never replayed automatically: the server may have run it.
 
 The runtime is synchronous and thread-safe; async handlers offload to a
@@ -48,7 +53,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from alp.core.types import ToolResult
-from alp.mcp.client import HANDSHAKE_TIMEOUT, MCPClient
+from alp.mcp.client import DISCOVERY_TIMEOUT, MCPClient
 from alp.mcp.policy import McpPolicy, PolicyError
 from alp.mcp.protocol import MCPError, MCPTransportError
 from alp.mcp.specs import (
@@ -64,15 +69,11 @@ logger = logging.getLogger(__name__)
 
 RETRY_BACKOFF_SECONDS = 30.0
 TOOLS_TTL_SECONDS = 300.0
-# Servers often send several list_changed notices in a burst.
-RELIST_DEBOUNCE_SECONDS = 0.5
 TEST_TIMEOUT_SECONDS = 20.0
 MAX_ADVERTISED_NAME = 64
 _UNSAFE_NAME_CHARS = re.compile(r"[^A-Za-z0-9_-]")
 # Transport failures after which a connection is unusable.
-_FATAL_CODES = frozenset(
-    {"process_exited", "closed", "session_expired", "connect_failed", "spawn_failed"}
-)
+_FATAL_CODES = frozenset({"process_exited", "closed", "connect_failed", "spawn_failed"})
 
 
 def managed_tool_name(server_id: str, upstream: str) -> str:
@@ -328,9 +329,8 @@ class McpRuntime:
         self._connecting: dict[str, MCPClient] = {}
         self._status: dict[str, ServerStatus] = {}
         self._failed_at: dict[str, float] = {}
-        # Keys with a background re-list running, and whether another
-        # list_changed arrived while it ran.
-        self._relisting: dict[str, bool] = {}
+        # Keys with a background re-list running.
+        self._relisting: set[str] = set()
         self._closed = False
 
     def attach_manager(self, manager: Any) -> None:
@@ -453,7 +453,7 @@ class McpRuntime:
         *,
         still_current: Any,
     ) -> _Connection:
-        """Connect, initialize and list tools; publish only if still current."""
+        """Connect, discover and list tools; publish only if still current."""
         self._set_status(
             key,
             ServerStatus(
@@ -466,10 +466,9 @@ class McpRuntime:
         client: MCPClient | None = None
         try:
             client = MCPClient(build_transport(spec, secrets))
-            client.on_tools_changed = self._tools_changed_callback(key, client)
             with self._state_lock:
                 self._connecting[key] = client
-            client.initialize()
+            client.discover()
             capabilities = client.capabilities
             tools = client.list_tools() if "tools" in capabilities else []
         except BaseException as exc:
@@ -534,7 +533,7 @@ class McpRuntime:
         return conn
 
     def _refresh_tools(self, key: str, conn: _Connection) -> _Connection:
-        """Re-list tools on a live connection after a change notice or TTL."""
+        """Re-list tools on a live connection whose list went stale."""
         try:
             tools = (
                 conn.client.list_tools() if "tools" in conn.client.capabilities else []
@@ -559,9 +558,11 @@ class McpRuntime:
                 elif current:
                     # A slow or failing tools/list on a live connection: keep
                     # it and the tools it had, and list again after the
-                    # backoff (the change notice was already consumed).
+                    # backoff.
                     conn.discovered_at = (
-                        self._clock() - TOOLS_TTL_SECONDS + RETRY_BACKOFF_SECONDS
+                        self._clock()
+                        - conn.client.tools_ttl_seconds
+                        + RETRY_BACKOFF_SECONDS
                     )
             if current and fatal:
                 try:
@@ -591,24 +592,14 @@ class McpRuntime:
         return conn
 
     def _tools_stale(self, conn: _Connection) -> bool:
-        return self._clock() - conn.discovered_at > TOOLS_TTL_SECONDS
-
-    def _tools_changed_callback(self, key: str, client: MCPClient) -> Any:
-        """Called on a transport thread: schedule a re-list, never block."""
-
-        def on_tools_changed() -> None:
-            self._schedule_relist(key, client)
-
-        return on_tools_changed
+        ttl = min(TOOLS_TTL_SECONDS, conn.client.tools_ttl_seconds)
+        return self._clock() - conn.discovered_at > ttl
 
     def _schedule_relist(self, key: str, client: MCPClient) -> None:
         with self._state_lock:
-            if self._closed:
+            if self._closed or key in self._relisting:
                 return
-            if key in self._relisting:
-                self._relisting[key] = True  # Run once more when it ends.
-                return
-            self._relisting[key] = False
+            self._relisting.add(key)
         threading.Thread(
             target=self._relist_worker,
             args=(key, client),
@@ -624,29 +615,22 @@ class McpRuntime:
         of stalling tool resolution for other agents.
         """
         try:
-            while True:
-                time.sleep(RELIST_DEBOUNCE_SECONDS)
-                with self._state_lock:
-                    conn = self._connections.get(key)
-                    self._relisting[key] = False
-                if conn is None or conn.client is not client or client.closed:
-                    return  # Not connected yet: discovery lists the tools.
-                if client.consume_tools_changed() or self._tools_stale(conn):
-                    try:
-                        self._refresh_tools(key, conn)
-                    except Exception as exc:
-                        logger.info(
-                            "MCP server %s: re-listing tools failed: %s",
-                            key,
-                            _error_fields(exc)[1],
-                        )
-                        return
-                with self._state_lock:
-                    if not self._relisting.get(key):
-                        return
+            with self._state_lock:
+                conn = self._connections.get(key)
+            if conn is None or conn.client is not client or client.closed:
+                return  # Not connected any more: discovery lists the tools.
+            if self._tools_stale(conn):
+                try:
+                    self._refresh_tools(key, conn)
+                except Exception as exc:
+                    logger.info(
+                        "MCP server %s: re-listing tools failed: %s",
+                        key,
+                        _error_fields(exc)[1],
+                    )
         finally:
             with self._state_lock:
-                self._relisting.pop(key, None)
+                self._relisting.discard(key)
 
     def _ensure(
         self,
@@ -670,7 +654,7 @@ class McpRuntime:
                     # Serve the current list and re-list in the background: a
                     # synchronous re-list would wait behind any long tool call
                     # holding the client.
-                    if conn.client.tools_changed or self._tools_stale(conn):
+                    if self._tools_stale(conn):
                         self._schedule_relist(key, conn.client)
                     return conn
             elif conn is not None:
@@ -758,7 +742,7 @@ class McpRuntime:
         seen: set[str] = set()
         for key, server in list(self._config.items()):
             # Connects, reconnects a closed client, or schedules a re-list
-            # after a change notice or once the list is older than the TTL.
+            # once the list is older than its freshness window.
             try:
                 conn = self._ensure_config(key)
             except Exception:
@@ -1032,7 +1016,15 @@ class McpRuntime:
                 "automatically because the server may have run it.",
                 success=False,
             )
-        text, is_error = render_tool_result(result)
+        output_schema = next(
+            (
+                t.metadata.get("outputSchema")
+                for t in conn.tools
+                if t.name == upstream_name
+            ),
+            None,
+        )
+        text, is_error = render_tool_result(result, output_schema=output_schema)
         return ToolResult(
             tool_name=advertised_name,
             content=text,
@@ -1088,9 +1080,10 @@ class McpRuntime:
         timeout: float = TEST_TIMEOUT_SECONDS,
         enforce_policy: bool = True,
     ) -> dict[str, Any]:
-        """Initialize a temporary session and list tools; persist nothing.
+        """Discover the server and list its tools on a temporary connection.
 
-        No tool is called. The temporary session is always closed. Config
+        Nothing is persisted and no tool is called; the temporary connection
+        is always closed. Config
         servers are operator configuration and pass ``enforce_policy=False``.
         """
         started = self._clock()
@@ -1109,10 +1102,10 @@ class McpRuntime:
             if enforce_policy:
                 self._policy.check_spec(spec)
             client = MCPClient(build_transport(spec, secrets))
-            client.initialize(timeout=min(timeout, HANDSHAKE_TIMEOUT))
+            client.discover(timeout=min(timeout, DISCOVERY_TIMEOUT))
             capabilities = client.capabilities
             tools = (
-                client.list_tools(timeout=min(timeout, HANDSHAKE_TIMEOUT))
+                client.list_tools(timeout=min(timeout, DISCOVERY_TIMEOUT))
                 if "tools" in capabilities
                 else []
             )

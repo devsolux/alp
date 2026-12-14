@@ -9,6 +9,7 @@ release line by hand, and AGENTS.md requires them to move together:
 - ``version`` in ``frontend/package.json``
 - ``version`` in ``frontend/src-tauri/tauri.conf.json``
 - ``extra.version.default`` in ``mkdocs.yml``, the docs site's ``vX.Y.Z`` badge
+- ``version`` in ``server.json``, the MCP registry descriptor
 
 ``--print`` prints the shared version alone (``make github-release`` tags it).
 Standard library only: the Makefile runs it outside the project venv.
@@ -61,6 +62,7 @@ def read_versions() -> dict[str, str]:
             "frontend/src-tauri/tauri.conf.json"
         )["version"],
         "mkdocs.yml extra.version.default": _docs_badge(),
+        "server.json": _json("server.json")["version"],
     }
 
 

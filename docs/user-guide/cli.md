@@ -632,6 +632,32 @@ When an agent is configured (e.g., `--agent orchestrator`), non-streaming reques
 
 ---
 
+## `alp mcp serve`
+
+Serve ALP's tools to another MCP client (Claude Code, Codex CLI and others) over
+MCP 2026-07-28. It is separate from `alp serve`. Setup per client, the tool rules and
+the security model are in [Use ALP from another MCP client](mcp-server.md).
+
+```bash
+alp mcp serve                                         # stdio (the client starts ALP)
+alp mcp serve --tool calculator --tool file_read      # serve other tools (stdio)
+alp mcp serve --transport streamable-http             # http://127.0.0.1:8765/mcp
+alp mcp serve --transport streamable-http --port 0    # any free loopback port
+```
+
+| Option                  | Default               | Description |
+|-------------------------|-----------------------|-------------|
+| `--transport`           | `stdio`               | `stdio` or `streamable-http` |
+| `--tool NAME`           | `calculator`, `think` | A tool to serve (repeatable). Only read-only tools that need no approval; over HTTP, no capability either |
+| `--host HOST`           | `127.0.0.1`           | HTTP: a loopback address; others are refused |
+| `--port PORT`           | `8765`                | HTTP: `0` picks a free port |
+| `--path PATH`           | `/mcp`                | HTTP: the endpoint path |
+| `--allow-origin ORIGIN` | none                  | HTTP: a browser `Origin` that may call the endpoint (repeatable) |
+
+The Streamable HTTP transport needs the `server` extra (uvicorn), like `alp serve`.
+
+---
+
 ## LLM-guided spec search (no CLI yet)
 
 LLM-guided spec search (the frontier-driven harness-learning subsystem)

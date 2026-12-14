@@ -1,22 +1,21 @@
-"""MCP transport implementations.
+"""MCP client transports.
 
-Two client transports talk to external servers: :class:`StdioTransport`
-(JSON-RPC lines over a subprocess's stdin/stdout) and
-:class:`StreamableHTTPTransport` (the MCP Streamable HTTP transport).
-:class:`InProcessTransport` routes to an in-process :class:`MCPServer`.
+Two transports talk to external servers: :class:`StdioTransport`
+(newline-delimited JSON-RPC over a subprocess's stdin/stdout) and
+:class:`StreamableHTTPTransport` (one HTTP POST per request). Both carry
+only :data:`~alp.mcp.protocol.PROTOCOL_VERSION` traffic: there is no
+session, no ``ping`` and no channel on which a server could send ALP a
+request. :class:`InProcessTransport` hands requests to an in-process
+:class:`~alp.mcp.server.MCPServer` for focused tests.
 
-Both external transports answer requests the server sends on its own:
-``ping`` gets an empty result and anything else ``Method not found``,
-because ALP offers no client capabilities (sampling, roots, elicitation).
-Notifications are handed to an optional ``on_notification`` callback, which
-:class:`~alp.mcp.client.MCPClient` uses to notice ``tools/list_changed``. The
-stdio transport handles notifications and server requests as they arrive,
-also between ALP's requests; the HTTP transport can open the optional GET
-event stream on which a server sends them (:meth:`start_listening`).
+A server must not send requests, and ALP declares no capability a
+notification could serve, so anything a server sends that is not the
+response being waited for is dropped.
 """
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import os
@@ -26,23 +25,22 @@ import sys
 import threading
 import time
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from alp.mcp.protocol import (
-    METHOD_NOT_FOUND,
+    PROTOCOL_VERSION,
     MCPAuthError,
     MCPRequest,
     MCPResponse,
     MCPTransportError,
+    response_kind,
 )
 
 if TYPE_CHECKING:
     from alp.mcp.server import MCPServer
 
 logger = logging.getLogger(__name__)
-
-NotificationCallback = Callable[[str, dict[str, Any]], None]
 
 # Environment variables a stdio server inherits from ALP. Everything else,
 # notably ALP's own provider keys, stays out of third-party processes; a
@@ -94,10 +92,6 @@ _INHERITED_ENV_NETWORK = (
 # A single MCP response larger than this is refused (both transports).
 DEFAULT_MAX_MESSAGE_BYTES = 8 * 1024 * 1024
 
-# Stands in for "no request waiting": nothing on a listening path is a
-# response to one of ALP's requests.
-_NO_REQUEST = object()
-
 
 def default_stdio_environment(
     extra: Mapping[str, str] | None = None,
@@ -121,89 +115,43 @@ def default_stdio_environment(
     return env
 
 
-def _server_request_reply(message: Mapping[str, Any]) -> MCPResponse:
-    """Answer a request the server sent to the client."""
-    request_id = message.get("id")
-    if message.get("method") == "ping":
-        return MCPResponse(result={}, id=request_id)
-    return MCPResponse.error_response(
-        request_id,
-        METHOD_NOT_FOUND,
-        f"Client does not support {message.get('method')!r}",
-    )
-
-
-def _classify(message: Any, request_id: Any) -> str:
-    """Return ``response``, ``request``, ``notification`` or ``other``."""
-    if not isinstance(message, dict):
-        return "other"
-    if "method" in message:
-        return "request" if "id" in message else "notification"
-    if (
-        "id" in message
-        and ("result" in message or "error" in message)
-        and message["id"] == request_id
-    ):
-        return "response"
-    return "other"
+def _is_response_to(message: Any, request_id: Any) -> bool:
+    """Whether *message* is the JSON-RPC response to *request_id*."""
+    return response_kind(message) == "response" and message.get("id") == request_id
 
 
 class MCPTransport(ABC):
     """Abstract transport layer for MCP communication."""
 
-    on_notification: NotificationCallback | None = None
-
     @abstractmethod
     def send(self, request: MCPRequest, *, timeout: float | None = None) -> MCPResponse:
-        """Send a request and return the response.
+        """Send a request and return its response.
 
         *timeout* bounds the wait for this response in seconds; ``None``
-        uses the transport's default.
+        uses the transport's default. A request that times out is cancelled
+        as the binding prescribes and never resent.
         """
-
-    def send_notification(self, request: MCPRequest) -> None:
-        """Send a JSON-RPC notification (no response expected).
-
-        The default implementation delegates to :meth:`send` and discards the
-        response.  Transports may override this when the server returns no
-        body for notifications (e.g. HTTP 202 Accepted).
-        """
-        self.send(request)
-
-    def set_protocol_version(self, version: str) -> None:
-        """Record the protocol revision negotiated during ``initialize``."""
 
     @abstractmethod
     def close(self) -> None:
         """Release transport resources."""
 
-    def _notify(self, message: Mapping[str, Any]) -> None:
-        callback = self.on_notification
-        if callback is None:
-            return
-        params = message.get("params")
-        try:
-            callback(
-                str(message.get("method", "")),
-                params if isinstance(params, dict) else {},
-            )
-        except Exception:
-            logger.debug("MCP notification callback failed", exc_info=True)
-
 
 class InProcessTransport(MCPTransport):
-    """Direct in-process transport for testing.
+    """Hands requests to an in-process :class:`~alp.mcp.server.MCPServer`.
 
-    Routes requests directly to an ``MCPServer`` instance without
-    serialization overhead.
+    For focused tests of the protocol core; it skips the wire bindings, so it
+    proves nothing about framing or headers.
     """
 
     def __init__(self, server: MCPServer) -> None:
         self._server = server
 
     def send(self, request: MCPRequest, *, timeout: float | None = None) -> MCPResponse:
-        """Dispatch request directly to the server."""
-        return self._server.handle(request)
+        response = self._server.handle(json.loads(request.to_json()))
+        if response is None:
+            raise MCPTransportError("protocol", "The MCP server sent no response")
+        return MCPResponse.from_dict(json.loads(response.to_json()))
 
     def close(self) -> None:
         """No resources to release."""
@@ -247,11 +195,10 @@ class StdioTransport(MCPTransport):
         self._stderr_thread: threading.Thread | None = None
         # A single stdout stream cannot safely serve multiple independent
         # readers: one request could consume and discard another request's
-        # response. Serialize complete write/read exchanges (and notification
-        # writes) so response correlation remains lossless.
+        # response. Serialize complete write/read exchanges so response
+        # correlation remains lossless.
         self._request_lock = threading.Lock()
-        # The reader thread answers server requests while a request may be
-        # writing: keep each written line whole.
+        # Keep each written line whole.
         self._write_lock = threading.Lock()
         self._start()
 
@@ -341,12 +288,11 @@ class StdioTransport(MCPTransport):
                     continue
 
     def _dispatch_unsolicited(self, line: str) -> bool:
-        """Handle a notification or server request as soon as it arrives.
+        """Drop a notification or server request as soon as it arrives.
 
         Returns ``True`` when *line* was one. Responses stay queued for the
-        request waiting on them. Handling these on the reader thread means a
-        ``tools/list_changed`` sent while ALP is idle is seen at once, and a
-        server's ``ping`` is answered even between ALP's requests.
+        request waiting on them; dropping the rest here keeps a chatty server
+        from filling the queue while ALP is idle.
         """
         if '"method"' not in line or len(line) > self._max_message_bytes:
             return False
@@ -354,17 +300,10 @@ class StdioTransport(MCPTransport):
             message = json.loads(line)
         except ValueError:
             return False
-        kind = _classify(message, _NO_REQUEST)
-        if kind == "notification":
-            self._notify(message)
-            return True
+        kind = response_kind(message)
         if kind == "request":
-            try:
-                self._write(_server_request_reply(message).to_json())
-            except MCPTransportError:
-                logger.debug("Failed to answer MCP server request", exc_info=True)
-            return True
-        return False
+            logger.debug("%s sent a request; MCP servers must not", self.program)
+        return kind in {"notification", "request"}
 
     def _exit_error(self) -> MCPTransportError:
         proc = self._process
@@ -419,12 +358,11 @@ class StdioTransport(MCPTransport):
                 raise self._exit_error() from exc
 
     def send(self, request: MCPRequest, *, timeout: float | None = None) -> MCPResponse:
-        """Write request as JSON line, read lines until the matching response.
+        """Write the request as one line and read until its response.
 
-        MCP servers may emit notifications, their own requests or stray
-        replies on stdout before the real response. Notifications go to
-        ``on_notification``, server requests get an answer, and anything
-        else that is not this request's response is skipped (#751).
+        Lines that are not this request's response (notifications, stray
+        replies, noise) are skipped. On timeout the request is cancelled with
+        ``notifications/cancelled``, as the stdio binding requires.
         """
         with self._request_lock:
             proc = self._process
@@ -437,9 +375,13 @@ class StdioTransport(MCPTransport):
             deadline = time.monotonic() + wait
             while True:
                 # Check the wall-clock deadline even when a server continuously
-                # floods stdout, so queued blank/noise/notification lines cannot
-                # keep extending the request forever.
-                response_line = self._next_stdout_line(deadline, request.id)
+                # floods stdout, so queued noise cannot extend the request.
+                try:
+                    response_line = self._next_stdout_line(deadline, request.id)
+                except MCPTransportError as exc:
+                    if exc.code == "timeout":
+                        self._cancel(request.id)
+                    raise
                 response_line = response_line.strip()
                 if not response_line:
                     continue
@@ -449,29 +391,24 @@ class StdioTransport(MCPTransport):
                         f"{self.program} sent a message larger than "
                         f"{self._max_message_bytes} bytes",
                     )
-
                 try:
                     parsed = json.loads(response_line)
                 except (json.JSONDecodeError, ValueError):
                     continue
+                if _is_response_to(parsed, request.id):
+                    return MCPResponse.from_dict(parsed)
 
-                kind = _classify(parsed, request.id)
-                if kind == "response":
-                    return MCPResponse.from_json(response_line)
-                if kind == "request":
-                    self._write(_server_request_reply(parsed).to_json())
-                elif kind == "notification":
-                    self._notify(parsed)
-
-    def send_notification(self, request: MCPRequest) -> None:
-        """Send a JSON-RPC notification — write only, never read.
-
-        Overrides the base implementation: stdio servers do not reply
-        to notifications, so the default ``send()`` would block forever
-        on ``proc.stdout.readline()``.
-        """
-        with self._request_lock:
-            self._write(request.to_json())
+    def _cancel(self, request_id: Any) -> None:
+        """Tell the server to stop working on *request_id* (best effort)."""
+        notice = MCPRequest(
+            method="notifications/cancelled",
+            params={"requestId": request_id, "reason": "timed out"},
+            id=None,
+        )
+        try:
+            self._write(notice.to_json())
+        except MCPTransportError:
+            pass
 
     def close(self) -> None:
         """Terminate the subprocess and close its pipes."""
@@ -528,31 +465,53 @@ def _www_authenticate_requires_oauth(header: str) -> bool:
     return "resource_metadata" in lowered or "authorization_uri" in lowered
 
 
-class StreamableHTTPTransport(MCPTransport):
-    """MCP Streamable HTTP transport (JSON-RPC over HTTP POST).
+_SENTINEL_PREFIX = "=?base64?"
+_SENTINEL_SUFFIX = "?="
 
-    * Sends ``Accept: application/json, text/event-stream`` and reads either
-      a JSON body or an SSE stream, stopping at the event that answers the
-      request (the stream may stay open afterwards).
-    * Tracks ``Mcp-Session-Id`` and, after ``initialize``, sends the
-      negotiated ``MCP-Protocol-Version`` header. A session the server has
-      forgotten (HTTP 404) raises ``session_expired``; closing the transport
-      ends the session with ``DELETE``.
-    * Sends ``Authorization: Bearer <token>`` when a token is set. Redirects
-      are never followed, so the token is never forwarded to another host.
-    * TLS certificates are verified.
-    * :meth:`start_listening` opens the GET event stream on which a server
-      sends notifications (``tools/list_changed``) and requests outside a
-      response. Servers that do not offer it answer 405, and ALP stops.
+
+def encode_header_value(value: Any) -> str:
+    """Encode a value for an ``Mcp-Name`` / ``Mcp-Param-*`` header.
+
+    Strings are sent as they are when they are plain visible ASCII without
+    leading or trailing whitespace; anything else (and anything that looks
+    like the sentinel itself) uses ``=?base64?...?=``. Booleans are
+    ``true``/``false`` and integers their decimal form.
     """
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int):
+        return str(value)
+    text = str(value)
+    plain = (
+        text
+        and text == text.strip()
+        and all(0x20 <= ord(ch) <= 0x7E for ch in text)
+        and not (text.startswith(_SENTINEL_PREFIX) and text.endswith(_SENTINEL_SUFFIX))
+    )
+    if plain:
+        return text
+    encoded = base64.b64encode(text.encode("utf-8")).decode("ascii")
+    return f"{_SENTINEL_PREFIX}{encoded}{_SENTINEL_SUFFIX}"
 
-    # The listening stream is reopened after this long without any data.
-    LISTEN_READ_TIMEOUT = 300.0
-    # A stream that ends sooner than this counts as a failed attempt.
-    LISTEN_MIN_LIFETIME = 5.0
-    LISTEN_RETRY_BASE = 1.0
-    LISTEN_RETRY_MAX = 60.0
-    LISTEN_MAX_FAILURES = 8
+
+class StreamableHTTPTransport(MCPTransport):
+    """MCP Streamable HTTP transport: one POST per request, no session.
+
+    * Each POST carries one request with ``Accept: application/json,
+      text/event-stream`` and the routing headers the binding requires:
+      ``MCP-Protocol-Version`` (the body's version), ``Mcp-Method``,
+      ``Mcp-Name`` for ``tools/call`` and ``Mcp-Param-*`` for arguments a
+      tool declared with ``x-mcp-header``.
+    * The answer is a JSON body or a request-scoped SSE stream; ALP reads
+      until the response to its request and ignores everything else on the
+      stream. A modern error answered with HTTP 400 or 404 (for example an
+      unsupported protocol version) is returned as the JSON-RPC error it is.
+    * Closing the response stream cancels the request; it happens on
+      timeout and close, and the request is never resent.
+    * ``Authorization: Bearer <token>`` when a token is set. Redirects are
+      never followed, so the token never reaches another host. TLS
+      certificates are verified. Session ids a server sends are ignored.
+    """
 
     def __init__(
         self,
@@ -568,16 +527,10 @@ class StreamableHTTPTransport(MCPTransport):
 
         self._url = url
         self._token = token
-        self._session_id: str | None = None
-        self._protocol_version: str | None = None
         self._connect_timeout = connect_timeout
         self._request_timeout = request_timeout
         self._max_message_bytes = max_message_bytes
         self._lock = threading.Lock()
-        self._listen_stop = threading.Event()
-        # Separate from ``_lock``, which a long request holds throughout.
-        self._listen_lock = threading.Lock()
-        self._listener: threading.Thread | None = None
         self._client = httpx.Client(
             timeout=httpx.Timeout(
                 connect=connect_timeout,
@@ -598,27 +551,24 @@ class StreamableHTTPTransport(MCPTransport):
         port = f":{parsed.port}" if parsed.port else ""
         return f"{parsed.scheme}://{host}{port}"
 
-    def set_protocol_version(self, version: str) -> None:
-        self._protocol_version = version
-
-    def _build_headers(self) -> dict:
-        """Build common request headers.
-
-        Sends ``Authorization: Bearer <token>`` when the transport was
-        constructed with a token (#461) — required by authenticated MCP
-        servers such as Home Assistant's. Falsy tokens (None / empty
-        string) deliberately do NOT send the header.
-        """
+    def _build_headers(self, request: MCPRequest) -> dict[str, str]:
+        """The headers for *request*, mirrored from its body."""
         headers = {
             "Content-Type": "application/json",
             "Accept": "application/json, text/event-stream",
+            "Mcp-Method": request.method,
         }
+        version = request.protocol_version
+        if version is not None:
+            headers["MCP-Protocol-Version"] = version
+        if request.method == "tools/call":
+            name = request.params.get("name")
+            if isinstance(name, str):
+                headers["Mcp-Name"] = encode_header_value(name)
+        for name, value in request.header_params.items():
+            headers[f"Mcp-Param-{name}"] = encode_header_value(value)
         if self._token:
             headers["Authorization"] = f"Bearer {self._token}"
-        if self._session_id is not None:
-            headers["Mcp-Session-Id"] = self._session_id
-        if self._protocol_version is not None:
-            headers["MCP-Protocol-Version"] = self._protocol_version
         return headers
 
     def _timeout(self, timeout: float | None) -> Any:
@@ -633,9 +583,8 @@ class StreamableHTTPTransport(MCPTransport):
         )
 
     def _check_status(self, response: Any) -> None:
+        """Raise for a status that carries no MCP answer."""
         status = response.status_code
-        if 200 <= status < 300:
-            return
         where = self._safe_url()
         if 300 <= status < 400:
             from urllib.parse import urlparse
@@ -672,22 +621,22 @@ class StreamableHTTPTransport(MCPTransport):
                 f"MCP server at {where} refused access (HTTP 403). Check the "
                 "token's permissions.",
             )
-        if status == 404 and self._session_id is not None:
-            self._session_id = None
-            raise MCPTransportError(
-                "session_expired",
-                f"MCP server at {where} ended the session; reconnect.",
-            )
         if status == 429:
             raise MCPTransportError(
                 "rate_limited",
                 f"MCP server at {where} is rate limiting requests (HTTP 429).",
             )
+        if status in (404, 405):
+            raise MCPTransportError(
+                "http_status",
+                f"MCP server at {where} returned HTTP {status}: the URL is not "
+                f"an MCP {PROTOCOL_VERSION} Streamable HTTP endpoint.",
+            )
         raise MCPTransportError(
             "http_status", f"MCP server at {where} returned HTTP {status}"
         )
 
-    def _read_json_body(self, response: Any) -> Any:
+    def _read_body(self, response: Any) -> bytes:
         chunks: list[bytes] = []
         size = 0
         for chunk in response.iter_bytes():
@@ -699,7 +648,9 @@ class StreamableHTTPTransport(MCPTransport):
                     f"than {self._max_message_bytes} bytes",
                 )
             chunks.append(chunk)
-        body = b"".join(chunks)
+        return b"".join(chunks)
+
+    def _parse_json(self, body: bytes) -> Any:
         if not body.strip():
             raise MCPTransportError(
                 "protocol",
@@ -713,7 +664,7 @@ class StreamableHTTPTransport(MCPTransport):
                 f"MCP server at {self._safe_url()} sent invalid JSON",
             ) from exc
 
-    def _iter_sse_messages(self, response: Any):
+    def _iter_sse_messages(self, response: Any) -> Iterator[Any]:
         """Yield each SSE event's ``data`` payload, parsed as JSON."""
         data_lines: list[str] = []
         size = 0
@@ -746,32 +697,22 @@ class StreamableHTTPTransport(MCPTransport):
             except (json.JSONDecodeError, ValueError):
                 return
 
-    def _handle_incoming(self, message: Any, request_id: Any) -> MCPResponse | None:
-        """Process one message from the server; return it if it answers us."""
-        kind = _classify(message, request_id)
-        if kind == "response":
-            return MCPResponse(
-                result=message.get("result"),
-                error=message.get("error"),
-                id=message.get("id", request_id),
-            )
-        if kind == "request":
-            try:
-                self._post_reply(_server_request_reply(message))
-            except Exception:
-                logger.debug("Failed to answer MCP server request", exc_info=True)
-        elif kind == "notification":
-            self._notify(message)
+    def _error_answer(self, response: Any, request_id: Any) -> MCPResponse | None:
+        """A JSON-RPC error carried by an HTTP 400/404 answer, if there is one."""
+        content_type = response.headers.get("content-type", "").lower()
+        if "application/json" not in content_type:
+            return None
+        try:
+            message = json.loads(self._read_body(response))
+        except (MCPTransportError, ValueError, UnicodeDecodeError):
+            return None
+        if (
+            response_kind(message) == "response"
+            and "error" in message
+            and message.get("id") in (request_id, None)
+        ):
+            return MCPResponse(error=message["error"], id=request_id)
         return None
-
-    def _post_reply(self, reply: MCPResponse) -> None:
-        response = self._client.post(
-            self._url,
-            content=reply.to_json(),
-            headers=self._build_headers(),
-            timeout=self._timeout(self._connect_timeout),
-        )
-        response.close()
 
     def _exchange(self, request: MCPRequest, timeout: float | None) -> MCPResponse:
         import httpx
@@ -780,31 +721,36 @@ class StreamableHTTPTransport(MCPTransport):
             with self._client.stream(
                 "POST",
                 self._url,
-                content=request.to_json(),
-                headers=self._build_headers(),
+                content=request.to_json().encode("utf-8"),
+                headers=self._build_headers(request),
                 timeout=self._timeout(timeout),
             ) as response:
-                self._check_status(response)
-                new_session_id = response.headers.get("mcp-session-id")
-                if new_session_id:
-                    self._session_id = new_session_id
+                status = response.status_code
+                if status in (400, 404):
+                    answer = self._error_answer(response, request.id)
+                    if answer is not None:
+                        return answer
+                if not 200 <= status < 300:
+                    self._check_status(response)
                 content_type = response.headers.get("content-type", "").lower()
                 if "text/event-stream" in content_type:
                     for message in self._iter_sse_messages(response):
-                        answer = self._handle_incoming(message, request.id)
-                        if answer is not None:
-                            return answer
+                        if _is_response_to(message, request.id):
+                            return MCPResponse.from_dict(message)
                     raise MCPTransportError(
                         "protocol",
                         f"MCP server at {self._safe_url()} closed the event "
                         "stream without answering the request",
                     )
-                body = self._read_json_body(response)
-                messages = body if isinstance(body, list) else [body]
-                for message in messages:
-                    answer = self._handle_incoming(message, request.id)
-                    if answer is not None:
-                        return answer
+                if "application/json" not in content_type:
+                    raise MCPTransportError(
+                        "protocol",
+                        f"MCP server at {self._safe_url()} answered with an "
+                        "unexpected content type",
+                    )
+                message = self._parse_json(self._read_body(response))
+                if _is_response_to(message, request.id):
+                    return MCPResponse.from_dict(message)
                 raise MCPTransportError(
                     "protocol",
                     f"MCP server at {self._safe_url()} sent no response for "
@@ -830,150 +776,16 @@ class StreamableHTTPTransport(MCPTransport):
             ) from exc
 
     def send(self, request: MCPRequest, *, timeout: float | None = None) -> MCPResponse:
-        """Send request via HTTP POST following the MCP Streamable HTTP spec."""
+        """POST one request and return its response."""
         with self._lock:
             if self._client.is_closed:
                 raise MCPTransportError("closed", "MCP transport is closed")
             return self._exchange(request, timeout)
 
-    def send_notification(self, request: MCPRequest) -> None:
-        """Send a notification — accept any 2xx, don't parse the body."""
-        import httpx
-
-        with self._lock:
-            if self._client.is_closed:
-                raise MCPTransportError("closed", "MCP transport is closed")
-            try:
-                response = self._client.post(
-                    self._url,
-                    content=request.to_json(),
-                    headers=self._build_headers(),
-                )
-            except httpx.ConnectError as exc:
-                raise MCPTransportError(
-                    "connect_failed",
-                    f"Failed to connect to MCP server at {self._safe_url()}",
-                ) from exc
-            except httpx.TimeoutException as exc:
-                raise MCPTransportError(
-                    "timeout",
-                    f"Timeout communicating with MCP server at {self._safe_url()}",
-                ) from exc
-            except httpx.HTTPError as exc:
-                raise MCPTransportError(
-                    "connect_failed",
-                    f"Network error talking to MCP server at {self._safe_url()}",
-                ) from exc
-            try:
-                self._check_status(response)
-                new_session_id = response.headers.get("mcp-session-id")
-                if new_session_id:
-                    self._session_id = new_session_id
-            finally:
-                response.close()
-
-    # -- listening stream ------------------------------------------------
-
-    def start_listening(self) -> None:
-        """Open the GET event stream for server notifications (idempotent)."""
-        with self._listen_lock:
-            if self._listener is not None or self._client.is_closed:
-                return
-            self._listener = threading.Thread(
-                target=self._listen_loop, name="alp-mcp-listen", daemon=True
-            )
-        self._listener.start()
-
-    def _listen_loop(self) -> None:
-        failures = 0
-        while not self._listen_stop.is_set():
-            started = time.monotonic()
-            outcome = self._listen_once()
-            if outcome == "stop" or self._listen_stop.is_set():
-                return
-            if (
-                outcome == "ok"
-                and time.monotonic() - started >= self.LISTEN_MIN_LIFETIME
-            ):
-                failures = 0
-                continue
-            failures += 1
-            if failures >= self.LISTEN_MAX_FAILURES:
-                logger.debug(
-                    "MCP server at %s: event stream keeps failing; not reopening",
-                    self._safe_url(),
-                )
-                return
-            delay = min(
-                self.LISTEN_RETRY_MAX, self.LISTEN_RETRY_BASE * 2 ** (failures - 1)
-            )
-            if self._listen_stop.wait(delay):
-                return
-
-    def _listen_once(self) -> str:
-        """Read the stream until it ends: ``ok``, ``retry`` or ``stop``."""
-        import httpx
-
-        headers = self._build_headers()
-        headers.pop("Content-Type", None)
-        headers["Accept"] = "text/event-stream"
-        timeout = httpx.Timeout(
-            connect=self._connect_timeout,
-            read=self.LISTEN_READ_TIMEOUT,
-            write=self._connect_timeout,
-            pool=self._connect_timeout,
-        )
-        try:
-            with self._client.stream(
-                "GET", self._url, headers=headers, timeout=timeout
-            ) as response:
-                status = response.status_code
-                # 405: no stream offered. 401/403: not allowed. 404: the
-                # session ended (the next request reports that).
-                if 400 <= status < 500:
-                    return "stop"
-                if not 200 <= status < 300:
-                    return "retry"
-                content_type = response.headers.get("content-type", "").lower()
-                if "text/event-stream" not in content_type:
-                    return "stop"
-                for message in self._iter_sse_messages(response):
-                    if self._listen_stop.is_set():
-                        return "stop"
-                    self._handle_incoming(message, _NO_REQUEST)
-            return "ok"
-        except httpx.ReadTimeout:
-            return "ok"  # Quiet for LISTEN_READ_TIMEOUT: reopen.
-        except Exception:
-            # Network errors, an oversized event, or the client closed under
-            # the stream: this thread must never die with an exception.
-            if self._listen_stop.is_set() or self._client.is_closed:
-                return "stop"
-            logger.debug(
-                "MCP event stream at %s failed", self._safe_url(), exc_info=True
-            )
-            return "retry"
-
     def close(self) -> None:
-        """End the session (best effort) and close the HTTP client."""
-        self._listen_stop.set()
-        if self._client.is_closed:
-            return
-        session_id = self._session_id
-        if session_id is not None:
-            try:
-                self._client.delete(
-                    self._url,
-                    headers=self._build_headers(),
-                    timeout=self._timeout(2.0),
-                ).close()
-            except Exception:
-                logger.debug("MCP session DELETE failed", exc_info=True)
-            self._session_id = None
-        self._client.close()
-        listener = self._listener
-        if listener is not None and listener is not threading.current_thread():
-            listener.join(timeout=1.0)
+        """Close the HTTP client; an open response stream is cancelled."""
+        if not self._client.is_closed:
+            self._client.close()
 
 
 __all__ = [
@@ -983,4 +795,5 @@ __all__ = [
     "StdioTransport",
     "StreamableHTTPTransport",
     "default_stdio_environment",
+    "encode_header_value",
 ]

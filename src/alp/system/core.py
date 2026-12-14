@@ -27,7 +27,6 @@ if TYPE_CHECKING:
     from alp.learning._stubs import RouterPolicy
     from alp.learning.learning_orchestrator import LearningOrchestrator
     from alp.mcp.runtime import McpRuntime
-    from alp.mcp.server import MCPServer
     from alp.operators.manager import OperatorManager
     from alp.sandbox.runner import ContainerRunner
     from alp.scheduler.scheduler import TaskScheduler
@@ -65,7 +64,6 @@ class ALPSystem:
     memory_backend: MemoryBackend | None = None
     channel_backend: BaseChannel | None = None
     router: RouterPolicy | None = None
-    mcp_server: MCPServer | None = None
     telemetry_store: TelemetryStore | None = None
     trace_store: TraceStore | None = None
     trace_collector: TraceCollector | None = None

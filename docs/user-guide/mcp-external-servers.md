@@ -3,9 +3,16 @@
 ALP agents can use tools from external
 [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) servers: file
 systems, Git, web fetchers, search engines, Home Assistant, databases or your
-own services. ALP is an MCP client. It speaks protocol revisions 2025-11-25,
-2025-06-18, 2025-03-26 and 2024-11-05 over **stdio** (a local program) and
-**Streamable HTTP** (a URL).
+own services. ALP is an MCP client. It speaks exactly one protocol revision,
+**MCP 2026-07-28**, over **stdio** (a local program) and **Streamable HTTP**
+(a URL). A server that supports only earlier revisions (the ones that start
+with an `initialize` handshake) is reported as incompatible with the code
+`unsupported_protocol`; ALP never falls back to an older revision. Update such
+a server, then test it again.
+
+This page is about ALP using other servers' tools. To let another MCP client
+(Claude Code, Codex CLI and others) use ALP's tools, see
+[Use ALP from another MCP client](mcp-server.md).
 
 There are two ways to add a server, and they differ in who may use it:
 
@@ -38,8 +45,8 @@ Servers from `config.toml` appear too, marked as read-only.
 - Optional tool filters. A tool on the exclude list is never offered, even if
   it is also on the include list.
 
-**Test connection** starts a temporary session, completes the MCP handshake and
-lists the server's tools. It calls no tool and saves nothing. **Refresh tools**
+**Test connection** starts a temporary connection, asks the server which
+revisions it supports (`server/discover`) and lists the server's tools. It calls no tool and saves nothing. **Refresh tools**
 reconnects a saved server and lists its tools again. You rarely need it: tool
 lists also update on their own (see [Connection behavior](#connection-behavior)).
 
@@ -291,6 +298,16 @@ query value as `***`: leave a value as `***` to keep it, or type a new one.
   refused.
 - Tool names, descriptions and results come from the server and are treated as
   untrusted input. Results larger than 100,000 characters are truncated.
+- A tool whose input or output schema ALP cannot check is skipped when the
+  tools are listed: a schema whose root is not an object, one that names an
+  unknown JSON Schema dialect, one that points to an external document
+  (`$ref` to a URL; nothing is ever fetched), or an invalid `x-mcp-header`
+  declaration. Arguments a tool declares with `x-mcp-header` are also sent as
+  `Mcp-Param-*` headers over HTTP, as the protocol requires.
+- When a tool declares an output schema, a successful result must carry
+  matching structured content, or the call fails. A result that asks for more
+  input (`input_required`: elicitation, sampling or a follow-up request) fails
+  the call too; ALP answers none of them.
 - Connection settings and credentials are never exposed to models through
   tools or prompts.
 - A server's `readOnlyHint` and other annotations are shown on the approval card
@@ -432,21 +449,24 @@ never the term or the listings.
 
 - ALP connects config servers when a command starts and UI-managed servers the
   first time an agent granted them runs (or when you test or refresh them).
-- The handshake times out after 30 seconds and a tool call after 10 minutes.
+- Discovery (`server/discover`, `tools/list`) times out after 30 seconds and a
+  tool call after 10 minutes. A tool call that times out is cancelled: over
+  stdio ALP sends `notifications/cancelled`, over HTTP it closes the
+  request's connection. It is never sent again.
 - A server that fails is marked *error* and retried at most every 30 seconds;
   **Refresh tools** or **Test connection** retries at once.
-- Tool lists update on their own. When a server announces a change
-  (`notifications/tools/list_changed`), ALP lists its tools again in the
-  background, even while no agent is running, and the MCP Server page shows
-  the new list. Agents use the new list from their next step. For Streamable
-  HTTP servers that announce changes, ALP keeps a listening connection open
-  (an HTTP `GET` event stream); servers that do not offer one are not asked
-  again. A list older than 5 minutes is also refreshed in the background the
-  next time an agent uses the server. If listing again fails while the server
+- Tool lists refresh on their own. Each `tools/list` answer says how long it
+  stays fresh (`ttlMs`); ALP keeps a list for that long, but at least 5
+  seconds and at most 5 minutes. The next time an agent uses a server whose
+  list is older, ALP lists its tools again in the background, and agents use
+  the new list from their next step. ALP opens no subscription stream, so
+  change announcements are not used. If listing again fails while the server
   still runs, agents keep the previous list and ALP tries again after 30
   seconds; if the server is gone, it is marked *error*.
-- Connections close when ALP shuts down. For HTTP servers ALP also ends the
-  MCP session.
+- There are no MCP sessions: every request carries the protocol revision and
+  ALP's identity (`alp`, its version, website and icon) in `_meta`, and ALP
+  ignores any session id a server sends.
+- Connections close when ALP shuts down.
 
 ## Troubleshooting
 
@@ -454,7 +474,8 @@ never the term or the listings.
 |---|---|
 | *spawn_failed* | The program is not installed or not on `PATH`. Use the full path, or install Node.js / uv. |
 | *process_exited* | The program started and exited. Run the command in a terminal to see its error. |
-| *timeout* | The first `npx` or `uvx` start may still be downloading the package; test again. |
+| *timeout* | The first `npx` or `uvx` start may still be downloading the package; test again. A server that predates MCP 2026-07-28 may also never answer `server/discover`. |
+| *unsupported_protocol* | The server does not support MCP 2026-07-28 (it answered `server/discover` with an error, or listed only other revisions). Update the server to a release that supports 2026-07-28, then test it again. |
 | An update check shows *Error* | The package name is unknown to the registry, the registry could not be reached (check your proxy settings), or the server is pinned to a pre-release. |
 | A new release is not offered | It is younger than `update_min_age_days`, deprecated or yanked, a pre-release, or a major update (use `--major` or the confirmation in the UI). |
 | *auth_required* / *auth_rejected* | Add or replace the bearer token. |

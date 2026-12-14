@@ -8434,15 +8434,6 @@ export const translations: Readonly<Record<string, TranslationRow>> = {
     "Сервер отказал в доступе с этим токеном.",
     "رفض الخادم الوصول بهذا الرمز.",
   ],
-  "The server ended the session. Try again.": [
-    "Sunucu oturumu sonlandırdı. Yeniden dene.",
-    "Der Server hat die Sitzung beendet. Versuche es erneut.",
-    "Le serveur a mis fin à la session. Réessaie.",
-    "Il server ha chiuso la sessione. Riprova.",
-    "De server heeft de sessie beëindigd. Probeer het opnieuw.",
-    "Сервер завершил сеанс. Попробуй ещё раз.",
-    "أنهى الخادم الجلسة. حاول مجددًا.",
-  ],
   "The command exited before it connected. Check its arguments and environment variables.": [
     "Komut bağlanmadan önce sonlandı. Argümanlarını ve ortam değişkenlerini kontrol et.",
     "Der Befehl wurde vor dem Verbinden beendet. Prüfe seine Argumente und Umgebungsvariablen.",
@@ -8479,14 +8470,14 @@ export const translations: Readonly<Record<string, TranslationRow>> = {
     "Сервер ответил не так, как MCP-сервер.",
     "لم يستجب الخادم كخادم MCP.",
   ],
-  "The server uses an MCP version that ALP doesn’t support.": [
-    "Sunucu, ALP’nin desteklemediği bir MCP sürümü kullanıyor.",
-    "Der Server verwendet eine MCP-Version, die ALP nicht unterstützt.",
-    "Le serveur utilise une version de MCP qu’ALP ne prend pas en charge.",
-    "Il server usa una versione di MCP non supportata da ALP.",
-    "De server gebruikt een MCP-versie die ALP niet ondersteunt.",
-    "Сервер использует версию MCP, которую ALP не поддерживает.",
-    "يستخدم الخادم إصدارًا من MCP لا يدعمه ALP.",
+  "The server doesn’t support MCP 2026-07-28, the only version ALP speaks. Update the server, then test it again.": [
+    "Sunucu, ALP’nin konuştuğu tek sürüm olan MCP 2026-07-28’i desteklemiyor. Sunucuyu güncelle, ardından yeniden test et.",
+    "Der Server unterstützt MCP 2026-07-28 nicht, die einzige Version, die ALP spricht. Aktualisiere den Server und teste ihn dann erneut.",
+    "Le serveur ne prend pas en charge MCP 2026-07-28, la seule version qu’ALP utilise. Mets le serveur à jour, puis teste-le de nouveau.",
+    "Il server non supporta MCP 2026-07-28, l’unica versione usata da ALP. Aggiorna il server, poi provalo di nuovo.",
+    "De server ondersteunt MCP 2026-07-28 niet, de enige versie die ALP spreekt. Werk de server bij en test hem daarna opnieuw.",
+    "Сервер не поддерживает MCP 2026-07-28 — единственную версию, с которой работает ALP. Обнови сервер, затем проверь его снова.",
+    "لا يدعم الخادم MCP 2026-07-28، وهو الإصدار الوحيد الذي يعمل به ALP. حدّث الخادم، ثم اختبره مجددًا.",
   ],
   "The server returned an error.": [
     "Sunucu bir hata döndürdü.",

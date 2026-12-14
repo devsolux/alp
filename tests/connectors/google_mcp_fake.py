@@ -118,8 +118,8 @@ class FakeGoogleMcp:
         self.list_calls += 1
         if isinstance(self._tools, BaseException):
             raise self._tools
-        specs = [MCPClient._tool_spec(tool) for tool in self._tools or []]
-        return [spec for spec in specs if spec is not None]
+        parsed = [MCPClient._tool_spec(tool) for tool in self._tools or []]
+        return [entry[0] for entry in parsed if entry is not None]
 
     def args_of(self, tool: str) -> list[dict[str, Any]]:
         """The arguments of every call to *tool*, in order."""

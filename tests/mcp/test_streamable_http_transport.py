@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 from collections.abc import Callable
 
@@ -9,8 +10,15 @@ import httpx
 import pytest
 
 from alp.mcp.client import MCPClient
-from alp.mcp.protocol import MCPAuthError, MCPRequest, MCPTransportError
-from alp.mcp.transport import StreamableHTTPTransport
+from alp.mcp.protocol import (
+    META_CLIENT_CAPABILITIES,
+    META_PROTOCOL_VERSION,
+    PROTOCOL_VERSION,
+    MCPAuthError,
+    MCPRequest,
+    MCPTransportError,
+)
+from alp.mcp.transport import StreamableHTTPTransport, encode_header_value
 
 URL = "https://mcp.example.test/mcp"
 
@@ -23,11 +31,16 @@ def _transport(handler: Handler, **kwargs) -> StreamableHTTPTransport:
     )
 
 
+def _req(method: str, params: dict | None = None, id: int = 1, **kw) -> MCPRequest:
+    meta = {META_PROTOCOL_VERSION: PROTOCOL_VERSION, META_CLIENT_CAPABILITIES: {}}
+    return MCPRequest(method, {**(params or {}), "_meta": meta}, id=id, **kw)
+
+
 def _json(body: object, *, status: int = 200, headers: dict | None = None):
     return httpx.Response(status, json=body, headers=headers or {})
 
 
-def _sse(*messages: object, keep_open: bool = False, headers: dict | None = None):
+def _sse(*messages: object, keep_open: bool = False):
     events = "".join(f"event: message\ndata: {json.dumps(m)}\n\n" for m in messages)
 
     def stream():
@@ -38,9 +51,7 @@ def _sse(*messages: object, keep_open: bool = False, headers: dict | None = None
             raise AssertionError("transport read past the response event")
 
     return httpx.Response(
-        200,
-        headers={"content-type": "text/event-stream", **(headers or {})},
-        content=stream(),
+        200, headers={"content-type": "text/event-stream"}, content=stream()
     )
 
 
@@ -50,40 +61,84 @@ def _result(request: httpx.Request, result: object) -> dict:
 
 
 class TestRequestsAndHeaders:
-    def test_json_response(self):
+    def test_json_response_and_required_headers(self):
         seen: list[httpx.Request] = []
 
         def handler(request):
             seen.append(request)
             return _json(_result(request, {"tools": []}))
 
-        transport = _transport(handler)
-        response = transport.send(MCPRequest(method="tools/list", id=1))
+        response = _transport(handler).send(_req("tools/list"))
 
         assert response.result == {"tools": []}
         headers = seen[0].headers
+        assert seen[0].method == "POST"
         assert headers["content-type"] == "application/json"
         assert headers["accept"] == "application/json, text/event-stream"
+        assert headers["mcp-protocol-version"] == PROTOCOL_VERSION
+        assert headers["mcp-method"] == "tools/list"
+        assert "mcp-name" not in headers
         assert "authorization" not in headers
         assert "mcp-session-id" not in headers
-        assert "mcp-protocol-version" not in headers
 
-    def test_token_session_and_protocol_headers(self):
+    def test_body_version_and_header_agree(self):
+        seen: list[httpx.Request] = []
+
+        def handler(request):
+            seen.append(request)
+            return _json(_result(request, {}))
+
+        _transport(handler).send(_req("server/discover"))
+        body = json.loads(seen[0].content)
+        assert (
+            body["params"]["_meta"][META_PROTOCOL_VERSION]
+            == seen[0].headers["mcp-protocol-version"]
+        )
+
+    def test_tools_call_routing_headers(self):
+        seen: list[httpx.Request] = []
+
+        def handler(request):
+            seen.append(request)
+            return _json(_result(request, {"content": []}))
+
+        _transport(handler).send(
+            _req(
+                "tools/call",
+                {"name": "search", "arguments": {"region": "Zürich", "n": 3}},
+                header_params={"Region": "Zürich", "Count": 3, "Flag": True},
+            )
+        )
+        headers = seen[0].headers
+        assert headers["mcp-method"] == "tools/call"
+        assert headers["mcp-name"] == "search"
+        encoded = base64.b64encode("Zürich".encode()).decode()
+        assert headers["mcp-param-region"] == f"=?base64?{encoded}?="
+        assert headers["mcp-param-count"] == "3"
+        assert headers["mcp-param-flag"] == "true"
+        assert "Region" not in json.loads(seen[0].content)
+
+    def test_session_ids_are_never_echoed(self):
         seen: list[httpx.Request] = []
 
         def handler(request):
             seen.append(request)
             return _json(_result(request, {}), headers={"mcp-session-id": "sess-1"})
 
-        transport = _transport(handler, token="secret-token")
-        transport.send(MCPRequest(method="initialize", id=1))
-        transport.set_protocol_version("2025-06-18")
-        transport.send(MCPRequest(method="tools/list", id=2))
+        transport = _transport(handler)
+        transport.send(_req("server/discover", id=1))
+        transport.send(_req("tools/list", id=2))
+        assert all("mcp-session-id" not in r.headers for r in seen)
 
+    def test_token(self):
+        seen: list[httpx.Request] = []
+
+        def handler(request):
+            seen.append(request)
+            return _json(_result(request, {}))
+
+        _transport(handler, token="secret-token").send(_req("tools/list"))
         assert seen[0].headers["authorization"] == "Bearer secret-token"
-        assert "mcp-session-id" not in seen[0].headers
-        assert seen[1].headers["mcp-session-id"] == "sess-1"
-        assert seen[1].headers["mcp-protocol-version"] == "2025-06-18"
 
     def test_empty_token_sends_no_authorization(self):
         seen: list[httpx.Request] = []
@@ -92,7 +147,7 @@ class TestRequestsAndHeaders:
             seen.append(request)
             return _json(_result(request, {}))
 
-        _transport(handler, token="").send(MCPRequest(method="ping", id=1))
+        _transport(handler, token="").send(_req("tools/list"))
         assert "authorization" not in seen[0].headers
 
     def test_error_response_is_returned(self):
@@ -102,179 +157,65 @@ class TestRequestsAndHeaders:
                 {
                     "jsonrpc": "2.0",
                     "id": body["id"],
-                    "error": {"code": -32601, "message": "Not found"},
+                    "error": {"code": -32603, "message": "x"},
                 }
             )
 
-        response = _transport(handler).send(MCPRequest(method="nope", id=7))
-        assert response.error["code"] == -32601
+        response = _transport(handler).send(_req("tools/list", id=7))
+        assert response.error["code"] == -32603
 
-
-class TestListeningStream:
-    @staticmethod
-    def _wait(condition, timeout=5.0):
-        import time
-
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline and not condition():
-            time.sleep(0.01)
-        return condition()
-
-    def test_get_stream_delivers_notices_and_stops_on_405(self, monkeypatch):
-        monkeypatch.setattr(StreamableHTTPTransport, "LISTEN_RETRY_BASE", 0.0)
-        gets: list[httpx.Request] = []
-        posted: list[dict] = []
-        notifications: list[str] = []
-
+    @pytest.mark.parametrize(("status", "code"), [(400, -32022), (404, -32601)])
+    def test_modern_errors_on_4xx_are_returned(self, status, code):
         def handler(request):
-            if request.method == "GET":
-                gets.append(request)
-                if len(gets) == 1:
-                    return _sse(
-                        {
-                            "jsonrpc": "2.0",
-                            "method": "notifications/tools/list_changed",
-                        },
-                        {"jsonrpc": "2.0", "id": "srv-1", "method": "ping"},
-                        # Nothing on this stream answers one of ALP's requests.
-                        {"jsonrpc": "2.0", "id": None, "result": {}},
-                    )
-                return httpx.Response(405)
             body = json.loads(request.content)
-            posted.append(body)
-            return httpx.Response(202)
-
-        transport = _transport(handler, token="tok")
-        transport.on_notification = lambda method, params: notifications.append(method)
-        transport._session_id = "sess-1"
-        transport.set_protocol_version("2025-11-25")
-        transport.start_listening()
-        transport.start_listening()  # idempotent
-
-        assert self._wait(lambda: len(gets) == 2)
-        assert self._wait(
-            lambda: (
-                transport._listener is not None and not transport._listener.is_alive()
+            return _json(
+                {
+                    "jsonrpc": "2.0",
+                    "id": body["id"],
+                    "error": {"code": code, "message": "m"},
+                },
+                status=status,
             )
-        )
-        assert notifications == ["notifications/tools/list_changed"]
-        assert posted == [{"jsonrpc": "2.0", "id": "srv-1", "result": {}}]
-        headers = gets[0].headers
-        assert headers["accept"] == "text/event-stream"
-        assert "content-type" not in headers
-        assert headers["mcp-session-id"] == "sess-1"
-        assert headers["mcp-protocol-version"] == "2025-11-25"
-        assert headers["authorization"] == "Bearer tok"
-        transport.close()
 
-    @pytest.mark.parametrize("status", [401, 403, 404, 405])
-    def test_client_errors_stop_listening_at_once(self, status):
-        gets = []
+        response = _transport(handler).send(_req("server/discover", id=3))
+        assert response.error["code"] == code
 
-        def handler(request):
-            gets.append(request.method)
-            return httpx.Response(status)
 
-        transport = _transport(handler)
-        transport.start_listening()
-        assert self._wait(lambda: not transport._listener.is_alive())
-        assert gets == ["GET"]
-        transport.close()
-
-    def test_repeated_failures_give_up(self, monkeypatch):
-        monkeypatch.setattr(StreamableHTTPTransport, "LISTEN_RETRY_BASE", 0.0)
-        gets = []
-
-        def handler(request):
-            gets.append(request.method)
-            return httpx.Response(503)
-
-        transport = _transport(handler)
-        transport.start_listening()
-        assert self._wait(lambda: not transport._listener.is_alive())
-        assert len(gets) == StreamableHTTPTransport.LISTEN_MAX_FAILURES
-        transport.close()
-
-    def test_close_stops_the_listener(self, monkeypatch):
-        monkeypatch.setattr(StreamableHTTPTransport, "LISTEN_RETRY_BASE", 30.0)
-
-        def handler(request):
-            return httpx.Response(503)
-
-        transport = _transport(handler)
-        transport.start_listening()
-        assert self._wait(lambda: transport._listener is not None)
-        listener = transport._listener
-        transport.close()
-        assert self._wait(lambda: not listener.is_alive(), timeout=2.0)
-        transport.start_listening()  # a closed transport does not listen again
-        assert transport._listener is listener
-
-    @pytest.mark.parametrize("list_changed", [True, False])
-    def test_client_listens_only_when_the_server_announces_changes(self, list_changed):
-        gets = []
-
-        def handler(request):
-            if request.method == "GET":
-                gets.append(request)
-                return httpx.Response(405)
-            body = json.loads(request.content)
-            if body.get("method") == "initialize":
-                return _json(
-                    _result(
-                        request,
-                        {
-                            "protocolVersion": "2025-11-25",
-                            "capabilities": {"tools": {"listChanged": list_changed}},
-                            "serverInfo": {"name": "fake"},
-                        },
-                    )
-                )
-            return httpx.Response(202)
-
-        transport = _transport(handler)
-        client = MCPClient(transport)
-        client.initialize()
-        if list_changed:
-            assert self._wait(lambda: len(gets) == 1)
-        else:
-            assert transport._listener is None
-            assert gets == []
-        client.close()
+class TestHeaderEncoding:
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [
+            ("plain", "plain"),
+            (True, "true"),
+            (False, "false"),
+            (42, "42"),
+            (" padded", "=?base64?IHBhZGRlZA==?="),
+            ("=?base64?abc?=", "=?base64?PT9iYXNlNjQ/YWJjPz0=?="),
+            ("", "=?base64??="),
+        ],
+    )
+    def test_values(self, value, expected):
+        assert encode_header_value(value) == expected
 
 
 class TestEventStream:
-    def test_skips_notifications_and_answers_server_requests(self):
+    def test_ignores_notifications_and_server_requests(self):
         posted: list[dict] = []
-        notifications: list[str] = []
 
         def handler(request):
             body = json.loads(request.content)
             posted.append(body)
-            if body.get("method") == "tools/list":
-                return _sse(
-                    {"jsonrpc": "2.0", "method": "notifications/tools/list_changed"},
-                    {"jsonrpc": "2.0", "id": "srv-1", "method": "ping"},
-                    {
-                        "jsonrpc": "2.0",
-                        "id": "srv-2",
-                        "method": "sampling/createMessage",
-                    },
-                    {"jsonrpc": "2.0", "id": 99, "result": {"stale": True}},
-                    _result(request, {"tools": [{"name": "echo"}]}),
-                    keep_open=True,
-                )
-            return httpx.Response(202)
+            return _sse(
+                {"jsonrpc": "2.0", "method": "notifications/progress"},
+                {"jsonrpc": "2.0", "id": "srv-1", "method": "ping"},
+                {"jsonrpc": "2.0", "id": 99, "result": {"stale": True}},
+                _result(request, {"tools": [{"name": "echo"}]}),
+                keep_open=True,
+            )
 
-        transport = _transport(handler)
-        transport.on_notification = lambda method, params: notifications.append(method)
-        response = transport.send(MCPRequest(method="tools/list", id=3))
-
+        response = _transport(handler).send(_req("tools/list", id=3))
         assert response.result == {"tools": [{"name": "echo"}]}
-        assert notifications == ["notifications/tools/list_changed"]
-        replies = {msg["id"]: msg for msg in posted if "method" not in msg}
-        assert replies["srv-1"]["result"] == {}
-        assert replies["srv-2"]["error"]["code"] == -32601
+        assert len(posted) == 1  # nothing answered the server's request
 
     def test_multiline_data_event(self):
         def handler(request):
@@ -286,15 +227,14 @@ class TestEventStream:
                 content=(": keep-alive\n\n" + data + "\n").encode(),
             )
 
-        response = _transport(handler).send(MCPRequest(method="x", id=4))
-        assert response.result == {"ok": True}
+        assert _transport(handler).send(_req("x", id=4)).result == {"ok": True}
 
     def test_stream_without_answer_is_a_protocol_error(self):
         def handler(request):
             return _sse({"jsonrpc": "2.0", "method": "notifications/message"})
 
         with pytest.raises(MCPTransportError) as exc_info:
-            _transport(handler).send(MCPRequest(method="x", id=5))
+            _transport(handler).send(_req("x", id=5))
         assert exc_info.value.code == "protocol"
 
 
@@ -314,11 +254,10 @@ class TestFailures:
         ],
     )
     def test_auth_failures(self, status, headers, token, code):
-        def handler(request):
-            return httpx.Response(status, headers=headers)
-
         with pytest.raises(MCPAuthError) as exc_info:
-            _transport(handler, token=token).send(MCPRequest(method="x", id=1))
+            _transport(
+                lambda r: httpx.Response(status, headers=headers), token=token
+            ).send(_req("x"))
         assert exc_info.value.code == code
         assert "bad-token" not in str(exc_info.value)
 
@@ -330,45 +269,34 @@ class TestFailures:
             return httpx.Response(307, headers={"location": "https://evil.test/mcp"})
 
         with pytest.raises(MCPTransportError) as exc_info:
-            _transport(handler, token="t").send(MCPRequest(method="x", id=1))
+            _transport(handler, token="t").send(_req("x"))
         assert exc_info.value.code == "redirect"
         assert "evil.test" in str(exc_info.value)
         assert calls == [URL]
 
-    def test_session_expiry(self):
-        responses = iter(
-            [
-                _json(
-                    {"jsonrpc": "2.0", "id": 1, "result": {}},
-                    headers={"mcp-session-id": "s"},
-                ),
-                httpx.Response(404),
-            ]
-        )
-        transport = _transport(lambda request: next(responses))
-        transport.send(MCPRequest(method="initialize", id=1))
+    @pytest.mark.parametrize("status", [404, 405])
+    def test_non_mcp_endpoint(self, status):
         with pytest.raises(MCPTransportError) as exc_info:
-            transport.send(MCPRequest(method="tools/list", id=2))
-        assert exc_info.value.code == "session_expired"
-        assert transport._session_id is None
+            _transport(lambda r: httpx.Response(status)).send(_req("x"))
+        assert exc_info.value.code == "http_status"
+        assert PROTOCOL_VERSION in str(exc_info.value)
 
-    def test_plain_404_is_an_http_error(self):
+    def test_400_without_json_rpc_body_is_an_http_error(self):
         with pytest.raises(MCPTransportError) as exc_info:
-            _transport(lambda r: httpx.Response(404)).send(MCPRequest(method="x", id=1))
+            _transport(lambda r: httpx.Response(400, text="bad")).send(_req("x"))
         assert exc_info.value.code == "http_status"
 
     def test_429_is_rate_limited(self):
         with pytest.raises(MCPTransportError) as exc_info:
-            _transport(lambda r: httpx.Response(429)).send(MCPRequest(method="x", id=1))
+            _transport(lambda r: httpx.Response(429)).send(_req("x"))
         assert exc_info.value.code == "rate_limited"
-        assert "HTTP 429" in str(exc_info.value)
 
     def test_connect_error(self):
         def handler(request):
             raise httpx.ConnectError("refused")
 
         with pytest.raises(MCPTransportError) as exc_info:
-            _transport(handler).send(MCPRequest(method="x", id=1))
+            _transport(handler).send(_req("x"))
         assert exc_info.value.code == "connect_failed"
         assert str(exc_info.value).endswith("https://mcp.example.test")  # no path
 
@@ -377,7 +305,7 @@ class TestFailures:
             raise httpx.ReadTimeout("slow")
 
         with pytest.raises(MCPTransportError) as exc_info:
-            _transport(handler).send(MCPRequest(method="x", id=1))
+            _transport(handler).send(_req("x"))
         assert exc_info.value.code == "timeout"
 
     def test_oversized_response(self):
@@ -387,85 +315,86 @@ class TestFailures:
             )
 
         with pytest.raises(MCPTransportError) as exc_info:
-            _transport(handler, max_message_bytes=100).send(
-                MCPRequest(method="x", id=1)
-            )
+            _transport(handler, max_message_bytes=100).send(_req("x"))
         assert exc_info.value.code == "response_too_large"
 
     def test_empty_body(self):
+        def handler(request):
+            return httpx.Response(200, headers={"content-type": "application/json"})
+
         with pytest.raises(MCPTransportError) as exc_info:
-            _transport(lambda r: httpx.Response(200)).send(MCPRequest(method="x", id=1))
+            _transport(handler).send(_req("x"))
+        assert exc_info.value.code == "protocol"
+
+    def test_unexpected_content_type(self):
+        with pytest.raises(MCPTransportError) as exc_info:
+            _transport(lambda r: httpx.Response(200, text="hi")).send(_req("x"))
         assert exc_info.value.code == "protocol"
 
 
 class TestLifecycle:
-    def test_notification_accepts_202(self):
-        seen: list[httpx.Request] = []
-
-        def handler(request):
-            seen.append(request)
-            return httpx.Response(202)
-
-        _transport(handler).send_notification(
-            MCPRequest(method="notifications/initialized", id=None)
-        )
-        assert "id" not in json.loads(seen[0].content)
-
-    def test_close_deletes_session_and_rejects_later_requests(self):
+    def test_only_post_is_ever_sent(self):
         methods: list[str] = []
 
         def handler(request):
             methods.append(request.method)
-            if request.method == "DELETE":
-                assert request.headers["mcp-session-id"] == "sess-9"
-                return httpx.Response(200)
-            return _json(_result(request, {}), headers={"mcp-session-id": "sess-9"})
+            return _json(_result(request, {}), headers={"mcp-session-id": "s"})
 
         transport = _transport(handler)
-        transport.send(MCPRequest(method="initialize", id=1))
+        transport.send(_req("server/discover"))
         transport.close()
         transport.close()  # idempotent
-
-        assert methods == ["POST", "DELETE"]
+        assert methods == ["POST"]
         with pytest.raises(MCPTransportError) as exc_info:
-            transport.send(MCPRequest(method="x", id=2))
+            transport.send(_req("x", id=2))
         assert exc_info.value.code == "closed"
 
-    def test_client_handshake_and_paginated_discovery(self):
+    def test_client_discover_and_paginated_listing(self):
         def handler(request):
-            if request.method == "GET":
-                return httpx.Response(405)  # No listening stream offered.
+            assert request.method == "POST"
             body = json.loads(request.content)
-            method = body.get("method")
-            if method == "initialize":
+            method = body["method"]
+            assert request.headers["mcp-method"] == method
+            if method == "server/discover":
                 return _json(
                     _result(
                         request,
                         {
-                            "protocolVersion": "2025-11-25",
-                            "capabilities": {"tools": {"listChanged": True}},
-                            "serverInfo": {"name": "fake", "version": "1"},
+                            "resultType": "complete",
+                            "supportedVersions": [PROTOCOL_VERSION],
+                            "capabilities": {"tools": {}},
+                            "ttlMs": 60_000,
+                            "cacheScope": "public",
+                            "_meta": {
+                                "io.modelcontextprotocol/serverInfo": {
+                                    "name": "fake",
+                                    "version": "1",
+                                }
+                            },
                         },
-                    ),
-                    headers={"mcp-session-id": "abc"},
+                    )
                 )
-            if method == "notifications/initialized":
-                return httpx.Response(202)
-            cursor = body.get("params", {}).get("cursor")
+            cursor = body["params"].get("cursor")
             if cursor is None:
                 page = {
                     "tools": [{"name": "a", "inputSchema": {"type": "object"}}],
                     "nextCursor": "p2",
+                    "ttlMs": 60_000,
+                    "cacheScope": "public",
                 }
             else:
-                page = {"tools": [{"name": "b"}]}
+                page = {
+                    "tools": [{"name": "b", "inputSchema": {"type": "object"}}],
+                    "ttlMs": 60_000,
+                    "cacheScope": "public",
+                }
             return _sse(_result(request, page))
 
         client = MCPClient(_transport(handler))
-        client.initialize()
+        client.discover()
         tools = client.list_tools()
-
         assert [tool.name for tool in tools] == ["a", "b"]
-        assert client.protocol_version == "2025-11-25"
+        assert client.protocol_version == PROTOCOL_VERSION
         assert client.server_info == {"name": "fake", "version": "1"}
+        assert client.tools_ttl_seconds == 60.0
         client.close()

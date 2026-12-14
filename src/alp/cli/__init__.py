@@ -31,6 +31,10 @@ def _should_skip_update_check(ctx: click.Context, argv: list[str]) -> bool:
     """Return true for commands whose diagnostics should remain local-only."""
     if "--research" in argv:
         return True
+    if ctx.invoked_subcommand == "mcp":
+        # An MCP server makes no network call of its own and, on stdio, its
+        # output belongs to the protocol.
+        return True
     return ctx.invoked_subcommand == "scan" and "--data-boundaries" in argv
 
 
@@ -116,6 +120,7 @@ if not _DATA_BOUNDARY_BOOTSTRAP:
     from alp.cli.gui_cmd import gui
     from alp.cli.host_cmd import host
     from alp.cli.init_cmd import init
+    from alp.cli.mcp_cmd import mcp
     from alp.cli.memory_cmd import memory
     from alp.cli.mine_cmd import mine
     from alp.cli.model import model
@@ -158,6 +163,7 @@ if not _DATA_BOUNDARY_BOOTSTRAP:
     cli.add_command(status, "status")
     cli.add_command(vault, "vault")
     cli.add_command(add, "add")
+    cli.add_command(mcp, "mcp")
     cli.add_command(operators, "operators")
     cli.add_command(eval_group, "eval")
     cli.add_command(host, "host")
