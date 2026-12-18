@@ -46,14 +46,6 @@ def _status_error(status: int) -> httpx.HTTPStatusError:
     )
 
 
-@pytest.fixture(autouse=True)
-def _no_shared_google_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(
-        "alp.connectors.oauth._SHARED_GOOGLE_CREDENTIALS_PATH",
-        str(tmp_path / "google_shared.json"),
-    )
-
-
 @pytest.fixture()
 def creds(tmp_path: Path) -> str:
     path = tmp_path / "gcontacts.json"

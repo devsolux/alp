@@ -12,6 +12,10 @@
  *
  * Output events (stdout):
  *   {"type":"message","jid":"<jid>","sender":"<sender>","text":"<text>","message_id":"<id>"}
+ *
+ * "sender" is the author's phone-number JID ("15551234567@s.whatsapp.net")
+ * whenever WhatsApp provides one, else their LID. ALP answers only the
+ * senders in [channel.whatsapp_baileys] allowed_senders.
  *   {"type":"status","status":"connected"|"disconnected"}
  *   {"type":"qr","data":"<qr-string>"}
  *   {"type":"error","message":"<description>"}
@@ -19,7 +23,12 @@
 
 import makeWASocket, {
   DisconnectReason,
+  isJidBroadcast,
+  isJidNewsletter,
+  isPnUser,
+  jidNormalizedUser,
   useMultiFileAuthState,
+  type WAMessageKey,
   type WASocket,
 } from "@whiskeysockets/baileys";
 import * as readline from "node:readline";
@@ -31,6 +40,22 @@ import qrcodeTerminal from "qrcode-terminal";
 
 function emit(event: Record<string, unknown>): void {
   process.stdout.write(JSON.stringify(event) + "\n");
+}
+
+/**
+ * The author of a message, as a phone-number JID when WhatsApp gives one.
+ *
+ * With LID addressing the key's participant (groups) or remoteJid (direct
+ * chats) is a LID, and the phone-number form is in participantAlt or
+ * remoteJidAlt. The device suffix is dropped.
+ */
+function senderJid(key: WAMessageKey): string {
+  const candidates = key.participant
+    ? [key.participant, key.participantAlt]
+    : [key.remoteJid, key.remoteJidAlt];
+  const known = candidates.filter((jid): jid is string => Boolean(jid));
+  const phone = known.find((jid) => isPnUser(jid));
+  return jidNormalizedUser(phone ?? known[0]);
 }
 
 function parseArgs(): { authDir: string } {
@@ -97,6 +122,9 @@ async function main(): Promise<void> {
     sock.ev.on("messages.upsert", (m) => {
       for (const msg of m.messages) {
         if (!msg.message || msg.key.fromMe) continue;
+        // Status updates, broadcast lists and channels are not conversations.
+        const remoteJid = msg.key.remoteJid || "";
+        if (isJidBroadcast(remoteJid) || isJidNewsletter(remoteJid)) continue;
         const text =
           msg.message.conversation ||
           msg.message.extendedTextMessage?.text ||
@@ -105,8 +133,8 @@ async function main(): Promise<void> {
 
         emit({
           type: "message",
-          jid: msg.key.remoteJid || "",
-          sender: msg.key.participant || msg.key.remoteJid || "",
+          jid: remoteJid,
+          sender: senderJid(msg.key),
           text,
           message_id: msg.key.id || "",
         });

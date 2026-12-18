@@ -75,8 +75,8 @@ fn parse_public_key_hex(public_key_hex: &str) -> Option<Vec<u8>> {
 
 #[pyfunction]
 pub fn load_skill(toml_str: &str) -> PyResult<PySkillManifest> {
-    let manifest = alp_skills::load_skill(toml_str)
-        .map_err(|e| PyErr::new::<pyo3::exceptions::PyValueError, _>(e))?;
+    let manifest =
+        alp_skills::load_skill(toml_str).map_err(pyo3::exceptions::PyValueError::new_err)?;
     Ok(PySkillManifest { inner: manifest })
 }
 

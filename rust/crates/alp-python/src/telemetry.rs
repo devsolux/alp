@@ -67,16 +67,14 @@ pub struct PyInstrumentedEngine {
 #[pymethods]
 impl PyInstrumentedEngine {
     #[new]
-    #[pyo3(signature = (engine_key="ollama", host="http://localhost:11434", store_path=None, agent_name="default"))]
+    #[pyo3(signature = (engine_key="ollama", host=None, store_path=None, agent_name="default"))]
     fn new(
         engine_key: &str,
-        host: &str,
+        host: Option<&str>,
         store_path: Option<&str>,
         agent_name: &str,
     ) -> PyResult<Self> {
-        let config = alp_core::ALPConfig::default();
-        let engine = alp_engine::get_engine_static(&config, Some(engine_key))
-            .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
+        let engine = crate::engine::build_engine(engine_key, host)?;
         let store = Arc::new(
             match store_path {
                 Some(p) => alp_telemetry::TelemetryStore::new(std::path::Path::new(p)),
@@ -182,13 +180,16 @@ pub struct PyTelemetrySessionCore {
 impl PyTelemetrySessionCore {
     #[new]
     #[pyo3(signature = (capacity=100000, sampling_interval_ms=100))]
-    fn new(capacity: usize, sampling_interval_ms: u64) -> Self {
-        Self {
+    fn new(capacity: usize, sampling_interval_ms: u64) -> PyResult<Self> {
+        let capacity = std::num::NonZeroUsize::new(capacity).ok_or_else(|| {
+            PyErr::new::<pyo3::exceptions::PyValueError, _>("capacity must be at least 1")
+        })?;
+        Ok(Self {
             inner: alp_telemetry::session::TelemetrySessionCore::new(
                 capacity,
                 sampling_interval_ms,
             ),
-        }
+        })
     }
 
     fn add_sample(&self, sample: &PyTelemetrySample) {

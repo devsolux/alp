@@ -189,7 +189,7 @@ All built-in tools are registered via `@ToolRegistry.register()` and are availab
 | **Weather** | `get_weather` | Dynamic current conditions and forecast via OpenWeatherMap |
 | **Finance** | `fx_macro_data` | Official macro releases, release calendars and FX rates via FXMacroData |
 | **File I/O** | `file_read` | Read file contents with safety validations |
-| **HTTP** | `http_request` | Make HTTP requests with SSRF protection on every redirect hop. Header values are sent as written (no `$VAR` expansion); `Authorization` and `Cookie` headers are dropped when a redirect changes origin |
+| **HTTP** | `http_request` | Make HTTP requests with SSRF protection on every redirect hop. The URL is normalised with httpx, checked, and then sent exactly as checked; URLs with credentials (`user:pass@`) or a backslash in the host part are refused, and so is a host that does not resolve. Header values are sent as written (no `$VAR` expansion); `Authorization` and `Cookie` headers are dropped when a redirect changes origin |
 | **Memory** | `retrieval` | Search the memory backend for relevant context |
 | **Memory** | `memory_store` | Store content in the memory backend |
 | **Memory** | `memory_retrieve` | Retrieve relevant content from the memory backend |

@@ -156,6 +156,16 @@ The file policy (`file_policy.py`) operates independently of the scanner pipelin
 
 **FileReadTool** calls `is_sensitive_file()` before reading any path. If the path matches a sensitive pattern, the tool returns an error rather than the file contents. This cannot be bypassed at the tool level.
 
+**Write tools** (`file_write`, `apply_patch` and the `output_path` of `image_generate`) go through `write_path_error()` in `alp/tools/_paths.py`. It refuses a sensitive file, a path outside `allowed_dirs`, and any path with a `.git` component. The `.git` check compares names case-insensitively, also strips the Windows aliases (`git~1`, trailing dots and spaces, `:stream` suffixes), and runs on the resolved path as well, so a symlink into `.git` is refused too. The Rust `FileWriteTool` applies the same `.git` rule. A writable `.git/config` or hook would let the model choose the programs the next git command runs.
+
+`is_sensitive_file()` matches three kinds of rule, and the Python list (`file_policy.py`) and the Rust list (`alp-security/src/file_policy.rs`) are kept equal:
+
+- **File names** (`DEFAULT_SENSITIVE_PATTERNS`), such as `.env`, `id_rsa`, `operator-token` and `.vault_key`.
+- **Locations** (`SENSITIVE_PATH_SUFFIXES`): the last path components of credential stores with ordinary names, such as `.kube/config`, `.docker/config.json`, `gh/hosts.yml` and `/proc/*/environ`.
+- **ALP home secrets** (`ALP_HOME_SECRETS`): `config.toml`, `credentials.toml`, `.vault_key`, `operator-token`, `mcp-secrets.json` and `connectors/*.json`, relative to the ALP home (`ALP_HOME`, else `$XDG_DATA_HOME/alp`, else `~/.alp`, and always `~/.alp`).
+
+Each rule is checked against the path as given, its canonical form and its absolute form, so `..` segments and symlinks do not slip past it.
+
 **Memory ingest path** (`memory/ingest.py`) uses `filter_sensitive_paths()` to remove sensitive files from a directory listing before indexing. Files matching sensitive patterns are silently skipped.
 
 ```mermaid
@@ -170,6 +180,32 @@ flowchart LR
 ```
 
 The file policy does not publish events or use the event bus. It is a pure function — deterministic, stateless, and side-effect-free.
+
+---
+
+## Outbound Request Guard (SSRF)
+
+`check_ssrf()` (`alp/security/ssrf.py`, native `alp-security/src/ssrf.rs`) decides whether a tool may fetch a URL. The URL parser it uses and the HTTP client must read the same host out of the same text, or a URL such as `http://8.8.8.8\@127.0.0.1/` is checked as one host and fetched from another: WHATWG parsers (the Rust `url` crate, browsers) treat `\` as a path separator, while httpx (RFC 3986) treats everything before `@` as user info. Three rules close that gap:
+
+1. **Canonicalise once, with the client's parser.** The Python tools call `httpx_url()` (`str(httpx.URL(url))`), check that string, and send exactly that string. Every redirect hop is joined with `response.url.join(location)`, canonicalised and checked the same way before it is requested. `http_request`, `web_search` and the MCP URL policy (`alp/mcp/policy.py`) follow this rule.
+2. **Refuse text that parsers read differently.** Both backends reject ASCII control characters anywhere in the URL, a backslash, an `@` or whitespace in the authority, and any user info (`user:pass@`).
+3. **Fail closed.** A host that does not resolve is blocked, in both backends. Set `ALP_SSRF_FAIL_OPEN=1` to allow it (for example behind a proxy that resolves names itself).
+
+Addresses are compared after normalisation, so IPv4-mapped (`::ffff:127.0.0.1`) and expanded IPv6 forms of private addresses are blocked like the IPv4 address.
+
+The guard resolves the host, and httpx resolves it again when it connects. The second answer is not pinned to the first, so a DNS server that changes its answer between the two lookups (DNS rebinding) is not covered. The Rust `http_request` tool runs the check inside its redirect policy for every hop.
+
+---
+
+## Git Tools
+
+The git tools run git in a repository the model chooses, and a repository's config can name programs (`core.fsmonitor`, hooks, `diff.external`, filter and diff drivers, `gpg.program`). Both the Python tools (`alp/tools/git_tool.py`) and the Rust tools (`alp-tools/src/builtin/git_tools.rs`):
+
+- start git with `-c core.fsmonitor=false -c core.hooksPath=<null device> -c diff.external= -c core.pager=cat -c safe.bareRepository=explicit -c gc.auto=0 -c maintenance.auto=false -c protocol.allow=never`, and with `GIT_CONFIG_NOSYSTEM=1`, `GIT_TERMINAL_PROMPT=0` and `GIT_OPTIONAL_LOCKS=0` (with `GIT_EXTERNAL_DIFF` and `GIT_PAGER` removed);
+- pass `--no-ext-diff --no-textconv` to `diff` and `log`, `--no-show-signature` to `log`, and `--ignore-submodules=all` to `status` and `diff`;
+- read the repository's config first (`git config --list --show-scope --includes`) and refuse to run when the local or worktree scope, or a file it includes, sets a `filter.*` key, a `diff.<driver>.command` or a `gpg.*program`.
+
+`git_status`, `git_diff` and `git_log` carry the `privileged` effect (`BUILTIN_EFFECTS` in `alp/security/effects.py`), so each call needs approval like `git_commit`.
 
 ---
 
@@ -197,7 +233,7 @@ The default path is `~/.alp/audit.db`, configurable via `security.audit_log_path
 | Module | How Security Integrates |
 |--------|------------------------|
 | Engine | `GuardrailsEngine` wraps any `InferenceEngine` |
-| Tools | `FileReadTool` calls `is_sensitive_file()` |
+| Tools | `FileReadTool` calls `is_sensitive_file()`; write tools call `write_path_error()`; URL tools call `httpx_url()` and `check_ssrf()` |
 | Memory | Ingest path calls `filter_sensitive_paths()` |
 | EventBus | Security events published to `SECURITY_ALERT`, `SECURITY_BLOCK` |
 | Config | `SecurityConfig` dataclass loaded from `[security]` in `config.toml` |

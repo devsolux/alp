@@ -3,7 +3,12 @@
 from __future__ import annotations
 
 import ipaddress
+import os
 import socket
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import httpx
 
 # Cloud metadata endpoints to block
 _BLOCKED_HOSTS = frozenset(
@@ -97,6 +102,12 @@ def check_ssrf(url: str) -> str | None:
     implementation when the compiled extension is unavailable. The SSRF
     guard is security-critical, so it must never be silently skipped — or
     crash with ``ImportError`` — merely because Rust was not built.
+
+    Both backends refuse URL text that HTTP clients parse differently
+    (userinfo, a backslash or whitespace in the authority, control
+    characters), and block a host that does not resolve unless
+    ``ALP_SSRF_FAIL_OPEN`` is set. A caller that fetches with httpx checks
+    :func:`httpx_url` of the URL and then fetches exactly that string.
     """
     from alp._rust_bridge import RUST_AVAILABLE, get_rust_module
 
@@ -105,12 +116,71 @@ def check_ssrf(url: str) -> str | None:
     return _check_ssrf_python(url)
 
 
+def httpx_url(url: str | httpx.URL) -> str:
+    """Return *url* exactly as httpx will request it.
+
+    The SSRF guard must judge the same host the client connects to. Parse
+    once with httpx, check the returned string, then send that string, never
+    the original text. Raises :class:`ValueError` for a URL httpx rejects.
+    """
+    import httpx
+
+    try:
+        return str(httpx.URL(url))
+    except (httpx.InvalidURL, TypeError, ValueError) as exc:
+        raise ValueError(f"Invalid URL: {exc}") from None
+
+
+def _raw_authority(url: str) -> str:
+    """The authority as RFC 3986 delimits it (see the Rust ``raw_authority``)."""
+    _, sep, rest = url.partition(":")
+    if not sep:
+        return ""
+    rest = rest.removeprefix("//")
+    for index, char in enumerate(rest):
+        if char in "/?#":
+            return rest[:index]
+    return rest
+
+
+def _ambiguous_url(url: str) -> str | None:
+    """Reject URL text that WHATWG and RFC 3986 parsers read differently.
+
+    ``http://8.8.8.8\\@127.0.0.1/`` is host 8.8.8.8 to a WHATWG parser and
+    127.0.0.1 to httpx. Mirrors ``ambiguous_url`` in the Rust guard.
+    """
+    if any(ord(char) < 0x20 or ord(char) == 0x7F for char in url):
+        return "URL contains control characters"
+    authority = _raw_authority(url)
+    if "\\" in authority:
+        return "URL authority contains a backslash"
+    if "@" in authority:
+        return "URL must not contain credentials (user@host)"
+    if any(char.isspace() for char in authority):
+        return "URL authority contains whitespace"
+    return None
+
+
+def _fail_open() -> bool:
+    return os.environ.get("ALP_SSRF_FAIL_OPEN", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    )
+
+
 def _check_ssrf_python(url: str) -> str | None:
     """Pure-Python SSRF check — fallback used when the Rust extension is
     unavailable (e.g. an install without the compiled backend)."""
     from urllib.parse import urlparse
 
-    parsed = urlparse(url)
+    ambiguous = _ambiguous_url(url)
+    if ambiguous:
+        return ambiguous
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return "Invalid URL"
     # A fully qualified name may end in a dot ("metadata.google.internal.");
     # it resolves like the name without one, so compare it without.
     hostname = (parsed.hostname or "").rstrip(".")
@@ -162,19 +232,15 @@ def _check_ssrf_python(url: str) -> str | None:
             socket.AF_UNSPEC,
             socket.SOCK_STREAM,
         )
-    except socket.gaierror:
+    except (socket.gaierror, UnicodeError):
+        resolved = []
+    if not resolved:
         # Fail CLOSED: an unresolvable name must not be waved through. On an
         # exposed server, a permissive fallback is an SSRF hole; a legitimate
         # transient DNS failure is better surfaced as a block than as a
         # silent bypass. Override with ALP_SSRF_FAIL_OPEN=1 only for
         # trusted, non-exposed local use.
-        import os as _os
-
-        if _os.environ.get("ALP_SSRF_FAIL_OPEN", "").lower() in (
-            "1",
-            "true",
-            "yes",
-        ):
+        if _fail_open():
             return None
         return f"Could not resolve host (blocked, fail-closed): {hostname}"
 
@@ -207,4 +273,4 @@ def _disguised_ipv4(host: str) -> ipaddress.IPv4Address | None:
     return addr
 
 
-__all__ = ["check_ssrf", "is_private_ip"]
+__all__ = ["check_ssrf", "httpx_url", "is_private_ip"]

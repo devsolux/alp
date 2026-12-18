@@ -92,7 +92,14 @@ class TestAgentManagerRoutes:
         assert resp.json()["numbers"] == ["+15551234567", "+15557654321"]
         instance.get.assert_awaited_once()
 
-    def test_sendblue_register_webhook_uses_async_http_client(self, client):
+    def test_sendblue_register_webhook_uses_async_http_client(
+        self, app, client, monkeypatch
+    ):
+        from alp.core.config import ALPConfig
+
+        monkeypatch.delenv("SENDBLUE_WEBHOOK_SECRET", raising=False)
+        app.state.config = ALPConfig()
+        app.state.config.channel.sendblue.webhook_secret = "sb-secret"
         mock_resp = MagicMock()
         mock_resp.status_code = 200
         mock_resp.json.return_value = {"ok": True}
@@ -112,6 +119,64 @@ class TestAgentManagerRoutes:
         assert resp.status_code == 200
         assert resp.json()["registered"] is True
         instance.post.assert_awaited_once()
+        # The webhook carries the secret /webhooks/sendblue checks
+        # (https://docs.sendblue.com/getting-started/webhooks).
+        assert instance.post.call_args.kwargs["json"] == {
+            "webhooks": [
+                {
+                    "url": "https://example.com/webhooks/sendblue",
+                    "secret": "sb-secret",
+                }
+            ],
+            "type": "receive",
+        }
+
+    def test_binding_sendblue_wires_the_secret_and_sender_check(
+        self, app, operator, monkeypatch
+    ):
+        from alp.core.config import ALPConfig
+
+        monkeypatch.delenv("SENDBLUE_WEBHOOK_SECRET", raising=False)
+        app.state.config = ALPConfig()
+        app.state.config.channel.sendblue.webhook_secret = "sb-secret"
+        app.state.config.channel.sendblue.allowed_senders = ["+15551234567"]
+        agent_id = operator.post("/v1/managed-agents", json={"name": "texter"}).json()[
+            "id"
+        ]
+
+        resp = operator.post(
+            f"/v1/managed-agents/{agent_id}/channels",
+            json={
+                "channel_type": "sendblue",
+                "config": {
+                    "api_key_id": "k",
+                    "api_secret_key": "s",
+                    "from_number": "+15550000000",
+                },
+            },
+        )
+
+        assert resp.status_code == 200
+        assert app.state.sendblue_channel.webhook_secret == "sb-secret"
+        bridge = app.state.channel_bridge
+        assert bridge.adapter("sendblue") is app.state.sendblue_channel
+        assert bridge.allows("sendblue", "+15551234567")
+        assert not bridge.allows("sendblue", "+15559990000")
+
+    def test_sendblue_register_webhook_needs_a_secret(self, client, monkeypatch):
+        monkeypatch.delenv("SENDBLUE_WEBHOOK_SECRET", raising=False)
+        with patch("httpx.AsyncClient") as mock_client_cls:
+            resp = client.post(
+                "/v1/channels/sendblue/register-webhook",
+                json={
+                    "api_key_id": "key-id",
+                    "api_secret_key": "secret",
+                    "webhook_url": "https://example.com/webhooks/sendblue",
+                },
+            )
+        assert resp.status_code == 400
+        assert "webhook_secret" in resp.json()["detail"]
+        mock_client_cls.assert_not_called()
 
     def test_sendblue_test_message_uses_async_http_client(self, client):
         mock_resp = MagicMock()

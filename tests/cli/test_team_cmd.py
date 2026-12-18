@@ -566,6 +566,31 @@ def test_ctrl_c_cancels_the_run() -> None:
     assert described["run"]["status"] == "cancelled"
 
 
+def test_ctrl_c_while_the_worker_starts_still_cancels_the_run(monkeypatch) -> None:
+    """Ctrl+C that lands as start() returns must reach the cancel handler."""
+    parent = RunContext()
+    waiting = threading.Event()
+
+    class SlowRunner:
+        def execute(self, ticket: Any) -> dict[str, Any]:
+            waiting.set()
+            stopped = parent.wait_cancelled(5)
+            return {"run": {"status": "cancelled" if stopped else "completed"}}
+
+    class InterruptedOnStart(threading.Thread):
+        def start(self) -> None:
+            super().start()
+            waiting.wait(5)
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(
+        team_cmd, "threading", type("T", (), {"Thread": InterruptedOnStart})
+    )
+    described = team_cmd._execute(SlowRunner(), object(), parent, team_cmd._out())
+    assert parent.cancelled
+    assert described["run"]["status"] == "cancelled"
+
+
 def test_run_of_a_paused_team_fails(world) -> None:
     _growth(world)
     assert invoke("pause", "Growth", "--yes").exit_code == 0

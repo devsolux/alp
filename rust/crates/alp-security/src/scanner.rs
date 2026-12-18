@@ -77,19 +77,23 @@ static SECRET_PATTERNS: LazyLock<Vec<PatternDef>> = LazyLock::new(|| {
         ),
         pattern!(
             "password_assignment",
-            r#"(?:password|passwd|pwd)\s*[=:]\s*['"]([^'"]{4,})['"]"#,
+            r#"(?i:password|passwd|pwd)\s*[=:]\s*['"]([^'"]{4,})['"]"#,
             ThreatLevel::High,
             "Password assignment"
         ),
         pattern!(
             "db_connection_string",
-            r"(?:postgres|mysql|mongodb|redis)://[^\s]{10,}",
+            r"(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|rediss?|amqps?)://[^\s]{10,}",
             ThreatLevel::High,
             "Database connection string"
         ),
+        // The whole PEM block, header to footer. The body cannot contain
+        // "-----", so a header without a footer fails at the next dash run
+        // instead of scanning to the end of the text. A truncated key (no
+        // footer) still loses its header and the base64 lines after it.
         pattern!(
             "private_key",
-            r"-----BEGIN (?:RSA )?PRIVATE KEY-----",
+            r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:(?:[^-]|-{1,4}[^-])*-----END [A-Z0-9 ]*PRIVATE KEY-----|(?:\s*(?:(?:Proc-Type|DEK-Info):[^\r\n]*|[A-Za-z0-9+/=]{16,}))*)",
             ThreatLevel::Critical,
             "Private key"
         ),
@@ -104,6 +108,24 @@ static SECRET_PATTERNS: LazyLock<Vec<PatternDef>> = LazyLock::new(|| {
             r"(?:sk|pk)_(?:test|live)_[A-Za-z0-9]{20,}",
             ThreatLevel::Critical,
             "Stripe key"
+        ),
+        pattern!(
+            "alp_api_key",
+            r"alp_(?:sk|op)_[A-Za-z0-9_-]{20,}",
+            ThreatLevel::Critical,
+            "ALP API key or operator token"
+        ),
+        pattern!(
+            "google_api_key",
+            r"AIza[0-9A-Za-z_-]{35}",
+            ThreatLevel::Critical,
+            "Google API key"
+        ),
+        pattern!(
+            "huggingface_token",
+            r"hf_[A-Za-z0-9]{30,}",
+            ThreatLevel::Critical,
+            "Hugging Face token"
         ),
         pattern!(
             "generic_api_key",
@@ -306,6 +328,126 @@ mod tests {
             scanner.redact("a 2.432.902.008.176.640.000 b 8.8.8.8"),
             "a 2.432.902.008.176.640.000 b [REDACTED:ipv4_address]"
         );
+    }
+
+    /// A fake PEM block, assembled at run time so the source never holds a
+    /// complete key block for secret scanners (trivy, gitleaks) to flag.
+    fn pem(label: &str, newline: &str, body: &str) -> String {
+        let armor = "-----";
+        format!("{armor}BEGIN {label}{armor}{newline}{body}{newline}{armor}END {label}{armor}")
+    }
+
+    #[test]
+    fn test_private_key_body_is_redacted() {
+        let scanner = SecretScanner::new();
+        for key in [
+            pem("RSA PRIVATE KEY", "\n", "MIIEowIBAAKCAQEA7bq9SECRETBODY"),
+            pem(
+                "OPENSSH PRIVATE KEY",
+                "\n",
+                "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW\n\
+                 QyNTUxOQAAACBSECRETSECRETSECRETSECRETSECRETSECRETSECRET",
+            ),
+            pem("EC PRIVATE KEY", "\n", "MHcCAQEEIAbcdefSECRET"),
+            pem(
+                "ENCRYPTED PRIVATE KEY",
+                "\n",
+                "MIIFHDBOBgkqhkiG9w0BBQ0wQSECRET",
+            ),
+            pem("PRIVATE KEY", "\r\n", "MIIEvQIBADANBgkqSECRET"),
+            pem(
+                "RSA PRIVATE KEY",
+                "\n",
+                "Proc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0123456789ABCDEF\n\n\
+                 MIIEpQIBAAKCAQEASECRET",
+            ),
+        ] {
+            let text = format!("before\n{key}\nafter");
+            assert_eq!(
+                scanner.redact(&text),
+                "before\n[REDACTED:private_key]\nafter",
+                "{key}"
+            );
+            assert_eq!(scanner.scan(&text).findings[0].pattern_name, "private_key");
+        }
+    }
+
+    #[test]
+    fn test_truncated_private_key_loses_header_and_body() {
+        let scanner = SecretScanner::new();
+        let text = "-----BEGIN OPENSSH PRIVATE KEY-----\n\
+                    b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW\n\
+                    QyNTUxOQAAACBSECRETSECRETSECRETSECRET\n[output truncated]";
+        let redacted = scanner.redact(text);
+        assert_eq!(redacted, "[REDACTED:private_key]\n[output truncated]");
+    }
+
+    #[test]
+    fn test_unterminated_headers_stay_linear() {
+        // Many headers and no footer: each match attempt stops at the next
+        // dash run, so this finishes at once instead of scanning ahead.
+        let scanner = SecretScanner::new();
+        let text = format!("{0}BEGIN PRIVATE KEY{0}", "-----").repeat(20_000);
+        let started = std::time::Instant::now();
+        let redacted = scanner.redact(&text);
+        assert!(!redacted.contains("BEGIN"));
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    }
+
+    #[test]
+    fn test_more_credential_formats_are_redacted() {
+        let scanner = SecretScanner::new();
+        for (text, name) in [
+            (
+                "DATABASE_URL=postgresql://admin:hunter2pass@db.internal:5432/prod",
+                "db_connection_string",
+            ),
+            (
+                "MONGO=mongodb+srv://u:secretpw@cluster0.example.net/db",
+                "db_connection_string",
+            ),
+            (
+                "REDIS=rediss://:secretpw@cache.example.net:6380",
+                "db_connection_string",
+            ),
+            (
+                "BROKER=amqps://u:secretpw@mq.example.net/vhost",
+                "db_connection_string",
+            ),
+            ("PASSWORD = 'hunter2hunter2'", "password_assignment"),
+            ("Passwd: \"hunter2hunter2\"", "password_assignment"),
+            (
+                &format!("ALP_API_KEY=alp_sk_{}", "A".repeat(43)),
+                "alp_api_key",
+            ),
+            (
+                &format!("token alp_op_{}", "b-c_".repeat(11)),
+                "alp_api_key",
+            ),
+            (
+                &format!("GEMINI_API_KEY=AIzaSy{}", "B".repeat(33)),
+                "google_api_key",
+            ),
+            (
+                &format!("HF_TOKEN=hf_{}", "C".repeat(34)),
+                "huggingface_token",
+            ),
+        ] {
+            let redacted = scanner.redact(text);
+            assert!(
+                redacted.contains(&format!("[REDACTED:{name}]")),
+                "{text} -> {redacted}"
+            );
+            assert!(
+                !redacted.contains("hunter2")
+                    && !redacted.contains("secretpw")
+                    && !redacted.contains("AAAA")
+                    && !redacted.contains("BBBB")
+                    && !redacted.contains("CCCC"),
+                "{text} -> {redacted}"
+            );
+        }
+        assert!(scanner.scan("hf_short and AIza-not-a-key").clean());
     }
 
     #[test]

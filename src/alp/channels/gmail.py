@@ -16,6 +16,7 @@ import logging
 import os
 import threading
 from email.mime.text import MIMEText
+from email.utils import parseaddr
 from typing import Any
 
 from alp.channels._stubs import (
@@ -261,30 +262,27 @@ class GmailChannel(BaseChannel):
                                     ).decode("utf-8", errors="replace")
                                 break
 
-                    cm = ChannelMessage(
-                        channel="gmail",
-                        sender=headers.get("From", ""),
-                        content=body,
-                        message_id=msg_id,
-                        conversation_id=msg.get("threadId", ""),
-                    )
-
-                    for handler in self._handlers:
-                        try:
-                            handler(cm)
-                        except Exception:
-                            logger.exception("Gmail handler error")
-
-                    if self._bus is not None:
-                        self._bus.publish(
-                            EventType.CHANNEL_MESSAGE_RECEIVED,
-                            {
-                                "channel": cm.channel,
-                                "sender": cm.sender,
-                                "content": cm.content,
-                                "message_id": cm.message_id,
-                            },
+                    # Per the send contract the reply goes to the sender's
+                    # address (conversation_id) and is threaded through the
+                    # Gmail threadId (message_id), which send() passes on.
+                    sender = parseaddr(headers.get("From", ""))[1]
+                    if "SENT" in msg.get("labelIds", []):
+                        # This account wrote it, e.g. a reply ALP sent to the
+                        # same address; answering it would loop.
+                        pass
+                    elif sender:
+                        self._dispatch(
+                            ChannelMessage(
+                                channel="gmail",
+                                sender=sender,
+                                content=body,
+                                message_id=msg.get("threadId", ""),
+                                conversation_id=sender,
+                                metadata={"gmail_message_id": msg_id},
+                            )
                         )
+                    else:
+                        logger.debug("Skipping a Gmail message without a sender")
 
                     # Mark message as read
                     self._service.users().messages().modify(
@@ -297,6 +295,24 @@ class GmailChannel(BaseChannel):
                 logger.debug("Gmail poll error", exc_info=True)
 
             self._stop_event.wait(self._poll_interval)
+
+    def _dispatch(self, cm: ChannelMessage) -> None:
+        """Hand one inbound message to every handler and the event bus."""
+        for handler in self._handlers:
+            try:
+                handler(cm)
+            except Exception:
+                logger.exception("Gmail handler error")
+        if self._bus is not None:
+            self._bus.publish(
+                EventType.CHANNEL_MESSAGE_RECEIVED,
+                {
+                    "channel": cm.channel,
+                    "sender": cm.sender,
+                    "content": cm.content,
+                    "message_id": cm.message_id,
+                },
+            )
 
     def _publish_sent(self, channel: str, content: str, conversation_id: str) -> None:
         """Publish a CHANNEL_MESSAGE_SENT event on the bus."""

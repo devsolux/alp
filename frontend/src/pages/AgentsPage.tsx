@@ -43,6 +43,7 @@ import {
   fetchRecommendedModel,
   sendblueVerify,
   sendblueRegisterWebhook,
+  sendblueWebhookUrl,
   sendblueTest,
   sendblueHealth,
 } from '@/lib/api';
@@ -2906,16 +2907,19 @@ function SendBlueWebhookStep({
   const t = useTranslation();
   const [webhookUrl, setWebhookUrl] = useState('');
   const [webhookStatus, setWebhookStatus] = useState<'idle' | 'registering' | 'done' | 'error'>('idle');
+  const [webhookError, setWebhookError] = useState('');
   const urlId = useId();
 
   const registerWebhook = async () => {
     if (!webhookUrl.trim()) return;
     setWebhookStatus('registering');
+    setWebhookError('');
     try {
-      const url = webhookUrl.trim().replace(/\/+$/, '') + '/v1/channels/sendblue/webhook';
+      const url = sendblueWebhookUrl(webhookUrl);
       await sendblueRegisterWebhook(apiKey, apiSecret, url);
       setWebhookStatus('done');
-    } catch {
+    } catch (err) {
+      setWebhookError(err instanceof Error ? err.message : '');
       setWebhookStatus('error');
     }
   };
@@ -2972,8 +2976,12 @@ function SendBlueWebhookStep({
           {webhookStatus === 'done' && t('Webhook registered. Incoming texts now go to your agent.')}
         </LiveMessage>
         <LiveMessage tone="error" className="mt-1.5 text-footnote text-danger">
-          {webhookStatus === 'error' &&
-            t('Couldn’t register the webhook. Check that ngrok is running and the URL is correct, then try again.')}
+          {webhookStatus === 'error' && (
+            <>
+              {t('Couldn’t register the webhook. Check that ngrok is running and the URL is correct, then try again.')}
+              {webhookError && <span className="block">{webhookError}</span>}
+            </>
+          )}
         </LiveMessage>
         <p className="mt-2 text-footnote text-fg-3">{t('Don’t have ngrok?')}{' '}
           <a href="https://ngrok.com/download" target="_blank" rel="noopener noreferrer" className={LINK}>{t('Download it for free')}<span className="sr-only"> {t('(opens in a new window)')}</span>
@@ -3114,7 +3122,7 @@ function SendBlueWizard({
       });
       // 2. Try to auto-register webhook (best effort)
       try {
-        const webhookUrl = `${window.location.origin}/webhooks/sendblue`;
+        const webhookUrl = sendblueWebhookUrl(window.location.origin);
         await sendblueRegisterWebhook(apiKey, apiSecret, webhookUrl);
       } catch {
         // Non-fatal — user may need to set up ngrok manually

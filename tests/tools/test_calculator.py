@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 
 import pytest
@@ -110,3 +111,29 @@ class TestCalculatorTool:
         fn = tool.to_openai_function()
         assert fn["function"]["name"] == "calculator"
         assert "expression" in fn["function"]["parameters"]["properties"]
+
+
+class TestBlankExpressionDoesNotAbortTheRun:
+    """meval panicked on whitespace-only input; PyO3 turned that into a
+    PanicException (a BaseException) that escaped the tool executor."""
+
+    @pytest.mark.parametrize("expression", [" ", "\t", "\n", " \t\n "])
+    def test_blank_expression_is_a_failed_result(self, expression):
+        from alp.core.types import ToolCall
+        from alp.tools._stubs import ToolExecutor
+
+        executor = ToolExecutor([CalculatorTool()])
+        arguments = json.dumps({"expression": expression})
+        call = ToolCall(id="1", name="calculator", arguments=arguments)
+        result = executor.execute(call)
+        assert result.success is False
+        assert "No expression" in result.content
+
+    @pytest.mark.parametrize("expression", [" ", "\t", "\n"])
+    def test_native_calculator_reports_blank_input_as_an_error(self, expression):
+        native = pytest.importorskip("alp_rust")
+        with pytest.raises(ValueError, match="No expression"):
+            native.CalculatorTool().execute(expression)
+
+    def test_padded_expression_still_evaluates(self):
+        assert safe_eval("  2 + 3\n") == 5.0

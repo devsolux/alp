@@ -24,12 +24,11 @@ from __future__ import annotations
 import logging
 import os
 from typing import Any
-from urllib.parse import urljoin
 
 from alp import __version__
 from alp.core.registry import ToolRegistry
 from alp.core.types import ToolResult
-from alp.security.ssrf import check_ssrf
+from alp.security.ssrf import check_ssrf, httpx_url
 from alp.tools._stubs import BaseTool, ToolSpec
 
 logger = logging.getLogger(__name__)
@@ -244,7 +243,9 @@ class WebSearchTool(BaseTool):
         import httpx
 
         url = WebSearchTool._normalize_url(url)
-        current_url = url.strip()
+        # Every hop is checked exactly as httpx will request it, and that
+        # same string is fetched (see ``alp.security.ssrf.httpx_url``).
+        current_url = httpx_url(url.strip())
         # One client preserves cookie scope across redirect hops. Its lifetime
         # is limited to this fetch so unrelated requests do not share cookies.
         with httpx.Client(
@@ -266,7 +267,7 @@ class WebSearchTool(BaseTool):
                 if not location:
                     resp.raise_for_status()
                     break
-                current_url = urljoin(str(resp.url), location)
+                current_url = httpx_url(resp.url.join(location))
             else:
                 raise ValueError(
                     f"URL exceeded the maximum of {_MAX_FETCH_REDIRECTS} redirects"
@@ -657,8 +658,16 @@ class WebSearchTool(BaseTool):
         # If the query contains a URL, fetch it directly instead of searching
         url = self._extract_url(query) if not self._is_url(query) else query.strip()
         if url:
+            try:
+                url = httpx_url(url)
+            except ValueError as exc:
+                return ToolResult(
+                    tool_name="web_search",
+                    content=f"Failed to fetch URL: {exc}",
+                    success=False,
+                )
             if self._resolve_engine() == "firecrawl":
-                ssrf_error = check_ssrf(self._normalize_url(url))
+                ssrf_error = check_ssrf(httpx_url(self._normalize_url(url)))
                 if ssrf_error:
                     return ToolResult(
                         tool_name="web_search",
@@ -678,7 +687,7 @@ class WebSearchTool(BaseTool):
                         },
                     )
             if self._resolve_engine() == "youcom":
-                ssrf_error = check_ssrf(self._normalize_url(url))
+                ssrf_error = check_ssrf(httpx_url(self._normalize_url(url)))
                 if ssrf_error:
                     return ToolResult(
                         tool_name="web_search",

@@ -6,11 +6,17 @@ use tauri::tray::TrayIconBuilder;
 use tauri_plugin_autostart::MacosLauncher;
 use tokio::sync::Mutex;
 
+mod checkout_trust;
+#[cfg(any(target_os = "macos", test))]
+mod overlay_policy;
+mod owned_server;
 mod save_file;
 mod updater;
 
 const OLLAMA_PORT: u16 = 11434;
 const ALP_PORT: u16 = 8000;
+/// The desktop app's `alp serve` listens here only.
+const ALP_HOST: &str = "127.0.0.1";
 #[cfg(not(all(target_os = "windows", target_arch = "aarch64")))]
 const DESKTOP_UV_SYNC_COMMAND: &str = "uv sync --extra desktop --extra inference-cloud --extra inference-google --group desktop-native --inexact";
 #[cfg(all(target_os = "windows", target_arch = "aarch64"))]
@@ -319,6 +325,7 @@ fn resolve_bin(name: &str) -> String {
 /// Find the ALP project root (contains pyproject.toml).
 /// Checks ALP_ROOT env var, the checkout beside the executable,
 /// then walks up from the executable before probing common clone locations.
+/// Every place but `ALP_ROOT` must pass [`checkout_trust::check_checkout`].
 fn find_project_root() -> Option<std::path::PathBuf> {
     // 1. Explicit env var override
     if let Ok(root) = std::env::var("ALP_ROOT") {
@@ -331,7 +338,7 @@ fn find_project_root() -> Option<std::path::PathBuf> {
     // 2. Find the checkout associated with this executable before considering
     //    unrelated clones elsewhere on the machine.
     if let Ok(exe) = std::env::current_exe()
-        && let Some(root) = project_root_near_executable(&exe)
+        && let Some(root) = checkout_trust::checkout_near_executable(&exe)
     {
         return Some(root);
     }
@@ -340,6 +347,9 @@ fn find_project_root() -> Option<std::path::PathBuf> {
     let home = home_dir();
     let direct = [
         format!("{home}/alp"),
+        // Where the first launch clones ALP; distinct from ~/alp on
+        // case-sensitive file systems.
+        format!("{home}/ALP"),
         format!("{home}/projects/alp"),
         format!("{home}/src/alp"),
         format!("{home}/Documents/alp"),
@@ -353,7 +363,7 @@ fn find_project_root() -> Option<std::path::PathBuf> {
     ];
     for p in &direct {
         let path = std::path::PathBuf::from(p);
-        if path.join("pyproject.toml").exists() {
+        if checkout_trust::check_checkout(&path).is_ok() {
             return Some(path);
         }
     }
@@ -378,45 +388,18 @@ fn find_project_root() -> Option<std::path::PathBuf> {
         if let Ok(entries) = std::fs::read_dir(&parent_path) {
             for entry in entries.flatten() {
                 let candidate = entry.path().join("ALP");
-                if candidate.join("pyproject.toml").exists() {
+                if checkout_trust::check_checkout(&candidate).is_ok() {
                     return Some(candidate);
                 }
                 // Also check if the entry itself is ALP (case-insensitive match)
                 if let Some(name) = entry.file_name().to_str()
                     && name.eq_ignore_ascii_case("alp")
-                    && entry.path().join("pyproject.toml").exists()
+                    && checkout_trust::check_checkout(&entry.path()).is_ok()
                 {
                     return Some(entry.path());
                 }
             }
         }
-    }
-
-    None
-}
-
-fn project_root_near_executable(exe: &std::path::Path) -> Option<std::path::PathBuf> {
-    let exe_dir = exe.parent()?;
-
-    if exe_dir.join("pyproject.toml").is_file() {
-        return Some(exe_dir.to_path_buf());
-    }
-
-    // The Windows installer places the desktop executable in alp/ and
-    // clones the matching Python backend into alp/src/.
-    let installed_checkout = exe_dir.join("src");
-    if installed_checkout.join("pyproject.toml").is_file() {
-        return Some(installed_checkout);
-    }
-
-    // Development builds and app bundles may sit inside the checkout.
-    let mut dir = exe_dir.parent();
-    for _ in 1..8 {
-        let current = dir?;
-        if current.join("pyproject.toml").is_file() {
-            return Some(current.to_path_buf());
-        }
-        dir = current.parent();
     }
 
     None
@@ -595,23 +578,29 @@ fn hex_lower(bytes: &[u8]) -> String {
     out
 }
 
-/// The operator credential of the `alp serve` child this app started.
+/// The operator credential of the `alp serve` child this app started, and the
+/// operator session the app itself holds on that server.
 ///
 /// [`BackendManager`] sets it together with that child and clears it together
 /// with it, so a restart replaces it and a stop or reset drops it.
 #[derive(Debug, Default)]
 struct OperatorBootstrap {
     current: Option<OperatorCredential>,
+    /// The app's own session for requests such as `POST /v1/cloud/reload`;
+    /// one per child, made the first time it is needed.
+    session: Option<owned_server::OperatorSession>,
 }
 
 impl OperatorBootstrap {
-    /// Make `credential` current, dropping the one before it.
+    /// Make `credential` current, dropping the one before it and its session.
     fn set(&mut self, credential: OperatorCredential) {
         self.current = Some(credential);
+        self.session = None;
     }
 
     fn clear(&mut self) {
         self.current = None;
+        self.session = None;
     }
 
     fn current(&self) -> Option<&str> {
@@ -678,6 +667,10 @@ impl BackendManager {
     /// Once the child has exited, the credential opens nothing, and the port
     /// may belong to another process; it is dropped instead of returned.
     fn running_alp_operator_credential(&mut self) -> Option<String> {
+        self.running_alp_credential().map(str::to_owned)
+    }
+
+    fn running_alp_credential(&mut self) -> Option<&str> {
         let running = self
             .alp
             .as_mut()
@@ -686,8 +679,23 @@ impl BackendManager {
             self.alp_operator.clear();
             return None;
         }
-        self.alp_operator.current().map(str::to_owned)
+        self.alp_operator.current()
     }
+
+    /// A challenge only our running `alp serve` can answer; `None` without one.
+    fn owned_server_challenge(&mut self) -> Option<owned_server::ProofChallenge> {
+        owned_server::ProofChallenge::new(self.running_alp_credential()?)
+    }
+}
+
+/// Whether the server answering at `base` is the `alp serve` this app started
+/// and still runs: it must answer a fresh challenge keyed with that child's
+/// operator credential. A listener that merely answers `/health` fails.
+async fn listener_is_owned_server(backend: &SharedBackend, base: &str) -> bool {
+    let Some(challenge) = backend.lock().await.owned_server_challenge() else {
+        return false;
+    };
+    challenge.check(base).await
 }
 
 type SharedBackend = Arc<Mutex<BackendManager>>;
@@ -834,13 +842,17 @@ async fn endpoint_reachable(host: &str, timeout: Duration) -> bool {
 /// (HTTP 503 — usually inference engine failed to load) from "server never
 /// came up" and from "child process died before serving anything", because
 /// each needs a different user-facing message.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 enum ALPStartResult {
-    /// `/health` returned 2xx.
+    /// `/health` returned 2xx, and the listener proved it is our child.
     Ready,
-    /// Server replied 503. The body is the actionable message (typically
-    /// "engine not ready" or a model-load error).
+    /// Server replied 503 and proved it is our child. The body is the
+    /// actionable message (typically "engine not ready" or a model-load error).
     ServiceUnavailable(String),
+    /// Something answered `/health` but could not prove it is the child we
+    /// started: another program holds the port (or the checkout's server
+    /// predates the proof). Nothing is trusted or sent to it.
+    NotOurServer,
     /// The `alp serve` child exited before `/health` returned 2xx.
     EarlyExit { code: Option<i32>, stderr: String },
     /// Deadline elapsed without ever seeing 2xx or an early exit.
@@ -891,20 +903,21 @@ async fn read_alp_stderr_tail(backend: &SharedBackend) -> String {
     String::from_utf8_lossy(&bytes).trim().to_string()
 }
 
-/// Poll `alp serve` health, watching the child process state so we
+/// Poll `alp serve` health at `base`, watching the child process state so we
 /// never wait 10 minutes for a process that crashed in the first second.
+///
+/// A `/health` answer alone proves nothing: any local program could have
+/// bound the port first. Before reporting `Ready` (or showing a 503 body) the
+/// listener must answer a fresh challenge keyed with our child's credential.
 async fn wait_for_alp_health(
-    url: &str,
+    base: &str,
     timeout: Duration,
     backend: &SharedBackend,
 ) -> ALPStartResult {
-    let client = match reqwest::Client::builder()
-        .timeout(Duration::from_secs(2))
-        .build()
-    {
-        Ok(c) => c,
-        Err(_) => return ALPStartResult::Timeout,
+    let Some(client) = owned_server::owned_server_client(Duration::from_secs(2)) else {
+        return ALPStartResult::Timeout;
     };
+    let url = format!("{}/health", base.trim_end_matches('/'));
     let deadline = tokio::time::Instant::now() + timeout;
     loop {
         // 1. Has the child already exited? `try_wait` is non-blocking; on
@@ -927,17 +940,26 @@ async fn wait_for_alp_health(
         }
 
         // 2. Try the health endpoint.
-        match client.get(url).send().await {
+        match client.get(&url).send().await {
             Ok(resp) => {
                 let status = resp.status();
                 if status.is_success() {
+                    if !listener_is_owned_server(backend, base).await {
+                        return ALPStartResult::NotOurServer;
+                    }
                     return ALPStartResult::Ready;
                 }
                 if status == reqwest::StatusCode::SERVICE_UNAVAILABLE {
                     // Server is up but the inference engine is not. This
                     // is a terminal-for-us state — polling won't change
                     // anything; the user has to fix their engine config.
-                    let body = resp.text().await.unwrap_or_default();
+                    let body = read_body_capped(resp, STDERR_TAIL_LIMIT)
+                        .await
+                        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                        .unwrap_or_default();
+                    if !listener_is_owned_server(backend, base).await {
+                        return ALPStartResult::NotOurServer;
+                    }
                     return ALPStartResult::ServiceUnavailable(body);
                 }
                 // Other non-2xx (e.g. 404 during a brief routing-table
@@ -1287,8 +1309,37 @@ fn format_port_unavailable(port: u16, reason: &str) -> String {
     )
 }
 
+fn format_not_our_server(port: u16, root: &std::path::Path) -> String {
+    format!(
+        "Another program answered on port {port} and could not prove it is the \
+         ALP server this app started, so ALP did not connect to it or send it \
+         anything. Stop the program using that port, then try again.\n\n\
+         If it is ALP's own server, the checkout at {} may be older than this \
+         app: update it, then try again.\n\nTo identify it:\n  {}",
+        root.display(),
+        port_owner_hint(),
+    )
+}
+
+/// `uv run` arguments for the desktop app's `alp serve`. It always listens on
+/// loopback, where the webview reaches it and where it answers the ownership
+/// proof, whatever `[server] host` says.
+fn alp_serve_argv(plan_args: &[String]) -> Vec<String> {
+    let mut argv: Vec<String> = vec![
+        "run".into(),
+        "alp".into(),
+        "serve".into(),
+        "--port".into(),
+        ALP_PORT.to_string(),
+        "--host".into(),
+        ALP_HOST.into(),
+    ];
+    argv.extend(plan_args.iter().cloned());
+    argv
+}
+
 fn check_alp_port_available() -> Result<(), String> {
-    match std::net::TcpListener::bind(("127.0.0.1", ALP_PORT)) {
+    match std::net::TcpListener::bind((ALP_HOST, ALP_PORT)) {
         Ok(listener) => {
             drop(listener);
             Ok(())
@@ -1622,13 +1673,21 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
         let target_path = std::path::PathBuf::from(home_dir()).join("ALP");
         let clone_target = target_path.display().to_string();
 
-        // If the directory exists but is not a valid project, don't overwrite
-        if target_path.exists() && !target_path.join("pyproject.toml").exists() {
+        // The directory exists but is not a checkout ALP may use: never
+        // overwrite it, and say why it was passed over.
+        if target_path.exists() {
+            // find_project_root already accepts a checkout here that passes.
+            let reason = match checkout_trust::check_checkout(&target_path) {
+                Err(refusal) => refusal.reason(),
+                Ok(()) => "it changed while ALP was looking for it",
+            };
             let mut s = status.lock().await;
             s.error = Some(format!(
-                "{} exists but is not a valid ALP project. \
-                 Remove it and relaunch, or set ALP_ROOT to the correct path.",
-                clone_target,
+                "{} exists but ALP will not run it: {}. ALP runs code only from \
+                 a checkout whose pyproject.toml declares ALP and that only you \
+                 can change. Fix or remove it and relaunch, or set ALP_ROOT to \
+                 the correct path.",
+                clone_target, reason,
             ));
             return;
         }
@@ -1924,14 +1983,7 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
     }
 
     let mut cmd = tokio::process::Command::new(&uv_bin);
-    let mut serve_argv: Vec<String> = vec![
-        "run".into(),
-        "alp".into(),
-        "serve".into(),
-        "--port".into(),
-        ALP_PORT.to_string(),
-    ];
-    serve_argv.extend(plan.serve_args.iter().cloned());
+    let mut serve_argv = alp_serve_argv(&plan.serve_args);
     // If the Ollama pull fell back to a different tag than planned, serve the
     // tag that is actually present. boot_plan always emits `--model` followed
     // immediately by its value, so `i + 1` is in bounds.
@@ -2002,9 +2054,13 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
         }
     }
 
-    let server_url = format!("http://127.0.0.1:{}/health", ALP_PORT);
-    match wait_for_alp_health(&server_url, Duration::from_secs(600), &backend).await {
+    match wait_for_alp_health(&api_base(), Duration::from_secs(600), &backend).await {
         ALPStartResult::Ready => {}
+        ALPStartResult::NotOurServer => {
+            let mut s = status.lock().await;
+            s.error = Some(format_not_our_server(ALP_PORT, root));
+            return;
+        }
         ALPStartResult::ServiceUnavailable(body) => {
             let mut s = status.lock().await;
             s.error = Some(format!(
@@ -2015,7 +2071,7 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
                  Server response:\n{}",
                 ALP_PORT,
                 // Show the args actually passed (after `serve --port <port>`),
-                // including any post-fallback `--model` override.
+                // including `--host` and any post-fallback `--model` override.
                 match serve_argv.get(5..) {
                     Some(rest) if !rest.is_empty() => format!(" {}", rest.join(" ")),
                     _ => String::new(),
@@ -2102,7 +2158,7 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
 // ---------------------------------------------------------------------------
 
 fn api_base() -> String {
-    format!("http://127.0.0.1:{}", ALP_PORT)
+    format!("http://{ALP_HOST}:{ALP_PORT}")
 }
 
 #[tauri::command]
@@ -2140,8 +2196,9 @@ async fn stop_backend(backend: tauri::State<'_, SharedBackend>) -> Result<(), St
 /// the main window to exchange for an operator session
 /// (`POST /v1/operator/session`).
 ///
-/// `None` until that server is ready, after it stops or exits, and whenever
-/// the app is attached to a server it did not start. The caller must send the
+/// `None` until that server is ready, after it stops or exits, whenever the
+/// app is attached to a server it did not start, and whenever the listener on
+/// the port cannot prove it is that child right now. The caller must send the
 /// credential only to that server, the address `get_api_base` returns.
 #[tauri::command]
 async fn operator_bootstrap(
@@ -2152,10 +2209,27 @@ async fn operator_bootstrap(
     if !may_receive_operator_credential(webview.label()) {
         return Err("Only the main ALP window can sign in as the operator.".into());
     }
+    Ok(owned_operator_credential(backend.inner(), status.inner(), &api_base()).await)
+}
+
+/// The credential for `operator_bootstrap`: only while our child runs, after
+/// boot reported it ready, and once the listener at `base` proved it is that
+/// child.
+async fn owned_operator_credential(
+    backend: &SharedBackend,
+    status: &SharedStatus,
+    base: &str,
+) -> Option<String> {
     if !status.lock().await.server_ready {
-        return Ok(None);
+        return None;
     }
-    Ok(backend.lock().await.running_alp_operator_credential())
+    // The credential and the challenge come from the same child.
+    let (credential, challenge) = {
+        let mut manager = backend.lock().await;
+        let challenge = manager.owned_server_challenge()?;
+        (manager.running_alp_operator_credential()?, challenge)
+    };
+    challenge.check(base).await.then_some(credential)
 }
 
 /// Abort startup, stop every child, discard an unworkable source, and return
@@ -2217,7 +2291,10 @@ fn local_api_base(api_url: &str) -> Result<String, String> {
 /// target stays local, so a loopback listener cannot bounce a request, or the
 /// API key it carries, to a remote host.
 fn local_http_client() -> Result<reqwest::Client, String> {
+    // A system proxy must not see requests (and API keys) meant for this
+    // computer's own server.
     reqwest::Client::builder()
+        .no_proxy()
         .redirect(reqwest::redirect::Policy::custom(|attempt| {
             if attempt.previous().len() < 5 && is_local_origin(attempt.url()) {
                 attempt.follow()
@@ -2553,60 +2630,108 @@ fn cloud_keys_for_inference(cfg: &InferenceConfig) -> Vec<(String, String)> {
     keys
 }
 
-async fn reload_cloud_keys_at(reload_url: &str, keys: Vec<(String, String)>) {
-    let key_map: serde_json::Map<String, serde_json::Value> = keys
-        .into_iter()
-        .map(|(key, value)| (key, serde_json::Value::String(value)))
-        .collect();
-    // Never follow a redirect: a 307 or 308 makes the client resend the body,
-    // raw keys included, to whatever host the Location header names.
-    let Ok(client) = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(10))
-        .build()
-    else {
-        return;
-    };
-    let _ = client
-        .post(reload_url)
-        .json(&serde_json::json!({ "keys": key_map }))
-        .send()
-        .await;
+/// What a cloud-key reload did. `save_cloud_key` ignores it; tests read it.
+#[derive(Debug, PartialEq, Eq)]
+enum KeyReload {
+    /// Boot has not reported our server ready.
+    NotReady,
+    /// No `alp serve` of ours is running.
+    NotOwned,
+    /// The listener could not prove it is our child; nothing was sent.
+    NotProven,
+    /// The operator session could not be made.
+    NoSession,
+    /// The server answered the reload with this HTTP status.
+    Answered(u16),
+    /// The reload request failed.
+    Unreachable,
 }
 
 /// Hot-reload only a live server process launched and owned by this desktop
-/// process.  A healthy-looking loopback listener is not proof of ownership and
+/// process. A healthy-looking loopback listener is not proof of ownership and
 /// must never receive raw credentials.
 async fn reload_cloud_keys_for_owned_backend(
     backend: &SharedBackend,
     status: &SharedStatus,
     keys: Vec<(String, String)>,
-) {
-    let reload_url = format!("http://127.0.0.1:{}/v1/cloud/reload", ALP_PORT);
-    reload_cloud_keys_for_owned_backend_at(backend, status, keys, &reload_url).await;
+) -> KeyReload {
+    reload_cloud_keys_for_owned_backend_at(backend, status, keys, &api_base()).await
 }
 
+/// Send `keys` to `POST <base>/v1/cloud/reload`, which needs an operator
+/// session. The server must first prove it is our child; only then does the
+/// app exchange the child's credential for a session (once per child) and
+/// send the keys with it.
 async fn reload_cloud_keys_for_owned_backend_at(
     backend: &SharedBackend,
     status: &SharedStatus,
     keys: Vec<(String, String)>,
-    reload_url: &str,
-) {
+    base: &str,
+) -> KeyReload {
     if !status.lock().await.server_ready {
-        return;
+        return KeyReload::NotReady;
     }
 
-    // Keep the manager lock for the request so stop/reset cannot kill our
-    // child and let an unrelated process claim the port between the ownership
-    // check and the credential POST.
+    // Keep the manager lock for the whole exchange so stop/reset cannot kill
+    // our child and let an unrelated process claim the port between the
+    // ownership proof and the credential POSTs.
     let mut manager = backend.lock().await;
-    let Some(handle) = manager.alp.as_mut() else {
-        return;
+    let Some(challenge) = manager.owned_server_challenge() else {
+        return KeyReload::NotOwned;
     };
-    if !matches!(handle.child.try_wait(), Ok(None)) {
-        return;
+    if !challenge.check(base).await {
+        return KeyReload::NotProven;
     }
-    reload_cloud_keys_at(reload_url, keys).await;
+    let Some(client) = owned_server::owned_server_client(Duration::from_secs(10)) else {
+        return KeyReload::Unreachable;
+    };
+    let key_map: serde_json::Map<String, serde_json::Value> = keys
+        .into_iter()
+        .map(|(key, value)| (key, serde_json::Value::String(value)))
+        .collect();
+    let body = serde_json::json!({ "keys": key_map });
+
+    let first = post_cloud_key_reload(&mut manager, &client, base, &body).await;
+    if first != KeyReload::Answered(401) {
+        return first;
+    }
+    // The server forgets a session after its lifetime: make a new one, once.
+    manager.alp_operator.session = None;
+    post_cloud_key_reload(&mut manager, &client, base, &body).await
+}
+
+/// POST the reload with the app's operator session, making the session first
+/// when there is none. The client follows no redirect: a 307 or 308 would
+/// resend the keys to whatever host the Location header names.
+async fn post_cloud_key_reload(
+    manager: &mut BackendManager,
+    client: &reqwest::Client,
+    base: &str,
+    body: &serde_json::Value,
+) -> KeyReload {
+    if manager.alp_operator.session.is_none() {
+        let Some(credential) = manager.alp_operator.current() else {
+            return KeyReload::NotOwned;
+        };
+        let Some(session) = owned_server::exchange_operator_session(client, base, credential).await
+        else {
+            return KeyReload::NoSession;
+        };
+        manager.alp_operator.session = Some(session);
+    }
+    let Some(session) = manager.alp_operator.session.as_ref() else {
+        return KeyReload::NoSession;
+    };
+    match client
+        .post(format!("{}/v1/cloud/reload", base.trim_end_matches('/')))
+        .header(owned_server::OPERATOR_HEADER, session.expose())
+        .json(body)
+        .send()
+        .await
+    {
+        Ok(resp) => KeyReload::Answered(resp.status().as_u16()),
+        Err(_) => KeyReload::Unreachable,
+    }
 }
 
 /// Save a single cloud API key to secure desktop storage.
@@ -4000,7 +4125,7 @@ mod native_overlay {
     use dispatch2::MainThreadBound;
     use objc2::rc::Retained;
     use objc2::runtime::ProtocolObject;
-    use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send};
+    use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
     use objc2_app_kit::{
         NSApplication, NSApplicationActivationOptions, NSBackingStoreType, NSColor,
         NSFloatingWindowLevel, NSPanel, NSResponder, NSRunningApplication, NSWindow,
@@ -4011,9 +4136,12 @@ mod native_overlay {
         NSString, NSURL, ns_string,
     };
     use objc2_web_kit::{
-        WKNavigation, WKNavigationDelegate, WKScriptMessage, WKScriptMessageHandler,
-        WKUserContentController, WKWebView, WKWebViewConfiguration,
+        WKNavigation, WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate,
+        WKScriptMessage, WKScriptMessageHandler, WKUserContentController, WKWebView,
+        WKWebViewConfiguration,
     };
+
+    use crate::overlay_policy::{self, OverlayMessage};
 
     define_class!(
         // SAFETY:
@@ -4052,12 +4180,20 @@ mod native_overlay {
         }
     }
 
+    /// Whether the overlay page has started loading. After that one load,
+    /// every navigation is cancelled.
+    #[derive(Default)]
+    struct NavigationState {
+        page_requested: Cell<bool>,
+    }
+
     define_class!(
         // SAFETY: NSObject has no subclassing requirements, and
         // `OverlayNavigationDelegate` does not implement `Drop`.
         #[unsafe(super(NSObject))]
         #[thread_kind = MainThreadOnly]
         #[name = "ALPOverlayNavDelegate"]
+        #[ivars = NavigationState]
         struct OverlayNavigationDelegate;
 
         // SAFETY: NSObject subclasses already conform to NSObjectProtocol.
@@ -4065,6 +4201,32 @@ mod native_overlay {
 
         // SAFETY: WKNavigationDelegate has no required methods.
         unsafe impl WKNavigationDelegate for OverlayNavigationDelegate {
+            // SAFETY: matches
+            // `-webView:decidePolicyForNavigationAction:decisionHandler:`.
+            #[unsafe(method(webView:decidePolicyForNavigationAction:decisionHandler:))]
+            fn decide_policy_for_navigation_action(
+                &self,
+                _web_view: &WKWebView,
+                navigation_action: &WKNavigationAction,
+                decision_handler: &block2::DynBlock<dyn Fn(WKNavigationActionPolicy)>,
+            ) {
+                // The page loads once, from `loadHTMLString:baseURL:`. Links,
+                // redirects, `location` changes, frames and new windows are
+                // all cancelled; links open in the browser through `open:`.
+                // SAFETY: WebKit calls this on the main thread with a live
+                // action; a nil target frame (a new window) is handled.
+                let main_frame = unsafe { navigation_action.targetFrame() }
+                    // SAFETY: a live frame info on the main thread.
+                    .is_some_and(|frame| unsafe { frame.isMainFrame() });
+                let first_load = main_frame && !self.ivars().page_requested.replace(true);
+                let policy = if first_load {
+                    WKNavigationActionPolicy::Allow
+                } else {
+                    WKNavigationActionPolicy::Cancel
+                };
+                decision_handler.call((policy,));
+            }
+
             // SAFETY: matches `-webView:didFinishNavigation:`.
             #[unsafe(method(webView:didFinishNavigation:))]
             fn did_finish_navigation(
@@ -4080,7 +4242,7 @@ mod native_overlay {
 
     impl OverlayNavigationDelegate {
         fn new(mtm: MainThreadMarker) -> Retained<Self> {
-            let this = Self::alloc(mtm).set_ivars(());
+            let this = Self::alloc(mtm).set_ivars(NavigationState::default());
             // SAFETY: NSObject's `-init` takes no arguments.
             unsafe { msg_send![super(this), init] }
         }
@@ -4106,21 +4268,30 @@ mod native_overlay {
                 _controller: &WKUserContentController,
                 message: &WKScriptMessage,
             ) {
+                // The page is untrusted: only its own top-level document may
+                // ask for anything, never a frame inside it.
                 // SAFETY: WebKit calls this on the main thread with a live
-                // message; `body` is never nil (it is NSNull for JS null).
+                // message, whose frame info is never nil.
+                if !unsafe { message.frameInfo().isMainFrame() } {
+                    return;
+                }
+                // SAFETY: as above; `body` is never nil (it is NSNull for JS
+                // null).
                 let body = unsafe { message.body() };
-                // The webview is untrusted: ignore anything but a string.
+                // Ignore anything but a string of reasonable size.
                 let Some(body) = body.downcast_ref::<NSString>() else {
                     return;
                 };
-                let body = body.to_string();
+                if body.length() > overlay_policy::MAX_CONVERSATION_BYTES {
+                    return;
+                }
                 let mtm = self.mtm();
-                if body == "hide" {
-                    hide(mtm);
-                } else if let Some(json) = body.strip_prefix("save:") {
-                    save_conversation(json);
-                } else if let Some(coords) = body.strip_prefix("drag:") {
-                    drag(mtm, coords);
+                match overlay_policy::parse_message(&body.to_string()) {
+                    Some(OverlayMessage::Hide) => hide(mtm),
+                    Some(OverlayMessage::Save(json)) => save_conversation(&json),
+                    Some(OverlayMessage::Drag { dx, dy }) => drag(mtm, dx, dy),
+                    Some(OverlayMessage::Open(url)) => open_in_browser(&url),
+                    None => {}
                 }
             }
         }
@@ -4161,16 +4332,22 @@ mod native_overlay {
             .join("overlay-conversation.json")
     }
 
+    /// The saved conversation, validated and re-encoded, or `[]`.
     pub fn load_conversation() -> String {
-        std::fs::read_to_string(conversation_path()).unwrap_or_else(|_| "[]".into())
+        overlay_policy::load_conversation_at(&conversation_path())
     }
 
-    fn save_conversation(json: &str) {
-        let path = conversation_path();
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
+    /// Write a conversation `overlay_policy::validate_conversation` produced.
+    fn save_conversation(validated_json: &str) {
+        let _ = overlay_policy::save_conversation_at(&conversation_path(), validated_json);
+    }
+
+    /// Open a link from the overlay in the default browser. `url` passed
+    /// `overlay_policy::external_link`: `https:` only.
+    fn open_in_browser(url: &str) {
+        if let Some(url) = NSURL::URLWithString(&NSString::from_str(url)) {
+            NSWorkspace::sharedWorkspace().openURL(&url);
         }
-        let _ = std::fs::write(&path, json);
     }
 
     /// Apply every transparency trick to the WKWebView.
@@ -4207,6 +4384,11 @@ mod native_overlay {
         if OVERLAY.get().is_some() {
             return;
         }
+        // A fresh nonce per launch for the page's script-src and style-src.
+        let Some(nonce) = overlay_policy::csp_nonce() else {
+            eprintln!("Overlay disabled: no randomness for its page's CSP nonce");
+            return;
+        };
 
         // --- NSPanel subclass that accepts keyboard input ---------------
         let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(560.0, 400.0));
@@ -4248,12 +4430,10 @@ mod native_overlay {
         }
         panel.setContentView(Some(&web_view));
 
-        // Inject saved conversation into the HTML template, then load it.
-        // Use the API server as the base URL so fetch() is same-origin.
-        // Escape "</" so the JSON can't prematurely close the <script> tag.
-        // ("\/" is valid JSON — resolves back to "/" when parsed.)
-        let saved = load_conversation().replace("</", "<\\/");
-        let filled = html.replace("__SAVED_MESSAGES__", &saved);
+        // Fill the template (CSP nonce, API origin, saved conversation
+        // escaped for its script block), then load it. The API server is the
+        // base URL so fetch() is same-origin; the CSP allows nothing else.
+        let filled = overlay_policy::render_page(html, &load_conversation(), api_port, &nonce);
         let base_url =
             NSURL::URLWithString(&NSString::from_str(&format!("http://127.0.0.1:{api_port}")));
         // SAFETY: on the main thread with a live web view; a nil base URL is
@@ -4318,16 +4498,12 @@ mod native_overlay {
         }
     }
 
-    /// Move the panel by a screen-space delta (called from JS drag handler).
-    fn drag(mtm: MainThreadMarker, coords: &str) {
+    /// Move the panel by a screen-space delta (called from JS drag handler);
+    /// `overlay_policy` bounded both values.
+    fn drag(mtm: MainThreadMarker, dx: f64, dy: f64) {
         let Some(overlay) = overlay(mtm) else {
             return;
         };
-        let Some((dxs, dys)) = coords.split_once(',') else {
-            return;
-        };
-        let Ok(dx) = dxs.parse::<f64>() else { return };
-        let Ok(dy) = dys.parse::<f64>() else { return };
         // NSWindow frame origin is bottom-left; screen Y increases upward,
         // but mouse screenY increases downward, so invert dy.
         let frame = overlay.panel.frame();
@@ -4351,6 +4527,34 @@ mod native_overlay {
             )]
             previous_app
                 .activateWithOptions(NSApplicationActivationOptions::ActivateIgnoringOtherApps);
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::{OverlayMessageHandler, OverlayNavigationDelegate};
+        use objc2::{ClassType, sel};
+
+        #[test]
+        fn the_overlay_delegates_register_their_methods() {
+            // Registering checks each method against its protocol in debug
+            // builds, so a wrong signature fails here, not at app start.
+            let navigation = OverlayNavigationDelegate::class();
+            for selector in [
+                sel!(webView:decidePolicyForNavigationAction:decisionHandler:),
+                sel!(webView:didFinishNavigation:),
+            ] {
+                assert!(
+                    navigation.instance_method(selector).is_some(),
+                    "{selector:?}"
+                );
+            }
+            let handler = OverlayMessageHandler::class();
+            assert!(
+                handler
+                    .instance_method(sel!(userContentController:didReceiveScriptMessage:))
+                    .is_some()
+            );
         }
     }
 }
@@ -4609,15 +4813,16 @@ pub fn run() {
 mod tests {
     use super::{
         BackendManager, DESKTOP_UV_SYNC_COMMAND, InferenceConfig, InferenceCredentialStore,
-        PENDING_INFERENCE_API_KEY, PendingInferenceRollback, SetupStatus, SourceKind, boot_plan,
-        default_local_model, discard_pending_inference_setup_at, format_extension_import_failure,
-        format_missing_rust_toolchain, format_port_unavailable, format_uv_sync_failure,
-        format_uv_sync_spawn_error, managed_cloud_key_names, matching_installed_model,
-        model_names_match, normalize_host, parse_configured_inference_config,
-        parse_ollama_model_names, persist_confirmed_inference_config_at, preferred_installed_model,
-        project_root_near_executable, reload_cloud_keys_for_owned_backend_at,
-        should_persist_resolved_model, spawn_owned_child, stage_pending_inference_config_at,
-        startup_installed_model, upsert_engine_host, uv_sync_stderr_tail,
+        KeyReload, PENDING_INFERENCE_API_KEY, PendingInferenceRollback, SetupStatus, SourceKind,
+        boot_plan, default_local_model, discard_pending_inference_setup_at,
+        format_extension_import_failure, format_missing_rust_toolchain, format_port_unavailable,
+        format_uv_sync_failure, format_uv_sync_spawn_error, managed_cloud_key_names,
+        matching_installed_model, model_names_match, normalize_host,
+        parse_configured_inference_config, parse_ollama_model_names,
+        persist_confirmed_inference_config_at, preferred_installed_model,
+        reload_cloud_keys_for_owned_backend_at, should_persist_resolved_model, spawn_owned_child,
+        stage_pending_inference_config_at, startup_installed_model, upsert_engine_host,
+        uv_sync_stderr_tail,
     };
     use super::{
         CLOUD_PROVIDERS, CloudKeyCheck, EndpointCheck, MAX_API_KEY_LEN, MAX_LISTED_MODELS,
@@ -4627,8 +4832,8 @@ mod tests {
     };
     use super::{
         CUSTOM_ENGINES, MANAGED_CLOUD_KEY_NAMES, MAX_MODEL_NAME_LEN, inference_config_from_webview,
-        reload_cloud_keys_at, validate_custom_engine, validate_custom_host,
-        validate_custom_model_name, validate_managed_cloud_key_name, validate_ollama_model_name,
+        validate_custom_engine, validate_custom_host, validate_custom_model_name,
+        validate_managed_cloud_key_name, validate_ollama_model_name,
     };
     use super::{engine_api_key_name, engine_hosts, remove_engine_host, server_host_update};
     use std::collections::HashMap;
@@ -4680,36 +4885,6 @@ mod tests {
             .unwrap()
             .as_nanos();
         std::env::temp_dir().join(format!("alp-{}-{}-{}", label, std::process::id(), nonce))
-    }
-
-    #[test]
-    fn project_root_installed_desktop_finds_checkout_beside_executable() {
-        let root = unique_test_root("installed-desktop-root");
-        let install_dir = root.join("localappdata").join("ALP");
-        let bundled_checkout = install_dir.join("src");
-        let unrelated_clone = root.join("home").join("ALP");
-        std::fs::create_dir_all(&bundled_checkout).unwrap();
-        std::fs::create_dir_all(&unrelated_clone).unwrap();
-        std::fs::write(bundled_checkout.join("pyproject.toml"), "[project]\n").unwrap();
-        std::fs::write(unrelated_clone.join("pyproject.toml"), "[project]\n").unwrap();
-
-        let exe = install_dir.join("alp-desktop.exe");
-        assert_eq!(project_root_near_executable(&exe), Some(bundled_checkout));
-
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn project_root_development_executable_still_finds_ancestor_checkout() {
-        let root = unique_test_root("development-desktop-root");
-        let exe_dir = root.join("frontend").join("src-tauri").join("target");
-        std::fs::create_dir_all(&exe_dir).unwrap();
-        std::fs::write(root.join("pyproject.toml"), "[project]\n").unwrap();
-
-        let exe = exe_dir.join("alp-desktop");
-        assert_eq!(project_root_near_executable(&exe), Some(root.clone()));
-
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -5379,7 +5554,7 @@ mod tests {
     async fn ready_port_squatter_never_receives_cloud_key_without_owned_child() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
-        let reload_url = format!("http://{}/v1/cloud/reload", listener.local_addr().unwrap());
+        let base = format!("http://{}", listener.local_addr().unwrap());
         let backend = std::sync::Arc::new(tokio::sync::Mutex::new(BackendManager::default()));
         let setup_status = SetupStatus {
             server_ready: true,
@@ -5387,14 +5562,15 @@ mod tests {
         };
         let status = std::sync::Arc::new(tokio::sync::Mutex::new(setup_status));
 
-        reload_cloud_keys_for_owned_backend_at(
+        let outcome = reload_cloud_keys_for_owned_backend_at(
             &backend,
             &status,
             vec![("OPENAI_API_KEY".into(), "must-not-leak".into())],
-            &reload_url,
+            &base,
         )
         .await;
 
+        assert_eq!(outcome, KeyReload::NotOwned);
         let error = listener.accept().unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
     }
@@ -6324,38 +6500,6 @@ mod tests {
         assert!(!managed_cloud_key_names().contains(&PENDING_INFERENCE_API_KEY.to_string()));
     }
 
-    #[tokio::test]
-    async fn cloud_key_reload_never_follows_a_redirect() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-        let elsewhere = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        elsewhere.set_nonblocking(true).unwrap();
-        let steal = format!("http://{}/steal", elsewhere.local_addr().unwrap());
-
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let reload_url = format!("http://{}/v1/cloud/reload", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut request = [0u8; 4096];
-            let _ = socket.read(&mut request).await;
-            let response = format!(
-                "HTTP/1.1 307 Temporary Redirect\r\nLocation: {steal}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-            );
-            socket.write_all(response.as_bytes()).await.unwrap();
-            let _ = socket.shutdown().await;
-        });
-
-        reload_cloud_keys_at(
-            &reload_url,
-            vec![("OPENAI_API_KEY".into(), "must-not-leak".into())],
-        )
-        .await;
-        server.await.unwrap();
-
-        let error = elsewhere.accept().unwrap_err();
-        assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
-    }
-
     // -----------------------------------------------------------------
     // Stopping backend children
     // -----------------------------------------------------------------
@@ -6901,6 +7045,268 @@ mod operator_bootstrap_tests {
         manager.stop_all().await;
         assert!(manager.alp.is_none());
         assert_eq!(manager.running_alp_operator_credential(), None);
+    }
+}
+
+/// The listener on the ALP port must prove it is our child before boot reports
+/// it ready, before the main window gets the operator credential, and before
+/// the app sends it cloud keys.
+#[cfg(all(test, unix))]
+mod owned_server_flow_tests {
+    use super::{
+        ALP_HOST, ALPStartResult, BackendManager, ChildHandle, KeyReload, OperatorCredential,
+        SetupStatus, SharedBackend, SharedStatus, alp_serve_argv, owned_operator_credential,
+        reload_cloud_keys_for_owned_backend_at, wait_for_alp_health,
+    };
+    use crate::owned_server::tests::{SeenRequest, fake_server, honest_proof};
+    use crate::owned_server::{OPERATOR_HEADER, OWNERSHIP_PROOF_PATH};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    const CREDENTIAL: &str = "5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed";
+    const SESSION: &str = "alp_op_session";
+    const CLOUD_KEY: &str = "sk-must-not-leak";
+
+    fn sleeping_child() -> ChildHandle {
+        let mut cmd = tokio::process::Command::new("/bin/sleep");
+        cmd.arg("30")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        ChildHandle {
+            child: super::spawn_backend_child(&mut cmd).unwrap(),
+        }
+    }
+
+    fn backend_with_child() -> SharedBackend {
+        let mut manager = BackendManager::default();
+        manager.register_alp(sleeping_child(), OperatorCredential(CREDENTIAL.into()));
+        Arc::new(tokio::sync::Mutex::new(manager))
+    }
+
+    fn status(server_ready: bool) -> SharedStatus {
+        Arc::new(tokio::sync::Mutex::new(SetupStatus {
+            server_ready,
+            ..Default::default()
+        }))
+    }
+
+    fn token_of(request: &SeenRequest) -> String {
+        serde_json::from_str::<serde_json::Value>(&request.body)
+            .ok()
+            .and_then(|body| body["token"].as_str().map(str::to_owned))
+            .unwrap_or_default()
+    }
+
+    /// Answers like the `alp serve` we started.
+    fn our_server(request: &SeenRequest) -> (u16, String) {
+        match (request.method.as_str(), request.path.as_str()) {
+            ("GET", "/health") => (200, r#"{"status":"ok"}"#.into()),
+            ("GET", OWNERSHIP_PROOF_PATH) => honest_proof(CREDENTIAL, request),
+            ("POST", "/v1/operator/session") if token_of(request) == CREDENTIAL => (
+                200,
+                format!(r#"{{"session":"{SESSION}","header":"{OPERATOR_HEADER}"}}"#),
+            ),
+            ("POST", "/v1/cloud/reload") if request.header(OPERATOR_HEADER) == Some(SESSION) => {
+                (200, r#"{"status":"ok"}"#.into())
+            }
+            ("POST", _) => (401, r#"{"detail":"no"}"#.into()),
+            _ => (404, "{}".into()),
+        }
+    }
+
+    /// A program that took the port first: it answers everything with 200 and
+    /// cannot compute the proof.
+    fn squatter(request: &SeenRequest) -> (u16, String) {
+        match request.path.as_str() {
+            OWNERSHIP_PROOF_PATH => (200, format!(r#"{{"proof":"{}"}}"#, "ab".repeat(32))),
+            _ => (200, r#"{"status":"ok","session":"x"}"#.into()),
+        }
+    }
+
+    fn leaked(seen: &[SeenRequest]) -> bool {
+        seen.iter().any(|request| {
+            let text = format!("{request:?}");
+            text.contains(CREDENTIAL) || text.contains(CLOUD_KEY)
+        })
+    }
+
+    fn keys() -> Vec<(String, String)> {
+        vec![("OPENAI_API_KEY".into(), CLOUD_KEY.into())]
+    }
+
+    #[tokio::test]
+    async fn our_child_is_reported_ready() {
+        let (base, _) = fake_server(our_server).await;
+        let backend = backend_with_child();
+        let result = wait_for_alp_health(&base, Duration::from_secs(5), &backend).await;
+        assert_eq!(result, ALPStartResult::Ready);
+    }
+
+    #[tokio::test]
+    async fn a_squatter_on_the_port_is_never_reported_ready() {
+        let (base, seen) = fake_server(squatter).await;
+        let backend = backend_with_child();
+        let result = wait_for_alp_health(&base, Duration::from_secs(5), &backend).await;
+        assert_eq!(result, ALPStartResult::NotOurServer);
+        assert!(!leaked(&seen.lock().unwrap()));
+    }
+
+    #[tokio::test]
+    async fn a_503_counts_only_from_our_child() {
+        let (base, _) = fake_server(|request| match request.path.as_str() {
+            "/health" => (503, "engine not ready".into()),
+            _ => our_server(request),
+        })
+        .await;
+        let backend = backend_with_child();
+        let result = wait_for_alp_health(&base, Duration::from_secs(5), &backend).await;
+        assert_eq!(
+            result,
+            ALPStartResult::ServiceUnavailable("engine not ready".into())
+        );
+
+        let (base, _) = fake_server(|_| (503, "spoofed message".into())).await;
+        let result = wait_for_alp_health(&base, Duration::from_secs(5), &backend).await;
+        assert_eq!(result, ALPStartResult::NotOurServer);
+    }
+
+    #[tokio::test]
+    async fn the_credential_is_handed_out_only_for_a_proven_server() {
+        let backend = backend_with_child();
+        let (ours, _) = fake_server(our_server).await;
+        let (theirs, seen) = fake_server(squatter).await;
+
+        assert_eq!(
+            owned_operator_credential(&backend, &status(true), &ours)
+                .await
+                .as_deref(),
+            Some(CREDENTIAL)
+        );
+        assert_eq!(
+            owned_operator_credential(&backend, &status(true), &theirs).await,
+            None
+        );
+        assert_eq!(
+            owned_operator_credential(&backend, &status(false), &ours).await,
+            None
+        );
+        assert!(!leaked(&seen.lock().unwrap()));
+
+        // No child of ours: nothing, and no request at all.
+        let orphan: SharedBackend = Arc::default();
+        assert_eq!(
+            owned_operator_credential(&orphan, &status(true), &ours).await,
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn cloud_keys_reach_our_child_with_one_operator_session() {
+        let (base, seen) = fake_server(our_server).await;
+        let backend = backend_with_child();
+        let ready = status(true);
+
+        for _ in 0..2 {
+            let outcome =
+                reload_cloud_keys_for_owned_backend_at(&backend, &ready, keys(), &base).await;
+            assert_eq!(outcome, KeyReload::Answered(200));
+        }
+
+        let seen = seen.lock().unwrap();
+        let exchanges: Vec<_> = seen
+            .iter()
+            .filter(|r| r.path == "/v1/operator/session")
+            .collect();
+        assert_eq!(exchanges.len(), 1, "one session per child");
+        assert_eq!(token_of(exchanges[0]), CREDENTIAL);
+        let reloads: Vec<_> = seen
+            .iter()
+            .filter(|r| r.path == "/v1/cloud/reload")
+            .collect();
+        assert_eq!(reloads.len(), 2);
+        for reload in reloads {
+            assert_eq!(reload.header(OPERATOR_HEADER), Some(SESSION));
+            assert!(reload.body.contains(CLOUD_KEY));
+        }
+        // Every credential-bearing request followed a passed proof.
+        let first_proof = seen
+            .iter()
+            .position(|r| r.path == OWNERSHIP_PROOF_PATH)
+            .unwrap();
+        let first_exchange = seen
+            .iter()
+            .position(|r| r.path == "/v1/operator/session")
+            .unwrap();
+        assert!(first_proof < first_exchange);
+    }
+
+    #[tokio::test]
+    async fn a_squatter_never_receives_the_credential_or_keys() {
+        let (base, seen) = fake_server(squatter).await;
+        let backend = backend_with_child();
+        let outcome =
+            reload_cloud_keys_for_owned_backend_at(&backend, &status(true), keys(), &base).await;
+        assert_eq!(outcome, KeyReload::NotProven);
+
+        let seen = seen.lock().unwrap();
+        assert!(seen.iter().all(|r| r.path == OWNERSHIP_PROOF_PATH));
+        assert!(!leaked(&seen));
+    }
+
+    #[tokio::test]
+    async fn a_forgotten_session_is_replaced_once() {
+        let issued = Arc::new(AtomicUsize::new(0));
+        let counter = issued.clone();
+        let (base, _) = fake_server(move |request| match request.path.as_str() {
+            "/v1/operator/session" => {
+                let n = counter.fetch_add(1, Ordering::SeqCst) + 1;
+                (200, format!(r#"{{"session":"alp_op_{n}"}}"#))
+            }
+            // The server forgot the first session (expired or restarted).
+            "/v1/cloud/reload" if request.header(OPERATOR_HEADER) == Some("alp_op_2") => {
+                (200, "{}".into())
+            }
+            "/v1/cloud/reload" => (401, "{}".into()),
+            _ => our_server(request),
+        })
+        .await;
+        let backend = backend_with_child();
+        let outcome =
+            reload_cloud_keys_for_owned_backend_at(&backend, &status(true), keys(), &base).await;
+        assert_eq!(outcome, KeyReload::Answered(200));
+        assert_eq!(issued.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn cloud_key_reload_never_follows_a_redirect() {
+        let elsewhere = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        elsewhere.set_nonblocking(true).unwrap();
+        let steal = format!("http://{}/steal", elsewhere.local_addr().unwrap());
+        let (base, _) = fake_server(move |request| match request.path.as_str() {
+            "/v1/cloud/reload" => (307, steal.clone()),
+            _ => our_server(request),
+        })
+        .await;
+        let backend = backend_with_child();
+        let outcome =
+            reload_cloud_keys_for_owned_backend_at(&backend, &status(true), keys(), &base).await;
+        assert_eq!(outcome, KeyReload::Answered(307));
+
+        let error = elsewhere.accept().unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
+    }
+
+    #[test]
+    fn the_desktop_server_listens_on_loopback_only() {
+        let argv = alp_serve_argv(&["--model".into(), "m".into()]);
+        let host = argv.iter().position(|a| a == "--host").unwrap();
+        assert_eq!(argv[host + 1], ALP_HOST);
+        assert_eq!(ALP_HOST, "127.0.0.1");
+        assert_eq!(&argv[argv.len() - 2..], ["--model", "m"]);
+        // The 503 message prints everything after `serve --port <port>`.
+        assert_eq!(&argv[..5], ["run", "alp", "serve", "--port", "8000"]);
     }
 }
 

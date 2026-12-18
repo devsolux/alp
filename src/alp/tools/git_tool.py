@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import shutil
 import subprocess
 from typing import Any
@@ -32,16 +33,92 @@ def _check_git() -> str | None:
     return None
 
 
+# Command-line settings that stop a repository's own config from running
+# programs: command-line config outranks the repository's, and
+# ``safe.bareRepository`` is honoured only from protected config like this.
+# Mirrors ``hardening_config`` in rust/crates/alp-tools/src/builtin/git_tools.rs.
+_HARDENING_CONFIG = (
+    "core.fsmonitor=false",
+    f"core.hooksPath={os.devnull}",
+    "diff.external=",
+    "core.pager=cat",
+    "safe.bareRepository=explicit",
+    "gc.auto=0",
+    "maintenance.auto=false",
+    "protocol.allow=never",
+)
+
+# Options for subcommands that can diff: no external diff or textconv driver.
+_NO_DRIVERS = ("--no-ext-diff", "--no-textconv")
+
+
+def _git_command(args: list[str]) -> list[str]:
+    command = ["git"]
+    for setting in _HARDENING_CONFIG:
+        command += ["-c", setting]
+    return command + args
+
+
+def _git_env() -> dict[str, str]:
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if key not in {"GIT_EXTERNAL_DIFF", "GIT_PAGER"}
+    }
+    env.update(
+        GIT_CONFIG_NOSYSTEM="1",
+        GIT_TERMINAL_PROMPT="0",
+        GIT_OPTIONAL_LOCKS="0",
+    )
+    return env
+
+
+def _is_program_key(key: str) -> bool:
+    """True for a config key that names a program ``-c`` cannot switch off.
+
+    The driver name is the repository's choice, so ``filter.<driver>.*``,
+    ``diff.<driver>.command`` and ``gpg[.<format>].program`` (or
+    ``...Command``) cannot be overridden on the command line.
+    """
+    parts = key.lower().split(".")
+    if parts[0] == "filter":
+        return len(parts) >= 2
+    if parts[0] == "diff":
+        return len(parts) >= 3 and parts[-1] == "command"
+    if parts[0] == "gpg":
+        return parts[-1].endswith(("program", "command"))
+    return False
+
+
+def _repository_program_key(listing: str) -> str | None:
+    """The first program key set in local or worktree scope of a
+    ``git config --list --show-scope -z`` listing (``scope\\0key\\nvalue\\0``).
+    The user's own global config (git-lfs filters, say) is trusted."""
+    fields = listing.split("\0")
+    for scope, entry in zip(fields[0::2], fields[1::2], strict=False):
+        key = entry.partition("\n")[0]
+        if scope in ("local", "worktree") and _is_program_key(key):
+            return key
+    return None
+
+
 def _run_git(
+    tool_name: str,
     args: list[str],
     cwd: str = ".",
 ) -> ToolResult:
-    """Run a git command and return a ToolResult.
+    """Run a git subcommand without running anything the repository configures.
+
+    Hooks, fsmonitor, the pager and external diffs are switched off on the
+    command line, and a repository whose own config names a filter, diff or
+    signing program is refused. The same hardening as the Rust tools.
 
     Parameters
     ----------
+    tool_name:
+        The tool name reported in the result (e.g. ``"git_status"``).
     args:
-        The full command list (e.g. ``["git", "status", "--porcelain"]``).
+        The git subcommand and its arguments (e.g. ``["status", "--porcelain"]``).
     cwd:
         Working directory for the command.
 
@@ -51,9 +128,6 @@ def _run_git(
         With ``success`` derived from return code and ``metadata``
         containing ``returncode``.
     """
-    tool_name = args[1] if len(args) > 1 else "git"
-    tool_name = f"git_{tool_name}"
-
     err = _check_git()
     if err:
         return ToolResult(
@@ -62,12 +136,43 @@ def _run_git(
             success=False,
         )
 
+    env = _git_env()
     try:
-        result = subprocess.run(
-            args,
+        config = subprocess.run(
+            _git_command(["config", "--list", "--show-scope", "--includes", "-z"]),
             capture_output=True,
             text=True,
             cwd=cwd,
+            env=env,
+            timeout=30,
+        )
+        if config.returncode != 0:
+            return ToolResult(
+                tool_name=tool_name,
+                content=(
+                    "Could not read the repository's git config: "
+                    f"{config.stderr.strip()}"
+                ),
+                success=False,
+                metadata={"returncode": config.returncode},
+            )
+        program_key = _repository_program_key(config.stdout)
+        if program_key:
+            return ToolResult(
+                tool_name=tool_name,
+                content=(
+                    "Refusing to run git here: the repository's config sets "
+                    f"`{program_key}`, which runs a program. Remove it or run "
+                    "git yourself."
+                ),
+                success=False,
+            )
+        result = subprocess.run(
+            _git_command(args),
+            capture_output=True,
+            text=True,
+            cwd=cwd,
+            env=env,
             timeout=30,
         )
     except FileNotFoundError:
@@ -157,7 +262,11 @@ class GitStatusTool(BaseTool):
                 success=False,
             )
 
-        return _run_git(["git", "status", "--porcelain"], cwd=repo_path)
+        return _run_git(
+            "git_status",
+            ["status", "--porcelain", "--ignore-submodules=all"],
+            cwd=repo_path,
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -231,14 +340,14 @@ class GitDiffTool(BaseTool):
                     success=False,
                 )
 
-        cmd = ["git", "diff"]
+        cmd = ["diff", *_NO_DRIVERS, "--ignore-submodules=all"]
         if staged:
             cmd.append("--staged")
         if file_path:
             cmd.append("--")
             cmd.append(file_path)
 
-        return _run_git(cmd, cwd=repo_path)
+        return _run_git("git_diff", cmd, cwd=repo_path)
 
 
 # ---------------------------------------------------------------------------
@@ -311,7 +420,8 @@ class GitCommitTool(BaseTool):
                     success=False,
                 )
             add_result = _run_git(
-                ["git", "add"] + file_list,
+                "git_commit",
+                ["add", "--", *file_list],
                 cwd=repo_path,
             )
             if not add_result.success:
@@ -324,7 +434,8 @@ class GitCommitTool(BaseTool):
 
         # Commit
         return _run_git(
-            ["git", "commit", "-m", message],
+            "git_commit",
+            ["commit", "-m", message],
             cwd=repo_path,
         )
 
@@ -399,11 +510,11 @@ class GitLogTool(BaseTool):
         except Exception as exc:
             logger.debug("Rust git_log fallback to CLI: %s", exc)
 
-        cmd = ["git", "log", f"-{count}"]
+        cmd = ["log", "--no-show-signature", *_NO_DRIVERS, f"-{count}"]
         if oneline:
             cmd.append("--oneline")
 
-        return _run_git(cmd, cwd=repo_path)
+        return _run_git("git_log", cmd, cwd=repo_path)
 
 
 __all__ = ["GitStatusTool", "GitDiffTool", "GitCommitTool", "GitLogTool"]

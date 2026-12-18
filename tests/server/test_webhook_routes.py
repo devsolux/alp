@@ -293,7 +293,7 @@ class TestWebhookInputHardening:
         resp = c.post(
             "/webhooks/sendblue",
             json={"from_number": "+1555", "content": "hi"},
-            headers={"x-sendblue-secret": "sb_secrét".encode("latin-1")},
+            headers={"sb-signing-secret": "sb_secrét".encode("latin-1")},
         )
         assert resp.status_code == 403
         mock_bridge.handle_incoming.assert_not_called()
@@ -306,7 +306,7 @@ class TestWebhookInputHardening:
             content=body,
             headers={
                 "Content-Type": "application/json",
-                "x-sendblue-secret": "sb_secret",
+                "sb-signing-secret": "sb_secret",
             },
         )
         assert resp.status_code == 400
@@ -392,7 +392,7 @@ class TestWebhookInputHardening:
         resp = c.post(
             "/webhooks/sendblue",
             json={"from_number": None, "content": None, "is_outbound": None},
-            headers={"x-sendblue-secret": "sb_secret"},
+            headers={"sb-signing-secret": "sb_secret"},
         )
         assert resp.status_code == 200
         mock_bridge.handle_incoming.assert_not_called()

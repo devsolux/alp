@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 import time
-import urllib.parse
 from typing import Any
 
 import httpx
 
 from alp.core.registry import ToolRegistry
 from alp.core.types import ToolResult
-from alp.security.ssrf import check_ssrf
+from alp.security.ssrf import check_ssrf, httpx_url
 from alp.tools._stubs import BaseTool, ToolSpec
 
 # Maximum response body size: 1 MB
@@ -104,7 +103,17 @@ class HttpRequestTool(BaseTool):
                 success=False,
             )
 
-        # SSRF protection check
+        # The guard checks the URL exactly as httpx will send it, and the
+        # request below sends that same string: another parser could read a
+        # different host out of the model's text (``a\\@127.0.0.1``).
+        try:
+            url = httpx_url(url)
+        except ValueError as exc:
+            return ToolResult(
+                tool_name="http_request",
+                content=f"SSRF protection blocked request: {exc}",
+                success=False,
+            )
         ssrf_error = check_ssrf(url)
         if ssrf_error:
             return ToolResult(
@@ -120,9 +129,8 @@ class HttpRequestTool(BaseTool):
         body = params.get("body")
         timeout = params.get("timeout", 30)
 
-        # No Rust fast path: the Rust tool lets reqwest follow redirects
-        # without re-running the SSRF check on each hop, and it reports every
-        # answer as HTTP 200.
+        # No Rust fast path: the request is checked and sent as httpx reads
+        # it, and the Rust tool returns no headers or status metadata.
         try:
             t0 = time.time()
             # Follow redirects manually so each hop is re-checked for SSRF — an
@@ -219,8 +227,12 @@ class HttpRequestTool(BaseTool):
             location = response.headers.get("location", "")
             if not location:
                 return response
-            # Resolve relative redirects against the URL we just fetched.
-            current_url = urllib.parse.urljoin(str(response.url), location)
+            # Resolve relative redirects with httpx itself, then check and
+            # fetch that exact string.
+            try:
+                current_url = httpx_url(response.url.join(location))
+            except ValueError as exc:
+                raise _SSRFRedirectError(str(exc)) from None
             ssrf_error = check_ssrf(current_url)
             if ssrf_error:
                 raise _SSRFRedirectError(ssrf_error)

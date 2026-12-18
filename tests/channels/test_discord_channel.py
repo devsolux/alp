@@ -392,6 +392,7 @@ class TestWireChannelEndToEnd:
 
         config = ALPConfig()
         config.sessions.db_path = str(tmp_path / "sessions.db")
+        config.channel.discord.allowed_senders = ["user-1"]
         from unittest.mock import MagicMock as _MM
 
         system = ALPSystem(
@@ -435,3 +436,39 @@ class TestWireChannelEndToEnd:
         # #516: message_reference is the inbound message id, NOT the channel id.
         assert payload["message_reference"] == {"message_id": "111122223333444455"}
         assert payload["message_reference"]["message_id"] != "987654321098765432"
+
+    def test_a_stranger_gets_no_reply(self, tmp_path):
+        from alp.channels._stubs import ChannelMessage
+        from alp.core.config import ALPConfig
+        from alp.core.events import EventBus
+        from alp.system import ALPSystem
+
+        config = ALPConfig()
+        config.sessions.db_path = str(tmp_path / "sessions.db")
+        config.channel.discord.allowed_senders = ["user-1"]
+        system = ALPSystem(
+            config=config,
+            bus=EventBus(record_history=False),
+            engine=MagicMock(),
+            engine_key="mock",
+            model="test-model",
+            agent_name="",
+        )
+        system.ask = MagicMock(return_value={"content": "pong"})
+        channel = DiscordChannel(bot_token="my-bot-token")
+        system.wire_channel(channel)
+
+        with patch("httpx.post") as mock_post:
+            for handler in channel._handlers:
+                handler(
+                    ChannelMessage(
+                        channel="discord",
+                        sender="stranger-9",
+                        content="hello",
+                        message_id="1",
+                        conversation_id="987654321098765432",
+                    )
+                )
+
+        system.ask.assert_not_called()
+        mock_post.assert_not_called()

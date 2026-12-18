@@ -20,48 +20,9 @@ impl PyEngine {
     #[new]
     #[pyo3(signature = (engine_key="ollama", host=None))]
     fn new(engine_key: &str, host: Option<&str>) -> PyResult<Self> {
-        let engine = match engine_key {
-            "ollama" => alp_engine::Engine::Ollama(alp_engine::OllamaEngine::new(
-                host.unwrap_or("http://localhost:11434"),
-                120.0,
-            )),
-            "vllm" => alp_engine::Engine::VLLM(alp_engine::VLLMEngine::from_host(
-                host.unwrap_or("http://localhost:8000"),
-            )),
-            "sglang" => alp_engine::Engine::SGLang(alp_engine::SGLangEngine::from_host(
-                host.unwrap_or("http://localhost:30000"),
-            )),
-            "llamacpp" => alp_engine::Engine::LlamaCpp(alp_engine::OpenAICompatEngine::llamacpp(
-                host.unwrap_or("http://localhost:8080"),
-            )),
-            "mlx" => alp_engine::Engine::Mlx(alp_engine::OpenAICompatEngine::mlx(
-                host.unwrap_or("http://localhost:8080"),
-            )),
-            "lmstudio" => alp_engine::Engine::LmStudio(alp_engine::OpenAICompatEngine::lmstudio(
-                host.unwrap_or("http://localhost:1234"),
-            )),
-            "exo" => alp_engine::Engine::Exo(alp_engine::OpenAICompatEngine::exo(
-                host.unwrap_or("http://localhost:52415"),
-            )),
-            "nexa" => alp_engine::Engine::Nexa(alp_engine::OpenAICompatEngine::nexa(
-                host.unwrap_or("http://localhost:18181"),
-            )),
-            "uzu" => alp_engine::Engine::Uzu(alp_engine::OpenAICompatEngine::uzu(
-                host.unwrap_or("http://localhost:8080"),
-            )),
-            "apple_fm" => alp_engine::Engine::AppleFm(alp_engine::OpenAICompatEngine::apple_fm(
-                host.unwrap_or("http://localhost:8079"),
-            )),
-            "llamacpp_native" => alp_engine::Engine::LlamaCppNative(
-                alp_engine::LlamaCppEngine::new(host.unwrap_or("http://localhost"), 8080, 120.0),
-            ),
-            other => {
-                return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(format!(
-                    "Unknown engine: {other}"
-                )));
-            }
-        };
-        Ok(Self { inner: engine })
+        Ok(Self {
+            inner: build_engine(engine_key, host)?,
+        })
     }
 
     fn engine_id(&self) -> &str {
@@ -103,4 +64,52 @@ impl PyEngine {
     fn __repr__(&self) -> String {
         format!("Engine({})", self.inner.variant_key())
     }
+}
+
+/// Build an engine by key. `host` defaults to the engine's usual local
+/// address, the same one `ALPConfig::default()` uses.
+pub(crate) fn build_engine(engine_key: &str, host: Option<&str>) -> PyResult<alp_engine::Engine> {
+    let engine =
+        match engine_key {
+            "ollama" => alp_engine::Engine::Ollama(alp_engine::OllamaEngine::new(
+                host.unwrap_or("http://localhost:11434"),
+                120.0,
+            )),
+            "vllm" => alp_engine::Engine::VLLM(alp_engine::VLLMEngine::from_host(
+                host.unwrap_or("http://localhost:8000"),
+            )),
+            "sglang" => alp_engine::Engine::SGLang(alp_engine::SGLangEngine::from_host(
+                host.unwrap_or("http://localhost:30000"),
+            )),
+            "llamacpp" => alp_engine::Engine::LlamaCpp(alp_engine::OpenAICompatEngine::llamacpp(
+                host.unwrap_or("http://localhost:8080"),
+            )),
+            "mlx" => alp_engine::Engine::Mlx(alp_engine::OpenAICompatEngine::mlx(
+                host.unwrap_or("http://localhost:8080"),
+            )),
+            "lmstudio" => alp_engine::Engine::LmStudio(alp_engine::OpenAICompatEngine::lmstudio(
+                host.unwrap_or("http://localhost:1234"),
+            )),
+            "exo" => alp_engine::Engine::Exo(alp_engine::OpenAICompatEngine::exo(
+                host.unwrap_or("http://localhost:52415"),
+            )),
+            "nexa" => alp_engine::Engine::Nexa(alp_engine::OpenAICompatEngine::nexa(
+                host.unwrap_or("http://localhost:18181"),
+            )),
+            "uzu" => alp_engine::Engine::Uzu(alp_engine::OpenAICompatEngine::uzu(
+                host.unwrap_or("http://localhost:8080"),
+            )),
+            "apple_fm" => alp_engine::Engine::AppleFm(alp_engine::OpenAICompatEngine::apple_fm(
+                host.unwrap_or("http://localhost:8079"),
+            )),
+            "llamacpp_native" => alp_engine::Engine::LlamaCppNative(
+                alp_engine::LlamaCppEngine::new(host.unwrap_or("http://localhost"), 8080, 120.0),
+            ),
+            other => {
+                return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(format!(
+                    "Unknown engine: {other}"
+                )));
+            }
+        };
+    Ok(engine)
 }

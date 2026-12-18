@@ -133,13 +133,78 @@ fn is_link_local_v6(addr: &Ipv6Addr) -> bool {
     (segments[0] & 0xffc0) == 0xfe80
 }
 
+/// Environment variable that lets a trusted, non-exposed install allow URLs
+/// whose host does not resolve. Shared with the Python fallback.
+const FAIL_OPEN_ENV: &str = "ALP_SSRF_FAIL_OPEN";
+
+/// True when `ALP_SSRF_FAIL_OPEN` is `1`, `true` or `yes` (any case).
+fn fail_open_from_env() -> bool {
+    std::env::var(FAIL_OPEN_ENV).is_ok_and(|value| {
+        matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes"
+        )
+    })
+}
+
+/// The authority as RFC 3986 delimits it: after `scheme:` and an optional
+/// `//`, up to the first `/`, `?` or `#`.
+///
+/// WHATWG parsers (the `url` crate, browsers) also end the authority at `\`
+/// for http(s); RFC 3986 clients such as httpx do not. Inspecting this raw
+/// slice finds the characters on which the two kinds of parser disagree.
+fn raw_authority(url_str: &str) -> &str {
+    let rest = url_str.split_once(':').map_or("", |(_, rest)| rest);
+    let rest = rest.strip_prefix("//").unwrap_or(rest);
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    &rest[..end]
+}
+
+/// Reject URL text that HTTP clients do not parse alike.
+///
+/// The guard and the client that later sends the request must agree on the
+/// host. Userinfo (`user@host`), a backslash in the authority and control
+/// characters are where WHATWG and RFC 3986 parsers diverge, e.g.
+/// `http://8.8.8.8\@127.0.0.1/` is host 8.8.8.8 to the `url` crate but
+/// 127.0.0.1 to httpx.
+fn ambiguous_url(url_str: &str) -> Option<String> {
+    if url_str.chars().any(|c| c.is_ascii_control()) {
+        return Some("URL contains control characters".into());
+    }
+    let authority = raw_authority(url_str);
+    if authority.contains('\\') {
+        return Some("URL authority contains a backslash".into());
+    }
+    if authority.contains('@') {
+        return Some("URL must not contain credentials (user@host)".into());
+    }
+    if authority.contains(char::is_whitespace) {
+        return Some("URL authority contains whitespace".into());
+    }
+    None
+}
+
 /// Check a URL for SSRF vulnerabilities.
 /// Returns an error message or None if safe.
+///
+/// A host that does not resolve is blocked (fail closed) unless
+/// `ALP_SSRF_FAIL_OPEN` is set: the HTTP client may resolve it differently a
+/// moment later.
 pub fn check_ssrf(url_str: &str) -> Option<String> {
+    check_ssrf_with(url_str, fail_open_from_env())
+}
+
+fn check_ssrf_with(url_str: &str, fail_open: bool) -> Option<String> {
+    if let Some(reason) = ambiguous_url(url_str) {
+        return Some(reason);
+    }
     let parsed = match url::Url::parse(url_str) {
         Ok(u) => u,
         Err(_) => return Some("Invalid URL".into()),
     };
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Some("URL must not contain credentials (user@host)".into());
+    }
 
     // Use the typed `Host` enum rather than `host_str()`. `host_str()` returns
     // IPv6 addresses with brackets and in canonicalized hex form (e.g.
@@ -195,15 +260,22 @@ pub fn check_ssrf(url_str: &str) -> Option<String> {
     });
 
     let addr_str = format!("{canonical_host}:{port}");
-    if let Ok(addrs) = addr_str.to_socket_addrs() {
-        for addr in addrs {
-            if is_private_ip(&addr.ip()) {
-                return Some(format!("URL resolves to private IP: {}", addr.ip()));
-            }
+    let addrs: Vec<IpAddr> = addr_str
+        .to_socket_addrs()
+        .map(|addrs| addrs.map(|addr| addr.ip()).collect())
+        .unwrap_or_default();
+    if addrs.is_empty() {
+        if fail_open {
+            return None;
         }
+        return Some(format!(
+            "Could not resolve host (blocked, fail-closed): {canonical_host}"
+        ));
     }
-
-    None
+    addrs
+        .iter()
+        .find(|ip| is_private_ip(ip))
+        .map(|ip| format!("URL resolves to private IP: {ip}"))
 }
 
 #[cfg(test)]
@@ -410,6 +482,79 @@ mod tests {
     fn test_is_private_ip_blocks_multicast_and_broadcast() {
         assert!(is_private_ip(&IpAddr::V4(Ipv4Addr::new(239, 0, 0, 1))));
         assert!(is_private_ip(&IpAddr::V4(Ipv4Addr::BROADCAST)));
+    }
+
+    #[test]
+    fn test_parser_differential_urls_are_blocked() {
+        // The `url` crate reads `\` as a path separator, httpx as part of the
+        // userinfo: to httpx these all name 127.0.0.1 or the metadata host.
+        for url in [
+            r"http://8.8.8.8\@127.0.0.1:8000/v1/x",
+            r"http://8.8.8.8\@169.254.169.254/latest/meta-data/",
+            r"http://example.com:80\@127.0.0.1/",
+            r"http:\\127.0.0.1\x",
+            "http://8.8.8.8%5C@127.0.0.1/",
+            "http://8.8.8.8%5c@127.0.0.1/",
+            "http://user:pass@8.8.8.8/",
+            "http://user@8.8.8.8/",
+            "http://:@8.8.8.8/",
+            "http://example.com\t@127.0.0.1/",
+            "http://8.8.8.8\n/",
+            "http://8.8.8.8 @127.0.0.1/",
+        ] {
+            let result = check_ssrf_with(url, true);
+            assert!(result.is_some(), "{url:?} must be blocked");
+        }
+    }
+
+    #[test]
+    fn test_raw_authority() {
+        assert_eq!(raw_authority(r"http://a\@b:1/c?d#e"), r"a\@b:1");
+        assert_eq!(raw_authority(r"http:\\b\c"), r"\\b\c");
+        assert_eq!(raw_authority("http://b?x=@c"), "b");
+        assert_eq!(raw_authority("http://b#@c"), "b");
+        assert_eq!(raw_authority("not-a-url"), "");
+    }
+
+    #[test]
+    fn test_userinfo_after_query_or_fragment_is_not_credentials() {
+        // `@` outside the authority names no user: both parsers agree.
+        assert!(check_ssrf_with("http://8.8.8.8/?next=@127.0.0.1", true).is_none());
+        assert!(check_ssrf_with("http://8.8.8.8/#@127.0.0.1", true).is_none());
+    }
+
+    #[test]
+    fn test_ipv4_mapped_and_expanded_ipv6_literals_are_blocked() {
+        for url in [
+            "http://[::ffff:127.0.0.1]/",
+            "http://[0:0:0:0:0:ffff:7f00:1]/",
+            "http://[::ffff:a9fe:a9fe]/latest/meta-data/",
+            "http://[64:ff9b::7f00:1]/",
+        ] {
+            assert!(
+                check_ssrf_with(url, true).is_some(),
+                "{url} must be blocked"
+            );
+        }
+    }
+
+    #[test]
+    fn test_unresolvable_host_fails_closed() {
+        // RFC 6761 reserves .invalid: it never resolves.
+        let url = "http://alp-ssrf-check.invalid/";
+        let blocked = check_ssrf_with(url, false);
+        assert!(
+            blocked
+                .as_deref()
+                .is_some_and(|reason| reason.contains("fail-closed")),
+            "{blocked:?}"
+        );
+        assert_eq!(check_ssrf_with(url, true), None);
+    }
+
+    #[test]
+    fn test_public_ip_literal_is_allowed() {
+        assert_eq!(check_ssrf_with("http://8.8.8.8/dns-query", false), None);
     }
 
     #[test]

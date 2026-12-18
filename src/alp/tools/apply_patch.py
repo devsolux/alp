@@ -10,7 +10,7 @@ from typing import Any
 
 from alp.core.registry import ToolRegistry
 from alp.core.types import ToolResult
-from alp.tools._paths import resolve_allowed_dirs
+from alp.tools._paths import resolve_allowed_dirs, write_path_error
 from alp.tools._stubs import BaseTool, ToolSpec
 
 # ---------------------------------------------------------------------------
@@ -200,14 +200,6 @@ class ApplyPatchTool(BaseTool):
             Path(d).expanduser().resolve() for d in resolve_allowed_dirs(allowed_dirs)
         ]
 
-    def _is_path_allowed(self, path: Path) -> bool:
-        if not self._allowed_dirs:
-            return True
-        resolved = path.resolve()
-        return any(
-            resolved == d or resolved.is_relative_to(d) for d in self._allowed_dirs
-        )
-
     @property
     def spec(self) -> ToolSpec:
         return ToolSpec(
@@ -279,23 +271,11 @@ class ApplyPatchTool(BaseTool):
         if not path.is_absolute() and self._allowed_dirs:
             path = self._allowed_dirs[0] / path
 
-        # Block sensitive files
-        from alp.security.file_policy import is_sensitive_file
-
-        if is_sensitive_file(path):
-            return ToolResult(
-                tool_name="apply_patch",
-                content=f"Access denied: {target} is a sensitive file.",
-                success=False,
-            )
-
+        # Secrets, anything inside .git, and paths outside the allow-list.
+        denied = write_path_error(path, target, self._allowed_dirs)
+        if denied:
+            return ToolResult(tool_name="apply_patch", content=denied, success=False)
         path = path.resolve()
-        if not self._is_path_allowed(path):
-            return ToolResult(
-                tool_name="apply_patch",
-                content=f"Access denied: {target} is outside allowed directories.",
-                success=False,
-            )
 
         # Check file exists
         file_existed = path.exists()

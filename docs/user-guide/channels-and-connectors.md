@@ -31,7 +31,7 @@ offers no operator sessions, connect channels on the server itself.
    - You need a public URL — use [ngrok](https://ngrok.com/) to tunnel to your local server: `ngrok http 9001`
    - Register the webhook URL with SendBlue:
    ```bash
-   curl -X PUT https://api.sendblue.co/api/account/webhooks \
+   curl -X PUT https://api.sendblue.com/api/account/webhooks \
      -H "sb-api-key-id: YOUR_KEY" \
      -H "sb-api-secret-key: YOUR_SECRET" \
      -H "Content-Type: application/json" \
@@ -1060,6 +1060,11 @@ Google, Outlook, Spotify and Strava open a browser sign-in. The first time, ALP 
 client ID and client secret of the OAuth app you created. `alp connect` exits with status `1` when
 the service refuses the credentials and `2` when an option is missing or doesn't apply to
 that source, so scripts can tell what went wrong.
+
+While you sign in, `alp connect` listens on port `8789` for the browser to come back to
+`/callback`. It accepts only the request that carries the one-time `state` of this sign-in;
+any other request on that port gets `400` and changes nothing. It gives up after five
+minutes and exits with status `1`; run the command again to retry.
 
 ### When a source asks you to reconnect
 

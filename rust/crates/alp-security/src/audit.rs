@@ -44,11 +44,12 @@ impl AuditLogger {
         let findings_json = serde_json::to_string(&event.findings).unwrap_or_default();
         let prev_hash = self.tail_hash();
 
+        let event_type = event_type_label(event.event_type);
         let hash_input = format!(
-            "{}|{}|{:?}|{}|{}|{}",
+            "{}|{}|{}|{}|{}|{}",
             prev_hash,
             event.timestamp,
-            event.event_type,
+            event_type,
             findings_json,
             event.content_preview,
             event.action_taken
@@ -63,7 +64,7 @@ impl AuditLogger {
                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 rusqlite::params![
                     event.timestamp,
-                    format!("{:?}", event.event_type),
+                    event_type,
                     findings_json,
                     event.content_preview,
                     event.action_taken,
@@ -197,8 +198,14 @@ impl AuditLogger {
 
         let mut events = Vec::new();
         for row_result in rows {
-            let (ts, _etype, findings_json, preview, action) =
+            let (ts, label, findings_json, preview, action) =
                 row_result.map_err(|e| ALPError::Io(std::io::Error::other(e.to_string())))?;
+            let event_type = parse_event_type_label(&label).ok_or_else(|| {
+                ALPError::Io(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("unknown event_type '{label}' in security_events"),
+                ))
+            })?;
 
             let findings: Vec<ScanFinding> = findings_json
                 .as_deref()
@@ -206,7 +213,7 @@ impl AuditLogger {
                 .unwrap_or_default();
 
             events.push(SecurityEvent {
-                event_type: SecurityEventType::SecretDetected,
+                event_type,
                 timestamp: ts,
                 findings,
                 content_preview: preview.unwrap_or_default(),
@@ -216,6 +223,28 @@ impl AuditLogger {
 
         Ok(events)
     }
+}
+
+/// The `event_type` text stored for each event and hashed into the chain.
+/// Existing chains verify only while these strings stay the same.
+fn event_type_label(event_type: SecurityEventType) -> &'static str {
+    match event_type {
+        SecurityEventType::SecretDetected => "SecretDetected",
+        SecurityEventType::PiiDetected => "PiiDetected",
+        SecurityEventType::SensitiveFileBlocked => "SensitiveFileBlocked",
+        SecurityEventType::ToolBlocked => "ToolBlocked",
+    }
+}
+
+fn parse_event_type_label(label: &str) -> Option<SecurityEventType> {
+    [
+        SecurityEventType::SecretDetected,
+        SecurityEventType::PiiDetected,
+        SecurityEventType::SensitiveFileBlocked,
+        SecurityEventType::ToolBlocked,
+    ]
+    .into_iter()
+    .find(|&event_type| event_type_label(event_type) == label)
 }
 
 fn hex_sha256(input: &str) -> String {
@@ -283,5 +312,69 @@ mod tests {
         assert_eq!(logger.count(), 5);
         let (valid, _) = logger.verify_chain().unwrap();
         assert!(valid);
+    }
+
+    const ALL_EVENT_TYPES: [SecurityEventType; 4] = [
+        SecurityEventType::SecretDetected,
+        SecurityEventType::PiiDetected,
+        SecurityEventType::SensitiveFileBlocked,
+        SecurityEventType::ToolBlocked,
+    ];
+
+    #[test]
+    fn test_query_returns_the_stored_event_type() {
+        // query used to label every event SecretDetected.
+        let logger = AuditLogger::new(Path::new(":memory:")).unwrap();
+        for (i, event_type) in ALL_EVENT_TYPES.into_iter().enumerate() {
+            logger
+                .log(&SecurityEvent {
+                    event_type,
+                    timestamp: 1000.0 + i as f64,
+                    findings: vec![],
+                    content_preview: format!("event {i}"),
+                    action_taken: "block".into(),
+                })
+                .unwrap();
+        }
+
+        let events = logger.query(None, None, 10).unwrap();
+        let mut types: Vec<SecurityEventType> = events.iter().map(|e| e.event_type).collect();
+        types.reverse(); // newest first
+        assert_eq!(types, ALL_EVENT_TYPES);
+
+        let blocked = logger.query(Some("ToolBlocked"), None, 10).unwrap();
+        assert_eq!(blocked.len(), 1);
+        assert_eq!(blocked[0].event_type, SecurityEventType::ToolBlocked);
+        assert_eq!(blocked[0].content_preview, "event 3");
+        assert!(logger.verify_chain().unwrap().0);
+    }
+
+    #[test]
+    fn test_event_type_labels_keep_the_hashed_format() {
+        // Rows written before the labels were spelled out stored the Debug
+        // name, and their hashes cover it.
+        for event_type in ALL_EVENT_TYPES {
+            let label = event_type_label(event_type);
+            assert_eq!(label, format!("{event_type:?}"));
+            assert_eq!(parse_event_type_label(label), Some(event_type));
+        }
+        assert_eq!(parse_event_type_label("secret_detected"), None);
+    }
+
+    #[test]
+    fn test_query_rejects_an_unknown_event_type() {
+        let logger = AuditLogger::new(Path::new(":memory:")).unwrap();
+        logger
+            .conn
+            .execute(
+                "INSERT INTO security_events (timestamp, event_type) VALUES (1.0, 'Bogus')",
+                [],
+            )
+            .unwrap();
+        let err = logger.query(None, None, 10).unwrap_err();
+        assert!(
+            err.to_string().contains("unknown event_type 'Bogus'"),
+            "{err}"
+        );
     }
 }

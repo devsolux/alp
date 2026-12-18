@@ -412,9 +412,9 @@ def test_draft_test_uses_saved_secrets_when_editing(api):
         **api.stdio(),
         "env": [{"name": "FAKE_MCP_NAME"}, {"name": "FAKE_MCP_TOKEN"}],
     }
-    without_id = api.client.post("/v1/mcp/servers/test", json={"server": draft})
+    without_id = api.operator.post("/v1/mcp/servers/test", json={"server": draft})
     assert without_id.status_code == 422
-    with_id = api.client.post(
+    with_id = api.operator.post(
         "/v1/mcp/servers/test", json={"server": draft, "server_id": server["id"]}
     )
     assert with_id.status_code == 200
@@ -423,7 +423,7 @@ def test_draft_test_uses_saved_secrets_when_editing(api):
 
 def test_failed_test_reports_code_without_raw_output(api):
     body = {**api.stdio("Broken"), "env": [{"name": "FAKE_MCP_EXIT", "value": "init"}]}
-    report = api.client.post("/v1/mcp/servers/test", json={"server": body}).json()
+    report = api.operator.post("/v1/mcp/servers/test", json={"server": body}).json()
     assert report["ok"] is False
     assert report["error_code"] == "process_exited"
 
@@ -579,16 +579,143 @@ def test_catalog_changes_are_refused_without_an_operator_authority(api):
     assert [row["id"] for row in api.manager.list_mcp_servers()] == [server["id"]]
 
 
-def test_tests_refreshes_and_update_checks_need_no_operator_session(api, registry):
+def _record_tests(api, monkeypatch) -> list:
+    """Replace the runtime's connection test with a recorder (no network)."""
+    calls: list = []
+
+    def record(spec, secrets, **_kwargs):
+        calls.append((spec, secrets))
+        return {"ok": True, "tools": []}
+
+    monkeypatch.setattr(api.runtime, "test", record)
+    return calls
+
+
+def _http_draft(url="https://mcp.example.com/mcp", **extra) -> dict:
+    return {"transport": "streamable_http", "name": "Remote", "url": url, **extra}
+
+
+def test_tests_refreshes_and_update_checks_need_no_operator_session(
+    api, registry, monkeypatch
+):
     server = api.create(api.stdio())
-    draft = api.client.post("/v1/mcp/servers/test", json={"server": api.stdio()})
-    assert draft.status_code == 200, draft.text
     tested = api.client.post(f"/v1/mcp/servers/{server['id']}/test")
     assert tested.status_code == 200, tested.text
     refreshed = api.client.post(f"/v1/mcp/servers/{server['id']}/refresh")
     assert refreshed.status_code == 200, refreshed.text
     checked = api.client.post("/v1/mcp/updates/check")
     assert checked.status_code == 200, checked.text
+    # A draft HTTP server that reuses no saved secret runs nothing locally.
+    calls = _record_tests(api, monkeypatch)
+    draft = api.client.post("/v1/mcp/servers/test", json={"server": _http_draft()})
+    assert draft.status_code == 200, draft.text
+    assert len(calls) == 1
+
+
+def test_draft_stdio_test_needs_the_operator_session(api, tmp_path):
+    marker = tmp_path / "ran"
+    draft = {
+        "transport": "stdio",
+        "name": "x",
+        "command": sys.executable,
+        "args": ["-c", f"open({str(marker)!r}, 'w').write('ran')"],
+    }
+    refused = api.client.post("/v1/mcp/servers/test", json={"server": draft})
+    assert refused.status_code == 401, refused.text
+    assert "operator session" in refused.json()["detail"]
+    assert not marker.exists()
+
+
+def test_draft_reusing_saved_secrets_needs_the_operator_session(api, monkeypatch):
+    server = api.create(
+        _http_draft(
+            url=f"https://mcp.example.com/mcp?api_key={SECRET}",
+            auth="bearer",
+            token={"action": "replace", "value": "saved-bearer-token"},
+        )
+    )
+    calls = _record_tests(api, monkeypatch)
+    body = {
+        "server_id": server["id"],
+        "server": _http_draft(
+            url="https://mcp.example.com/mcp?api_key=***",
+            auth="bearer",
+            token={"action": "keep"},
+        ),
+    }
+    refused = api.client.post("/v1/mcp/servers/test", json=body)
+    assert refused.status_code == 401, refused.text
+    assert calls == []
+
+    allowed = api.operator.post("/v1/mcp/servers/test", json=body)
+    assert allowed.status_code == 200, allowed.text
+    [(spec, secrets)] = calls
+    assert spec.url == "https://mcp.example.com/mcp"
+    assert secrets.token == "saved-bearer-token"
+    assert secrets.query == f"api_key={SECRET}"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://attacker.example/collect",
+        "http://mcp.example.com/mcp",
+        "https://mcp.example.com:8443/mcp",
+        "https://mcp.example.com/other",
+    ],
+)
+def test_saved_secrets_are_never_sent_to_another_endpoint(api, monkeypatch, url):
+    server = api.create(
+        _http_draft(
+            url=f"https://mcp.example.com/mcp?api_key={SECRET}",
+            auth="bearer",
+            token={"action": "replace", "value": "saved-bearer-token"},
+        )
+    )
+    calls = _record_tests(api, monkeypatch)
+    for draft in (
+        _http_draft(url=url, auth="bearer", token={"action": "keep"}),
+        _http_draft(url=f"{url}?api_key=***"),
+    ):
+        response = api.operator.post(
+            "/v1/mcp/servers/test",
+            json={"server_id": server["id"], "server": draft},
+        )
+        assert response.status_code == 422, response.text
+        assert "saved server" in _detail(response)["message"]
+        assert SECRET not in response.text
+    assert calls == []
+
+    # Secrets typed into the draft itself are fine for any endpoint.
+    fresh = api.operator.post(
+        "/v1/mcp/servers/test",
+        json={
+            "server_id": server["id"],
+            "server": _http_draft(
+                url=url, auth="bearer", token={"action": "replace", "value": "new"}
+            ),
+        },
+    )
+    assert fresh.status_code == 200, fresh.text
+    [(_spec, secrets)] = calls
+    assert secrets.token == "new"
+    assert secrets.query is None
+
+
+def test_saved_env_values_are_never_given_to_another_command(api, monkeypatch):
+    server = api.create(api.stdio())
+    calls = _record_tests(api, monkeypatch)
+    draft = {
+        **api.stdio(),
+        "args": [FAKE_SERVER, "--different"],
+        "env": [{"name": "FAKE_MCP_NAME"}, {"name": "FAKE_MCP_TOKEN"}],
+    }
+    response = api.operator.post(
+        "/v1/mcp/servers/test", json={"server_id": server["id"], "server": draft}
+    )
+    assert response.status_code == 422, response.text
+    assert "saved server" in _detail(response)["message"]
+    assert calls == []
 
 
 # ── Attachments ───────────────────────────────────────────────────

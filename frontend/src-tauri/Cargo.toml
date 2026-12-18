@@ -32,6 +32,11 @@ keyring = "4"
 # OS randomness for the operator bootstrap credential handed to `alp serve`.
 # `std::random` is still unstable; tauri and uuid already build getrandom.
 getrandom = "0.4"
+# HMAC-SHA256 for the ownership proof: the `alp serve` on the ALP port must
+# answer a fresh nonce with HMAC(operator credential, nonce) before the app
+# reports it ready or hands it a credential. Both are already in the tree.
+hmac = "0.13"
+sha2 = "0.11"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Native overlay panel (NSPanel + WKWebView). Only the bindings it uses are
@@ -63,7 +68,9 @@ objc2-web-kit = { version = "0.3", default-features = false, features = [
   "block2",
   "objc2-app-kit",
   "objc2-core-foundation",
+  "WKFrameInfo",
   "WKNavigation",
+  "WKNavigationAction",
   "WKNavigationDelegate",
   "WKScriptMessage",
   "WKScriptMessageHandler",
@@ -72,6 +79,8 @@ objc2-web-kit = { version = "0.3", default-features = false, features = [
   "WKWebViewConfiguration",
 ] }
 dispatch2 = "0.3"
+# Names the decision-handler block of the overlay's navigation policy.
+block2 = "0.6"
 
 [features]
 default = ["custom-protocol"]

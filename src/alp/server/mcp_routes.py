@@ -12,7 +12,10 @@ Changes that alter what an agent can run also need the operator session
 or off, deleting or updating a catalog server (an edit reaches every agent the
 server is granted to), and granting, changing or revoking an attachment.
 Connection tests, refreshes and the update check stay on the API key: they
-save no settings.
+save no settings. Two kinds of connection test do need the operator session:
+a draft stdio server (the test starts its command) and a draft that names a
+saved ``server_id`` to reuse that server's secrets. Saved secrets are only
+reused for the saved command, or the saved URL's scheme, host, port and path.
 
 Secrets are write-only: responses say whether a token or an environment
 variable is set, never its value. Inputs use ``keep`` / ``replace`` /
@@ -347,6 +350,37 @@ def _secrets_from_input(
     return ServerSecrets(token=saved.token, query=query)
 
 
+def _same_target(draft: ServerSpec, saved: ServerSpec) -> bool:
+    """True when *draft* starts the command, or reaches the endpoint, *saved* does.
+
+    A draft test may reuse a saved server's secrets only for that server:
+    otherwise a saved bearer token or env value could be sent to any URL or
+    command the request names. URLs compare as httpx (the transport) parses
+    them; the query string is not compared (it carries secrets, not the
+    destination).
+    """
+    if draft.transport != saved.transport:
+        return False
+    if draft.transport == "stdio":
+        return (draft.command, draft.args, draft.cwd) == (
+            saved.command,
+            saved.args,
+            saved.cwd,
+        )
+    import httpx
+
+    try:
+        new, old = httpx.URL(draft.url), httpx.URL(saved.url)
+    except httpx.InvalidURL:
+        return False
+    return (new.scheme, new.host, new.port, new.path) == (
+        old.scheme,
+        old.host,
+        old.port,
+        old.path,
+    )
+
+
 def _check_policy(runtime: McpRuntime, spec: ServerSpec) -> dict[str, str] | None:
     try:
         runtime.policy.check_spec(spec)
@@ -581,18 +615,35 @@ def create_mcp_router() -> APIRouter:
 
     @router.post("/servers/test")
     def test_draft(body: DraftTest, request: Request):
+        # Testing a stdio draft runs its command, and a server_id hands the
+        # draft a saved server's secrets: both need the operator, as saving
+        # the same draft would.
+        if isinstance(body.server, StdioServerInput) or body.server_id:
+            require_operator(request)
         runtime = _runtime(request)
         try:
             runtime.policy.require_management()
             spec = _spec_from_input(body.server)
             saved = None
+            elsewhere = False
             if body.server_id:
                 manager = _manager(request)
                 row = manager.get_mcp_server(body.server_id)
                 if row is None:
                     raise _server_not_found()
-                saved = _secret_store(runtime).get(row.get("secret_ref"))
-            secrets = _secrets_from_input(body.server, saved)
+                elsewhere = not _same_target(spec, runtime.spec_for_row(row))
+                if not elsewhere:
+                    saved = _secret_store(runtime).get(row.get("secret_ref"))
+            try:
+                secrets = _secrets_from_input(body.server, saved)
+            except ServerSpecError as exc:
+                if elsewhere:
+                    raise ServerSpecError(
+                        exc.field,
+                        f"{exc.message} (saved secrets are only reused for the "
+                        "saved server's command or URL)",
+                    ) from None
+                raise
             runtime.policy.check_spec(spec)
         except Exception as exc:
             raise _map_error(exc) from None

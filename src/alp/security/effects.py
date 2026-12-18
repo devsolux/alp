@@ -56,6 +56,13 @@ BUILTIN_EFFECTS: dict[str, Effect] = {
     "code_interpreter_docker": Effect.PRIVILEGED,
     "docker_shell_exec": Effect.PRIVILEGED,
     "db_query": Effect.PRIVILEGED,
+    # git runs in a directory the model picks, and a repository's config can
+    # name programs for git to run. The tools switch those off and refuse a
+    # repository that configures filters, diff or signing programs, but the
+    # operator still approves running git there.
+    "git_diff": Effect.PRIVILEGED,
+    "git_log": Effect.PRIVILEGED,
+    "git_status": Effect.PRIVILEGED,
     # Changes to ALP itself.
     "record_decision": Effect.ADMIN,
     "skill_manage": Effect.ADMIN,

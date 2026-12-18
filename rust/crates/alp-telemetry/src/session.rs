@@ -1,6 +1,7 @@
 //! Ring-buffer backed telemetry session for high-frequency power/energy sampling.
 
 use parking_lot::RwLock;
+use std::num::NonZeroUsize;
 
 /// Single telemetry sample with nanosecond timestamp.
 #[derive(Debug, Clone, Default)]
@@ -24,13 +25,15 @@ pub struct RingBuffer<T> {
 }
 
 impl<T: Clone> RingBuffer<T> {
-    pub fn new(capacity: usize) -> Self {
-        assert!(capacity > 0, "RingBuffer capacity must be > 0");
+    /// A buffer that holds the latest `capacity` items. The capacity is never
+    /// zero, so `push` always has a slot to write.
+    pub fn new(capacity: NonZeroUsize) -> Self {
+        let cap = capacity.get();
         Self {
-            data: Vec::from_fn(capacity, |_| None),
+            data: Vec::from_fn(cap, |_| None),
             head: 0,
             len: 0,
-            cap: capacity,
+            cap,
         }
     }
 
@@ -88,7 +91,7 @@ pub struct TelemetrySessionCore {
 }
 
 impl TelemetrySessionCore {
-    pub fn new(capacity: usize, sampling_interval_ms: u64) -> Self {
+    pub fn new(capacity: NonZeroUsize, sampling_interval_ms: u64) -> Self {
         Self {
             buffer: RwLock::new(RingBuffer::new(capacity)),
             sampling_interval_ms,
@@ -176,11 +179,15 @@ impl TelemetrySessionCore {
 mod tests {
     use super::*;
 
+    fn cap(n: usize) -> NonZeroUsize {
+        NonZeroUsize::new(n).unwrap()
+    }
+
     // ---- RingBuffer tests ----
 
     #[test]
     fn ring_buffer_basic_push_and_len() {
-        let mut rb: RingBuffer<i32> = RingBuffer::new(4);
+        let mut rb: RingBuffer<i32> = RingBuffer::new(cap(4));
         assert!(rb.is_empty());
         assert_eq!(rb.len(), 0);
 
@@ -193,7 +200,7 @@ mod tests {
 
     #[test]
     fn ring_buffer_ordered_no_wrap() {
-        let mut rb: RingBuffer<i32> = RingBuffer::new(5);
+        let mut rb: RingBuffer<i32> = RingBuffer::new(cap(5));
         for i in 0..3 {
             rb.push(i);
         }
@@ -203,7 +210,7 @@ mod tests {
 
     #[test]
     fn ring_buffer_wrap_around() {
-        let mut rb: RingBuffer<i32> = RingBuffer::new(3);
+        let mut rb: RingBuffer<i32> = RingBuffer::new(cap(3));
         rb.push(1);
         rb.push(2);
         rb.push(3);
@@ -217,7 +224,7 @@ mod tests {
 
     #[test]
     fn ring_buffer_clear() {
-        let mut rb: RingBuffer<i32> = RingBuffer::new(3);
+        let mut rb: RingBuffer<i32> = RingBuffer::new(cap(3));
         rb.push(10);
         rb.push(20);
         rb.clear();
@@ -228,7 +235,7 @@ mod tests {
 
     #[test]
     fn ring_buffer_single_capacity() {
-        let mut rb: RingBuffer<i32> = RingBuffer::new(1);
+        let mut rb: RingBuffer<i32> = RingBuffer::new(cap(1));
         rb.push(42);
         assert_eq!(rb.len(), 1);
         rb.push(99);
@@ -238,14 +245,22 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "capacity must be > 0")]
-    fn ring_buffer_zero_capacity_panics() {
-        let _rb: RingBuffer<i32> = RingBuffer::new(0);
+    fn ring_buffer_minimum_capacity_keeps_the_latest_item() {
+        // Capacity 0 used to panic in `new`; `NonZeroUsize` rules it out, and
+        // the smallest capacity left still works.
+        let mut rb: RingBuffer<i32> = RingBuffer::new(NonZeroUsize::MIN);
+        rb.push(1);
+        rb.push(2);
+        assert_eq!(rb.as_ordered(), vec![&2]);
+        let session = TelemetrySessionCore::new(NonZeroUsize::MIN, 10);
+        session.add_sample(make_sample(1, 1.0, 1.0));
+        session.add_sample(make_sample(2, 2.0, 2.0));
+        assert_eq!(session.len(), 1);
     }
 
     #[test]
     fn ring_buffer_exact_fill() {
-        let mut rb: RingBuffer<i32> = RingBuffer::new(4);
+        let mut rb: RingBuffer<i32> = RingBuffer::new(cap(4));
         for i in 0..4 {
             rb.push(i);
         }
@@ -267,7 +282,7 @@ mod tests {
 
     #[test]
     fn session_add_and_len() {
-        let session = TelemetrySessionCore::new(100, 10);
+        let session = TelemetrySessionCore::new(cap(100), 10);
         assert_eq!(session.len(), 0);
         assert!(session.is_empty());
 
@@ -279,7 +294,7 @@ mod tests {
 
     #[test]
     fn session_window_returns_correct_range() {
-        let session = TelemetrySessionCore::new(100, 10);
+        let session = TelemetrySessionCore::new(cap(100), 10);
         for i in 0..10 {
             session.add_sample(make_sample(i * 1_000_000, 100.0, 50.0));
         }
@@ -293,7 +308,7 @@ mod tests {
     #[test]
     fn session_window_inverted_range_is_empty() {
         // start > end used to slice `ordered[lo..hi]` with lo > hi and panic.
-        let session = TelemetrySessionCore::new(100, 10);
+        let session = TelemetrySessionCore::new(cap(100), 10);
         for ts in [10, 20, 30] {
             session.add_sample(make_sample(ts, 100.0, 50.0));
         }
@@ -304,7 +319,7 @@ mod tests {
 
     #[test]
     fn session_window_keeps_every_sample_at_the_edges() {
-        let session = TelemetrySessionCore::new(100, 10);
+        let session = TelemetrySessionCore::new(cap(100), 10);
         for ts in [10, 20, 20, 20, 20, 30, 30, 30, 40] {
             session.add_sample(make_sample(ts, 100.0, 50.0));
         }
@@ -319,7 +334,7 @@ mod tests {
 
     #[test]
     fn session_energy_delta_out_of_order_samples_do_not_underflow() {
-        let session = TelemetrySessionCore::new(100, 10);
+        let session = TelemetrySessionCore::new(cap(100), 10);
         for ts in [1_000_000_000, 3_000_000_000, 2_000_000_000] {
             session.add_sample(make_sample(ts, 100.0, 50.0));
         }
@@ -329,14 +344,14 @@ mod tests {
 
     #[test]
     fn session_window_empty() {
-        let session = TelemetrySessionCore::new(100, 10);
+        let session = TelemetrySessionCore::new(cap(100), 10);
         let win = session.window(0, 1_000_000);
         assert!(win.is_empty());
     }
 
     #[test]
     fn session_window_no_match() {
-        let session = TelemetrySessionCore::new(100, 10);
+        let session = TelemetrySessionCore::new(cap(100), 10);
         session.add_sample(make_sample(1_000_000, 100.0, 50.0));
         session.add_sample(make_sample(2_000_000, 100.0, 50.0));
 
@@ -346,7 +361,7 @@ mod tests {
 
     #[test]
     fn session_energy_delta_trapezoidal() {
-        let session = TelemetrySessionCore::new(100, 10);
+        let session = TelemetrySessionCore::new(cap(100), 10);
         // 100W GPU, 50W CPU constant for 1 second (two samples 1s apart)
         session.add_sample(make_sample(0, 100.0, 50.0));
         session.add_sample(make_sample(1_000_000_000, 100.0, 50.0)); // 1s later
@@ -358,7 +373,7 @@ mod tests {
 
     #[test]
     fn session_energy_delta_linear_ramp() {
-        let session = TelemetrySessionCore::new(100, 10);
+        let session = TelemetrySessionCore::new(cap(100), 10);
         // GPU ramps from 0W to 200W over 1 second -> trapezoidal area = 100 J
         session.add_sample(make_sample(0, 0.0, 0.0));
         session.add_sample(make_sample(1_000_000_000, 200.0, 100.0));
@@ -370,7 +385,7 @@ mod tests {
 
     #[test]
     fn session_energy_delta_single_sample() {
-        let session = TelemetrySessionCore::new(100, 10);
+        let session = TelemetrySessionCore::new(cap(100), 10);
         session.add_sample(make_sample(0, 100.0, 50.0));
 
         let (gpu_j, cpu_j) = session.compute_energy_delta(0, 0);
@@ -380,7 +395,7 @@ mod tests {
 
     #[test]
     fn session_avg_power() {
-        let session = TelemetrySessionCore::new(100, 10);
+        let session = TelemetrySessionCore::new(cap(100), 10);
         session.add_sample(make_sample(0, 100.0, 50.0));
         session.add_sample(make_sample(1_000_000, 200.0, 100.0));
         session.add_sample(make_sample(2_000_000, 150.0, 75.0));
@@ -392,7 +407,7 @@ mod tests {
 
     #[test]
     fn session_avg_power_empty() {
-        let session = TelemetrySessionCore::new(100, 10);
+        let session = TelemetrySessionCore::new(cap(100), 10);
         let (gpu_avg, cpu_avg) = session.compute_avg_power(0, 1_000_000);
         assert_eq!(gpu_avg, 0.0);
         assert_eq!(cpu_avg, 0.0);
@@ -400,7 +415,7 @@ mod tests {
 
     #[test]
     fn session_clear() {
-        let session = TelemetrySessionCore::new(100, 10);
+        let session = TelemetrySessionCore::new(cap(100), 10);
         session.add_sample(make_sample(0, 100.0, 50.0));
         session.clear();
         assert!(session.is_empty());
@@ -409,7 +424,7 @@ mod tests {
 
     #[test]
     fn session_ring_buffer_overflow() {
-        let session = TelemetrySessionCore::new(3, 10);
+        let session = TelemetrySessionCore::new(cap(3), 10);
         for i in 0..5 {
             session.add_sample(make_sample(i * 1_000_000, 100.0, 50.0));
         }
@@ -423,7 +438,7 @@ mod tests {
 
     #[test]
     fn session_sampling_interval() {
-        let session = TelemetrySessionCore::new(100, 42);
+        let session = TelemetrySessionCore::new(cap(100), 42);
         assert_eq!(session.sampling_interval_ms(), 42);
     }
 }

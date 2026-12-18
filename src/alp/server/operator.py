@@ -15,6 +15,12 @@ exchanged for a distinct bootstrap credential:
 URL) for a session token. Clients send it in the ``X-ALP-Operator`` header.
 The model never sees either value.
 
+Before the launcher hands the credential to anyone, it checks that the server
+on its port is the child it started: ``GET /health/operator-proof?nonce=<hex>``
+answers ``HMAC-SHA256(credential, PROOF_CONTEXT + nonce)``, which only a
+holder of the credential can compute. Another program that took the port
+first cannot answer, and the answer never reveals the credential.
+
 *Local mode* is derived from the server's own bind address, set by its
 configuration or command line, never from a request: a loopback client
 address, ``X-Forwarded-For`` or a reverse proxy on loopback do not make a
@@ -25,8 +31,10 @@ only in local mode, and only to runs that an operator session started.
 from __future__ import annotations
 
 import hashlib
+import hmac
 import logging
 import os
+import re
 import secrets
 import threading
 import time
@@ -40,9 +48,18 @@ OPERATOR_HEADER = "X-ALP-Operator"
 OPERATOR_TOKEN_ENV = "ALP_OPERATOR_TOKEN"
 TOKEN_FILE_NAME = "operator-token"
 DEFAULT_SESSION_TTL = 8 * 3600.0
-_MAX_FAILURES = 10
+# Wrong credentials are counted per window only to warn the owner. They never
+# lock the right credential out: anyone who can reach the route could then
+# keep the operator from signing in, and online guessing is no threat to a
+# credential of 24+ random characters (the server and the desktop app make
+# 256-bit ones).
+_FAILURE_WARNING_THRESHOLD = 10
 _FAILURE_WINDOW = 60.0
 _MIN_BOOTSTRAP_LENGTH = 24
+OWNERSHIP_PROOF_PATH = "/health/operator-proof"
+PROOF_CONTEXT = b"alp-operator-proof\n"
+# A launcher's challenge: 32 random bytes as lowercase hex.
+_PROOF_NONCE = re.compile(r"[0-9a-f]{64}")
 
 
 def _digest(value: str) -> str:
@@ -77,6 +94,12 @@ class OperatorAuthority:
         clock: Any = time.time,
     ) -> None:
         self._bootstrap_digest = _digest(bootstrap) if bootstrap else ""
+        # Keyed once; only the HMAC state is kept, not the credential.
+        self._proof_mac = (
+            hmac.new(bootstrap.encode("utf-8"), digestmod=hashlib.sha256)
+            if bootstrap
+            else None
+        )
         self._operator_id = f"op_{self._bootstrap_digest[:12]}" if bootstrap else ""
         self._local = bool(local)
         self._control_tools = bool(control_tools)
@@ -84,7 +107,8 @@ class OperatorAuthority:
         self._token_path = token_path
         self._clock = clock
         self._sessions: dict[str, OperatorSession] = {}
-        self._failures: list[float] = []
+        self._failure_window_start = 0.0
+        self._failure_count = 0
         self._lock = threading.Lock()
 
     @classmethod
@@ -181,28 +205,58 @@ class OperatorAuthority:
         except OSError:
             logger.debug("Could not remove the operator token file", exc_info=True)
 
+    # ── Launcher ownership proof ─────────────────────────────────
+
+    def ownership_proof(self, nonce: str) -> str | None:
+        """Prove to the launcher that this server holds its credential.
+
+        Returns ``HMAC-SHA256(credential, PROOF_CONTEXT + nonce)`` as hex, or
+        ``None`` when there is no credential, the server is not in local mode
+        or *nonce* is not 64 lowercase hex characters. The launcher picks a
+        fresh random nonce per check, so a recorded answer is useless, and an
+        HMAC answer does not reveal its key.
+        """
+        if (
+            self._proof_mac is None
+            or not self._local
+            or not isinstance(nonce, str)
+            or not _PROOF_NONCE.fullmatch(nonce)
+        ):
+            return None
+        mac = self._proof_mac.copy()
+        mac.update(PROOF_CONTEXT + nonce.encode("ascii"))
+        return mac.hexdigest()
+
     # ── Sessions ─────────────────────────────────────────────────
 
-    def _throttled(self, now: float) -> bool:
-        self._failures = [t for t in self._failures if now - t < _FAILURE_WINDOW]
-        return len(self._failures) >= _MAX_FAILURES
+    def _record_failure(self, now: float) -> None:
+        """Count a wrong credential; warn once a window when they pile up."""
+        if now - self._failure_window_start >= _FAILURE_WINDOW:
+            self._failure_window_start = now
+            self._failure_count = 0
+        self._failure_count += 1
+        if self._failure_count == _FAILURE_WARNING_THRESHOLD:
+            logger.warning(
+                "%d wrong operator credentials within %d seconds; something "
+                "may be guessing the operator credential",
+                self._failure_count,
+                int(_FAILURE_WINDOW),
+            )
 
     def exchange(self, presented: str) -> tuple[str, OperatorSession] | None:
         """Exchange the bootstrap credential for a new session token.
 
-        Returns ``None`` for a wrong credential, and after repeated failures
-        until the failure window passes.
+        Returns ``None`` for a wrong credential. Other clients' wrong
+        credentials never stop the right one from working.
         """
         if not self.available or not isinstance(presented, str):
             return None
         now = self._clock()
         with self._lock:
-            if self._throttled(now):
-                return None
             if not secrets.compare_digest(
                 _digest(presented.strip()), self._bootstrap_digest
             ):
-                self._failures.append(now)
+                self._record_failure(now)
                 return None
             self._sessions = {
                 key: session
@@ -301,6 +355,8 @@ __all__ = [
     "DEFAULT_SESSION_TTL",
     "OPERATOR_HEADER",
     "OPERATOR_TOKEN_ENV",
+    "OWNERSHIP_PROOF_PATH",
+    "PROOF_CONTEXT",
     "OperatorAuthority",
     "OperatorSession",
     "TOKEN_FILE_NAME",

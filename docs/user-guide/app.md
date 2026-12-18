@@ -92,6 +92,34 @@ match the server the app started. If Settings points the app at another server, 
 port on this computer, the app doesn't sign in on its own. See
 [Approvals](approvals.md#the-operator-session).
 
+Any program on this computer could open port 8000 before ALP's server does, so an answer on
+that port proves nothing by itself. Before the app reports its server ready, and again before
+it gives the main window the credential or sends the server a cloud key, it sends a new random
+challenge to `/health/operator-proof`. Only a server that holds this run's credential can
+answer it, and the answer doesn't reveal the credential. When another program answers
+instead, the app sends it nothing and setup stops with *Another program answered on port
+8000*. The app starts its server on `127.0.0.1` only, whatever `[server] host` says.
+
+## Which ALP checkout the desktop app runs
+
+The desktop app runs `uv sync` and `alp serve` from an ALP checkout on this computer. It uses
+the first of:
+
+1. `ALP_ROOT`, when it is set. The app uses this folder as given.
+2. A checkout beside the app, or in a folder above it (an app built inside the checkout).
+3. `~/alp`, `~/ALP` (where the app clones ALP), `~/projects/alp`, `~/src/alp`,
+   `~/Developer/alp` and the other usual clone folders.
+4. `<folder>/alp` or `<folder>/<any folder>/ALP`, where `<folder>` is `~/Documents`,
+   `~/Desktop`, `~/Developer`, `~/projects`, `~/code` or a similar folder.
+
+Outside `ALP_ROOT`, a folder counts only when its `pyproject.toml` names the ALP project and,
+on macOS and Linux, you own the folder and that file and no other user can change them. On
+Linux, write access for your primary group (a private group on most distributions) still
+counts. The search above the app stops at a folder anyone can write to, such as `/tmp` above
+a running AppImage. When nothing counts, the app clones ALP into `~/ALP`; if that folder
+exists but fails these checks, setup says why. Remove write access for others
+(`chmod -R go-w <folder>`), or set `ALP_ROOT`.
+
 ## Models in Settings
 
 ALP uses every model source at the same time: Ollama, each OpenAI-compatible server it finds
@@ -198,6 +226,12 @@ Russian or Arabic, press the keys in the same positions as on an English layout.
 | Shift-Return | New line in the message |
 | Esc or ⌘. | Stop the answer that is being generated |
 | Esc | Close the model picker, a dialog or the floating sidebar |
+| ⇧⌘Space | Show or hide the quick-chat panel (desktop app on macOS) |
+
+The quick-chat panel floats above other apps. It shows answers as plain text with simple
+formatting. Only `https://` links are clickable, and they open in your default browser; other
+links show as text. The panel keeps its chat in `~/.alp/overlay-conversation.json`, and the
+main window adds it to your chats.
 
 ## Chats
 

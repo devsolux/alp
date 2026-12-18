@@ -7,6 +7,7 @@ import os
 import smtplib
 import threading
 from email.mime.text import MIMEText
+from email.utils import parseaddr
 from typing import Any
 
 from alp.channels._stubs import (
@@ -112,7 +113,12 @@ class EmailChannel(BaseChannel):
         conversation_id: str = "",
         metadata: dict[str, Any] | None = None,
     ) -> bool:
-        """Send an email via SMTP. ``channel`` is the recipient address."""
+        """Send an email via SMTP.
+
+        ``channel`` is the recipient address. ``conversation_id`` is the
+        ``Message-ID`` of the email this answers: it becomes the reply's
+        ``In-Reply-To`` and ``References``, so mail clients thread it.
+        """
         if not self._smtp_host or not self._username:
             logger.warning("Cannot send: email not configured")
             return False
@@ -125,8 +131,11 @@ class EmailChannel(BaseChannel):
                 "subject",
                 "Message from ALP",
             )
-            if conversation_id:
-                msg["In-Reply-To"] = conversation_id
+            # Unfold the header value: a line break would start a new header.
+            reply_to_id = " ".join(conversation_id.split())
+            if reply_to_id:
+                msg["In-Reply-To"] = reply_to_id
+                msg["References"] = reply_to_id
 
             if self._use_tls:
                 with smtplib.SMTP(self._smtp_host, self._smtp_port) as server:
@@ -197,12 +206,23 @@ class EmailChannel(BaseChannel):
                             errors="replace",
                         )
 
+                    # The reply goes to the From address and the session is
+                    # keyed by it; In-Reply-To is chosen by whoever wrote the
+                    # email, so it never decides either.
+                    sender = parseaddr(str(parsed.get("From", "")))[1]
+                    if not sender:
+                        logger.debug("Skipping an email without a From address")
+                        continue
+                    if sender.casefold() == self._username.casefold():
+                        # A reply ALP sent to its own address; answering it
+                        # would loop.
+                        continue
                     cm = ChannelMessage(
                         channel="email",
-                        sender=parsed.get("From", ""),
+                        sender=sender,
                         content=body,
-                        message_id=parsed.get("Message-ID", ""),
-                        conversation_id=parsed.get("In-Reply-To", ""),
+                        message_id=" ".join(str(parsed.get("Message-ID", "")).split()),
+                        conversation_id=sender,
                     )
                     for handler in self._handlers:
                         try:

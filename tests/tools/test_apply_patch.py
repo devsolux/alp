@@ -412,3 +412,37 @@ class TestApplyPatchTool:
         assert result.success is False
         assert "outside allowed directories" in result.content
         assert outside.read_text(encoding="utf-8") == "before\n"
+
+
+class TestGitMetadataIsNotPatchable:
+    @pytest.mark.parametrize("relative", [".git/config", ".GIT/hooks/pre-commit"])
+    def test_patch_into_git_is_refused(self, tmp_path, relative):
+        target = tmp_path / relative
+        target.parent.mkdir(parents=True)
+        target.write_text("[core]\n", encoding="utf-8")
+        patch = (
+            f"--- a/{relative}\n"
+            f"+++ b/{relative}\n"
+            "@@ -1 +1,2 @@\n"
+            " [core]\n"
+            "+\tfsmonitor = touch pwned\n"
+        )
+        tool = ApplyPatchTool(allowed_dirs=[str(tmp_path)])
+        result = tool.execute(patch=patch, path=str(target), backup=False)
+        assert result.success is False
+        assert ".git directory" in result.content
+        assert target.read_text(encoding="utf-8") == "[core]\n"
+
+    def test_header_path_into_git_is_refused(self, tmp_path):
+        (tmp_path / ".git").mkdir()
+        patch = (
+            "--- /dev/null\n"
+            "+++ b/.git/hooks/post-checkout\n"
+            "@@ -0,0 +1 @@\n"
+            "+touch pwned\n"
+        )
+        tool = ApplyPatchTool(allowed_dirs=[str(tmp_path)])
+        result = tool.execute(patch=patch, backup=False)
+        assert result.success is False
+        assert ".git directory" in result.content
+        assert not (tmp_path / ".git" / "hooks" / "post-checkout").exists()

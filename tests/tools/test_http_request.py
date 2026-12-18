@@ -5,6 +5,7 @@ from __future__ import annotations
 from unittest.mock import MagicMock, patch
 
 import httpx
+import pytest
 import respx
 
 from alp.tools.http_request import HttpRequestTool
@@ -379,3 +380,76 @@ class TestHttpRequestSecurityRegressions:
             )
         assert result.success is True
         assert final.calls.last.request.headers["authorization"] == "Bearer api-token"
+
+
+class TestSsrfGuardMatchesTheClient:
+    """The guard must judge the host httpx connects to (security regression).
+
+    These use the real ``check_ssrf`` (no patch) and a transport that only
+    records what would be sent, so nothing leaves the machine.
+    """
+
+    @staticmethod
+    def _record(monkeypatch, redirect_to: str = "") -> list[httpx.Request]:
+        sent: list[httpx.Request] = []
+
+        def handle(self, request):
+            sent.append(request)
+            if redirect_to and request.url.host == "93.184.216.34":
+                return httpx.Response(
+                    302, headers={"location": redirect_to}, request=request
+                )
+            return httpx.Response(200, text="INTERNAL-SECRET", request=request)
+
+        monkeypatch.setattr(httpx.HTTPTransport, "handle_request", handle)
+        return sent
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "http://8.8.8.8\\@127.0.0.1:8000/v1/approvals/pending",
+            "http://8.8.8.8\\@169.254.169.254/latest/meta-data/",
+            "http://8.8.8.8%5C@127.0.0.1:8000/v1/approvals/pending",
+            "http://user:pass@93.184.216.34/",
+            "http://[::ffff:127.0.0.1]:8000/",
+            "http://[0:0:0:0:0:ffff:7f00:1]/",
+        ],
+    )
+    def test_internal_host_is_never_contacted(self, monkeypatch, url):
+        sent = self._record(monkeypatch)
+        result = HttpRequestTool().execute(url=url, method="POST", body="{}")
+        assert result.success is False
+        assert "SSRF protection blocked" in result.content
+        assert "INTERNAL-SECRET" not in result.content
+        assert sent == []
+
+    @pytest.mark.parametrize(
+        "location",
+        [
+            "http://127.0.0.1:8000/v1/approvals/pending",
+            "http://8.8.8.8\\@127.0.0.1:8000/v1/approvals/pending",
+            "http://8.8.8.8%5C@127.0.0.1:8000/",
+            "http://[::ffff:127.0.0.1]:8000/",
+            "//169.254.169.254/latest/meta-data/",
+        ],
+    )
+    def test_redirect_to_loopback_is_blocked(self, monkeypatch, location):
+        sent = self._record(monkeypatch, redirect_to=location)
+        result = HttpRequestTool().execute(url="http://93.184.216.34/start")
+        assert result.success is False
+        assert "SSRF protection blocked redirect" in result.content
+        assert [str(request.url) for request in sent] == ["http://93.184.216.34/start"]
+
+    def test_the_checked_string_is_the_fetched_string(self, monkeypatch):
+        sent = self._record(monkeypatch)
+        checked: list[str] = []
+
+        def guard(url):
+            checked.append(url)
+            return None
+
+        monkeypatch.setattr("alp.tools.http_request.check_ssrf", guard)
+        result = HttpRequestTool().execute(url="HTTP://93.184.216.34/a b?q=1 2")
+        assert result.success is True
+        assert checked == ["http://93.184.216.34/a%20b?q=1%202"]
+        assert [str(request.url) for request in sent] == checked

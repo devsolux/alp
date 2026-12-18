@@ -142,7 +142,7 @@ def run_daemon(
         for msg in messages:
             last_rowid = msg["rowid"]
             text = msg["text"]
-            logger.info("Received: %s", text[:100])
+            logger.info("iMessage received (%d chars)", len(text))
 
             if handler is not None:
                 try:

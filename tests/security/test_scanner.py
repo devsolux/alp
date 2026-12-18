@@ -24,6 +24,19 @@ from alp.security.types import ThreatLevel
         "password = 'example-password' api_key='example-api-token'",
         "postgres://user:password@db.example/database",
         "-----BEGIN RSA PRIVATE KEY-----",
+        "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA7bq9SECRETBODY\n"
+        "-----END RSA PRIVATE KEY-----",
+        "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAE\n"
+        "-----END OPENSSH PRIVATE KEY-----\nafter",
+        "-----BEGIN EC PRIVATE KEY-----\nMHcCAQEEIAbcdefSECRETSECRET\n[truncated]",
+        "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\n"
+        "DEK-Info: AES-128-CBC,0123\n\nMIIEpQIBAAKCAQEASECRET\n"
+        "-----END RSA PRIVATE KEY-----",
+        "postgresql://admin:hunter2pass@db.internal:5432/prod "
+        "mongodb+srv://u:secretpw@cluster0.example.net/db rediss://:pw@cache:6380",
+        "PASSWORD = 'hunter2hunter2' Passwd: \"hunter2hunter2\"",
+        "alp_sk_" + "A" * 43 + " alp_op_" + "b-c_" * 11,
+        "AIzaSy" + "B" * 33 + " hf_" + "C" * 34,
         "email first.last+tag@example.com and first.last+tag@example.com",
         "🙂 user@example.com 001.002.003.004 8.8.8.8 192.168.1.1",
         "invalid 999.1.1.1 and version 1.2.3.4.5 and ١.٢.٣.٤",
@@ -341,3 +354,74 @@ class TestScanResult:
         text = 'password = "secret123" and key sk-abc123def456ghi789jkl012'
         result = scanner.scan(text)
         assert len(result.findings) >= 2
+
+
+class TestSecretRedactionGaps:
+    """Formats the scanner used to miss (security regression)."""
+
+    KEYS = [
+        "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA7bq9SECRETBODY\n"
+        "-----END RSA PRIVATE KEY-----",
+        "-----BEGIN OPENSSH PRIVATE KEY-----\n"
+        "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW\n"
+        "QyNTUxOQAAACBSECRETSECRETSECRETSECRETSECRET\n"
+        "-----END OPENSSH PRIVATE KEY-----",
+        "-----BEGIN EC PRIVATE KEY-----\nMHcCAQEEIAbcdefSECRET\n"
+        "-----END EC PRIVATE KEY-----",
+        "-----BEGIN ENCRYPTED PRIVATE KEY-----\nMIIFHDBOBgkqhkiG9w0BBQ0wSECRET\n"
+        "-----END ENCRYPTED PRIVATE KEY-----",
+        "-----BEGIN PRIVATE KEY-----\r\nMIIEvQIBADANBgkqSECRET\r\n"
+        "-----END PRIVATE KEY-----",
+    ]
+
+    @pytest.fixture(params=["default", "python"])
+    def scanner(self, request, monkeypatch):
+        if request.param == "python":
+            monkeypatch.setattr(scanner_module._rust_bridge, "RUST_AVAILABLE", False)
+        return SecretScanner()
+
+    @pytest.mark.parametrize("key", KEYS)
+    def test_whole_private_key_block_is_redacted(self, scanner, key):
+        redacted = scanner.redact(f"before\n{key}\nafter")
+        assert redacted == "before\n[REDACTED:private_key]\nafter"
+        assert "SECRET" not in redacted
+
+    def test_truncated_private_key_loses_its_body(self, scanner):
+        text = (
+            "-----BEGIN OPENSSH PRIVATE KEY-----\n"
+            "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAAB\n"
+            "QyNTUxOQAAACBSECRETSECRETSECRET\n[output truncated]"
+        )
+        assert scanner.redact(text) == "[REDACTED:private_key]\n[output truncated]"
+
+    def test_many_unterminated_headers_stay_fast(self, scanner):
+        import time
+
+        text = "-----BEGIN PRIVATE KEY-----" * 20_000
+        started = time.monotonic()
+        assert "BEGIN" not in scanner.redact(text)
+        assert time.monotonic() - started < 5
+
+    @pytest.mark.parametrize(
+        ("text", "name"),
+        [
+            (
+                "DATABASE_URL=postgresql://admin:hunter2@db.internal/prod",
+                "db_connection_string",
+            ),
+            ("mongodb+srv://u:hunter2@cluster0.example.net/db", "db_connection_string"),
+            ("rediss://:hunter2@cache.example.net:6380", "db_connection_string"),
+            ("amqps://u:hunter2@mq.example.net/vhost", "db_connection_string"),
+            ("PASSWORD = 'hunter2hunter2'", "password_assignment"),
+            ('Pwd: "hunter2hunter2"', "password_assignment"),
+            ("ALP_API_KEY=alp_sk_" + "hunter2" * 6, "alp_api_key"),
+            ("alp_op_" + "hunter2-" * 5, "alp_api_key"),
+            ("GEMINI_API_KEY=AIzaSy" + "hunter2" * 4 + "ABCDE", "google_api_key"),
+            ("HF_TOKEN=hf_" + "hunter2" * 5, "huggingface_token"),
+        ],
+    )
+    def test_credential_formats_are_redacted(self, scanner, text, name):
+        redacted = scanner.redact(text)
+        assert f"[REDACTED:{name}]" in redacted
+        assert "hunter2" not in redacted
+        assert any(f.pattern_name == name for f in scanner.scan(text).findings)

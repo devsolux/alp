@@ -45,7 +45,7 @@ impl PyWorkflowGraph {
         };
         self.inner
             .add_node(node)
-            .map_err(|e| PyErr::new::<pyo3::exceptions::PyValueError, _>(e))
+            .map_err(pyo3::exceptions::PyValueError::new_err)
     }
 
     fn add_edge(&mut self, source: &str, target: &str) -> PyResult<()> {
@@ -56,7 +56,7 @@ impl PyWorkflowGraph {
         };
         self.inner
             .add_edge(edge)
-            .map_err(|e| PyErr::new::<pyo3::exceptions::PyValueError, _>(e))
+            .map_err(pyo3::exceptions::PyValueError::new_err)
     }
 
     fn validate(&self) -> (bool, String) {
@@ -66,7 +66,7 @@ impl PyWorkflowGraph {
     fn topological_sort(&self) -> PyResult<Vec<String>> {
         self.inner
             .topological_sort()
-            .map_err(|e| PyErr::new::<pyo3::exceptions::PyValueError, _>(e))
+            .map_err(pyo3::exceptions::PyValueError::new_err)
     }
 
     fn execution_stages(&self) -> Vec<Vec<String>> {
@@ -121,7 +121,7 @@ impl PyWorkflowBuilder {
         })?;
         let graph = builder
             .build()
-            .map_err(|e| PyErr::new::<pyo3::exceptions::PyValueError, _>(e))?;
+            .map_err(pyo3::exceptions::PyValueError::new_err)?;
         Ok(PyWorkflowGraph { inner: graph })
     }
 }

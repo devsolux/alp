@@ -57,18 +57,26 @@ def _restore_sendblue_bindings(app: FastAPI) -> None:
 
                 from alp.channels.sendblue import SendBlueChannel
 
+                channel_config = getattr(
+                    getattr(app.state, "config", None), "channel", None
+                )
                 sb = SendBlueChannel(
                     api_key_id=api_key_id,
                     api_secret_key=api_secret_key,
                     from_number=from_number,
+                    webhook_secret=getattr(
+                        getattr(channel_config, "sendblue", None),
+                        "webhook_secret",
+                        "",
+                    ),
                 )
                 sb.connect()
                 app.state.sendblue_channel = sb
 
                 # Create ChannelBridge if none exists
                 bridge = getattr(app.state, "channel_bridge", None)
-                if bridge and hasattr(bridge, "_channels"):
-                    bridge._channels["sendblue"] = sb
+                if hasattr(bridge, "add_channel"):
+                    bridge.add_channel("sendblue", sb)
                 else:
                     from alp.server.channel_bridge import ChannelBridge
                     from alp.server.session_store import SessionStore
@@ -110,6 +118,7 @@ def _restore_sendblue_bindings(app: FastAPI) -> None:
                         channels={"sendblue": sb},
                         session_store=session_store,
                         bus=bus,
+                        channel_config=channel_config,
                         agent_manager=mgr,
                         deep_research_agent=dr_agent,
                     )

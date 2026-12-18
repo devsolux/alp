@@ -1067,8 +1067,10 @@ class TelegramChannelConfig:
     """Per-channel config for Telegram."""
 
     bot_token: str = ""
-    allowed_chat_ids: str = ""
     parse_mode: str = "Markdown"
+    # Platform sender IDs this channel answers; empty answers nobody and
+    # "*" answers anyone (see alp.channels.allowlist).
+    allowed_senders: list[str] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -1076,6 +1078,9 @@ class DiscordChannelConfig:
     """Per-channel config for Discord."""
 
     bot_token: str = ""
+    # Platform sender IDs this channel answers; empty answers nobody and
+    # "*" answers anyone (see alp.channels.allowlist).
+    allowed_senders: list[str] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -1084,6 +1089,9 @@ class SlackChannelConfig:
 
     bot_token: str = ""
     app_token: str = ""
+    # Platform sender IDs this channel answers; empty answers nobody and
+    # "*" answers anyone (see alp.channels.allowlist).
+    allowed_senders: list[str] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -1106,6 +1114,18 @@ class EmailChannelConfig:
     username: str = ""
     password: str = ""
     use_tls: bool = True
+    # Platform sender IDs this channel answers; empty answers nobody and
+    # "*" answers anyone (see alp.channels.allowlist).
+    allowed_senders: list[str] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class GmailChannelConfig:
+    """Per-channel config for the Gmail API channel."""
+
+    # Platform sender IDs this channel answers; empty answers nobody and
+    # "*" answers anyone (see alp.channels.allowlist).
+    allowed_senders: list[str] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -1114,6 +1134,9 @@ class WhatsAppChannelConfig:
 
     access_token: str = ""
     phone_number_id: str = ""
+    # Platform sender IDs this channel answers; empty answers nobody and
+    # "*" answers anyone (see alp.channels.allowlist).
+    allowed_senders: list[str] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -1188,6 +1211,9 @@ class BlueBubblesChannelConfig:
 
     url: str = ""
     password: str = ""
+    # Platform sender IDs this channel answers; empty answers nobody and
+    # "*" answers anyone (see alp.channels.allowlist).
+    allowed_senders: list[str] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -1197,6 +1223,42 @@ class WhatsAppBaileysChannelConfig:
     auth_dir: str = ""  # Defaults to ~/.alp/whatsapp_auth
     assistant_name: str = "ALP"
     assistant_has_own_number: bool = False
+    # Platform sender IDs this channel answers; empty answers nobody and
+    # "*" answers anyone (see alp.channels.allowlist).
+    allowed_senders: list[str] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class TwilioChannelConfig:
+    """Per-channel config for Twilio SMS (credentials come from TWILIO_* env)."""
+
+    # Platform sender IDs this channel answers; empty answers nobody and
+    # "*" answers anyone (see alp.channels.allowlist).
+    allowed_senders: list[str] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class SendBlueChannelConfig:
+    """Per-channel config for SendBlue (iMessage/SMS)."""
+
+    api_key_id: str = ""
+    api_secret_key: str = ""
+    from_number: str = ""
+    # Secret SendBlue sends with each webhook (sb-signing-secret header);
+    # /webhooks/sendblue refuses every request until it is set.
+    webhook_secret: str = ""
+    # Platform sender IDs this channel answers; empty answers nobody and
+    # "*" answers anyone (see alp.channels.allowlist).
+    allowed_senders: list[str] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class TwitterChannelConfig:
+    """Per-channel config for X (Twitter) mentions."""
+
+    # Platform sender IDs this channel answers; empty answers nobody and
+    # "*" answers anyone (see alp.channels.allowlist).
+    allowed_senders: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -1228,6 +1290,10 @@ class ChannelConfig:
     whatsapp_baileys: WhatsAppBaileysChannelConfig = field(
         default_factory=WhatsAppBaileysChannelConfig,
     )
+    gmail: GmailChannelConfig = field(default_factory=GmailChannelConfig)
+    twilio: TwilioChannelConfig = field(default_factory=TwilioChannelConfig)
+    sendblue: SendBlueChannelConfig = field(default_factory=SendBlueChannelConfig)
+    twitter: TwitterChannelConfig = field(default_factory=TwitterChannelConfig)
 
 
 @dataclass(slots=True)
@@ -2313,21 +2379,40 @@ active = ""
 enabled = false
 default_agent = "simple"
 
+# A channel that receives messages answers only the senders listed in its
+# allowed_senders: phone numbers in E.164 ("+15551234567"), email addresses
+# or the platform's user IDs. Empty (the default) answers nobody; ["*"]
+# answers anyone who can reach the channel.
+
 # [channel.telegram]
 # bot_token = ""  # Or set TELEGRAM_BOT_TOKEN env var
+# allowed_senders = []   # Telegram user IDs, e.g. ["123456789"]
 
 # [channel.discord]
 # bot_token = ""  # Or set DISCORD_BOT_TOKEN env var
+# allowed_senders = []   # Discord user IDs
 
 # [channel.slack]
 # bot_token = ""  # Or set SLACK_BOT_TOKEN env var
+# app_token = ""
+# allowed_senders = []   # Slack member IDs, e.g. ["U012AB3CD"]
 
 # [channel.webhook]
 # url = ""
 
+# [channel.email]
+# smtp_host = ""
+# imap_host = ""
+# username = ""
+# allowed_senders = []   # Email addresses, e.g. ["you@example.com"]
+
+# [channel.gmail]
+# allowed_senders = []   # Email addresses
+
 # [channel.whatsapp]
 # access_token = ""      # Or set WHATSAPP_ACCESS_TOKEN env var
 # phone_number_id = ""   # Or set WHATSAPP_PHONE_NUMBER_ID env var
+# allowed_senders = []   # Phone numbers, e.g. ["+15551234567"]
 
 # [channel.signal]
 # api_url = ""            # signal-cli REST API URL
@@ -2361,6 +2446,20 @@ default_agent = "simple"
 # [channel.bluebubbles]
 # url = ""                # Or set BLUEBUBBLES_URL env var
 # password = ""           # Or set BLUEBUBBLES_PASSWORD env var
+# allowed_senders = []    # Phone numbers or Apple ID email addresses
+
+# [channel.twilio]
+# allowed_senders = []    # Phone numbers (TWILIO_* env vars hold the account)
+
+# [channel.sendblue]
+# api_key_id = ""         # Or set SENDBLUE_API_KEY_ID env var
+# api_secret_key = ""     # Or set SENDBLUE_API_SECRET_KEY env var
+# from_number = ""        # Or set SENDBLUE_FROM_NUMBER env var
+# webhook_secret = ""     # Or set SENDBLUE_WEBHOOK_SECRET env var
+# allowed_senders = []    # Phone numbers or Apple ID email addresses
+
+# [channel.twitter]
+# allowed_senders = []    # X user IDs
 
 [security]
 enabled = true
@@ -2410,6 +2509,7 @@ ssrf_protection = true
 # auth_dir = ""               # Defaults to ~/.alp/whatsapp_auth
 # assistant_name = "ALP"
 # assistant_has_own_number = false
+# allowed_senders = []        # Phone numbers, e.g. ["+15551234567"]
 """
     if host:
         result = _set_toml_host(result, engine, host)
@@ -2438,6 +2538,7 @@ __all__ = [
     "EmailChannelConfig",
     "EngineConfig",
     "FeishuChannelConfig",
+    "GmailChannelConfig",
     "GoogleChatChannelConfig",
     "GpuInfo",
     "HardwareInfo",
@@ -2460,6 +2561,7 @@ __all__ = [
     "SandboxConfig",
     "SchedulerConfig",
     "SecurityConfig",
+    "SendBlueChannelConfig",
     "ServerConfig",
     "SessionConfig",
     "SignalChannelConfig",
@@ -2471,6 +2573,8 @@ __all__ = [
     "TelemetryConfig",
     "ToolsConfig",
     "TracesConfig",
+    "TwilioChannelConfig",
+    "TwitterChannelConfig",
     "VLLMEngineConfig",
     "WebChatChannelConfig",
     "WebhookChannelConfig",

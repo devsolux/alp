@@ -17,8 +17,10 @@ from alp.system import ALPSystem
 def minimal_system():
     engine = MagicMock()
     engine.generate.return_value = {"content": "ok", "usage": {}}
+    config = ALPConfig()
+    config.channel.telegram.allowed_senders = ["u1", "u2"]
     return ALPSystem(
-        config=ALPConfig(),
+        config=config,
         bus=EventBus(),
         engine=engine,
         engine_key="mock",

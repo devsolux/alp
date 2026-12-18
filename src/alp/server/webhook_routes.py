@@ -7,10 +7,13 @@ import hashlib
 import hmac
 import json
 import logging
+from collections.abc import Callable
 from typing import Any
 
 from fastapi import APIRouter, Request, Response
 from starlette.responses import PlainTextResponse
+
+from alp.channels.allowlist import check_sender
 
 logger = logging.getLogger(__name__)
 
@@ -166,8 +169,95 @@ def _format_for_sms(text: str) -> str:
     return text.strip()
 
 
+def _bluebubbles_chat_guid(data: dict[str, Any]) -> str:
+    """The GUID of the chat a BlueBubbles message belongs to, or ``""``.
+
+    BlueBubbles serializes a message with its ``chats``; replies go to a chat
+    GUID (``/api/v1/message/text`` takes ``chatGuid``), not to a handle.
+    """
+    for chat in _list_field(data, "chats"):
+        if not isinstance(chat, dict):
+            raise _MalformedPayload("'chats' items must be objects")
+        guid = _str_field(chat, "guid")
+        if guid:
+            return guid
+    return ""
+
+
+_SMS_REPLY_LIMIT = 1500
+_UNAVAILABLE = "Sorry, I couldn't process that right now. Try again in a moment."
+
+
+def _sms_text(response: str) -> str:
+    """*response* as plain text within Twilio's SMS limit."""
+    clean = _format_for_sms(response)
+    if len(clean) > _SMS_REPLY_LIMIT:
+        clean = clean[:_SMS_REPLY_LIMIT] + "\n\n(truncated)"
+    return clean
+
+
+def _twilio_sender(app_state: Any, bridge: Any) -> Callable[[str, str], None] | None:
+    """How to text a Twilio sender back, or ``None`` when nothing can.
+
+    The bridge's Twilio adapter (``[channel] default_channel = "twilio"``)
+    comes first, then the Twilio binding of a managed agent. Runs in a worker
+    thread: reading the bindings is blocking I/O.
+    """
+    adapter = bridge.adapter("twilio") if bridge is not None else None
+    if adapter is not None:
+
+        def _send_with_adapter(to: str, text: str) -> None:
+            adapter.send(to, text)
+
+        return _send_with_adapter
+
+    mgr = getattr(app_state, "agent_manager", None)
+    if mgr is None:
+        return None
+    for agent in mgr.list_agents():
+        for binding in mgr.list_channel_bindings(agent.get("id", "")):
+            if binding.get("channel_type") != "twilio":
+                continue
+            cfg = binding.get("config", {})
+            sid = cfg.get("account_sid", "")
+            token = cfg.get("auth_token", "")
+            from_number = cfg.get("phone_number", "")
+            if not (sid and token and from_number):
+                continue
+            from twilio.rest import Client
+
+            client = Client(sid, token)
+
+            def _send_with_client(to: str, text: str) -> None:
+                client.messages.create(body=text, from_=from_number, to=to)
+
+            return _send_with_client
+    return None
+
+
+def _research_fallback(app_state: Any, question: str) -> str:
+    """Answer *question* with a DeepResearchAgent when no bridge exists."""
+    engine = getattr(app_state, "engine", None)
+    if engine is None:
+        return ""
+    from alp.agents.deep_research import DeepResearchAgent
+    from alp.agents.tool_resolver import build_deep_research_tools
+
+    agent = DeepResearchAgent(
+        engine=engine,
+        model=getattr(app_state, "model", "") or "",
+        tools=build_deep_research_tools(engine=engine, model=""),
+        bus=getattr(app_state, "bus", None),
+        capability_policy=getattr(app_state, "capability_policy", None),
+        rate_limiter=getattr(app_state, "rate_limiter", None),
+        agent_id="server:webhook:twilio",
+        max_turns=5,
+    )
+    return agent.run(question).content or ""
+
+
 def create_webhook_router(
-    bridge: Any,
+    bridge: Any = None,
     twilio_auth_token: str = "",
     bluebubbles_password: str = "",
     whatsapp_verify_token: str = "",
@@ -176,8 +266,15 @@ def create_webhook_router(
 ) -> APIRouter:
     """Create a FastAPI router with webhook endpoints.
 
+    A valid signature proves only that the platform delivered a message.
+    Each route then checks the sender against
+    ``[channel.<name>] allowed_senders`` before it acknowledges, runs or
+    answers anything; a rejected sender gets no reply.
+
     Args:
-        bridge: ChannelBridge instance for routing messages.
+        bridge: ChannelBridge for routing messages. Without one, each request
+            uses ``app.state.channel_bridge`` (set by ``alp serve`` or by a
+            SendBlue binding made later).
         twilio_auth_token: Twilio auth token for signatures.
         bluebubbles_password: BlueBubbles server password.
         whatsapp_verify_token: WhatsApp verification token.
@@ -185,6 +282,37 @@ def create_webhook_router(
         sendblue_channel: SendBlueChannel instance for reply-back.
     """
     router = APIRouter(prefix="/webhooks", tags=["webhooks"])
+
+    def _active_bridge(request: Request) -> Any:
+        return bridge or getattr(request.app.state, "channel_bridge", None)
+
+    def _sender_allowed(
+        request: Request, active_bridge: Any, channel_type: str, sender: str
+    ) -> bool:
+        if active_bridge is not None:
+            return bool(active_bridge.allows(channel_type, sender))
+        config = getattr(request.app.state, "config", None)
+        return check_sender(getattr(config, "channel", None), channel_type, sender)
+
+    def _answer_in_background(
+        active_bridge: Any, channel_type: str, sender: str, text: str, reply_to: str
+    ) -> None:
+        """Answer one message off the event loop and send the reply."""
+
+        def _answer() -> None:
+            response = active_bridge.handle_incoming(sender, text, channel_type)
+            if not response:
+                return
+            if not reply_to:
+                logger.warning(
+                    "The %s message has no reply address; the answer was not sent",
+                    channel_type,
+                )
+                return
+            active_bridge.reply(channel_type, reply_to, response)
+
+        task = asyncio.create_task(asyncio.to_thread(_answer))
+        task.add_done_callback(_log_task_exception)
 
     # ----------------------------------------------------------
     # Twilio SMS
@@ -196,6 +324,10 @@ def create_webhook_router(
         params = dict(form)
         signature = request.headers.get("X-Twilio-Signature", "")
         url = str(request.url)
+        empty_twiml = Response(
+            content="<Response></Response>",
+            media_type="application/xml",
+        )
 
         # Fail closed: an unconfigured token means we cannot verify the sender,
         # so reject rather than trust unsigned input.
@@ -207,65 +339,30 @@ def create_webhook_router(
 
         from_number = params.get("From", "")
         body = params.get("Body", "")
-
+        if not isinstance(from_number, str) or not isinstance(body, str):
+            return Response("Malformed payload", status_code=400)
         if not from_number or not body:
-            return Response(
-                content="<Response></Response>",
-                media_type="application/xml",
-            )
+            return empty_twiml
 
-        # Use bridge or app.state.channel_bridge
-        active_bridge = bridge or getattr(
-            request.app.state,
-            "channel_bridge",
-            None,
-        )
+        active_bridge = _active_bridge(request)
+        if not _sender_allowed(request, active_bridge, "twilio", from_number):
+            return empty_twiml
+        app_state = request.app.state
 
         def _handle_twilio() -> None:
-
-            # Send ack via Twilio API
             try:
-                from twilio.rest import Client
+                send_sms = _twilio_sender(app_state, active_bridge)
+            except Exception as exc:
+                logger.warning("Twilio client setup failed: %s", type(exc).__name__)
+                send_sms = None
 
-                # Get creds from app state bindings
-                mgr = getattr(
-                    request.app.state,
-                    "agent_manager",
-                    None,
-                )
-                twilio_client = None
-                twilio_from = ""
-                if mgr:
-                    for agent in mgr.list_agents():
-                        aid = agent.get("id", "")
-                        for b in mgr.list_channel_bindings(aid):
-                            if b.get("channel_type") == "twilio":
-                                cfg = b.get("config", {})
-                                sid = cfg.get("account_sid", "")
-                                tok = cfg.get("auth_token", "")
-                                twilio_from = cfg.get(
-                                    "phone_number",
-                                    "",
-                                )
-                                if sid and tok:
-                                    twilio_client = Client(
-                                        sid,
-                                        tok,
-                                    )
-                                break
+            if send_sms is not None:
+                try:
+                    send_sms(from_number, "Message received! Working on it now...")
+                except Exception as exc:
+                    logger.warning("Twilio ack failed: %s", type(exc).__name__)
 
-                if twilio_client and twilio_from:
-                    twilio_client.messages.create(
-                        body=("Message received! Working on it now..."),
-                        from_=twilio_from,
-                        to=from_number,
-                    )
-            except Exception as _e:
-                logger.warning("Twilio ack failed: %s", _e)
-
-            # Process via bridge or agent directly
-            response = ""
-            if active_bridge:
+            if active_bridge is not None:
                 response = active_bridge.handle_incoming(
                     from_number,
                     body,
@@ -273,71 +370,22 @@ def create_webhook_router(
                     max_length=1600,
                 )
             else:
-                # Direct agent fallback
                 try:
-                    from alp.agents.deep_research import (
-                        DeepResearchAgent,
-                    )
-                    from alp.agents.tool_resolver import (
-                        build_deep_research_tools,
-                    )
+                    response = _research_fallback(app_state, body)
+                except Exception:
+                    logger.exception("Twilio research fallback failed")
+                    response = _UNAVAILABLE
 
-                    engine = getattr(
-                        request.app.state,
-                        "engine",
-                        None,
-                    )
-                    if engine:
-                        tools = build_deep_research_tools(
-                            engine=engine,
-                            model="",
-                        )
-                        agent = DeepResearchAgent(
-                            engine=engine,
-                            model=getattr(request.app.state, "model", "") or "",
-                            tools=tools,
-                            bus=getattr(request.app.state, "bus", None),
-                            capability_policy=getattr(
-                                request.app.state, "capability_policy", None
-                            ),
-                            rate_limiter=getattr(
-                                request.app.state, "rate_limiter", None
-                            ),
-                            agent_id="server:webhook:twilio",
-                            max_turns=5,
-                        )
-                        result = agent.run(body)
-                        response = result.content or ""
-                except Exception as _exc:
-                    response = f"Error: {_exc}"
-
-            # Send response via Twilio
-            if response and twilio_client and twilio_from:
+            if response and send_sms is not None:
                 try:
-                    clean = _format_for_sms(response)
-                    # Twilio SMS limit is 1600 chars
-                    if len(clean) > 1500:
-                        clean = clean[:1500] + "\n\n(truncated)"
-                    twilio_client.messages.create(
-                        body=clean,
-                        from_=twilio_from,
-                        to=from_number,
-                    )
-                except Exception as _e:
-                    logger.warning(
-                        "Twilio reply failed: %s",
-                        _e,
-                    )
+                    send_sms(from_number, _sms_text(response))
+                except Exception as exc:
+                    logger.warning("Twilio reply failed: %s", type(exc).__name__)
 
-        task = asyncio.create_task(
-            asyncio.to_thread(_handle_twilio),
-        )
+        task = asyncio.create_task(asyncio.to_thread(_handle_twilio))
         task.add_done_callback(_log_task_exception)
 
-        return Response(
-            content="<Response></Response>",
-            media_type="application/xml",
-        )
+        return empty_twiml
 
     # ----------------------------------------------------------
     # BlueBubbles (iMessage)
@@ -360,23 +408,29 @@ def create_webhook_router(
             if payload.get("type", "") != "new-message":
                 return Response("OK", status_code=200)
             data = _object_field(payload, "data")
+            # Messages this Mac sent, ALP's own replies included, come back
+            # as new-message events too; answering them would loop.
+            if data.get("isFromMe") is True:
+                return Response("OK", status_code=200)
             sender = _str_field(_object_field(data, "handle"), "address")
             text = _str_field(data, "text")
+            chat_guid = _bluebubbles_chat_guid(data)
         except _MalformedPayload as exc:
             return Response(f"Malformed payload: {exc}", status_code=400)
         if not sender or not text:
             return Response("OK", status_code=200)
 
-        task = asyncio.create_task(
-            asyncio.to_thread(
-                bridge.handle_incoming,
-                sender,
-                text,
-                "bluebubbles",
+        active_bridge = _active_bridge(request)
+        if active_bridge is None:
+            logger.warning(
+                "BlueBubbles message ignored: no channel bridge "
+                '(set [channel] default_channel = "bluebubbles")'
             )
-        )
-        task.add_done_callback(_log_task_exception)
+            return Response("OK", status_code=200)
+        if not active_bridge.allows("bluebubbles", sender):
+            return Response("OK", status_code=200)
 
+        _answer_in_background(active_bridge, "bluebubbles", sender, text, chat_guid)
         return Response("OK", status_code=200)
 
     # ----------------------------------------------------------
@@ -423,16 +477,19 @@ def create_webhook_router(
             messages = _whatsapp_text_messages(_json_object(body_bytes))
         except _MalformedPayload as exc:
             return Response(f"Malformed payload: {exc}", status_code=400)
-        for sender, text in messages:
-            task = asyncio.create_task(
-                asyncio.to_thread(
-                    bridge.handle_incoming,
-                    sender,
-                    text,
-                    "whatsapp",
-                )
+        if not messages:
+            return Response("OK", status_code=200)
+
+        active_bridge = _active_bridge(request)
+        if active_bridge is None:
+            logger.warning(
+                "WhatsApp message ignored: no channel bridge "
+                '(set [channel] default_channel = "whatsapp")'
             )
-            task.add_done_callback(_log_task_exception)
+            return Response("OK", status_code=200)
+        for sender, text in messages:
+            if active_bridge.allows("whatsapp", sender):
+                _answer_in_background(active_bridge, "whatsapp", sender, text, sender)
 
         return Response("OK", status_code=200)
 
@@ -442,16 +499,23 @@ def create_webhook_router(
 
     @router.post("/sendblue")
     async def sendblue_incoming(request: Request) -> Response:
-        # Get the SendBlue channel — may be passed at init or set later
+        active_bridge = _active_bridge(request)
+        # The SendBlue channel: passed in, bound from the web UI, or the
+        # bridge's adapter when [channel] default_channel = "sendblue".
         sb = sendblue_channel or getattr(request.app.state, "sendblue_channel", None)
+        if sb is None and active_bridge is not None:
+            sb = active_bridge.adapter("sendblue")
 
         # Fail closed: require a configured channel + webhook secret to verify
         # the sender before reading or processing the body.
-        if sb is None or not getattr(sb, "webhook_secret", ""):
+        expected_secret = getattr(sb, "webhook_secret", "")
+        if not isinstance(expected_secret, str) or not expected_secret:
             logger.error("SendBlue webhook rejected: webhook_secret not configured.")
             return Response("Webhook secret not configured", status_code=403)
-        header_secret = request.headers.get("x-sendblue-secret", "")
-        if not _secrets_match(header_secret, sb.webhook_secret):
+        # SendBlue sends the secret of the webhook in this header
+        # (https://docs.sendblue.com/guides/chat-sdk-adapter).
+        header_secret = request.headers.get("sb-signing-secret", "")
+        if not _secrets_match(header_secret, expected_secret):
             return Response("Invalid secret", status_code=403)
 
         try:
@@ -467,14 +531,13 @@ def create_webhook_router(
         if not from_number or not content:
             return Response("OK", status_code=200)
 
-        # Capture sb for the closure
-        reply_channel = sb
-        # Also check for a dynamically-created bridge on app.state
-        active_bridge = bridge or getattr(request.app.state, "channel_bridge", None)
-
         if not active_bridge:
             logger.warning("No channel bridge — cannot process SendBlue msg")
             return Response("OK", status_code=200)
+        if not active_bridge.allows("sendblue", from_number):
+            return Response("OK", status_code=200)
+
+        reply_channel = sb
 
         # Message queue tracking (per-sender)
         _sendblue_queues = getattr(request.app.state, "_sendblue_queues", None)
@@ -497,29 +560,26 @@ def create_webhook_router(
                 position = q["pending"]
 
             # Immediate acknowledgment
-            if reply_channel:
-                if position > 1:
-                    reply_channel.send(
-                        from_number,
-                        f"Message received! Message {position} in"
-                        f" queue, will respond ASAP",
-                    )
-                else:
-                    reply_channel.send(
-                        from_number,
-                        "Message received! Working on it now...",
-                    )
+            if position > 1:
+                reply_channel.send(
+                    from_number,
+                    f"Message received! Message {position} in queue, will respond ASAP",
+                )
+            else:
+                reply_channel.send(
+                    from_number,
+                    "Message received! Working on it now...",
+                )
 
             # Periodic "still working" reminders every 60s
             done_event = threading.Event()
 
             def _send_reminders() -> None:
                 while not done_event.wait(60):
-                    if reply_channel:
-                        reply_channel.send(
-                            from_number,
-                            "Still working! Will reply ASAP",
-                        )
+                    reply_channel.send(
+                        from_number,
+                        "Still working! Will reply ASAP",
+                    )
 
             reminder = threading.Thread(target=_send_reminders, daemon=True)
             reminder.start()
@@ -534,7 +594,7 @@ def create_webhook_router(
                     q["pending"] = max(0, q["pending"] - 1)
 
             # Format response for clean text message display
-            if response and reply_channel:
+            if response:
                 reply_channel.send(from_number, _format_for_sms(response))
 
         task = asyncio.create_task(asyncio.to_thread(_handle_and_reply))

@@ -15,10 +15,12 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import hmac
 import json
 import os
 import secrets
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -444,10 +446,8 @@ def save_client_credentials(
 
 
 # ---------------------------------------------------------------------------
-# Shared credentials file — one OAuth flow covers all Google connectors
+# Google consent URL (the connectors' auth_url())
 # ---------------------------------------------------------------------------
-
-_SHARED_GOOGLE_CREDENTIALS_PATH: str = str(_CONNECTORS_DIR / "google.json")
 
 _GOOGLE_AUTH_ENDPOINT = "https://accounts.google.com/o/oauth2/v2/auth"
 # The loopback redirect of the CLI flow (``alp connect``), which also listens
@@ -549,290 +549,117 @@ def delete_tokens(path: str) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Token exchange & full OAuth flow
+# CLI sign-in: loopback callback
 # ---------------------------------------------------------------------------
 
+# How long `alp connect` waits for the browser to come back.
+_CALLBACK_TIMEOUT_SECONDS = 300.0
+# How long one connection to the callback server may take to send its request,
+# so a client that connects and stays silent cannot hold the wait past its end.
+_CALLBACK_REQUEST_TIMEOUT_SECONDS = 10.0
 
-def exchange_google_token(
-    code: str,
-    client_id: str,
-    client_secret: str,
-    redirect_uri: str = _GOOGLE_REDIRECT_URI,
-) -> dict[str, Any]:
-    """Exchange an authorization code for access + refresh tokens.
+_CALLBACK_PAGE = (
+    "<html><body style='font-family:system-ui;text-align:center;padding:60px'>"
+    "<h2 style='color:{color}'>{title}</h2><p>{text}</p></body></html>"
+)
 
-    Parameters
-    ----------
-    code:
-        The authorization code received from Google's consent redirect.
-    client_id:
-        OAuth 2.0 client ID.
-    client_secret:
-        OAuth 2.0 client secret.
-    redirect_uri:
-        Must match the redirect URI used when obtaining the auth code.
 
-    Returns
-    -------
-    dict
-        Token response containing ``access_token``, ``refresh_token``,
-        ``token_type``, and ``expires_in``.
-    """
-    import httpx
-
-    resp = httpx.post(
-        "https://oauth2.googleapis.com/token",
-        data={
-            "code": code,
-            "client_id": client_id,
-            "client_secret": client_secret,
-            "redirect_uri": redirect_uri,
-            "grant_type": "authorization_code",
-        },
-        timeout=30.0,
+def _state_matches(presented: str, expected: str) -> bool:
+    """Constant-time comparison of two ``state`` values."""
+    return hmac.compare_digest(
+        presented.encode("utf-8", "surrogateescape"),
+        expected.encode("utf-8", "surrogateescape"),
     )
-    resp.raise_for_status()
-    tokens = resp.json()
-    require_access_token(tokens)
-    return tokens
-
-
-def run_oauth_flow(
-    client_id: str,
-    client_secret: str,
-    scopes: list[str],
-    credentials_path: str,
-    redirect_uri: str = _GOOGLE_REDIRECT_URI,
-) -> dict[str, Any]:
-    """Run the full OAuth flow: browser consent, callback, token exchange.
-
-    Steps:
-
-    1. Build consent URL
-    2. Start localhost callback server
-    3. Open browser to consent URL
-    4. Wait for Google to redirect with ``?code=...``
-    5. Exchange code for ``access_token`` + ``refresh_token``
-    6. Save tokens to *credentials_path*
-    7. Return the tokens dict
-
-    Parameters
-    ----------
-    client_id:
-        OAuth 2.0 client ID.
-    client_secret:
-        OAuth 2.0 client secret.
-    scopes:
-        List of OAuth scopes to request.
-    credentials_path:
-        Where to persist the resulting tokens.
-    redirect_uri:
-        Local callback URI.  Defaults to ``http://127.0.0.1:8789/callback``.
-
-    Returns
-    -------
-    dict
-        Token response from Google (``access_token``, ``refresh_token``, etc.).
-
-    Raises
-    ------
-    RuntimeError
-        If the user denies authorization or the callback times out.
-    """
-    from http.server import BaseHTTPRequestHandler, HTTPServer
-    from urllib.parse import parse_qs, urlparse
-
-    auth_url = build_google_auth_url(
-        client_id=client_id,
-        redirect_uri=redirect_uri,
-        scopes=scopes,
-    )
-
-    # Mutable containers used by the callback handler closure.
-    auth_code: list[str] = []
-    error: list[str] = []
-
-    class _CallbackHandler(BaseHTTPRequestHandler):
-        def do_GET(self) -> None:  # noqa: N802 — required override name
-            parsed = urlparse(self.path)
-            params = parse_qs(parsed.query)
-
-            if "code" in params:
-                auth_code.append(params["code"][0])
-                self.send_response(200)
-                self.send_header("Content-Type", "text/html")
-                self.end_headers()
-                self.wfile.write(
-                    b"<html><body><h2>Authorization successful!</h2>"
-                    b"<p>You can close this tab and return to ALP.</p>"
-                    b"</body></html>"
-                )
-            elif "error" in params:
-                error.append(params["error"][0])
-                self.send_response(400)
-                self.send_header("Content-Type", "text/html")
-                self.end_headers()
-                self.wfile.write(
-                    b"<html><body><h2>Authorization failed</h2>"
-                    b"<p>Please try again.</p></body></html>"
-                )
-            else:
-                self.send_response(400)
-                self.end_headers()
-
-        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
-            pass  # Suppress HTTP request logs
-
-    # Parse port from redirect_uri
-    port = int(urlparse(redirect_uri).port or 8789)
-
-    # Kill any stale listener on the port before starting
-    import socket
-
-    test_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    try:
-        test_sock.bind(("127.0.0.1", port))
-        test_sock.close()
-    except OSError:
-        # Port in use — try to free it
-        test_sock.close()
-        import subprocess
-
-        subprocess.run(
-            ["lsof", "-t", "-i", f":{port}"],
-            capture_output=True,
-        )
-        # Wait briefly and retry
-        import time
-
-        time.sleep(1)
-
-    server = HTTPServer(("127.0.0.1", port), _CallbackHandler)
-    server.timeout = 120  # 2 minute timeout
-
-    # Open the consent page in the user's default browser
-    open_browser(auth_url)
-
-    # Wait for the callback (blocking, with per-request timeout)
-    while not auth_code and not error:
-        server.handle_request()
-
-    server.server_close()
-
-    if error:
-        raise RuntimeError(f"OAuth authorization failed: {error[0]}")
-    if not auth_code:
-        raise RuntimeError("OAuth authorization timed out")
-
-    # Exchange the authorization code for tokens
-    tokens = exchange_google_token(
-        code=auth_code[0],
-        client_id=client_id,
-        client_secret=client_secret,
-        redirect_uri=redirect_uri,
-    )
-
-    # Persist tokens together with client credentials (needed for refresh)
-    token_payload = {
-        "access_token": tokens.get("access_token", ""),
-        "refresh_token": tokens.get("refresh_token", ""),
-        "token_type": tokens.get("token_type", "Bearer"),
-        "expires_in": tokens.get("expires_in", 3600),
-        "client_id": client_id,
-        "client_secret": client_secret,
-    }
-    save_tokens(credentials_path, token_payload)
-
-    # Also save to the shared Google credentials file so that all Google
-    # connectors can use this token without a separate OAuth flow.
-    if credentials_path != _SHARED_GOOGLE_CREDENTIALS_PATH:
-        save_tokens(_SHARED_GOOGLE_CREDENTIALS_PATH, token_payload)
-
-    return tokens
-
-
-# ---------------------------------------------------------------------------
-# Generic OAuth flow — works with any OAuthProvider
-# ---------------------------------------------------------------------------
 
 
 def _wait_for_callback_code(
+    *,
+    state: str,
     host: str = "127.0.0.1",
     port: int = 8789,
     path: str = "/callback",
-    timeout: int = 120,
+    timeout: float = _CALLBACK_TIMEOUT_SECONDS,
 ) -> str:
-    """Start a localhost HTTP server and wait for ``?code=`` on *path*.
+    """Listen on *host*:*port* until the provider redirects back with a code.
 
-    Returns the authorization code received from the OAuth redirect.
+    Only a ``GET`` of exactly *path* whose ``state`` equals *state* counts.
+    Any other request (another path, a missing or wrong ``state``) gets a
+    400 and is ignored: it neither records a code nor ends the wait, so a
+    page that fires requests at the loopback port cannot plant its own
+    authorization code or abort the sign-in. A matching request with
+    ``error=`` ends the wait with that error.
+
+    Raises :class:`RuntimeError` when the user denies access or when no
+    matching request arrives within *timeout* seconds.
     """
     from http.server import BaseHTTPRequestHandler, HTTPServer
     from urllib.parse import parse_qs, urlparse
 
-    auth_code: list[str] = []
-    error: list[str] = []
+    outcome: dict[str, str] = {}
 
     class _Handler(BaseHTTPRequestHandler):
+        timeout = _CALLBACK_REQUEST_TIMEOUT_SECONDS
+
         def do_GET(self) -> None:  # noqa: N802
-            params = parse_qs(urlparse(self.path).query)
-            if "code" in params:
-                auth_code.append(params["code"][0])
-                self.send_response(200)
-                self.send_header("Content-Type", "text/html")
-                self.end_headers()
-                self.wfile.write(
-                    b"<html><body style='font-family:system-ui;text-align:center;"
-                    b"padding:60px'>"
-                    b"<h2 style='color:#22c55e'>Connected!</h2>"
-                    b"<p>You can close this tab and return to ALP.</p>"
-                    b"</body></html>"
+            url = urlparse(self.path)
+            params = parse_qs(url.query)
+            presented = params.get("state", [""])[0]
+            if url.path != path or not _state_matches(presented, state):
+                self._reply(400, "#ef4444", "Not a sign-in response", "")
+                return
+            if "error" in params:
+                outcome["error"] = params["error"][0]
+                self._reply(
+                    400,
+                    "#ef4444",
+                    "Authorization Failed",
+                    "Please close this tab and try again.",
                 )
-            elif "error" in params:
-                error.append(params.get("error", ["unknown"])[0])
-                self.send_response(400)
-                self.send_header("Content-Type", "text/html")
-                self.end_headers()
-                self.wfile.write(
-                    b"<html><body style='font-family:system-ui;text-align:center;"
-                    b"padding:60px'>"
-                    b"<h2 style='color:#ef4444'>Authorization Failed</h2>"
-                    b"<p>Please close this tab and try again.</p>"
-                    b"</body></html>"
+            elif params.get("code", [""])[0]:
+                outcome["code"] = params["code"][0]
+                self._reply(
+                    200,
+                    "#22c55e",
+                    "Connected!",
+                    "You can close this tab and return to ALP.",
                 )
             else:
-                self.send_response(400)
-                self.end_headers()
+                self._reply(400, "#ef4444", "Not a sign-in response", "")
+
+        def _reply(self, status: int, color: str, title: str, text: str) -> None:
+            body = _CALLBACK_PAGE.format(color=color, title=title, text=text)
+            self.send_response(status)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body.encode("utf-8"))
 
         def log_message(self, *_args: Any) -> None:
             pass
 
-    # Ensure port is free
-    import socket
-
-    test_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
-        test_sock.bind((host, port))
-    except OSError:
-        pass
-    finally:
-        test_sock.close()
+        server = HTTPServer((host, port), _Handler)
+    except OSError as exc:
+        raise RuntimeError(
+            f"Cannot listen on {host}:{port} for the sign-in callback: {exc}"
+        ) from exc
 
-    import time
+    deadline = time.monotonic() + timeout
+    with server:
+        while not outcome:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise RuntimeError(
+                    f"Timed out after {timeout:g} seconds waiting for the "
+                    "sign-in callback"
+                )
+            # handle_request() returns after this long with no connection.
+            server.timeout = remaining
+            server.handle_request()
 
-    time.sleep(0.3)
-
-    server = HTTPServer((host, port), _Handler)
-    server.timeout = timeout
-
-    while not auth_code and not error:
-        server.handle_request()
-    server.server_close()
-
-    if error:
-        raise RuntimeError(f"OAuth authorization denied: {error[0]}")
-    if not auth_code:
-        raise RuntimeError("OAuth callback timed out")
-    return auth_code[0]
+    if "error" in outcome:
+        raise RuntimeError(f"OAuth authorization denied: {outcome['error']}")
+    return outcome["code"]
 
 
 def pkce_challenge(verifier: str) -> str:
@@ -930,8 +757,9 @@ def run_connector_oauth(
 
     1. Look up the ``OAuthProvider``
     2. Resolve client credentials (arg → stored → env)
-    3. Build auth URL and open the user's browser
-    4. Start localhost callback server and wait for the code
+    3. Build the auth URL with a fresh ``state`` and open the user's browser
+    4. Start the localhost callback server and wait for the code that comes
+       back with that ``state`` (:func:`_wait_for_callback_code`)
     5. Exchange the code for tokens
     6. Save tokens to all relevant credential files
 
@@ -955,13 +783,21 @@ def run_connector_oauth(
 
     redirect_uri = cli_redirect_uri(provider)
     code_verifier, code_challenge = pkce_pair() if provider.pkce else ("", "")
+    # Ties the callback to this sign-in: the loopback server ignores any
+    # request that does not carry it back.
+    state = secrets.token_urlsafe(32)
     auth_url = consent_url(
-        provider, client_id, redirect_uri, code_challenge=code_challenge
+        provider,
+        client_id,
+        redirect_uri,
+        state=state,
+        code_challenge=code_challenge,
     )
 
     # Open browser and wait for callback
     open_browser(auth_url)
     code = _wait_for_callback_code(
+        state=state,
         host=provider.callback_host,
         port=provider.callback_port,
         path=provider.callback_path,

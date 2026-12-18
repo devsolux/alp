@@ -58,12 +58,12 @@ python -c "from alp.core.config import load_config; print(load_config().tools.en
 |------|-------|
 | `shell_exec` | Any command, as your user. 30s default timeout, 300s max, output capped at 100 KB per stream. |
 | `file_read` | Any readable path. 1 MB cap. |
-| `file_write` | Any writable path. 10 MB cap, can create parent directories. |
-| `apply_patch` | Applies unified diffs to any path. |
+| `file_write` | Any writable path except a `.git` directory. 10 MB cap, can create parent directories. |
+| `apply_patch` | Applies unified diffs to any path except a `.git` directory. |
 | `code_interpreter` | Python in a subprocess, behind a coarse pattern blocklist. |
 
-`file_read` and `file_write` take an `allowed_dirs` argument that limits them to
-a set of directories. When the argument is not passed they use
+`file_read`, `file_write`, `apply_patch` and `image_generate` take an
+`allowed_dirs` argument that limits them to a set of directories. When the argument is not passed they use
 `[security] allowed_dirs` from `config.toml`:
 
 ```toml
@@ -72,8 +72,8 @@ allowed_dirs = ["/home/user/workspace"]
 ```
 
 When the list is empty (the default) every path is allowed. This restricts only
-these two tools; `shell_exec`, `apply_patch` and `code_interpreter` are not
-affected, so use the container sandbox if you need a real filesystem jail.
+these file tools; `shell_exec` and `code_interpreter` are not affected, so use
+the container sandbox if you need a real filesystem jail.
 Relative file names resolve inside the first allowed directory. Paths using
 `..` or symlinks must still resolve within an allowed directory. Use an array
 of non-empty directory paths; invalid or unreadable configuration prevents the
@@ -83,12 +83,25 @@ including managed-agent streaming, scheduled ticks, and ephemeral turns.
 
 ### Sensitive filenames
 
-`file_read` and `file_write` refuse names matching a short glob list: `.env`,
-`*.pem`, `id_rsa`, `credentials.*` and a dozen or so others. It matches on the
-filename only, not the path or the contents, and only those two tools consult
-it. `shell_exec`, `apply_patch` and `code_interpreter` skip it entirely, so
+`file_read`, `file_write`, `apply_patch` and `image_generate` (for its
+`output_path`) refuse names matching a short glob list: `.env`, `*.pem`,
+`id_rsa`, `credentials.*`, ALP's own `operator-token` and `.vault_key`, and a
+dozen or so others. They also refuse a few credential stores by location, such
+as `~/.kube/config`, `~/.docker/config.json`, `~/.config/gh/hosts.yml` and
+`/proc/<pid>/environ`, and the secrets in the ALP home directory (`config.toml`,
+`mcp-secrets.json`, `connectors/*.json` and others); see
+[Security](security.md#file-policy) for the full list. The policy looks at the
+path, not the contents. `shell_exec` and `code_interpreter` skip it entirely, so
 `cat ~/.ssh/id_rsa` through `shell_exec` works fine. Treat it as protection
 against fat fingers, not as a security boundary.
+
+### Git metadata
+
+`file_write` and `apply_patch` refuse any path with a `.git` component, in any
+letter case and also through a symlink. A file such as `.git/config` or
+`.git/hooks/pre-commit` decides which programs git runs, so writing one would
+turn the next git command into arbitrary code execution. `image_generate` applies
+the same rule and `allowed_dirs` to its `output_path`.
 
 ---
 
@@ -96,9 +109,20 @@ against fat fingers, not as a security boundary.
 
 A model's call to a tool that runs code or commands on this machine (`shell_exec`,
 `repl`, `code_interpreter`, `docker_shell_exec`, `db_query`) always waits for your
-approval. So does `git_commit`, which is marked `requires_confirmation`, while
-`[security] enforce_tool_confirmation` is on (the default). Enabling a tool here
-doesn't approve its calls.
+approval. So do the git tools (`git_status`, `git_diff`, `git_log` and
+`git_commit`): git runs in a repository the model picks, and that repository's
+config can name programs for git to run. `git_commit` is also marked
+`requires_confirmation`, which applies while `[security]
+enforce_tool_confirmation` is on (the default). Enabling a tool here doesn't
+approve its calls.
+
+The git tools also harden every git command they start. They turn off
+`core.fsmonitor`, hooks, external diff and textconv drivers, the pager, signature
+checks, automatic maintenance and submodule recursion, ignore the system git
+config, and never prompt for credentials. A repository whose own config (or a
+file it includes) sets a `filter.*` driver, a `diff.<driver>.command` or a
+`gpg.*program` is refused with an error that names the key: run git yourself in
+that repository.
 
 Who can approve depends on where the run started:
 

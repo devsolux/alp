@@ -292,13 +292,16 @@ default_agent = "simple"
 
 [channel.telegram]
 bot_token = "YOUR_TELEGRAM_BOT_TOKEN"
+allowed_senders = ["123456789"]          # your Telegram user ID
 
 [channel.discord]
 bot_token = "YOUR_DISCORD_BOT_TOKEN"
+allowed_senders = ["987654321098765432"] # your Discord user ID
 
 [channel.slack]
 bot_token = "YOUR_SLACK_BOT_TOKEN"
 app_token = "YOUR_SLACK_APP_TOKEN"
+allowed_senders = ["U012AB3CD"]          # your Slack member ID
 ```
 
 ### Configuration Reference
@@ -310,6 +313,36 @@ app_token = "YOUR_SLACK_APP_TOKEN"
 | `default_agent` | `str` | `simple` | Agent to use for handling inbound messages |
 
 Platform-specific settings are configured in nested sub-sections (e.g., `[channel.telegram]`, `[channel.discord]`).
+
+### Who ALP answers
+
+When ALP answers a channel for you (`alp serve`, the API server's webhooks, or the Slack
+bot that an agent's Slack binding starts), it answers only the senders in that channel's
+`allowed_senders`. A bot token or a webhook signature proves only that the platform
+delivered a message, not who wrote it, and the agent that answers can read your knowledge
+base and your `MEMORY.md`.
+
+- `[]`, the default, answers nobody. List yourself first.
+- `["*"]` answers anyone who can reach the channel.
+- Phone numbers are E.164 (`"+15551234567"`), email addresses are compared without regard to
+  case, and Telegram, Discord, Slack and X IDs are compared exactly. Telegram takes user
+  IDs, not group chat IDs.
+
+Anyone else gets no reply, and no agent, tool or chat command (`/agents`, `/agent <id>
+pause`, `/notify`) runs for them. The server logs one `INFO` line with the channel and the
+sender ID, and never the message:
+
+```text
+Ignored a telegram message from '123456789': add this sender to [channel.telegram] allowed_senders to answer it
+```
+
+Copy the ID from that line into `allowed_senders` and restart the server. See
+[configuration](../getting-started/configuration.md#who-a-channel-answers-allowed_senders)
+for every channel and ID format.
+
+!!! warning "Email senders can be forged"
+    The email and Gmail channels trust the `From` address. Use them only with a mail provider
+    that checks SPF, DKIM and DMARC on incoming mail.
 
 ---
 
@@ -369,11 +402,20 @@ Your phone  ──text──▶  SendBlue  ──webhook──▶  ngrok tunnel 
 Your phone  ◀──iMessage──  SendBlue  ◀──API call──  DeepResearch agent ◀┘
 ```
 
-When someone texts the SendBlue number, SendBlue POSTs the message to your webhook. ALP sends an immediate "Message received!" acknowledgment, runs the DeepResearch agent, and sends the response back via iMessage.
+When someone texts the SendBlue number, SendBlue POSTs the message to your webhook with your webhook secret. ALP checks the secret, then the sender against `[channel.sendblue] allowed_senders`. For an allowed sender it sends an immediate "Message received!" acknowledgment, runs the agent, and sends the response back via iMessage. Anyone else gets no reply.
 
 ### Setup (Browser UI)
 
-The easiest way is through the Agents UI:
+The easiest way is through the Agents UI. First set the webhook secret and your own number
+in `~/.alp/config.toml` and restart the server:
+
+```toml title="~/.alp/config.toml"
+[channel.sendblue]
+webhook_secret = "a-long-random-string"   # or SENDBLUE_WEBHOOK_SECRET
+allowed_senders = ["+15551234567"]        # the phones that may text ALP
+```
+
+Then:
 
 1. Go to **Agents → your agent → Messaging** tab
 2. Click **Set Up** on "iMessage / SMS"
@@ -402,14 +444,17 @@ ngrok http 8222
 Register the ngrok URL as your SendBlue webhook. You can do this via the API:
 
 ```bash
-curl -X PUT https://api.sendblue.co/api/account/webhooks \
+curl -X PUT https://api.sendblue.com/api/account/webhooks \
   -H "sb-api-key-id: YOUR_KEY" \
   -H "sb-api-secret-key: YOUR_SECRET" \
   -H "Content-Type: application/json" \
-  -d '{"webhooks": {"receive": ["https://YOUR-NGROK-URL.ngrok-free.dev/webhooks/sendblue"]}}'
+  -d '{"webhooks": {"receive": [{"url": "https://YOUR-NGROK-URL.ngrok-free.dev/webhooks/sendblue", "secret": "YOUR_WEBHOOK_SECRET"}]}}'
 ```
 
-Or set it in the SendBlue dashboard under **Webhooks**.
+`YOUR_WEBHOOK_SECRET` is your `webhook_secret`. SendBlue sends it back in the
+`sb-signing-secret` header of every webhook, and `/webhooks/sendblue` refuses a request
+without it. A `PUT` replaces every webhook on the account. Or set the URL and secret in the
+SendBlue dashboard under **Developer → Webhooks**.
 
 ### SendBlue Free Tier Notes
 
@@ -440,10 +485,13 @@ ok = channel.send("+15551234567", "Hello from ALP!")
 
 The server exposes `POST /webhooks/sendblue` which:
 
-1. Sends an instant acknowledgment: "Message received! Researching your data now..."
-2. Routes the message to the DeepResearch agent via the ChannelBridge
-3. If processing takes >45 seconds, sends: "Still working -- complex query, hang tight..."
-4. Sends the full research response back via iMessage/SMS
+1. Refuses the request with `403` unless its `sb-signing-secret` header equals your
+   `webhook_secret`
+2. Ignores, without a reply, a sender that is not in `[channel.sendblue] allowed_senders`
+3. Sends an instant acknowledgment: "Message received! Working on it now..."
+4. Routes the message to the agent via the ChannelBridge
+5. Every 60 seconds while the agent works, sends: "Still working! Will reply ASAP"
+6. Sends the full response back via iMessage/SMS
 
 ### Constructor Parameters
 
@@ -452,7 +500,7 @@ The server exposes `POST /webhooks/sendblue` which:
 | `api_key_id` | `str` | `""` | SendBlue API key ID (falls back to `SENDBLUE_API_KEY_ID` env var) |
 | `api_secret_key` | `str` | `""` | SendBlue API secret key (falls back to `SENDBLUE_API_SECRET_KEY` env var) |
 | `from_number` | `str` | `""` | SendBlue phone number to send from (falls back to `SENDBLUE_FROM_NUMBER` env var) |
-| `webhook_secret` | `str` | `""` | Optional secret for verifying incoming webhook requests |
+| `webhook_secret` | `str` | `""` | The secret SendBlue sends in the `sb-signing-secret` header (falls back to `SENDBLUE_WEBHOOK_SECRET` env var). Without it `/webhooks/sendblue` refuses every request |
 | `bus` | `EventBus` | `None` | Event bus for publishing channel events |
 
 ### Configuration
@@ -462,6 +510,8 @@ The server exposes `POST /webhooks/sendblue` which:
 api_key_id = "YOUR_API_KEY_ID"
 api_secret_key = "YOUR_API_SECRET_KEY"
 from_number = "+16452468235"
+webhook_secret = "a-long-random-string"
+allowed_senders = ["+15551234567"]
 ```
 
 ### CLI Usage
@@ -471,6 +521,7 @@ from_number = "+16452468235"
 export SENDBLUE_API_KEY_ID="your_key"
 export SENDBLUE_API_SECRET_KEY="your_secret"
 export SENDBLUE_FROM_NUMBER="+16452468235"
+export SENDBLUE_WEBHOOK_SECRET="a-long-random-string"
 
 # Check channel status
 alp channel status --channel-type sendblue
@@ -495,11 +546,11 @@ SendBlue bindings are **automatically restored on server restart**. When `alp se
 ngrok http 8222
 
 # Register the new webhook URL
-curl -X PUT https://api.sendblue.co/api/account/webhooks \
+curl -X PUT https://api.sendblue.com/api/account/webhooks \
   -H "sb-api-key-id: YOUR_KEY" \
   -H "sb-api-secret-key: YOUR_SECRET" \
   -H "Content-Type: application/json" \
-  -d '{"webhooks": {"receive": ["https://NEW-NGROK-URL.ngrok-free.dev/webhooks/sendblue"]}}'
+  -d '{"webhooks": {"receive": [{"url": "https://NEW-NGROK-URL.ngrok-free.dev/webhooks/sendblue", "secret": "YOUR_WEBHOOK_SECRET"}]}}'
 ```
 
 !!! tip "Stable tunnel URL"
@@ -511,6 +562,8 @@ curl -X PUT https://api.sendblue.co/api/account/webhooks \
 |---------|-------|-----|
 | "Message received!" ack sent but no response | DeepResearch agent timed out or errored | Check server logs for errors |
 | No ack, no response | Webhook URL not reachable | Verify ngrok is running; re-register webhook URL |
+| No ack, and the log says `Ignored a sendblue message from '+1…'` | The sender is not in `allowed_senders` | Add the number to `[channel.sendblue] allowed_senders` and restart |
+| `/webhooks/sendblue` answers `403` | `webhook_secret` is not set, or the webhook was registered without it | Set `webhook_secret` and register the webhook with the same secret |
 | "Disconnected" badge in Messaging tab | Server restarted without restoring bindings | Click "Reconnect" in the UI |
 | SendBlue returns 401 | Invalid API credentials | Re-enter API key and secret in Messaging tab |
 | "Contacts must text this number first" | Free tier requires verified contacts | Add the recipient in SendBlue dashboard under Contacts |
@@ -641,7 +694,13 @@ WhatsApp Baileys channel settings live in the `[channel.whatsapp_baileys]` subse
 auth_dir = "/home/user/.alp/whatsapp_baileys_bridge/auth"
 assistant_name = "ALP"
 assistant_has_own_number = false
+allowed_senders = ["+15551234567"]   # phone numbers that may message ALP
 ```
+
+The bridge reports a sender's phone-number ID (`15551234567@s.whatsapp.net`) when WhatsApp
+provides one, and ALP compares it with `allowed_senders` as `+15551234567`. A contact that
+WhatsApp shows only by its hidden ID (`…@lid`) is logged with that ID; add it as logged.
+Broadcast lists, status updates and channels are not answered.
 
 ---
 

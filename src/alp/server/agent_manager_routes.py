@@ -1936,10 +1936,18 @@ def create_agent_manager_router(
                         SendBlueChannel,
                     )
 
+                    channel_config = getattr(
+                        getattr(request.app.state, "config", None), "channel", None
+                    )
                     sb_channel = SendBlueChannel(
                         api_key_id=api_key_id,
                         api_secret_key=api_secret_key,
                         from_number=from_number,
+                        webhook_secret=getattr(
+                            getattr(channel_config, "sendblue", None),
+                            "webhook_secret",
+                            "",
+                        ),
                     )
                     sb_channel.connect()
                     # Store on app state so webhook route can use it
@@ -1947,8 +1955,8 @@ def create_agent_manager_router(
 
                     # Create or update the channel bridge
                     bridge = getattr(request.app.state, "channel_bridge", None)
-                    if bridge and hasattr(bridge, "_channels"):
-                        bridge._channels["sendblue"] = sb_channel
+                    if hasattr(bridge, "add_channel"):
+                        bridge.add_channel("sendblue", sb_channel)
                     else:
                         # Create a new ChannelBridge with DeepResearch
                         from alp.server.channel_bridge import (
@@ -1995,6 +2003,7 @@ def create_agent_manager_router(
                             channels={"sendblue": sb_channel},
                             session_store=session_store,
                             bus=bus,
+                            channel_config=channel_config,
                             agent_manager=manager,
                             deep_research_agent=dr_agent,
                         )
@@ -2473,7 +2482,7 @@ def create_agent_manager_router(
         try:
             async with httpx.AsyncClient(timeout=15.0) as client:
                 resp = await client.get(
-                    "https://api.sendblue.co/api/lines",
+                    "https://api.sendblue.com/api/lines",
                     headers={
                         "sb-api-key-id": api_key_id,
                         "sb-api-secret-key": api_secret_key,
@@ -2525,7 +2534,13 @@ def create_agent_manager_router(
 
     @sendblue_router.post("/register-webhook")
     async def sendblue_register_webhook(request: Request):
-        """Auto-register the /webhooks/sendblue endpoint with SendBlue."""
+        """Auto-register the /webhooks/sendblue endpoint with SendBlue.
+
+        The webhook carries the configured secret, which SendBlue sends back
+        with every message and ``/webhooks/sendblue`` requires.
+        """
+        from alp.channels.sendblue import resolve_webhook_secret
+
         body = await request.json()
         api_key_id = body.get("api_key_id", "")
         api_secret_key = body.get("api_secret_key", "")
@@ -2535,20 +2550,37 @@ def create_agent_manager_router(
                 status_code=400,
                 detail="webhook_url is required",
             )
+        channel_config = getattr(
+            getattr(request.app.state, "config", None), "channel", None
+        )
+        webhook_secret = resolve_webhook_secret(
+            getattr(getattr(channel_config, "sendblue", None), "webhook_secret", "")
+        )
+        if not webhook_secret:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "Set [channel.sendblue] webhook_secret (or the "
+                    "SENDBLUE_WEBHOOK_SECRET env var) and restart the server "
+                    "before registering the webhook"
+                ),
+            )
 
         import httpx
 
         try:
             async with httpx.AsyncClient(timeout=15.0) as client:
                 resp = await client.post(
-                    "https://api.sendblue.co/api/account/webhooks",
+                    "https://api.sendblue.com/api/account/webhooks",
                     headers={
                         "sb-api-key-id": api_key_id,
                         "sb-api-secret-key": api_secret_key,
                         "Content-Type": "application/json",
                     },
+                    # https://docs.sendblue.com/getting-started/webhooks
                     json={
-                        "receive": webhook_url,
+                        "webhooks": [{"url": webhook_url, "secret": webhook_secret}],
+                        "type": "receive",
                     },
                 )
             return {
@@ -2592,7 +2624,7 @@ def create_agent_manager_router(
 
             async with httpx.AsyncClient(timeout=15.0) as client:
                 resp = await client.post(
-                    "https://api.sendblue.co/api/send-message",
+                    "https://api.sendblue.com/api/send-message",
                     headers={
                         "sb-api-key-id": api_key_id,
                         "sb-api-secret-key": api_secret_key,
@@ -2616,8 +2648,8 @@ def create_agent_manager_router(
         """Check if the SendBlue channel bridge is wired and ready."""
         sb = getattr(request.app.state, "sendblue_channel", None)
         bridge = getattr(request.app.state, "channel_bridge", None)
-        has_bridge = bridge is not None and (
-            hasattr(bridge, "_channels") and "sendblue" in bridge._channels
+        has_bridge = (
+            hasattr(bridge, "adapter") and bridge.adapter("sendblue") is not None
         )
         return {
             "channel_connected": sb is not None,

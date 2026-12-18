@@ -76,6 +76,7 @@ class TestMemoryRustMissing:
 
     def test_index_surfaces_actionable_detail(self, monkeypatch, tmp_path):
         (tmp_path / "note.txt").write_text("hello world some content here")
+        monkeypatch.setenv("ALP_WORKSPACE", str(tmp_path))
         client = self._client(monkeypatch)
         resp = client.post("/v1/memory/index", json={"path": str(tmp_path)})
         assert resp.status_code == 503
@@ -92,6 +93,105 @@ class TestMemoryRustMissing:
         # Must not report a healthy, empty backend when none could be built.
         assert resp.status_code == 503
         assert "alp_rust" in resp.json()["detail"]
+
+
+class TestMemoryIndexBoundary:
+    """``/v1/memory/index`` must not read arbitrary files for any API client.
+
+    Indexed text comes back through ``/v1/memory/search``, so a path chosen by
+    a non-operator client is a file-read primitive.
+    """
+
+    BOOTSTRAP = "c" * 40
+
+    def _client(self, monkeypatch):
+        from alp.server.operator import OperatorAuthority
+        from alp.server.operator_routes import router as operator_router
+
+        monkeypatch.delenv("ALP_WORKSPACE", raising=False)
+        app = _make_app()
+        app.state.operator_authority = OperatorAuthority(
+            bootstrap=self.BOOTSTRAP, local=True
+        )
+        app.include_router(operator_router)
+        return TestClient(app)
+
+    def _operator(self, client) -> dict[str, str]:
+        body = client.post(
+            "/v1/operator/session", json={"token": self.BOOTSTRAP}
+        ).json()
+        return {body["header"]: body["session"]}
+
+    def test_without_workspace_roots_a_client_needs_the_operator(
+        self, monkeypatch, tmp_path
+    ):
+        secret = tmp_path / "notes.txt"
+        secret.write_text("private notes")
+        client = self._client(monkeypatch)
+
+        resp = client.post("/v1/memory/index", json={"path": str(secret)})
+
+        assert resp.status_code == 401
+
+    def test_missing_paths_are_not_revealed_to_a_non_operator(
+        self, monkeypatch, tmp_path
+    ):
+        client = self._client(monkeypatch)
+
+        resp = client.post(
+            "/v1/memory/index", json={"path": str(tmp_path / "missing.txt")}
+        )
+
+        assert resp.status_code == 401
+
+    def test_the_operator_may_index_without_workspace_roots(
+        self, monkeypatch, tmp_path
+    ):
+        (tmp_path / "note.txt").write_text("hello world some content here")
+        client = self._client(monkeypatch)
+
+        resp = client.post(
+            "/v1/memory/index",
+            json={"path": str(tmp_path)},
+            headers=self._operator(client),
+        )
+
+        assert resp.status_code in TestMemoryRoutes._BACKEND_OPTIONAL
+
+    def test_alp_data_directory_is_refused_even_for_the_operator(
+        self, monkeypatch, tmp_path
+    ):
+        from alp.core.paths import get_config_dir
+
+        connectors = get_config_dir() / "connectors"
+        connectors.mkdir(parents=True, exist_ok=True)
+        token_file = connectors / "gmail.json"
+        token_file.write_text('{"refresh_token": "secret"}')
+        client = self._client(monkeypatch)
+        headers = self._operator(client)
+
+        for path in (token_file, get_config_dir()):
+            resp = client.post(
+                "/v1/memory/index", json={"path": str(path)}, headers=headers
+            )
+            assert resp.status_code == 403, path
+
+    def test_workspace_roots_admit_paths_inside_and_refuse_outside(
+        self, monkeypatch, tmp_path
+    ):
+        inside = tmp_path / "work"
+        inside.mkdir()
+        (inside / "note.txt").write_text("hello world some content here")
+        outside = tmp_path / "other.txt"
+        outside.write_text("not in the workspace")
+        client = self._client(monkeypatch)
+        monkeypatch.setenv("ALP_WORKSPACE", str(inside))
+
+        allowed = client.post("/v1/memory/index", json={"path": str(inside)})
+        refused = client.post("/v1/memory/index", json={"path": str(outside)})
+
+        assert allowed.status_code in TestMemoryRoutes._BACKEND_OPTIONAL
+        assert refused.status_code == 403
 
 
 class TestBudgetRoutes:

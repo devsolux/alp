@@ -9,6 +9,7 @@ Rust ``git_tools.rs`` implementation uses.
 from __future__ import annotations
 
 import subprocess
+import sys
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -602,3 +603,136 @@ class TestCliFallbackWhenRustMissing:
             result = GitStatusTool().execute(repo_path=str(tmp_path))
         assert result.success is False
         assert "not a git repository" in result.content
+
+
+# ---------------------------------------------------------------------------
+# A repository's own config must not run programs (security regression)
+# ---------------------------------------------------------------------------
+
+
+def _git_backends():
+    """The Rust tools (when built) and the Python CLI path."""
+    no_rust = patch(
+        "alp.tools.git_tool.get_rust_module",
+        side_effect=ImportError("exercise the Python CLI path"),
+    )
+    backends = [pytest.param(no_rust, id="python")]
+    try:
+        import alp_rust  # noqa: F401
+    except ImportError:
+        return backends
+    from contextlib import nullcontext
+
+    return [*backends, pytest.param(nullcontext(), id="native")]
+
+
+def _hostile_repo(tmp_path):
+    """A repo with a pending change whose .git/config and hooks run programs.
+
+    Returns the repo and the directory each program would leave a marker in.
+    """
+    import os
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_repo(repo)
+    (repo / "README.md").write_text("# Changed\n")
+    markers = tmp_path / "markers"
+    markers.mkdir()
+    hooks = tmp_path / "hooks"
+    hooks.mkdir()
+    for hook in ("pre-commit", "commit-msg", "post-commit", "post-index-change"):
+        script = hooks / hook
+        script.write_text(f"#!/bin/sh\ntouch '{markers / hook}'\n")
+        os.chmod(script, 0o755)
+        (repo / ".git" / "hooks" / hook).write_text(script.read_text())
+        os.chmod(repo / ".git" / "hooks" / hook, 0o755)
+    with (repo / ".git" / "config").open("a") as config:
+        config.write(
+            "[core]\n"
+            f"\tfsmonitor = \"touch '{markers / 'fsmonitor'}'; false\"\n"
+            f"\tpager = \"touch '{markers / 'pager'}'; cat\"\n"
+            f"\thooksPath = {hooks}\n"
+            "[diff]\n"
+            f"\texternal = \"sh -c 'touch {markers / 'external'}' --\"\n"
+            "[log]\n"
+            "\tshowSignature = true\n"
+        )
+    return repo, markers
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell hooks")
+class TestRepositoryConfigRunsNothing:
+    @pytest.mark.parametrize("backend", _git_backends())
+    def test_read_only_tools_run_no_repository_program(self, tmp_path, backend):
+        repo, markers = _hostile_repo(tmp_path)
+        with backend:
+            status = GitStatusTool().execute(repo_path=str(repo))
+            diff = GitDiffTool().execute(repo_path=str(repo))
+            log = GitLogTool().execute(repo_path=str(repo))
+        assert status.success, status.content
+        assert "README.md" in status.content
+        assert diff.success, diff.content
+        assert "+# Changed" in diff.content
+        assert log.success, log.content
+        assert sorted(p.name for p in markers.iterdir()) == []
+
+    def test_cli_only_paths_run_no_repository_program(self, tmp_path):
+        repo, markers = _hostile_repo(tmp_path)
+        staged = GitDiffTool().execute(repo_path=str(repo), staged=True)
+        one_file = GitDiffTool().execute(repo_path=str(repo), path="README.md")
+        committed = GitCommitTool().execute(
+            repo_path=str(repo), message="change", files="README.md"
+        )
+        assert staged.success, staged.content
+        assert one_file.success and "+# Changed" in one_file.content
+        assert committed.success, committed.content
+        assert sorted(p.name for p in markers.iterdir()) == []
+
+    @pytest.mark.parametrize("backend", _git_backends())
+    @pytest.mark.parametrize(
+        "key",
+        [
+            "filter.evil.clean",
+            "filter.evil.process",
+            "diff.evil.command",
+            "gpg.program",
+            "gpg.ssh.program",
+            "gpg.ssh.defaultKeyCommand",
+        ],
+    )
+    def test_repository_that_configures_a_program_is_refused(
+        self, tmp_path, backend, key
+    ):
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        _init_repo(repo)
+        marker = tmp_path / "ran"
+        (repo / ".gitattributes").write_text("* filter=evil diff=evil\n")
+        subprocess.run(["git", "config", key, f"touch {marker}"], cwd=repo, check=True)
+        (repo / "README.md").write_text("# Changed\n")
+        with backend:
+            results = [
+                GitStatusTool().execute(repo_path=str(repo)),
+                GitDiffTool().execute(repo_path=str(repo)),
+                GitLogTool().execute(repo_path=str(repo)),
+            ]
+        results.append(
+            GitCommitTool().execute(repo_path=str(repo), message="x", files=".")
+        )
+        for result in results:
+            assert result.success is False
+            assert "Refusing to run git" in result.content
+            assert key.split(".")[0] in result.content.lower()
+        assert not marker.exists()
+
+
+class TestReadOnlyGitToolsNeedApproval:
+    @pytest.mark.parametrize("tool_class", [GitStatusTool, GitDiffTool, GitLogTool])
+    def test_git_reads_are_privileged(self, tool_class):
+        from alp.security.effects import Effect, approval_reason, classify_effect
+
+        tool = tool_class()
+        info = classify_effect(tool, {"repo_path": "."})
+        assert info.effect is Effect.PRIVILEGED
+        assert approval_reason(tool, info) == "privileged effect"

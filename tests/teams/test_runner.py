@@ -581,12 +581,15 @@ def test_cancelling_a_run_stops_it(world) -> None:
 
 
 def test_the_run_deadline_times_it_out(world) -> None:
-    world.with_limits(run_timeout_seconds=1)
+    # The deadline leaves the lead's first turn time to delegate even on a
+    # loaded machine (the full suite runs with -n auto); the member then
+    # overruns it.
+    world.with_limits(run_timeout_seconds=3)
     world.agent("Writer")
     team = _team(world, {"agent": "Writer"})
 
     def slow(_messages):
-        time.sleep(1.3)
+        time.sleep(3.5)
         return say("late")
 
     world.script(

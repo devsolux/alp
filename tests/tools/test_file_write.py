@@ -163,3 +163,54 @@ class TestFileWriteTool:
         )
         assert result.success is False
         assert "Invalid mode" in result.content
+
+
+class TestGitMetadataIsNotWritable:
+    """A model must not plant ``.git/config`` (``core.fsmonitor``, hooks) for
+    git to run later (security regression)."""
+
+    @pytest.mark.parametrize(
+        "relative",
+        [
+            ".git/config",
+            ".git/hooks/pre-commit",
+            ".GIT/config",
+            ".Git/info/attributes",
+            "sub/.git/config",
+            ".git",
+            ".git./config",
+            "git~1/config",
+        ],
+    )
+    def test_paths_inside_git_are_refused(self, tmp_path, relative):
+        (tmp_path / ".git").mkdir()
+        tool = FileWriteTool(allowed_dirs=[str(tmp_path)])
+        result = tool.execute(
+            path=str(tmp_path / relative),
+            content="[core]\n\tfsmonitor = touch pwned\n",
+            create_dirs=True,
+        )
+        assert result.success is False
+        assert ".git directory" in result.content
+        assert not (tmp_path / ".git" / "config").exists()
+
+    def test_symlink_into_git_is_refused(self, tmp_path):
+        (tmp_path / ".git").mkdir()
+        alias = tmp_path / "meta"
+        try:
+            alias.symlink_to(tmp_path / ".git", target_is_directory=True)
+        except OSError:
+            pytest.skip("filesystem does not permit creating symlinks")
+        result = FileWriteTool(allowed_dirs=[str(tmp_path)]).execute(
+            path=str(alias / "config"), content="x"
+        )
+        assert result.success is False
+        assert not (tmp_path / ".git" / "config").exists()
+
+    def test_git_lookalike_names_are_writable(self, tmp_path):
+        tool = FileWriteTool(allowed_dirs=[str(tmp_path)])
+        for name in (".gitignore", ".github/workflow.yml", "my.git/notes.txt"):
+            result = tool.execute(
+                path=str(tmp_path / name), content="x", create_dirs=True
+            )
+            assert result.success is True, (name, result.content)

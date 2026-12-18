@@ -563,9 +563,6 @@ def google_connectors_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Pa
     conn_dir = tmp_path / "connectors"
     conn_dir.mkdir()
     monkeypatch.setattr(oauth_mod, "_CONNECTORS_DIR", conn_dir)
-    monkeypatch.setattr(
-        oauth_mod, "_SHARED_GOOGLE_CREDENTIALS_PATH", str(conn_dir / "google.json")
-    )
     monkeypatch.delenv("ALP_GOOGLE_CLIENT_ID", raising=False)
     monkeypatch.delenv("ALP_GOOGLE_CLIENT_SECRET", raising=False)
     return conn_dir

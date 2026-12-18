@@ -58,17 +58,15 @@ pub struct PyGuardrailsEngine {
 #[pymethods]
 impl PyGuardrailsEngine {
     #[new]
-    #[pyo3(signature = (engine_key="ollama", host="http://localhost:11434", mode="warn", scan_input=true, scan_output=true))]
+    #[pyo3(signature = (engine_key="ollama", host=None, mode="warn", scan_input=true, scan_output=true))]
     fn new(
         engine_key: &str,
-        host: &str,
+        host: Option<&str>,
         mode: &str,
         scan_input: bool,
         scan_output: bool,
     ) -> PyResult<Self> {
-        let config = alp_core::ALPConfig::default();
-        let engine = alp_engine::get_engine_static(&config, Some(engine_key))
-            .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
+        let engine = crate::engine::build_engine(engine_key, host)?;
         let redaction_mode = match mode {
             "redact" => alp_security::RedactionMode::Redact,
             "block" => alp_security::RedactionMode::Block,

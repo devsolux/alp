@@ -58,11 +58,13 @@ class LoopGuard:
             from alp._rust_bridge import get_rust_module
 
             _rust = get_rust_module()
+            # The Rust guard repeats _python_check. It takes half the
+            # ping-pong window, so an odd window rounds down to the even
+            # one below it; a window under 2 turns ping-pong detection off
+            # in both backends.
             self._rust_impl = _rust.LoopGuard(
                 max_identical=config.max_identical_calls,
-                max_ping_pong=(
-                    config.ping_pong_window // 2 if config.ping_pong_window > 1 else 2
-                ),
+                max_ping_pong=config.ping_pong_window // 2,
                 poll_budget=config.poll_tool_budget,
             )
         except Exception:

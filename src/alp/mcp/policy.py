@@ -95,6 +95,15 @@ class McpPolicy:
         if self.mode == "local":
             return
         self.require_management()
+        from alp.security.ssrf import check_ssrf, httpx_url
+
+        # Judge the host httpx (the MCP transport) will connect to.
+        try:
+            url = httpx_url(url)
+        except ValueError:
+            raise PolicyError(
+                "destination_not_allowed", "The server URL is not a valid URL."
+            ) from None
         parts = urlsplit(url)
         host = (parts.hostname or "").lower()
         if any(_host_matches(host, pattern) for pattern in self.allowed_hosts):
@@ -118,8 +127,6 @@ class McpPolicy:
                 "destination_not_allowed",
                 "This deployment does not connect to private or local addresses.",
             )
-        from alp.security.ssrf import check_ssrf
-
         problem = check_ssrf(url)
         if problem:
             raise PolicyError(

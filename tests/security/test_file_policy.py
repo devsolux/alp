@@ -296,3 +296,134 @@ def test_windows_aliases_of_secret_files_are_blocked(tmp_path, policy_backend, s
     alias = Path(str(secret) + suffix)
     assert alias.read_bytes() == secret.read_bytes()
     assert is_sensitive_file(alias)
+
+
+# ── ALP's own secrets and credential stores known by location ────────────
+
+
+@pytest.mark.parametrize("name", ["operator-token", ".vault_key", "mcp-secrets.json"])
+def test_alp_secret_names_are_sensitive_anywhere(name, policy_backend):
+    assert is_sensitive_file(Path("/srv/somewhere") / name) is True
+    assert is_sensitive_file(Path("/srv/somewhere") / name.upper()) is True
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/proc/self/environ",
+        "/proc/1234/environ",
+        "/proc/self/task/77/environ",
+        "/home/u/.config/gh/hosts.yml",
+        "/home/u/.docker/config.json",
+        "/home/u/.kube/config",
+        "/home/u/.KUBE/Config",
+        "/home/u/.config/gcloud/application_default_credentials.json",
+        "/home/u/.config/gcloud/credentials.db",
+        "/home/u/.azure/accessTokens.json",
+    ],
+)
+def test_credential_stores_known_by_location(path, policy_backend):
+    assert is_sensitive_file(path) is True
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/proc/self/status",
+        "/srv/app/environ",
+        "/home/u/.kube/cache/discovery.json",
+        "/srv/app/config.json",
+        "/srv/app/hosts.yml",
+        "/srv/app/config.toml",
+    ],
+)
+def test_ordinary_files_with_similar_names_stay_readable(path, policy_backend):
+    assert is_sensitive_file(path) is False
+
+
+@pytest.mark.parametrize(
+    "relative",
+    [
+        "config.toml",
+        "credentials.toml",
+        ".vault_key",
+        "operator-token",
+        "mcp-secrets.json",
+        "connectors/gmail.json",
+        "connectors/GitHub.JSON",
+    ],
+)
+def test_secrets_in_the_alp_home_are_sensitive(
+    tmp_path, monkeypatch, policy_backend, relative
+):
+    home = tmp_path / "alp-home"
+    monkeypatch.setenv("ALP_HOME", str(home))
+    secret = home / relative
+    secret.parent.mkdir(parents=True)
+    secret.write_text("SECRET", encoding="utf-8")
+    assert is_sensitive_file(secret) is True
+    # Through a symlink from elsewhere too.
+    alias = tmp_path / "notes.txt"
+    try:
+        alias.symlink_to(secret)
+    except OSError:
+        return
+    assert is_sensitive_file(alias) is True
+
+
+@pytest.mark.parametrize(
+    "relative", ["MEMORY.md", "USER.md", "agents.db", "skills/config.toml"]
+)
+def test_other_alp_home_files_are_not_secrets(
+    tmp_path, monkeypatch, policy_backend, relative
+):
+    home = tmp_path / "alp-home"
+    monkeypatch.setenv("ALP_HOME", str(home))
+    assert is_sensitive_file(home / relative) is False
+
+
+def test_alp_home_follows_xdg_data_home(tmp_path, monkeypatch, policy_backend):
+    monkeypatch.delenv("ALP_HOME", raising=False)
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+    assert is_sensitive_file(tmp_path / "xdg" / "alp" / "config.toml") is True
+    assert is_sensitive_file(tmp_path / "xdg" / "config.toml") is False
+
+
+def test_native_and_python_policies_list_the_same_locations(tmp_path, monkeypatch):
+    """Every Python rule must also be in the Rust policy (they are kept equal)."""
+    from alp.security.file_policy import (
+        ALP_HOME_SECRETS,
+        SENSITIVE_PATH_SUFFIXES,
+        _is_sensitive_file_py,
+    )
+
+    native = pytest.importorskip("alp_rust")
+    home = tmp_path / "alp-home"
+    monkeypatch.setenv("ALP_HOME", str(home))
+
+    def example(rule):
+        return [
+            "x.json" if part == "*.json" else "123" if part == "*" else part
+            for part in rule
+        ]
+
+    paths = [Path("/srv", *example(rule)) for rule in SENSITIVE_PATH_SUFFIXES]
+    paths += [home.joinpath(*example(rule)) for rule in ALP_HOME_SECRETS]
+    for path in paths:
+        assert native.is_sensitive_file(str(path)), path
+        assert _is_sensitive_file_py(str(path)), path
+
+
+def test_file_read_refuses_alp_secrets(tmp_path, monkeypatch):
+    from alp.tools.file_read import FileReadTool
+
+    home = tmp_path / "alp-home"
+    monkeypatch.setenv("ALP_HOME", str(home))
+    home.mkdir()
+    for name in ("operator-token", "config.toml", ".vault_key"):
+        (home / name).write_text("SECRET-VALUE", encoding="utf-8")
+        result = FileReadTool(allowed_dirs=[str(tmp_path)]).execute(
+            path=str(home / name)
+        )
+        assert result.success is False, name
+        assert "SECRET-VALUE" not in result.content

@@ -61,7 +61,7 @@ impl PyRecipe {
 
 #[pyfunction]
 pub fn load_recipe(toml_str: &str) -> PyResult<PyRecipe> {
-    let recipe = alp_recipes::load_recipe(toml_str)
-        .map_err(|e| PyErr::new::<pyo3::exceptions::PyValueError, _>(e))?;
+    let recipe =
+        alp_recipes::load_recipe(toml_str).map_err(pyo3::exceptions::PyValueError::new_err)?;
     Ok(PyRecipe { inner: recipe })
 }

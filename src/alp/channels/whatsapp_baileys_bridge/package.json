@@ -12,12 +12,12 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@whiskeysockets/baileys": "^7.0.1",
+    "@whiskeysockets/baileys": "^7.2.4",
     "qrcode-terminal": "^0.12.0"
   },
   "devDependencies": {
-    "@types/node": "^24.19.4",
+    "@types/node": "^24.19.5",
     "@types/qrcode-terminal": "^0.12.2",
-    "typescript": "^7.0.2"
+    "typescript": "^7.1.2"
   }
 }

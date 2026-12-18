@@ -162,10 +162,16 @@ def test_load_keys_reads_only_the_process_environment(tmp_path, monkeypatch):
     assert keys == {"ANTHROPIC_API_KEY": "from-env"}
 
 
+def _as_operator(monkeypatch) -> None:
+    """These tests call the handler directly; the gate has its own tests."""
+    monkeypatch.setattr("alp.server.operator.require_operator", lambda request: None)
+
+
 @pytest.mark.asyncio
 async def test_reload_applies_submitted_keys(monkeypatch):
     from alp.server import routes
 
+    _as_operator(monkeypatch)
     monkeypatch.setenv("OPENAI_API_KEY", "old")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "remove-me")
     cloud = MagicMock()
@@ -194,6 +200,7 @@ async def test_reload_without_keys_leaves_the_environment_unchanged(
 ):
     from alp.server import routes
 
+    _as_operator(monkeypatch)
     monkeypatch.setenv("ALP_HOME", str(tmp_path))
     (tmp_path / "cloud-keys.env").write_text(
         'OPENAI_API_KEY="from-file"\n', encoding="utf-8"
@@ -208,6 +215,53 @@ async def test_reload_without_keys_leaves_the_environment_unchanged(
 
     assert result["status"] == "no_cloud"
     assert os.environ["OPENAI_API_KEY"] == "from-env"
+
+
+def _reload_app(monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from alp.server.operator import OperatorAuthority
+    from alp.server.operator_routes import router as operator_router
+    from alp.server.routes import router
+
+    cloud = MagicMock()
+    cloud.health.return_value = False
+    monkeypatch.setattr("alp.engine.cloud.CloudEngine", lambda: cloud)
+    app = FastAPI()
+    app.state.operator_authority = OperatorAuthority(bootstrap="b" * 40, local=True)
+    app.include_router(operator_router)
+    app.include_router(router)
+    return TestClient(app)
+
+
+def test_reload_refuses_a_client_without_an_operator_session(monkeypatch):
+    """The API key alone must not swap the operator's cloud accounts."""
+    monkeypatch.setenv("OPENAI_API_KEY", "operator-key")
+    client = _reload_app(monkeypatch)
+
+    response = client.post(
+        "/v1/cloud/reload", json={"keys": {"OPENAI_API_KEY": "attacker-key"}}
+    )
+
+    assert response.status_code == 401
+    assert os.environ["OPENAI_API_KEY"] == "operator-key"
+
+
+def test_reload_accepts_the_operator(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "old")
+    client = _reload_app(monkeypatch)
+    session = client.post("/v1/operator/session", json={"token": "b" * 40}).json()
+
+    response = client.post(
+        "/v1/cloud/reload",
+        json={"keys": {"OPENAI_API_KEY": "new"}},
+        headers={session["header"]: session["session"]},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "no_cloud"
+    assert os.environ["OPENAI_API_KEY"] == "new"
 
 
 @pytest.mark.asyncio

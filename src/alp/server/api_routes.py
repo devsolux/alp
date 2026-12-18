@@ -156,28 +156,39 @@ def memory_index(req: MemoryIndexRequest, request: Request):
         import os
         from pathlib import Path
 
+        from alp.core.paths import get_config_dir
         from alp.security.file_policy import is_sensitive_file
+        from alp.server.operator import require_operator
         from alp.tools.storage.ingest import ingest_path
 
         target = Path(req.path).expanduser().resolve()
+
+        # This endpoint must not become an arbitrary-filesystem read primitive
+        # over the API: indexed text is readable through /v1/memory/search.
+        # With workspace roots configured via ALP_WORKSPACE (os.pathsep-
+        # separated), any client may index inside them. Without them, only the
+        # operator may choose a path.
+        workspace = os.environ.get("ALP_WORKSPACE", "").strip()
+        roots = [
+            Path(d).expanduser().resolve()
+            for d in workspace.split(os.pathsep)
+            if d.strip()
+        ]
+        if not roots:
+            require_operator(request)
+        elif not any(target == root or root in target.parents for root in roots):
+            raise HTTPException(
+                status_code=403,
+                detail="Path is outside the allowed workspace directories.",
+            )
+        # ALP's own directory holds OAuth tokens, MCP secrets and the vault key.
+        config_dir = get_config_dir().resolve()
+        if target == config_dir or config_dir in target.parents:
+            raise HTTPException(
+                status_code=403, detail="ALP's own data directory cannot be indexed."
+            )
         if not target.exists():
             raise HTTPException(status_code=404, detail=f"Path not found: {req.path}")
-
-        # Sandbox: when workspace roots are configured via ALP_WORKSPACE
-        # (os.pathsep-separated), only allow indexing inside them. This endpoint
-        # must not become an arbitrary-filesystem read primitive over the API.
-        workspace = os.environ.get("ALP_WORKSPACE", "").strip()
-        if workspace:
-            roots = [
-                Path(d).expanduser().resolve()
-                for d in workspace.split(os.pathsep)
-                if d.strip()
-            ]
-            if not any(target == root or root in target.parents for root in roots):
-                raise HTTPException(
-                    status_code=403,
-                    detail="Path is outside the allowed workspace directories.",
-                )
         # Never ingest sensitive files (.env, private keys, credentials, ...).
         if target.is_file() and is_sensitive_file(target):
             raise HTTPException(

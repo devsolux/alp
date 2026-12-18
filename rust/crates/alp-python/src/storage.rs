@@ -31,7 +31,7 @@ impl PySQLiteMemory {
         metadata: Option<&str>,
     ) -> PyResult<String> {
         let meta = metadata
-            .map(|m| serde_json::from_str(m))
+            .map(serde_json::from_str)
             .transpose()
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyValueError, _>(e.to_string()))?;
         py.detach(|| self.inner.store(content, source, meta.as_ref()))
@@ -109,7 +109,7 @@ impl PyBM25Memory {
     #[pyo3(signature = (content, source, metadata=None))]
     fn store(&self, content: &str, source: &str, metadata: Option<&str>) -> PyResult<String> {
         let meta = metadata
-            .map(|m| serde_json::from_str(m))
+            .map(serde_json::from_str)
             .transpose()
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyValueError, _>(e.to_string()))?;
         self.inner
@@ -155,7 +155,7 @@ impl PyFAISSMemory {
     #[pyo3(signature = (content, source, metadata=None))]
     fn store(&self, content: &str, source: &str, metadata: Option<&str>) -> PyResult<String> {
         let meta = metadata
-            .map(|m| serde_json::from_str(m))
+            .map(serde_json::from_str)
             .transpose()
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyValueError, _>(e.to_string()))?;
         self.inner
@@ -214,7 +214,7 @@ impl PyColBERTMemory {
     #[pyo3(signature = (content, source, metadata=None))]
     fn store(&self, content: &str, source: &str, metadata: Option<&str>) -> PyResult<String> {
         let meta = metadata
-            .map(|m| serde_json::from_str(m))
+            .map(serde_json::from_str)
             .transpose()
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyValueError, _>(e.to_string()))?;
         self.inner
@@ -307,7 +307,7 @@ impl PyHybridMemory {
     #[pyo3(signature = (content, source, metadata=None))]
     fn store(&self, content: &str, source: &str, metadata: Option<&str>) -> PyResult<String> {
         let meta = metadata
-            .map(|m| serde_json::from_str(m))
+            .map(serde_json::from_str)
             .transpose()
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyValueError, _>(e.to_string()))?;
         self.inner
@@ -353,7 +353,7 @@ impl PyKnowledgeGraphMemory {
     #[pyo3(signature = (content, source, metadata=None))]
     fn store(&self, content: &str, source: &str, metadata: Option<&str>) -> PyResult<String> {
         let meta = metadata
-            .map(|m| serde_json::from_str(m))
+            .map(serde_json::from_str)
             .transpose()
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyValueError, _>(e.to_string()))?;
         self.inner

@@ -1393,9 +1393,14 @@ async def reload_cloud_engine(request: Request):
     key so that cloud models become available without a full app restart.
     The body's ``keys`` map (``*_API_KEY`` names only) updates the process
     environment; without it the engine is rebuilt from the current
-    environment as-is.
+    environment as-is. Only the operator may do this: the API key alone would
+    let any client swap the cloud accounts behind the operator's chats.
     """
     import os
+
+    from alp.server.operator import require_operator
+
+    require_operator(request)
 
     submitted_keys: dict[str, str] | None = None
     try:

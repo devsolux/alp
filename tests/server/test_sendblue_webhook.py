@@ -19,6 +19,11 @@ from alp.core.registry import ChannelRegistry  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
+def _no_secret_from_env(monkeypatch):
+    monkeypatch.delenv("SENDBLUE_WEBHOOK_SECRET", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _register_sendblue():
     if not ChannelRegistry.contains("sendblue"):
         from alp.channels.sendblue import SendBlueChannel
@@ -66,7 +71,7 @@ def webhook_app(mock_bridge, sendblue_channel):
 def client(webhook_app):
     # Send the webhook secret by default so message-handling tests reach the
     # bridge; fail-closed behavior is covered separately below.
-    return TestClient(webhook_app, headers={"x-sendblue-secret": "testsecret"})
+    return TestClient(webhook_app, headers={"sb-signing-secret": "testsecret"})
 
 
 # ---------------------------------------------------------------------------
@@ -163,7 +168,7 @@ class TestSendBlueWebhook:
                 "is_outbound": False,
                 "message_handle": "msg-002",
             },
-            headers={"x-sendblue-secret": "mysecret"},
+            headers={"sb-signing-secret": "mysecret"},
         )
         assert resp.status_code == 200
 
@@ -174,7 +179,7 @@ class TestSendBlueWebhook:
         app = FastAPI()
         router = create_webhook_router(bridge=None, sendblue_channel=sendblue_channel)
         app.include_router(router)
-        c = TestClient(app, headers={"x-sendblue-secret": "testsecret"})
+        c = TestClient(app, headers={"sb-signing-secret": "testsecret"})
 
         resp = c.post(
             "/webhooks/sendblue",
@@ -217,7 +222,9 @@ class TestSendBlueHealth:
         app = FastAPI()
         app.state.sendblue_channel = sendblue_channel
         app.state.channel_bridge = MagicMock()
-        app.state.channel_bridge._channels = {"sendblue": sendblue_channel}
+        app.state.channel_bridge.adapter.side_effect = {
+            "sendblue": sendblue_channel
+        }.get
 
         from alp.server.agent_manager_routes import (
             create_agent_manager_router,
@@ -258,3 +265,46 @@ class TestSendBlueHealth:
         assert resp.status_code == 200
         data = resp.json()
         assert data["ready"] is False
+
+
+class TestSendBlueRestore:
+    def test_restored_binding_gets_the_secret_and_the_sender_check(self):
+        from alp.core.config import ALPConfig
+        from alp.server.app import _restore_sendblue_bindings
+
+        app = FastAPI()
+        config = ALPConfig()
+        config.channel.sendblue.webhook_secret = "sb-secret"
+        config.channel.sendblue.allowed_senders = ["+15551234567"]
+        app.state.config = config
+        mgr = MagicMock()
+        mgr.list_agents.return_value = [{"id": "a1"}]
+        mgr.list_channel_bindings.return_value = [
+            {
+                "channel_type": "sendblue",
+                "config": {
+                    "api_key_id": "k",
+                    "api_secret_key": "s",
+                    "from_number": "+15550000000",
+                },
+            }
+        ]
+        app.state.agent_manager = mgr
+
+        _restore_sendblue_bindings(app)
+
+        assert app.state.sendblue_channel.webhook_secret == "sb-secret"
+        bridge = app.state.channel_bridge
+        assert bridge.adapter("sendblue") is app.state.sendblue_channel
+        assert bridge.allows("sendblue", "+15551234567")
+        assert not bridge.allows("sendblue", "+15559990000")
+
+    def test_secret_from_the_environment(self, monkeypatch):
+        from alp.channels.sendblue import SendBlueChannel
+
+        monkeypatch.setenv("SENDBLUE_WEBHOOK_SECRET", "env-secret")
+        assert SendBlueChannel(api_key_id="k").webhook_secret == "env-secret"
+        assert (
+            SendBlueChannel(api_key_id="k", webhook_secret="cfg").webhook_secret
+            == "cfg"
+        )

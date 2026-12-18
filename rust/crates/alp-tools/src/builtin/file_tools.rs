@@ -75,6 +75,35 @@ impl BaseTool for FileReadTool {
     }
 }
 
+/// A path component as Windows and macOS compare it: lowercase, without an
+/// NTFS stream suffix (`name:stream`) or trailing dots and spaces.
+fn component_name(component: std::path::Component<'_>) -> String {
+    let name = component.as_os_str().to_string_lossy().to_lowercase();
+    let name = name.split(':').next().unwrap_or_default();
+    name.trim_end_matches(['.', ' ']).to_string()
+}
+
+/// True when `path` is inside a `.git` directory or is a `.git` file, as
+/// given or with symlinks resolved. A repository's `.git/config` and hooks
+/// name programs git runs, so the file tools never write there. `git~1` is
+/// the NTFS short name of `.git`. Mirrors `is_git_metadata_path` in
+/// `src/alp/tools/_paths.py`.
+fn is_git_metadata_path(path: &Path) -> bool {
+    let mut candidates = vec![path.to_path_buf()];
+    if let Ok(resolved) = std::fs::canonicalize(path) {
+        candidates.push(resolved);
+    } else if let (Some(parent), Some(name)) = (path.parent(), path.file_name())
+        && let Ok(parent) = std::fs::canonicalize(parent)
+    {
+        candidates.push(parent.join(name));
+    }
+    candidates.iter().any(|candidate| {
+        candidate
+            .components()
+            .any(|component| matches!(component_name(component).as_str(), ".git" | "git~1"))
+    })
+}
+
 pub struct FileWriteTool;
 
 impl BaseTool for FileWriteTool {
@@ -93,6 +122,13 @@ impl BaseTool for FileWriteTool {
             return Ok(ToolResult::failure(
                 "file_write",
                 format!("Access denied: '{path_str}' is a sensitive file"),
+            ));
+        }
+
+        if is_git_metadata_path(path) {
+            return Ok(ToolResult::failure(
+                "file_write",
+                format!("Access denied: '{path_str}' is inside a .git directory"),
             ));
         }
 
@@ -129,6 +165,54 @@ mod tests {
         let result = tool.execute(&serde_json::json!({"path": ".env"})).unwrap();
         assert!(!result.success);
         assert!(result.content.contains("sensitive"));
+    }
+
+    #[test]
+    fn test_file_write_refuses_git_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(".git")).unwrap();
+        for relative in [
+            ".git/config",
+            ".GIT/hooks/pre-commit",
+            "sub/.git/config",
+            ".git./config",
+            "git~1/config",
+        ] {
+            let path = dir.path().join(relative);
+            let result = FileWriteTool
+                .execute(&serde_json::json!({
+                    "path": path.to_str().unwrap(),
+                    "content": "[core]\n\tfsmonitor = touch pwned\n",
+                }))
+                .unwrap();
+            assert!(!result.success, "{relative}");
+            assert!(result.content.contains(".git directory"), "{relative}");
+        }
+        assert!(!dir.path().join(".git").join("config").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_file_write_refuses_symlink_into_git() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(".git")).unwrap();
+        let alias = dir.path().join("meta");
+        std::os::unix::fs::symlink(dir.path().join(".git"), &alias).unwrap();
+        let result = FileWriteTool
+            .execute(&serde_json::json!({
+                "path": alias.join("config").to_str().unwrap(),
+                "content": "x",
+            }))
+            .unwrap();
+        assert!(!result.success);
+        assert!(!dir.path().join(".git").join("config").exists());
+    }
+
+    #[test]
+    fn test_git_lookalike_names_are_not_git_metadata() {
+        for path in [".gitignore", ".github/ci.yml", "my.git/notes.txt"] {
+            assert!(!is_git_metadata_path(Path::new(path)), "{path}");
+        }
     }
 
     #[test]

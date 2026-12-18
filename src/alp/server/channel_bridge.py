@@ -6,7 +6,8 @@ import logging
 import time
 from typing import Any
 
-from alp.channels._stubs import BaseChannel, ChannelStatus
+from alp.channels._stubs import BaseChannel, ChannelMessage, ChannelStatus
+from alp.channels.allowlist import check_sender
 from alp.core.events import EventBus, EventType
 from alp.server.session_store import SessionStore
 
@@ -14,6 +15,7 @@ logger = logging.getLogger(__name__)
 
 _DEFAULT_MAX_LENGTH = 4000
 _SMS_MAX_LENGTH = 1600
+_UNAVAILABLE = "Sorry, I couldn't process that right now. Try again in a moment."
 
 _HELP_TEXT = """\
 Available commands:
@@ -43,6 +45,19 @@ class ChannelBridge:
     Also exposes the ``BaseChannel``-style ``send()``/``status()``/
     ``list_channels()`` surface over all adapters, so the channel routes and
     ``ALPSystem`` can use ``app.state.channel_bridge`` as a single channel.
+
+    Parameters
+    ----------
+    channel_config:
+        ``ALPConfig.channel``. Its ``[channel.<name>] allowed_senders`` decide
+        who may use the bridge; without it nobody may.
+    system:
+        The :class:`~alp.system.core.ALPSystem` whose
+        ``answer_channel_message`` answers chat, the same handler
+        ``wire_channel`` installs on the adapters.
+    deep_research_agent:
+        Answers chat when there is no *system* (SendBlue bound to a managed
+        agent from the web UI).
     """
 
     def __init__(
@@ -50,6 +65,8 @@ class ChannelBridge:
         channels: dict[str, BaseChannel],
         session_store: SessionStore,
         bus: EventBus,
+        *,
+        channel_config: Any = None,
         system: Any = None,
         agent_manager: Any = None,
         deep_research_agent: Any = None,
@@ -57,11 +74,43 @@ class ChannelBridge:
         self._channels = channels
         self._session_store = session_store
         self._bus = bus
+        self._channel_config = channel_config
         self._system = system
         self._agent_manager = agent_manager
         self._deep_research_agent = deep_research_agent
         self._notification_timestamps: dict[str, float] = {}
         self._subscribe_notifications()
+
+    # --------------------------------------------------------------
+    # Adapters and senders
+    # --------------------------------------------------------------
+
+    def allows(self, channel_type: str, sender_id: str) -> bool:
+        """Whether *sender_id* may use *channel_type* (logs a refusal)."""
+        return check_sender(self._channel_config, channel_type, sender_id)
+
+    def adapter(self, channel_type: str) -> BaseChannel | None:
+        """The adapter for *channel_type*, if this bridge has one."""
+        return self._channels.get(channel_type)
+
+    def add_channel(self, channel_type: str, channel: BaseChannel) -> None:
+        """Add or replace the adapter for *channel_type*."""
+        self._channels[channel_type] = channel
+
+    def reply(self, channel_type: str, recipient: str, content: str) -> bool:
+        """Send *content* to *recipient* through the *channel_type* adapter."""
+        channel = self._channels.get(channel_type)
+        if channel is None:
+            logger.warning(
+                "No %s adapter is configured, so the reply was not sent",
+                channel_type,
+            )
+            return False
+        try:
+            return channel.send(recipient, content)
+        except Exception:
+            logger.exception("Sending the %s reply failed", channel_type)
+            return False
 
     # --------------------------------------------------------------
     # BaseChannel-style interface over every adapter
@@ -122,6 +171,14 @@ class ChannelBridge:
         metadata: dict[str, Any] | None = None,
         max_length: int = _DEFAULT_MAX_LENGTH,
     ) -> str:
+        """Answer one inbound message; ``""`` means send nothing back.
+
+        The sender check comes first, so a sender who is not in
+        ``[channel.<channel_type>] allowed_senders`` runs no command, no
+        agent and no tool, and gets no reply.
+        """
+        if not self.allows(channel_type, sender_id):
+            return ""
         self._session_store.get_or_create(sender_id, channel_type)
 
         # Command routing
@@ -131,7 +188,7 @@ class ChannelBridge:
             if result is not None:
                 return result
 
-        # Regular chat — route to ALPSystem.ask()
+        # Regular chat
         return self._handle_chat(sender_id, stripped, channel_type, max_length)
 
     # --------------------------------------------------------------
@@ -247,51 +304,37 @@ class ChannelBridge:
         channel_type: str,
         max_length: int,
     ) -> str:
-        self._session_store.append_message(sender_id, channel_type, "user", content)
-
-        # Build context from conversation history
-        session = self._session_store.get_or_create(sender_id, channel_type)
-        history = session.get("conversation_history", [])
-        context_lines = []
-        for msg in history[:-1]:  # exclude the message we just appended
-            context_lines.append(f"{msg['role']}: {msg['content']}")
-        context_str = "\n".join(context_lines)
-
-        query = content
-        if context_str:
-            query = (
-                f"Previous conversation:\n{context_str}\n\nCurrent message: {content}"
-            )
-
-        # Try DeepResearchAgent first
-        if self._deep_research_agent is not None:
+        if self._system is not None:
+            # The handler wire_channel installs: one session per sender.
             try:
-                result = self._deep_research_agent.run(content)
-                response_text = result.content or "No results found."
-            except Exception as exc:
-                logger.error("DeepResearch agent failed: %s", exc)
-                response_text = f"Research error: {exc}"
-        elif self._system is not None:
-            try:
-                result = self._system.ask(query)
-                response_text = result.get("content", str(result))
+                response_text = self._system.answer_channel_message(
+                    ChannelMessage(
+                        channel=channel_type,
+                        sender=sender_id,
+                        content=content,
+                        conversation_id=sender_id,
+                    )
+                )
             except Exception:
-                logger.exception("Error in ALPSystem.ask()")
-                error_msg = (
-                    "Sorry, I couldn't process that right now. Try again in a moment."
-                )
-                self._session_store.append_message(
-                    sender_id, channel_type, "assistant", error_msg
-                )
-                return error_msg
-        else:
-            error_msg = (
-                "Sorry, I couldn't process that right now. Try again in a moment."
+                logger.exception("Channel message handler error")
+                return _UNAVAILABLE
+            return self._format_response(
+                sender_id, channel_type, response_text, max_length
             )
+
+        self._session_store.append_message(sender_id, channel_type, "user", content)
+        if self._deep_research_agent is None:
             self._session_store.append_message(
-                sender_id, channel_type, "assistant", error_msg
+                sender_id, channel_type, "assistant", _UNAVAILABLE
             )
-            return error_msg
+            return _UNAVAILABLE
+
+        try:
+            result = self._deep_research_agent.run(content)
+            response_text = result.content or "No results found."
+        except Exception:
+            logger.exception("DeepResearch agent failed")
+            response_text = _UNAVAILABLE
 
         # Format and possibly truncate
         formatted = self._format_response(
@@ -342,8 +385,14 @@ class ChannelBridge:
 
         targets = self._session_store.get_notification_targets()
         for target in targets:
-            pref_channel = target["preferred_notification_channel"]
             sender_id = target["sender_id"]
+            # A target registered before allowed_senders existed, or since
+            # removed from it, gets nothing.
+            if not check_sender(
+                self._channel_config, target["channel_type"], sender_id, log=False
+            ):
+                continue
+            pref_channel = target["preferred_notification_channel"]
             self._send_notification(pref_channel, sender_id, message)
 
     def _format_notification(  # noqa: ANN201

@@ -26,23 +26,25 @@ dependencies = [
     # Security floors for dependencies already used by the core integrations.
     "aiohttp>=3.14.5",
     "click>=8.5.1",
-    "croniter>=7.0.0",
+    "croniter>=8.0.0",
     "datasets>=5.2.0",
     "ddgs>=9.16.1",
     "httpx>=0.28.1",
-    "filelock>=4.3.2",
+    "filelock>=4.6.2",
     "fsspec>=2026.9.0",
     "lxml>=6.2.1",
-    "multidict>=7.2.1",
-    "openai>=3.63.0",
-    "nvidia-ml-py>=13.615.71",
+    "multidict>=7.3.0",
+    "openai>=3.73.0",
+    "nvidia-ml-py>=13.620.70",
     # Process identity and descendant cleanup for the source-checkout GUI.
     "psutil>=7.2.2",
+    # 22.8 caps httpx below 0.29, which also holds httpx and openhands-sdk
+    # (1.64+ needs httpx 0.29) back until python-telegram-bot lifts the cap.
     "python-telegram-bot>=22.8",
     "rich>=15.0.0",
     "pygments>=2.21.0",
     "requests>=2.34.2",
-    "urllib3>=2.8.0",
+    "urllib3>=2.8.1",
     "tomlkit>=0.15.3",
     # IANA time-zone fallback for Windows and minimal container images.
     "tzdata>=2026.6",
@@ -55,20 +57,24 @@ dev = [
     "pytest>=9.2.0",
     "pytest-asyncio>=1.5.0",
     "pytest-cov>=7.1.0",
-    "pytest-xdist>=3.8.0",
+    "pytest-xdist>=3.9.0",
     "respx>=0.23.1",
-    "ruff>=0.17.6",
+    "ruff>=0.17.8",
     "pre-commit>=4.7.0",
 ]
 inference-mlx = ["mlx-lm>=0.32.2; sys_platform == 'darwin'"]
 # 0.32+ carries the fixes for the 0.31 security advisories.
+# The lock resolves every extra together, so vllm's caps hold the shared
+# packages: fastapi <0.137, torch ==2.14, numpy <2.5 (through numba ==0.65)
+# and transformers <5.26. vllm 0.34+ needs huggingface-hub 2, which the
+# litellm 1.109.1 security pin below excludes, so vllm stays on 0.33.
 inference-vllm = ["vllm>=0.33.0"]
 inference-cloud = [
-    "openai>=3.63.0",
-    "anthropic>=2.17.0",
+    "openai>=3.73.0",
+    "anthropic>=2.22.0",
 ]
 inference-google = [
-    "google-genai>=3.7.0",
+    "google-genai>=3.11.1",
 ]
 # Exact security pin covering the LiteLLM command-injection advisories.
 # Avoid 1.82.7/1.82.8, which were affected by the March supply-chain incident.
@@ -79,7 +85,7 @@ tools-search = [
     "ddgs>=9.16.1",
 ]
 memory-faiss = [
-    "faiss-cpu>=1.16.0",
+    "faiss-cpu>=1.16.1",
     "sentence-transformers>=6.3.0",
     "numpy>=2.4.6",
 ]
@@ -91,15 +97,15 @@ memory-pdf = ["pdfplumber>=0.11.11"]
 memory-bm25 = ["rank-bm25>=0.2.2"]
 server = [
     "fastapi>=0.136.3",
-    "uvicorn>=0.55.0",
+    "uvicorn>=0.58.0",
     "pydantic>=2.14.4",
-    "python-multipart>=0.0.34",
+    "python-multipart>=0.0.36",
 ]
 desktop = [
     "fastapi>=0.136.3",
-    "uvicorn>=0.55.0",
+    "uvicorn>=0.58.0",
     "pydantic>=2.14.4",
-    "python-multipart>=0.0.34",
+    "python-multipart>=0.0.36",
     "faster-whisper>=1.2.1",
     # faster-whisper 1.2.1 passes metadata_errors to av.open(), which PyAV 19 removed (#1077).
     "av>=18.1.1,<19",
@@ -127,7 +133,7 @@ openhands = ["openhands-sdk>=1.63.0"]
 #       uv pip install -e '.[afm]'
 # 0.2.1 is the floor: it added SystemLanguageModel.context_size and
 # token_count, which the engine uses for token accounting.
-afm = ["apple-fm-sdk>=0.2.2; sys_platform == 'darwin'"]
+afm = ["apple-fm-sdk>=0.2.3; sys_platform == 'darwin'"]
 gpu-metrics = ["pynvml>=13.0.1"]
 energy-amd = ["amdsmi>=27.2.0"]
 # `zeus-ml[apple]` was the previous spelling and never worked: zeus-ml has no
@@ -145,8 +151,8 @@ learning-dspy = ["dspy>=3.5.0"]
 learning-gepa = ["gepa>=0.1.4"]
 channel-telegram = ["python-telegram-bot>=22.8"]
 channel-discord = ["discord.py>=2.7.1"]
-channel-slack = ["slack-sdk>=3.48.0"]
-channel-line = ["line-bot-sdk>=3.27.0"]
+channel-slack = ["slack-sdk>=3.53.0"]
+channel-line = ["line-bot-sdk>=3.28.0"]
 channel-viber = ["viberbot>=1.0.12"]
 channel-messenger = ["pymessenger>=0.0.7"]
 channel-reddit = ["praw>=8.0.3"]
@@ -155,19 +161,19 @@ channel-xmpp = ["slixmpp>=1.18.0"]
 channel-rocketchat = ["rocketchat-API>=3.8.1"]
 channel-zulip = ["zulip>=0.9.1"]
 channel-twitter = ["httpx>=0.28.1"]
-channel-twitch = ["twitchio>=3.3.2"]
+channel-twitch = ["twitchio>=3.3.3"]
 channel-nostr = ["pynostr>=0.7.0"]
-channel-twilio = ["twilio>=9.14.0"]
+channel-twilio = ["twilio>=9.14.1"]
 channel-gmail = [
-    "google-api-python-client>=2.203.0",
-    "google-auth-oauthlib>=1.5.0",
+    "google-api-python-client>=2.204.1",
+    "google-auth-oauthlib>=1.6.0",
     "google-auth-httplib2>=0.4.4",
 ]
-browser = ["playwright>=1.65.3"]
-media = ["openai>=3.63.0"]
+browser = ["playwright>=1.66.0"]
+media = ["openai>=3.73.0"]
 mining-pearl-vllm = ["docker>=7.2.0", "httpx>=0.28.1"]
 pdf = ["pdfplumber>=0.11.11"]
-security-signing = ["cryptography>=51.0.0"]
+security-signing = ["cryptography>=51.0.1"]
 sandbox-wasm = ["wasmtime>=51.0.0"]
 sandbox-docker = ["docker>=7.2.0"]
 dashboard = ["textual>=8.2.8"]
@@ -181,9 +187,9 @@ speech = [
     "sounddevice>=0.5.6",
     "soundfile>=0.14.0",
 ]
-speech-deepgram = ["deepgram-sdk>=7.21.0"]
-eval-wandb = ["wandb>=0.31.3"]
-eval-sheets = ["gspread>=6.2.1", "google-auth>=2.63.2"]
+speech-deepgram = ["deepgram-sdk>=7.24.0"]
+eval-wandb = ["wandb>=0.32.0"]
+eval-sheets = ["gspread>=6.2.1", "google-auth>=2.63.7"]
 mining-pearl-cpu = [
     # Pearl's Python packages (py-pearl-mining, miner-base, pearl-gateway) are
     # not on PyPI, so this extra installs nothing. Build them from a Pearl
@@ -193,7 +199,7 @@ mining-pearl-cpu = [
 framework-comparison = ["polars>=2.2.0"]
 docs = [
     "mkdocs>=1.6.1",
-    "mkdocs-material>=9.8.2",
+    "mkdocs-material>=9.8.3",
     "mkdocstrings[python]>=1.0.8",
     "mkdocs-gen-files>=0.6.1",
     "mkdocs-literate-nav>=0.6.3",

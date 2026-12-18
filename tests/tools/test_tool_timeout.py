@@ -197,7 +197,9 @@ assert not result.success
             env=env,
             capture_output=True,
             text=True,
-            timeout=3,
+            # A hung exit never ends; the margin covers interpreter start-up
+            # on a loaded machine.
+            timeout=20,
             check=False,
         )
         assert completed.returncode == 0, completed.stderr

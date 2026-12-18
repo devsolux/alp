@@ -34,8 +34,25 @@ class TestChannelConfig:
     def test_telegram_defaults(self):
         cfg = TelegramChannelConfig()
         assert cfg.bot_token == ""
-        assert cfg.allowed_chat_ids == ""
         assert cfg.parse_mode == "Markdown"
+        assert not hasattr(cfg, "allowed_chat_ids")
+
+    def test_every_inbound_channel_allows_nobody_by_default(self):
+        cfg = ChannelConfig()
+        for name in (
+            "telegram",
+            "discord",
+            "slack",
+            "email",
+            "gmail",
+            "whatsapp",
+            "whatsapp_baileys",
+            "bluebubbles",
+            "twilio",
+            "sendblue",
+            "twitter",
+        ):
+            assert getattr(cfg, name).allowed_senders == [], name
 
     def test_discord_defaults(self):
         cfg = DiscordChannelConfig()
@@ -97,11 +114,19 @@ default_channel = "telegram"
 [channel.telegram]
 bot_token = "123:ABC"
 parse_mode = "HTML"
+allowed_senders = ["111", 222]
+
+[channel.sendblue]
+webhook_secret = "sb-secret"
+allowed_senders = ["+15551234567"]
 """)
         try:
             cfg = load_config(path)
             assert cfg.channel.telegram.bot_token == "123:ABC"
             assert cfg.channel.telegram.parse_mode == "HTML"
+            assert cfg.channel.telegram.allowed_senders == ["111", 222]
+            assert cfg.channel.sendblue.webhook_secret == "sb-secret"
+            assert cfg.channel.sendblue.allowed_senders == ["+15551234567"]
         finally:
             path.unlink()
 
@@ -200,19 +225,36 @@ bot_token = "slack-token"
 class TestBuildChannelKwargs:
     """Config→kwargs mappers must forward every enforced field."""
 
-    def test_telegram_forwards_allowed_chat_ids(self):
+    def test_telegram_kwargs_leave_sender_checks_to_the_handler(self):
         from alp.system._channel_kwargs import build_channel_kwargs
 
         cfg = ChannelConfig()
         cfg.telegram.bot_token = "tok"
-        cfg.telegram.allowed_chat_ids = "111, 222"
+        cfg.telegram.allowed_senders = ["111"]
         kwargs = build_channel_kwargs(cfg, "telegram")
-        assert kwargs.get("bot_token") == "tok"
-        assert kwargs.get("allowed_chat_ids") == "111, 222"
+        assert kwargs == {"bot_token": "tok", "parse_mode": "Markdown"}
 
-    def test_telegram_omits_empty_allowed_chat_ids(self):
+    def test_sendblue_forwards_the_webhook_secret(self):
         from alp.system._channel_kwargs import build_channel_kwargs
 
         cfg = ChannelConfig()
-        kwargs = build_channel_kwargs(cfg, "telegram")
-        assert "allowed_chat_ids" not in kwargs
+        cfg.sendblue.api_key_id = "key"
+        cfg.sendblue.api_secret_key = "secret"
+        cfg.sendblue.from_number = "+15550000000"
+        cfg.sendblue.webhook_secret = "sb-secret"
+        assert build_channel_kwargs(cfg, "sendblue") == {
+            "api_key_id": "key",
+            "api_secret_key": "secret",
+            "from_number": "+15550000000",
+            "webhook_secret": "sb-secret",
+        }
+
+    def test_sendblue_channel_built_from_config_has_the_secret(self, monkeypatch):
+        from alp.channels.sendblue import SendBlueChannel
+        from alp.system._channel_kwargs import build_channel_kwargs
+
+        monkeypatch.delenv("SENDBLUE_WEBHOOK_SECRET", raising=False)
+        cfg = ChannelConfig()
+        cfg.sendblue.webhook_secret = "sb-secret"
+        channel = SendBlueChannel(**build_channel_kwargs(cfg, "sendblue"))
+        assert channel.webhook_secret == "sb-secret"

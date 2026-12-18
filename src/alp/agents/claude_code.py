@@ -31,6 +31,63 @@ logger = logging.getLogger(__name__)
 _OUTPUT_START = "---ALP_OUTPUT_START---"
 _OUTPUT_END = "---ALP_OUTPUT_END---"
 
+# The runner gets only the variables it needs, never the server's whole
+# environment (cloud keys, connector tokens, ALP's own secrets). On top of
+# what any program needs to run (default_stdio_environment): the variables
+# the Claude Agent SDK and the Claude Code CLI it starts read for sign-in,
+# endpoint, model and provider choice
+# (https://code.claude.com/docs/en/env-vars).
+_RUNNER_ENV_PREFIXES = ("ANTHROPIC_", "CLAUDE_CODE_")
+_RUNNER_ENV_NAMES = ("CLAUDE_CONFIG_DIR",)
+# Cloud credentials, passed only when the matching provider is selected
+# (https://code.claude.com/docs/en/amazon-bedrock,
+# https://code.claude.com/docs/en/claude-platform-on-aws,
+# https://code.claude.com/docs/en/google-vertex-ai,
+# https://code.claude.com/docs/en/claude-models-on-google-cloud-anthropic-managed).
+_AWS_PROVIDERS = (
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_MANTLE",
+    "CLAUDE_CODE_USE_ANTHROPIC_AWS",
+)
+_AWS_ENV = (
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+    "AWS_PROFILE",
+    "AWS_REGION",
+    "AWS_DEFAULT_REGION",
+    "AWS_CONFIG_FILE",
+    "AWS_SHARED_CREDENTIALS_FILE",
+    "AWS_BEARER_TOKEN_BEDROCK",
+)
+_GOOGLE_PROVIDERS = ("CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD")
+_GOOGLE_ENV = (
+    "CLOUD_ML_REGION",
+    "GOOGLE_APPLICATION_CREDENTIALS",
+    "GOOGLE_CLOUD_PROJECT",
+    "GCLOUD_PROJECT",
+)
+_GOOGLE_ENV_PREFIXES = ("VERTEX_REGION_",)
+
+
+def runner_environment() -> dict[str, str]:
+    """The environment of the Node runner: an allow-list of ``os.environ``."""
+    from alp.mcp.transport import default_stdio_environment
+
+    env = default_stdio_environment()
+    prefixes = _RUNNER_ENV_PREFIXES
+    names = set(_RUNNER_ENV_NAMES)
+    if any(os.environ.get(name) for name in _AWS_PROVIDERS):
+        names.update(_AWS_ENV)
+    if any(os.environ.get(name) for name in _GOOGLE_PROVIDERS):
+        names.update(_GOOGLE_ENV)
+        prefixes += _GOOGLE_ENV_PREFIXES
+    for name, value in os.environ.items():
+        if name in names or name.startswith(prefixes):
+            env[name] = value
+    return env
+
+
 # Path to the bundled runner source (relative to this module).
 # In editable installs this lives next to this file; in wheel installs
 # it is placed under _node_modules/ to avoid namespace package conflicts.
@@ -196,6 +253,7 @@ class ClaudeCodeAgent(BaseAgent):
                 capture_output=True,
                 text=True,
                 timeout=self._timeout,
+                env=runner_environment(),
             )
         except subprocess.TimeoutExpired:
             self._emit_turn_end(turns=1, error=True)
@@ -272,4 +330,4 @@ class ClaudeCodeAgent(BaseAgent):
         return content, tool_results, metadata
 
 
-__all__ = ["ClaudeCodeAgent"]
+__all__ = ["ClaudeCodeAgent", "runner_environment"]

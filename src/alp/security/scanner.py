@@ -155,17 +155,23 @@ class SecretScanner(_RegexScanner):
             "GitHub token",
         ),
         "password_assignment": (
-            r"""(?:password|passwd|pwd)\s*[=:]\s*['"]([^'"]{4,})['"]""",
+            r"""(?i:password|passwd|pwd)\s*[=:]\s*['"]([^'"]{4,})['"]""",
             ThreatLevel.HIGH,
             "Password assignment",
         ),
         "db_connection_string": (
-            r"(?:postgres|mysql|mongodb|redis)://[^\s]{10,}",
+            r"(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|rediss?|amqps?)://[^\s]{10,}",
             ThreatLevel.HIGH,
             "Database connection string",
         ),
+        # The whole PEM block, header to footer. The body cannot contain
+        # "-----", so a header without a footer fails at the next dash run
+        # instead of scanning to the end of the text. A truncated key (no
+        # footer) still loses its header and the base64 lines after it.
         "private_key": (
-            r"-----BEGIN (?:RSA )?PRIVATE KEY-----",
+            r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"
+            r"(?:(?:[^-]|-{1,4}[^-])*-----END [A-Z0-9 ]*PRIVATE KEY-----"
+            r"|(?:\s*(?:(?:Proc-Type|DEK-Info):[^\r\n]*|[A-Za-z0-9+/=]{16,}))*)",
             ThreatLevel.CRITICAL,
             "Private key",
         ),
@@ -178,6 +184,21 @@ class SecretScanner(_RegexScanner):
             r"(?:sk|pk)_(?:test|live)_[A-Za-z0-9]{20,}",
             ThreatLevel.CRITICAL,
             "Stripe key",
+        ),
+        "alp_api_key": (
+            r"alp_(?:sk|op)_[A-Za-z0-9_-]{20,}",
+            ThreatLevel.CRITICAL,
+            "ALP API key or operator token",
+        ),
+        "google_api_key": (
+            r"AIza[0-9A-Za-z_-]{35}",
+            ThreatLevel.CRITICAL,
+            "Google API key",
+        ),
+        "huggingface_token": (
+            r"hf_[A-Za-z0-9]{30,}",
+            ThreatLevel.CRITICAL,
+            "Hugging Face token",
         ),
         "generic_api_key": (
             r"""(?:api_key|secret_key|auth_token)\s*[=:]\s*['"]([^'"]{8,})['"]""",

@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import MagicMock
+
+# [channel.twilio] allowed_senders = ["+15551234567"]
+CHANNEL_CONFIG = SimpleNamespace(
+    twilio=SimpleNamespace(allowed_senders=["+15551234567"])
+)
 
 
 def test_handle_chat_uses_deep_research_agent() -> None:
@@ -17,6 +23,7 @@ def test_handle_chat_uses_deep_research_agent() -> None:
         channels={},
         session_store=SessionStore(db_path=":memory:"),
         bus=MagicMock(),
+        channel_config=CHANNEL_CONFIG,
         deep_research_agent=mock_agent,
     )
 
@@ -30,19 +37,22 @@ def test_handle_chat_uses_deep_research_agent() -> None:
     mock_agent.run.assert_called_once()
 
 
-def test_handle_chat_falls_back_to_system() -> None:
-    """When no DeepResearch agent, fall back to system.ask()."""
+def test_handle_chat_prefers_the_system_handler() -> None:
+    """With a system, chat goes through the handler wire_channel installs."""
     from alp.server.channel_bridge import ChannelBridge
     from alp.server.session_store import SessionStore
 
     mock_system = MagicMock()
-    mock_system.ask.return_value = {"content": "Generic response"}
+    mock_system.answer_channel_message.return_value = "Generic response"
+    mock_agent = MagicMock()
 
     bridge = ChannelBridge(
         channels={},
         session_store=SessionStore(db_path=":memory:"),
         bus=MagicMock(),
+        channel_config=CHANNEL_CONFIG,
         system=mock_system,
+        deep_research_agent=mock_agent,
     )
 
     result = bridge.handle_incoming(
@@ -52,4 +62,5 @@ def test_handle_chat_falls_back_to_system() -> None:
     )
 
     assert result == "Generic response"
-    mock_system.ask.assert_called_once()
+    mock_system.answer_channel_message.assert_called_once()
+    mock_agent.run.assert_not_called()

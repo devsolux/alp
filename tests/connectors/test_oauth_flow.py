@@ -8,30 +8,6 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 
-def test_exchange_google_token_calls_endpoint() -> None:
-    from alp.connectors.oauth import exchange_google_token
-
-    mock_resp = MagicMock()
-    mock_resp.json.return_value = {
-        "access_token": "ya29.test",
-        "refresh_token": "1//test",
-        "token_type": "Bearer",
-        "expires_in": 3600,
-    }
-    mock_resp.raise_for_status = MagicMock()
-
-    with patch("httpx.post", return_value=mock_resp) as mock_post:
-        tokens = exchange_google_token(
-            code="4/test-code",
-            client_id="test-id.apps.googleusercontent.com",
-            client_secret="test-secret",
-        )
-
-    assert tokens["access_token"] == "ya29.test"
-    assert tokens["refresh_token"] == "1//test"
-    mock_post.assert_called_once()
-
-
 def test_generic_exchange_rejects_response_without_access_token() -> None:
     from alp.connectors.oauth import OAUTH_PROVIDERS, _exchange_token
 
@@ -103,9 +79,6 @@ def google_connectors_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Pa
     conn_dir = tmp_path / "connectors"
     conn_dir.mkdir()
     monkeypatch.setattr(oauth_mod, "_CONNECTORS_DIR", conn_dir)
-    monkeypatch.setattr(
-        oauth_mod, "_SHARED_GOOGLE_CREDENTIALS_PATH", str(conn_dir / "google.json")
-    )
     monkeypatch.delenv("ALP_GOOGLE_CLIENT_ID", raising=False)
     monkeypatch.delenv("ALP_GOOGLE_CLIENT_SECRET", raising=False)
     return conn_dir

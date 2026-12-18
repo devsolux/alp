@@ -12,10 +12,6 @@ def _telegram(c: Any) -> dict[str, Any]:
         kw["bot_token"] = c.bot_token
     if c.parse_mode:
         kw["parse_mode"] = c.parse_mode
-    # Forward the configured DM allowlist; without this the
-    # allowed_chat_ids setting would be silently ignored.
-    if getattr(c, "allowed_chat_ids", ""):
-        kw["allowed_chat_ids"] = c.allowed_chat_ids
     return kw
 
 
@@ -154,15 +150,15 @@ def _whatsapp_baileys(c: Any) -> dict[str, Any]:
 
 
 def _sendblue(c: Any) -> dict[str, Any]:
-    if c is None:
-        return {}
     kw: dict[str, Any] = {}
-    if getattr(c, "api_key_id", ""):
+    if c.api_key_id:
         kw["api_key_id"] = c.api_key_id
-    if getattr(c, "api_secret_key", ""):
+    if c.api_secret_key:
         kw["api_secret_key"] = c.api_secret_key
-    if getattr(c, "from_number", ""):
+    if c.from_number:
         kw["from_number"] = c.from_number
+    if c.webhook_secret:
+        kw["webhook_secret"] = c.webhook_secret
     return kw
 
 

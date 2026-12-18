@@ -708,13 +708,29 @@ default_agent = "simple"
 
 # [channel.telegram]
 # bot_token = ""
+# allowed_senders = []   # Telegram user IDs, e.g. ["123456789"]
 
 # [channel.discord]
 # bot_token = ""
+# allowed_senders = []   # Discord user IDs
 
 # [channel.slack]
 # bot_token = ""
 # app_token = ""
+# allowed_senders = []   # Slack member IDs, e.g. ["U012AB3CD"]
+
+# [channel.email]
+# smtp_host = ""
+# imap_host = ""
+# username = ""
+# allowed_senders = []   # Email addresses
+
+# [channel.sendblue]
+# api_key_id = ""
+# api_secret_key = ""
+# from_number = ""
+# webhook_secret = ""
+# allowed_senders = []   # Phone numbers or Apple ID email addresses
 
 # [channel.webhook]
 # url = ""
@@ -727,6 +743,55 @@ default_agent = "simple"
 | `enabled` | bool | `false` | Whether to enable channel messaging support. |
 | `default_channel` | string | `""` | Default channel to use when not specified. |
 | `default_agent` | string | `"simple"` | Default agent for handling channel messages. |
+
+#### Who a channel answers: `allowed_senders`
+
+Every channel that receives messages has an `allowed_senders` list:
+`[channel.telegram]`, `[channel.discord]`, `[channel.slack]`, `[channel.email]`,
+`[channel.gmail]`, `[channel.whatsapp]`, `[channel.whatsapp_baileys]`,
+`[channel.bluebubbles]`, `[channel.twilio]`, `[channel.sendblue]` and `[channel.twitter]`.
+A webhook signature or a bot token only proves that the platform delivered a message, not
+who wrote it, so ALP checks the sender before any agent, tool or chat command runs.
+
+| Value | Effect |
+|-------|--------|
+| `[]` (default) | Answers nobody. |
+| `["+15551234567", "you@example.com"]` | Answers only these senders. |
+| `["*"]` | Answers anyone who can reach the channel. Use it only on a channel that strangers cannot reach. |
+
+- **Phone numbers** (Twilio, SendBlue, WhatsApp, BlueBubbles): E.164, such as
+  `"+15551234567"`. Spaces, dashes and brackets are ignored, as is a `whatsapp:` prefix
+  or a WhatsApp `@s.whatsapp.net` address.
+- **Email addresses** (email, Gmail, SendBlue and BlueBubbles Apple IDs): compared on the
+  address alone and without regard to case, so `"You <You@Example.com>"` matches
+  `"you@example.com"`.
+- **Platform user IDs** (Telegram, Discord, Slack, X): compared exactly. On Telegram it
+  is the user ID, not a group's chat ID, so only listed people can use the bot in a
+  group.
+
+A message from anyone else gets no reply and runs nothing. The server logs one `INFO` line
+with the channel and the sender ID, never the message, so you can copy the ID into the
+list:
+
+```text
+Ignored a telegram message from '123456789': add this sender to [channel.telegram] allowed_senders to answer it
+```
+
+The list also covers the chat commands (`/agents`, `/agent <id> pause`, `/notify` and the
+rest) and the notification targets registered with `/notify`.
+
+An email `From` address can be forged. Use `[channel.email]` and `[channel.gmail]` only with
+a mail provider that enforces SPF, DKIM and DMARC on incoming mail.
+
+#### `[channel.sendblue]`
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `api_key_id` | string | `""` | SendBlue API key ID. Or set `SENDBLUE_API_KEY_ID`. |
+| `api_secret_key` | string | `""` | SendBlue API secret key. Or set `SENDBLUE_API_SECRET_KEY`. |
+| `from_number` | string | `""` | The SendBlue number that sends replies. Or set `SENDBLUE_FROM_NUMBER`. |
+| `webhook_secret` | string | `""` | The secret SendBlue sends in the `sb-signing-secret` header of each webhook. Or set `SENDBLUE_WEBHOOK_SECRET`. Without it, `/webhooks/sendblue` refuses every request. |
+| `allowed_senders` | list | `[]` | See above. |
 
 ---
 

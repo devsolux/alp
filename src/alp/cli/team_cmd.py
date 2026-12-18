@@ -944,15 +944,17 @@ def _execute(runner: Any, ticket: Any, parent: Any, console: Console) -> Any:
             outcome["error"] = exc
 
     worker = threading.Thread(target=work, name="team-run", daemon=True)
-    worker.start()
     try:
+        # Started inside the try: Ctrl+C can land while start() returns.
+        worker.start()
         while worker.is_alive():
             worker.join(0.2)
     except KeyboardInterrupt:
         console.print("[yellow]Cancelling the run…[/yellow]")
         parent.cancel("cancelled")
-        worker.join(_CANCEL_WAIT_SECONDS)
         if worker.is_alive():
+            worker.join(_CANCEL_WAIT_SECONDS)
+        if worker.is_alive() or not outcome:
             console.print(
                 "[red]The run did not stop in time; it is marked interrupted "
                 "the next time a team command runs.[/red]"

@@ -139,3 +139,75 @@ class TestStatus:
         ch = SlackChannel()
         ch.connect()
         assert ch.status() == ChannelStatus.ERROR
+
+
+class TestSocketModeEvents:
+    """Bot posts (ALP's own replies included) are never answered."""
+
+    @pytest.fixture
+    def deliver(self, monkeypatch):
+        import sys
+        import types
+
+        listeners: list = []
+
+        class _Client:
+            def __init__(self, **_kwargs):
+                self.socket_mode_request_listeners = listeners
+
+            def connect(self):
+                pass
+
+            def disconnect(self):
+                pass
+
+            def send_socket_mode_response(self, _response):
+                pass
+
+        modules = {
+            "slack_sdk.socket_mode": types.SimpleNamespace(SocketModeClient=_Client),
+            "slack_sdk.socket_mode.request": types.SimpleNamespace(
+                SocketModeRequest=object
+            ),
+            "slack_sdk.socket_mode.response": types.SimpleNamespace(
+                SocketModeResponse=lambda **kw: kw
+            ),
+            "slack_sdk.web": types.SimpleNamespace(WebClient=lambda **_: None),
+        }
+        for name, module in modules.items():
+            monkeypatch.setitem(sys.modules, name, module)
+
+        ch = SlackChannel(bot_token="xoxb-test", app_token="xapp-test")
+        received: list = []
+        ch.on_message(received.append)
+        ch._stop_event.set()
+        ch._socket_mode_loop()
+        (listener,) = listeners
+
+        def _deliver(event: dict) -> list:
+            req = types.SimpleNamespace(
+                type="events_api", payload={"event": event}, envelope_id="e1"
+            )
+            listener(_Client(), req)
+            return received
+
+        return _deliver
+
+    def test_a_user_message_is_delivered(self, deliver):
+        received = deliver(
+            {"type": "message", "user": "U1", "text": "hi", "channel": "D1", "ts": "1"}
+        )
+        assert [(m.sender, m.conversation_id) for m in received] == [("U1", "D1")]
+
+    def test_a_bot_message_is_not(self, deliver):
+        received = deliver(
+            {
+                "type": "message",
+                "user": "U1",
+                "bot_id": "B1",
+                "text": "ALP's reply",
+                "channel": "D1",
+                "ts": "2",
+            }
+        )
+        assert received == []

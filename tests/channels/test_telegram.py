@@ -31,28 +31,46 @@ TestCommonChannel = make_common_channel_tests(
 
 
 @pytest.mark.parametrize(
-    ("allowlist", "accepted"),
-    [("111, -222", ["111", "-222"]), ("", ["999", "111", "-222"])],
+    ("allowed_senders", "answered"),
+    [
+        # The owner (user 111) is answered in a DM and in a group; a stranger
+        # is not, not even in a group the owner is in.
+        ('["111"]', [("111", "111"), ("-222", "111")]),
+        ('["*"]', [("999", "999"), ("111", "111"), ("-222", "111"), ("-222", "333")]),
+        ("[]", []),
+    ],
 )
-def test_configured_allowlist_gates_handlers_and_events(
-    tmp_path, monkeypatch, allowlist, accepted
+def test_allowed_senders_gate_answers_end_to_end(
+    tmp_path, monkeypatch, allowed_senders, answered
 ):
-    """Follow TOML -> builder -> adapter -> inbound dispatch without a bot API."""
+    """Follow TOML -> builder -> adapter -> wire_channel without a bot API."""
     from alp.core.config import load_config
+    from alp.system import ALPSystem
     from alp.system.builder import SystemBuilder
 
     config_path = tmp_path / "config.toml"
     config_path.write_text(
         '[channel]\nenabled = true\ndefault_channel = "telegram"\n'
         '[channel.telegram]\nbot_token = "test-token"\n'
-        f'allowed_chat_ids = "{allowlist}"\n'
+        f"allowed_senders = {allowed_senders}\n"
+        f'[sessions]\ndb_path = "{tmp_path / "sessions.db"}"\n'
     )
     cfg = load_config(config_path)
     bus = EventBus(record_history=True)
     channel = SystemBuilder(config=cfg)._resolve_channel(cfg, bus)
     assert isinstance(channel, TelegramChannel)
-    received = []
-    channel.on_message(received.append)
+    channel.send = MagicMock(return_value=True)
+    system = ALPSystem(
+        config=cfg,
+        bus=bus,
+        engine=MagicMock(),
+        engine_key="mock",
+        model="m",
+        agent_name="none",
+    )
+    asked: list[str] = []
+    system.ask = lambda query, **_: asked.append(query) or {"content": "pong"}
+    system.wire_channel(channel)
 
     handlers = []
     app = SimpleNamespace(add_handler=handlers.append)
@@ -65,15 +83,15 @@ def test_configured_allowlist_gates_handlers_and_events(
         filters=SimpleNamespace(TEXT=object()),
     )
     monkeypatch.setitem(sys.modules, "telegram.ext", telegram_ext)
+    deliveries = [(999, 999), (111, 111), (-222, 111), (-222, 333)]
 
     async def deliver_updates(_app, _stop):
         assert len(handlers) == 1
-        for chat_id in (999, 111, -222):
-            # An allowed sender ID must not authorize an unlisted chat.
+        for chat_id, user_id in deliveries:
             update = SimpleNamespace(
                 message=SimpleNamespace(
-                    from_user=SimpleNamespace(id=111),
-                    text=f"chat-{chat_id}",
+                    from_user=SimpleNamespace(id=user_id),
+                    text=f"from-{user_id}-in-{chat_id}",
                     message_id=1,
                     chat=SimpleNamespace(id=chat_id),
                 )
@@ -83,15 +101,17 @@ def test_configured_allowlist_gates_handlers_and_events(
     monkeypatch.setattr(channel, "_run_polling_lifecycle", deliver_updates)
     channel._poll_loop()
 
-    assert [message.conversation_id for message in received] == accepted
+    assert asked == [f"from-{user}-in-{chat}" for chat, user in answered]
+    assert [c.args[0] for c in channel.send.call_args_list] == [
+        chat for chat, _user in answered
+    ]
+    # The adapter itself hands every message on; the handler decides.
     inbound = [
         event
         for event in bus.history
         if event.event_type == EventType.CHANNEL_MESSAGE_RECEIVED
     ]
-    assert [event.data["content"] for event in inbound] == [
-        f"chat-{chat_id}" for chat_id in accepted
-    ]
+    assert len(inbound) == len(deliveries)
 
 
 class TestInit:
@@ -634,79 +654,6 @@ class TestDisconnectStopsRealListener:
         assert not worker.is_alive()
         assert ch._stop_event.is_set()
         assert ch.status() == ChannelStatus.DISCONNECTED
-
-
-class TestAllowedChatIds:
-    """Tests for the allowed_chat_ids enforcement in _poll_loop."""
-
-    def _make_update(self, chat_id: str, text: str = "hello"):
-        """Build a minimal fake python-telegram-bot Update object."""
-        msg = MagicMock()
-        msg.text = text
-        msg.message_id = 1
-        msg.from_user.id = chat_id
-        msg.chat.id = chat_id
-        update = MagicMock()
-        update.message = msg
-        return update
-
-    def _invoke_handle_msg(self, ch: TelegramChannel, chat_id: str, text: str = "hi"):
-        """Simulate _poll_loop dispatching a message without starting a thread."""
-        from alp.channels._stubs import ChannelMessage
-
-        cm = ChannelMessage(
-            channel="telegram",
-            sender=chat_id,
-            content=text,
-            message_id="1",
-            conversation_id=chat_id,
-        )
-        # Directly exercise the allow-list logic (mirrors _handle_msg body)
-        if ch._allowed_chat_ids:
-            _allowed = {
-                cid.strip() for cid in ch._allowed_chat_ids.split(",") if cid.strip()
-            }
-            if cm.conversation_id not in _allowed:
-                return False  # would return inside _handle_msg
-        for handler in ch._handlers:
-            handler(cm)
-        return True
-
-    def test_no_allowlist_accepts_any(self):
-        """When allowed_chat_ids is empty every chat is dispatched."""
-        ch = TelegramChannel(bot_token="tok", allowed_chat_ids="")
-        handler = MagicMock()
-        ch.on_message(handler)
-        dispatched = self._invoke_handle_msg(ch, "99999")
-        assert dispatched is True
-        handler.assert_called_once()
-
-    def test_allowlist_passes_listed_chat(self):
-        """A chat ID present in the allow-list is dispatched to handlers."""
-        ch = TelegramChannel(bot_token="tok", allowed_chat_ids="111,222")
-        handler = MagicMock()
-        ch.on_message(handler)
-        dispatched = self._invoke_handle_msg(ch, "111")
-        assert dispatched is True
-        handler.assert_called_once()
-
-    def test_allowlist_blocks_unlisted_chat(self):
-        """A chat ID not in the allow-list is silently dropped (not dispatched)."""
-        ch = TelegramChannel(bot_token="tok", allowed_chat_ids="111,222")
-        handler = MagicMock()
-        ch.on_message(handler)
-        dispatched = self._invoke_handle_msg(ch, "999")
-        assert dispatched is False
-        handler.assert_not_called()
-
-    def test_allowlist_trims_whitespace(self):
-        """Spaces around IDs in the allow-list are handled gracefully."""
-        ch = TelegramChannel(bot_token="tok", allowed_chat_ids=" 111 , 222 ")
-        handler = MagicMock()
-        ch.on_message(handler)
-        dispatched = self._invoke_handle_msg(ch, "111")
-        assert dispatched is True
-        handler.assert_called_once()
 
 
 class TestChannelAgentWiring:

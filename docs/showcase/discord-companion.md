@@ -45,7 +45,15 @@ Enable the channel in `~/.alp/config.toml`:
 enabled = true
 default_channel = "discord"
 default_agent = "orchestrator"
+
+[channel.discord]
+allowed_senders = ["987654321098765432"]   # your Discord user ID
 ```
+
+The bot answers only the user IDs in `allowed_senders`; an empty list answers nobody. To
+copy your ID, turn on **Developer Mode** in Discord's advanced settings, then right-click
+your name and choose **Copy User ID**. A message from anyone else leaves one `INFO` line in
+the server log with their ID.
 
 Then start the server, and message the bot:
 

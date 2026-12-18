@@ -48,6 +48,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `alp.tools.catalog.builtin_tools()`.
 - **A tool that raises now reports `status: "error"`** in its `ToolResult` metadata, so
   callers can tell an internal failure from ALP's own refusals.
+- **Dependencies refreshed to their current releases.** All three lockfiles (`uv.lock`, the
+  Cargo lockfiles and `frontend/package-lock.json`) were regenerated. Python floors follow the
+  new lock, including croniter 8, openai 3.73, anthropic 2.22, google-genai 3.11 and uvicorn
+  0.58. The Rust workspace moves to rusqlite 0.44 (bundled SQLite 3.55). The web UI moves to
+  motion 15, TypeScript 7.1, vite 8.4.4 and lucide-react 1.94. The WhatsApp bridge moves to
+  Baileys 7.2.4, the Claude Code runner to `@anthropic-ai/claude-agent-sdk` 0.3.352, and the
+  Docker Node stages to Node 24.24.0.
+  vllm still holds fastapi below 0.137, torch at 2.14, numpy below 2.5 and transformers
+  below 5.26. python-telegram-bot holds httpx below 0.29.
+  **Upgrade:** croniter 8 reads a few unusual cron expressions the way they are written:
+  `*/N` day-of-month with a day-of-week range, wrapping stepped ranges such as `23-3/2`,
+  `W`/`#` with another day field, and `31-L`. Some reversed or zero-bound ranges such as
+  `2026-2025` and `6-0` are now rejected. Check schedules that use these forms (`alp
+  scheduler list`, Teams and digest schedules) after upgrading.
+
+- **Breaking: inbound channels answer only the senders you list.** Every inbound channel has
+  `allowed_senders`, and an empty list answers nobody. Accepted entries are E.164 phone
+  numbers, email addresses, or Telegram, Discord, Slack or X user IDs. `["*"]` answers anyone.
+  `[channel.telegram] allowed_chat_ids` is replaced by `allowed_senders`, which takes user
+  IDs: a group's chat ID let every member of that group drive the agent.
+  **Upgrade:** add `allowed_senders` to each channel you use, for example
+  `[channel.telegram] allowed_senders = ["123456789"]` or
+  `[channel.email] allowed_senders = ["you@example.com"]`. Each refused message logs
+  `Ignored a <channel> message from '<id>'` with the ID to add. SendBlue also needs
+  `[channel.sendblue] webhook_secret` (or `SENDBLUE_WEBHOOK_SECRET`), and the webhook must be
+  registered again with that secret.
 
 - **The docs site loads nothing from a third party.** It no longer requests Google Fonts
   (the typefaces come from the stylesheet and the reader's system), and it loads DocSearch's
@@ -78,6 +104,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Ctrl+C cancels `alp team run` as the run starts.** A Ctrl+C that arrived while the run's
+  worker thread was starting skipped the cancel step, so the run kept going until the process
+  exited.
 - **The docs site no longer publishes its build inputs.** `gen_ref_pages.py`,
   `gen_install_script.py`, the abbreviations snippet and the theme overrides were copied into
   the site as files and pages.
@@ -95,6 +124,136 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Edge desktop builds no longer race to create `desktop-edge`.** The workflow creates the
   release once before the platform builds; the Windows x64 build of v1.0.0 lost that race with
   "Published releases must have a valid tag".
+- **Webhook chat under `alp serve` reaches the channel agent.** The bridge had no agent, so
+  every text got "Sorry, I couldn't process that right now." It now goes through the same
+  handler as `wire_channel`, with one session per sender. The BlueBubbles and WhatsApp
+  webhooks send their replies, and no longer fail with 500 when no `[channel]` is configured.
+  BlueBubbles replies go to the chat and skip the Mac's own messages, and Slack skips bot
+  messages, so replies don't loop.
+- **SendBlue webhooks work.** The secret never reached the channel, and the route read the
+  wrong header, so every webhook was refused. `/webhooks/sendblue` now checks SendBlue's
+  `sb-signing-secret` header against `[channel.sendblue] webhook_secret`. The web UI also
+  registered `/v1/channels/sendblue/webhook`, a path the server does not serve; it now
+  registers `/webhooks/sendblue` and shows why a registration failed. ALP calls SendBlue at
+  `api.sendblue.com`, the host SendBlue documents.
+- **The Rust loop guard follows the same rules as the Python one.** `alp_rust.LoopGuard`
+  counted every call against one shared poll budget, so 8 calls over 4 different tools were
+  stopped from call 6 on, and it blocked the 2nd identical call when 3 were allowed. It now
+  counts identical calls per tool and arguments and the budget per tool, and returns the
+  Python fallback's verdicts and reasons. Its defaults, which the Rust agents use too, are
+  now those of `LoopGuardConfig()`: 3 identical calls, a ping-pong window of 6 and 5 calls
+  per tool.
+- **Skill manifest signatures verify the same way on every load.** Metadata keys were
+  serialised in random order, so one signed manifest could verify or fail at random.
+- **`alp_rust.SessionStore`, `SchedulerStore` and `TelemetrySessionCore` raise Python
+  exceptions** instead of crashing the process on an unopenable database, a SQLite failure,
+  a channel link to a missing session or a capacity of 0. `SessionStore.link_channel` raises
+  `KeyError` for an unknown session.
+- **`alp_rust.WorkflowGraph.validate()` and `WorkflowBuilder.build()` no longer overflow the
+  stack** on long chains, and large graphs sort in linear time.
+- **`alp_rust.GuardrailsEngine` and `alp_rust.InstrumentedEngine` use their `host`
+  argument**, which they ignored. `host` defaults to the engine's usual local address, and an
+  unknown `engine_key` raises `ValueError`.
+- **The Rust audit logger's `query` returns each event's stored type** instead of labelling
+  every event `SecretDetected`.
+
+### Security
+
+- **Inbound channels check who sent a message** (see the breaking change above). A webhook
+  signature or bot token proves only that the platform delivered a message, so anyone who
+  could text, mail or DM a channel got the agent's answers. Those answers drew on the
+  knowledge base and `SOUL.md`/`MEMORY.md`/`USER.md`. The same senders could also run
+  `/agents`, `/agent <id> pause|resume|<message>` and `/notify`. One check now runs on
+  every inbound path before any agent, tool or command does.
+- **The email channel replies to the sender.** It used `In-Reply-To` as both the session key
+  and the reply address, so first-contact mail shared one session with other senders'
+  history, and replies went to an address the sender chose. It now keeps one session per
+  `From` address and threads replies with `In-Reply-To` and `References`. The Gmail channel
+  also replies to `From` and skips mail the account sent.
+- **`alp connect` checks the OAuth `state`.** Its loopback callback accepted a `?code=` on
+  any path from any web page while the CLI waited, and it never timed out. It now sends a
+  fresh `state` and accepts only `GET /callback` with that state. The wait ends after five
+  minutes. The unused `run_oauth_flow` and `exchange_google_token` are removed.
+- **Channel and runner secrets stay out of process listings and child environments.** The
+  Slack daemon receives its tokens on stdin instead of its command line. The Claude Code
+  runner starts with an allow-listed environment instead of the server's whole environment.
+  The iMessage daemon no longer logs message text.
+- **Outbound URL checks agree with the HTTP client.** The SSRF guard parsed
+  `http://8.8.8.8\@127.0.0.1:8000/` as a public host while httpx connected to loopback, so a
+  prompt-injected `http_request` could reach the local API without approval. `http_request`,
+  `web_search` and the MCP URL policy now normalise each URL and every redirect target with
+  httpx, check that string and fetch exactly it. Both the Rust and Python guards reject user
+  info, a backslash, `@` or whitespace in the host part and control characters. They also
+  block a host that does not resolve, unless `ALP_SSRF_FAIL_OPEN=1` is set.
+  **Upgrade:** send credentials as headers instead of in the URL.
+- **Git tools no longer run programs from a repository's config.** `git_status`, `git_diff`
+  and `git_log` now need approval. Every git call turns off fsmonitor, hooks (`git_commit`
+  runs none), external diff and textconv drivers, the pager, signature display,
+  auto-maintenance, submodule recursion and the system config. It also refuses a repository
+  whose own config defines filter, diff-command or gpg programs, and a bare repository that
+  is not named explicitly. `file_write` and `apply_patch` refuse any path inside a `.git`
+  directory. **Upgrade:** approve git tool calls, or run git yourself in a repository that
+  configures such programs (a local `filter.lfs.*`, for example).
+- **`image_generate` applies the file-write policy to `output_path`** (sensitive files,
+  `allowed_dirs`, `.git`), so it can no longer overwrite a key file with image bytes.
+- **The file tools no longer read ALP's own secrets or common credential stores.** The
+  sensitive-file policy now covers the operator token, the vault key, MCP and connector
+  secrets and `config.toml` in ALP's data directory. It also covers `/proc/*/environ` and
+  the GitHub CLI, Docker, Kubernetes, gcloud and Azure credential files.
+- **Redaction catches more secrets.** It removes whole PEM private keys (it used to remove
+  only the header, and missed OpenSSH and EC keys) and ALP, Google and Hugging Face keys. It
+  also catches `postgresql://`, `mongodb+srv://`, `rediss://` and `amqps://` URLs, and
+  upper-case `PASSWORD=` assignments.
+- **A draft MCP connection test needs the operator session** when it starts a stdio command
+  or names a saved server. A client holding only the API key could run any command, or send
+  a saved server's token to another host. Saved secrets are now reused only for that
+  server's own command or URL.
+- **Whitespace-only calculator input no longer aborts the run.** The Rust expression parser
+  panicked, and the panic escaped the tool executor.
+- **Desktop (macOS): the quick-chat overlay no longer turns model output into HTML.** A
+  crafted answer could run script in the local API server's origin. The overlay:
+  - builds messages from DOM nodes;
+  - makes only `https:` links clickable, and opens them in the default browser;
+  - runs under a strict content security policy: `default-src 'none'`, a per-launch nonce
+    for its script and style, and `connect-src` only to the local ALP server;
+  - cancels every navigation after its page loads;
+  - accepts messages only from its own top-level page;
+  - validates and size-limits the conversation it saves.
+
+  An answer containing `<!--<script>` no longer stops the overlay from loading.
+- **Desktop: `uv sync` and `alp serve` run only from a checkout you own.** Its
+  `pyproject.toml` must declare ALP, and on macOS and Linux it must belong to you with no
+  other user able to change it. The search up from the app stops at world-writable or sticky
+  folders. A Linux AppImage could run a `pyproject.toml` that another local user planted in
+  `/tmp`. `ALP_ROOT` is used as given.
+- **Desktop and server: the app proves the server on port 8000 is its own child** before it
+  reports the server ready, gives the window the operator credential or sends cloud keys. The
+  server must answer a fresh challenge at `GET /health/operator-proof` with an HMAC keyed by
+  that run's credential, so a program that took the port first no longer receives the
+  credential. The app's `alp serve` always listens on `127.0.0.1`, its requests bypass system
+  proxies, and cloud-key reloads sign in with one operator session per server run.
+  **Upgrade:** the desktop app needs an ALP checkout that serves `/health/operator-proof`;
+  run `git pull` in an older checkout.
+- **Wrong operator credentials no longer lock the operator out.** After 10 wrong credentials
+  in a minute from any client, the server refused every exchange, the right one included, so
+  anything that could reach `POST /v1/operator/session` could keep the operator from signing
+  in. A wrong credential is still refused, and a burst of them is logged as a warning. The
+  credential is 256 random bits from the server or the desktop app. A self-set
+  `ALP_OPERATOR_TOKEN` should be random too.
+- **`/v1/memory/index` no longer reads any file for any API client.** Indexed text comes back
+  through `/v1/memory/search`, and without `ALP_WORKSPACE` the route checked no folder at all,
+  so a client holding only the API key could index `~/.alp/connectors/*.json` and read back
+  OAuth refresh tokens. Without `ALP_WORKSPACE` the route now needs the operator session, and
+  ALP's own data directory is never indexed. **Upgrade:** a script that indexes paths with the
+  API key alone must set `ALP_WORKSPACE` on the server or use an operator session.
+- **`/v1/cloud/reload` needs the operator session.** A client holding only the API key could
+  replace or delete the server's cloud API keys and so swap the accounts behind the
+  operator's chats. The desktop app signs in before it reloads keys.
+- **Skill manifest signatures could verify a different manifest.** The signed bytes joined
+  fields with `|` and `:` without escaping, so moving text between `description` and
+  `author`, or turning a capability string into a step, kept a valid signature. They now
+  cover compact JSON with sorted keys, and a signature with non-hex or non-ASCII text no
+  longer panics. **Upgrade:** re-sign every skill manifest signed with an earlier release.
 
 ## [1.0.0] - 2026-12-09
 

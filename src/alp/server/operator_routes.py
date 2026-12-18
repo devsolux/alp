@@ -7,7 +7,11 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from alp.server.operator import OPERATOR_HEADER, get_operator_authority
+from alp.server.operator import (
+    OPERATOR_HEADER,
+    OWNERSHIP_PROOF_PATH,
+    get_operator_authority,
+)
 
 router = APIRouter()
 
@@ -59,6 +63,21 @@ async def create_operator_session(
         "control_tools": authority.control_tools,
         **session.to_json(),
     }
+
+
+@router.get(OWNERSHIP_PROOF_PATH)
+async def operator_ownership_proof(request: Request, nonce: str = "") -> dict[str, str]:
+    """Answer the launcher's challenge: proof that this server holds its credential.
+
+    See :meth:`OperatorAuthority.ownership_proof`. Like ``/health`` it needs no
+    API key: the desktop app checks it before it trusts the server on its
+    port, and it reveals only an HMAC over a value the caller chose.
+    """
+    authority = get_operator_authority(request.app.state)
+    proof = authority.ownership_proof(nonce) if authority is not None else None
+    if proof is None:
+        raise HTTPException(status_code=404, detail="No ownership proof here.")
+    return {"proof": proof}
 
 
 @router.delete("/v1/operator/session")

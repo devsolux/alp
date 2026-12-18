@@ -7,7 +7,7 @@ from typing import Any
 
 from alp.core.registry import ToolRegistry
 from alp.core.types import ToolResult
-from alp.tools._paths import resolve_allowed_dirs
+from alp.tools._paths import resolve_allowed_dirs, write_path_error
 from alp.tools._stubs import BaseTool, ToolSpec
 
 # Maximum file size to write (10 MB)
@@ -66,15 +66,6 @@ class FileWriteTool(BaseTool):
             required_capabilities=["file:write"],
         )
 
-    def _is_path_allowed(self, path: Path) -> bool:
-        """Check if path is within allowed directories."""
-        if not self._allowed_dirs:
-            return True
-        resolved = path.resolve()
-        return any(
-            resolved == d or resolved.is_relative_to(d) for d in self._allowed_dirs
-        )
-
     def execute(self, **params: Any) -> ToolResult:
         file_path = params.get("path", "")
         if not file_path:
@@ -107,22 +98,10 @@ class FileWriteTool(BaseTool):
             # A relative name means "inside the sandbox", not the process cwd.
             path = self._allowed_dirs[0] / path
 
-        # Block sensitive files (secrets, credentials, keys)
-        from alp.security.file_policy import is_sensitive_file
-
-        if is_sensitive_file(path):
-            return ToolResult(
-                tool_name="file_write",
-                content=f"Access denied: {file_path} is a sensitive file.",
-                success=False,
-            )
-
-        if not self._is_path_allowed(path):
-            return ToolResult(
-                tool_name="file_write",
-                content=f"Access denied: {file_path} is outside allowed directories.",
-                success=False,
-            )
+        # Secrets, anything inside .git, and paths outside the allow-list.
+        denied = write_path_error(path, file_path, self._allowed_dirs)
+        if denied:
+            return ToolResult(tool_name="file_write", content=denied, success=False)
 
         # Check content size before writing
         content_bytes = content.encode("utf-8")

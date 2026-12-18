@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 
@@ -37,7 +38,44 @@ DEFAULT_SENSITIVE_PATTERNS: frozenset[str] = frozenset(
         "pass.txt",
         "password.txt",
         "passwords.txt",
+        # ALP's own secrets, wherever its home directory is.
+        "operator-token",
+        ".vault_key",
+        "mcp-secrets.json",
     }
+)
+
+# Credential files known by where they live rather than by their name. Each
+# rule is a path suffix compared per component, case-insensitively: ``*``
+# stands for any one component and ``*.ext`` for any name ending in ``.ext``.
+# Keep equal to ``SENSITIVE_PATH_SUFFIXES`` in
+# rust/crates/alp-security/src/file_policy.rs.
+SENSITIVE_PATH_SUFFIXES: tuple[tuple[str, ...], ...] = (
+    # Another process's environment holds its API keys.
+    ("proc", "*", "environ"),
+    ("proc", "*", "task", "*", "environ"),
+    ("gh", "hosts.yml"),
+    (".docker", "config.json"),
+    (".kube", "config"),
+    ("gcloud", "application_default_credentials.json"),
+    ("gcloud", "credentials.db"),
+    ("gcloud", "access_tokens.db"),
+    (".azure", "msal_token_cache.json"),
+    (".azure", "accesstokens.json"),
+)
+
+# Files in ALP's home directory (``alp.core.paths.get_config_dir``) that hold
+# credentials: provider keys in config.toml and credentials.toml, the vault
+# key, the operator bootstrap token, MCP server secrets and connector OAuth
+# tokens. Relative to the home directory, same pattern syntax as above. Keep
+# equal to ``ALP_HOME_SECRETS`` in rust/crates/alp-security/src/file_policy.rs.
+ALP_HOME_SECRETS: tuple[tuple[str, ...], ...] = (
+    ("config.toml",),
+    ("credentials.toml",),
+    (".vault_key",),
+    ("operator-token",),
+    ("mcp-secrets.json",),
+    ("connectors", "*.json"),
 )
 
 
@@ -81,6 +119,72 @@ def _paths_for_policy(path: Path) -> Iterator[Path]:
         return
 
 
+def _comparable_name(name: str) -> str:
+    """A file name as macOS and Windows compare it: lowercase, without an
+    NTFS stream suffix (``name:stream``) or trailing dots and spaces."""
+    return name.lower().partition(":")[0].rstrip(" .")
+
+
+def _comparable_parts(path: Path) -> list[str]:
+    return [_comparable_name(part) for part in path.parts]
+
+
+def _part_matches(pattern: str, name: str) -> bool:
+    if pattern == "*":
+        return bool(name)
+    if pattern.startswith("*"):
+        suffix = pattern[1:]
+        return len(name) > len(suffix) and name.endswith(suffix)
+    return pattern == name
+
+
+def _parts_match(patterns: tuple[str, ...], names: list[str]) -> bool:
+    return len(patterns) == len(names) and all(
+        _part_matches(pattern, name) for pattern, name in zip(patterns, names)
+    )
+
+
+def _alp_homes() -> list[Path]:
+    """ALP's home as ``get_config_dir`` resolves it (``$ALP_HOME``, else
+    ``$XDG_DATA_HOME/alp``, else ``~/.alp``) plus ``~/.alp`` itself, as given
+    and resolved. Mirrors ``alp_homes`` in the Rust policy."""
+    try:
+        user_home: Path | None = Path.home()
+    except RuntimeError:
+        user_home = None
+    configured: Path | None = None
+    if os.environ.get("ALP_HOME"):
+        configured = Path(os.environ["ALP_HOME"]).expanduser()
+    elif os.environ.get("XDG_DATA_HOME"):
+        configured = Path(os.environ["XDG_DATA_HOME"]).expanduser() / "alp"
+    candidates = [configured, user_home / ".alp" if user_home else None]
+    homes: list[Path] = []
+    for home in candidates:
+        if home is None:
+            continue
+        home = Path(os.path.abspath(home))
+        try:
+            homes.append(home.resolve(strict=True))
+        except (OSError, RuntimeError):
+            pass
+        homes.append(home)
+    return homes
+
+
+def _matches_sensitive_location(path: Path, homes: list[Path]) -> bool:
+    names = _comparable_parts(path)
+    for rule in SENSITIVE_PATH_SUFFIXES:
+        if len(names) >= len(rule) and _parts_match(rule, names[-len(rule) :]):
+            return True
+    for home in homes:
+        prefix = _comparable_parts(home)
+        if len(names) > len(prefix) and names[: len(prefix)] == prefix:
+            rest = names[len(prefix) :]
+            if any(_parts_match(rule, rest) for rule in ALP_HOME_SECRETS):
+                return True
+    return False
+
+
 def _is_sensitive_file_py(path_str: str) -> bool:
     """Pure-Python fallback for sensitive file detection."""
     import fnmatch
@@ -91,12 +195,15 @@ def _is_sensitive_file_py(path_str: str) -> bool:
     name = p.name.lower()
     # Match both the literal name and its Win32-compatible basename. NTFS
     # streams and trailing dots/spaces must not hide a credential filename.
-    alias = name.partition(":")[0].rstrip(" .")
+    alias = _comparable_name(p.name)
     full = str(p).lower()
     for pattern in DEFAULT_SENSITIVE_PATTERNS:
         if any(fnmatch.fnmatchcase(value, pattern) for value in (name, alias, full)):
             return True
-    return False
+    homes = _alp_homes()
+    return _matches_sensitive_location(p, homes) or _matches_sensitive_location(
+        Path(os.path.abspath(p)), homes
+    )
 
 
 def filter_sensitive_paths(paths: Iterable[str | Path]) -> list[Path]:
@@ -105,7 +212,9 @@ def filter_sensitive_paths(paths: Iterable[str | Path]) -> list[Path]:
 
 
 __all__ = [
+    "ALP_HOME_SECRETS",
     "DEFAULT_SENSITIVE_PATTERNS",
+    "SENSITIVE_PATH_SUFFIXES",
     "filter_sensitive_paths",
     "is_sensitive_file",
 ]

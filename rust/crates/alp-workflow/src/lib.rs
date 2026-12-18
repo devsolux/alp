@@ -112,76 +112,61 @@ impl WorkflowGraph {
 
     /// DFS-based cycle detection. Returns `(is_valid, message)`.
     pub fn validate(&self) -> (bool, String) {
-        let n = self.nodes.len();
-        if n == 0 {
+        if self.nodes.is_empty() {
             return (true, "empty graph".to_string());
         }
-
-        // 0 = white (unvisited), 1 = grey (in stack), 2 = black (done)
-        let mut color = vec![0u8; n];
-
-        for start in 0..n {
-            if color[start] == 0 && self.dfs_has_cycle(start, &mut color) {
-                return (false, "cycle detected".to_string());
-            }
+        if has_cycle(&self.adjacency()) {
+            return (false, "cycle detected".to_string());
         }
         (true, "valid DAG".to_string())
     }
 
-    fn dfs_has_cycle(&self, u: usize, color: &mut [u8]) -> bool {
-        color[u] = 1;
-        let uid = &self.nodes[u].id;
+    /// Successor indices of each node, in edge insertion order.
+    fn adjacency(&self) -> Vec<Vec<usize>> {
+        let mut successors = vec![Vec::new(); self.nodes.len()];
         for edge in &self.edges {
-            if edge.source != *uid {
-                continue;
+            if let (Some(&source), Some(&target)) = (
+                self.node_index.get(&edge.source),
+                self.node_index.get(&edge.target),
+            ) {
+                successors[source].push(target);
             }
-            if let Some(&vi) = self.node_index.get(&edge.target) {
-                let c = color[vi];
-                match c {
-                    1 => return true,
-                    0 if self.dfs_has_cycle(vi, color) => return true,
-                    _ => {}
+        }
+        successors
+    }
+
+    /// Kahn's algorithm over node indices; `None` when the graph has a cycle.
+    fn topological_order(&self, adjacency: &[Vec<usize>]) -> Option<Vec<usize>> {
+        let n = self.nodes.len();
+        let mut in_degree = vec![0usize; n];
+        for &target in adjacency.iter().flatten() {
+            in_degree[target] += 1;
+        }
+
+        let mut queue: Vec<usize> = (0..n).filter(|&i| in_degree[i] == 0).collect();
+        let mut order = Vec::with_capacity(n);
+        while let Some(u) = queue.pop() {
+            order.push(u);
+            for &v in &adjacency[u] {
+                in_degree[v] -= 1;
+                if in_degree[v] == 0 {
+                    queue.push(v);
                 }
             }
         }
-        color[u] = 2;
-        false
+        (order.len() == n).then_some(order)
     }
 
     /// Kahn's algorithm for topological ordering.
     pub fn topological_sort(&self) -> Result<Vec<String>, String> {
-        let n = self.nodes.len();
-        let mut in_degree = vec![0usize; n];
-
-        for edge in &self.edges {
-            if let Some(&ti) = self.node_index.get(&edge.target) {
-                in_degree[ti] += 1;
-            }
-        }
-
-        let mut queue: Vec<usize> = (0..n).filter(|&i| in_degree[i] == 0).collect();
-        let mut order: Vec<String> = Vec::with_capacity(n);
-
-        while let Some(u) = queue.pop() {
-            order.push(self.nodes[u].id.clone());
-            let uid = &self.nodes[u].id;
-            for edge in &self.edges {
-                if edge.source != *uid {
-                    continue;
-                }
-                if let Some(&vi) = self.node_index.get(&edge.target) {
-                    in_degree[vi] -= 1;
-                    if in_degree[vi] == 0 {
-                        queue.push(vi);
-                    }
-                }
-            }
-        }
-
-        if order.len() != n {
-            return Err("cycle detected — topological sort impossible".to_string());
-        }
-        Ok(order)
+        self.topological_order(&self.adjacency())
+            .map(|order| {
+                order
+                    .into_iter()
+                    .map(|i| self.nodes[i].id.clone())
+                    .collect()
+            })
+            .ok_or_else(|| "cycle detected — topological sort impossible".to_string())
     }
 
     /// Group nodes into parallel execution stages based on the
@@ -192,25 +177,15 @@ impl WorkflowGraph {
             return Vec::new();
         }
 
-        let mut depth = vec![0usize; n];
-
-        let order = match self.topological_sort() {
-            Ok(o) => o,
-            Err(_) => return Vec::new(),
+        let adjacency = self.adjacency();
+        let Some(order) = self.topological_order(&adjacency) else {
+            return Vec::new();
         };
 
-        for nid in &order {
-            let ui = self.node_index[nid];
-            for edge in &self.edges {
-                if edge.source != *nid {
-                    continue;
-                }
-                if let Some(&vi) = self.node_index.get(&edge.target) {
-                    let new_depth = depth[ui] + 1;
-                    if new_depth > depth[vi] {
-                        depth[vi] = new_depth;
-                    }
-                }
+        let mut depth = vec![0usize; n];
+        for u in order {
+            for &v in &adjacency[u] {
+                depth[v] = depth[v].max(depth[u] + 1);
             }
         }
 
@@ -237,6 +212,49 @@ impl WorkflowGraph {
             .map(|e| e.target.clone())
             .collect()
     }
+}
+
+/// Depth-first search for a back edge. It keeps its own stack, so a long
+/// chain of nodes cannot overflow the thread's stack.
+fn has_cycle(adjacency: &[Vec<usize>]) -> bool {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Mark {
+        Unvisited,
+        OnStack,
+        Done,
+    }
+
+    let mut mark = vec![Mark::Unvisited; adjacency.len()];
+    // Each frame is a node and the index of the next successor to visit.
+    let mut stack: Vec<(usize, usize)> = Vec::new();
+    for start in 0..adjacency.len() {
+        if mark[start] != Mark::Unvisited {
+            continue;
+        }
+        mark[start] = Mark::OnStack;
+        stack.push((start, 0));
+        while let Some(frame) = stack.last_mut() {
+            let (node, next) = *frame;
+            match adjacency[node].get(next) {
+                Some(&successor) => {
+                    frame.1 += 1;
+                    match mark[successor] {
+                        Mark::OnStack => return true,
+                        Mark::Unvisited => {
+                            mark[successor] = Mark::OnStack;
+                            stack.push((successor, 0));
+                        }
+                        Mark::Done => {}
+                    }
+                }
+                None => {
+                    mark[node] = Mark::Done;
+                    stack.pop();
+                }
+            }
+        }
+    }
+    false
 }
 
 // ---------------------------------------------------------------------------
@@ -525,5 +543,72 @@ mod tests {
             })
             .is_err()
         );
+    }
+
+    fn chain(n: usize) -> WorkflowBuilder {
+        let mut b = WorkflowBuilder::new("chain");
+        for i in 0..n {
+            b.add_agent_node(&format!("n{i}"), "a");
+        }
+        for i in 1..n {
+            b.connect(&format!("n{}", i - 1), &format!("n{i}"));
+        }
+        b
+    }
+
+    #[test]
+    fn test_long_chain_does_not_overflow_the_stack() {
+        // The recursive DFS used one stack frame per node and overflowed the
+        // test thread's stack on this chain.
+        const N: usize = 100_000;
+        let graph = chain(N).build().unwrap();
+        assert_eq!(graph.validate(), (true, "valid DAG".to_string()));
+        let order = graph.topological_sort().unwrap();
+        assert_eq!(order.len(), N);
+        assert_eq!(order.first().map(String::as_str), Some("n0"));
+        assert_eq!(order.last().map(String::as_str), Some("n99999"));
+        assert_eq!(graph.execution_stages().len(), N);
+
+        let mut cyclic = chain(N);
+        cyclic.connect(&format!("n{}", N - 1), "n0");
+        assert_eq!(cyclic.build().err().as_deref(), Some("cycle detected"));
+    }
+
+    #[test]
+    fn test_cycle_detection_edge_cases() {
+        let edge = |source: &str, target: &str| WorkflowEdge {
+            source: source.into(),
+            target: target.into(),
+            condition: String::new(),
+        };
+
+        let mut self_loop = WorkflowGraph::new("self");
+        self_loop
+            .add_node(simple_node("a", NodeType::Loop))
+            .unwrap();
+        self_loop.add_edge(edge("a", "a")).unwrap();
+        assert!(!self_loop.validate().0);
+
+        // `d` is reached twice; a finished node is not a cycle.
+        let mut diamond = WorkflowGraph::new("diamond");
+        for id in ["a", "b", "c", "d"] {
+            diamond.add_node(simple_node(id, NodeType::Agent)).unwrap();
+        }
+        for (s, t) in [("a", "b"), ("a", "c"), ("b", "d"), ("c", "d")] {
+            diamond.add_edge(edge(s, t)).unwrap();
+        }
+        assert!(diamond.validate().0);
+
+        // A cycle that only a later start node reaches.
+        let mut late = WorkflowGraph::new("late");
+        for id in ["a", "b", "c", "d"] {
+            late.add_node(simple_node(id, NodeType::Agent)).unwrap();
+        }
+        for (s, t) in [("a", "b"), ("c", "d"), ("d", "c")] {
+            late.add_edge(edge(s, t)).unwrap();
+        }
+        assert!(!late.validate().0);
+        assert!(late.topological_sort().is_err());
+        assert!(late.execution_stages().is_empty());
     }
 }

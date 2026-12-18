@@ -1,7 +1,7 @@
 //! ALP Scheduler — task scheduling with cron, interval, and one-shot
 //! triggers backed by SQLite persistence.
 
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use time::UtcDateTime;
@@ -195,8 +195,10 @@ pub struct SchedulerStore {
 }
 
 impl SchedulerStore {
-    pub fn new(db_path: &str) -> Self {
-        let conn = rusqlite::Connection::open(db_path).expect("Failed to open scheduler database");
+    /// Open (or create) the store at `db_path`; `":memory:"` opens a private
+    /// in-memory database.
+    pub fn new(db_path: &str) -> rusqlite::Result<Self> {
+        let conn = rusqlite::Connection::open(db_path)?;
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS scheduled_tasks (
                 id             TEXT PRIMARY KEY,
@@ -210,9 +212,8 @@ impl SchedulerStore {
                 created_at     REAL NOT NULL,
                 metadata       TEXT NOT NULL DEFAULT '{}'
             )",
-        )
-        .expect("Failed to create scheduled_tasks table");
-        Self { conn }
+        )?;
+        Ok(Self { conn })
     }
 
     pub fn create_task(
@@ -220,7 +221,7 @@ impl SchedulerStore {
         name: &str,
         schedule_type: ScheduleType,
         schedule_value: &str,
-    ) -> ScheduledTask {
+    ) -> rusqlite::Result<ScheduledTask> {
         let now = now_timestamp();
         let id = uuid::Uuid::new_v4().to_string();
 
@@ -230,23 +231,21 @@ impl SchedulerStore {
             ScheduleType::Once => schedule_value.parse::<f64>().ok(),
         };
 
-        self.conn
-            .execute(
-                "INSERT INTO scheduled_tasks
-                    (id, name, schedule_type, schedule_value, status, next_run, created_at)
-                 VALUES (?1, ?2, ?3, ?4, 'active', ?5, ?6)",
-                params![
-                    id,
-                    name,
-                    schedule_type.as_str(),
-                    schedule_value,
-                    next_run,
-                    now
-                ],
-            )
-            .expect("Failed to insert task");
+        self.conn.execute(
+            "INSERT INTO scheduled_tasks
+                (id, name, schedule_type, schedule_value, status, next_run, created_at)
+             VALUES (?1, ?2, ?3, ?4, 'active', ?5, ?6)",
+            params![
+                id,
+                name,
+                schedule_type.as_str(),
+                schedule_value,
+                next_run,
+                now
+            ],
+        )?;
 
-        ScheduledTask {
+        Ok(ScheduledTask {
             id,
             name: name.into(),
             description: String::new(),
@@ -257,10 +256,10 @@ impl SchedulerStore {
             next_run,
             created_at: now,
             metadata: Value::Object(serde_json::Map::new()),
-        }
+        })
     }
 
-    pub fn get_task(&self, id: &str) -> Option<ScheduledTask> {
+    pub fn get_task(&self, id: &str) -> rusqlite::Result<Option<ScheduledTask>> {
         self.conn
             .query_row(
                 "SELECT id, name, description, schedule_type, schedule_value,
@@ -269,61 +268,52 @@ impl SchedulerStore {
                 params![id],
                 |row| Ok(row_to_task(row)),
             )
-            .ok()
+            .optional()
     }
 
-    pub fn list_tasks(&self) -> Vec<ScheduledTask> {
-        let mut stmt = self
-            .conn
+    pub fn list_tasks(&self) -> rusqlite::Result<Vec<ScheduledTask>> {
+        self.conn
             .prepare(
                 "SELECT id, name, description, schedule_type, schedule_value,
                         status, last_run, next_run, created_at, metadata
                  FROM scheduled_tasks ORDER BY created_at",
-            )
-            .expect("Failed to prepare list query");
-
-        stmt.query_map([], |row| Ok(row_to_task(row)))
-            .expect("Failed to query tasks")
-            .filter_map(|r| r.ok())
+            )?
+            .query_map([], |row| Ok(row_to_task(row)))?
             .collect()
     }
 
-    pub fn update_status(&self, id: &str, status: TaskStatus) -> bool {
-        let changed = self
-            .conn
-            .execute(
-                "UPDATE scheduled_tasks SET status = ?1 WHERE id = ?2",
-                params![status.as_str(), id],
-            )
-            .unwrap_or(0);
-        changed > 0
+    /// Returns whether a task with this id exists.
+    pub fn update_status(&self, id: &str, status: TaskStatus) -> rusqlite::Result<bool> {
+        let changed = self.conn.execute(
+            "UPDATE scheduled_tasks SET status = ?1 WHERE id = ?2",
+            params![status.as_str(), id],
+        )?;
+        Ok(changed > 0)
     }
 
-    pub fn record_run(&self, id: &str, timestamp: f64) -> bool {
-        let changed = self
-            .conn
-            .execute(
-                "UPDATE scheduled_tasks SET last_run = ?1 WHERE id = ?2",
-                params![timestamp, id],
-            )
-            .unwrap_or(0);
-        changed > 0
+    /// Returns whether a task with this id exists.
+    pub fn record_run(&self, id: &str, timestamp: f64) -> rusqlite::Result<bool> {
+        let changed = self.conn.execute(
+            "UPDATE scheduled_tasks SET last_run = ?1 WHERE id = ?2",
+            params![timestamp, id],
+        )?;
+        Ok(changed > 0)
     }
 
-    pub fn delete_task(&self, id: &str) -> bool {
+    /// Returns whether a task with this id existed.
+    pub fn delete_task(&self, id: &str) -> rusqlite::Result<bool> {
         let changed = self
             .conn
-            .execute("DELETE FROM scheduled_tasks WHERE id = ?1", params![id])
-            .unwrap_or(0);
-        changed > 0
+            .execute("DELETE FROM scheduled_tasks WHERE id = ?1", params![id])?;
+        Ok(changed > 0)
     }
 
     /// Return tasks matching a generic predicate.
-    pub fn tasks_matching<F>(&self, predicate: F) -> Vec<ScheduledTask>
+    pub fn tasks_matching<F>(&self, predicate: F) -> rusqlite::Result<Vec<ScheduledTask>>
     where
         F: Fn(&ScheduledTask) -> bool,
     {
-        self.list_tasks().into_iter().filter(predicate).collect()
+        Ok(self.list_tasks()?.into_iter().filter(predicate).collect())
     }
 }
 
@@ -355,40 +345,51 @@ mod tests {
     use super::*;
 
     fn temp_store() -> SchedulerStore {
-        SchedulerStore::new(":memory:")
+        SchedulerStore::new(":memory:").unwrap()
     }
 
     #[test]
     fn test_task_crud() {
         let store = temp_store();
 
-        let task = store.create_task("backup", ScheduleType::Interval, "3600");
+        let task = store
+            .create_task("backup", ScheduleType::Interval, "3600")
+            .unwrap();
         assert_eq!(task.status, TaskStatus::Active);
         assert_eq!(task.schedule_type, ScheduleType::Interval);
 
-        let fetched = store.get_task(&task.id).unwrap();
+        let fetched = store.get_task(&task.id).unwrap().unwrap();
         assert_eq!(fetched.name, "backup");
 
-        let all = store.list_tasks();
+        let all = store.list_tasks().unwrap();
         assert_eq!(all.len(), 1);
 
-        assert!(store.delete_task(&task.id));
-        assert!(store.get_task(&task.id).is_none());
+        assert!(store.delete_task(&task.id).unwrap());
+        assert!(!store.delete_task(&task.id).unwrap());
+        assert!(store.get_task(&task.id).unwrap().is_none());
     }
 
     #[test]
     fn test_status_update_and_run_recording() {
         let store = temp_store();
-        let task = store.create_task("check", ScheduleType::Once, "1700000000");
+        let task = store
+            .create_task("check", ScheduleType::Once, "1700000000")
+            .unwrap();
 
-        assert!(store.update_status(&task.id, TaskStatus::Paused));
-        assert_eq!(store.get_task(&task.id).unwrap().status, TaskStatus::Paused);
+        assert!(store.update_status(&task.id, TaskStatus::Paused).unwrap());
+        let fetched = store.get_task(&task.id).unwrap().unwrap();
+        assert_eq!(fetched.status, TaskStatus::Paused);
 
-        assert!(store.record_run(&task.id, 1700000100.0));
-        assert!((store.get_task(&task.id).unwrap().last_run.unwrap() - 1700000100.0).abs() < 1e-3);
+        assert!(store.record_run(&task.id, 1700000100.0).unwrap());
+        let fetched = store.get_task(&task.id).unwrap().unwrap();
+        assert!((fetched.last_run.unwrap() - 1700000100.0).abs() < 1e-3);
 
-        assert!(!store.update_status("nonexistent", TaskStatus::Cancelled));
-        assert!(!store.record_run("nonexistent", 0.0));
+        assert!(
+            !store
+                .update_status("nonexistent", TaskStatus::Cancelled)
+                .unwrap()
+        );
+        assert!(!store.record_run("nonexistent", 0.0).unwrap());
     }
 
     #[test]
@@ -466,15 +467,55 @@ mod tests {
     #[test]
     fn test_tasks_matching_generic() {
         let store = temp_store();
-        store.create_task("daily-backup", ScheduleType::Cron, "0 2 * * *");
-        store.create_task("hourly-check", ScheduleType::Interval, "3600");
-        store.create_task("one-time-init", ScheduleType::Once, "1700000000");
+        store
+            .create_task("daily-backup", ScheduleType::Cron, "0 2 * * *")
+            .unwrap();
+        store
+            .create_task("hourly-check", ScheduleType::Interval, "3600")
+            .unwrap();
+        store
+            .create_task("one-time-init", ScheduleType::Once, "1700000000")
+            .unwrap();
 
-        let cron_tasks = store.tasks_matching(|t| t.schedule_type == ScheduleType::Cron);
+        let cron_tasks = store
+            .tasks_matching(|t| t.schedule_type == ScheduleType::Cron)
+            .unwrap();
         assert_eq!(cron_tasks.len(), 1);
         assert_eq!(cron_tasks[0].name, "daily-backup");
 
-        let all = store.tasks_matching(|_| true);
+        let all = store.tasks_matching(|_| true).unwrap();
         assert_eq!(all.len(), 3);
+    }
+
+    #[test]
+    fn test_unopenable_path_is_an_error() {
+        // A directory cannot be opened as a database file; this used to
+        // panic with "Failed to open scheduler database" or "Failed to
+        // create scheduled_tasks table".
+        let dir = std::env::temp_dir();
+        assert!(SchedulerStore::new(dir.to_str().unwrap()).is_err());
+        assert!(SchedulerStore::new("/nonexistent-alp-dir/sub/tasks.db").is_err());
+    }
+
+    #[test]
+    fn test_sql_failures_are_errors() {
+        // Dropping the table makes every statement fail; these used to
+        // panic (insert, list) or report "not found" (get, update, delete).
+        let store = temp_store();
+        let task = store
+            .create_task("t", ScheduleType::Interval, "60")
+            .unwrap();
+        store
+            .conn
+            .execute_batch("DROP TABLE scheduled_tasks")
+            .unwrap();
+
+        assert!(store.create_task("t", ScheduleType::Once, "0").is_err());
+        assert!(store.list_tasks().is_err());
+        assert!(store.get_task(&task.id).is_err());
+        assert!(store.update_status(&task.id, TaskStatus::Paused).is_err());
+        assert!(store.record_run(&task.id, 0.0).is_err());
+        assert!(store.delete_task(&task.id).is_err());
+        assert!(store.tasks_matching(|_| true).is_err());
     }
 }

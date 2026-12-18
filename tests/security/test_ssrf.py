@@ -346,3 +346,77 @@ def test_reserved_address_policy_matches_native_and_python(address, blocked):
     assert is_private_ip(address) is blocked
     assert bool(_check_ssrf_python(url)) is blocked
     assert bool(native.check_ssrf(url)) is blocked
+
+
+# ── Parser differentials (the checked URL must be the fetched URL) ───────
+
+_AMBIGUOUS_URLS = [
+    # The `url` crate (WHATWG) reads `\` as a path separator and saw host
+    # 8.8.8.8; httpx (RFC 3986) reads it as userinfo and connects to
+    # 127.0.0.1.
+    "http://8.8.8.8\\@127.0.0.1:8000/v1/x",
+    "http://8.8.8.8\\@169.254.169.254/latest/meta-data/",
+    "http://example.com:80\\@127.0.0.1/",
+    "http:\\\\127.0.0.1\\x",
+    "http://8.8.8.8%5C@127.0.0.1/",
+    "http://8.8.8.8%5c@127.0.0.1/",
+    "http://user:pass@8.8.8.8/",
+    "http://user@8.8.8.8/",
+    "http://example.com\t@127.0.0.1/",
+    "http://8.8.8.8\n/",
+    "http://8.8.8.8 @127.0.0.1/",
+]
+
+
+def _backends():
+    backends = [pytest.param(_check_ssrf_python, id="python")]
+    try:
+        import alp_rust
+    except ImportError:
+        return backends
+    return [*backends, pytest.param(alp_rust.check_ssrf, id="native")]
+
+
+@pytest.mark.parametrize("check", _backends())
+@pytest.mark.parametrize("url", _AMBIGUOUS_URLS)
+def test_urls_clients_parse_differently_are_blocked(check, url, monkeypatch):
+    # Fail-open must not matter: these are refused before any DNS lookup.
+    monkeypatch.setenv("ALP_SSRF_FAIL_OPEN", "1")
+    assert check(url) is not None
+
+
+@pytest.mark.parametrize("check", _backends())
+def test_at_sign_outside_the_authority_is_not_userinfo(check, monkeypatch):
+    monkeypatch.setenv("ALP_SSRF_FAIL_OPEN", "1")
+    assert check("http://8.8.8.8/?next=@127.0.0.1") is None
+    assert check("http://8.8.8.8/#@127.0.0.1") is None
+
+
+@pytest.mark.parametrize("check", _backends())
+def test_ipv4_mapped_ipv6_literal_is_blocked(check):
+    assert check("http://[::ffff:127.0.0.1]:8000/") is not None
+    assert check("http://[0:0:0:0:0:ffff:7f00:1]/") is not None
+    assert check("http://[::ffff:a9fe:a9fe]/latest/meta-data/") is not None
+
+
+@pytest.mark.parametrize("check", _backends())
+def test_unresolvable_host_fails_closed_on_every_backend(check, monkeypatch):
+    # RFC 6761 reserves .invalid: it never resolves, online or offline.
+    url = "http://alp-ssrf-check.invalid/"
+    monkeypatch.delenv("ALP_SSRF_FAIL_OPEN", raising=False)
+    blocked = check(url)
+    assert blocked is not None and "fail-closed" in blocked
+    monkeypatch.setenv("ALP_SSRF_FAIL_OPEN", "true")
+    assert check(url) is None
+
+
+def test_httpx_url_is_what_httpx_sends():
+    from alp.security.ssrf import httpx_url
+
+    assert (
+        httpx_url("http://8.8.8.8\\@127.0.0.1:8000/v1/x")
+        == "http://8.8.8.8%5C@127.0.0.1:8000/v1/x"
+    )
+    assert httpx_url("HTTP://Example.COM/a b") == "http://example.com/a%20b"
+    with pytest.raises(ValueError, match="Invalid URL"):
+        httpx_url("http://example.com\t/")

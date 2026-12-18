@@ -105,7 +105,6 @@ impl PyA2ATaskStore {
 
 #[pyfunction]
 pub fn parse_a2a_request(json_str: &str) -> PyResult<String> {
-    let req = alp_a2a::parse_request(json_str)
-        .map_err(|e| PyErr::new::<pyo3::exceptions::PyValueError, _>(e))?;
+    let req = alp_a2a::parse_request(json_str).map_err(pyo3::exceptions::PyValueError::new_err)?;
     Ok(serde_json::to_string(&req).unwrap_or_default())
 }

@@ -193,3 +193,62 @@ class TestLive:
         )
         assert result is True
         ch.disconnect()
+
+
+class TestInbound:
+    """The reply goes to the From address and threads on the Gmail thread."""
+
+    @staticmethod
+    def _service(messages: dict[str, dict]) -> MagicMock:
+        service = MagicMock()
+        api = service.users.return_value.messages.return_value
+        api.list.return_value.execute.return_value = {
+            "messages": [{"id": key} for key in messages]
+        }
+        api.get.side_effect = lambda **kw: MagicMock(
+            execute=MagicMock(return_value=messages[kw["id"]])
+        )
+        return service
+
+    @staticmethod
+    def _message(frm: str, text: str, thread: str, labels: list[str]) -> dict:
+        data = base64.urlsafe_b64encode(text.encode()).decode()
+        return {
+            "threadId": thread,
+            "labelIds": labels,
+            "payload": {
+                "headers": [
+                    {"name": "From", "value": frm},
+                    {"name": "In-Reply-To", "value": "<forged@evil.example>"},
+                ],
+                "body": {"data": data},
+            },
+        }
+
+    def _poll_once(self, ch: GmailChannel) -> None:
+        ch._stop_event.wait = lambda *_: ch._stop_event.set() or True  # type: ignore[method-assign]
+        ch._poll_loop()
+
+    def test_sender_is_the_destination_and_own_mail_is_skipped(self):
+        ch = GmailChannel()
+        ch._service = self._service(
+            {
+                "m1": self._message(
+                    "Friend <Friend@Example.com>", "hi", "t1", ["INBOX", "UNREAD"]
+                ),
+                "m2": self._message("me@example.com", "my reply", "t1", ["SENT"]),
+            }
+        )
+        received = []
+        ch.on_message(received.append)
+
+        self._poll_once(ch)
+
+        assert len(received) == 1
+        cm = received[0]
+        assert cm.conversation_id == "Friend@Example.com"
+        assert cm.sender == "Friend@Example.com"
+        assert cm.message_id == "t1"
+        assert cm.metadata == {"gmail_message_id": "m1"}
+        modify = ch._service.users.return_value.messages.return_value.modify
+        assert [c.kwargs["id"] for c in modify.call_args_list] == ["m1", "m2"]

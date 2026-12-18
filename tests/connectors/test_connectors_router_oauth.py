@@ -102,9 +102,6 @@ def hermetic_connectors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path
 
     monkeypatch.setattr(config_mod, "DEFAULT_CONFIG_DIR", tmp_path)
     monkeypatch.setattr(oauth_mod, "_CONNECTORS_DIR", conn_dir)
-    monkeypatch.setattr(
-        oauth_mod, "_SHARED_GOOGLE_CREDENTIALS_PATH", str(conn_dir / "google.json")
-    )
 
     # Force the connector modules to re-derive their default paths from the
     # patched DEFAULT_CONFIG_DIR now, before any request, and register them so

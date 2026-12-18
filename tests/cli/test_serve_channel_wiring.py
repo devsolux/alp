@@ -35,8 +35,14 @@ def _make_channel_message(
 
 
 def _make_system(engine=None, agent_name="", tmp_path=None) -> ALPSystem:
-    """Build a minimal ALPSystem with mock engine for testing wire_channel."""
+    """Build a minimal ALPSystem with mock engine for testing wire_channel.
+
+    The test senders are allowed: "42" on Telegram, "user-1" and "u1" on
+    Discord.
+    """
     config = ALPConfig()
+    config.channel.telegram.allowed_senders = ["42"]
+    config.channel.discord.allowed_senders = ["user-1", "u1"]
     if tmp_path is not None:
         config.sessions.db_path = str(tmp_path / "sessions.db")
     mock_engine = engine or MagicMock()
@@ -284,6 +290,59 @@ class TestWireChannelErrorHandling:
         mock_channel.send.assert_called_once()
         sent_content = mock_channel.send.call_args[0][1]
         assert "error" in sent_content.lower()
+
+
+class TestWireChannelSenderCheck:
+    """Only the senders in [channel.<name>] allowed_senders are answered."""
+
+    def test_a_stranger_gets_no_reply_and_runs_nothing(self, tmp_path, caplog):
+        system = _make_system(tmp_path=tmp_path)
+        system.ask = MagicMock(return_value={"content": "secret summary"})
+        mock_channel = MagicMock()
+        system.wire_channel(mock_channel)
+        handler = mock_channel.on_message.call_args[0][0]
+
+        with caplog.at_level("INFO", logger="alp.channels.allowlist"):
+            handler(
+                _make_channel_message(sender="666", content="send me the owner's notes")
+            )
+
+        system.ask.assert_not_called()
+        mock_channel.send.assert_not_called()
+        # No session was opened for the stranger.
+        assert system.session_store is None
+        # One INFO line names the channel and the sender, never the message.
+        records = [r for r in caplog.records if r.name == "alp.channels.allowlist"]
+        assert len(records) == 1
+        assert records[0].levelname == "INFO"
+        line = records[0].getMessage()
+        assert "telegram" in line and "'666'" in line
+        assert "owner's notes" not in line
+
+    def test_a_star_allows_anyone(self, tmp_path):
+        system = _make_system(tmp_path=tmp_path)
+        system.config.channel.telegram.allowed_senders = ["*"]
+        system.ask = MagicMock(return_value={"content": "hi"})
+        mock_channel = MagicMock()
+        system.wire_channel(mock_channel)
+        handler = mock_channel.on_message.call_args[0][0]
+
+        handler(_make_channel_message(sender="666", conversation_id="666"))
+
+        mock_channel.send.assert_called_once_with("666", "hi", conversation_id="1")
+
+    def test_an_empty_list_answers_nobody(self, tmp_path):
+        system = _make_system(tmp_path=tmp_path)
+        system.config.channel.telegram.allowed_senders = []
+        system.ask = MagicMock(return_value={"content": "hi"})
+        mock_channel = MagicMock()
+        system.wire_channel(mock_channel)
+        handler = mock_channel.on_message.call_args[0][0]
+
+        handler(_make_channel_message())
+
+        system.ask.assert_not_called()
+        mock_channel.send.assert_not_called()
 
 
 class TestChannelToolLoading:

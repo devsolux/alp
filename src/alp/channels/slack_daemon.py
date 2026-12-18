@@ -2,18 +2,23 @@
 
 Run as a standalone process or import start_slack_daemon() to spawn
 from the server. Uses slack-bolt for reliable Socket Mode handling.
+
+The child reads the bot and app tokens as one JSON object on stdin, never
+from its command line, where ``ps`` would show them to every local user.
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
 import signal
 import sys
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
+from alp.channels.allowlist import check_sender
 from alp.core.paths import get_config_dir
 
 logger = logging.getLogger(__name__)
@@ -88,12 +93,18 @@ def run_slack_daemon(
 
     @app.event("message")
     def handle_dm(event: dict, say: Any) -> None:
+        # Edits, joins and bot posts (ALP's own replies included) are not
+        # messages to answer; answering a bot post would loop.
+        if event.get("subtype") or event.get("bot_id"):
+            return
         text = event.get("text", "")
         if not text:
             return
+        if not check_sender(config.channel, "slack", event.get("user", "")):
+            return
 
         ts = event.get("ts", "")
-        logger.info("Slack DM: %s", text[:60])
+        logger.info("Slack DM received (%d chars)", len(text))
 
         say(text="Message received! Working on it now...", thread_ts=ts)
         processing.set()
@@ -152,6 +163,7 @@ def start_slack_daemon(
 ) -> int:
     """Spawn the Slack daemon as a background subprocess.
 
+    The tokens go to the child on stdin (see :func:`read_tokens`).
     Returns the PID of the spawned process.
     """
     import subprocess
@@ -161,18 +173,41 @@ def start_slack_daemon(
             sys.executable,
             "-m",
             "alp.channels.slack_daemon",
-            "--bot-token",
-            bot_token,
-            "--app-token",
-            app_token,
             "--model",
             model,
         ],
+        stdin=subprocess.PIPE,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         start_new_session=True,
     )
+    stdin = proc.stdin
+    if stdin is None:  # pragma: no cover - stdin=PIPE always gives a pipe
+        raise RuntimeError("Slack daemon has no stdin pipe")
+    tokens = {"bot_token": bot_token, "app_token": app_token}
+    with stdin:
+        stdin.write(json.dumps(tokens).encode())
     return proc.pid
+
+
+def read_tokens(stream: IO[str]) -> tuple[str, str]:
+    """The ``(bot_token, app_token)`` pair :func:`start_slack_daemon` wrote."""
+    try:
+        data = json.loads(stream.read())
+    except ValueError:
+        data = None
+    if not isinstance(data, dict):
+        raise SystemExit("slack_daemon: expected the Slack tokens as JSON on stdin")
+    bot_token = data.get("bot_token")
+    app_token = data.get("app_token")
+    if not (
+        isinstance(bot_token, str)
+        and bot_token
+        and isinstance(app_token, str)
+        and app_token
+    ):
+        raise SystemExit("slack_daemon: bot_token and app_token are required")
+    return bot_token, app_token
 
 
 def is_running() -> bool:
@@ -213,13 +248,12 @@ if __name__ == "__main__":
     )
 
     parser = argparse.ArgumentParser()
-    parser.add_argument("--bot-token", required=True)
-    parser.add_argument("--app-token", required=True)
     parser.add_argument("--model", default="qwen3.5:9b")
     args = parser.parse_args()
+    bot_token, app_token = read_tokens(sys.stdin)
 
     run_slack_daemon(
-        bot_token=args.bot_token,
-        app_token=args.app_token,
+        bot_token=bot_token,
+        app_token=app_token,
         model=args.model,
     )

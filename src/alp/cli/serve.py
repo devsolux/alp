@@ -510,6 +510,7 @@ def serve(
             channel_bridge = None
 
     # Wire channel messages → agent / engine (per-chat session isolation)
+    channel_system = None
     if channel_bridge is not None:
         _inject_serve_tool_deps(
             resolved_tools,
@@ -543,7 +544,7 @@ def serve(
             except Exception as exc:
                 logger.warning("Channel tools failed to load: %s", exc)
 
-        _wire_system = ALPSystem(
+        channel_system = ALPSystem(
             config=config,
             bus=bus,
             engine=engine,
@@ -558,7 +559,7 @@ def serve(
             audit_logger=sec.audit_logger,
             rate_limiter=sec.rate_limiter,
         )
-        _wire_system.wire_channel(channel_bridge)
+        channel_system.wire_channel(channel_bridge)
 
     # Set up speech backend
     speech_backend = None
@@ -765,11 +766,14 @@ def serve(
 
             session_store = SessionStore()
             channels = {channel_bridge.channel_id: channel_bridge}
+            # Webhook messages get the sender check and the handler that
+            # wire_channel installed on the adapter above.
             channel_bridge = ChannelBridge(
                 channels=channels,
                 session_store=session_store,
                 bus=bus,
-                system=None,
+                channel_config=config.channel,
+                system=channel_system,
                 agent_manager=agent_manager,
             )
         except Exception as exc:

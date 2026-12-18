@@ -2,9 +2,91 @@
 
 from __future__ import annotations
 
+import itertools
+import random
+
 import pytest
 
 from alp.core.events import EventBus, EventType
+
+
+def _backend_pair(**config_kwargs):
+    """A Rust-backed and a Python-backed guard with the same config."""
+    from alp.agents.loop_guard import LoopGuard, LoopGuardConfig
+
+    config = LoopGuardConfig(warn_before_block=False, **config_kwargs)
+    rust_guard = LoopGuard(config)
+    if rust_guard._rust_impl is None:
+        pytest.skip("Rust extension unavailable")
+    python_guard = LoopGuard(config)
+    python_guard._rust_impl = None
+    return rust_guard, python_guard
+
+
+def _verdicts(guard, calls):
+    return [(v.blocked, v.reason) for v in (guard.check_call(*c) for c in calls)]
+
+
+@pytest.mark.parametrize(
+    ("config_kwargs", "calls"),
+    [
+        # LoopGuardConfig() with 8 calls over 4 tools: the budget is per tool,
+        # and only call 6 (a three-tool cycle) is flagged.
+        (
+            {},
+            [
+                ("web_search", "a"),
+                ("file_read", "a"),
+                ("calculator", "a"),
+                ("web_search", "b"),
+                ("file_read", "b"),
+                ("calculator", "b"),
+                ("think", "x"),
+                ("think", "y"),
+            ],
+        ),
+        ({"max_identical_calls": 3}, [("calc", "same")] * 6),
+        (
+            {"poll_tool_budget": 2, "max_identical_calls": 100},
+            [("poll", str(i)) for i in range(5)] + [("other", "0")],
+        ),
+        (
+            {"ping_pong_window": 4, "poll_tool_budget": 100},
+            [(("a", "b")[i % 2], str(i)) for i in range(8)],
+        ),
+        (
+            {"ping_pong_window": 6, "poll_tool_budget": 100},
+            [(("a", "b", "c")[i % 3], str(i)) for i in range(9)],
+        ),
+        (
+            {"ping_pong_window": 1, "poll_tool_budget": 100},
+            [(("a", "b")[i % 2], str(i)) for i in range(8)],
+        ),
+    ],
+)
+def test_rust_backend_matches_python_check(config_kwargs, calls):
+    rust_guard, python_guard = _backend_pair(**config_kwargs)
+    assert _verdicts(rust_guard, calls) == _verdicts(python_guard, calls)
+
+
+@pytest.mark.parametrize(
+    ("max_identical_calls", "poll_tool_budget", "ping_pong_window"),
+    list(itertools.product((1, 3), (2, 5), (2, 4, 6))),
+)
+def test_rust_backend_matches_python_check_on_random_calls(
+    max_identical_calls, poll_tool_budget, ping_pong_window
+):
+    rust_guard, python_guard = _backend_pair(
+        max_identical_calls=max_identical_calls,
+        poll_tool_budget=poll_tool_budget,
+        ping_pong_window=ping_pong_window,
+    )
+    rng = random.Random(f"{max_identical_calls}-{poll_tool_budget}-{ping_pong_window}")
+    for _ in range(20):
+        calls = [(rng.choice("abcd"), rng.choice("123")) for _ in range(30)]
+        assert _verdicts(rust_guard, calls) == _verdicts(python_guard, calls)
+        rust_guard.reset()
+        python_guard.reset()
 
 
 @pytest.mark.parametrize("backend", ["python", "rust"])
@@ -72,11 +154,12 @@ class TestLoopGuard:
     def test_identical_calls_blocked(self):
         guard, bus = self._make_guard(max_identical_calls=2)
         v1 = guard.check_call("calc", '{"x": 1}')
-        assert not v1.blocked
-        # Rust backend uses a HashSet — blocks on the second identical call
         v2 = guard.check_call("calc", '{"x": 1}')
-        assert v2.blocked
-        assert "identical" in v2.reason.lower()
+        assert not v1.blocked and not v2.blocked
+        # Both backends allow max_identical_calls repeats and block the next
+        v3 = guard.check_call("calc", '{"x": 1}')
+        assert v3.blocked
+        assert "identical" in v3.reason.lower()
 
     def test_different_args_not_blocked(self):
         guard, _ = self._make_guard(max_identical_calls=2)

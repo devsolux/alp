@@ -51,7 +51,7 @@ impl PyAgentTemplate {
 
 #[pyfunction]
 pub fn load_template(toml_str: &str) -> PyResult<PyAgentTemplate> {
-    let tpl = alp_templates::load_template(toml_str)
-        .map_err(|e| PyErr::new::<pyo3::exceptions::PyValueError, _>(e))?;
+    let tpl =
+        alp_templates::load_template(toml_str).map_err(pyo3::exceptions::PyValueError::new_err)?;
     Ok(PyAgentTemplate { inner: tpl })
 }

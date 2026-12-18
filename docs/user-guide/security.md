@@ -255,9 +255,12 @@ Both methods yield output in real time and, when `scan_output=True`, scan the ac
 | `aws_access_key` | CRITICAL | `AKIA` followed by 16 uppercase alphanumeric chars |
 | `github_token` | CRITICAL | `ghp_`, `gho_`, `ghs_`, `ghr_`, `github_pat_` followed by 36+ chars |
 | `stripe_key` | CRITICAL | `sk_live_`, `sk_test_`, `pk_live_`, `pk_test_` followed by 20+ chars |
-| `private_key` | CRITICAL | PEM private key header `-----BEGIN PRIVATE KEY-----` |
-| `password_assignment` | HIGH | `password = "..."`, `passwd: "..."`, etc. |
-| `db_connection_string` | HIGH | `postgres://`, `mysql://`, `mongodb://`, `redis://` URLs |
+| `private_key` | CRITICAL | A whole PEM private key block (RSA, EC, OpenSSH, encrypted and others), header to footer. A key cut off before its footer loses the header and the base64 lines that follow it |
+| `alp_api_key` | CRITICAL | ALP API keys and operator tokens: `alp_sk_` or `alp_op_` followed by 20+ chars |
+| `google_api_key` | CRITICAL | Google API keys: `AIza` followed by 35 chars |
+| `huggingface_token` | CRITICAL | Hugging Face tokens: `hf_` followed by 30+ alphanumeric chars |
+| `password_assignment` | HIGH | `password = "..."`, `PASSWD: "..."`, `pwd = '...'`, in any letter case |
+| `db_connection_string` | HIGH | `postgres://`, `postgresql://`, `mysql://`, `mongodb://`, `mongodb+srv://`, `redis://`, `rediss://`, `amqp://` and `amqps://` URLs |
 | `slack_token` | HIGH | `xoxb-`, `xoxp-`, `xoxo-`, `xoxr-`, `xoxs-` followed by token |
 | `generic_api_key` | HIGH | `api_key = "..."`, `secret_key = "..."`, `auth_token = "..."` |
 
@@ -342,6 +345,24 @@ The `DEFAULT_SENSITIVE_PATTERNS` frozenset contains the following glob patterns:
 | `.htpasswd` | Apache password files |
 | `.pgpass` | PostgreSQL password files |
 | `.netrc` | FTP/SSH credential files |
+| `operator-token`, `.vault_key`, `mcp-secrets.json` | ALP's own secrets, under any directory |
+
+Some credential stores have ordinary file names, so the policy also matches them by
+location (the last path components, compared case-insensitively):
+
+| Location | Description |
+|----------|-------------|
+| `/proc/<pid>/environ`, `/proc/<pid>/task/<tid>/environ` | A process's environment, which holds its API keys |
+| `gh/hosts.yml` | GitHub CLI tokens (`~/.config/gh/hosts.yml`) |
+| `.docker/config.json` | Docker registry credentials |
+| `.kube/config` | Kubernetes cluster credentials |
+| `gcloud/application_default_credentials.json`, `gcloud/credentials.db`, `gcloud/access_tokens.db` | Google Cloud credentials |
+| `.azure/msal_token_cache.json`, `.azure/accessTokens.json` | Azure CLI tokens |
+
+Inside the ALP home directory (`ALP_HOME`, else `$XDG_DATA_HOME/alp`, else `~/.alp`,
+and always `~/.alp`), these files are sensitive too: `config.toml`,
+`credentials.toml`, `.vault_key`, `operator-token`, `mcp-secrets.json` and
+`connectors/*.json`. A symlink that points at any of them is refused as well.
 
 ### Usage
 

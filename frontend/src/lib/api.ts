@@ -1486,6 +1486,11 @@ export async function sendblueVerify(
   return res.json();
 }
 
+/** The address SendBlue posts inbound texts to: the server's `/webhooks/sendblue` route. */
+export function sendblueWebhookUrl(publicBaseUrl: string): string {
+  return publicBaseUrl.trim().replace(/\/+$/, '') + '/webhooks/sendblue';
+}
+
 export async function sendblueRegisterWebhook(
   apiKeyId: string,
   apiSecretKey: string,

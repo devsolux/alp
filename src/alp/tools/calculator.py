@@ -143,7 +143,7 @@ class CalculatorTool(BaseTool):
 
     def execute(self, **params: Any) -> ToolResult:
         expression = params.get("expression", "")
-        if not expression:
+        if not isinstance(expression, str) or not expression.strip():
             return ToolResult(
                 tool_name="calculator",
                 content="No expression provided.",

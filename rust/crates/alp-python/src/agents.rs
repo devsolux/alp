@@ -370,7 +370,11 @@ pub struct PyLoopGuard {
 #[pymethods]
 impl PyLoopGuard {
     #[new]
-    #[pyo3(signature = (max_identical=50, max_ping_pong=4, poll_budget=100))]
+    #[pyo3(signature = (
+        max_identical=alp_agents::loop_guard::DEFAULT_MAX_IDENTICAL,
+        max_ping_pong=alp_agents::loop_guard::DEFAULT_MAX_PING_PONG,
+        poll_budget=alp_agents::loop_guard::DEFAULT_POLL_BUDGET,
+    ))]
     fn new(max_identical: usize, max_ping_pong: usize, poll_budget: usize) -> Self {
         Self {
             inner: alp_agents::LoopGuard::new(max_identical, max_ping_pong, poll_budget),

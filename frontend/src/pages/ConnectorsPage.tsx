@@ -12,6 +12,7 @@ import {
   unbindAgentChannel,
   createManagedAgent,
   sendblueRegisterWebhook,
+  sendblueWebhookUrl,
   sendblueHealth,
   getMemoryStats,
   searchMemory,
@@ -1730,6 +1731,7 @@ export function SendBlueSection({
   const [phone, setPhone] = useState('');
   const [webhookUrl, setWebhookUrl] = useState('');
   const [webhookStatus, setWebhookStatus] = useState<'idle' | 'registering' | 'done' | 'error'>('idle');
+  const [webhookError, setWebhookError] = useState('');
   const [loading, setLoading] = useState(false);
   // A sentence, or the operator sign-in line when the server refused the change.
   const [error, setError] = useState<ReactNode>('');
@@ -1745,11 +1747,13 @@ export function SendBlueSection({
   const registerWebhook = async () => {
     if (!webhookUrl.trim()) return;
     setWebhookStatus('registering');
+    setWebhookError('');
     try {
-      const url = webhookUrl.trim().replace(/\/+$/, '') + '/v1/channels/sendblue/webhook';
+      const url = sendblueWebhookUrl(webhookUrl);
       await sendblueRegisterWebhook(apiKey.trim(), apiSecret.trim(), url);
       setWebhookStatus('done');
-    } catch {
+    } catch (err) {
+      setWebhookError(err instanceof Error ? err.message : '');
       setWebhookStatus('error');
     }
   };
@@ -1908,6 +1912,7 @@ export function SendBlueSection({
           {webhookStatus === 'error' && (
             <p role="alert" className="mt-1.5 text-footnote text-danger">
               {t('Couldn’t register the webhook. Check the forwarding URL and your SendBlue API key and secret, then try again.')}
+              {webhookError && <span className="block">{webhookError}</span>}
             </p>
           )}
           <p className="mt-2 text-footnote text-fg-3">
@@ -1935,7 +1940,7 @@ export function SendBlueSection({
       // If not, try a best-effort registration with the provided URL.
       if (webhookUrl.trim() && webhookStatus !== 'done') {
         try {
-          const url = webhookUrl.trim().replace(/\/+$/, '') + '/v1/channels/sendblue/webhook';
+          const url = sendblueWebhookUrl(webhookUrl);
           await sendblueRegisterWebhook(apiKey.trim(), apiSecret.trim(), url);
         } catch { /* */ }
       }

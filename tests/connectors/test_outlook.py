@@ -240,7 +240,12 @@ def test_cli_connect_runs_the_consent_flow_and_saves_tokens(
     assert query["prompt"] == ["select_account"]
     assert query["redirect_uri"] == ["http://localhost:8789/callback"]
     assert "app-secret" not in opened[0]
-    assert waited == [{"host": "localhost", "port": 8789, "path": "/callback"}]
+    # The callback server waits for the state this consent URL carries.
+    (state,) = query["state"]
+    assert len(state) >= 32
+    assert waited == [
+        {"state": state, "host": "localhost", "port": 8789, "path": "/callback"}
+    ]
 
     assert post.call_args.args[0] == (
         "https://login.microsoftonline.com/common/oauth2/v2.0/token"

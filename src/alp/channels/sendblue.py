@@ -23,7 +23,17 @@ from alp.core.registry import ChannelRegistry
 
 logger = logging.getLogger(__name__)
 
-_API_BASE = "https://api.sendblue.co"
+_API_BASE = "https://api.sendblue.com"
+
+
+def resolve_webhook_secret(configured: str = "") -> str:
+    """The webhook secret: *configured* (``[channel.sendblue] webhook_secret``),
+    else the ``SENDBLUE_WEBHOOK_SECRET`` env var, else ``""``.
+
+    SendBlue sends it with every webhook in the ``sb-signing-secret`` header;
+    ``/webhooks/sendblue`` refuses every request while it is empty.
+    """
+    return configured or os.environ.get("SENDBLUE_WEBHOOK_SECRET", "")
 
 
 @ChannelRegistry.register("sendblue")
@@ -41,7 +51,8 @@ class SendBlueChannel(BaseChannel):
         The SendBlue phone number to send from (E.164 format).
         Falls back to ``SENDBLUE_FROM_NUMBER`` env var.
     webhook_secret:
-        Optional secret for verifying incoming webhook requests.
+        Secret SendBlue sends with each webhook (``sb-signing-secret``).
+        Falls back to ``SENDBLUE_WEBHOOK_SECRET`` env var.
     bus:
         Optional event bus for publishing channel events.
     """
@@ -62,7 +73,7 @@ class SendBlueChannel(BaseChannel):
             "SENDBLUE_API_SECRET_KEY", ""
         )
         self._from_number = from_number or os.environ.get("SENDBLUE_FROM_NUMBER", "")
-        self._webhook_secret = webhook_secret
+        self._webhook_secret = resolve_webhook_secret(webhook_secret)
         self._bus = bus
         self._handlers: list[ChannelHandler] = []
         self._status = ChannelStatus.DISCONNECTED
@@ -225,4 +236,4 @@ class SendBlueChannel(BaseChannel):
             )
 
 
-__all__ = ["SendBlueChannel"]
+__all__ = ["SendBlueChannel", "resolve_webhook_secret"]

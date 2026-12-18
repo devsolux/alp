@@ -592,7 +592,10 @@ another website:
 - a `Host` header that is not `localhost`, a `*.localhost` name or a loopback
   IP answers `400 Invalid Host header`. This blocks DNS rebinding. Routes
   under `/webhooks/` are exempt, because tunnels forward the public host name
-  and each channel verifies its own signature.
+  and each channel verifies its own signature. A valid signature proves only
+  that the platform delivered the message, so each webhook then answers only
+  the senders in that channel's `allowed_senders`
+  ([configuration](../getting-started/configuration.md#who-a-channel-answers-allowed_senders)).
 - an `Origin` header that is neither local (`localhost`, `*.localhost`,
   loopback IPs, `tauri://localhost`) nor one of `[server].cors_origins` /
   `ALP_CORS_ORIGINS` answers `403 Origin not allowed`, and a WebSocket

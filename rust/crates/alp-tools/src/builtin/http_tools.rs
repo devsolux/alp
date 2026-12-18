@@ -156,16 +156,18 @@ mod tests {
         assert_eq!(truncate_body("short"), "short");
     }
 
-    #[test]
-    fn test_redirect_to_private_address_is_blocked() {
+    /// Serve one redirect to `location(port)` and assert the client refuses
+    /// to follow it without contacting the target.
+    fn assert_redirect_blocked(location: fn(u16) -> String) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
+        let target = location(port);
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let mut request = [0u8; 1024];
             let _ = stream.read(&mut request).unwrap();
             let response = format!(
-                "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{port}/secret\r\n\
+                "HTTP/1.1 302 Found\r\nLocation: {target}\r\n\
                  Content-Length: 0\r\nConnection: close\r\n\r\n"
             );
             stream.write_all(response.as_bytes()).unwrap();
@@ -188,5 +190,35 @@ mod tests {
             listener.accept().is_err(),
             "the private redirect target must not be contacted"
         );
+    }
+
+    #[test]
+    fn test_redirect_to_private_address_is_blocked() {
+        assert_redirect_blocked(|port| format!("http://127.0.0.1:{port}/secret"));
+    }
+
+    #[test]
+    fn test_redirect_to_ipv4_mapped_loopback_is_blocked() {
+        assert_redirect_blocked(|port| format!("http://[::ffff:127.0.0.1]:{port}/secret"));
+    }
+
+    #[test]
+    fn test_redirect_with_credentials_is_blocked() {
+        assert_redirect_blocked(|port| format!("http://user:pw@127.0.0.1:{port}/secret"));
+    }
+
+    #[test]
+    fn test_execute_refuses_parser_differential_url() {
+        for url in [
+            r"http://8.8.8.8\@127.0.0.1:9/v1/x",
+            "http://8.8.8.8%5C@127.0.0.1:9/",
+            "http://user:pass@127.0.0.1:9/",
+            "http://[::ffff:127.0.0.1]:9/",
+        ] {
+            let result = HttpRequestTool
+                .execute(&serde_json::json!({"url": url}))
+                .unwrap();
+            assert!(!result.success, "{url}: {}", result.content);
+        }
     }
 }

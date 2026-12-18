@@ -117,8 +117,11 @@ the server's operator credential:
 - **A server reachable from the network** without `ALP_OPERATOR_TOKEN` has no operator
   session. Nobody can approve there, so its guarded calls return `approval_required`.
 
-A session lasts 8 hours and lives in the server's memory. After 10 wrong credentials within
-a minute, the server refuses every exchange until the minute has passed. **Settings →
+A session lasts 8 hours and lives in the server's memory. A wrong credential is refused, but
+it never locks the right one out, so no other client can keep you from signing in. After 10
+wrong credentials within a minute the server logs a warning. The credential is a long random
+value, so guessing it is not practical. If you set `ALP_OPERATOR_TOKEN` yourself, make it
+random too, for example `openssl rand -hex 32`. **Settings →
 Operator** shows whether you are signed in, whether the server is in local mode and whether
 control tools are on.
 
@@ -140,9 +143,11 @@ operator session, on top of the API key:
 | `/v1/skills` | Refreshing catalogs, installing, syncing, writing, editing and removing skills ([Skills](skills.md#managing-skills-from-chat-and-the-web)) |
 | `/v1/managed-agents` | Creating an agent (also from a template), editing it, changing its grants, archiving it, granting or revoking its MCP servers under `/v1/managed-agents/{id}/mcp-servers`, and connecting or disconnecting a messaging channel under `/v1/managed-agents/{id}/channels` ([API server](../deployment/api-server.md#v1managed-agents-managed-agents-and-their-grants)) |
 | `/v1/teams` | Creating, importing, editing, pausing, resuming and archiving a team ([Teams](teams.md#http-api)) |
-| `/v1/mcp/servers` | Adding, editing, activating or deactivating, updating and removing a server in the catalog, because the change reaches every agent the server is granted to ([External MCP Servers](mcp-external-servers.md#the-mcp-server-page)). Connection tests, refreshes and the update check need only the API key. |
+| `/v1/mcp/servers` | Adding, editing, activating or deactivating, updating and removing a server in the catalog, because the change reaches every agent the server is granted to ([External MCP Servers](mcp-external-servers.md#the-mcp-server-page)). A connection test of a draft `stdio` server (it runs the command), or of a draft that names a saved server, needs the session too; a saved server's secrets are only reused for its own command or URL. Other tests, refreshes and the update check need only the API key. |
 | `/v1/mcp/directory/search` | Searching the MCP server directory |
 | `/v1/tools/{tool}/credentials` | Saving and removing a tool's key, such as a web search provider's ([API server](../deployment/api-server.md#v1tools-tools-and-their-keys)) |
+| `/v1/memory/index` | Indexing a file or folder into memory, unless `ALP_WORKSPACE` names the folders clients may index (separated by `:`, or `;` on Windows) and the path is inside one of them. ALP's own data directory is never indexed. |
+| `/v1/cloud/reload` | Replacing the server's cloud API keys (the desktop app does this when you save a key) |
 
 Without a session these requests answer `401` (`This action needs an operator session.`),
 and on a server that offers no operator sessions `403`. Nothing is changed. Reads, a

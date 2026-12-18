@@ -190,12 +190,84 @@ class ALPSystem:
             prior_messages=prior_messages,
         )
 
-    def wire_channel(self, channel_bridge: Any) -> None:
-        """Register a message handler on *channel_bridge* that routes every
-        incoming message through this system (agent or engine) and replies.
+    def answer_channel_message(self, cm: Any) -> str:
+        """Run one inbound channel message through this system; return the reply.
 
-        Sessions are isolated per ``"<channel>:<conversation_id>"`` key so
-        each chat retains its own history.
+        Sessions are isolated per ``"<channel>:<conversation_id>"`` key, so
+        each chat keeps its own history. The caller must already have
+        checked the sender with :func:`alp.channels.allowlist.check_sender`.
+        """
+        from alp.core.types import Message
+
+        if self.session_store is None:
+            from pathlib import Path
+
+            from alp.sessions.session import SessionStore
+
+            self.session_store = SessionStore(
+                db_path=Path(self.config.sessions.db_path).expanduser(),
+                max_age_hours=self.config.sessions.max_age_hours,
+                consolidation_threshold=self.config.sessions.consolidation_threshold,
+            )
+        session_store = self.session_store
+
+        session = session_store.get_or_create(
+            f"{cm.channel}:{cm.conversation_id}",
+            channel=cm.channel,
+            channel_user_id=cm.sender,
+        )
+
+        prior_msgs: list[Message] = []
+        for sm in session.messages:
+            try:
+                role = Role(sm.role)
+            except ValueError:
+                role = Role.USER
+            prior_msgs.append(Message(role=role, content=sm.content))
+
+        try:
+            if self.agent_name and self.agent_name != "none":
+                result = self.ask(
+                    cm.content,
+                    context=False,
+                    agent=self.agent_name,
+                    prior_messages=prior_msgs,
+                )
+            else:
+                result = self.ask(
+                    cm.content,
+                    context=False,
+                    prior_messages=prior_msgs,
+                )
+            reply = result.get("content", "")
+        except Exception:
+            logger.exception("Channel message handler error")
+            reply = "Sorry, I encountered an error processing your message."
+
+        try:
+            session_store.save_message(
+                session.session_id,
+                "user",
+                cm.content,
+                channel=cm.channel,
+            )
+            session_store.save_message(
+                session.session_id,
+                "assistant",
+                reply,
+                channel=cm.channel,
+            )
+        except Exception:
+            logger.debug("Session save error", exc_info=True)
+        return reply
+
+    def wire_channel(self, channel_bridge: Any) -> None:
+        """Answer every message *channel_bridge* receives through this system.
+
+        Each message first passes the sender check
+        (``[channel.<name>] allowed_senders``); a rejected one gets no reply.
+        The rest go through :meth:`answer_channel_message` and the reply is
+        sent back on the same channel.
 
         Parameters
         ----------
@@ -203,73 +275,14 @@ class ALPSystem:
             A connected :class:`~alp.channels._stubs.BaseChannel`
             instance whose ``on_message`` method accepts a callable.
         """
-        from alp.core.types import Message
-        from alp.sessions.session import SessionStore
-
-        if self.session_store is None:
-            from pathlib import Path
-
-            self.session_store = SessionStore(
-                db_path=Path(self.config.sessions.db_path).expanduser(),
-                max_age_hours=self.config.sessions.max_age_hours,
-                consolidation_threshold=self.config.sessions.consolidation_threshold,
-            )
+        from alp.channels.allowlist import check_sender
 
         _system = self  # capture for closure
 
         def _on_channel_message(cm) -> None:
-            session_key = f"{cm.channel}:{cm.conversation_id}"
-            session = _system.session_store.get_or_create(
-                session_key,
-                channel=cm.channel,
-                channel_user_id=cm.sender,
-            )
-
-            prior_msgs: list[Message] = []
-            for sm in session.messages:
-                try:
-                    role = Role(sm.role)
-                except ValueError:
-                    role = Role.USER
-                prior_msgs.append(Message(role=role, content=sm.content))
-
-            reply = ""
-            try:
-                if _system.agent_name and _system.agent_name != "none":
-                    result = _system.ask(
-                        cm.content,
-                        context=False,
-                        agent=_system.agent_name,
-                        prior_messages=prior_msgs,
-                    )
-                    reply = result.get("content", "")
-                else:
-                    result = _system.ask(
-                        cm.content,
-                        context=False,
-                        prior_messages=prior_msgs,
-                    )
-                    reply = result.get("content", "")
-            except Exception:
-                logger.exception("Channel message handler error")
-                reply = "Sorry, I encountered an error processing your message."
-
-            try:
-                _system.session_store.save_message(
-                    session.session_id,
-                    "user",
-                    cm.content,
-                    channel=cm.channel,
-                )
-                _system.session_store.save_message(
-                    session.session_id,
-                    "assistant",
-                    reply,
-                    channel=cm.channel,
-                )
-            except Exception:
-                logger.debug("Session save error", exc_info=True)
-
+            if not check_sender(_system.config.channel, cm.channel, cm.sender):
+                return
+            reply = _system.answer_channel_message(cm)
             if reply:
                 try:
                     # Canonical channel send contract (see BaseChannel.send):

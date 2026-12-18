@@ -172,7 +172,13 @@ class SlackChannel(BaseChannel):
             def _handle_event(client_obj, req: SocketModeRequest):
                 if req.type == "events_api":
                     event = req.payload.get("event", {})
-                    if event.get("type") == "message" and "subtype" not in event:
+                    # Messages from bots, ALP's own replies included, are
+                    # never answered: with allowed_senders = ["*"] that loops.
+                    if (
+                        event.get("type") == "message"
+                        and "subtype" not in event
+                        and not event.get("bot_id")
+                    ):
                         cm = ChannelMessage(
                             channel="slack",
                             sender=event.get("user", ""),

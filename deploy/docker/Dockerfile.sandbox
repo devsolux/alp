@@ -5,7 +5,7 @@
 # remote setup script into bash (`curl ... | bash -`), which performed no
 # checksum or signature verification of the downloaded installer (#566). The
 # image digest is the integrity check, and the copy is architecture-agnostic.
-FROM node:24.23.0-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f AS node
+FROM node:24.24.0-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS node
 
 FROM python:3.13.18-slim-bookworm@sha256:f0fa218d5b06f9b9235024fa061cde2cb141f726de52134471053d2d9b5324a3 AS builder
 

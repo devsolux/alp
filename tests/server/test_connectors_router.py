@@ -345,7 +345,8 @@ def test_disconnect_timeout_preserves_source_and_guards_reconnect(
             nonlocal sync_thread
             sync_thread = threading.current_thread()
             started.set()
-            released.wait(timeout=3)
+            # A safety net only: the test releases the sync itself.
+            released.wait(timeout=30)
             if False:
                 yield
 
@@ -364,7 +365,7 @@ def test_disconnect_timeout_preserves_source_and_guards_reconnect(
 
     try:
         assert app.post("/v1/connectors/obsidian/sync").status_code == 200
-        assert started.wait(timeout=2)
+        assert started.wait(timeout=10)
 
         response = app.post("/v1/connectors/obsidian/disconnect")
         assert response.status_code == 409
@@ -383,7 +384,7 @@ def test_disconnect_timeout_preserves_source_and_guards_reconnect(
         released.set()
         assert sync_thread is not None
         # Generator completion precedes the worker's checkpoint and cleanup.
-        sync_thread.join(timeout=2)
+        sync_thread.join(timeout=10)
         assert not sync_thread.is_alive()
         assert app.get("/v1/connectors/obsidian/sync").json()["state"] == "stopping"
         response = app.post("/v1/connectors/obsidian/disconnect")
@@ -393,7 +394,7 @@ def test_disconnect_timeout_preserves_source_and_guards_reconnect(
     finally:
         released.set()
         if sync_thread is not None:
-            sync_thread.join(timeout=3)
+            sync_thread.join(timeout=10)
         _instances.pop("obsidian", None)
 
 

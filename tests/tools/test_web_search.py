@@ -1805,3 +1805,62 @@ class TestYouComContentsExtraction:
 
         assert result.success is False
         assert "private IP blocked" in result.content
+
+
+class TestFetchSsrfGuardMatchesTheClient:
+    """The local fetch must judge the host httpx connects to (security
+    regression). Real ``check_ssrf``; the transport only records."""
+
+    @staticmethod
+    def _record(monkeypatch, redirect_to: str = "") -> list:
+        import httpx
+
+        sent = []
+
+        def handle(self, request):
+            sent.append(str(request.url))
+            if redirect_to and request.url.host == "93.184.216.34":
+                return httpx.Response(
+                    302, headers={"location": redirect_to}, request=request
+                )
+            return httpx.Response(
+                200,
+                text="INTERNAL-SECRET",
+                headers={"content-type": "text/html"},
+                request=request,
+            )
+
+        monkeypatch.setattr(httpx.HTTPTransport, "handle_request", handle)
+        return sent
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "http://8.8.8.8\\@127.0.0.1:8000/v1/approvals/pending",
+            "http://8.8.8.8%5C@127.0.0.1:8000/",
+            "http://user:pass@93.184.216.34/",
+            "http://[::ffff:127.0.0.1]:8000/",
+        ],
+    )
+    def test_internal_host_is_never_contacted(self, monkeypatch, url):
+        sent = self._record(monkeypatch)
+        with pytest.raises(ValueError):
+            WebSearchTool._fetch_url(url)
+        result = WebSearchTool(engine="duckduckgo").execute(query=url)
+        assert result.success is False
+        assert "INTERNAL-SECRET" not in result.content
+        assert sent == []
+
+    @pytest.mark.parametrize(
+        "location",
+        [
+            "http://127.0.0.1:8000/admin",
+            "http://8.8.8.8\\@127.0.0.1:8000/admin",
+            "http://[::ffff:127.0.0.1]/",
+        ],
+    )
+    def test_redirect_to_loopback_is_blocked(self, monkeypatch, location):
+        sent = self._record(monkeypatch, redirect_to=location)
+        with pytest.raises(ValueError):
+            WebSearchTool._fetch_url("http://93.184.216.34/start")
+        assert sent == ["http://93.184.216.34/start"]

@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 from typing import Any
 
 from alp.core.registry import ToolRegistry
 from alp.core.types import ToolResult
+from alp.tools._paths import resolve_allowed_dirs, write_path_error
 from alp.tools._stubs import BaseTool, ToolSpec
 
 _VALID_SIZES = {"256x256", "512x512", "1024x1024"}
@@ -18,6 +20,12 @@ class ImageGenerateTool(BaseTool):
 
     tool_id = "image_generate"
     is_local = False
+
+    def __init__(self, allowed_dirs: list[str] | None = None) -> None:
+        # ``output_path`` follows the same write policy as ``file_write``.
+        # The allow-list is read when a save is asked for, so generating an
+        # image without saving it needs no config.
+        self._allowed_dirs_param = allowed_dirs
 
     @property
     def spec(self) -> ToolSpec:
@@ -77,6 +85,17 @@ class ImageGenerateTool(BaseTool):
 
         provider = params.get("provider", "openai")
         output_path = params.get("output_path")
+        save_path: Path | None = None
+        if output_path:
+            # Check the destination before paying for an image.
+            try:
+                save_path, denied = self._save_path(str(output_path))
+            except ValueError as exc:
+                denied = f"Access denied: {exc}"
+            if denied:
+                return ToolResult(
+                    tool_name="image_generate", content=denied, success=False
+                )
 
         if provider != "openai":
             return ToolResult(
@@ -123,15 +142,13 @@ class ImageGenerateTool(BaseTool):
             )
 
         # Optionally save to file
-        if output_path:
+        if save_path is not None:
             try:
                 import httpx
 
                 resp = httpx.get(url, follow_redirects=True, timeout=60.0)
                 resp.raise_for_status()
-                from pathlib import Path
-
-                Path(output_path).write_bytes(resp.content)
+                save_path.write_bytes(resp.content)
             except Exception as exc:
                 return ToolResult(
                     tool_name="image_generate",
@@ -146,6 +163,18 @@ class ImageGenerateTool(BaseTool):
             success=True,
             metadata={"url": url, "size": size, "provider": provider},
         )
+
+    def _save_path(self, output_path: str) -> tuple[Path, str | None]:
+        """Resolve *output_path* and say why it may not be written, if so."""
+        allowed_dirs = [
+            Path(d).expanduser().resolve()
+            for d in resolve_allowed_dirs(self._allowed_dirs_param)
+        ]
+        path = Path(output_path).expanduser()
+        if not path.is_absolute() and allowed_dirs:
+            # A relative name means "inside the sandbox", not the process cwd.
+            path = allowed_dirs[0] / path
+        return path, write_path_error(path, output_path, allowed_dirs)
 
 
 __all__ = ["ImageGenerateTool"]

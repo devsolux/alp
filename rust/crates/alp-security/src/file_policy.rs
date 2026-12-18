@@ -27,8 +27,47 @@ static SENSITIVE_PATTERNS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
         "pass.txt",
         "password.txt",
         "passwords.txt",
+        // ALP's own secrets, wherever its home directory is.
+        "operator-token",
+        ".vault_key",
+        "mcp-secrets.json",
     ])
 });
+
+/// Credential files known by where they live rather than by their name.
+///
+/// Each rule is a path suffix compared per component, case-insensitively:
+/// `*` stands for any one component and `*.ext` for any name ending in
+/// `.ext`. Keep equal to `SENSITIVE_PATH_SUFFIXES` in
+/// `src/alp/security/file_policy.py`.
+const SENSITIVE_PATH_SUFFIXES: &[&[&str]] = &[
+    // Another process's environment holds its API keys.
+    &["proc", "*", "environ"],
+    &["proc", "*", "task", "*", "environ"],
+    &["gh", "hosts.yml"],
+    &[".docker", "config.json"],
+    &[".kube", "config"],
+    &["gcloud", "application_default_credentials.json"],
+    &["gcloud", "credentials.db"],
+    &["gcloud", "access_tokens.db"],
+    &[".azure", "msal_token_cache.json"],
+    &[".azure", "accesstokens.json"],
+];
+
+/// Files in ALP's home directory that hold credentials: provider keys in
+/// `config.toml` and `credentials.toml`, the vault key, the operator
+/// bootstrap token, MCP server secrets and connector OAuth tokens. Paths
+/// are relative to the home directory, with the same pattern syntax as
+/// [`SENSITIVE_PATH_SUFFIXES`]. Keep equal to `ALP_HOME_SECRETS` in
+/// `src/alp/security/file_policy.py`.
+const ALP_HOME_SECRETS: &[&[&str]] = &[
+    &["config.toml"],
+    &["credentials.toml"],
+    &[".vault_key"],
+    &["operator-token"],
+    &["mcp-secrets.json"],
+    &["connectors", "*.json"],
+];
 
 static SENSITIVE_EXTENSIONS: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
     vec![
@@ -43,7 +82,7 @@ static SENSITIVE_PREFIXES: LazyLock<Vec<&'static str>> =
 ///
 /// Preserve sensitive intermediate names before canonicalizing, including
 /// dangling targets that `canonicalize` cannot resolve.
-fn path_for_policy(path: &Path) -> PathBuf {
+fn path_for_policy(path: &Path, homes: &[PathBuf]) -> PathBuf {
     let mut candidate = path.to_path_buf();
     for _ in 0..40 {
         let Ok(target) = std::fs::read_link(&candidate) else {
@@ -57,7 +96,7 @@ fn path_for_policy(path: &Path) -> PathBuf {
                 .unwrap_or_else(|| Path::new(""))
                 .join(target)
         };
-        if matches_sensitive_name(&candidate) {
+        if matches_sensitive(&candidate, homes) {
             return candidate;
         }
     }
@@ -66,7 +105,102 @@ fn path_for_policy(path: &Path) -> PathBuf {
 
 /// Return `true` if path or its resolved target matches a sensitive pattern.
 pub fn is_sensitive_file(path: &Path) -> bool {
-    matches_sensitive_name(path) || matches_sensitive_name(&path_for_policy(path))
+    let homes = alp_homes();
+    matches_sensitive(path, &homes)
+        || matches_sensitive(&path_for_policy(path, &homes), &homes)
+        || std::path::absolute(path).is_ok_and(|absolute| matches_sensitive(&absolute, &homes))
+}
+
+fn matches_sensitive(path: &Path, homes: &[PathBuf]) -> bool {
+    matches_sensitive_name(path) || matches_sensitive_location(path, homes)
+}
+
+/// A file name as macOS and Windows compare it: lowercase, without an NTFS
+/// stream suffix (`name:stream`) or trailing dots and spaces.
+fn comparable_name(name: &str) -> String {
+    let lowered = name.to_lowercase();
+    lowered
+        .split(':')
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches(['.', ' '])
+        .to_string()
+}
+
+fn comparable_components(path: &Path) -> Vec<String> {
+    path.components()
+        .map(|component| comparable_name(&component.as_os_str().to_string_lossy()))
+        .collect()
+}
+
+fn component_matches(pattern: &str, name: &str) -> bool {
+    match pattern.strip_prefix('*') {
+        Some("") => !name.is_empty(),
+        Some(suffix) => name.len() > suffix.len() && name.ends_with(suffix),
+        None => pattern == name,
+    }
+}
+
+fn components_match(patterns: &[&str], names: &[String]) -> bool {
+    patterns.len() == names.len()
+        && patterns
+            .iter()
+            .zip(names)
+            .all(|(pattern, name)| component_matches(pattern, name))
+}
+
+/// A path suffix rule, or an ALP secret under one of `homes`.
+fn matches_sensitive_location(path: &Path, homes: &[PathBuf]) -> bool {
+    let names = comparable_components(path);
+    let suffix_match = SENSITIVE_PATH_SUFFIXES.iter().any(|rule| {
+        names.len() >= rule.len() && components_match(rule, &names[names.len() - rule.len()..])
+    });
+    suffix_match
+        || homes.iter().any(|home| {
+            let home = comparable_components(home);
+            names.len() > home.len()
+                && names[..home.len()] == home[..]
+                && ALP_HOME_SECRETS
+                    .iter()
+                    .any(|rule| components_match(rule, &names[home.len()..]))
+        })
+}
+
+/// ALP's home directory as `alp.core.paths.get_config_dir` resolves it
+/// (`$ALP_HOME`, else `$XDG_DATA_HOME/alp`, else `~/.alp`), plus `~/.alp`
+/// itself, each as given and with symlinks resolved.
+fn alp_homes() -> Vec<PathBuf> {
+    let non_empty = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
+    alp_homes_from(
+        non_empty("ALP_HOME").map(PathBuf::from),
+        non_empty("XDG_DATA_HOME").map(PathBuf::from),
+        std::env::home_dir(),
+    )
+}
+
+fn alp_homes_from(
+    alp_home: Option<PathBuf>,
+    xdg_data_home: Option<PathBuf>,
+    user_home: Option<PathBuf>,
+) -> Vec<PathBuf> {
+    // `~/...` expanded against the user's home directory.
+    let expand = |path: PathBuf| match (path.strip_prefix("~"), &user_home) {
+        (Ok(rest), Some(home)) => home.join(rest),
+        _ => path,
+    };
+    let default = user_home.as_ref().map(|home| home.join(".alp"));
+    let configured = alp_home
+        .map(expand)
+        .or_else(|| xdg_data_home.map(|data| expand(data).join("alp")));
+    let mut homes = Vec::new();
+    for home in configured.into_iter().chain(default) {
+        let home = std::path::absolute(&home).unwrap_or(home);
+        if let Ok(resolved) = std::fs::canonicalize(&home) {
+            homes.push(resolved);
+        }
+        homes.push(home);
+    }
+    homes
 }
 
 fn matches_sensitive_name(path: &Path) -> bool {
@@ -77,12 +211,7 @@ fn matches_sensitive_name(path: &Path) -> bool {
     // Case-insensitive: on macOS and Windows ".ENV" or "Id_Rsa" name the same
     // file as ".env" / "id_rsa". All patterns are lowercase.
     let lowered = name.to_lowercase();
-    let alias = lowered
-        .split(':')
-        .next()
-        .unwrap_or_default()
-        .trim_end_matches(['.', ' ']);
-    matches_sensitive_basename(&lowered) || matches_sensitive_basename(alias)
+    matches_sensitive_basename(&lowered) || matches_sensitive_basename(&comparable_name(name))
 }
 
 fn matches_sensitive_basename(name: &str) -> bool {
@@ -275,6 +404,119 @@ mod tests {
             target.as_path(),
         ];
         assert_eq!(filter_sensitive_paths(&paths), vec![target.as_path()]);
+    }
+
+    #[test]
+    fn test_alp_secret_names_are_sensitive_anywhere() {
+        for name in [
+            "operator-token",
+            ".vault_key",
+            "mcp-secrets.json",
+            ".VAULT_KEY",
+        ] {
+            assert!(
+                is_sensitive_file(Path::new(&format!("/srv/alp/{name}"))),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_credential_stores_known_by_location() {
+        for path in [
+            "/proc/self/environ",
+            "/proc/1234/environ",
+            "/proc/self/task/77/environ",
+            "/home/u/.config/gh/hosts.yml",
+            "/Users/u/.docker/config.json",
+            "/home/u/.kube/config",
+            "/home/u/.KUBE/Config",
+            "/home/u/.config/gcloud/application_default_credentials.json",
+            "/home/u/.config/gcloud/credentials.db",
+            "/home/u/.azure/accessTokens.json",
+            "C:/Users/u/.docker/config.json",
+        ] {
+            assert!(is_sensitive_file(Path::new(path)), "{path}");
+        }
+        for path in [
+            "/proc/self/status",
+            "/srv/app/environ",
+            "/home/u/.kube/cache/discovery.json",
+            "/srv/app/config.json",
+            "/srv/app/hosts.yml",
+            "/srv/app/config",
+        ] {
+            assert!(!is_sensitive_file(Path::new(path)), "{path}");
+        }
+    }
+
+    #[test]
+    fn test_alp_home_secrets() {
+        let homes = [PathBuf::from("/data/alp-home")];
+        for relative in [
+            "config.toml",
+            "credentials.toml",
+            ".vault_key",
+            "operator-token",
+            "mcp-secrets.json",
+            "connectors/gmail.json",
+            "connectors/GitHub.JSON",
+        ] {
+            let path = Path::new("/data/alp-home").join(relative);
+            assert!(matches_sensitive(&path, &homes), "{relative}");
+        }
+        for relative in [
+            "MEMORY.md",
+            "agents.db",
+            "connectors/apple_health_export/export.xml",
+            "skills/config.toml",
+            "connectors/.json",
+        ] {
+            let path = Path::new("/data/alp-home").join(relative);
+            assert!(!matches_sensitive(&path, &homes), "{relative}");
+        }
+        // Another project's config.toml is an ordinary file.
+        assert!(!matches_sensitive(
+            Path::new("/srv/app/config.toml"),
+            &homes
+        ));
+    }
+
+    #[test]
+    fn test_alp_home_resolution_matches_get_config_dir() {
+        let user = Some(PathBuf::from("/home/u"));
+        let homes = alp_homes_from(Some(PathBuf::from("~/custom")), None, user.clone());
+        assert!(
+            homes.contains(&PathBuf::from("/home/u/custom")),
+            "{homes:?}"
+        );
+        assert!(homes.contains(&PathBuf::from("/home/u/.alp")), "{homes:?}");
+        let homes = alp_homes_from(None, Some(PathBuf::from("/xdg")), user.clone());
+        assert!(homes.contains(&PathBuf::from("/xdg/alp")), "{homes:?}");
+        let homes = alp_homes_from(
+            Some(PathBuf::from("/explicit")),
+            Some(PathBuf::from("/xdg")),
+            user.clone(),
+        );
+        assert!(homes.contains(&PathBuf::from("/explicit")), "{homes:?}");
+        assert!(!homes.contains(&PathBuf::from("/xdg/alp")), "{homes:?}");
+        let homes = alp_homes_from(None, None, user);
+        assert_eq!(homes, vec![PathBuf::from("/home/u/.alp")]);
+    }
+
+    #[test]
+    fn test_symlink_to_alp_secret_is_sensitive() {
+        let home = tempfile::tempdir().unwrap();
+        let secret = home.path().join("config.toml");
+        std::fs::write(&secret, "openai_api_key = 'sk-test'").unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let alias = elsewhere.path().join("notes.txt");
+        if !symlink_file(&secret, &alias) {
+            return;
+        }
+        let homes = [home.path().canonicalize().unwrap()];
+        let resolved = path_for_policy(&alias, &homes);
+        assert!(matches_sensitive(&resolved, &homes), "{resolved:?}");
     }
 
     #[test]
