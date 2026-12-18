@@ -254,7 +254,7 @@ decides what the MCP Server page may do:
 |---|---|
 | `auto` (default) | `local` when `alp serve` listens on loopback (`127.0.0.1`, the desktop app), `restricted` otherwise. CLI commands are always `local`. |
 | `local` | stdio servers and any HTTP(S) endpoint. |
-| `restricted` | No stdio servers. HTTPS only, and only to public addresses (no private, loopback, link-local or cloud-metadata addresses). |
+| `restricted` | No stdio servers. HTTPS only, and only to public addresses (no private, loopback, link-local or cloud-metadata addresses). The connection goes to the address that was checked, without a proxy, so a DNS answer that changes to a private address is refused. |
 | `off` | No server management; UI-managed servers stay disconnected. |
 
 In restricted mode, `allowed_hosts` lists the hosts managed HTTP servers may

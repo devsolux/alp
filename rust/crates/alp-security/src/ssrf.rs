@@ -278,6 +278,33 @@ fn check_ssrf_with(url_str: &str, fail_open: bool) -> Option<String> {
         .map(|ip| format!("URL resolves to private IP: {ip}"))
 }
 
+/// Check the answers of the lookup an HTTP client connects with.
+/// Returns an error message or None if the client may connect.
+///
+/// `check_ssrf` resolves the host for the URL check, and the client resolves
+/// it again to connect; a DNS server can answer the second lookup with a
+/// private address (DNS rebinding). A client's resolver calls this on the
+/// answers it is about to connect to, so the address checked is the address
+/// connected to. One private, reserved or metadata answer refuses the host,
+/// as `check_ssrf` does.
+pub fn check_connect_addrs(host: &str, addrs: &[IpAddr]) -> Option<String> {
+    let name = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if BLOCKED_HOSTS.contains(name.as_str()) {
+        return Some(format!("Blocked host: {name} (cloud metadata endpoint)"));
+    }
+    if addrs.is_empty() {
+        return Some(format!("Could not resolve host: {name}"));
+    }
+    addrs
+        .iter()
+        .find(|ip| is_private_ip(ip))
+        .map(|ip| format!("{name} resolves to private IP: {ip}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -555,6 +582,30 @@ mod tests {
     #[test]
     fn test_public_ip_literal_is_allowed() {
         assert_eq!(check_ssrf_with("http://8.8.8.8/dns-query", false), None);
+    }
+
+    #[test]
+    fn test_connect_addrs_are_checked_like_the_url() {
+        let public: IpAddr = "93.184.216.34".parse().unwrap();
+        assert_eq!(check_connect_addrs("example.com", &[public]), None);
+        for private in ["127.0.0.1", "169.254.169.254", "::ffff:10.0.0.1", "fe80::1"] {
+            let ip: IpAddr = private.parse().unwrap();
+            let reason = check_connect_addrs("rebind.example", &[ip]).unwrap();
+            assert!(reason.contains("private IP"), "{reason}");
+        }
+        // One private answer among public ones refuses the host.
+        let mixed = [public, "10.0.0.5".parse().unwrap()];
+        assert!(check_connect_addrs("mixed.example", &mixed).is_some());
+        assert!(
+            check_connect_addrs("Metadata.Google.Internal.", &[public])
+                .unwrap()
+                .contains("metadata")
+        );
+        assert!(
+            check_connect_addrs("nowhere.example", &[])
+                .unwrap()
+                .contains("Could not resolve")
+        );
     }
 
     #[test]

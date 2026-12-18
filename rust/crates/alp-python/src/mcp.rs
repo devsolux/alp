@@ -18,8 +18,10 @@ impl PyMcpServer {
         }
     }
 
-    /// Process a JSON-RPC request string and return a JSON-RPC response string.
-    fn handle_json(&self, json_str: &str) -> String {
-        self.inner.handle_json(json_str)
+    /// Process one JSON-RPC message string (MCP 2026-07-28 only) and return
+    /// the JSON-RPC response string, or `None` for a notification or a
+    /// response, which get no reply.
+    fn handle_json(&self, py: Python<'_>, json_str: &str) -> Option<String> {
+        py.detach(|| self.inner.handle_json(json_str))
     }
 }

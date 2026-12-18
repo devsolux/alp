@@ -189,7 +189,7 @@ All built-in tools are registered via `@ToolRegistry.register()` and are availab
 | **Weather** | `get_weather` | Dynamic current conditions and forecast via OpenWeatherMap |
 | **Finance** | `fx_macro_data` | Official macro releases, release calendars and FX rates via FXMacroData |
 | **File I/O** | `file_read` | Read file contents with safety validations |
-| **HTTP** | `http_request` | Make HTTP requests with SSRF protection on every redirect hop. The URL is normalised with httpx, checked, and then sent exactly as checked; URLs with credentials (`user:pass@`) or a backslash in the host part are refused, and so is a host that does not resolve. Header values are sent as written (no `$VAR` expansion); `Authorization` and `Cookie` headers are dropped when a redirect changes origin |
+| **HTTP** | `http_request` | Make HTTP requests with SSRF protection on every redirect hop. The URL is normalised with httpx, checked, and then sent exactly as checked; URLs with credentials (`user:pass@`) or a backslash in the host part are refused, and so is a host that does not resolve. The connection goes to the address that was checked, so a DNS answer that changes to a private address is refused too. Proxy variables (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`) are ignored, and a response body over 1 MB is an error. Header values are sent as written (no `$VAR` expansion); `Authorization` and `Cookie` headers are dropped when a redirect changes origin |
 | **Memory** | `retrieval` | Search the memory backend for relevant context |
 | **Memory** | `memory_store` | Store content in the memory backend |
 | **Memory** | `memory_retrieve` | Retrieve relevant content from the memory backend |
@@ -376,6 +376,8 @@ print(result.metadata)  # {"path": "/home/user/projects/README.md", "size_bytes"
 **Registry key:** `web_search` | **Category:** `search`
 
 Searches the web and returns a result summary. Useful for queries that need current information.
+
+When it reads a result page, it fetches it like `http_request`: every redirect hop is checked, the connection goes to the checked address, proxy variables are ignored, and a page over 5 MB is not read.
 
 **Parameters:**
 

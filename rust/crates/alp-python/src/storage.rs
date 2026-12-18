@@ -12,8 +12,9 @@ pub struct PySQLiteMemory {
 impl PySQLiteMemory {
     #[new]
     #[pyo3(signature = (path=":memory:"))]
-    fn new(path: &str) -> PyResult<Self> {
-        let inner = alp_tools::storage::SQLiteMemory::new(std::path::Path::new(path))
+    fn new(py: Python<'_>, path: &str) -> PyResult<Self> {
+        let inner = py
+            .detach(|| alp_tools::storage::SQLiteMemory::new(std::path::Path::new(path)))
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
         Ok(Self { inner })
     }
@@ -142,8 +143,9 @@ pub struct PyFAISSMemory {
 impl PyFAISSMemory {
     #[new]
     #[pyo3(signature = (path=":memory:", dim=128))]
-    fn new(path: &str, dim: usize) -> PyResult<Self> {
-        let inner = alp_tools::storage::FAISSMemory::new(std::path::Path::new(path), dim)
+    fn new(py: Python<'_>, path: &str, dim: usize) -> PyResult<Self> {
+        let inner = py
+            .detach(|| alp_tools::storage::FAISSMemory::new(std::path::Path::new(path), dim))
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
         Ok(Self { inner })
     }
@@ -153,40 +155,41 @@ impl PyFAISSMemory {
     }
 
     #[pyo3(signature = (content, source, metadata=None))]
-    fn store(&self, content: &str, source: &str, metadata: Option<&str>) -> PyResult<String> {
+    fn store(
+        &self,
+        py: Python<'_>,
+        content: &str,
+        source: &str,
+        metadata: Option<&str>,
+    ) -> PyResult<String> {
         let meta = metadata
             .map(serde_json::from_str)
             .transpose()
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyValueError, _>(e.to_string()))?;
-        self.inner
-            .store(content, source, meta.as_ref())
+        py.detach(|| self.inner.store(content, source, meta.as_ref()))
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))
     }
 
     #[pyo3(signature = (query, top_k=5))]
-    fn retrieve(&self, query: &str, top_k: usize) -> PyResult<String> {
-        let results = self
-            .inner
-            .retrieve(query, top_k)
+    fn retrieve(&self, py: Python<'_>, query: &str, top_k: usize) -> PyResult<String> {
+        let results = py
+            .detach(|| self.inner.retrieve(query, top_k))
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
         Ok(serde_json::to_string(&results).unwrap_or_default())
     }
 
-    fn count(&self) -> PyResult<usize> {
-        self.inner
-            .count()
+    fn count(&self, py: Python<'_>) -> PyResult<usize> {
+        py.detach(|| self.inner.count())
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))
     }
 
-    fn delete(&self, doc_id: &str) -> PyResult<bool> {
-        self.inner
-            .delete(doc_id)
+    fn delete(&self, py: Python<'_>, doc_id: &str) -> PyResult<bool> {
+        py.detach(|| self.inner.delete(doc_id))
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))
     }
 
-    fn clear(&self) -> PyResult<()> {
-        self.inner
-            .clear()
+    fn clear(&self, py: Python<'_>) -> PyResult<()> {
+        py.detach(|| self.inner.clear())
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))
     }
 }
@@ -200,10 +203,12 @@ pub struct PyColBERTMemory {
 impl PyColBERTMemory {
     #[new]
     #[pyo3(signature = (path=":memory:", token_dim=64))]
-    fn new(path: &str, token_dim: usize) -> PyResult<Self> {
-        let inner =
-            alp_tools::storage::ColBERTMemory::new(std::path::Path::new(path), token_dim)
-                .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
+    fn new(py: Python<'_>, path: &str, token_dim: usize) -> PyResult<Self> {
+        let inner = py
+            .detach(|| {
+                alp_tools::storage::ColBERTMemory::new(std::path::Path::new(path), token_dim)
+            })
+            .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
         Ok(Self { inner })
     }
 
@@ -212,40 +217,41 @@ impl PyColBERTMemory {
     }
 
     #[pyo3(signature = (content, source, metadata=None))]
-    fn store(&self, content: &str, source: &str, metadata: Option<&str>) -> PyResult<String> {
+    fn store(
+        &self,
+        py: Python<'_>,
+        content: &str,
+        source: &str,
+        metadata: Option<&str>,
+    ) -> PyResult<String> {
         let meta = metadata
             .map(serde_json::from_str)
             .transpose()
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyValueError, _>(e.to_string()))?;
-        self.inner
-            .store(content, source, meta.as_ref())
+        py.detach(|| self.inner.store(content, source, meta.as_ref()))
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))
     }
 
     #[pyo3(signature = (query, top_k=5))]
-    fn retrieve(&self, query: &str, top_k: usize) -> PyResult<String> {
-        let results = self
-            .inner
-            .retrieve(query, top_k)
+    fn retrieve(&self, py: Python<'_>, query: &str, top_k: usize) -> PyResult<String> {
+        let results = py
+            .detach(|| self.inner.retrieve(query, top_k))
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
         Ok(serde_json::to_string(&results).unwrap_or_default())
     }
 
-    fn count(&self) -> PyResult<usize> {
-        self.inner
-            .count()
+    fn count(&self, py: Python<'_>) -> PyResult<usize> {
+        py.detach(|| self.inner.count())
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))
     }
 
-    fn delete(&self, doc_id: &str) -> PyResult<bool> {
-        self.inner
-            .delete(doc_id)
+    fn delete(&self, py: Python<'_>, doc_id: &str) -> PyResult<bool> {
+        py.detach(|| self.inner.delete(doc_id))
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))
     }
 
-    fn clear(&self) -> PyResult<()> {
-        self.inner
-            .clear()
+    fn clear(&self, py: Python<'_>) -> PyResult<()> {
+        py.detach(|| self.inner.clear())
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))
     }
 }
@@ -340,8 +346,9 @@ pub struct PyKnowledgeGraphMemory {
 impl PyKnowledgeGraphMemory {
     #[new]
     #[pyo3(signature = (path=":memory:"))]
-    fn new(path: &str) -> PyResult<Self> {
-        let inner = alp_tools::storage::KnowledgeGraphMemory::new(std::path::Path::new(path))
+    fn new(py: Python<'_>, path: &str) -> PyResult<Self> {
+        let inner = py
+            .detach(|| alp_tools::storage::KnowledgeGraphMemory::new(std::path::Path::new(path)))
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
         Ok(Self { inner })
     }
@@ -351,28 +358,31 @@ impl PyKnowledgeGraphMemory {
     }
 
     #[pyo3(signature = (content, source, metadata=None))]
-    fn store(&self, content: &str, source: &str, metadata: Option<&str>) -> PyResult<String> {
+    fn store(
+        &self,
+        py: Python<'_>,
+        content: &str,
+        source: &str,
+        metadata: Option<&str>,
+    ) -> PyResult<String> {
         let meta = metadata
             .map(serde_json::from_str)
             .transpose()
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyValueError, _>(e.to_string()))?;
-        self.inner
-            .store(content, source, meta.as_ref())
+        py.detach(|| self.inner.store(content, source, meta.as_ref()))
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))
     }
 
     #[pyo3(signature = (query, top_k=5))]
-    fn retrieve(&self, query: &str, top_k: usize) -> PyResult<String> {
-        let results = self
-            .inner
-            .retrieve(query, top_k)
+    fn retrieve(&self, py: Python<'_>, query: &str, top_k: usize) -> PyResult<String> {
+        let results = py
+            .detach(|| self.inner.retrieve(query, top_k))
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
         Ok(serde_json::to_string(&results).unwrap_or_default())
     }
 
-    fn count(&self) -> PyResult<usize> {
-        self.inner
-            .count()
+    fn count(&self, py: Python<'_>) -> PyResult<usize> {
+        py.detach(|| self.inner.count())
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))
     }
 }

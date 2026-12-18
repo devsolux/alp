@@ -6,12 +6,11 @@ import pytest
 
 
 def test_rust_agent_classes_construct_without_panic():
-    """Verify that all 5 Rust agent classes construct without Tokio reactor panic."""
+    """Verify that all 4 Rust agent classes construct without Tokio reactor panic."""
     alp_rust = pytest.importorskip("alp_rust")
 
     classes = [
         ("SimpleAgent", "simple", False),
-        ("OrchestratorAgent", "orchestrator", True),
         ("NativeReActAgent", "native_react", True),
         ("NativeOpenHandsAgent", "native_openhands", True),
         ("MonitorOperativeAgent", "monitor_operative", True),
@@ -37,14 +36,6 @@ def test_rust_agent_classes_accept_custom_host_and_engine():
         temperature=0.5,
     )
     assert simple.agent_id() == "simple"
-
-    orch = alp_rust.OrchestratorAgent(
-        engine_key="vllm",
-        host="http://127.0.0.1:8000",
-        model="vllm-model",
-        max_turns=5,
-    )
-    assert orch.agent_id() == "orchestrator"
 
     react = alp_rust.NativeReActAgent(
         engine_key="sglang",
@@ -75,6 +66,13 @@ def test_rust_agent_classes_accept_custom_host_and_engine():
     assert monitor.agent_id() == "monitor_operative"
 
 
+def test_rust_orchestrator_agent_is_gone():
+    """The Rust OrchestratorAgent stub is gone; alp.agents.orchestrator remains."""
+    alp_rust = pytest.importorskip("alp_rust")
+
+    assert not hasattr(alp_rust, "OrchestratorAgent")
+
+
 def test_rust_agent_invalid_engine_raises_runtime_error():
     """Verify that unsupported engine_key returns an error rather than crashing."""
     alp_rust = pytest.importorskip("alp_rust")
@@ -89,7 +87,6 @@ def test_omitted_host_uses_engine_specific_defaults():
     r = pytest.importorskip("alp_rust")
     for name in [
         "SimpleAgent",
-        "OrchestratorAgent",
         "NativeReActAgent",
         "NativeOpenHandsAgent",
         "MonitorOperativeAgent",

@@ -112,12 +112,14 @@ impl PyOptimizationStore {
     /// Use `":memory:"` for an in-memory store.
     #[new]
     #[pyo3(signature = (path=":memory:"))]
-    fn new(path: &str) -> PyResult<Self> {
-        let store = if path == ":memory:" {
-            alp_learning::optimize::OptimizationStore::in_memory()
-        } else {
-            alp_learning::optimize::OptimizationStore::open(path)
-        };
+    fn new(py: Python<'_>, path: &str) -> PyResult<Self> {
+        let store = py.detach(|| {
+            if path == ":memory:" {
+                alp_learning::optimize::OptimizationStore::in_memory()
+            } else {
+                alp_learning::optimize::OptimizationStore::open(path)
+            }
+        });
         let store =
             store.map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
         Ok(Self {
@@ -126,21 +128,17 @@ impl PyOptimizationStore {
     }
 
     /// Save a trial result (JSON string) for a given run_id.
-    fn save_trial(&self, run_id: &str, trial_json: &str) -> PyResult<()> {
+    fn save_trial(&self, py: Python<'_>, run_id: &str, trial_json: &str) -> PyResult<()> {
         let trial: alp_learning::optimize::TrialResult = serde_json::from_str(trial_json)
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyValueError, _>(e.to_string()))?;
-        self.inner
-            .lock()
-            .save_trial(run_id, &trial)
+        py.detach(|| self.inner.lock().save_trial(run_id, &trial))
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))
     }
 
     /// Retrieve an optimization run by id. Returns JSON string or None.
-    fn get_run(&self, run_id: &str) -> PyResult<Option<String>> {
-        let run = self
-            .inner
-            .lock()
-            .get_run(run_id)
+    fn get_run(&self, py: Python<'_>, run_id: &str) -> PyResult<Option<String>> {
+        let run = py
+            .detach(|| self.inner.lock().get_run(run_id))
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
         match run {
             Some(r) => Ok(Some(
@@ -152,11 +150,9 @@ impl PyOptimizationStore {
 
     /// List recent optimization runs. Returns JSON string.
     #[pyo3(signature = (limit=50))]
-    fn list_runs(&self, limit: usize) -> PyResult<String> {
-        let summaries = self
-            .inner
-            .lock()
-            .list_runs(limit)
+    fn list_runs(&self, py: Python<'_>, limit: usize) -> PyResult<String> {
+        let summaries = py
+            .detach(|| self.inner.lock().list_runs(limit))
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
         // RunSummary doesn't derive Serialize, so manually build JSON.
         let items: Vec<serde_json::Value> = summaries

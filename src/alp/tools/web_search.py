@@ -28,7 +28,7 @@ from typing import Any
 from alp import __version__
 from alp.core.registry import ToolRegistry
 from alp.core.types import ToolResult
-from alp.security.ssrf import check_ssrf, httpx_url
+from alp.security.ssrf import check_ssrf, guarded_client, httpx_url, read_capped
 from alp.tools._stubs import BaseTool, ToolSpec
 
 logger = logging.getLogger(__name__)
@@ -73,6 +73,9 @@ ENGINES = ("auto", "youcom", "tavily", "duckduckgo", "serply", "firecrawl")
 YOUCOM_USER_AGENT = f"alp/{__version__} youdotcom-integration/devsolux-alp"
 
 _MAX_FETCH_REDIRECTS = 5
+# Largest page body a direct fetch reads (decoded). Only the first max_chars
+# of its text are kept, so a larger page is refused rather than read.
+_MAX_FETCH_BYTES = 5 * 1_048_576
 _REDIRECT_STATUS_CODES = frozenset({301, 302, 303, 307, 308})
 
 # Keyless tier exhaustion (402) and per-IP throttling (429) both mean "get a
@@ -240,16 +243,15 @@ class WebSearchTool(BaseTool):
         """Fetch a URL and return extracted text after checking each redirect."""
         import re as _re
 
-        import httpx
-
         url = WebSearchTool._normalize_url(url)
         # Every hop is checked exactly as httpx will request it, and that
         # same string is fetched (see ``alp.security.ssrf.httpx_url``).
         current_url = httpx_url(url.strip())
         # One client preserves cookie scope across redirect hops. Its lifetime
         # is limited to this fetch so unrelated requests do not share cookies.
-        with httpx.Client(
-            follow_redirects=False,
+        # The guarded client connects only to addresses it checked itself and
+        # ignores proxy variables.
+        with guarded_client(
             timeout=30.0,
             headers={
                 "User-Agent": "Mozilla/5.0 (compatible; alp/1.0; +https://github.com/alp)"
@@ -259,26 +261,32 @@ class WebSearchTool(BaseTool):
                 ssrf_error = check_ssrf(current_url)
                 if ssrf_error:
                     raise ValueError(ssrf_error)
-                resp = client.get(current_url)
+                resp = client.send(
+                    client.build_request("GET", current_url), stream=True
+                )
                 if resp.status_code not in _REDIRECT_STATUS_CODES:
-                    resp.raise_for_status()
                     break
                 location = resp.headers.get("location", "")
                 if not location:
-                    resp.raise_for_status()
                     break
+                resp.close()
                 current_url = httpx_url(resp.url.join(location))
             else:
                 raise ValueError(
                     f"URL exceeded the maximum of {_MAX_FETCH_REDIRECTS} redirects"
                 )
-        content_type = resp.headers.get("content-type", "")
-        if "application/pdf" in content_type:
-            return (
-                "[This URL points to a PDF file which"
-                f" cannot be read directly. URL: {url}]"
-            )
-        html = resp.text
+            try:
+                resp.raise_for_status()
+                content_type = resp.headers.get("content-type", "")
+                if "application/pdf" in content_type:
+                    return (
+                        "[This URL points to a PDF file which"
+                        f" cannot be read directly. URL: {url}]"
+                    )
+                body = read_capped(resp, _MAX_FETCH_BYTES)
+            finally:
+                resp.close()
+        html = body.decode(resp.encoding or "utf-8", "replace")
         # Strip script/style tags and their contents
         html = _re.sub(
             r"<(script|style)[^>]*>.*?</\1>",

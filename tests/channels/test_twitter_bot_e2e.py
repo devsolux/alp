@@ -20,9 +20,13 @@ import os
 # ---------------------------------------------------------------------------
 import sys
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from unittest.mock import MagicMock, patch
 
+import httpx
 import pytest
+import respx
 
 from alp.channels._stubs import ChannelMessage
 from alp.channels.twitter_channel import TwitterChannel
@@ -518,6 +522,13 @@ class TestMentionPolling:
 # =========================================================================
 
 
+@contextmanager
+def _serve(response: httpx.Response) -> Iterator[respx.Route]:
+    """Answer every request with *response*; the route records what was sent."""
+    with respx.mock(assert_all_called=False) as router:
+        yield router.route().mock(return_value=response)
+
+
 class TestEnvVarExpansion:
     """http_request sends header values verbatim and never expands $ENV_VARS.
 
@@ -534,10 +545,11 @@ class TestEnvVarExpansion:
             "mocked",
         )
 
-        mock_resp = MagicMock()
-        mock_resp.status_code = 201
-        mock_resp.text = '{"number": 42}'
-        mock_resp.headers = {"content-type": "application/json"}
+        mock_resp = httpx.Response(
+            201,
+            text='{"number": 42}',
+            headers={"content-type": "application/json"},
+        )
 
         with (
             patch.dict(os.environ, {"GITHUB_TOKEN": "ghp_test123"}),
@@ -546,10 +558,7 @@ class TestEnvVarExpansion:
                 return_value=mock_rust,
             ),
             patch("alp.tools.http_request.check_ssrf", return_value=None),
-            patch(
-                "alp.tools.http_request.httpx.request",
-                return_value=mock_resp,
-            ) as mock_req,
+            _serve(mock_resp) as mock_req,
         ):
             result = tool.execute(
                 url="https://api.github.com/repos/devsolux/alp/issues",
@@ -562,7 +571,7 @@ class TestEnvVarExpansion:
             )
 
         assert result.success is True
-        actual_headers = mock_req.call_args[1]["headers"]
+        actual_headers = mock_req.calls.last.request.headers
         assert actual_headers["Authorization"] == "Bearer $GITHUB_TOKEN"
         assert actual_headers["Accept"] == "application/vnd.github+json"
 
@@ -575,10 +584,11 @@ class TestEnvVarExpansion:
             "mocked",
         )
 
-        mock_resp = MagicMock()
-        mock_resp.status_code = 401
-        mock_resp.text = "Bad credentials"
-        mock_resp.headers = {"content-type": "text/plain"}
+        mock_resp = httpx.Response(
+            401,
+            text="Bad credentials",
+            headers={"content-type": "text/plain"},
+        )
 
         env = {k: v for k, v in os.environ.items() if k != "GITHUB_TOKEN"}
         with (
@@ -588,10 +598,7 @@ class TestEnvVarExpansion:
                 return_value=mock_rust,
             ),
             patch("alp.tools.http_request.check_ssrf", return_value=None),
-            patch(
-                "alp.tools.http_request.httpx.request",
-                return_value=mock_resp,
-            ) as mock_req,
+            _serve(mock_resp) as mock_req,
         ):
             tool.execute(
                 url="https://api.github.com/repos/test/test/issues",
@@ -600,11 +607,11 @@ class TestEnvVarExpansion:
                 body="{}",
             )
 
-        actual_headers = mock_req.call_args[1]["headers"]
+        actual_headers = mock_req.calls.last.request.headers
         assert actual_headers["Authorization"] == "Bearer $GITHUB_TOKEN"
 
     def test_non_string_header_values_pass_through(self):
-        """Non-string header values should pass through without error."""
+        """A JSON number or boolean header value is sent as written."""
         tool = HttpRequestTool()
 
         mock_rust = MagicMock()
@@ -612,10 +619,11 @@ class TestEnvVarExpansion:
             "mocked",
         )
 
-        mock_resp = MagicMock()
-        mock_resp.status_code = 200
-        mock_resp.text = "ok"
-        mock_resp.headers = {}
+        mock_resp = httpx.Response(
+            200,
+            text="ok",
+            headers={},
+        )
 
         with (
             patch(
@@ -623,18 +631,15 @@ class TestEnvVarExpansion:
                 return_value=mock_rust,
             ),
             patch("alp.tools.http_request.check_ssrf", return_value=None),
-            patch(
-                "alp.tools.http_request.httpx.request",
-                return_value=mock_resp,
-            ) as mock_req,
+            _serve(mock_resp) as mock_req,
         ):
             tool.execute(
                 url="https://example.com",
                 headers={"X-Count": 42, "X-Name": "test"},
             )
 
-        actual_headers = mock_req.call_args[1]["headers"]
-        assert actual_headers["X-Count"] == 42
+        actual_headers = mock_req.calls.last.request.headers
+        assert actual_headers["X-Count"] == "42"
         assert actual_headers["X-Name"] == "test"
 
 
@@ -841,24 +846,22 @@ class TestGitHubIssueCreation:
             "mocked"
         )
 
-        mock_resp = MagicMock()
-        mock_resp.status_code = 201
-        mock_resp.text = json.dumps(
-            {
-                "number": 42,
-                "html_url": "https://github.com/devsolux/alp/issues/42",
-            }
+        mock_resp = httpx.Response(
+            201,
+            text=json.dumps(
+                {
+                    "number": 42,
+                    "html_url": "https://github.com/devsolux/alp/issues/42",
+                }
+            ),
+            headers={"content-type": "application/json"},
         )
-        mock_resp.headers = {"content-type": "application/json"}
 
         with (
             patch.dict(os.environ, {"GITHUB_TOKEN": "ghp_testtoken123"}),
             patch("alp._rust_bridge.get_rust_module", return_value=mock_rust),
             patch("alp.tools.http_request.check_ssrf", return_value=None),
-            patch(
-                "alp.tools.http_request.httpx.request",
-                return_value=mock_resp,
-            ) as mock_req,
+            _serve(mock_resp) as mock_req,
         ):
             result = tool.execute(
                 url="https://api.github.com/repos/devsolux/alp/issues",
@@ -882,13 +885,13 @@ class TestGitHubIssueCreation:
         assert result.success is True
         assert "42" in result.content
 
-        actual_call = mock_req.call_args
-        assert actual_call[0][0] == "POST"
-        assert "api.github.com" in actual_call[0][1]
+        actual_call = mock_req.calls.last.request
+        assert actual_call.method == "POST"
+        assert "api.github.com" in str(actual_call.url)
         # The model's header is sent verbatim; the secret is never expanded.
-        assert actual_call[1]["headers"]["Authorization"] == "Bearer $GITHUB_TOKEN"
+        assert actual_call.headers["Authorization"] == "Bearer $GITHUB_TOKEN"
 
-        body = actual_call[1]["content"]
+        body = actual_call.content
         parsed_body = json.loads(body)
         assert parsed_body["labels"] == ["bug", "from-twitter"]
         assert "bob_user" in parsed_body["body"]
@@ -901,19 +904,17 @@ class TestGitHubIssueCreation:
             "mocked"
         )
 
-        mock_resp = MagicMock()
-        mock_resp.status_code = 201
-        mock_resp.text = json.dumps({"number": 43})
-        mock_resp.headers = {"content-type": "application/json"}
+        mock_resp = httpx.Response(
+            201,
+            text=json.dumps({"number": 43}),
+            headers={"content-type": "application/json"},
+        )
 
         with (
             patch.dict(os.environ, {"GITHUB_TOKEN": "ghp_testtoken123"}),
             patch("alp._rust_bridge.get_rust_module", return_value=mock_rust),
             patch("alp.tools.http_request.check_ssrf", return_value=None),
-            patch(
-                "alp.tools.http_request.httpx.request",
-                return_value=mock_resp,
-            ) as mock_req,
+            _serve(mock_resp) as mock_req,
         ):
             result = tool.execute(
                 url="https://api.github.com/repos/devsolux/alp/issues",
@@ -935,6 +936,6 @@ class TestGitHubIssueCreation:
             )
 
         assert result.success is True
-        body = json.loads(mock_req.call_args[1]["content"])
+        body = json.loads(mock_req.calls.last.request.content)
         assert body["labels"] == ["enhancement", "from-twitter"]
         assert "carol_eng" in body["body"]

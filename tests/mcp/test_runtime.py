@@ -577,8 +577,8 @@ def test_http_transport_connects_with_the_secret_query(monkeypatch):
 
     calls = []
 
-    def fake_transport(url, *, token):
-        calls.append((url, token))
+    def fake_transport(url, *, token, http_transport):
+        calls.append((url, token, http_transport))
 
     monkeypatch.setattr("alp.mcp.transport.StreamableHTTPTransport", fake_transport)
     spec = build_spec(
@@ -587,6 +587,28 @@ def test_http_transport_connects_with_the_secret_query(monkeypatch):
     build_transport(spec, ServerSecrets(query="api_key=K"))
     build_transport(spec, ServerSecrets())
     assert calls == [
-        ("https://a.example/mcp?api_key=K", None),
-        ("https://a.example/mcp", None),
+        ("https://a.example/mcp?api_key=K", None, None),
+        ("https://a.example/mcp", None, None),
     ]
+
+
+def test_managed_http_servers_connect_through_the_policy_transport(monkeypatch):
+    """Restricted mode pins managed connections; config servers stay direct."""
+    from alp.security.ssrf import SSRFGuardTransport
+
+    seen = []
+
+    def fake_transport(url, *, token, http_transport):
+        seen.append(http_transport)
+        raise RuntimeError("stop before connecting")
+
+    monkeypatch.setattr("alp.mcp.transport.StreamableHTTPTransport", fake_transport)
+    monkeypatch.setattr("alp.security.ssrf.check_ssrf", lambda url: None)
+    runtime = McpRuntime(policy=McpPolicy("restricted"))
+    spec = build_spec(
+        name="h", transport="streamable_http", url="https://a.example/mcp", auth="none"
+    )
+    runtime.test(spec, ServerSecrets())
+    runtime.test(spec, ServerSecrets(), enforce_policy=False)
+    assert isinstance(seen[0], SSRFGuardTransport)
+    assert seen[1] is None

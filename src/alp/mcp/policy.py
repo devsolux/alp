@@ -11,7 +11,9 @@ ALP manages MCP servers from the web UI in two very different settings:
   could otherwise make the host start programs or probe its internal
   network. Command launch is unavailable, endpoints must be public HTTPS
   hosts, and ``[tools.mcp] allowed_hosts`` can narrow (or explicitly widen)
-  the destinations.
+  the destinations. The connection itself goes through the SSRF guard's
+  transport (:meth:`McpPolicy.http_transport`), so the host cannot resolve
+  to a private address between the check and the connection.
 
 ``[tools.mcp] management`` selects the mode: ``auto`` (default) picks local
 for a loopback bind and restricted otherwise; ``local`` and ``restricted``
@@ -134,6 +136,29 @@ class McpPolicy:
                 "This deployment does not connect to private, local or "
                 "metadata addresses.",
             )
+
+    def http_transport(self, url: str) -> Any:
+        """Return the httpx transport for a managed server at *url*, or None.
+
+        In restricted mode the connection uses
+        :class:`~alp.security.ssrf.SSRFGuardTransport`: it resolves the host
+        once, refuses private and metadata answers and connects to the
+        address it checked, without a proxy. :meth:`check_url` alone checks
+        an earlier answer, which a DNS server can change before the connect.
+        A host named in ``allowed_hosts`` is the operator's explicit choice
+        and connects with httpx's own transport, as in local mode.
+        """
+        if self.mode != "restricted":
+            return None
+        from alp.security.ssrf import SSRFGuardTransport, httpx_url
+
+        try:
+            host = (urlsplit(httpx_url(url)).hostname or "").lower()
+        except ValueError:
+            host = ""
+        if any(_host_matches(host, pattern) for pattern in self.allowed_hosts):
+            return None
+        return SSRFGuardTransport()
 
     def check_spec(self, spec: ServerSpec) -> None:
         """Raise :class:`PolicyError` if *spec* may not be saved or started."""

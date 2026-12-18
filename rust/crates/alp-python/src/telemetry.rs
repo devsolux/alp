@@ -12,26 +12,25 @@ pub struct PyTelemetryStore {
 impl PyTelemetryStore {
     #[new]
     #[pyo3(signature = (path=None))]
-    fn new(path: Option<&str>) -> PyResult<Self> {
-        let inner = match path {
-            Some(p) => alp_telemetry::TelemetryStore::new(std::path::Path::new(p)),
-            None => alp_telemetry::TelemetryStore::in_memory(),
-        }
-        .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
+    fn new(py: Python<'_>, path: Option<&str>) -> PyResult<Self> {
+        let inner = py
+            .detach(|| match path {
+                Some(p) => alp_telemetry::TelemetryStore::new(std::path::Path::new(p)),
+                None => alp_telemetry::TelemetryStore::in_memory(),
+            })
+            .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
         Ok(Self {
             inner: Arc::new(inner),
         })
     }
 
-    fn count(&self) -> PyResult<usize> {
-        self.inner
-            .count()
+    fn count(&self, py: Python<'_>) -> PyResult<usize> {
+        py.detach(|| self.inner.count())
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))
     }
 
-    fn clear(&self) -> PyResult<()> {
-        self.inner
-            .clear()
+    fn clear(&self, py: Python<'_>) -> PyResult<()> {
+        py.detach(|| self.inner.clear())
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))
     }
 }
@@ -69,6 +68,7 @@ impl PyInstrumentedEngine {
     #[new]
     #[pyo3(signature = (engine_key="ollama", host=None, store_path=None, agent_name="default"))]
     fn new(
+        py: Python<'_>,
         engine_key: &str,
         host: Option<&str>,
         store_path: Option<&str>,
@@ -76,10 +76,10 @@ impl PyInstrumentedEngine {
     ) -> PyResult<Self> {
         let engine = crate::engine::build_engine(engine_key, host)?;
         let store = Arc::new(
-            match store_path {
+            py.detach(|| match store_path {
                 Some(p) => alp_telemetry::TelemetryStore::new(std::path::Path::new(p)),
                 None => alp_telemetry::TelemetryStore::in_memory(),
-            }
+            })
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?,
         );
         Ok(Self {

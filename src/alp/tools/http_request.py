@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import time
 from typing import Any
 
@@ -9,10 +10,17 @@ import httpx
 
 from alp.core.registry import ToolRegistry
 from alp.core.types import ToolResult
-from alp.security.ssrf import check_ssrf, httpx_url
+from alp.security.ssrf import (
+    ResponseTooLargeError,
+    SSRFBlockedError,
+    check_ssrf,
+    guarded_client,
+    httpx_url,
+    read_capped,
+)
 from alp.tools._stubs import BaseTool, ToolSpec
 
-# Maximum response body size: 1 MB
+# Largest response body the tool reads: 1 MB. A larger body is an error.
 _MAX_RESPONSE_BYTES = 1_048_576
 
 _ALLOWED_METHODS = frozenset({"GET", "POST", "PUT", "DELETE", "PATCH", "HEAD"})
@@ -31,6 +39,11 @@ def _origin(url: httpx.URL) -> tuple[str, str, int | None]:
 
 class _SSRFRedirectError(Exception):
     """Raised when a redirect target fails the SSRF check."""
+
+
+def _header_value(value: Any) -> str:
+    """A header value as text; a JSON number or boolean is sent as written."""
+    return value if isinstance(value, str) else json.dumps(value)
 
 
 @ToolRegistry.register("http_request")
@@ -125,7 +138,10 @@ class HttpRequestTool(BaseTool):
         # Header values are sent verbatim. They come from the model, so they
         # must never be expanded against the host environment, which holds
         # the provider API keys.
-        headers = dict(params.get("headers") or {})
+        headers = {
+            str(name): _header_value(value)
+            for name, value in (params.get("headers") or {}).items()
+        }
         body = params.get("body")
         timeout = params.get("timeout", 30)
 
@@ -133,39 +149,49 @@ class HttpRequestTool(BaseTool):
         # it, and the Rust tool returns no headers or status metadata.
         try:
             t0 = time.time()
-            # Follow redirects manually so each hop is re-checked for SSRF — an
-            # allowed public URL must not be able to 30x-redirect us to an
-            # internal/metadata address.
-            response = self._request_following_redirects(
-                method, url, headers=headers, content=body, timeout=float(timeout)
-            )
+            # The guarded client connects only to addresses it checked itself
+            # and ignores proxy variables; see ``alp.security.ssrf``.
+            with guarded_client(timeout=float(timeout)) as client:
+                # Follow redirects manually so each hop is re-checked for SSRF:
+                # an allowed public URL must not be able to 30x-redirect us to
+                # an internal/metadata address.
+                response = self._request_following_redirects(
+                    client, method, url, headers=headers, content=body
+                )
+                try:
+                    raw_body = read_capped(response, _MAX_RESPONSE_BYTES)
+                except ResponseTooLargeError as exc:
+                    return ToolResult(
+                        tool_name="http_request",
+                        content=str(exc),
+                        success=False,
+                        metadata={
+                            "status_code": response.status_code,
+                            "headers": dict(response.headers),
+                            "content_type": response.headers.get("content-type", ""),
+                            "max_bytes": _MAX_RESPONSE_BYTES,
+                        },
+                    )
+                finally:
+                    response.close()
             elapsed_ms = (time.time() - t0) * 1000
-
-            content_type = response.headers.get("content-type", "")
-            response_headers = dict(response.headers)
-
-            # Truncate response body if larger than 1 MB
-            raw_body = response.text
-            truncated = False
-            if len(raw_body) > _MAX_RESPONSE_BYTES:
-                raw_body = raw_body[:_MAX_RESPONSE_BYTES]
-                truncated = True
-
-            content = raw_body
-            if truncated:
-                content += "\n\n[Response truncated at 1 MB]"
 
             return ToolResult(
                 tool_name="http_request",
-                content=content,
+                content=raw_body.decode(response.encoding or "utf-8", "replace"),
                 success=True,
                 metadata={
                     "status_code": response.status_code,
-                    "headers": response_headers,
-                    "content_type": content_type,
+                    "headers": dict(response.headers),
+                    "content_type": response.headers.get("content-type", ""),
                     "elapsed_ms": round(elapsed_ms, 2),
-                    "truncated": truncated,
                 },
+            )
+        except SSRFBlockedError as exc:
+            return ToolResult(
+                tool_name="http_request",
+                content=f"SSRF protection blocked request: {exc}",
+                success=False,
             )
         except httpx.TimeoutException as exc:
             return ToolResult(
@@ -194,39 +220,35 @@ class HttpRequestTool(BaseTool):
 
     @staticmethod
     def _request_following_redirects(
+        client: httpx.Client,
         method: str,
         url: str,
         *,
         headers: dict,
         content: Any,
-        timeout: float,
     ) -> httpx.Response:
         """Issue the request, re-checking SSRF on every redirect hop.
 
         httpx's built-in ``follow_redirects`` would chase a 30x ``Location``
         without re-validating it, letting a public URL bounce us to an internal
         host. We follow manually and run :func:`check_ssrf` on each target.
+        The returned response is streamed: its body is not read yet.
         """
         current_url = url
         current_method = method
         body = content
-        # Use module-level ``httpx.request`` (not a private Client) so the SSRF
-        # re-check seam stays patchable by callers' tests, with redirects
-        # disabled so we control every hop ourselves.
         for _ in range(_MAX_REDIRECTS + 1):
-            response = httpx.request(
-                current_method,
-                current_url,
-                headers=headers,
-                content=body,
-                timeout=timeout,
-                follow_redirects=False,
+            request = client.build_request(
+                current_method, current_url, headers=headers, content=body
             )
+            response = client.send(request, stream=True)
             if response.status_code not in (301, 302, 303, 307, 308):
                 return response
             location = response.headers.get("location", "")
             if not location:
                 return response
+            # A redirect's body is never read.
+            response.close()
             # Resolve relative redirects with httpx itself, then check and
             # fetch that exact string.
             try:

@@ -1,14 +1,27 @@
-"""SSRF protection — block requests to private IPs and cloud metadata endpoints."""
+"""SSRF protection — block requests to private IPs and cloud metadata endpoints.
+
+Two layers work together:
+
+* :func:`check_ssrf` judges a URL before the request is sent (Rust backend,
+  pure-Python fallback). It gives the caller a clear reason to show.
+* :func:`guarded_client` judges every address the HTTP client connects to.
+  Its transport resolves the host once per connection, refuses private and
+  metadata answers, and connects to exactly the address it checked, so a DNS
+  server that answers differently a moment later (DNS rebinding) cannot move
+  the connection. It never uses a proxy, which would resolve and connect on
+  ALP's behalf where neither check can see.
+
+:func:`read_capped` reads a streamed response body up to a byte limit.
+"""
 
 from __future__ import annotations
 
 import ipaddress
 import os
 import socket
-from typing import TYPE_CHECKING
+from typing import Any
 
-if TYPE_CHECKING:
-    import httpx
+import httpx
 
 # Cloud metadata endpoints to block
 _BLOCKED_HOSTS = frozenset(
@@ -123,8 +136,6 @@ def httpx_url(url: str | httpx.URL) -> str:
     once with httpx, check the returned string, then send that string, never
     the original text. Raises :class:`ValueError` for a URL httpx rejects.
     """
-    import httpx
-
     try:
         return str(httpx.URL(url))
     except (httpx.InvalidURL, TypeError, ValueError) as exc:
@@ -273,4 +284,207 @@ def _disguised_ipv4(host: str) -> ipaddress.IPv4Address | None:
     return addr
 
 
-__all__ = ["check_ssrf", "httpx_url", "is_private_ip"]
+# ── Connect-time guard ───────────────────────────────────────────────
+
+
+class SSRFBlockedError(httpx.ConnectError):
+    """The guarded transport refused to connect to an address.
+
+    A subclass of :class:`httpx.ConnectError`, so code that handles a failed
+    connection also handles a refused one, and a request never falls through
+    to an unguarded retry.
+    """
+
+
+def connect_addresses(host: str, port: int) -> list[str]:
+    """Resolve *host* once and return the addresses a connection may use.
+
+    Raises :class:`SSRFBlockedError` when *host* is a cloud-metadata name or
+    when any answer is private, reserved or not an IP address, the same rule
+    :func:`check_ssrf` applies to a URL. A host that does not resolve raises
+    :class:`httpx.ConnectError`: there is nothing to connect to, so
+    ``ALP_SSRF_FAIL_OPEN`` does not apply here. The caller connects to the
+    returned addresses, never to the name, so the address checked is the
+    address connected to.
+    """
+    name = host.strip("[]").rstrip(".").lower()
+    if name in _BLOCKED_HOSTS:
+        raise SSRFBlockedError(f"Blocked host: {name} (cloud metadata endpoint)")
+    try:
+        answers = socket.getaddrinfo(name, port, socket.AF_UNSPEC, socket.SOCK_STREAM)
+    except (OSError, UnicodeError):
+        answers = []
+    addresses: list[str] = []
+    for _family, _type, _proto, _canonname, sockaddr in answers:
+        address = str(sockaddr[0])
+        try:
+            ipaddress.ip_address(address)
+        except ValueError:
+            raise SSRFBlockedError(
+                f"{name} resolved to an address the guard cannot classify: {address!r}"
+            ) from None
+        if is_private_ip(address):
+            raise SSRFBlockedError(f"{name} resolves to private IP: {address}")
+        if address not in addresses:
+            addresses.append(address)
+    if not addresses:
+        raise httpx.ConnectError(f"Could not resolve host: {name}")
+    return addresses
+
+
+class _GuardedNetworkBackend:
+    """An httpcore network backend that connects only to checked addresses.
+
+    It wraps the pool's own backend and replaces the host name httpcore asks
+    for with the addresses :func:`connect_addresses` approved, tried in the
+    resolver's order as :func:`socket.create_connection` would. TLS is set up
+    afterwards by httpcore with the host name as SNI and for the certificate
+    check, so only the socket address changes.
+    """
+
+    def __init__(self, inner: Any) -> None:
+        self._inner = inner
+
+    def connect_tcp(
+        self,
+        host: str,
+        port: int,
+        timeout: float | None = None,
+        local_address: str | None = None,
+        socket_options: Any = None,
+    ) -> Any:
+        addresses = connect_addresses(host, port)
+        for address in addresses[:-1]:
+            try:
+                return self._inner.connect_tcp(
+                    address,
+                    port,
+                    timeout=timeout,
+                    local_address=local_address,
+                    socket_options=socket_options,
+                )
+            except Exception:  # the next address may answer
+                continue
+        return self._inner.connect_tcp(
+            addresses[-1],
+            port,
+            timeout=timeout,
+            local_address=local_address,
+            socket_options=socket_options,
+        )
+
+    def connect_unix_socket(
+        self, path: str, timeout: float | None = None, socket_options: Any = None
+    ) -> Any:
+        raise SSRFBlockedError("The guarded transport does not connect to sockets")
+
+    def sleep(self, seconds: float) -> None:
+        self._inner.sleep(seconds)
+
+
+class SSRFGuardTransport(httpx.HTTPTransport):
+    """An httpx transport that connects only to addresses the guard approved.
+
+    Each new connection resolves its host once, is refused when any answer is
+    private, reserved or a cloud-metadata address, and opens its socket to one
+    of the checked addresses. The URL keeps its host name, so the ``Host``
+    header, TLS SNI and the certificate check use the name as usual. A pooled
+    connection is reused only for the same scheme, host and port.
+
+    The transport has no proxy and no Unix socket: a proxy resolves and
+    connects on ALP's behalf, so neither check would see the destination.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        pool = getattr(self, "_pool", None)
+        inner = getattr(pool, "_network_backend", None)
+        if inner is None or not callable(getattr(inner, "connect_tcp", None)):
+            # Fail closed: without the backend the transport would connect to
+            # whatever the name resolves to at connect time.
+            raise RuntimeError(
+                "This httpx release does not expose the connection pool's "
+                "network backend, so the SSRF guard cannot pin connections"
+            )
+        pool._network_backend = _GuardedNetworkBackend(inner)
+
+
+_GUARD_OWNED_OPTIONS = frozenset(
+    {"transport", "mounts", "proxy", "trust_env", "follow_redirects"}
+)
+
+
+def guarded_client(**kwargs: Any) -> httpx.Client:
+    """Return an httpx client for a URL chosen by a model, a page or a server.
+
+    The client connects through :class:`SSRFGuardTransport`, ignores the
+    ``HTTP_PROXY``/``HTTPS_PROXY``/``ALL_PROXY`` environment variables
+    (``trust_env=False``) and does not follow redirects: the caller follows
+    them and checks every hop with ``check_ssrf(httpx_url(...))``. Other
+    keyword arguments go to :class:`httpx.Client`.
+    """
+    owned = _GUARD_OWNED_OPTIONS.intersection(kwargs)
+    if owned:
+        raise TypeError(f"guarded_client sets {', '.join(sorted(owned))} itself")
+    return httpx.Client(
+        transport=SSRFGuardTransport(),
+        trust_env=False,
+        follow_redirects=False,
+        **kwargs,
+    )
+
+
+# ── Response size cap ────────────────────────────────────────────────
+
+
+def _size_text(size: int) -> str:
+    for unit, scale in (("MB", 1_048_576), ("KB", 1024)):
+        if size >= scale and size % scale == 0:
+            return f"{size // scale} {unit}"
+    return f"{size} bytes"
+
+
+class ResponseTooLargeError(ValueError):
+    """A response body is larger than the caller's limit."""
+
+    def __init__(self, limit: int) -> None:
+        super().__init__(
+            f"Response body is larger than {_size_text(limit)}; ALP stopped reading it."
+        )
+        self.limit = limit
+
+
+def read_capped(response: httpx.Response, limit: int) -> bytes:
+    """Return the decoded body of a streamed *response*, at most *limit* bytes.
+
+    Raises :class:`ResponseTooLargeError` as soon as the body is known to be
+    larger: from ``Content-Length`` when the body is not compressed, else
+    once the decoded chunks pass the limit. Open the response with
+    ``client.send(request, stream=True)`` or ``client.stream(...)``: a
+    response read whole has already spent the memory this protects.
+    """
+    coding = response.headers.get("content-encoding", "").strip().lower()
+    declared = response.headers.get("content-length", "").strip()
+    if coding in ("", "identity") and declared.isdigit() and int(declared) > limit:
+        raise ResponseTooLargeError(limit)
+    chunks: list[bytes] = []
+    size = 0
+    for chunk in response.iter_bytes():
+        size += len(chunk)
+        if size > limit:
+            raise ResponseTooLargeError(limit)
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+__all__ = [
+    "ResponseTooLargeError",
+    "SSRFBlockedError",
+    "SSRFGuardTransport",
+    "check_ssrf",
+    "connect_addresses",
+    "guarded_client",
+    "httpx_url",
+    "is_private_ip",
+    "read_capped",
+]

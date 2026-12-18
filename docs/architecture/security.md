@@ -189,11 +189,18 @@ The file policy does not publish events or use the event bus. It is a pure funct
 
 1. **Canonicalise once, with the client's parser.** The Python tools call `httpx_url()` (`str(httpx.URL(url))`), check that string, and send exactly that string. Every redirect hop is joined with `response.url.join(location)`, canonicalised and checked the same way before it is requested. `http_request`, `web_search` and the MCP URL policy (`alp/mcp/policy.py`) follow this rule.
 2. **Refuse text that parsers read differently.** Both backends reject ASCII control characters anywhere in the URL, a backslash, an `@` or whitespace in the authority, and any user info (`user:pass@`).
-3. **Fail closed.** A host that does not resolve is blocked, in both backends. Set `ALP_SSRF_FAIL_OPEN=1` to allow it (for example behind a proxy that resolves names itself).
+3. **Fail closed.** A host that does not resolve is blocked, in both backends. `ALP_SSRF_FAIL_OPEN=1` lets such a host pass the URL check, for example for the `browser` tool behind a proxy that resolves names itself. It changes nothing for the guarded clients below: they connect directly, so a name they cannot resolve cannot be reached.
 
 Addresses are compared after normalisation, so IPv4-mapped (`::ffff:127.0.0.1`) and expanded IPv6 forms of private addresses are blocked like the IPv4 address.
 
-The guard resolves the host, and httpx resolves it again when it connects. The second answer is not pinned to the first, so a DNS server that changes its answer between the two lookups (DNS rebinding) is not covered. The Rust `http_request` tool runs the check inside its redirect policy for every hop.
+### Connect-time guard
+
+The URL check resolves the host, and the HTTP client resolves it again when it connects. A DNS server can answer the first lookup with a public address and the second with `127.0.0.1` or `169.254.169.254` (DNS rebinding). The clients that fetch a URL chosen by a model, a web page or a remote server therefore check the addresses they connect to, not an earlier answer:
+
+- **Python:** `guarded_client()` returns an httpx client whose transport (`SSRFGuardTransport`) resolves the host once per connection, refuses the host when any answer is private, reserved or a cloud-metadata address, and opens the socket to one of the checked addresses. The URL keeps its host name, so the `Host` header, TLS SNI and the certificate check are unchanged. `http_request`, the page fetch in `web_search` and remote MCP servers in `restricted` mode (except hosts in `allowed_hosts`) use it.
+- **Rust:** the `http_request` tool's reqwest client resolves through a resolver that runs `check_connect_addrs()` on the answers it hands to the connection, and runs `check_ssrf()` in its redirect policy for every hop.
+
+These clients **ignore `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY`**. A proxy resolves and connects on ALP's behalf, so neither check would see where the request goes. They also read at most a fixed number of response bytes: `read_capped()` stops at the limit (1 MB for `http_request`, 5 MB for a page fetched by `web_search`) and the request fails with an error that names it. The Rust `http_request` tool cuts the body at its limit instead.
 
 ---
 

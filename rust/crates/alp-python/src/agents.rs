@@ -12,7 +12,6 @@ use std::sync::Arc;
 
 enum AgentEnum {
     Simple(alp_agents::SimpleAgent),
-    Orchestrator(alp_agents::OrchestratorAgent),
     NativeReAct(alp_agents::NativeReActAgent),
 }
 
@@ -20,7 +19,6 @@ impl AgentEnum {
     fn agent_id(&self) -> &str {
         match self {
             AgentEnum::Simple(a) => a.agent_id(),
-            AgentEnum::Orchestrator(a) => a.agent_id(),
             AgentEnum::NativeReAct(a) => a.agent_id(),
         }
     }
@@ -28,7 +26,6 @@ impl AgentEnum {
     fn accepts_tools(&self) -> bool {
         match self {
             AgentEnum::Simple(a) => a.accepts_tools(),
-            AgentEnum::Orchestrator(a) => a.accepts_tools(),
             AgentEnum::NativeReAct(a) => a.accepts_tools(),
         }
     }
@@ -40,7 +37,6 @@ impl AgentEnum {
     ) -> Result<alp_core::AgentResult, alp_core::ALPError> {
         match self {
             AgentEnum::Simple(a) => a.run(input, context).await,
-            AgentEnum::Orchestrator(a) => a.run(input, context).await,
             AgentEnum::NativeReAct(a) => a.run(input, context).await,
         }
     }
@@ -89,57 +85,6 @@ impl PySimpleAgent {
         let agent = alp_agents::SimpleAgent::new(model, system_prompt, temperature);
         Ok(Self {
             inner: AgentEnum::Simple(agent),
-        })
-    }
-
-    fn agent_id(&self) -> &str {
-        self.inner.agent_id()
-    }
-
-    fn accepts_tools(&self) -> bool {
-        self.inner.accepts_tools()
-    }
-
-    fn run(&self, py: Python<'_>, input: &str) -> PyResult<PyAgentResult> {
-        let result = py
-            .detach(|| RUNTIME.block_on(self.inner.run(input, None)))
-            .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
-        Ok(PyAgentResult {
-            content: result.content,
-            turns: result.turns,
-        })
-    }
-}
-
-#[pyclass(name = "OrchestratorAgent")]
-pub struct PyOrchestratorAgent {
-    inner: AgentEnum,
-}
-
-#[pymethods]
-impl PyOrchestratorAgent {
-    #[new]
-    #[pyo3(signature = (engine_key="ollama", host=None, model="qwen3.5:9b", system_prompt="You are a helpful orchestrator agent.", max_turns=10, temperature=0.7))]
-    fn new(
-        engine_key: &str,
-        host: Option<&str>,
-        model: &str,
-        system_prompt: &str,
-        max_turns: usize,
-        temperature: f64,
-    ) -> PyResult<Self> {
-        let _guard = crate::RUNTIME.enter();
-        let model = make_model(engine_key, host, model)?;
-        let executor = Arc::new(alp_tools::ToolExecutor::new(None, None));
-        let agent = alp_agents::OrchestratorAgent::new(
-            model,
-            system_prompt,
-            executor,
-            max_turns,
-            temperature,
-        );
-        Ok(Self {
-            inner: AgentEnum::Orchestrator(agent),
         })
     }
 

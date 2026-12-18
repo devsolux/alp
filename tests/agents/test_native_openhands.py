@@ -543,6 +543,14 @@ class TestTruncation:
 # ---------------------------------------------------------------------------
 
 
+def _fake_fetch(monkeypatch, fetch: MagicMock) -> MagicMock:
+    """Replace the page fetch that URL expansion runs through ``web_search``."""
+    from alp.tools.web_search import WebSearchTool
+
+    monkeypatch.setattr(WebSearchTool, "_fetch_url", staticmethod(fetch))
+    return fetch
+
+
 class TestUrlExpansion:
     def test_no_url_returns_false(self):
         agent = NativeOpenHandsAgent(MagicMock(), "test-model")
@@ -551,13 +559,7 @@ class TestUrlExpansion:
         assert expanded is False
 
     def test_url_detected_returns_true(self, monkeypatch):
-        import httpx
-
-        mock_resp = MagicMock()
-        mock_resp.text = "<html><body>Page content</body></html>"
-        mock_resp.headers = {"content-type": "text/html"}
-        mock_resp.raise_for_status = MagicMock()
-        monkeypatch.setattr(httpx.Client, "get", MagicMock(return_value=mock_resp))
+        _fake_fetch(monkeypatch, MagicMock(return_value="Page content"))
 
         agent = NativeOpenHandsAgent(MagicMock(), "test-model")
         text, expanded = agent._expand_urls("Summarize: https://example.com/article")
@@ -566,13 +568,7 @@ class TestUrlExpansion:
         assert "Content from" in text
 
     def test_url_expansion_failure_returns_false(self, monkeypatch):
-        import httpx
-
-        monkeypatch.setattr(
-            httpx.Client,
-            "get",
-            MagicMock(side_effect=Exception("Connection error")),
-        )
+        _fake_fetch(monkeypatch, MagicMock(side_effect=Exception("Connection error")))
         agent = NativeOpenHandsAgent(MagicMock(), "test-model")
         text, expanded = agent._expand_urls("Read https://example.com/broken")
         assert expanded is False
@@ -580,8 +576,6 @@ class TestUrlExpansion:
     def test_url_prefetch_uses_network_policy_rate_and_runtime_identity(
         self, monkeypatch
     ):
-        import httpx
-
         from alp.core.events import EventBus, EventType
         from alp.security.capabilities import CapabilityPolicy
 
@@ -593,8 +587,7 @@ class TestUrlExpansion:
                 self.keys.append(key)
                 return True, 0.0
 
-        fetch = MagicMock()
-        monkeypatch.setattr(httpx.Client, "get", fetch)
+        fetch = _fake_fetch(monkeypatch, MagicMock(return_value="Page content"))
         policy = CapabilityPolicy(default_deny=True)
         policy.grant("_default", "network:fetch")
         policy.deny("restricted-native", "network:fetch")
@@ -624,13 +617,7 @@ class TestUrlExpansion:
 
     def test_url_expanded_uses_direct_path(self, monkeypatch):
         """When URL is expanded, agent bypasses tool loop."""
-        import httpx
-
-        mock_resp = MagicMock()
-        mock_resp.text = "<html><body>Article text here</body></html>"
-        mock_resp.headers = {"content-type": "text/html"}
-        mock_resp.raise_for_status = MagicMock()
-        monkeypatch.setattr(httpx.Client, "get", MagicMock(return_value=mock_resp))
+        _fake_fetch(monkeypatch, MagicMock(return_value="Article text here"))
 
         engine = MagicMock()
         engine.engine_id = "mock"

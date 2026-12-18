@@ -60,7 +60,7 @@ def test_failed_discovery_closes_the_client(tmp_path, monkeypatch, caplog):
     _FailingClient.instances = []
     monkeypatch.setattr("alp.mcp.runtime.MCPClient", _FailingClient)
     monkeypatch.setattr(
-        "alp.mcp.runtime.build_transport", lambda spec, secrets: object()
+        "alp.mcp.runtime.build_transport", lambda spec, secrets, **_: object()
     )
     config = _config_with_servers(
         tmp_path, [{"name": "broken", "url": "http://broken.invalid/mcp"}]

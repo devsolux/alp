@@ -439,6 +439,23 @@ class TestUrlNormalization:
         assert url == "https://arxiv.org/abs/2310.03714"
 
 
+def _serve_page(monkeypatch, text: str, content_type: str) -> list:
+    """Answer every direct page fetch with *text*; return the requests sent.
+
+    The transport is replaced below the guarded client, so nothing connects.
+    """
+    import httpx
+
+    sent = []
+
+    def handle(transport, request):
+        sent.append(request)
+        return httpx.Response(200, text=text, headers={"content-type": content_type})
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", handle)
+    return sent
+
+
 class TestUrlFetching:
     def _mock_ssrf(self, monkeypatch):
         """Stub out the SSRF check (requires Rust backend)."""
@@ -448,55 +465,41 @@ class TestUrlFetching:
 
     def test_fetch_url_success(self, monkeypatch):
         """Mocked HTTP GET returns HTML, stripped to text."""
-        import httpx
 
         self._mock_ssrf(monkeypatch)
-        mock_resp = MagicMock()
-        mock_resp.text = "<html><body><p>Hello world</p></body></html>"
-        mock_resp.headers = {"content-type": "text/html"}
-        mock_resp.raise_for_status = MagicMock()
-        monkeypatch.setattr(httpx.Client, "get", MagicMock(return_value=mock_resp))
+        _serve_page(
+            monkeypatch, "<html><body><p>Hello world</p></body></html>", "text/html"
+        )
 
         content = WebSearchTool._fetch_url("https://example.com")
         assert "Hello world" in content
 
     def test_fetch_url_strips_scripts(self, monkeypatch):
-        import httpx
 
         self._mock_ssrf(monkeypatch)
-        mock_resp = MagicMock()
-        mock_resp.text = "<html><script>var x=1;</script><body>Content</body></html>"
-        mock_resp.headers = {"content-type": "text/html"}
-        mock_resp.raise_for_status = MagicMock()
-        monkeypatch.setattr(httpx.Client, "get", MagicMock(return_value=mock_resp))
+        _serve_page(
+            monkeypatch,
+            "<html><script>var x=1;</script><body>Content</body></html>",
+            "text/html",
+        )
 
         content = WebSearchTool._fetch_url("https://example.com")
         assert "var x" not in content
         assert "Content" in content
 
     def test_fetch_url_truncates_long_content(self, monkeypatch):
-        import httpx
 
         self._mock_ssrf(monkeypatch)
-        mock_resp = MagicMock()
-        mock_resp.text = "<p>" + "x" * 10000 + "</p>"
-        mock_resp.headers = {"content-type": "text/html"}
-        mock_resp.raise_for_status = MagicMock()
-        monkeypatch.setattr(httpx.Client, "get", MagicMock(return_value=mock_resp))
+        _serve_page(monkeypatch, "<p>" + "x" * 10000 + "</p>", "text/html")
 
         content = WebSearchTool._fetch_url("https://example.com", max_chars=100)
         assert len(content) < 200
         assert "[Content truncated]" in content
 
     def test_fetch_url_pdf_content_type(self, monkeypatch):
-        import httpx
 
         self._mock_ssrf(monkeypatch)
-        mock_resp = MagicMock()
-        mock_resp.text = "%PDF-1.4 binary data"
-        mock_resp.headers = {"content-type": "application/pdf"}
-        mock_resp.raise_for_status = MagicMock()
-        monkeypatch.setattr(httpx.Client, "get", MagicMock(return_value=mock_resp))
+        _serve_page(monkeypatch, "%PDF-1.4 binary data", "application/pdf")
 
         content = WebSearchTool._fetch_url("https://example.com/file.pdf")
         assert "PDF" in content
@@ -638,14 +641,11 @@ class TestExecuteWithUrl:
 
     def test_execute_with_url_query(self, monkeypatch):
         """When query is a URL, fetch instead of search."""
-        import httpx
 
         self._mock_ssrf(monkeypatch)
-        mock_resp = MagicMock()
-        mock_resp.text = "<html><body>Page content here</body></html>"
-        mock_resp.headers = {"content-type": "text/html"}
-        mock_resp.raise_for_status = MagicMock()
-        monkeypatch.setattr(httpx.Client, "get", MagicMock(return_value=mock_resp))
+        _serve_page(
+            monkeypatch, "<html><body>Page content here</body></html>", "text/html"
+        )
 
         tool = WebSearchTool(api_key="test-key")
         result = tool.execute(query="https://example.com/article")
@@ -655,14 +655,9 @@ class TestExecuteWithUrl:
 
     def test_execute_with_embedded_url(self, monkeypatch):
         """When query contains a URL within text, detect and fetch it."""
-        import httpx
 
         self._mock_ssrf(monkeypatch)
-        mock_resp = MagicMock()
-        mock_resp.text = "<html><body>Article text</body></html>"
-        mock_resp.headers = {"content-type": "text/html"}
-        mock_resp.raise_for_status = MagicMock()
-        monkeypatch.setattr(httpx.Client, "get", MagicMock(return_value=mock_resp))
+        _serve_page(monkeypatch, "<html><body>Article text</body></html>", "text/html")
 
         tool = WebSearchTool(api_key="test-key")
         result = tool.execute(query="Summarize https://example.com/article please")
@@ -690,9 +685,9 @@ class TestExecuteWithUrl:
 
         self._mock_ssrf(monkeypatch)
         monkeypatch.setattr(
-            httpx.Client,
-            "get",
-            MagicMock(side_effect=httpx.HTTPError("Connection failed")),
+            httpx.HTTPTransport,
+            "handle_request",
+            MagicMock(side_effect=httpx.ConnectError("Connection failed")),
         )
 
         tool = WebSearchTool(api_key="test-key")
@@ -1481,11 +1476,7 @@ class TestFirecrawlScrapeExtraction:
         monkeypatch.setattr(
             httpx, "post", MagicMock(side_effect=AssertionError("must not be called"))
         )
-        resp = MagicMock()
-        resp.text = "<html><body>Local text</body></html>"
-        resp.headers = {"content-type": "text/html"}
-        resp.raise_for_status = MagicMock()
-        monkeypatch.setattr(httpx.Client, "get", MagicMock(return_value=resp))
+        _serve_page(monkeypatch, "<html><body>Local text</body></html>", "text/html")
 
         result = WebSearchTool(engine="firecrawl").execute(
             query="https://example.com/a"
@@ -1501,11 +1492,7 @@ class TestFirecrawlScrapeExtraction:
         monkeypatch.setattr(
             httpx, "post", MagicMock(side_effect=httpx.ConnectError("down"))
         )
-        resp = MagicMock()
-        resp.text = "<html><body>Local text</body></html>"
-        resp.headers = {"content-type": "text/html"}
-        resp.raise_for_status = MagicMock()
-        monkeypatch.setattr(httpx.Client, "get", MagicMock(return_value=resp))
+        _serve_page(monkeypatch, "<html><body>Local text</body></html>", "text/html")
 
         result = WebSearchTool(engine="firecrawl").execute(
             query="https://example.com/a"
@@ -1753,11 +1740,7 @@ class TestYouComContentsExtraction:
         monkeypatch.delenv("YOUDOTCOM_API_KEY", raising=False)
         import httpx
 
-        resp = MagicMock()
-        resp.text = "<html><body>Local text</body></html>"
-        resp.headers = {"content-type": "text/html"}
-        resp.raise_for_status = MagicMock()
-        monkeypatch.setattr(httpx.Client, "get", MagicMock(return_value=resp))
+        _serve_page(monkeypatch, "<html><body>Local text</body></html>", "text/html")
         monkeypatch.setattr(
             httpx, "post", MagicMock(side_effect=AssertionError("must not be called"))
         )
@@ -1775,11 +1758,7 @@ class TestYouComContentsExtraction:
         monkeypatch.setattr(
             httpx, "post", MagicMock(side_effect=httpx.ConnectError("down"))
         )
-        resp = MagicMock()
-        resp.text = "<html><body>Local text</body></html>"
-        resp.headers = {"content-type": "text/html"}
-        resp.raise_for_status = MagicMock()
-        monkeypatch.setattr(httpx.Client, "get", MagicMock(return_value=resp))
+        _serve_page(monkeypatch, "<html><body>Local text</body></html>", "text/html")
 
         result = WebSearchTool(engine="youcom").execute(query="https://example.com/a")
 
@@ -1864,3 +1843,128 @@ class TestFetchSsrfGuardMatchesTheClient:
         with pytest.raises(ValueError):
             WebSearchTool._fetch_url("http://93.184.216.34/start")
         assert sent == ["http://93.184.216.34/start"]
+
+
+class TestFetchConnectTimeGuard:
+    """Direct page fetches pin, ignore proxies and cap bodies (security regression).
+
+    The resolver stub answers differently on the second lookup, as a DNS
+    server that rebinds a name between the guard's check and the connect.
+    """
+
+    PUBLIC = "93.184.216.34"
+
+    @pytest.fixture(autouse=True)
+    def _python_guard(self, monkeypatch):
+        from alp.security.ssrf import _check_ssrf_python
+
+        monkeypatch.setattr("alp.tools.web_search.check_ssrf", _check_ssrf_python)
+
+    def test_rebinding_after_the_check_is_blocked(self, monkeypatch):
+        from alp.security.ssrf import SSRFBlockedError
+        from tests.security.ssrf_fakes import FakeNetwork, RebindingResolver
+
+        resolver = RebindingResolver(self.PUBLIC, "127.0.0.1").install(monkeypatch)
+        network = FakeNetwork(monkeypatch)
+
+        with pytest.raises(SSRFBlockedError, match="private IP: 127.0.0.1"):
+            WebSearchTool._fetch_url("http://rebind.example:8000/v1/approvals")
+        assert resolver.lookups == ["rebind.example", "rebind.example"]
+        assert network.connects == []
+
+    def test_execute_reports_the_blocked_connection(self, monkeypatch):
+        from tests.security.ssrf_fakes import FakeNetwork, RebindingResolver
+
+        RebindingResolver(self.PUBLIC, "169.254.169.254").install(monkeypatch)
+        network = FakeNetwork(monkeypatch)
+
+        result = WebSearchTool(engine="duckduckgo").execute(
+            query="http://rebind.example/latest/meta-data/"
+        )
+        assert result.success is False
+        assert result.content == (
+            "Failed to fetch URL: "
+            "rebind.example resolves to private IP: 169.254.169.254"
+        )
+        assert network.connects == []
+
+    def test_fetch_connects_to_the_checked_address(self, monkeypatch):
+        from tests.security.ssrf_fakes import (
+            FakeNetwork,
+            RebindingResolver,
+            http_response,
+        )
+
+        RebindingResolver(self.PUBLIC, "127.0.0.1").install(monkeypatch)
+        network = FakeNetwork(
+            monkeypatch,
+            lambda *_: http_response(
+                body=b"<p>article</p>", headers={"Content-Type": "text/html"}
+            ),
+        )
+        monkeypatch.setattr("alp.tools.web_search.check_ssrf", lambda url: None)
+
+        assert WebSearchTool._fetch_url("https://news.example/a") == "article"
+        assert network.connects == [(self.PUBLIC, 443)]
+        assert network.server_names == ["news.example"]
+
+    @pytest.mark.parametrize("variable", ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"])
+    def test_proxy_variables_are_ignored(self, monkeypatch, variable):
+        from tests.security.ssrf_fakes import FakeNetwork, RebindingResolver
+
+        monkeypatch.setenv(variable, "http://127.0.0.1:3128")
+        monkeypatch.setenv(variable.lower(), "http://127.0.0.1:3128")
+        RebindingResolver(self.PUBLIC).install(monkeypatch)
+        network = FakeNetwork(monkeypatch)
+
+        WebSearchTool._fetch_url("http://news.example/")
+        WebSearchTool._fetch_url("https://news.example/")
+        assert network.connects == [(self.PUBLIC, 80), (self.PUBLIC, 443)]
+
+    def test_page_over_the_cap_is_refused(self, monkeypatch):
+        import httpx
+
+        produced: list[int] = []
+
+        def endless():
+            while True:
+                produced.append(1)
+                yield b"<p>" + b"x" * 65_536
+
+        def handle(transport, request):
+            return httpx.Response(
+                200, content=endless(), headers={"content-type": "text/html"}
+            )
+
+        monkeypatch.setattr("alp.tools.web_search.check_ssrf", lambda url: None)
+        monkeypatch.setattr(httpx.HTTPTransport, "handle_request", handle)
+
+        with pytest.raises(ValueError, match="larger than 5 MB"):
+            WebSearchTool._fetch_url("https://news.example/huge")
+        assert len(produced) < 100  # stopped at 5 MB, never read whole
+        result = WebSearchTool(engine="duckduckgo").execute(
+            query="https://news.example/huge"
+        )
+        assert result.success is False
+        assert result.content == (
+            "Failed to fetch URL: "
+            "Response body is larger than 5 MB; ALP stopped reading it."
+        )
+
+    def test_pdf_body_is_never_read(self, monkeypatch):
+        import httpx
+
+        def unread():
+            raise AssertionError("the PDF body must not be read")
+            yield b""  # pragma: no cover
+
+        def handle(transport, request):
+            return httpx.Response(
+                200, content=unread(), headers={"content-type": "application/pdf"}
+            )
+
+        monkeypatch.setattr("alp.tools.web_search.check_ssrf", lambda url: None)
+        monkeypatch.setattr(httpx.HTTPTransport, "handle_request", handle)
+
+        content = WebSearchTool._fetch_url("https://papers.example/a.pdf")
+        assert "PDF" in content

@@ -111,3 +111,71 @@ class TestRestricted:
             _code(policy, _http("https://other.example/mcp"))
             == "destination_not_allowed"
         )
+
+
+class TestRestrictedConnections:
+    """Restricted mode connects to the address it checked (security regression).
+
+    The policy check resolves the host; without a pinned connection httpx
+    resolved it again, and a DNS server could answer with a private address
+    the second time.
+    """
+
+    URL = "https://mcp.example.com/mcp"
+
+    def test_restricted_mode_uses_the_guarded_transport(self):
+        from alp.security.ssrf import SSRFGuardTransport
+
+        transport = McpPolicy("restricted").http_transport(self.URL)
+        assert isinstance(transport, SSRFGuardTransport)
+
+    def test_local_mode_and_allowed_hosts_connect_directly(self):
+        assert McpPolicy("local").http_transport(self.URL) is None
+        policy = McpPolicy("restricted", allowed_hosts=("*.corp.example",))
+        assert policy.http_transport("http://mcp.corp.example/mcp") is None
+
+    def _send(self, policy: McpPolicy):
+        from alp.mcp.protocol import MCPRequest
+        from alp.mcp.transport import StreamableHTTPTransport
+
+        transport = StreamableHTTPTransport(
+            self.URL, http_transport=policy.http_transport(self.URL)
+        )
+        try:
+            return transport.send(MCPRequest("tools/list", id=1), timeout=5)
+        finally:
+            transport.close()
+
+    def test_rebinding_after_the_policy_check_is_refused(self, monkeypatch):
+        from alp.mcp.protocol import MCPTransportError
+        from alp.security.ssrf import SSRFBlockedError, _check_ssrf_python
+        from tests.security.ssrf_fakes import FakeNetwork, RebindingResolver
+
+        resolver = RebindingResolver("93.184.216.34", "10.0.0.5").install(monkeypatch)
+        network = FakeNetwork(monkeypatch)
+        monkeypatch.setattr("alp.security.ssrf.check_ssrf", _check_ssrf_python)
+        policy = McpPolicy("restricted")
+
+        policy.check_url(self.URL)
+        with pytest.raises(MCPTransportError) as raised:
+            self._send(policy)
+
+        assert raised.value.code == "connect_failed"
+        assert isinstance(raised.value.__cause__, SSRFBlockedError)
+        assert resolver.lookups == ["mcp.example.com", "mcp.example.com"]
+        assert network.connects == []
+
+    def test_proxy_variables_do_not_carry_restricted_connections(self, monkeypatch):
+        from alp.mcp.protocol import MCPTransportError
+        from tests.security.ssrf_fakes import FakeNetwork, RebindingResolver
+
+        monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:3128")
+        monkeypatch.setenv("https_proxy", "http://127.0.0.1:3128")
+        RebindingResolver("93.184.216.34").install(monkeypatch)
+        network = FakeNetwork(monkeypatch)
+
+        # The fake network answers plain text, not MCP: only the connect counts.
+        with pytest.raises(MCPTransportError, match="unexpected content type"):
+            self._send(McpPolicy("restricted"))
+        assert network.connects == [("93.184.216.34", 443)]
+        assert network.server_names == ["mcp.example.com"]

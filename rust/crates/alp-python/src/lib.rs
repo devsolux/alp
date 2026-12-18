@@ -29,16 +29,17 @@ pub mod workflow;
 
 #[pyfunction]
 #[pyo3(signature = (path=None))]
-fn load_config(path: Option<&str>) -> PyResult<core::PyConfig> {
+fn load_config(py: Python<'_>, path: Option<&str>) -> PyResult<core::PyConfig> {
     let p = path.map(std::path::Path::new);
-    let config = alp_core::load_config(p)
+    let config = py
+        .detach(|| alp_core::load_config(p))
         .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
     Ok(core::PyConfig { inner: config })
 }
 
 #[pyfunction]
-fn detect_hardware() -> PyResult<String> {
-    let hw = alp_core::hardware::detect_hardware();
+fn detect_hardware(py: Python<'_>) -> PyResult<String> {
+    let hw = py.detach(alp_core::hardware::detect_hardware);
     Ok(serde_json::to_string(&hw).unwrap_or_default())
 }
 
@@ -81,7 +82,6 @@ fn alp_rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
     // --- Agents ---
     m.add_class::<agents::PySimpleAgent>()?;
-    m.add_class::<agents::PyOrchestratorAgent>()?;
     m.add_class::<agents::PyNativeReActAgent>()?;
     m.add_class::<agents::PyNativeOpenHandsAgent>()?;
     m.add_class::<agents::PyMonitorOperativeAgent>()?;

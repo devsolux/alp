@@ -8,7 +8,9 @@ import httpx
 import pytest
 import respx
 
+from alp.security.ssrf import _check_ssrf_python
 from alp.tools.http_request import HttpRequestTool
+from tests.security.ssrf_fakes import FakeNetwork, RebindingResolver, http_response
 
 
 class TestHttpRequestTool:
@@ -242,8 +244,8 @@ class TestHttpRequestTool:
         assert result.success is True
 
     @respx.mock
-    def test_response_truncation(self):
-        """Response larger than 1 MB should be truncated."""
+    def test_response_over_1_mb_is_an_error(self):
+        """A body over the cap is refused with a clear error, not truncated."""
         large_body = "x" * 2_000_000  # 2 MB
         respx.get("https://api.example.com/large").mock(
             return_value=httpx.Response(200, text=large_body)
@@ -251,13 +253,49 @@ class TestHttpRequestTool:
         tool = HttpRequestTool()
         with patch("alp.tools.http_request.check_ssrf", return_value=None):
             result = tool.execute(url="https://api.example.com/large")
-        assert result.success is True
-        assert "[Response truncated at 1 MB]" in result.content
-        assert result.metadata["truncated"] is True
+        assert result.success is False
+        assert result.content == (
+            "Response body is larger than 1 MB; ALP stopped reading it."
+        )
+        assert result.metadata["status_code"] == 200
+        assert result.metadata["max_bytes"] == 1_048_576
+
+    @respx.mock
+    def test_streamed_body_is_not_read_past_the_cap(self):
+        """A body without Content-Length stops at the cap (security regression)."""
+        produced: list[int] = []
+
+        def endless():
+            while True:
+                produced.append(1)
+                yield b"x" * 65_536
+
+        respx.get("https://api.example.com/endless").mock(
+            return_value=httpx.Response(200, content=endless())
+        )
+        tool = HttpRequestTool()
+        with patch("alp.tools.http_request.check_ssrf", return_value=None):
+            result = tool.execute(url="https://api.example.com/endless")
+        assert result.success is False
+        assert "larger than 1 MB" in result.content
+        assert len(produced) == 17
+
+    @respx.mock
+    def test_body_is_decoded_with_its_charset(self):
+        respx.get("https://api.example.com/latin").mock(
+            return_value=httpx.Response(
+                200,
+                content="café".encode("latin-1"),
+                headers={"content-type": "text/plain; charset=latin-1"},
+            )
+        )
+        with patch("alp.tools.http_request.check_ssrf", return_value=None):
+            result = HttpRequestTool().execute(url="https://api.example.com/latin")
+        assert result.content == "café"
 
     @respx.mock
     def test_response_not_truncated_when_small(self):
-        """Response smaller than 1 MB should not be truncated."""
+        """Response smaller than 1 MB is returned whole."""
         small_body = "hello world"
         respx.get("https://api.example.com/small").mock(
             return_value=httpx.Response(200, text=small_body)
@@ -267,7 +305,6 @@ class TestHttpRequestTool:
             result = tool.execute(url="https://api.example.com/small")
         assert result.success is True
         assert result.content == "hello world"
-        assert result.metadata["truncated"] is False
 
     @respx.mock
     def test_metadata_includes_headers(self):
@@ -453,3 +490,93 @@ class TestSsrfGuardMatchesTheClient:
         assert result.success is True
         assert checked == ["http://93.184.216.34/a%20b?q=1%202"]
         assert [str(request.url) for request in sent] == checked
+
+
+class TestConnectTimeGuard:
+    """The connection goes to the address that was checked (security regression).
+
+    A DNS server can answer the guard's lookup with a public address and the
+    connect's lookup with loopback. The resolver stub answers differently on
+    the second lookup; the network fake records every connect, so nothing
+    leaves the machine.
+    """
+
+    PUBLIC = "93.184.216.34"
+
+    def test_rebinding_after_the_check_is_blocked(self, monkeypatch):
+        resolver = RebindingResolver(self.PUBLIC, "127.0.0.1").install(monkeypatch)
+        network = FakeNetwork(monkeypatch)
+        monkeypatch.setattr("alp.tools.http_request.check_ssrf", _check_ssrf_python)
+
+        result = HttpRequestTool().execute(
+            url="http://rebind.example:8000/v1/approvals/pending"
+        )
+
+        assert result.success is False
+        assert result.content == (
+            "SSRF protection blocked request: "
+            "rebind.example resolves to private IP: 127.0.0.1"
+        )
+        assert resolver.lookups == ["rebind.example", "rebind.example"]
+        assert network.connects == []
+
+    def test_request_connects_to_the_checked_address(self, monkeypatch):
+        RebindingResolver(self.PUBLIC, "127.0.0.1").install(monkeypatch)
+        network = FakeNetwork(monkeypatch)
+        monkeypatch.setattr("alp.tools.http_request.check_ssrf", lambda url: None)
+
+        result = HttpRequestTool().execute(url="https://api.example.com/data")
+
+        assert result.success is True
+        assert network.connects == [(self.PUBLIC, 443)]
+        assert network.server_names == ["api.example.com"]
+
+    def test_redirect_hop_that_rebinds_is_blocked(self, monkeypatch):
+        """Each hop is checked and then pinned on its own connection."""
+
+        def resolve(host, port, *args, **kwargs):
+            if host == "start.example":
+                return [(2, 1, 6, "", (self.PUBLIC, port))]
+            return hop(host, port)
+
+        hop = RebindingResolver("93.184.216.35", "169.254.169.254")
+        monkeypatch.setattr("socket.getaddrinfo", resolve)
+        network = FakeNetwork(
+            monkeypatch,
+            lambda address, port: http_response(
+                302, b"", {"Location": "http://hop.example/latest/meta-data/"}
+            ),
+        )
+        monkeypatch.setattr("alp.tools.http_request.check_ssrf", _check_ssrf_python)
+
+        result = HttpRequestTool().execute(url="http://start.example/")
+
+        assert result.success is False
+        assert result.content == (
+            "SSRF protection blocked request: "
+            "hop.example resolves to private IP: 169.254.169.254"
+        )
+        assert hop.lookups == ["hop.example", "hop.example"]
+        assert network.connects == [(self.PUBLIC, 80)]
+
+    @pytest.mark.parametrize("variable", ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"])
+    def test_proxy_variables_do_not_route_around_the_guard(self, monkeypatch, variable):
+        monkeypatch.setenv(variable, "http://127.0.0.1:3128")
+        monkeypatch.setenv(variable.lower(), "http://127.0.0.1:3128")
+        RebindingResolver(self.PUBLIC).install(monkeypatch)
+        network = FakeNetwork(monkeypatch)
+        monkeypatch.setattr("alp.tools.http_request.check_ssrf", lambda url: None)
+
+        assert HttpRequestTool().execute(url="http://public.example/").success
+        assert HttpRequestTool().execute(url="https://public.example/").success
+        assert network.connects == [(self.PUBLIC, 80), (self.PUBLIC, 443)]
+
+    def test_guard_blocks_even_when_the_url_check_is_skipped(self, monkeypatch):
+        network = FakeNetwork(monkeypatch)
+        monkeypatch.setattr("alp.tools.http_request.check_ssrf", lambda url: None)
+
+        result = HttpRequestTool().execute(url="http://127.0.0.1:8000/")
+
+        assert result.success is False
+        assert "SSRF protection blocked request" in result.content
+        assert network.connects == []

@@ -98,31 +98,30 @@ pub struct PyAuditLogger {
 impl PyAuditLogger {
     #[new]
     #[pyo3(signature = (path=None))]
-    fn new(path: Option<&str>) -> PyResult<Self> {
+    fn new(py: Python<'_>, path: Option<&str>) -> PyResult<Self> {
         let db_path = match path {
             Some(p) => std::path::PathBuf::from(p),
             None => std::path::PathBuf::from(":memory:"),
         };
-        let inner = alp_security::AuditLogger::new(&db_path)
+        let inner = py
+            .detach(|| alp_security::AuditLogger::new(&db_path))
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
         Ok(Self {
             inner: parking_lot::Mutex::new(inner),
         })
     }
 
-    fn count(&self) -> i64 {
-        self.inner.lock().count()
+    fn count(&self, py: Python<'_>) -> i64 {
+        py.detach(|| self.inner.lock().count())
     }
 
-    fn verify_chain(&self) -> PyResult<(bool, Option<i64>)> {
-        self.inner
-            .lock()
-            .verify_chain()
+    fn verify_chain(&self, py: Python<'_>) -> PyResult<(bool, Option<i64>)> {
+        py.detach(|| self.inner.lock().verify_chain())
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))
     }
 
-    fn tail_hash(&self) -> String {
-        self.inner.lock().tail_hash()
+    fn tail_hash(&self, py: Python<'_>) -> String {
+        py.detach(|| self.inner.lock().tail_hash())
     }
 }
 

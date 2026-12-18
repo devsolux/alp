@@ -91,8 +91,15 @@ def managed_tool_name(server_id: str, upstream: str) -> str:
     return name
 
 
-def build_transport(spec: ServerSpec, secrets: ServerSecrets) -> Any:
-    """Create the client transport for *spec* (connects/spawns immediately)."""
+def build_transport(
+    spec: ServerSpec, secrets: ServerSecrets, *, policy: McpPolicy | None = None
+) -> Any:
+    """Create the client transport for *spec* (connects/spawns immediately).
+
+    *policy* is the deployment policy for a managed server; it picks the
+    HTTP transport (see :meth:`McpPolicy.http_transport`). Config servers are
+    operator configuration and pass ``None``.
+    """
     from alp.mcp.transport import StdioTransport, StreamableHTTPTransport
 
     if spec.transport == "stdio":
@@ -105,6 +112,7 @@ def build_transport(spec: ServerSpec, secrets: ServerSecrets) -> Any:
     return StreamableHTTPTransport(
         join_url_query(spec.url, secrets.query),
         token=secrets.token if spec.auth == "bearer" else None,
+        http_transport=policy.http_transport(spec.url) if policy else None,
     )
 
 
@@ -452,8 +460,13 @@ class McpRuntime:
         revision: int,
         *,
         still_current: Any,
+        policy: McpPolicy | None = None,
     ) -> _Connection:
-        """Connect, discover and list tools; publish only if still current."""
+        """Connect, discover and list tools; publish only if still current.
+
+        *policy* is passed for managed servers only (see
+        :func:`build_transport`).
+        """
         self._set_status(
             key,
             ServerStatus(
@@ -465,7 +478,7 @@ class McpRuntime:
         )
         client: MCPClient | None = None
         try:
-            client = MCPClient(build_transport(spec, secrets))
+            client = MCPClient(build_transport(spec, secrets, policy=policy))
             with self._state_lock:
                 self._connecting[key] = client
             client.discover()
@@ -641,6 +654,7 @@ class McpRuntime:
         *,
         still_current: Any,
         force: bool = False,
+        policy: McpPolicy | None = None,
     ) -> _Connection:
         if self._closed:
             raise MCPTransportError("closed", "MCP runtime is shut down")
@@ -676,6 +690,7 @@ class McpRuntime:
                 secrets_loader(),
                 revision,
                 still_current=still_current,
+                policy=policy,
             )
 
     def _ensure_managed(
@@ -701,6 +716,7 @@ class McpRuntime:
             revision,
             still_current=still_current,
             force=force,
+            policy=self._policy,
         )
 
     def _ensure_config(self, key: str, *, force: bool = False) -> _Connection:
@@ -1101,7 +1117,11 @@ class McpRuntime:
         try:
             if enforce_policy:
                 self._policy.check_spec(spec)
-            client = MCPClient(build_transport(spec, secrets))
+            client = MCPClient(
+                build_transport(
+                    spec, secrets, policy=self._policy if enforce_policy else None
+                )
+            )
             client.discover(timeout=min(timeout, DISCOVERY_TIMEOUT))
             capabilities = client.capabilities
             tools = (

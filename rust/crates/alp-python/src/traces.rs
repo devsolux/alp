@@ -12,20 +12,20 @@ pub struct PyTraceStore {
 impl PyTraceStore {
     #[new]
     #[pyo3(signature = (path=None))]
-    fn new(path: Option<&str>) -> PyResult<Self> {
-        let inner = match path {
-            Some(p) => alp_traces::TraceStore::new(std::path::Path::new(p)),
-            None => alp_traces::TraceStore::in_memory(),
-        }
-        .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
+    fn new(py: Python<'_>, path: Option<&str>) -> PyResult<Self> {
+        let inner = py
+            .detach(|| match path {
+                Some(p) => alp_traces::TraceStore::new(std::path::Path::new(p)),
+                None => alp_traces::TraceStore::in_memory(),
+            })
+            .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
         Ok(Self {
             inner: Arc::new(inner),
         })
     }
 
-    fn count(&self) -> PyResult<usize> {
-        self.inner
-            .count()
+    fn count(&self, py: Python<'_>) -> PyResult<usize> {
+        py.detach(|| self.inner.count())
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))
     }
 }
@@ -66,26 +66,23 @@ impl PyTraceAnalyzer {
         }
     }
 
-    fn stats(&self) -> PyResult<String> {
-        let analyzer = alp_traces::TraceAnalyzer::new(&self.store);
-        let stats = analyzer
-            .overall_stats()
+    fn stats(&self, py: Python<'_>) -> PyResult<String> {
+        let stats = py
+            .detach(|| alp_traces::TraceAnalyzer::new(&self.store).overall_stats())
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
         Ok(serde_json::to_string(&stats).unwrap_or_default())
     }
 
-    fn stats_by_agent(&self) -> PyResult<String> {
-        let analyzer = alp_traces::TraceAnalyzer::new(&self.store);
-        let stats = analyzer
-            .stats_by_agent()
+    fn stats_by_agent(&self, py: Python<'_>) -> PyResult<String> {
+        let stats = py
+            .detach(|| alp_traces::TraceAnalyzer::new(&self.store).stats_by_agent())
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
         Ok(serde_json::to_string(&stats).unwrap_or_default())
     }
 
-    fn stats_by_model(&self) -> PyResult<String> {
-        let analyzer = alp_traces::TraceAnalyzer::new(&self.store);
-        let stats = analyzer
-            .stats_by_model()
+    fn stats_by_model(&self, py: Python<'_>) -> PyResult<String> {
+        let stats = py
+            .detach(|| alp_traces::TraceAnalyzer::new(&self.store).stats_by_model())
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
         Ok(serde_json::to_string(&stats).unwrap_or_default())
     }

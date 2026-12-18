@@ -48,6 +48,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `alp.tools.catalog.builtin_tools()`.
 - **A tool that raises now reports `status: "error"`** in its `ToolResult` metadata, so
   callers can tell an internal failure from ALP's own refusals.
+- **Breaking (`alp_rust`): `alp_rust.McpServer` speaks only MCP 2026-07-28**, like the
+  Python server. It used to answer `initialize` with 2025-11-25. It now serves
+  `server/discover`, `tools/list` and `tools/call`, and only for requests whose `_meta`
+  carries revision 2026-07-28 and the client's capabilities. `initialize` and every other
+  revision get an UnsupportedProtocolVersion error (`-32022`) that names 2026-07-28, and
+  `ping` gets `Method not found`; there is no fallback. Results carry `resultType`, `ttlMs`,
+  `cacheScope` and ALP's identity in `_meta`. `tools/list` returns MCP tool entries (`name`,
+  `description`, `inputSchema`) instead of OpenAI function specs. Tool calls go through the
+  executor's capability policy as agent `mcp`, and an internal tool failure returns a fixed
+  message instead of its error text. `handle_json()` releases the GIL and returns `None` for
+  a notification or a response. **Upgrade:** send 2026-07-28 requests with `_meta` (see
+  `alp.mcp.protocol`), call `server/discover` instead of `initialize`, and handle a `None`
+  reply.
 - **Dependencies refreshed to their current releases.** All three lockfiles (`uv.lock`, the
   Cargo lockfiles and `frontend/package-lock.json`) were regenerated. Python floors follow the
   new lock, including croniter 8, openai 3.73, anthropic 2.22, google-genai 3.11 and uvicorn
@@ -101,6 +114,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `MCPClient.notify()`, `on_tools_changed`, `consume_tools_changed()` and the transports'
   `send_notification()` / `set_protocol_version()`. The `session_expired` error code is
   gone from the API and the UI.
+- **`alp_rust.OrchestratorAgent` and the Rust `alp_agents::OrchestratorAgent`.** The Rust
+  version answered in a single turn and ignored its tools and `max_turns`, and nothing in
+  ALP used it. The `orchestrator` agent, `alp.agents.orchestrator.OrchestratorAgent`, is
+  unchanged. **Upgrade:** use `alp.agents.orchestrator.OrchestratorAgent`.
 
 ### Fixed
 
@@ -149,6 +166,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   exceptions** instead of crashing the process on an unopenable database, a SQLite failure,
   a channel link to a missing session or a capacity of 0. `SessionStore.link_channel` raises
   `KeyError` for an unknown session.
+- **`alp_rust`'s database-backed classes no longer stall other Python threads.**
+  `SessionStore`, `SchedulerStore`, `OptimizationStore`, `AuditLogger`, `TelemetryStore`,
+  `TraceStore`, `TraceAnalyzer` and the file-backed `FAISSMemory`, `ColBERTMemory` and
+  `KnowledgeGraphMemory` held the GIL while they waited on SQLite, so one slow or locked
+  database blocked every other Python thread, such as the API server's workers. They now
+  release it, as `SQLiteMemory` already did, and so do `detect_hardware()` and
+  `load_config()`. `SessionStore` and `SchedulerStore` can also be shared between threads:
+  a call from any thread but the one that created the store raised `PanicException`.
 - **`alp_rust.WorkflowGraph.validate()` and `WorkflowBuilder.build()` no longer overflow the
   stack** on long chains, and large graphs sort in linear time.
 - **`alp_rust.GuardrailsEngine` and `alp_rust.InstrumentedEngine` use their `host`
@@ -186,6 +211,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   info, a backslash, `@` or whitespace in the host part and control characters. They also
   block a host that does not resolve, unless `ALP_SSRF_FAIL_OPEN=1` is set.
   **Upgrade:** send credentials as headers instead of in the URL.
+- **Outbound requests connect to the address the guard checked.** The URL check and the
+  HTTP client each resolved the host, so a DNS server could answer the check with a public
+  address and the connection with `127.0.0.1` or a cloud-metadata address (DNS rebinding).
+  `http_request` (Python and Rust), the page fetch in `web_search` and remote MCP servers in
+  `restricted` mode now check the addresses they connect to and connect only to those. They
+  also ignore `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY`, because a proxy would resolve and
+  connect where no check can see. Response bodies are read up to a limit: over 1 MB is an
+  error for `http_request` (it used to be cut at 1 MB), and a result page over 5 MB is not
+  read by `web_search`. **Upgrade:** on a network that reaches the internet only through a
+  proxy, these requests no longer get out. Add a host you trust to `[tools.mcp]
+  allowed_hosts` for MCP servers; `http_request` and page fetches have no proxy option.
 - **Git tools no longer run programs from a repository's config.** `git_status`, `git_diff`
   and `git_log` now need approval. Every git call turns off fsmonitor, hooks (`git_commit`
   runs none), external diff and textconv drivers, the pager, signature display,
