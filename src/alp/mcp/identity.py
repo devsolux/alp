@@ -10,7 +10,7 @@ The values come from the project metadata (``pyproject.toml``, ``mkdocs.yml``
 and the installed version), mapped deterministically. The root
 ``server.json`` registry descriptor repeats the same name, description,
 website and icon; ``tests/mcp/test_identity.py`` keeps the two in step.
-Author (DevSolux), repository and license (Apache-2.0) have no field in
+Author (DevSolux), repository and license (MIT) have no field in
 ``Implementation`` and are not invented here.
 """
 

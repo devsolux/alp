@@ -65,7 +65,7 @@ FACTS = [
         "layers: model weights, LM prompts, agentic logic, inference engine."
     ),
     (
-        "ALP is open source under Apache 2.0, because the tools for studying and "
+        "ALP is open source under the MIT License, because the tools for studying and "
         "building local-first AI should be available to everyone."
     ),
     (

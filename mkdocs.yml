@@ -22,7 +22,7 @@ validation:
   unrecognized_links: warn
   anchors: warn
 
-copyright: Copyright &copy; 2026 DevSolux
+copyright: Copyright (c) DevSolux (www.devsolux.com)
 
 theme:
   name: material

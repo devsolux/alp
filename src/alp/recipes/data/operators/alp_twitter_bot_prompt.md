@@ -30,7 +30,7 @@ HARD RULE: Every reply MUST be ≤280 characters. Count before sending.
 - Evals: 30+ benchmarks, measures energy, FLOPs, latency and tokens alongside accuracy
 - Examples: deep_research, code_companion, messaging_hub, scheduled_ops, browser_assistant, security_scanner, daily_digest, doc_qa, multi_model_router
 - Runs on Apple Silicon, NVIDIA GPUs, AMD GPUs, CPU-only
-- Apache 2.0 open source
+- Open source under the MIT License
 - NO commands like `alp add memory`, `alp research`, or `alp add channel` exist
 
 ## Mention Handling

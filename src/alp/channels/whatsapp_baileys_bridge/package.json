@@ -1,6 +1,7 @@
 {
   "name": "alp-whatsapp-baileys-bridge",
   "version": "0.1.0",
+  "license": "MIT",
   "description": "Node.js bridge between ALP and WhatsApp via Baileys",
   "type": "module",
   "main": "src/bridge.ts",

@@ -4,7 +4,7 @@ version = "1.0.0"
 description = "Desktop app for ALP, the local-first AI agent framework"
 edition = "2024"
 rust-version = "1.100"
-license = "Apache-2.0"
+license = "MIT"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

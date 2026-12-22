@@ -52,8 +52,8 @@ Confirm each one before acting on it.
 - **Size:** `lib.rs` is over 4,000 lines. When you touch an area, consider extracting it into
   a module, such as `commands/keys.rs` or `commands/ollama.rs`. Extract in a separate,
   behavior-preserving change.
-- **License:** `Cargo.toml` says `MIT` while the project is Apache-2.0. Raise it with the
-  maintainer; do not change it silently.
+- **License:** MIT, matching the workspace root, `frontend/package.json` and the bundled
+  `LICENSE` file. Keep all of them in step.
 
 ## Rules
 

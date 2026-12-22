@@ -27,6 +27,7 @@ version = "1.0.0"
 edition = "2024"
 # Keep this aligned with rust-toolchain.toml (1.100.1).
 rust-version = "1.100"
+license = "MIT"
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }

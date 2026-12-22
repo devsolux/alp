@@ -205,7 +205,8 @@ ALP is built around five composable layers. Each has a clean interface and can b
 ## Project
 
 ALP is developed in the open at [github.com/devsolux/alp](https://github.com/devsolux/alp)
-under the Apache 2.0 license. The current release is **1.0.0**.
+under the [MIT License](https://github.com/devsolux/alp/blob/main/LICENSE). The current
+release is **1.0.0**.
 
 - [Changelog](https://github.com/devsolux/alp/blob/main/CHANGELOG.md)
 - [Issues](https://github.com/devsolux/alp/issues)

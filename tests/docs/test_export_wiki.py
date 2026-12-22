@@ -41,7 +41,7 @@ def test_exports_wiki_navigation_and_portable_markdown(tmp_path):
     (assets / "app-dark.png").write_bytes(b"dark image")
     (assets / "chat-light.png").write_bytes(b"chat light image")
     (assets / "chat-dark.png").write_bytes(b"chat dark image")
-    (tmp_path / "LICENSE").write_text("Apache-2.0\n", encoding="utf-8")
+    (tmp_path / "LICENSE").write_text("MIT License\n", encoding="utf-8")
     _repository_pages(
         tmp_path,
         readme="""\

@@ -2,6 +2,7 @@
   "name": "alp-chat",
   "private": true,
   "version": "1.0.0",
+  "license": "MIT",
   "type": "module",
   "packageManager": "npm@11.21.3",
   "engines": {

@@ -22,6 +22,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The project is now licensed under the MIT License.** `LICENSE`, the Python, Rust, npm
+  and Tauri package metadata, and the documentation now identify MIT, and the desktop
+  bundle includes the root license file. **Upgrade:** replace any copy of the previous
+  Apache-2.0 license notice with the MIT text; no code changes are required.
 - **Breaking: ALP speaks only MCP 2026-07-28, as a client and as a server.** ALP no longer
   negotiates 2025-11-25, 2025-06-18, 2025-03-26 or 2024-11-05: there is no `initialize`
   handshake, no `ping`, no MCP session and no list-changed notice. Every request carries

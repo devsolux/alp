@@ -16,7 +16,7 @@ latency and tokens next to accuracy, and a learning loop that improves from your
 ![Python 3.13 | 3.14](https://img.shields.io/badge/python-3.13%20%7C%203.14-blue)
 ![Rust 1.100](https://img.shields.io/badge/rust-1.100-orange)
 ![Node.js 24+](https://img.shields.io/badge/node.js-24%2B-green)
-![License Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-green)
+[![License MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/chat-dark.png">
@@ -303,4 +303,4 @@ public issue.
 
 ## License
 
-[Apache 2.0](LICENSE)
+[MIT License](LICENSE)
