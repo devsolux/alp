@@ -80,7 +80,7 @@ Set `persona_name` under `[memory_files]` to make a named persona the default. `
 
 ### Editing them
 
-`SOUL.md`, `MEMORY.md`, and `USER.md` are plain Markdown -- open them in any editor. `MEMORY.md` and `USER.md` can also be updated by the agent itself through the `memory_manage` and `user_profile_manage` tools when those are enabled, so the agent can record a new fact mid-conversation. These tools always target the default `MEMORY.md` and `USER.md` (under `~/.alp/`), never a named persona's copies -- edit those by hand.
+`SOUL.md`, `MEMORY.md`, and `USER.md` are plain Markdown -- open them in any editor. `MEMORY.md` and `USER.md` can also be updated by the agent itself through the `memory_manage` and `user_profile_manage` tools when those are enabled, so the agent can record a new fact mid-conversation. To change or remove a fact, the agent passes the whole entry as the file shows it; part of an entry changes nothing. These tools always target the default `MEMORY.md` and `USER.md` (under `~/.alp/`), never a named persona's copies -- edit those by hand.
 
 ---
 
@@ -214,8 +214,8 @@ Models may also return one complete JSON object, optionally inside a JSON code f
 
 1. Builds a system prompt with enriched tool descriptions (names, parameter schemas, categories) via `build_tool_descriptions()`. Parsing is case-insensitive.
 2. Generates a response and parses the ReAct-structured output.
-3. If a `Final Answer:` is found, returns it.
-4. If an `Action:` is found, executes the tool and feeds the result back as an `Observation:`.
+3. If an `Action:` is found, executes the tool and feeds the result back as an `Observation:`. Whatever the model wrote after the action, such as an observation or an answer of its own, is dropped.
+4. If a `Final Answer:` is found with no action before it, returns it.
 5. Loops until a final answer is produced or `max_turns` is exceeded.
 
 **Constructor parameters:**
@@ -513,11 +513,11 @@ The `OperativeAgent` is a persistent, scheduled autonomous agent with built-in s
 **How it works:**
 
 1. **Session loading** -- restores conversation history from previous ticks via the session store.
-2. **State recall** -- retrieves previous state JSON from the memory backend.
+2. **State recall** -- retrieves the previous state from the memory backend.
 3. **System prompt injection** -- injects the operator's protocol instructions.
 4. **Tool loop** -- standard function-calling loop (same as OrchestratorAgent).
 5. **Session save** -- persists the tick's prompt and response to the session store.
-6. **State persistence** -- auto-persists state if the agent did not explicitly store it via the `memory_store` tool.
+6. **State persistence** -- saves the start of the answer as the state, in place of the last one. An agent that stores its own state with the `memory_store` tool, under the source `operator:<operator_id>:state`, keeps that one instead.
 
 **Constructor parameters:**
 
@@ -557,13 +557,18 @@ result = agent.run("Generate today's report")
 alp ask --agent operative "Check system status"
 ```
 
-### Managed-agent budgets
+### Managed-agent settings and budgets
 
-For agents created through `AgentManager`, budget settings belong in the
-individual agent's `config` dictionary:
+For agents created through `AgentManager`, these settings belong in the
+individual agent's `config` dictionary. They apply to its scheduled and manual
+ticks and, except for the strategies, to its chat. A setting that is left out
+keeps its default:
 
 | Setting | Meaning |
 |---------|---------|
+| `temperature`, `max_turns` | Sampling temperature and tool-calling turns of one run |
+| `top_p`, `top_k`, `min_p`, `repetition_penalty`, `frequency_penalty`, `presence_penalty`, `stop` | Sampler settings, sent to the engine only when set |
+| `memory_extraction`, `observation_compression`, `retrieval_strategy`, `task_decomposition` | Strategies of a [`monitor_operative`](#monitoroperativeagent) agent. An unknown value is reported in the log and the default is used |
 | `max_tokens` | Generation limit for one response |
 | `max_total_tokens` | Cumulative token budget across ticks; `0` or omitted means unlimited |
 
@@ -572,6 +577,21 @@ response limit separate from the agent's lifetime token budget. The budget is
 checked after each tick. Once the agent's cumulative tokens exceed
 `max_total_tokens`, it enters `budget_exceeded` and the scheduler stops running
 it. Budgets count tokens only; ALP never estimates prices.
+
+### Scheduled ticks
+
+Up to four scheduled agents run at the same time, and one agent never runs twice
+at once. When more are due, the one that has waited longest goes next.
+
+A message for an agent is marked as delivered when the tick that read it
+succeeds. After a failed tick it is still pending, and the next tick reads it
+again.
+
+`timeout_seconds` in an agent's `config` is how long a running tick may go
+without a tool call or a model call before it counts as stalled. Set it above
+the longest answer you expect from the model. A stalled agent is released and
+runs again at its next scheduled time, up to `max_stall_retries` times (5 by
+default).
 
 ---
 
@@ -595,7 +615,7 @@ The `MonitorOperativeAgent` is a long-horizon agent with four configurable strat
 3. Loads session history from previous ticks.
 4. Runs a function-calling tool loop, applying the configured strategies:
     - **Observation compression**: Long tool outputs are summarized (via LLM) or truncated before being added to the message context.
-    - **Memory extraction**: After each tool call, findings are extracted and stored according to the memory strategy (causal relationships, scratchpad notes, or structured JSON).
+    - **Memory extraction**: After each successful tool call, findings are stored in the memory backend according to the memory strategy: causal relationships as sentences ("X causes Y", one model call per long result), scratchpad notes, or structured JSON.
 5. Saves the session and auto-persists state.
 
 **Constructor parameters:**
@@ -778,9 +798,10 @@ the plan in step 1 doesn't. Without it the **Agents** page says so and links to
 Config edits are merges: only the fields you name change, `null` clears a field that can
 be cleared, and an unknown field is refused with `422` `unknown_config_field`.
 
-The sampler settings `top_p` and `min_p` (0 to 1), `top_k`, `repetition_penalty`, and
-`frequency_penalty` and `presence_penalty` (-2 to 2) are sent to the engine only when set,
-so leave them out for engines that don't support them.
+The sampler settings `top_p` and `min_p` (0 to 1), `top_k`, `repetition_penalty`,
+`frequency_penalty` and `presence_penalty` (-2 to 2), and `stop` (a list of texts that end
+an answer) are sent to the engine only when set, so leave them out for engines that don't
+support them.
 
 ```bash
 alp agents create --name research-tracker --connector notion --mcp <server id> \

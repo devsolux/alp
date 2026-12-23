@@ -236,6 +236,10 @@ def chat(
     security = setup_security(config, engine, bus)
     engine = security.engine
 
+    from alp.engine import configured_sampling
+
+    sampling = configured_sampling(config.intelligence)
+
     # Resolve agent (optional)
     agent = None
     mcp_clients: list = []
@@ -312,6 +316,7 @@ def chat(
                     )
 
                 agent = agent_cls(engine, model, **kwargs)
+                agent._sampler_params = sampling
                 from alp.security.runtime import wire_agent_security
 
                 wire_agent_security(
@@ -538,7 +543,9 @@ def chat(
                 result = engine.generate(
                     generation_history,
                     model=model,
-                    **engine_kwargs,
+                    temperature=config.intelligence.temperature,
+                    max_tokens=config.intelligence.max_tokens,
+                    **{**sampling, **engine_kwargs},
                 )
                 content = (
                     result.get("content", "")

@@ -22,6 +22,7 @@ def test_delayed_sync_finishes_before_database_paths_are_restored(
     from alp.connectors.store import KnowledgeStore
     from alp.core import config
     from alp.server import connectors_router
+    from alp.server.operator import OPERATOR_HEADER, OperatorAuthority
     from tests.server.conftest import _finish_connector_syncs, _isolate_connector_dbs
 
     baseline = tmp_path / "restored-home"
@@ -88,7 +89,10 @@ def test_delayed_sync_finishes_before_database_paths_are_restored(
             (vault / "fixture.md").write_text("Fixture content must stay isolated.")
             app = FastAPI()
             app.include_router(connectors_router.create_connectors_router())
-            client = TestClient(app)
+            authority = OperatorAuthority(bootstrap="c" * 40, local=True)
+            app.state.operator_authority = authority
+            session, _ = authority.exchange("c" * 40)
+            client = TestClient(app, headers={OPERATOR_HEADER: session})
             response = client.post(
                 "/v1/connectors/obsidian/connect", json={"path": str(vault)}
             )

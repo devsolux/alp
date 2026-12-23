@@ -5,10 +5,12 @@
 
 use crate::loop_guard::LoopGuard;
 use crate::traits::ALPAgent;
-use crate::utils::{context_history, execute_tool, run_error, strip_think_tags};
+use crate::utils::{
+    context_history, execute_step, keep_only_step, parse_final_answer, parse_step, run_error,
+    strip_think_tags,
+};
 use alp_core::{ALPError, AgentContext, AgentResult};
 use alp_tools::executor::ToolExecutor;
-use regex::Regex;
 use rig_agent::{Agent, AgentBuilder};
 use rig_core::DynModel;
 use rig_core::operation::Completion;
@@ -53,32 +55,6 @@ impl NativeReActAgent {
             max_turns,
         }
     }
-
-    fn parse_action(text: &str) -> Option<(String, String)> {
-        let action_re = Regex::new(r"(?m)^Action:\s*(.+)$").unwrap();
-        let input_re = Regex::new(r"(?m)^Action Input:\s*(.+)$").unwrap();
-
-        let action = action_re
-            .captures(text)?
-            .get(1)?
-            .as_str()
-            .trim()
-            .to_string();
-        let input = input_re
-            .captures(text)
-            .and_then(|c| c.get(1))
-            .map(|m| m.as_str().trim().to_string())
-            .unwrap_or_else(|| "{}".to_string());
-
-        Some((action, input))
-    }
-
-    fn parse_final_answer(text: &str) -> Option<String> {
-        let re = Regex::new(r"(?m)^Final Answer:\s*(.+)").unwrap();
-        re.captures(text)
-            .and_then(|c| c.get(1))
-            .map(|m| m.as_str().trim().to_string())
-    }
 }
 
 #[async_trait::async_trait]
@@ -112,7 +88,7 @@ impl ALPAgent for NativeReActAgent {
 
             let text = strip_think_tags(&response.output());
 
-            if let Some(answer) = Self::parse_final_answer(&text) {
+            if let Some(answer) = parse_final_answer(&text) {
                 return Ok(AgentResult {
                     content: answer,
                     tool_results: all_tool_results,
@@ -121,8 +97,8 @@ impl ALPAgent for NativeReActAgent {
                 });
             }
 
-            if let Some((action, action_input)) = Self::parse_action(&text) {
-                if let Some(loop_msg) = guard.check(&action, &action_input) {
+            if let Some(step) = parse_step(&text) {
+                if let Some(loop_msg) = guard.check(&step.action, &step.input) {
                     return Ok(AgentResult {
                         content: format!("Agent stopped: {loop_msg}"),
                         tool_results: all_tool_results,
@@ -131,11 +107,10 @@ impl ALPAgent for NativeReActAgent {
                     });
                 }
 
-                let params: serde_json::Value =
-                    serde_json::from_str(&action_input).unwrap_or(serde_json::json!({}));
+                keep_only_step(&mut history, &step);
 
                 let tool_result =
-                    execute_tool(&self.executor, &action, &params, "native_react").await;
+                    execute_step(&self.executor, &step.action, &step.input, "native_react").await;
 
                 current_input = format!("Observation: {}", tool_result.content);
 
@@ -276,15 +251,91 @@ mod tests {
     #[test]
     fn test_parse_action() {
         let text = "Thought: I need to calculate\nAction: calculator\nAction Input: {\"expression\": \"2+2\"}";
-        let (action, input) = NativeReActAgent::parse_action(text).unwrap();
-        assert_eq!(action, "calculator");
-        assert!(input.contains("2+2"));
+        let step = parse_step(text).unwrap();
+        assert_eq!(step.action, "calculator");
+        assert!(step.input.contains("2+2"));
     }
 
     #[test]
     fn test_parse_final_answer() {
         let text = "Thought: I know the answer\nFinal Answer: 42";
-        let answer = NativeReActAgent::parse_final_answer(text).unwrap();
+        let answer = parse_final_answer(text).unwrap();
         assert_eq!(answer, "42");
+    }
+
+    #[tokio::test]
+    async fn test_an_answer_made_up_before_the_tool_ran_is_not_final() {
+        // The model wrote the result of its own action and answered from it.
+        // That answer used to come back, and the tool never ran.
+        let step = "Action: calculator\nAction Input: {\"expression\": \"17*23\"}";
+        let reply = format!("<think>easy</think>{step}\nObservation: 400\nFinal Answer: 400");
+        let engine = ScriptedEngine::replying([reply.as_str(), "Final Answer: 391"]);
+        let agent = NativeReActAgent::new(engine.model(), calculator_executor(), 5, 0.7);
+
+        let result = agent.run("17*23?", None).await.unwrap();
+
+        assert_eq!(result.content, "391");
+        assert_eq!(result.tool_results.len(), 1);
+        assert_eq!(result.tool_results[0].content, "391");
+        // The next turn must not see the made-up result either.
+        assert_eq!(
+            transcript(&engine.calls()[1].messages[1..]),
+            [
+                pair("user", "17*23?"),
+                pair("assistant", step),
+                pair("user", "Observation: 391"),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn test_a_multi_line_action_input_reaches_the_tool() {
+        // Only its first line, `{`, used to be read, and the tool ran with
+        // empty arguments.
+        let engine = ScriptedEngine::replying([
+            "Thought: multiply\nAction: calculator\nAction Input: {\n  \"expression\": \"6*7\"\n}",
+            "Final Answer: 42",
+        ]);
+        let agent = NativeReActAgent::new(engine.model(), calculator_executor(), 5, 0.7);
+
+        let result = agent.run("6*7?", None).await.unwrap();
+
+        assert!(result.tool_results[0].success);
+        assert_eq!(result.tool_results[0].content, "42");
+    }
+
+    #[tokio::test]
+    async fn test_the_model_learns_that_its_arguments_are_invalid() {
+        // Such a call used to run the tool with empty arguments.
+        for input in ["{\"expression\": \"6*7\"", "[1]", "6*7"] {
+            let reply = format!("Action: calculator\nAction Input: {input}");
+            let engine = ScriptedEngine::replying([reply.as_str(), "Final Answer: 42"]);
+            let agent = NativeReActAgent::new(engine.model(), calculator_executor(), 5, 0.7);
+
+            let result = agent.run("6*7?", None).await.unwrap();
+
+            assert_eq!(result.content, "42");
+            assert!(!result.tool_results[0].success);
+            let calls = engine.calls();
+            let observation = &calls[1].messages.last().unwrap().content;
+            assert!(
+                observation.starts_with("Observation: Invalid arguments JSON: "),
+                "{input}: {observation}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_run_returns_every_line_of_the_final_answer() {
+        // Only the first line used to come back.
+        let engine = ScriptedEngine::replying([
+            "Thought: done\nFinal Answer: Here are the steps:\n1. first\n2. second\n",
+        ]);
+        let agent = NativeReActAgent::new(engine.model(), calculator_executor(), 5, 0.7);
+
+        let result = agent.run("How?", None).await.unwrap();
+
+        assert_eq!(result.content, "Here are the steps:\n1. first\n2. second");
+        assert_eq!(result.turns, 1);
     }
 }

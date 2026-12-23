@@ -206,6 +206,11 @@ class OrchestratorAgent(ToolUsingAgent):
 
         all_tool_results: list[ToolResult] = []
         turns = 0
+        total_usage: dict[str, int] = {
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "total_tokens": 0,
+        }
 
         for _turn in range(self._max_turns):
             turns += 1
@@ -214,6 +219,9 @@ class OrchestratorAgent(ToolUsingAgent):
                 messages = self._loop_guard.compress_context(messages)
 
             result = self._generate(messages)
+            usage = result.get("usage", {})
+            for k in total_usage:
+                total_usage[k] += usage.get(k, 0)
             content = result.get("content", "")
 
             parsed = self._parse_structured_response(content)
@@ -225,6 +233,10 @@ class OrchestratorAgent(ToolUsingAgent):
                     content=parsed["final_answer"],
                     tool_results=all_tool_results,
                     turns=turns,
+                    metadata={
+                        **total_usage,
+                        "finish_reason": result.get("finish_reason", ""),
+                    },
                 )
 
             # TOOL -> execute
@@ -277,10 +289,14 @@ class OrchestratorAgent(ToolUsingAgent):
                 content=content,
                 tool_results=all_tool_results,
                 turns=turns,
+                metadata={
+                    **total_usage,
+                    "finish_reason": result.get("finish_reason", ""),
+                },
             )
 
         # Max turns exceeded
-        return self._max_turns_result(all_tool_results, turns)
+        return self._max_turns_result(all_tool_results, turns, metadata=total_usage)
 
     def _normalize_structured_tool_input(
         self,
@@ -467,6 +483,7 @@ class OrchestratorAgent(ToolUsingAgent):
                         "prompt_tokens": total_prompt_tokens,
                         "completion_tokens": total_completion_tokens,
                         "total_tokens": total_prompt_tokens + total_completion_tokens,
+                        "finish_reason": result.get("finish_reason", ""),
                     },
                 )
 

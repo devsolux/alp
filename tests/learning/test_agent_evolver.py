@@ -234,3 +234,33 @@ class TestAgentConfigEvolver:
             evolver.rollback("my_agent", version=999)
 
         store.close()
+
+    def test_versions_are_numbers_not_text(self, tmp_path: Path) -> None:
+        """Version 10 comes after version 9, and agents do not share versions."""
+        store = TraceStore(tmp_path / "traces.db")
+        evolver = AgentConfigEvolver(store, config_dir=tmp_path / "configs")
+        for number in range(1, 13):
+            evolver.write_config("a", tools=[f"t{number}"])
+        for _ in range(3):
+            evolver.write_config("a.v1", tools=["other"])
+
+        versions = evolver.list_versions("a")
+        assert [v["version"] for v in versions] == list(range(1, 13))
+
+        evolver.rollback("a", 2)
+
+        config = tmp_path / "configs" / "a.toml"
+        assert tomllib.loads(config.read_text())["agent"]["tools"] == ["t2"]
+        store.close()
+
+    def test_multi_line_prompt_round_trips(self, tmp_path: Path) -> None:
+        store = TraceStore(tmp_path / "traces.db")
+        evolver = AgentConfigEvolver(store, config_dir=tmp_path / "configs")
+        prompt = 'First line\nsay "hi"\tC:\\temp \x07'
+
+        path = evolver.write_config("a", tools=['x"y'], system_prompt=prompt)
+
+        agent = tomllib.loads(path.read_text(encoding="utf-8"))["agent"]
+        assert agent["system_prompt"] == prompt
+        assert agent["tools"] == ['x"y']
+        store.close()

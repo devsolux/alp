@@ -7,7 +7,10 @@
 
 use crate::loop_guard::LoopGuard;
 use crate::traits::ALPAgent;
-use crate::utils::{context_history, execute_tool, prefix_within, run_error, strip_think_tags};
+use crate::utils::{
+    context_history, execute_step, execute_tool, find_action, prefix_within, run_error,
+    strip_think_tags,
+};
 use alp_core::{ALPError, AgentContext, AgentResult, ToolResult};
 use alp_tools::executor::ToolExecutor;
 use regex::Regex;
@@ -92,17 +95,12 @@ impl NativeOpenHandsAgent {
         }
     }
 
-    /// Parse `Action:` and `Action Input:` lines from model output.
+    /// Parse an `Action:` line and its `Action Input:` from model output. The
+    /// input ends at a blank line or with the text.
     fn parse_action(text: &str) -> Option<(String, String)> {
-        let action_re = Regex::new(r"(?mi)^Action:\s*(.+)$").unwrap();
-        let input_re = Regex::new(r"(?mi)^Action Input:\s*(.+?)(?:\n\n|\z)").unwrap();
+        let input_re = Regex::new(r"(?is)Action Input:\s*(.+?)(?:\n\n|\z)").unwrap();
 
-        let action = action_re
-            .captures(text)?
-            .get(1)?
-            .as_str()
-            .trim()
-            .to_string();
+        let action = find_action(text)?.0.to_string();
         let input = input_re
             .captures(text)
             .and_then(|c| c.get(1))
@@ -122,9 +120,11 @@ impl NativeOpenHandsAgent {
 
     /// Remove raw tool-call artifacts from final output text.
     fn strip_tool_call_text(text: &str) -> String {
-        // Remove Action: ... Action Input: ... blocks
+        // Remove Action: ... Action Input: ... blocks, where find_action() sees
+        // one; "Recommended action: restart it." is part of the answer.
         let action_re =
-            Regex::new(r"(?si)Action:\s*.+?(?:Action Input:\s*.+?)?(?:\n\n|\z)").unwrap();
+            Regex::new(r"(?sim)(?:^[ \t]*Action:|\bAction:[^\n]+\n\s*Action Input:).+?(?:\n\n|\z)")
+                .unwrap();
         let cleaned = action_re.replace_all(text, "");
         // Remove <tool_call>...</tool_name> XML blocks
         let xml_re = Regex::new(r"(?s)<tool_call>.*?</\w+>").unwrap();
@@ -211,11 +211,8 @@ impl ALPAgent for NativeOpenHandsAgent {
                     });
                 }
 
-                let params: serde_json::Value =
-                    serde_json::from_str(&action_input).unwrap_or(serde_json::json!({}));
-
                 let tool_result =
-                    execute_tool(&self.executor, &action, &params, "native_openhands").await;
+                    execute_step(&self.executor, &action, &action_input, "native_openhands").await;
 
                 let obs = Self::truncate_observation(&tool_result.content, 4000);
                 current_input = format!("Result: {obs}");
@@ -273,6 +270,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_a_multi_line_action_input_reaches_the_tool() {
+        // Such an input used to be dropped, and the tool ran without
+        // arguments. As in the Python agent, it ends at a blank line.
+        let call = "Action: calculator\nAction Input: {\n  \"expression\": \"6*7\"\n}";
+        for reply in [
+            call.to_string(),
+            format!("{call}\n\nThat gives the answer."),
+        ] {
+            let engine = ScriptedEngine::replying([reply.as_str(), "The answer is 42."]);
+            let agent = NativeOpenHandsAgent::new(engine.model(), calculator_executor(), 5, 0.7);
+
+            let result = agent.run("What is 6*7?", None).await.unwrap();
+
+            assert_eq!(result.content, "The answer is 42.");
+            assert_eq!(result.tool_results[0].content, "42", "{reply}");
+        }
+    }
+
+    #[tokio::test]
+    async fn test_the_model_learns_that_its_arguments_are_invalid() {
+        // Such a call used to run the tool with empty arguments.
+        for input in [
+            "{\"expression\": \"6*7\"",
+            "[1]",
+            "6*7",
+            "{\"expression\": \"6*7\"}\nObservation: 41",
+        ] {
+            let reply = format!("Action: calculator\nAction Input: {input}");
+            let engine = ScriptedEngine::replying([reply.as_str(), "The answer is 42."]);
+            let agent = NativeOpenHandsAgent::new(engine.model(), calculator_executor(), 5, 0.7);
+
+            let result = agent.run("What is 6*7?", None).await.unwrap();
+
+            assert_eq!(result.content, "The answer is 42.");
+            assert!(!result.tool_results[0].success);
+            let calls = engine.calls();
+            let observation = &calls[1].messages.last().unwrap().content;
+            assert!(
+                observation.starts_with("Result: Invalid arguments JSON: "),
+                "{input}: {observation}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn test_code_block_goes_to_code_interpreter() {
         let engine =
             ScriptedEngine::replying(["Let me compute.\n```python\nprint(6*7)\n```", "Done."]);
@@ -288,6 +330,19 @@ mod tests {
         let calls = engine.calls();
         let observation = &calls[1].messages.last().unwrap().content;
         assert!(observation.starts_with("Output:\n"));
+    }
+
+    #[tokio::test]
+    async fn test_a_sentence_about_an_action_is_the_answer() {
+        // It lost everything from "action:" on.
+        let answer = "Recommended action: restart the router.";
+        let engine = ScriptedEngine::replying([answer]);
+        let agent = NativeOpenHandsAgent::new(engine.model(), calculator_executor(), 5, 0.7);
+
+        let result = agent.run("What now?", None).await.unwrap();
+
+        assert_eq!(result.content, answer);
+        assert!(result.tool_results.is_empty());
     }
 
     #[test]

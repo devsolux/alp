@@ -2,11 +2,59 @@
 
 from __future__ import annotations
 
+import subprocess
 import sys
+import time
+from pathlib import Path
 
 import click
 from rich.console import Console
 from rich.table import Table
+
+# How long a background daemon may take to load the agent and start polling.
+_START_TIMEOUT_SECONDS = 60.0
+
+
+def _start_background_daemon(chat_identifier: str, log_path: Path) -> int:
+    """Start the iMessage daemon as its own process and return its PID.
+
+    The child runs this command in the foreground. Raises
+    :class:`click.ClickException` unless it is polling before the timeout.
+    """
+    from alp.channels.imessage_daemon import is_running
+
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(log_path, "ab") as log_file:
+        proc = subprocess.Popen(
+            [
+                sys.executable,
+                "-m",
+                "alp.cli",
+                "channels",
+                "imessage-start",
+                chat_identifier,
+                "--foreground",
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=log_file,
+            stderr=log_file,
+            start_new_session=True,
+        )
+    deadline = time.monotonic() + _START_TIMEOUT_SECONDS
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            raise click.ClickException(
+                f"The iMessage daemon stopped during startup "
+                f"(exit code {proc.returncode}). Log: {log_path}"
+            )
+        if is_running():
+            return proc.pid
+        time.sleep(0.2)
+    proc.terminate()
+    raise click.ClickException(
+        f"The iMessage daemon did not start within "
+        f"{_START_TIMEOUT_SECONDS:.0f} seconds. Log: {log_path}"
+    )
 
 
 @click.group("channels")
@@ -57,35 +105,31 @@ def imessage_start(
     CHAT_IDENTIFIER is the phone number or email to monitor.
     """
     from alp.channels.imessage_daemon import (
+        imessage_recipient,
         is_running,
         run_daemon,
     )
+    from alp.core.paths import get_config_dir
 
     console = Console()
 
+    if not imessage_recipient(chat_identifier):
+        raise click.BadParameter(
+            "must be a phone number or an email address",
+            param_hint="CHAT_IDENTIFIER",
+        )
     if is_running():
         console.print("[yellow]iMessage daemon already running.[/yellow]")
         return
 
     if background:
-        import subprocess
-
-        proc = subprocess.Popen(
-            [
-                sys.executable,
-                "-m",
-                "alp.channels.imessage_daemon",
-                "--chat",
-                chat_identifier,
-            ],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-        )
+        log_path = get_config_dir() / "imessage-agent.log"
+        pid = _start_background_daemon(chat_identifier, log_path)
         console.print(
             f"[green]iMessage daemon started[/green] "
-            f"(PID {proc.pid})\n"
+            f"(PID {pid})\n"
             f"Monitoring: {chat_identifier}\n"
+            f"Log: {log_path}\n"
             "Text this contact from your iPhone "
             "to chat with the agent."
         )
@@ -145,10 +189,13 @@ def imessage_start(
             result = agent.run(text)
             return result.content or "No results found."
 
-        run_daemon(
-            chat_identifier=chat_identifier,
-            handler=handler,
-        )
+        try:
+            run_daemon(
+                chat_identifier=chat_identifier,
+                handler=handler,
+            )
+        except RuntimeError as exc:
+            raise click.ClickException(str(exc)) from exc
 
 
 @channels.command("imessage-stop")

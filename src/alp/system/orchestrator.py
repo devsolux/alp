@@ -6,6 +6,7 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from alp.core.types import Message, Role
+from alp.engine import configured_sampling
 from alp.tools._stubs import BaseTool
 
 if TYPE_CHECKING:
@@ -82,11 +83,18 @@ class QueryOrchestrator:
                 prior_messages=prior_messages,
             )
 
+        if prior_messages or system_prompt:
+            from alp.agents._stubs import with_system_prompt
+
+            messages = with_system_prompt(
+                [*(prior_messages or ()), *messages], system_prompt
+            )
         result = s.engine.generate(
             messages,
             model=s.model,
             temperature=temperature,
             max_tokens=max_tokens,
+            **configured_sampling(s.config.intelligence),
         )
         return {
             "content": result.get("content", ""),
@@ -126,6 +134,13 @@ class QueryOrchestrator:
     ) -> dict[str, Any]:
         """Run through an agent."""
         from alp.agents._stubs import AgentContext
+        from alp.agents.construction import (
+            names_parameter,
+            place_system_prompt,
+            result_usage,
+            supported_kwargs,
+        )
+        from alp.agents.prompt_loader import configured_system_prompt
         from alp.core.events import EventType
         from alp.core.registry import AgentRegistry
 
@@ -176,16 +191,17 @@ class QueryOrchestrator:
                 agent_id=agent_name,
             )
         )
-        if system_prompt is None:
-            _cfg_prompt = getattr(s.config.agent, "system_prompt", "") or ""
-            if _cfg_prompt.strip():
-                system_prompt = _cfg_prompt
-        if system_prompt is not None:
-            agent_kwargs["system_prompt"] = system_prompt
         if operator_id is not None:
             agent_kwargs["operator_id"] = operator_id
             agent_kwargs["session_store"] = s.session_store
             agent_kwargs["memory_backend"] = s.memory_backend
+        # Keep what this class takes. One unsupported keyword must not cost
+        # the agent its tools, bus and generation settings.
+        agent_kwargs = supported_kwargs(agent_cls, agent_kwargs)
+        if system_prompt is None:
+            system_prompt = configured_system_prompt(s.config) or None
+        if system_prompt is not None:
+            place_system_prompt(agent_cls, system_prompt, agent_kwargs, ctx)
 
         if agent_name == "morning_digest" and hasattr(s.config, "digest"):
             dc = s.config.digest
@@ -217,12 +233,7 @@ class QueryOrchestrator:
         # model on channel turns too, like cli/serve.py and sdk.py. Skipped when
         # the caller passed its own system_prompt, which the builder would
         # replace; agents whose __init__ lacks the kwarg opt out.
-        import inspect
-
-        if (
-            system_prompt is None
-            and "prompt_builder" in inspect.signature(agent_cls.__init__).parameters
-        ):
+        if system_prompt is None and names_parameter(agent_cls, "prompt_builder"):
             from alp.prompt.builder import SystemPromptBuilder
 
             agent_kwargs["prompt_builder"] = SystemPromptBuilder(
@@ -231,13 +242,8 @@ class QueryOrchestrator:
                 system_prompt_config=s.config.system_prompt,
             )
 
-        try:
-            ag = agent_cls(s.engine, s.model, **agent_kwargs)
-        except TypeError:
-            try:
-                ag = agent_cls(s.engine, s.model)
-            except TypeError:
-                ag = agent_cls()
+        ag = agent_cls(s.engine, s.model, **agent_kwargs)
+        ag._sampler_params = configured_sampling(s.config.intelligence)
 
         from alp.security.runtime import wire_agent_security
 
@@ -322,7 +328,7 @@ class QueryOrchestrator:
 
         return {
             "content": result.content,
-            "usage": getattr(result, "usage", {}),
+            "usage": result_usage(result),
             "tool_results": [
                 {
                     "tool_name": tr.tool_name,

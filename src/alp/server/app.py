@@ -11,8 +11,8 @@ import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, Request
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from alp import __version__
@@ -21,7 +21,7 @@ from alp.server.connectors_router import create_connectors_router
 from alp.server.dashboard import dashboard_router
 from alp.server.digest_routes import create_digest_router
 from alp.server.research_router import router as research_router
-from alp.server.routes import router
+from alp.server.routes import HealthProbe, router
 from alp.server.upload_router import router as upload_router
 
 logger = logging.getLogger(__name__)
@@ -281,13 +281,15 @@ def create_app(
             from alp.core.events import EventBus
 
             bus = EventBus(record_history=False)
-        if any(
-            primitive is None
-            for primitive in (capability_policy, rate_limiter, audit_logger)
+        if (
+            audit_logger is None
+            or (capability_policy is None and config.security.capabilities.enabled)
+            or (rate_limiter is None and config.security.rate_limit_enabled)
         ):
             # Programmatic factory callers must receive the same config-driven
             # enforcement as ``alp serve``. Explicitly injected primitives
-            # remain authoritative; only missing pieces are derived.
+            # remain authoritative; only missing pieces are derived. A policy
+            # or limiter that the config leaves off is not missing.
             from alp.security import setup_security
 
             derived_security = setup_security(config, engine, bus)
@@ -298,6 +300,10 @@ def create_app(
                 rate_limiter = derived_security.rate_limiter
             if audit_logger is None:
                 audit_logger = derived_security.audit_logger
+        else:
+            from alp.security import guard_engine
+
+            engine = guard_engine(config, engine, bus)
 
     # A pre-built tool-using agent is part of the factory's remote execution
     # surface too. Fill only missing executor fields so explicit per-agent
@@ -381,6 +387,7 @@ def create_app(
     app.state.agent = agent
     app.state.bus = bus
     app.state.engine_name = engine_name
+    app.state.health_probe = HealthProbe()
     app.state.agent_name = agent_name or (
         getattr(agent, "agent_id", None) if agent else None
     )
@@ -570,6 +577,19 @@ def create_app(
                     pass
 
         shutdown_hooks.append(_shutdown_memory_service)
+
+    from alp.security.guardrails import SecurityBlockError
+
+    @app.exception_handler(SecurityBlockError)
+    async def _security_block(_request: Request, exc: SecurityBlockError):
+        # Refusing the text is the configured behaviour, not a server error.
+        return JSONResponse(
+            status_code=400,
+            content={
+                "detail": f'{exc}. [security] mode = "block" refuses text that '
+                "contains secrets or personal data."
+            },
+        )
 
     app.include_router(router)
     app.include_router(dashboard_router)

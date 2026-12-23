@@ -63,7 +63,7 @@ class RetrievalResult:
 | **SQLite/FTS5** | `sqlite` | Full-text (BM25) | None | No | Good | Fast | Disk (SQLite) |
 | **FAISS** | `faiss` | Dense vector | `faiss-cpu`, `sentence-transformers` | Optional | Very Good | Fast | In-memory |
 | **ColBERTv2** | `colbert` | Late interaction | `colbert-ai`, `torch` | Optional | Excellent | Slower | In-memory |
-| **BM25** | `bm25` | Term-frequency | `rank-bm25` | No | Good | Fast | In-memory |
+| **BM25** | `bm25` | Term-frequency | None | No | Good | Fast | In-memory |
 | **Hybrid** | `hybrid` | RRF fusion | Depends on sub-backends | Depends | Best | Moderate | Depends |
 
 ### SQLite/FTS5 (Default)
@@ -98,7 +98,7 @@ Late interaction retrieval using token-level embeddings with MaxSim scoring. Pro
 
 ### BM25
 
-Classic Okapi BM25 probabilistic ranking function using the `rank_bm25` library.
+Classic Okapi BM25 probabilistic ranking function, implemented in `alp_rust`.
 
 - **Tokenization:** Lowercase whitespace split
 - **Index:** Rebuilt on every `store()` and `delete()` operation

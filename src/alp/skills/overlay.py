@@ -28,6 +28,8 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import tomlkit
+
 LOGGER = logging.getLogger(__name__)
 
 
@@ -113,34 +115,19 @@ def write_overlay(overlay: SkillOverlay, root: Path) -> Path:
     skill_dir.mkdir(parents=True, exist_ok=True)
     path = skill_dir / "optimized.toml"
 
-    lines: list[str] = ["[optimized]"]
-    lines.append(f'skill_name = "{_escape(overlay.skill_name)}"')
-    lines.append(f'optimizer = "{_escape(overlay.optimizer)}"')
-    lines.append(f'optimized_at = "{_escape(overlay.optimized_at)}"')
-    lines.append(f"trace_count = {int(overlay.trace_count)}")
-    lines.append(f'description = "{_escape(overlay.description)}"')
-    lines.append("")
-
-    for example in overlay.few_shot:
-        lines.append("[[optimized.few_shot]]")
-        lines.append(f'input = "{_escape(example.get("input", ""))}"')
-        lines.append(f'output = "{_escape(example.get("output", ""))}"')
-        lines.append("")
-
-    path.write_text("\n".join(lines), encoding="utf-8")
+    optimized = {
+        "skill_name": str(overlay.skill_name),
+        "optimizer": str(overlay.optimizer),
+        "optimized_at": str(overlay.optimized_at),
+        "trace_count": int(overlay.trace_count),
+        "description": str(overlay.description),
+        "few_shot": [
+            {key: str(example.get(key, "")) for key in ("input", "output")}
+            for example in overlay.few_shot
+        ],
+    }
+    path.write_text(tomlkit.dumps({"optimized": optimized}), encoding="utf-8")
     return path
-
-
-def _escape(text: str) -> str:
-    """Minimal TOML string escaping for the basic-string format."""
-    return (
-        str(text)
-        .replace("\\", "\\\\")
-        .replace('"', '\\"')
-        .replace("\n", "\\n")
-        .replace("\r", "\\r")
-        .replace("\t", "\\t")
-    )
 
 
 __all__ = ["SkillOverlay", "SkillOverlayLoader", "write_overlay"]

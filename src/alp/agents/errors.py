@@ -31,6 +31,10 @@ class EscalateError(AgentTickError):
     needs_human = True
 
 
+class InterruptedTickError(AgentTickError):
+    """The tick was stopped from outside (Ctrl-C, process exit)."""
+
+
 _RETRYABLE_PATTERNS = (
     "rate limit",
     "rate_limit",

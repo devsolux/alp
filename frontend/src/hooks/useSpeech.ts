@@ -38,6 +38,9 @@ export function useSpeech() {
   const chunksRef = useRef<Blob[]>([]);
   const streamRef = useRef<MediaStream | null>(null);
   const mountedRef = useRef(true);
+  // True while the permission prompt is open. The state is still idle then, and
+  // a second request would leave the first microphone stream without an owner.
+  const startingRef = useRef(false);
 
   // Leaving the chat while recording must not leave the microphone open.
   useEffect(() => {
@@ -58,6 +61,7 @@ export function useSpeech() {
   }, []);
 
   const startRecording = useCallback(async (): Promise<void> => {
+    if (startingRef.current) return;
     setError(null);
 
     if (!navigator.mediaDevices?.getUserMedia) {
@@ -66,6 +70,7 @@ export function useSpeech() {
     }
 
     let stream: MediaStream | null = null;
+    startingRef.current = true;
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       if (!mountedRef.current) {
@@ -91,6 +96,8 @@ export function useSpeech() {
       streamRef.current = null;
       setError('Microphone access denied');
       setState('idle');
+    } finally {
+      startingRef.current = false;
     }
   }, []);
 

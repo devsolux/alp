@@ -166,6 +166,53 @@ def schedule_client(tmp_path, monkeypatch):
     return client, config_path, scheduled
 
 
+def test_a_digest_without_audio_is_a_404(tmp_path):
+    """An empty path reads back as ``.``, a directory that exists."""
+    from pathlib import Path
+
+    from fastapi.testclient import TestClient
+
+    db_path = str(tmp_path / "digest.db")
+    store = DigestStore(db_path=db_path)
+    store.save(
+        DigestArtifact(
+            text="No voice today.",
+            audio_path=Path(""),
+            sections={},
+            sources_used=[],
+            generated_at=datetime.now(UTC),
+            model_used="test",
+            voice_used="",
+        )
+    )
+    store.close()
+    client = TestClient(_make_app(db_path), raise_server_exceptions=False)
+
+    assert client.get("/api/digest").json()["audio_available"] is False
+    assert client.get("/api/digest/audio").status_code == 404
+
+
+def test_the_schedule_reads_back_what_was_saved(schedule_client, monkeypatch):
+    from alp.core.config import load_config
+
+    client, config_path, _ = schedule_client
+    monkeypatch.setenv("ALP_CONFIG", str(config_path))
+    load_config.cache_clear()
+    try:
+        assert client.get("/api/digest/schedule").json()["enabled"] is False
+
+        client.post(
+            "/api/digest/schedule", json={"enabled": True, "cron": "30 6 * * 1-5"}
+        )
+
+        assert client.get("/api/digest/schedule").json() == {
+            "enabled": True,
+            "cron": "30 6 * * 1-5",
+        }
+    finally:
+        load_config.cache_clear()
+
+
 def test_update_schedule_persists_valid_cron(schedule_client):
     import tomllib
 

@@ -65,8 +65,12 @@ impl BaseTool for FileReadTool {
             ));
         }
 
-        match std::fs::read_to_string(path) {
-            Ok(content) => Ok(ToolResult::success("file_read", content)),
+        match std::fs::read(path) {
+            // Bytes that are not UTF-8 become U+FFFD, as in the Python tool.
+            Ok(bytes) => Ok(ToolResult::success(
+                "file_read",
+                String::from_utf8_lossy(&bytes),
+            )),
             Err(e) => Ok(ToolResult::failure(
                 "file_read",
                 format!("Error reading '{path_str}': {e}"),
@@ -222,5 +226,23 @@ mod tests {
             .execute(&serde_json::json!({"path": "id_rsa", "content": "secret"}))
             .unwrap();
         assert!(!result.success);
+    }
+
+    #[test]
+    fn test_file_read_replaces_invalid_utf8() {
+        // Same text as Python's `read_text(encoding="utf-8", errors="replace")`.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("latin1.txt");
+        std::fs::write(&path, b"caf\xe9 \xf0\x9f\x98 ok \xff\xfe caf\xc3\xa9").unwrap();
+
+        let result = FileReadTool
+            .execute(&serde_json::json!({"path": path.to_str().unwrap()}))
+            .unwrap();
+
+        assert!(result.success, "{}", result.content);
+        assert_eq!(
+            result.content,
+            "caf\u{fffd} \u{fffd} ok \u{fffd}\u{fffd} caf\u{e9}"
+        );
     }
 }

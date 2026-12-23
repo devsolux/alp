@@ -51,6 +51,30 @@ def load_system_prompt_override(agent_name: str) -> str | None:
         return None
 
 
+def configured_system_prompt(config: Any) -> str:
+    """The system prompt that ``[agent]`` sets, or ``""`` without one.
+
+    ``system_prompt`` wins over ``system_prompt_path``. A relative path starts
+    at the directory of the loaded config file.
+    """
+    inline = config.agent.system_prompt or ""
+    if inline.strip():
+        return inline
+    configured_path = (config.agent.system_prompt_path or "").strip()
+    if not configured_path:
+        return ""
+    prompt_path = config._config_dir / Path(configured_path).expanduser()
+    try:
+        return prompt_path.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError) as exc:
+        logger.warning(
+            "Ignoring [agent] system_prompt_path, cannot read %s: %s",
+            prompt_path,
+            exc,
+        )
+        return ""
+
+
 def load_few_shot_exemplars(
     agent_name: str,
 ) -> list[dict[str, Any]]:

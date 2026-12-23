@@ -109,6 +109,7 @@ def vault_get(key: str) -> None:
             console.print(data[key])
         else:
             console.print(f"[yellow]Key not found: {key}[/yellow]")
+            sys.exit(1)
     except ImportError as exc:
         console.print(f"[red]{exc}[/red]")
         sys.exit(1)

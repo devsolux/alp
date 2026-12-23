@@ -256,9 +256,9 @@ class TestIntelligenceGenerationDefaults:
         ic = IntelligenceConfig()
         assert ic.temperature == 0.7
         assert ic.max_tokens == 1024
-        assert ic.top_p == 0.9
-        assert ic.top_k == 40
-        assert ic.repetition_penalty == 1.0
+        assert ic.top_p is None
+        assert ic.top_k is None
+        assert ic.repetition_penalty is None
         assert ic.stop_sequences == ""
 
     def test_custom_generation_values(self) -> None:

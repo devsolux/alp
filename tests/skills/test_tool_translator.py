@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from alp.skills.tool_translator import TOOL_TRANSLATION, ToolTranslator
 from tests.tools.test_tool_registration import EXPECTED_TOOLS
 
@@ -45,10 +47,34 @@ class TestMarkdownTranslation:
 
     def test_translate_multiple_tools(self):
         translator = ToolTranslator()
-        body = "First use Read to load the file, then Write to save it."
+        body = "First use Read to load the file, then use Write to save it."
         new_body, _ = translator.translate_markdown(body)
-        assert "file_read" in new_body
-        assert "file_write" in new_body
+        assert new_body == (
+            "First use file_read to load the file, then use file_write to save it."
+        )
+
+    @pytest.mark.parametrize(
+        ("body", "expected"),
+        [
+            ("Call `Read`, `Edit(p)`.", "Call `file_read`, `apply_patch(p)`."),
+            ("Read(path) loads it.", "file_read(path) loads it."),
+            ("The Write tool saves it.", "The file_write tool saves it."),
+            ("By using Edit you save time.", "By using apply_patch you save time."),
+        ],
+    )
+    def test_a_verb_that_names_a_tool_is_translated(self, body, expected):
+        assert ToolTranslator().translate_markdown(body)[0] == expected
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            "Read the file first.\n\n## Write tests\n\n- Edit the config",
+            "**Read** the notes. Write clear titles, then Edit them.",
+            "Because Read is a word.",
+        ],
+    )
+    def test_ordinary_sentences_stay_as_they_are(self, body):
+        assert ToolTranslator().translate_markdown(body)[0] == body
 
     def test_unknown_tool_collected(self):
         translator = ToolTranslator()

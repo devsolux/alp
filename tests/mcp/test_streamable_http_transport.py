@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import base64
 import json
+import threading
+import time
 from collections.abc import Callable
 
 import httpx
@@ -229,6 +231,40 @@ class TestEventStream:
 
         assert _transport(handler).send(_req("x", id=4)).result == {"ok": True}
 
+    @pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"])
+    def test_lines_and_characters_split_across_chunks(self, newline):
+        """Only LF, CRLF and CR end a line; U+2028 is part of the text."""
+        text = "a\u2028b\x85ü"
+
+        def handler(request):
+            payload = json.dumps(_result(request, text), ensure_ascii=False)
+            events = f"event: message{newline}data: {payload}{newline}{newline}"
+            chunks = (bytes([byte]) for byte in events.encode())
+            return httpx.Response(
+                200, headers={"content-type": "text/event-stream"}, content=chunks
+            )
+
+        assert _transport(handler).send(_req("x")).result == text
+
+    def test_a_line_that_never_ends_is_refused_early(self):
+        """Regression: the size limit applied only once the line had ended."""
+        read: list[int] = []
+
+        def one_line():
+            for index in range(1000):
+                read.append(index)
+                yield b"x" * 64
+
+        def handler(request):
+            return httpx.Response(
+                200, headers={"content-type": "text/event-stream"}, content=one_line()
+            )
+
+        with pytest.raises(MCPTransportError) as exc_info:
+            _transport(handler, max_message_bytes=1000).send(_req("x"))
+        assert exc_info.value.code == "response_too_large"
+        assert len(read) < 20
+
     def test_stream_without_answer_is_a_protocol_error(self):
         def handler(request):
             return _sse({"jsonrpc": "2.0", "method": "notifications/message"})
@@ -330,6 +366,79 @@ class TestFailures:
         with pytest.raises(MCPTransportError) as exc_info:
             _transport(lambda r: httpx.Response(200, text="hi")).send(_req("x"))
         assert exc_info.value.code == "protocol"
+
+
+class _LiveBody(httpx.SyncByteStream):
+    """A body that sends *chunk* again and again, for three seconds at most."""
+
+    def __init__(self, chunk: bytes, pause: float = 0.02) -> None:
+        self._chunk = chunk
+        self._pause = pause
+        self.closed = threading.Event()
+
+    def __iter__(self):
+        end = time.monotonic() + 3
+        while time.monotonic() < end:
+            yield self._chunk
+            time.sleep(self._pause)
+
+    def close(self) -> None:
+        self.closed.set()
+
+
+class TestDeadline:
+    """Regression: only each read had a time limit, not the whole exchange."""
+
+    @staticmethod
+    def _time_out(transport: StreamableHTTPTransport) -> None:
+        started = time.monotonic()
+        with pytest.raises(MCPTransportError) as exc_info:
+            transport.send(_req("x"), timeout=0.3)
+        assert exc_info.value.code == "timeout"
+        assert time.monotonic() - started < 1.5
+
+    @pytest.mark.parametrize(
+        ("content_type", "chunk"),
+        [
+            ("text/event-stream", b": keep-alive\n\n"),
+            ("text/event-stream", b"x"),
+            ("application/json", b" "),
+        ],
+    )
+    def test_a_stream_that_stays_alive_ends_and_is_closed(self, content_type, chunk):
+        body = _LiveBody(chunk)
+
+        def handler(request):
+            if json.loads(request.content)["id"] == 2:
+                return _json(_result(request, "next"))
+            return httpx.Response(
+                200, headers={"content-type": content_type}, stream=body
+            )
+
+        transport = _transport(handler)
+        self._time_out(transport)
+        # The transport is free for the next request, and the server learns
+        # that this one is cancelled.
+        assert transport.send(_req("x", id=2), timeout=5).result == "next"
+        assert body.closed.wait(1.5)
+        transport.close()
+
+    def test_a_read_that_starts_before_the_deadline_does_not_extend_it(self):
+        body = _LiveBody(b": keep-alive\n\n", pause=2.5)
+
+        def handler(request):
+            return httpx.Response(
+                200, headers={"content-type": "text/event-stream"}, stream=body
+            )
+
+        self._time_out(_transport(handler))
+
+    def test_slow_headers_do_not_extend_it(self):
+        def handler(request):
+            time.sleep(2.5)
+            return _json(_result(request, {}))
+
+        self._time_out(_transport(handler))
 
 
 class TestLifecycle:

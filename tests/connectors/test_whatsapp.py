@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -122,6 +123,110 @@ def test_since_filtering_includes_recent_chats(tmp_path: Path) -> None:
 
     assert len(docs) == 1
     assert docs[0].title == "Work Group"
+
+
+# ---------------------------------------------------------------------------
+# Incremental syncs read every export that is new or changed
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def synced(tmp_path: Path):
+    """An export folder with one chat, synced once; returns (folder, sync)."""
+    from alp.connectors.pipeline import IngestionPipeline
+    from alp.connectors.store import KnowledgeStore
+    from alp.connectors.sync_engine import SyncEngine
+
+    folder = tmp_path / "exports"
+    folder.mkdir()
+    _write_chat(folder, "Alice.txt", _CHAT_ALICE)
+    connector = WhatsAppConnector(export_path=str(folder))
+    with KnowledgeStore(db_path=tmp_path / "knowledge.db") as store:
+        with SyncEngine(
+            IngestionPipeline(store), state_db=str(tmp_path / "sync_state.db")
+        ) as engine:
+
+            def sync() -> set[str]:
+                engine.sync(connector)
+                rows = store._conn.execute("SELECT title FROM knowledge_chunks")
+                return {row[0] for row in rows}
+
+            assert sync() == {"Alice"}
+            yield folder, sync
+
+
+def test_an_old_chat_exported_after_the_first_sync_is_indexed(synced) -> None:
+    """Regression: later syncs skipped every chat whose last message was older
+    than the last sync, so an export of an old chat added to the folder was
+    never indexed. Its file date can be old too (copied with ``cp -p``)."""
+    folder, sync = synced
+    old_chat = _write_chat(folder, "Old Chat.txt", _CHAT_OLD)
+    os.utime(old_chat, (1_686_400_000, 1_686_400_000))  # June 2023
+
+    assert sync() == {"Alice", "Old Chat"}
+
+
+def test_an_export_that_was_replaced_is_read_again(synced) -> None:
+    folder, sync = synced
+    _write_chat(folder, "Alice.txt", _CHAT_ALICE + _CHAT_OLD)
+
+    sync()
+
+    [doc] = WhatsAppConnector(export_path=str(folder)).sync()
+    assert "This is an old message." in doc.content
+
+
+def test_unchanged_exports_are_not_opened_again(synced, monkeypatch) -> None:
+    folder, sync = synced
+    _write_chat(folder, "Work.txt", _CHAT_WORK)
+    opened: list[str] = []
+    real_read_text = Path.read_text
+
+    def read_text(self: Path, *args, **kwargs) -> str:
+        if self.parent == folder:
+            opened.append(self.name)
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+    sync()
+    sync()
+
+    assert opened == ["Work.txt"]
+
+
+def test_an_export_that_could_not_be_read_is_tried_again(synced, monkeypatch) -> None:
+    folder, sync = synced
+    _write_chat(folder, "Work.txt", _CHAT_WORK)
+    with monkeypatch.context() as mp:
+
+        def refuse(self: Path, *args, **kwargs) -> str:
+            raise PermissionError(self)
+
+        mp.setattr(Path, "read_text", refuse)
+        assert sync() == {"Alice"}
+
+    assert sync() == {"Alice", "Work"}
+
+
+def test_a_sync_while_the_folder_is_away_keeps_its_position(synced) -> None:
+    """An unmounted folder must not bring the message-time filter back."""
+    folder, sync = synced
+    away = folder.rename(folder.with_name("away"))
+    sync()
+    away.rename(folder)
+    _write_chat(folder, "Old Chat.txt", _CHAT_OLD)
+
+    assert sync() == {"Alice", "Old Chat"}
+
+
+@pytest.mark.parametrize("cursor", ["not json", "[1, 2]", "{}"])
+def test_an_unknown_cursor_reads_every_export(tmp_path: Path, cursor: str) -> None:
+    _write_chat(tmp_path, "Old Chat.txt", _CHAT_OLD)
+    connector = WhatsAppConnector(export_path=str(tmp_path))
+
+    docs = list(connector.sync(since=datetime.now(UTC), cursor=cursor))
+
+    assert [doc.title for doc in docs] == ["Old Chat"]
 
 
 # ---------------------------------------------------------------------------

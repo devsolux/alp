@@ -62,6 +62,15 @@ class TestVaultCmd:
             assert result.exit_code == 0
             assert "secret123" in result.output
 
+    def test_vault_get_not_found(self) -> None:
+        with mock.patch(
+            "alp.cli.vault_cmd._VAULT_FILE",
+            Path("/nonexistent/vault.enc"),
+        ):
+            result = CliRunner().invoke(vault, ["get", "nonexistent"])
+            assert result.exit_code == 1
+            assert "not found" in result.output.lower()
+
     def test_vault_remove_not_found(self) -> None:
         with mock.patch(
             "alp.cli.vault_cmd._VAULT_FILE",

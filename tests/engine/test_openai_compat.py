@@ -417,3 +417,131 @@ class TestStreamIsAsyncAndBounded:
         # close() tears the shared client down with the sync one.
         engine.close()
         assert engine._async_client is None
+
+
+class TestAnswersThatAreNotWhatWasAsked:
+    """Servers and proxies that leave fields empty or answer with a page."""
+
+    @staticmethod
+    def _engine(handler) -> VLLMEngine:
+        transport = httpx.MockTransport(handler)
+        engine = VLLMEngine(host="http://testhost:8000")
+        engine._client.close()
+        engine._client = httpx.Client(
+            base_url="http://testhost:8000", transport=transport
+        )
+        engine._async_transport = transport
+        return engine
+
+    @pytest.mark.parametrize(
+        "answer",
+        [
+            {"choices": [{"message": {"content": "ok"}}], "usage": None},
+            {
+                "choices": [
+                    {
+                        "message": {"content": "ok", "tool_calls": None},
+                        "finish_reason": None,
+                    }
+                ],
+                "usage": {"prompt_tokens": None, "completion_tokens": None},
+            },
+        ],
+    )
+    def test_null_fields_count_as_missing(self, answer: dict) -> None:
+        engine = self._engine(lambda request: httpx.Response(200, json=answer))
+        result = engine.generate([Message(role=Role.USER, content="q")], model="m")
+        assert result["content"] == "ok"
+        assert result["finish_reason"] == "stop"
+        assert result["usage"]["completion_tokens"] == 0
+        assert result["usage"]["prompt_tokens"] > 0
+
+    @pytest.mark.asyncio
+    async def test_a_web_page_is_a_clear_error(self) -> None:
+        engine = self._engine(
+            lambda request: httpx.Response(200, text="<html>proxy</html>")
+        )
+        messages = [Message(role=Role.USER, content="q")]
+        with pytest.raises(EngineConnectionError, match="did not answer with JSON"):
+            engine.generate(messages, model="m")
+        for stream in (engine.stream, engine.stream_full):
+            with pytest.raises(EngineConnectionError, match="event stream"):
+                async for _ in stream(messages, model="m"):
+                    pass
+
+
+class TestStreamRetries:
+    """A stream asks for its usage and goes without what the server refuses."""
+
+    _TOOLS = [{"type": "function", "function": {"name": "f", "parameters": {}}}]
+
+    @staticmethod
+    async def _stream(refuses, **options) -> tuple[list, list[dict]]:
+        """Stream from a server; *refuses* gives the error for a request, if any."""
+        requests: list[dict] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            body = json.loads(request.content)
+            requests.append(body)
+            error = refuses(body)
+            if error:
+                return httpx.Response(400, json={"error": error})
+            events = [
+                {"choices": [{"delta": {"content": "hi"}}]},
+                {"choices": [{"delta": {}, "finish_reason": "length"}]},
+            ]
+            if (body.get("stream_options") or {}).get("include_usage"):
+                events.append({"choices": [], "usage": {"total_tokens": 124}})
+            lines = [f"data: {json.dumps(event)}" for event in events]
+            return httpx.Response(200, text="\n\n".join([*lines, "data: [DONE]\n"]))
+
+        engine = VLLMEngine(host="http://testhost:8000")
+        engine._async_transport = httpx.MockTransport(handler)
+        chunks = [
+            chunk
+            async for chunk in engine.stream_full(
+                [Message(role=Role.USER, content="q")], model="m", **options
+            )
+        ]
+        assert "".join(chunk.content or "" for chunk in chunks) == "hi"
+        return [chunk.usage for chunk in chunks if chunk.usage], requests
+
+    @pytest.mark.asyncio
+    async def test_usage_is_requested(self) -> None:
+        usage, requests = await self._stream(lambda body: None)
+        assert usage == [{"total_tokens": 124}]
+        assert requests[0]["stream_options"] == {"include_usage": True}
+
+    @pytest.mark.asyncio
+    async def test_a_server_without_stream_options_keeps_the_tools(self) -> None:
+        usage, requests = await self._stream(
+            lambda body: "bad request" if "stream_options" in body else None,
+            tools=self._TOOLS,
+        )
+        assert usage == []
+        assert len(requests) == 2
+        assert requests[1]["tools"] == self._TOOLS
+
+    @pytest.mark.asyncio
+    async def test_a_server_without_tools_keeps_the_usage(self) -> None:
+        usage, requests = await self._stream(
+            lambda body: "tools not supported" if "tools" in body else None,
+            tools=self._TOOLS,
+        )
+        assert usage == [{"total_tokens": 124}]
+        assert len(requests) == 2
+        assert "tool_choice" not in requests[1]
+
+    @pytest.mark.asyncio
+    async def test_a_server_without_either_still_answers(self) -> None:
+        usage, requests = await self._stream(
+            lambda body: "no" if {"tools", "stream_options"} & body.keys() else None,
+            tools=self._TOOLS,
+        )
+        assert usage == []
+        assert len(requests) == 3
+
+    @pytest.mark.asyncio
+    async def test_tools_without_a_value_are_not_sent(self) -> None:
+        _, requests = await self._stream(lambda body: None, tools=None)
+        assert not {"tools", "tool_choice"} & requests[0].keys()

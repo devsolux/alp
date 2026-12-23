@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from alp.core.registry import RouterPolicyRegistry
 from alp.learning.optimize.search_space import (
     DEFAULT_SEARCH_SPACE,
     build_search_space,
 )
 from alp.learning.optimize.types import SearchSpace
+from alp.learning.routing.heuristic_policy import ensure_registered as ensure_heuristic
+from alp.learning.routing.learned_router import ensure_registered as ensure_learned
 
 # ---------------------------------------------------------------------------
 # build_search_space
@@ -388,8 +391,10 @@ class TestDefaultSearchSpace:
     def test_learning_routing_policy(self) -> None:
         dim = _find_dim("learning.routing_policy")
         assert dim.dim_type == "categorical"
-        expected = {"heuristic", "grpo", "bandit", "learned"}
-        assert set(dim.values) == expected
+        # Exactly the policies that exist.
+        ensure_heuristic()
+        ensure_learned()
+        assert set(dim.values) == set(RouterPolicyRegistry.keys())
 
     def test_has_constraints(self) -> None:
         assert len(DEFAULT_SEARCH_SPACE.constraints) > 0

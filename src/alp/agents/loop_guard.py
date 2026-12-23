@@ -39,7 +39,7 @@ class LoopGuard:
     2. Ping-pong detection: Sliding window detects A-B-A-B or A-B-C-A-B-C patterns
     3. Poll-tool awareness: Tools with spec.metadata["polling"] = True
        get relaxed budget
-    4. Context overflow recovery: 4-stage compression of message history
+    4. Context overflow recovery: 2-stage compression of message history
     """
 
     def __init__(self, config: LoopGuardConfig, *, bus: EventBus | None = None):
@@ -53,6 +53,8 @@ class LoopGuard:
         self._per_tool_counts: dict[str, int] = {}
         # Track cycle keys that have already been warned (for warn-before-block)
         self._warned_cycles: set[str] = set()
+        # The user message this run answers (see compress_context)
+        self._question: object | None = None
 
         try:
             from alp._rust_bridge import get_rust_module
@@ -145,32 +147,40 @@ class LoopGuard:
         return LoopVerdict()
 
     @staticmethod
-    def _is_system(msg: object) -> bool:
-        """Check if a message has role == system."""
-        return getattr(msg, "role", None) == "system"
+    def _has_role(msg: object, role: str) -> bool:
+        """Check if a message has the given role."""
+        return getattr(msg, "role", None) == role
 
-    @staticmethod
-    def _is_tool(msg: object) -> bool:
-        """Check if a message has role == tool."""
-        return getattr(msg, "role", None) == "tool"
+    @classmethod
+    def _is_turn(cls, msg: object) -> bool:
+        """Check if a message is a turn of the model."""
+        return cls._has_role(msg, "assistant")
 
     def compress_context(self, messages: list) -> list:
-        """Apply 4-stage context overflow recovery to message list.
+        """Apply 2-stage context overflow recovery to message list.
 
         Stages:
         1. Summarize old tool results (replace content with "[Tool result truncated]")
-        2. Sliding window — keep only recent messages
-        3. Drop tool call/result pairs from the middle
-        4. Truncate to system + last 2 exchanges
+        2. Sliding window — keep the system messages, the user's question and
+           the recent messages
+
+        Agents call this before every model call of a run, so the last user
+        message of the first call is the question. It is remembered then:
+        later user messages can be observations that the agent wrote itself.
         """
-        if len(messages) <= self._config.max_context_messages:
+        if self._question is None:
+            self._question = next(
+                (m for m in reversed(messages) if self._has_role(m, "user")), None
+            )
+        limit = self._config.max_context_messages
+        if len(messages) <= limit:
             return messages
 
         # Stage 1: Truncate old tool result messages
         threshold = len(messages) // 2
         compressed = []
         for i, msg in enumerate(messages):
-            if i < threshold and self._is_tool(msg):
+            if i < threshold and self._has_role(msg, "tool"):
                 from alp.core.types import Message, Role
 
                 compressed.append(
@@ -188,35 +198,29 @@ class LoopGuard:
             else:
                 compressed.append(msg)
 
-        if len(compressed) <= self._config.max_context_messages:
-            return compressed
-
-        # Stage 2: Sliding window — keep system + recent
-        system_msgs = [m for m in compressed if self._is_system(m)]
-        non_system = [m for m in compressed if not self._is_system(m)]
-        window_size = self._config.max_context_messages - len(system_msgs)
-        if len(non_system) > window_size:
-            non_system = non_system[-window_size:]
-        compressed = system_msgs + non_system
-
-        if len(compressed) <= self._config.max_context_messages:
-            return compressed
-
-        # Stage 3: Drop tool call/result pairs from middle
-        keep_start = max(
-            len(system_msgs),
-            len(compressed) // 10,
+        # Stage 2: Sliding window — keep system, question and recent. At least
+        # the last 4 messages stay, however many system messages there are.
+        system_msgs = [m for m in compressed if self._has_role(m, "system")]
+        rest = [m for m in compressed if not self._has_role(m, "system")]
+        start = max(len(rest) - max(limit - len(system_msgs), 4), 0)
+        question = [m for m in rest[:start] if m is self._question]
+        if question:
+            # It takes one place, and the model's next turn follows it.
+            start += 1
+            first = (i for i in range(start, len(rest)) if self._is_turn(rest[i]))
+        else:
+            first = (
+                i
+                for i in range(start, len(rest))
+                if not self._has_role(rest[i], "tool")
+            )
+        # Engines reject a tool result without the call it answers. When the
+        # window holds only results, go back to the turn that asked for them.
+        start = next(
+            first,
+            next((i for i in reversed(range(start)) if self._is_turn(rest[i])), start),
         )
-        keep_end = len(compressed) // 2
-        compressed = compressed[:keep_start] + compressed[-keep_end:]
-
-        if len(compressed) <= self._config.max_context_messages:
-            return compressed
-
-        # Stage 4: Extreme — system + last 2 exchanges
-        sys_final = [m for m in compressed if self._is_system(m)]
-        tail = [m for m in compressed if not self._is_system(m)]
-        return sys_final + tail[-4:]
+        return [*system_msgs, *question, *rest[start:]]
 
     def reset(self) -> None:
         """Reset all tracking state — always via Rust backend."""
@@ -224,6 +228,7 @@ class LoopGuard:
         self._tool_sequence.clear()
         self._per_tool_counts.clear()
         self._warned_cycles.clear()
+        self._question = None
         if self._rust_impl is not None:
             self._rust_impl.reset()
 

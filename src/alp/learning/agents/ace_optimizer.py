@@ -15,12 +15,10 @@ The wrapper adapts ALP traces into ACE's
 ``train_samples`` / ``val_samples`` / ``test_samples`` shape, builds a
 minimal ``DataProcessor`` from the trace feedback signal, runs ACE in
 ``offline`` mode, and writes the resulting ``final_playbook.txt`` as a
-sidecar overlay under ``~/.alp/learning/ace/<task>/`` for the
-agent runtime to pick up on next start.
+sidecar under ``~/.alp/learning/ace/<task>/``. ALP does not load it.
 
-ACE is not on PyPI as of v1.0.1. The ``learning-ace`` extra installs
-from the upstream git repo; if the import fails we surface a
-``status="error"`` with the install hint.
+ACE is not on PyPI; docs/learning/ace.md says how to install it. If the
+import fails we surface a ``status="error"`` that points there.
 """
 
 from __future__ import annotations
@@ -36,8 +34,8 @@ from alp.learning._stubs import AgentLearningPolicy
 
 logger = logging.getLogger(__name__)
 
-# Optional dependency — ACE is git-installed via the `learning-ace`
-# extra. When missing we still expose the optimizer class so callers
+# Optional dependency, installed by hand from its git repository (see
+# docs/learning/ace.md). When missing we still expose the class so callers
 # can introspect ``HAS_ACE``; only ``optimize()`` requires the package.
 try:
     import ace  # type: ignore[import-not-found]
@@ -155,7 +153,7 @@ class ACEAgentOptimizer:
         if not HAS_ACE:
             return {
                 "status": "error",
-                "reason": ("ace not installed (uv sync --extra learning-ace)"),
+                "reason": "ACE is not installed; see docs/learning/ace.md",
             }
 
         samples = _traces_to_samples(traces)

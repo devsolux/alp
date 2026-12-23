@@ -696,6 +696,32 @@ BUILTIN_MODELS: list[ModelSpec] = [
     # Cloud models — Anthropic
     # -----------------------------------------------------------------------
     ModelSpec(
+        model_id="claude-opus-5-6",
+        name="Claude Opus 5.6",
+        parameter_count_b=0.0,
+        context_length=1_000_000,
+        supported_engines=("cloud",),
+        provider="anthropic",
+        requires_api_key=True,
+        metadata={
+            "architecture": "proprietary",
+            "url": "https://platform.claude.com/docs/en/about-claude/models/overview",
+        },
+    ),
+    ModelSpec(
+        model_id="claude-sonnet-5-6",
+        name="Claude Sonnet 5.6",
+        parameter_count_b=0.0,
+        context_length=1_000_000,
+        supported_engines=("cloud",),
+        provider="anthropic",
+        requires_api_key=True,
+        metadata={
+            "architecture": "proprietary",
+            "url": "https://platform.claude.com/docs/en/about-claude/models/overview",
+        },
+    ),
+    ModelSpec(
         model_id="claude-opus-5-5",
         name="Claude Opus 5.5",
         parameter_count_b=0.0,

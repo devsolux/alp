@@ -356,6 +356,8 @@ class SystemBuilder:
         system.mcp_runtime = self._mcp_runtime
         if system.agent_executor is not None:
             system.agent_executor.set_system(system)
+        if system.scheduler is not None:
+            system.scheduler.set_system(system)
         return system
 
     def _resolve_engine(self, config: ALPConfig):
@@ -520,14 +522,6 @@ class SystemBuilder:
         elif name.startswith("channel_"):
             if hasattr(tool, "_channel"):
                 tool._channel = channel_backend
-        elif name in (
-            "schedule_task",
-            "list_scheduled_tasks",
-            "pause_scheduled_task",
-            "resume_scheduled_task",
-            "cancel_scheduled_task",
-        ):
-            pass  # scheduler injection handled post-build
 
     def _setup_sandbox(self, config):
         sandbox_enabled = (
@@ -535,6 +529,10 @@ class SystemBuilder:
         )
         if not sandbox_enabled:
             return None
+        logger.warning(
+            "[sandbox] enabled does not isolate tools: they run on this machine. "
+            "Use code_interpreter_docker or docker_shell_exec for isolated code."
+        )
         try:
             from alp.sandbox.runner import ContainerRunner
 
@@ -556,20 +554,10 @@ class SystemBuilder:
         if not scheduler_enabled:
             return None, None
         try:
-            from alp.scheduler.store import SchedulerStore
-
-            db_path = config.scheduler.db_path or str(
-                config.hardware.platform  # unused, just for fallback
-            )
-            if not config.scheduler.db_path:
-                from alp.core.config import DEFAULT_CONFIG_DIR
-
-                db_path = str(DEFAULT_CONFIG_DIR / "scheduler.db")
-
-            store = SchedulerStore(db_path=db_path)
-
             from alp.scheduler.scheduler import TaskScheduler
+            from alp.scheduler.store import open_configured_store
 
+            store = open_configured_store(config)
             sched = TaskScheduler(
                 store,
                 poll_interval=config.scheduler.poll_interval,

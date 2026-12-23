@@ -56,7 +56,7 @@ class RoutingContext:
 
 ## RouterPolicyRegistry & LearningRegistry
 
-Router policies are registered in the `RouterPolicyRegistry` and selected at runtime. Additionally, the `LearningRegistry` (in `core/registry.py`) manages the broader set of learning policies across the taxonomy.
+Router policies are registered in the `RouterPolicyRegistry` and selected at runtime. Additionally, the `LearningRegistry` (in `core/registry.py`) holds the trainers and agent optimizers: `sft`, `grpo`, `dspy`, `gepa` and `ace`.
 
 The system ships with these router policies:
 
@@ -64,13 +64,6 @@ The system ships with these router policies:
 |-------------|-------------|--------|-------------|
 | `heuristic` | `HeuristicRouter` | Active | Rule-based routing with 6 priority rules |
 | `learned` | `LearnedRouterPolicy` | Active | Learns a query-class → model mapping from trace outcomes |
-
-And these additional learning policies (registered in `LearningRegistry`):
-
-| Registry Key | Policy Class | Taxonomy | Description |
-|-------------|-------------|----------|-------------|
-| `agent_advisor` | `AgentAdvisorPolicy` | `AgentLearningPolicy` | Advises on agent strategy based on trace patterns |
-| `icl_updater` | `ICLUpdaterPolicy` | `AgentLearningPolicy` | In-context learning updater — discovers ICL examples and multi-tool skills from traces |
 
 Users select a policy via `config.toml` or the `--router` CLI flag:
 
@@ -89,9 +82,9 @@ Learning modules use a lazy registration pattern to survive registry clearing in
 
 ```python
 def ensure_registered() -> None:
-    """Register TraceDrivenPolicy if not already present."""
+    """Register LearnedRouterPolicy if not already present."""
     if not RouterPolicyRegistry.contains("learned"):
-        RouterPolicyRegistry.register_value("learned", TraceDrivenPolicy)
+        RouterPolicyRegistry.register_value("learned", LearnedRouterPolicy)
 
 ensure_registered()  # Called at module import time
 ```
@@ -102,7 +95,7 @@ This ensures that policies are available even after `RouterPolicyRegistry.clear(
 
 ## HeuristicRouter (Heuristic Policy)
 
-The `HeuristicRouter` is the default routing policy. It is defined in `learning/router.py` and applies six static priority rules to select the best model based on query characteristics.
+The `HeuristicRouter` is the default routing policy. It is defined in `learning/routing/router.py` and applies six static priority rules to select the best model based on query characteristics.
 
 ### Routing Rules
 
@@ -138,7 +131,7 @@ model = router.select_model(ctx)  # Returns "deepseek-coder-v2:16b" (has "coder"
 
 ### build_routing_context()
 
-The `build_routing_context()` function (in `learning/router.py`) analyzes a raw query string and produces a `RoutingContext` dataclass:
+The `build_routing_context()` function (in `learning/routing/router.py`) analyzes a raw query string and produces a `RoutingContext` dataclass:
 
 ```python
 from alp.learning.router import build_routing_context
@@ -166,7 +159,7 @@ ctx = build_routing_context("```python\ndef hello():\n    pass\n```")
 The `heuristic_policy.py` module wires `HeuristicRouter` into the `RouterPolicyRegistry`:
 
 ```python
-# learning/heuristic_policy.py
+# learning/routing/heuristic_policy.py
 def ensure_registered() -> None:
     if not RouterPolicyRegistry.contains("heuristic"):
         RouterPolicyRegistry.register_value("heuristic", HeuristicRouter)
@@ -176,9 +169,9 @@ ensure_registered()
 
 ---
 
-## TraceDrivenPolicy (Learned Policy)
+## LearnedRouterPolicy (Learned Policy)
 
-The `TraceDrivenPolicy` learns from historical traces to determine which model performs best for different types of queries. Unlike the heuristic router's static rules, this policy adapts based on actual outcomes.
+The `LearnedRouterPolicy` (in `learning/routing/learned_router.py`, registry key `learned`) learns from historical traces to determine which model performs best for different types of queries. Unlike the heuristic router's static rules, this policy adapts based on actual outcomes.
 
 ### Query Classification
 
@@ -197,21 +190,23 @@ Queries are classified into broad categories for grouping:
 When `select_model()` is called:
 
 1. Classify the query into a category
-2. If the policy map has an entry for this category **and** the confidence (sample count) exceeds `min_samples` (default: 5), use the learned model
+2. If the policy map has an entry for this category **and** the confidence (sample count) is at least `min_samples` (default: 5), use the learned model
 3. Otherwise, fall back to: `default_model` -> `fallback_model` -> first available model
+
+`alp ask` creates a new policy for each query and trains it with `update()`. That reads only the newest 100 traces from `[traces] db_path`, so a long history does not slow the query down, and it scores only the models that have at least `min_samples` of them in the category. Without a trace database, the default model answers.
 
 ### Batch Updates via `update_from_traces()`
 
-The primary update mechanism reads all traces from a `TraceAnalyzer` and recomputes the policy map:
+This update reads all traces from a `TraceAnalyzer` and recomputes the policy map:
 
 ```python
-from alp.learning.trace_policy import TraceDrivenPolicy
+from alp.learning.routing.learned_router import LearnedRouterPolicy
 from alp.traces.analyzer import TraceAnalyzer
 from alp.traces.store import TraceStore
 
 store = TraceStore("traces.db")
 analyzer = TraceAnalyzer(store)
-policy = TraceDrivenPolicy(
+policy = LearnedRouterPolicy(
     analyzer=analyzer,
     available_models=["qwen3.5:9b", "llama3.2:3b", "deepseek-coder-v2:16b"],
     default_model="qwen3.5:9b",
@@ -246,51 +241,6 @@ policy.observe(
 ```
 
 The online update uses a conservative strategy: it only switches the preferred model for a query class when the new model shows clearly better outcomes (`feedback > 0.7`) and the existing policy has fewer than `min_samples` observations.
-
----
-
-## LearnedRouterPolicy (Trace-Driven Router)
-
-`LearnedRouterPolicy` (in `learning/routing/learned_router.py`, registry key `learned`) learns routing decisions from historical traces. It analyzes trace outcomes, groups by query class (code, math, short, long, general), and builds a `query_class → model` mapping from the highest-scoring model per class.
-
-```python
-from alp.learning.routing.learned_router import LearnedRouterPolicy
-```
-
----
-
-## AgentAdvisorPolicy
-
-The `AgentAdvisorPolicy` (in `learning/agent_advisor.py`) is an `AgentLearningPolicy` that advises on agent strategy -- for example, recommending tool sets, turn limits, or agent type -- based on patterns observed in historical traces.
-
-```python
-from alp.learning.agent_advisor import AgentAdvisorPolicy
-```
-
----
-
-## ICLUpdaterPolicy
-
-The `ICLUpdaterPolicy` (in `learning/icl_updater.py`) is an `AgentLearningPolicy` that uses in-context learning to discover reusable examples and multi-tool skill sequences from traces. It analyzes successful tool-call patterns to recommend ICL examples and skill libraries that update agent behavior.
-
-```python
-from alp.learning.icl_updater import ICLUpdaterPolicy
-```
-
----
-
-## GRPORouterPolicy (Stub)
-
-The `GRPORouterPolicy` is a placeholder for future reinforcement learning-based routing. Currently, calling `select_model()` raises `NotImplementedError`:
-
-```python
-class GRPORouterPolicy(RouterPolicy):
-    def select_model(self, context: RoutingContext) -> str:
-        raise NotImplementedError(
-            "GRPORouterPolicy is not yet implemented. "
-            "GRPO training will be available in a future phase."
-        )
-```
 
 ---
 
@@ -472,7 +422,7 @@ graph TB
     end
 
     subgraph "Learning"
-        STATS -->|"update_from_traces()"| POL["TraceDrivenPolicy"]
+        STATS -->|"update_from_traces()"| POL["LearnedRouterPolicy"]
         POL -->|"select_model()"| Q
     end
 
@@ -484,12 +434,12 @@ graph TB
 ### Step-by-step cycle:
 
 1. **Query arrives** -- The system needs to select a model
-2. **Router policy selects model** -- `TraceDrivenPolicy.select_model()` checks the learned policy map; falls back to heuristic if insufficient data
+2. **Router policy selects model** -- `LearnedRouterPolicy.select_model()` checks the learned policy map; falls back to heuristic if insufficient data
 3. **Agent executes** -- The agent processes the query, calling tools and memory as needed
 4. **Events captured** -- The `TraceCollector` captures all events (inference, tool calls, memory retrieval) during execution
 5. **Trace saved** -- A complete `Trace` with all `TraceStep` objects is saved to `TraceStore`
 6. **Analysis** -- Periodically, `TraceAnalyzer` computes aggregate statistics from stored traces
-7. **Policy update** -- `TraceDrivenPolicy.update_from_traces()` recomputes the `query_class -> model` mapping based on success rates and feedback scores
+7. **Policy update** -- `LearnedRouterPolicy.update_from_traces()` recomputes the `query_class -> model` mapping based on success rates and feedback scores
 8. **Better routing** -- The next query benefits from the updated routing decisions
 
 ### Trace Data Model

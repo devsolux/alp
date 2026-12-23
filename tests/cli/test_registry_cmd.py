@@ -40,7 +40,7 @@ class TestRegistryCmd:
     def test_registry_show_unknown_registry(self) -> None:
         """Test that showing an unknown registry shows an error."""
         result = CliRunner().invoke(cli, ["registry", "show", "unknown_registry_xyz"])
-        assert result.exit_code == 0  # CLI still exits 0, just shows error message
+        assert result.exit_code == 1
         assert (
             "unknown" in result.output.lower() or "not found" in result.output.lower()
         )
@@ -94,7 +94,7 @@ class TestRegistryCmd:
     def test_registry_show_nonexistent_key(self) -> None:
         """Test that showing a nonexistent key in a registry is handled."""
         result = CliRunner().invoke(cli, ["registry", "show", "nonexistent"])
-        assert result.exit_code == 0
+        assert result.exit_code == 1
         assert (
             "unknown" in result.output.lower() or "not found" in result.output.lower()
         )
@@ -116,7 +116,7 @@ class TestRegistryCmd:
             side_effect=Exception("Test error"),
         ):
             result = CliRunner().invoke(cli, ["registry", "show", "tool"])
-            assert result.exit_code == 0
+            assert result.exit_code == 1
             assert "error" in result.output.lower()
 
     def test_registry_list_handles_registry_error(self) -> None:
@@ -137,7 +137,7 @@ class TestRegistryCmd:
         with patch.dict("sys.modules", {"alp.core.registry": None}):
             # This tests the outer exception handler
             result = CliRunner().invoke(cli, ["registry", "show", "tool"])
-            assert result.exit_code == 0
+            assert result.exit_code == 1
 
     def test_registry_show_handles_error_during_iteration(self) -> None:
         """Test that registry show handles exceptions during entry iteration."""
@@ -150,5 +150,5 @@ class TestRegistryCmd:
                 ToolRegistry, "get", side_effect=Exception("Iteration error")
             ):
                 result = CliRunner().invoke(cli, ["registry", "show", "tool"])
-                assert result.exit_code == 0
+                assert result.exit_code == 1
                 assert "error" in result.output.lower()

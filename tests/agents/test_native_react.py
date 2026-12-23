@@ -215,6 +215,51 @@ class TestNativeReActParsing:
         assert json.loads(parsed["action_input"]) == {}
 
 
+class TestTranscriptInOneResponse:
+    """A model may write the result of its own action and answer from it."""
+
+    ACTION = (
+        'Thought: compute\nAction: calculator\nAction Input: {"expression": "17*23"}'
+    )
+
+    def _agent(self, *responses):
+        engine = MagicMock(engine_id="mock")
+        engine.generate.side_effect = [_engine_response(r) for r in responses]
+        return NativeReActAgent(engine, "m", tools=[_CalculatorStub()]), engine
+
+    @pytest.mark.parametrize(
+        "made_up",
+        [
+            "\nObservation: 400\nThought: done\nFinal Answer: 400",
+            "\nFinal Answer: 400",
+            "\nObservation: 400",
+            '\nAction: calculator\nAction Input: {"expression": "400"}',
+        ],
+    )
+    def test_action_runs_and_the_rest_is_dropped(self, made_up):
+        agent, engine = self._agent(self.ACTION + made_up, "Final Answer: 391")
+        result = agent.run("17*23?")
+        assert result.content == "391"
+        assert [r.content for r in result.tool_results] == ["391"]
+        messages = engine.generate.call_args_list[1].args[0]
+        assert [m.content for m in messages[-2:]] == [self.ACTION, "Observation: 391"]
+
+    @pytest.mark.parametrize(
+        "response",
+        [
+            "Final Answer: 42\nAction: calculator",
+            "Thought: no tool needed\nAction: None\nFinal Answer: 42",
+            "<think>\nAction: calculator\n</think>\nFinal Answer: 42",
+            "Thought: the best Action: answer directly\nFinal Answer: 42",
+        ],
+    )
+    def test_answer_without_an_action_before_it(self, response):
+        agent, _ = self._agent(response)
+        result = agent.run("What is it?")
+        assert result.content.startswith("42")
+        assert result.tool_results == []
+
+
 _MALFORMED_JSON_RESPONSES = [
     '{"action":"calculator","action_input":{"expression":"2+2"}',
     '{"thought":"broken\nAction: calculator\nAction Input: {}',

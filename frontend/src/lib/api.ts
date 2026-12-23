@@ -1021,6 +1021,7 @@ export const AGENT_CONFIG_FIELDS = [
   'repetition_penalty',
   'frequency_penalty',
   'presence_penalty',
+  'stop',
   'max_tokens',
   'max_turns',
   'timeout_seconds',

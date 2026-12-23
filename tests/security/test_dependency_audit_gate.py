@@ -377,3 +377,45 @@ def test_cli_new_advisory_is_a_failing_check(tmp_path, monkeypatch):
     assert result == 1
     report = json.loads(Path("report.json").read_text())
     assert report["findings"][0]["excepted"] is False
+
+
+def _render_trivy_ignore(policy, monkeypatch, capsys):
+    path = _PATH.parents[1] / "ci/trivy-ignore.py"
+    spec = importlib.util.spec_from_file_location("trivy_ignore", path)
+    trivy_ignore = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(trivy_ignore)
+    monkeypatch.setattr(trivy_ignore, "POLICY", policy)
+    assert trivy_ignore.main() == 0
+    return json.loads(capsys.readouterr().out)["vulnerabilities"]
+
+
+def test_trivy_ignores_the_cve_name_of_an_excepted_advisory(
+    tmp_path, monkeypatch, capsys
+):
+    path = policy_file(tmp_path, [exception(cves=["CVE-2026-12345"])])
+
+    entries = gate.read_policy(path, TODAY)
+    ignored = _render_trivy_ignore(path, monkeypatch, capsys)
+
+    # The OSV audit still matches the advisory ID alone.
+    finding = {
+        "name": "example",
+        "version": "1.2.3",
+        "advisory": "GHSA-1234-5678-abcd",
+    }
+    assert gate.apply_exceptions([finding], entries)[0]["excepted"]
+    assert [entry["id"] for entry in ignored] == [
+        "GHSA-1234-5678-abcd",
+        "CVE-2026-12345",
+    ]
+    assert {(tuple(entry["purls"]), entry["expired_at"]) for entry in ignored} == {
+        (("pkg:pypi/example@1.2.3",), "2026-12-01T23:59:59Z")
+    }
+
+
+@pytest.mark.parametrize(
+    "cves", [[], None, "CVE-2026-12345", ["CVE-2026-*"], ["GHSA-1234-5678-abcd"], [1]]
+)
+def test_cve_aliases_must_be_exact(tmp_path, cves):
+    with pytest.raises(gate.AuditError, match="CVE aliases"):
+        gate.read_policy(policy_file(tmp_path, [exception(cves=cves)]), TODAY)

@@ -45,7 +45,7 @@ COV_MIN     := 60
 PY_TOOL     := uv run --no-project --python 3.13 python
 
 BANDIT_VERSION     := 1.9.4
-CARGO_DENY_VERSION := 0.21.0
+CARGO_DENY_VERSION := 0.22.3
 NPM_VERSION        := 11.21.3
 TRIVY_SKIP_DIRS    := .venv,.venv-py314,.pytest_cache,frontend/node_modules,rust/target,frontend/src-tauri/target,examples/cross_device_travel/target,site,.ci-reports,.claude/worktrees
 

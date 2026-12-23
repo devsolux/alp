@@ -69,7 +69,7 @@ def inspect(tool_name: str) -> None:
         if not ToolRegistry.contains(tool_name):
             console.print(f"[red]Tool not found: {tool_name}[/red]")
             console.print("[dim]Run 'alp tool list' to see available tools.[/dim]")
-            return
+            raise SystemExit(1)
 
         tool_cls = ToolRegistry.get(tool_name)
         console.print(f"[bold]{tool_name}[/bold]")
@@ -102,6 +102,7 @@ def inspect(tool_name: str) -> None:
 
     except Exception as exc:
         console.print(f"[red]Error: {exc}[/red]")
+        raise SystemExit(1)
 
 
 __all__ = ["tool"]

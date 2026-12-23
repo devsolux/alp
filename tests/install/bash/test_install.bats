@@ -175,14 +175,37 @@ IDEOF
     echo "$output" | grep -qi "git"
 }
 
-@test "--force re-runs completed steps" {
+@test "--force updates the checkout and rebuilds the venv" {
     run bash "$SCRIPT" --no-bg-orchestrator
     [ "$status" -eq 0 ]
     : > "$GIT_STUB_LOG"
+    : > "$UV_STUB_LOG"
     run bash "$SCRIPT" --no-bg-orchestrator --force
     [ "$status" -eq 0 ]
-    # With --force, second run re-clones (clone is in git.log again).
-    grep -q "clone" "$GIT_STUB_LOG"
+    # git refuses to clone into an existing directory, and uv refuses to
+    # replace an existing venv without --clear.
+    grep -q -- "-C $ALP_HOME/src pull --ff-only" "$GIT_STUB_LOG"
+    ! grep -q "clone" "$GIT_STUB_LOG"
+    grep -q -- "^venv .*--clear" "$UV_STUB_LOG"
+}
+
+@test "a rerun finds uv in ~/.local/bin when the shell's PATH lacks it" {
+    # First run: uv gets installed, then the clone fails.
+    mkdir -p "$FAKE_HOME/.local/bin"
+    mv "$PER_TEST_STUBS/uv" "$FAKE_HOME/.local/bin/uv"
+    GIT_STUB_EXIT=1 run bash "$SCRIPT" --no-bg-orchestrator
+    [ "$status" -ne 0 ]
+    grep -q '"install_uv": true' "$ALP_HOME/.state/install-state.json"
+    # Second run in the same shell.
+    run bash "$SCRIPT" --no-bg-orchestrator
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"command not found"* ]]
+}
+
+@test "the PATH line is written although the installer extends its own PATH" {
+    SHELL=/bin/bash run bash "$SCRIPT" --no-bg-orchestrator
+    [ "$status" -eq 0 ]
+    grep -q '.local/bin' "$FAKE_HOME/.bashrc"
 }
 
 @test "--minimal skips foreground model pull" {

@@ -6,12 +6,7 @@ author = "alp"
 
 [[skill.steps]]
 tool_name = "shell_exec"
-arguments_template = '{"command": "date +%Y%m%d_%H%M%S"}'
-output_key = "timestamp"
-
-[[skill.steps]]
-tool_name = "shell_exec"
-arguments_template = '{"command": "tar czf {destination}/backup_{timestamp}.tar.gz -C {source} ."}'
+arguments_template = '{"command": "f={destination}/backup_$(date +%Y%m%d_%H%M%S).tar.gz && tar czf \"$f\" -C {source} . && ls -l \"$f\""}'
 output_key = "archive_result"
 
 [[skill.steps]]

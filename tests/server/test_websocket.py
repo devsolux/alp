@@ -253,3 +253,39 @@ class TestWebSocketStreaming:
 __all__ = [
     "TestWebSocketStreaming",
 ]
+
+
+@pytest.mark.parametrize("streams", [True, False])
+def test_engine_receives_message_objects(streams):
+    """Real engines read ``message.role`` and ``.content``; a dict has neither."""
+    from alp.core.types import Message, Role
+
+    engine = _make_streaming_engine() if streams else _make_generate_only_engine()
+    seen: list = []
+    if streams:
+
+        async def stream(messages, *, model, **kwargs):
+            seen.extend(messages)
+            yield messages[0].content
+
+        engine.stream = stream
+    else:
+        engine.generate.side_effect = lambda messages, **kwargs: (
+            seen.extend(messages) or {"content": messages[0].content}
+        )
+
+    with TestClient(_make_app(engine)).websocket_connect("/v1/chat/stream") as ws:
+        ws.send_text(json.dumps({"message": "Hi"}))
+        assert ws.receive_json() == {"type": "chunk", "content": "Hi"}
+        assert ws.receive_json() == {"type": "done", "content": "Hi"}
+
+    assert seen == [Message(role=Role.USER, content="Hi")]
+
+
+@pytest.mark.parametrize("payload", [[1], "text", 5, None, {"message": {"a": 1}}])
+def test_a_malformed_request_keeps_the_socket_open(payload):
+    with TestClient(_make_app()).websocket_connect("/v1/chat/stream") as ws:
+        ws.send_text(json.dumps(payload))
+        assert ws.receive_json()["type"] == "error"
+        ws.send_text(json.dumps({"message": "Hi"}))
+        assert ws.receive_json() == {"type": "chunk", "content": "Hello"}

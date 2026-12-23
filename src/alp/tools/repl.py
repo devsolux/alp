@@ -12,7 +12,8 @@ import sys
 import threading
 import time
 import uuid
-from contextlib import redirect_stderr, redirect_stdout
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from types import ModuleType
 from typing import Any
@@ -142,6 +143,61 @@ class _ReplTimedOut(BaseException):
 
 
 # ---------------------------------------------------------------------------
+# Output capture
+# ---------------------------------------------------------------------------
+
+# The buffers of the REPL call that runs on the current thread.
+_CAPTURED = threading.local()
+_capture_lock = threading.Lock()
+_captures = 0
+
+
+class _PerThreadStream:
+    """Stands in for ``sys.stdout`` or ``sys.stderr`` while REPL code runs.
+
+    Those two belong to the whole process. What a REPL thread writes goes to
+    its own buffer; every other thread still writes to the original stream.
+    """
+
+    def __init__(self, name: str) -> None:
+        self._name = name
+        self.original = getattr(sys, name)
+
+    def __getattr__(self, attribute: str) -> Any:
+        target = getattr(_CAPTURED, self._name, self.original)
+        # A process without a console has no stream: drop the text.
+        return getattr(io.StringIO() if target is None else target, attribute)
+
+
+@contextmanager
+def _capture_thread_output(stdout: io.StringIO, stderr: io.StringIO) -> Iterator[None]:
+    """Collect what the current thread writes to stdout and stderr.
+
+    Safe for overlapping calls: the first one replaces the process streams and
+    the last one, in whatever order they end, puts them back.
+    """
+    global _captures
+    _CAPTURED.stdout, _CAPTURED.stderr = stdout, stderr
+    with _capture_lock:
+        _captures += 1
+        if _captures == 1:
+            sys.stdout = _PerThreadStream("stdout")
+            sys.stderr = _PerThreadStream("stderr")
+    try:
+        yield
+    finally:
+        with _capture_lock:
+            _captures -= 1
+            if _captures == 0:
+                # Leave a stream that other code put there in the meantime.
+                if isinstance(sys.stdout, _PerThreadStream):
+                    sys.stdout = sys.stdout.original
+                if isinstance(sys.stderr, _PerThreadStream):
+                    sys.stderr = sys.stderr.original
+        del _CAPTURED.stdout, _CAPTURED.stderr
+
+
+# ---------------------------------------------------------------------------
 # REPL Tool
 # ---------------------------------------------------------------------------
 
@@ -205,6 +261,9 @@ class ReplTool(BaseTool):
                 "required": ["code"],
             },
             category="code",
+            # Longer than the code may run, so that this tool's own timeout, which
+            # stops the code and keeps its output, comes first.
+            timeout_seconds=self._timeout + 5.0,
             metadata={"structured_allow_object_text": True},
         )
 
@@ -262,25 +321,34 @@ class ReplTool(BaseTool):
             )
 
         # Execute with timeout
-        output, success = self._exec_with_timeout(code, session)
+        output, error = self._exec_with_timeout(code, session)
 
         # Update session metadata
         session.last_used = time.time()
         session.execution_count += 1
 
-        # Truncate output
-        if len(output) > self._max_output:
-            output = output[: self._max_output] + "\n... (output truncated)"
+        # Keep what was printed before an error, and truncate the two apart so
+        # that a long output cannot cut the error off.
+        content = self._truncate(output)
+        if error:
+            if content and not content.endswith("\n"):
+                content += "\n"
+            content += self._truncate(error)
 
         return ToolResult(
             tool_name="repl",
-            content=output or "(no output)",
-            success=success,
+            content=content or "(no output)",
+            success=not error,
             metadata={
                 "session_id": session.session_id,
                 "execution_count": session.execution_count,
             },
         )
+
+    def _truncate(self, text: str) -> str:
+        if len(text) > self._max_output:
+            return text[: self._max_output] + "\n... (output truncated)"
+        return text
 
     # ------------------------------------------------------------------
     # Session management
@@ -330,16 +398,19 @@ class ReplTool(BaseTool):
         self,
         code: str,
         session: _ReplSession,
-    ) -> tuple[str, bool]:
+    ) -> tuple[str, str]:
         """Execute code with a deadline checked in REPL-owned Python frames.
 
         External library calls may finish later. Cancellation is checked in
         REPL-compiled frames instead of injecting an exception into arbitrary
         library code.
 
-        Returns (output, success).
+        Returns (output, error); the error is empty when the code succeeded.
         """
-        result_holder: dict[str, Any] = {"output": "", "success": True}
+        stdout_buf = io.StringIO()
+        stderr_buf = io.StringIO()
+        errors: list[str] = []
+        timed_out = f"Execution timed out after {self._timeout} seconds."
         cancelled = threading.Event()
         deadline = time.perf_counter() + self._timeout
 
@@ -356,12 +427,10 @@ class ReplTool(BaseTool):
             return _check_deadline
 
         def _run() -> None:
-            stdout_buf = io.StringIO()
-            stderr_buf = io.StringIO()
             previous_trace = sys.gettrace()
             try:
                 sys.settrace(_check_deadline)
-                with redirect_stdout(stdout_buf), redirect_stderr(stderr_buf):
+                with _capture_thread_output(stdout_buf, stderr_buf):
                     # Try eval first for expression display (REPL-like behavior)
                     try:
                         compiled = compile(code, "<repl>", "eval")
@@ -377,23 +446,11 @@ class ReplTool(BaseTool):
                         # nosemgrep: exec-detected -- same restricted namespace as above
                         exec(compiled, session.namespace)  # noqa: S102
             except _ReplTimedOut:
-                result_holder["output"] = (
-                    f"Execution timed out after {self._timeout} seconds."
-                )
-                result_holder["success"] = False
-                return
-            except Exception as exc:
-                result_holder["output"] = f"{type(exc).__name__}: {exc}"
-                result_holder["success"] = False
-                return
+                errors.append(timed_out)
+            except BaseException as exc:  # SystemExit is not a success either
+                errors.append(f"{type(exc).__name__}: {exc}")
             finally:
                 sys.settrace(previous_trace)
-
-            output = stdout_buf.getvalue()
-            err = stderr_buf.getvalue()
-            if err:
-                output += ("\n" if output else "") + err
-            result_holder["output"] = output
 
         thread = threading.Thread(
             target=_run, daemon=True, name=f"alp-repl-{session.session_id}"
@@ -406,12 +463,13 @@ class ReplTool(BaseTool):
             # Ordinary Python loops exit promptly. Blocking native calls may
             # finish later; do not inject exceptions into arbitrary thread code.
             thread.join(timeout=0.1)
-            return (
-                f"Execution timed out after {self._timeout} seconds.",
-                False,
-            )
+            errors[:] = [timed_out]
 
-        return result_holder["output"], result_holder["success"]
+        output = stdout_buf.getvalue()
+        err = stderr_buf.getvalue()
+        if err:
+            output += ("\n" if output else "") + err
+        return output, errors[0] if errors else ""
 
 
 __all__ = ["ReplTool"]

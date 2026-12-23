@@ -179,7 +179,7 @@ DEFAULT_SEARCH_SPACE = SearchSpace(
         SearchDimension(
             name="learning.routing_policy",
             dim_type="categorical",
-            values=["heuristic", "grpo", "bandit", "learned"],
+            values=["heuristic", "learned"],
             description="Router policy for model/agent selection",
             primitive="learning",
         ),

@@ -148,6 +148,75 @@ def test_connect_whatsapp_needs_chat_exports(tmp_path: Path) -> None:
     assert settings.exists()
 
 
+def _cli_folder(monkeypatch, tmp_path: Path) -> tuple[Path, Path]:
+    """Two vaults, for the connector with its settings in the config dir."""
+    monkeypatch.setenv("ALP_HOME", str(tmp_path / "alp-home"))
+    old, new = tmp_path / "old", tmp_path / "new"
+    old.mkdir()
+    new.mkdir()
+    return old, new
+
+
+def test_connect_another_folder_replaces_the_index(tmp_path: Path, monkeypatch) -> None:
+    """Regression: the new vault was synced from the old vault's watermark and
+    the old notes stayed searchable. No operator session is involved: the CLI
+    runs as the owner of the files."""
+    from alp.connectors.obsidian import ObsidianConnector
+
+    old, new = _cli_folder(monkeypatch, tmp_path)
+    with _registry_with(ObsidianConnector):
+        assert (
+            CliRunner()
+            .invoke(cli, ["connect", "obsidian", "--path", str(old)])
+            .exit_code
+            == 0
+        )
+        _seed_index("obsidian", "obsidian")
+        try:
+            same = CliRunner().invoke(cli, ["connect", "obsidian", "--path", f"{old}/"])
+            assert same.exit_code == 0, same.output
+            assert _chunk_count("obsidian") == 1
+            assert _checkpoint("obsidian") is not None
+
+            missing = CliRunner().invoke(
+                cli, ["connect", "obsidian", "--path", str(tmp_path / "none")]
+            )
+            assert missing.exit_code == 1
+            assert _chunk_count("obsidian") == 1
+
+            result = CliRunner().invoke(
+                cli, ["connect", "obsidian", "--path", str(new)]
+            )
+
+            assert result.exit_code == 0, result.output
+            assert "Deleted what was indexed" in result.output
+            assert _chunk_count("obsidian") == 0
+            assert _checkpoint("obsidian") is None
+        finally:
+            _forget("obsidian", "obsidian")
+
+
+def test_connect_another_folder_reports_a_failed_cleanup(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from alp.connectors.obsidian import ObsidianConnector
+    from alp.connectors.store import KnowledgeStore
+
+    old, new = _cli_folder(monkeypatch, tmp_path)
+
+    def fail(self, sources):
+        raise RuntimeError("disk is read-only")
+
+    with _registry_with(ObsidianConnector):
+        CliRunner().invoke(cli, ["connect", "obsidian", "--path", str(old)])
+        monkeypatch.setattr(KnowledgeStore, "delete_by_sources", fail)
+        result = CliRunner().invoke(cli, ["connect", "obsidian", "--path", str(new)])
+
+    assert result.exit_code == 1
+    assert "disk is read-only" in result.output
+    assert "--disconnect obsidian" in result.output
+
+
 def test_connect_folder_requires_path() -> None:
     fake = _fake("filesystem", set_path=None)
 

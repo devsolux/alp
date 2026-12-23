@@ -248,7 +248,7 @@ export const CLOUD_PROVIDER_OPTIONS: readonly CloudProviderOption[] = [
     keyName: 'ANTHROPIC_API_KEY',
     keyUrl: 'https://platform.claude.com/settings/keys',
     keyPlaceholder: 'sk-ant-…',
-    models: ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-haiku-5-5', 'claude-fable-5-2'],
+    models: ['claude-sonnet-5-6', 'claude-opus-5-6', 'claude-haiku-5-5', 'claude-fable-5-2'],
   },
   {
     id: 'openai',
@@ -277,7 +277,7 @@ export const CLOUD_PROVIDER_OPTIONS: readonly CloudProviderOption[] = [
     keyPlaceholder: 'sk-or-…',
     models: [
       'openrouter/auto',
-      'openrouter/anthropic/claude-sonnet-5.5',
+      'openrouter/anthropic/claude-sonnet-5.6',
       'openrouter/openai/gpt-6.2-sol',
       'openrouter/google/gemini-4-carbon',
       'openrouter/deepseek/deepseek-v4-pro',

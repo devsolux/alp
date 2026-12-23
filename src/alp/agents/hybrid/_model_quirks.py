@@ -8,6 +8,8 @@ request for the same model.
 
 from __future__ import annotations
 
+from alp.engine.cloud import _ANTHROPIC_UNFORCED_TOOL_PREFIXES
+
 # Models whose API rejects an explicit ``temperature``: callers omit it for any
 # model whose name starts with one of these prefixes. The Anthropic SDK's API
 # version (2026-10-21) rejects temperature, top_p and top_k on every Claude
@@ -25,6 +27,11 @@ _GEMINI_THINKING_PREFIXES: tuple[str, ...] = ("gemini-3", "gemini-4")
 def supports_temperature(model: str) -> bool:
     """False when the provider rejects an explicit ``temperature`` for *model*."""
     return not model.startswith(NO_TEMP_PREFIXES)
+
+
+def supports_forced_tool_choice(model: str) -> bool:
+    """False when *model* may only decide by itself whether to call a tool."""
+    return not model.startswith(_ANTHROPIC_UNFORCED_TOOL_PREFIXES)
 
 
 def is_openai_reasoning_model(model: str) -> bool:
@@ -57,5 +64,6 @@ __all__ = [
     "default_max_output_tokens",
     "is_openai_reasoning_model",
     "is_reasoning_model",
+    "supports_forced_tool_choice",
     "supports_temperature",
 ]

@@ -189,12 +189,12 @@ All built-in tools are registered via `@ToolRegistry.register()` and are availab
 | **Weather** | `get_weather` | Dynamic current conditions and forecast via OpenWeatherMap |
 | **Finance** | `fx_macro_data` | Official macro releases, release calendars and FX rates via FXMacroData |
 | **File I/O** | `file_read` | Read file contents with safety validations |
-| **HTTP** | `http_request` | Make HTTP requests with SSRF protection on every redirect hop. The URL is normalised with httpx, checked, and then sent exactly as checked; URLs with credentials (`user:pass@`) or a backslash in the host part are refused, and so is a host that does not resolve. The connection goes to the address that was checked, so a DNS answer that changes to a private address is refused too. Proxy variables (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`) are ignored, and a response body over 1 MB is an error. Header values are sent as written (no `$VAR` expansion); `Authorization` and `Cookie` headers are dropped when a redirect changes origin |
+| **HTTP** | `http_request` | Make HTTP requests with SSRF protection on every redirect hop. The URL is normalised with httpx, checked, and then sent exactly as checked; URLs with credentials (`user:pass@`) or a backslash in the host part are refused, and so is a host that does not resolve. The connection goes to the address that was checked, so a DNS answer that changes to a private address is refused too. Proxy variables (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`) are ignored, and a response body over 1 MB is an error. The result starts with the status line, such as `HTTP 404 Not Found`; the body follows, or the headers for HEAD. `timeout` covers the whole request (default 30 seconds, at most 300). Header values are sent as written (no `$VAR` expansion); `Authorization` and `Cookie` headers are dropped when a redirect changes origin |
 | **Memory** | `retrieval` | Search the memory backend for relevant context |
 | **Memory** | `memory_store` | Store content in the memory backend |
 | **Memory** | `memory_retrieve` | Retrieve relevant content from the memory backend |
 | **Memory** | `memory_search` | Full-text search across stored memory |
-| **Memory** | `memory_index` | Index a file or directory into the memory backend. Refuses sensitive files such as SSH keys and `.env`, also through a symlink |
+| **Memory** | `memory_index` | Index a file or directory into the memory backend, replacing what was indexed from that path before. `chunk_size` counts words. Refuses sensitive files such as SSH keys and `.env`, also through a symlink |
 | **Inference** | `llm` | Delegate a sub-query to an inference engine |
 | **Channel** | `channel_send` | Send a message via a channel (Telegram, Discord, etc.) |
 | **Channel** | `channel_list` | List available messaging channels |
@@ -474,7 +474,7 @@ Executes Python code snippets in a sandboxed environment and returns the output.
 The scheduler tools expose `TaskScheduler` operations as MCP-discoverable tools. They allow agents to programmatically create, manage, and inspect scheduled tasks. All scheduler tools are in the `scheduler` category and require a `TaskScheduler` instance to be configured in the system.
 
 !!! info "Scheduler dependency"
-    The scheduler tools only function when a `TaskScheduler` is wired into the system (via `SystemBuilder`). If no scheduler is configured, all scheduler tool calls return a `success=False` result with a message explaining that the scheduler is unavailable.
+    The scheduler tools manage the same tasks as `alp scheduler`, in the database that `[scheduler] db_path` names. The tasks run only while `alp scheduler start` runs.
 
 ### schedule_task
 

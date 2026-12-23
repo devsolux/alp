@@ -16,5 +16,5 @@ output_key = "extracted_knowledge"
 
 [[skill.steps]]
 tool_name = "memory_store"
-arguments_template = '{"content": "{extracted_knowledge}", "metadata": "knowledge_extract:{file_path}"}'
+arguments_template = '{"content": "{extracted_knowledge}", "source": "knowledge_extract:{file_path}"}'
 output_key = "stored"

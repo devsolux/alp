@@ -6,6 +6,8 @@ import json
 import logging
 import threading
 import time
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 
 from alp.agents._stubs import AgentResult
@@ -13,9 +15,11 @@ from alp.agents.errors import (
     AgentTickError,
     EscalateError,
     FatalError,
+    InterruptedTickError,
     classify_error,
     retry_delay,
 )
+from alp.agents.grants import StoreConflict
 from alp.agents.tasks import AgentTask, TaskResult
 from alp.agents.tool_resolver import ResolvedAgentTools, resolve_agent_tools
 from alp.core.events import EventBus, EventType
@@ -33,6 +37,14 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _MAX_RETRIES = 3
+
+# What counts as a sign of life for stall detection.
+_ACTIVITY_EVENTS = (
+    EventType.TOOL_CALL_START,
+    EventType.TOOL_CALL_END,
+    EventType.INFERENCE_START,
+    EventType.INFERENCE_END,
+)
 
 # Default model for monitor_operative / long-horizon agent ticks. Small Qwen
 # models emit tool_calls but, when given the full MonitorOperative system prompt
@@ -242,6 +254,9 @@ class AgentExecutor:
             except ValueError:
                 logger.warning("Agent %s already running, skipping tick", agent_id)
                 return
+            except StoreConflict:
+                logger.warning("Agent %s is archived, skipping tick", agent_id)
+                return
 
         agent = self._manager.get_agent(agent_id)
         if agent is None:
@@ -256,39 +271,34 @@ class AgentExecutor:
             },
         )
 
-        # Activity tracking: subscribe to tool/inference events
-        def _on_activity(event: Any) -> None:
-            if event.data.get("agent") == agent_id:
-                self._manager.update_agent(agent_id, last_activity_at=time.time())
-
-        self._bus.subscribe(EventType.TOOL_CALL_START, _on_activity)
-        self._bus.subscribe(EventType.INFERENCE_START, _on_activity)
-
         # Trace recording: collect tool call steps
         trace_steps: list[dict[str, Any]] = []
+        # A call starts and ends on one thread, so parallel calls that finish
+        # in another order still get their own result.
+        open_steps: dict[int, list[dict[str, Any]]] = {}
 
         def _on_tool_start(event: Any) -> None:
             if event.data.get("agent") == agent_id:
-                trace_steps.append(
-                    {
-                        "type": "tool_call",
-                        "input": {
-                            "tool": event.data.get("tool"),
-                            "args": event.data.get("args"),
-                        },
-                        "start_time": event.timestamp,
-                    }
-                )
+                step = {
+                    "type": "tool_call",
+                    "input": {
+                        "tool": event.data.get("tool"),
+                        "arguments": event.data.get("arguments"),
+                    },
+                    "start_time": event.timestamp,
+                }
+                trace_steps.append(step)
+                open_steps.setdefault(threading.get_ident(), []).append(step)
 
         def _on_tool_end(event: Any) -> None:
-            if event.data.get("agent") == agent_id and trace_steps:
-                for step in reversed(trace_steps):
-                    if step["type"] == "tool_call" and "output" not in step:
-                        step["output"] = {
-                            "result": str(event.data.get("result", ""))[:4096],
-                        }
-                        step["duration"] = event.data.get("duration", 0)
-                        break
+            started = open_steps.get(threading.get_ident())
+            if event.data.get("agent") == agent_id and started:
+                step = started.pop()
+                step["output"] = {
+                    "result": str(event.data.get("result", ""))[:4096],
+                    "success": bool(event.data.get("success")),
+                }
+                step["duration"] = event.data.get("latency", 0)
 
         if self._trace_store:
             self._bus.subscribe(EventType.TOOL_CALL_START, _on_tool_start)
@@ -300,14 +310,20 @@ class AgentExecutor:
         run = self._tick_run(agent_id)
 
         try:
-            with use_run(run):
-                result = self._run_with_retries(agent)
+            # One set of messages for every attempt. A message that arrives
+            # while the tick runs waits for the next one.
+            pending = self._manager.get_pending_messages(agent_id)
+            with use_run(run), self._activity_of(agent_id, run):
+                result = self._run_with_retries(agent, pending)
+            for message in pending:
+                self._manager.mark_message_delivered(message["id"])
         except AgentTickError as e:
             error_info = e
+        except BaseException as e:
+            # Ctrl-C or a failure outside the agent: no attempt succeeded.
+            error_info = InterruptedTickError(str(e) or type(e).__name__)
+            raise
         finally:
-            self._bus.unsubscribe(EventType.TOOL_CALL_START, _on_activity)
-            self._bus.unsubscribe(EventType.INFERENCE_START, _on_activity)
-
             if self._trace_store:
                 self._bus.unsubscribe(EventType.TOOL_CALL_START, _on_tool_start)
                 self._bus.unsubscribe(EventType.TOOL_CALL_END, _on_tool_end)
@@ -325,6 +341,29 @@ class AgentExecutor:
                     tick_duration,
                     trace_steps,
                 )
+
+    @contextmanager
+    def _activity_of(self, agent_id: str, run: RunContext) -> Iterator[None]:
+        """Stamp ``last_activity_at`` while *run* works (see stall detection).
+
+        Tool calls and model calls count, also those of a teammate or a
+        sub-agent that the run waits for.
+        """
+
+        def _on_activity(event: Any) -> None:
+            source = current_run()
+            while source is not None and source is not run:
+                source = source.parent
+            if source is run or event.data.get("agent") == agent_id:
+                self._manager.update_agent(agent_id, last_activity_at=time.time())
+
+        for event_type in _ACTIVITY_EVENTS:
+            self._bus.subscribe(event_type, _on_activity)
+        try:
+            yield
+        finally:
+            for event_type in _ACTIVITY_EVENTS:
+                self._bus.unsubscribe(event_type, _on_activity)
 
     # ── One-shot tasks (team delegation) ─────────────────────────
 
@@ -405,14 +444,16 @@ class AgentExecutor:
             self._manager.start_tick(agent_id)
         except ValueError:
             return TaskResult(TASK_BUSY, reason="The agent is busy with other work.")
+        except StoreConflict:
+            return TaskResult(TASK_UNAVAILABLE, reason="The agent is archived.")
 
         started = time.time()
         result: AgentResult | None = None
         error: Exception | None = None
         try:
             self._set_activity(agent_id, "Working on a delegated task...")
-            with use_run(run):
-                result = self._invoke_agent(agent, task)
+            with use_run(run), self._activity_of(agent_id, run):
+                result = self._invoke_agent(agent, task=task)
         except Exception as exc:
             error = exc
             logger.warning("Agent %s: delegated task failed: %s", agent_id, exc)
@@ -558,13 +599,18 @@ class AgentExecutor:
             agent_id=agent_id,
         )
 
-    def _run_with_retries(self, agent: dict) -> AgentResult:
-        """Invoke the agent, retrying on RetryableError up to _MAX_RETRIES."""
+    def _run_with_retries(
+        self, agent: dict, pending: Sequence[dict[str, Any]] = ()
+    ) -> AgentResult:
+        """Invoke the agent, retrying on RetryableError up to _MAX_RETRIES.
+
+        Every attempt gets the same *pending* messages.
+        """
         last_error: AgentTickError | None = None
 
         for attempt in range(_MAX_RETRIES):
             try:
-                return self._invoke_agent(agent)
+                return self._invoke_agent(agent, pending=pending)
             except AgentTickError as e:
                 if not e.retryable or attempt == _MAX_RETRIES - 1:
                     raise
@@ -720,13 +766,19 @@ class AgentExecutor:
         finally:
             toolkit.close()
 
-    def _invoke_agent(self, agent: dict, task: AgentTask | None = None) -> AgentResult:
+    def _invoke_agent(
+        self,
+        agent: dict,
+        *,
+        task: AgentTask | None = None,
+        pending: Sequence[dict[str, Any]] = (),
+    ) -> AgentResult:
         """Invoke one agent while owning every resource its resolver opens."""
 
         previous = getattr(self._toolkit_local, "current", None)
         self._toolkit_local.current = None
         try:
-            return self._invoke_agent_impl(agent, task)
+            return self._invoke_agent_impl(agent, task, pending)
         finally:
             current = getattr(self._toolkit_local, "current", None)
             if current is not None:
@@ -734,14 +786,25 @@ class AgentExecutor:
             self._toolkit_local.current = previous
 
     def _invoke_agent_impl(
-        self, agent: dict, task: AgentTask | None = None
+        self,
+        agent: dict,
+        task: AgentTask | None,
+        pending: Sequence[dict[str, Any]],
     ) -> AgentResult:
         """Implementation split out so the wrapper owns resolver lifetime.
 
         Without *task* this is a tick: the input is the standing instruction
-        and pending messages. With *task* the input is the task alone and the
-        toolkit is limited to ``task.tool_scope``.
+        and the *pending* messages. With *task* the input is the task alone
+        and the toolkit is limited to ``task.tool_scope``.
         """
+        from alp.agents._stubs import AgentContext
+        from alp.agents.construction import (
+            generation_kwargs,
+            names_parameter,
+            place_system_prompt,
+            sampler_params,
+            supported_kwargs,
+        )
         from alp.core.registry import AgentRegistry
 
         agent_type = agent.get("agent_type", "monitor_operative")
@@ -828,8 +891,13 @@ class AgentExecutor:
             )
 
         # Construct agent instance
-        agent_kwargs: dict[str, Any] = {}
-        sys_prompt = config.get("system_prompt")
+        agent_ctx = AgentContext()
+        agent_kwargs = generation_kwargs(execution_agent_cls, config)
+        if task is not None and task.max_tokens:
+            # A task may lower the agent's own limit, not raise it.
+            agent_kwargs["max_tokens"] = min(
+                task.max_tokens, agent_kwargs.get("max_tokens", task.max_tokens)
+            )
         if getattr(execution_agent_cls, "accepts_tools", False) and tool_instances:
             agent_kwargs["tools"] = tool_instances
         # Hand the agent our EventBus so its ToolExecutor can publish
@@ -843,101 +911,62 @@ class AgentExecutor:
         # would go through ToolUsingAgent's default capability_policy=None /
         # rate_limiter=None, leaving tool calls ungated even when the config
         # enables capabilities/rate-limiting.
-        if self._system is not None:
-            cap_policy = getattr(self._system, "capability_policy", None)
-            if cap_policy is not None:
-                agent_kwargs["capability_policy"] = cap_policy
-            rate_limiter = getattr(self._system, "rate_limiter", None)
-            if rate_limiter is not None:
-                agent_kwargs["rate_limiter"] = rate_limiter
+        cap_policy = getattr(self._system, "capability_policy", None)
+        if cap_policy is not None:
+            agent_kwargs["capability_policy"] = cap_policy
+        rate_limiter = getattr(self._system, "rate_limiter", None)
+        if rate_limiter is not None:
+            agent_kwargs["rate_limiter"] = rate_limiter
         agent_kwargs["agent_id"] = agent["id"]
-
         # Wire cross-tick state plumbing into agent classes that accept it.
         # Without this, MonitorOperative/Operative agents have no working
         # session_store or memory_backend and silently no-op their state
         # recall / persistence paths.
-        import inspect
+        agent_kwargs["operator_id"] = agent["id"]
+        agent_kwargs["session_store"] = getattr(self._system, "session_store", None)
+        agent_kwargs["memory_backend"] = getattr(self._system, "memory_backend", None)
+        # Filter by the selected class's signature, so an unsupported kwarg
+        # never costs the agent the others.
+        agent_kwargs = supported_kwargs(execution_agent_cls, agent_kwargs)
 
-        init_sig = inspect.signature(execution_agent_cls.__init__)
-        accepts_var_kw = any(
-            p.kind == inspect.Parameter.VAR_KEYWORD
-            for p in init_sig.parameters.values()
-        )
+        # Wire SOUL.md / MEMORY.md / USER.md persona files into persistent
+        # agents, mirroring the one-shot `alp ask` path so they no
+        # longer apply to CLI calls only (#376).
+        sys_prompt = config.get("system_prompt")
+        cfg = getattr(self._system, "config", None)
+        if names_parameter(execution_agent_cls, "prompt_builder") and (
+            cfg is not None or sys_prompt is not None
+        ):
+            from alp.prompt.builder import SystemPromptBuilder
 
-        def _accepts(name: str) -> bool:
-            return accepts_var_kw or name in init_sig.parameters
-
-        # Filter by the selected class's signature before construction, so an
-        # unsupported kwarg never trips the broad TypeError fallback below,
-        # which retries with a bare constructor and drops the prompt/state
-        # wiring.
-        if sys_prompt is not None and _accepts("system_prompt"):
-            agent_kwargs["system_prompt"] = sys_prompt
-        if task is not None and task.max_tokens and _accepts("max_tokens"):
-            agent_kwargs["max_tokens"] = task.max_tokens
-        agent_kwargs = {
-            name: value for name, value in agent_kwargs.items() if _accepts(name)
-        }
-
-        state_kwargs: dict[str, Any] = {}
-        if _accepts("operator_id"):
-            state_kwargs["operator_id"] = agent["id"]
-        if self._system is not None:
-            if _accepts("session_store"):
-                state_kwargs["session_store"] = getattr(
-                    self._system, "session_store", None
-                )
-            if _accepts("memory_backend"):
-                state_kwargs["memory_backend"] = getattr(
-                    self._system, "memory_backend", None
-                )
-            # Wire SOUL.md / MEMORY.md / USER.md persona files into persistent
-            # agents, mirroring the one-shot `alp ask` path so they no
-            # longer apply to CLI calls only (#376).
-            cfg = getattr(self._system, "config", None)
-            if _accepts("prompt_builder") and (
-                cfg is not None or sys_prompt is not None
-            ):
-                from alp.prompt.builder import SystemPromptBuilder
-
-                state_kwargs["prompt_builder"] = SystemPromptBuilder(
-                    agent_template=(
-                        sys_prompt
-                        if sys_prompt is not None
-                        else getattr(
-                            getattr(cfg, "agent", None),
-                            "default_system_prompt",
-                            "",
-                        )
-                        or ""
-                    ),
-                    memory_files_config=getattr(cfg, "memory_files", None),
-                    system_prompt_config=getattr(cfg, "system_prompt", None),
-                )
+            agent_kwargs["prompt_builder"] = SystemPromptBuilder(
+                agent_template=(
+                    sys_prompt
+                    if sys_prompt is not None
+                    else getattr(
+                        getattr(cfg, "agent", None),
+                        "default_system_prompt",
+                        "",
+                    )
+                    or ""
+                ),
+                memory_files_config=getattr(cfg, "memory_files", None),
+                system_prompt_config=getattr(cfg, "system_prompt", None),
+            )
+        if sys_prompt is not None:
+            place_system_prompt(
+                execution_agent_cls, sys_prompt, agent_kwargs, agent_ctx
+            )
 
         try:
-            try:
-                agent_instance = execution_agent_cls(
-                    engine,
-                    model,
-                    **agent_kwargs,
-                    **state_kwargs,
-                )
-            except TypeError:
-                try:
-                    agent_instance = execution_agent_cls(
-                        engine,
-                        model,
-                        **agent_kwargs,
-                    )
-                except TypeError:
-                    agent_instance = execution_agent_cls(engine, model)
+            agent_instance = execution_agent_cls(engine, model, **agent_kwargs)
         except Exception:
             resolved_toolkit.close()
             raise
+        agent_instance._sampler_params = sampler_params(config)
 
-        # Re-apply runtime security after constructor fallbacks and inject the
-        # managed UUID into both direct-operation agents and ToolExecutors.
+        # Re-apply runtime security for classes that take none of it, and inject
+        # the managed UUID into both direct-operation agents and ToolExecutors.
         # The trace subscriber also relies on this identity.
         from alp.security.runtime import wire_agent_security
 
@@ -958,10 +987,8 @@ class AgentExecutor:
         )
 
         if task is not None:
-            from alp.agents._stubs import AgentContext
-
             return self._run_agent_instance(
-                agent, agent_instance, task.prompt(), AgentContext(), resolved_toolkit
+                agent, agent_instance, task.prompt(), agent_ctx, resolved_toolkit
             )
 
         # Build input from instruction + summary_memory + pending messages.
@@ -997,12 +1024,9 @@ class AgentExecutor:
         else:
             base = tick_note or "Continue your assigned task."
             input_text = f"Current date: {today}\n\n{base}"
-        pending = self._manager.get_pending_messages(agent["id"])
         if pending:
             user_msgs = "\n".join(f"User: {m['content']}" for m in pending)
             input_text = f"{input_text}\n\nNew instructions:\n{user_msgs}"
-            for m in pending:
-                self._manager.mark_message_delivered(m["id"])
             logger.info(
                 "Agent %s: delivering %d pending message(s)",
                 agent["name"],
@@ -1019,9 +1043,6 @@ class AgentExecutor:
             )
 
         # Build AgentContext with memory results from FTS5 backend
-        from alp.agents._stubs import AgentContext
-
-        agent_ctx = AgentContext()
         memory_results = []
 
         if (
@@ -1133,6 +1154,8 @@ class AgentExecutor:
             error_type = "escalate"
         elif isinstance(error, FatalError):
             error_type = "fatal"
+        elif isinstance(error, InterruptedTickError):
+            error_type = "interrupted"
         else:
             error_type = "retryable"
 
@@ -1206,6 +1229,24 @@ class AgentExecutor:
                     "agent_id": agent_id,
                     "duration": duration,
                     "status": "ok",
+                },
+            )
+        elif isinstance(error, InterruptedTickError):
+            # Neither a run nor a failure of the agent: release it as it was.
+            logger.warning(
+                "Tick interrupted for agent %s after %.1fs: %s",
+                agent_id,
+                duration,
+                error,
+            )
+            self._manager.end_tick(agent_id)
+            self._bus.publish(
+                EventType.AGENT_TICK_ERROR,
+                {
+                    "agent_id": agent_id,
+                    "error": str(error),
+                    "error_type": "interrupted",
+                    "duration": duration,
                 },
             )
         elif isinstance(error, EscalateError):

@@ -43,6 +43,16 @@ class TestSchedulerStore:
         with pytest.raises(RuntimeError):
             alp_rust.SchedulerStore(db_path=str(tmp_path))
 
+    @pytest.mark.parametrize(
+        ("schedule_type", "value"),
+        [("interval", "0"), ("cron", "every day"), ("cron", "0 0 31 2 *")],
+    )
+    def test_unusable_schedule_raises_valueerror(self, schedule_type, value):
+        store = alp_rust.SchedulerStore()
+        with pytest.raises(ValueError, match="schedule"):
+            store.create_task("t", schedule_type, value)
+        assert json.loads(store.list_tasks()) == []
+
     def test_round_trip(self):
         store = alp_rust.SchedulerStore()
         task = json.loads(store.create_task("t", "interval", "60"))

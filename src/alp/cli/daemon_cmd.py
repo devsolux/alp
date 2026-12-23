@@ -193,7 +193,7 @@ def _write_pid_unlocked(
         # Keep the actual PID and bound address in either ordering.
         return
     if existing is not None and existing != pid and _registered_pid_alive(existing):
-        if not (ready and same_launch and current.get("ready") is False):
+        if not (same_launch and current.get("ready") is False):
             raise RuntimeError(f"Another server is already registered (PID {existing})")
     identity = _linux_process_identity(pid)
     if identity is not None:
@@ -254,6 +254,26 @@ def _bound_address(pid: int | None = None) -> tuple[str, int]:
 
 def _server_url(host: str, port: int) -> str:
     return f"http://[{host}]:{port}" if ":" in host else f"http://{host}:{port}"
+
+
+def claim_server_state(pid: int, host: str, port: int) -> None:
+    """Reserve the registration for a server that is still starting.
+
+    ``alp serve`` claims it before it touches anything a running server uses:
+    its agents' run state, open approvals and the operator token. Raises
+    ``RuntimeError`` when another live server holds the registration.
+    """
+    with _state_lock():
+        # An entry with our own PID is the launcher's pending one, or a dead
+        # server's whose PID was reused.
+        _clear_state_unlocked(pid)
+        _write_pid_unlocked(
+            pid,
+            host,
+            port,
+            ready=False,
+            launch_token=os.environ.get(_LAUNCH_TOKEN_ENV),
+        )
 
 
 def record_server_state(pid: int, host: str, port: int) -> None:

@@ -11,7 +11,8 @@ import pytest
 from alp.agents._stubs import AgentResult
 from alp.agents.errors import FatalError, RetryableError
 from alp.core.events import EventBus, EventType
-from alp.core.types import ToolResult
+from alp.core.types import Role, ToolResult
+from tests.agents.scenario_harness import ScenarioHarness
 
 
 @pytest.fixture
@@ -243,3 +244,228 @@ def test_new_agent_without_model_keeps_system_default_unpinned(manager) -> None:
     agent = manager.create_agent("inherits-system-model", config={})
 
     assert "model" not in agent["config"]
+
+
+def test_an_archived_agent_runs_neither_ticks_nor_tasks(executor, manager, monkeypatch):
+    """An agent archived between the caller's check and the tick lock."""
+    from alp.agents.tasks import AgentTask
+
+    agent = manager.create_agent(name="old", agent_type="orchestrator")
+    monkeypatch.setattr(executor, "task_availability", lambda _agent: None)
+    manager.delete_agent(agent["id"])
+
+    with patch.object(executor, "_invoke_agent") as invoke:
+        executor.execute_tick(agent["id"])
+        outcome = executor.run_task(agent["id"], AgentTask(task="go"))
+
+    invoke.assert_not_called()
+    assert outcome.status == "unavailable"
+    assert manager.get_agent(agent["id"])["status"] == "archived"
+
+
+class _RecordingEngine:
+    """Wrap ``generate`` of a harness engine and keep what each call sent."""
+
+    def __init__(self, harness: ScenarioHarness, responses: list[dict]) -> None:
+        self.calls: list[dict] = []
+        harness.engine._responses = responses
+        original = harness.engine.generate
+
+        def generate(messages, **kwargs):
+            self.calls.append({"messages": list(messages), **kwargs})
+            return original(messages, **kwargs)
+
+        harness.engine.generate = generate
+
+
+class TestPendingMessages:
+    """A message is delivered once a tick that read it succeeded."""
+
+    @staticmethod
+    def _status(harness: ScenarioHarness, agent_id: str) -> list[str]:
+        return [
+            m["status"]
+            for m in harness.manager.list_messages(agent_id)
+            if m["direction"] == "user_to_agent"
+        ]
+
+    @pytest.fixture(autouse=True)
+    def _no_delay(self, monkeypatch):
+        monkeypatch.setattr("alp.agents.executor.retry_delay", lambda _: 0)
+
+    @pytest.fixture
+    def agent_id(self, scenario_harness):
+        agent = scenario_harness.manager.create_agent(
+            "worker", agent_type="simple", config={"instruction": "Standing job"}
+        )
+        scenario_harness.manager.send_message(agent["id"], "CHECK THE INVOICE")
+        return agent["id"]
+
+    def test_a_retry_gets_the_message_too(self, scenario_harness, agent_id):
+        engine = _RecordingEngine(
+            scenario_harness, [{"raise": RetryableError("503")}, {"content": "ok"}]
+        )
+        scenario_harness.executor.execute_tick(agent_id)
+
+        sent = [call["messages"][-1].content for call in engine.calls]
+        assert ["CHECK THE INVOICE" in text for text in sent] == [True, True]
+        assert self._status(scenario_harness, agent_id) == ["delivered"]
+
+    def test_a_failed_tick_leaves_it_for_the_next_one(self, scenario_harness, agent_id):
+        engine = _RecordingEngine(
+            scenario_harness, [{"raise": FatalError("bad key")}, {"content": "ok"}]
+        )
+        scenario_harness.executor.execute_tick(agent_id)
+        assert self._status(scenario_harness, agent_id) == ["pending"]
+
+        scenario_harness.executor.execute_tick(agent_id)
+        assert "CHECK THE INVOICE" in engine.calls[1]["messages"][-1].content
+        assert self._status(scenario_harness, agent_id) == ["delivered"]
+
+    def test_a_message_during_the_tick_waits(self, scenario_harness, agent_id):
+        h = scenario_harness
+        engine = _RecordingEngine(h, [{"content": "ok"}])
+        original = h.engine.generate
+
+        def generate(messages, **kwargs):
+            if len(engine.calls) == 0:
+                h.manager.send_message(agent_id, "ONE MORE THING")
+            return original(messages, **kwargs)
+
+        h.engine.generate = generate
+        h.executor.execute_tick(agent_id)
+        assert sorted(self._status(h, agent_id)) == ["delivered", "pending"]
+
+        h.executor.execute_tick(agent_id)
+        assert "ONE MORE THING" in engine.calls[1]["messages"][-1].content
+        assert "CHECK THE INVOICE" not in engine.calls[1]["messages"][-1].content
+
+
+class TestAgentConfigReachesTheRun:
+    """What an agent's config sets applies to ticks as it does to its chat."""
+
+    @pytest.mark.parametrize(
+        "agent_type", ["simple", "orchestrator", "monitor_operative", "native_react"]
+    )
+    def test_generation_settings(self, scenario_harness, agent_type):
+        engine = _RecordingEngine(scenario_harness, [{"content": "ok"}])
+        agent = scenario_harness.manager.create_agent(
+            "worker",
+            agent_type=agent_type,
+            config={
+                "temperature": 0.0,
+                "max_tokens": 321,
+                "top_p": 0.5,
+                "top_k": 0,
+                "min_p": None,
+            },
+        )
+        scenario_harness.executor.execute_tick(agent["id"])
+
+        call = engine.calls[0]
+        assert (call["temperature"], call["max_tokens"]) == (0.0, 321)
+        assert (call["top_p"], call["top_k"]) == (0.5, 0)
+        assert "min_p" not in call
+
+    def test_max_turns_and_strategies(self, scenario_harness, monkeypatch, caplog):
+        from alp.agents.monitor_operative import MonitorOperativeAgent
+
+        built = []
+        monkeypatch.setattr(
+            MonitorOperativeAgent,
+            "run",
+            lambda self, *args, **kwargs: built.append(self) or AgentResult("ok"),
+        )
+        agent = scenario_harness.manager.create_agent(
+            "worker",
+            agent_type="monitor_operative",
+            config={
+                "max_turns": 3,
+                "memory_extraction": "none",
+                "observation_compression": "truncate",
+                "task_decomposition": "monolithic",
+                # Offered by the web UI, unknown to the agent.
+                "retrieval_strategy": "sqlite",
+            },
+        )
+        scenario_harness.executor.execute_tick(agent["id"])
+
+        (instance,) = built
+        assert instance._max_turns == 3
+        assert instance._memory_extraction == "none"
+        assert instance._observation_compression == "truncate"
+        assert instance._task_decomposition == "monolithic"
+        assert instance._retrieval_strategy == "hybrid_with_self_eval"
+        assert "Ignoring retrieval_strategy = 'sqlite'" in caplog.text
+
+    def test_bundled_templates_use_known_strategies(self):
+        import tomllib
+
+        import alp.agents
+        from alp.agents.construction import generation_kwargs
+        from alp.agents.monitor_operative import MonitorOperativeAgent
+
+        choices = MonitorOperativeAgent.strategy_choices
+        templates = list(
+            (Path(alp.agents.__file__).parent / "templates").glob("*.toml")
+        )
+        assert templates
+        for path in templates:
+            template = tomllib.loads(path.read_text())["template"]
+            wanted = {key for key in choices if template.get(key)}
+            accepted = generation_kwargs(MonitorOperativeAgent, template)
+            assert wanted <= set(accepted), path.name
+
+    @pytest.mark.parametrize("agent_type", ["simple", "native_react", "deep_research"])
+    def test_system_prompt_reaches_agents_without_the_parameter(
+        self, scenario_harness, agent_type
+    ):
+        engine = _RecordingEngine(scenario_harness, [{"content": "ok"}])
+        agent = scenario_harness.manager.create_agent(
+            "worker", agent_type=agent_type, config={"system_prompt": "MY RULES"}
+        )
+        scenario_harness.executor.execute_tick(agent["id"])
+
+        system = [m.content for m in engine.calls[0]["messages"] if m.role == "system"]
+        assert len(system) == 1
+        assert system[0].count("MY RULES") == 1
+
+    def test_deep_research_keeps_its_instructions(self, scenario_harness):
+        from alp.core.config import ALPConfig
+
+        scenario_harness.system.config = ALPConfig()
+        engine = _RecordingEngine(scenario_harness, [{"content": "ok"}])
+        agent = scenario_harness.manager.create_agent(
+            "worker", agent_type="deep_research", config={"system_prompt": "MY RULES"}
+        )
+        scenario_harness.executor.execute_tick(agent["id"])
+
+        system = engine.calls[0]["messages"][0]
+        assert system.role == Role.SYSTEM
+        assert "MY RULES" in system.content
+        assert "research" in system.content.lower()
+
+
+class TestInterruptedTick:
+    def test_ctrl_c_is_not_a_successful_run(self, scenario_harness):
+        h = scenario_harness
+        h.engine._responses = [{"raise": KeyboardInterrupt()}, {"content": "ok"}]
+        agent_id = h.manager.create_agent("worker", agent_type="simple")["id"]
+        h.manager.update_summary_memory(agent_id, "the last report")
+        h.manager.send_message(agent_id, "hello")
+
+        with pytest.raises(KeyboardInterrupt):
+            h.executor.execute_tick(agent_id)
+
+        agent = h.manager.get_agent(agent_id)
+        assert (agent["status"], agent["total_runs"]) == ("idle", 0)
+        assert agent["summary_memory"] == "the last report"
+        assert [m["content"] for m in h.manager.get_pending_messages(agent_id)] == [
+            "hello"
+        ]
+        events = {e.event_type: e.data for e in h.bus.history}
+        assert EventType.AGENT_TICK_END not in events
+        assert events[EventType.AGENT_TICK_ERROR]["error_type"] == "interrupted"
+
+        h.executor.execute_tick(agent_id)
+        assert h.manager.get_agent(agent_id)["total_runs"] == 1

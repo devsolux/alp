@@ -252,3 +252,45 @@ class TestSkillFolderNote:
             skill_dir=str(tmp_path / "removed"),
         )
         assert SkillTool(manifest, _make_executor()).execute().content == "Body."
+
+
+class SlowTool(BaseTool):
+    """A tool that declares its own time limit."""
+
+    def __init__(self, name, seconds):
+        self._name = name
+        self._seconds = seconds
+
+    @property
+    def spec(self):
+        return ToolSpec(name=self._name, description="", timeout_seconds=self._seconds)
+
+    def execute(self, **params):
+        return ToolResult(tool_name=self._name, content="done", success=True)
+
+
+class TestTimeLimit:
+    """Regression: every skill was cut after 30 seconds."""
+
+    @staticmethod
+    def _limit(*steps, tools=()):
+        manifest = SkillManifest(name="s", steps=list(steps))
+        return SkillTool(manifest, _make_executor(*tools)).spec.timeout_seconds
+
+    def test_the_steps_limits_add_up(self):
+        tools = (SlowTool("slow", 120.0), SlowTool("quick", 5.0))
+        steps = [SkillStep(tool_name=name) for name in ("slow", "quick", "slow")]
+        assert self._limit(*steps, tools=tools) == 245.0
+
+    def test_it_never_goes_below_the_default(self):
+        tools = (SlowTool("quick", 5.0),)
+        assert self._limit(SkillStep(tool_name="quick"), tools=tools) == 30.0
+        assert self._limit() == 30.0
+
+    def test_it_has_a_cap(self):
+        tools = (SlowTool("slow", 600.0),)
+        steps = [SkillStep(tool_name="slow")] * 5
+        assert self._limit(*steps, tools=tools) == 900.0
+
+    def test_a_nested_skill_may_use_the_whole_limit(self):
+        assert self._limit(SkillStep(skill_name="other")) == 900.0

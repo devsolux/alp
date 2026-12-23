@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import logging
 import os
+import ssl
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -93,8 +95,11 @@ class TestSend:
             mock_smtp.__exit__ = MagicMock(return_value=False)
             result = ch.send("recipient@example.com", "Hello!")
             assert result is True
-            mock_cls.assert_called_once_with("smtp.example.com", 587)
-            mock_smtp.starttls.assert_called_once()
+            mock_cls.assert_called_once_with("smtp.example.com", 587, timeout=30)
+            # Regression: starttls() without a context accepts any certificate.
+            context = mock_smtp.starttls.call_args.kwargs["context"]
+            assert context.verify_mode == ssl.CERT_REQUIRED
+            assert context.check_hostname is True
             mock_smtp.login.assert_called_once_with("user@example.com", "pass123")
             mock_smtp.send_message.assert_called_once()
 
@@ -209,40 +214,66 @@ def _raw_email(
     return bytes(msg)
 
 
-def _fake_imap(inbox: list[bytes]):
-    class _FakeIMAP:
-        def __init__(self, *_args, **_kwargs) -> None:
-            pass
+class _FakeServer:
+    """An IMAP inbox: a message's UID is its position, from 1."""
 
-        def login(self, *_args) -> None:
-            pass
+    def __init__(self, inbox: list[bytes]) -> None:
+        self.inbox = inbox
+        self.read: set[bytes] = set()
+        self.commands: list[tuple] = []
+        self.connections: list[dict] = []
 
-        def select(self, *_args) -> None:
-            pass
+    def __call__(self, *_args, **kwargs):
+        self.connections.append(kwargs)
+        return self
 
-        def search(self, *_args):
-            return "OK", [b" ".join(str(i + 1).encode() for i in range(len(inbox)))]
+    def __enter__(self):
+        return self
 
-        def fetch(self, num, _what):
-            return "OK", [(b"x", inbox[int(num) - 1])]
+    def __exit__(self, *_args) -> None:
+        pass
 
-        def close(self) -> None:
-            pass
+    def login(self, *_args) -> None:
+        pass
 
-        def logout(self) -> None:
-            pass
+    def select(self, *_args) -> None:
+        pass
 
-    return _FakeIMAP
+    def uid(self, command, *args):
+        self.commands.append((command, *args))
+        if command == "SEARCH":
+            uids = [str(i + 1).encode() for i in range(len(self.inbox))]
+            return "OK", [b" ".join(uid for uid in uids if uid not in self.read)]
+        if command == "FETCH":
+            # RFC 3501: fetching a body without PEEK sets the Seen flag.
+            if ".PEEK" not in args[1]:
+                self.read.add(args[0])
+            return "OK", [(b"x", self.inbox[int(args[0]) - 1]), b")"]
+        assert (command, args[1:]) == ("STORE", ("+FLAGS", r"(\Seen)"))
+        self.read.add(args[0])
+        return "OK", [None]
+
+
+def _poll(ch: EmailChannel, server: _FakeServer, times: int = 1) -> None:
+    import threading
+
+    polls = 0
+
+    def wait(*_args) -> bool:
+        nonlocal polls
+        polls += 1
+        if polls == times:
+            ch._stop_event.set()
+        return True
+
+    ch._stop_event = threading.Event()
+    ch._stop_event.wait = wait  # type: ignore[method-assign]
+    with patch("imaplib.IMAP4_SSL", server), patch("imaplib.IMAP4", server):
+        ch._imap_poll_loop()
 
 
 def _poll_once(ch: EmailChannel, inbox: list[bytes]) -> None:
-    import threading
-
-    ch._stop_event = threading.Event()
-    ch._stop_event.wait = lambda *_: ch._stop_event.set() or True  # type: ignore[method-assign]
-    fake = _fake_imap(inbox)
-    with patch("imaplib.IMAP4_SSL", fake), patch("imaplib.IMAP4", fake):
-        ch._imap_poll_loop()
+    _poll(ch, _FakeServer(inbox))
 
 
 class TestInboundRouting:
@@ -359,3 +390,87 @@ def test_reply_threads_on_the_answered_message_id():
     assert msg["To"] == "you@example.com"
     assert msg["In-Reply-To"] == "<m1@example.com>"
     assert msg["References"] == "<m1@example.com>"
+
+
+class TestReadingTheInbox:
+    """The mailbox is the owner's: ALP marks as read only what it answered."""
+
+    INBOX = [
+        _raw_email("stranger@evil.example", "hi", "<m1@evil.example>"),
+        _raw_email("friend@friend.example", "question", "<m2@friend.example>"),
+        _raw_email("me@example.com", "sent by ALP", "<m3@example.com>"),
+    ]
+
+    @pytest.fixture
+    def channel(self):
+        """Answers friend@friend.example, as wire_channel does."""
+        ch = EmailChannel(
+            smtp_host="smtp.example",
+            imap_host="imap.example",
+            username="me@example.com",
+            password="p",
+        )
+        ch.received = []
+
+        def handler(cm) -> None:
+            ch.received.append(cm.sender)
+            if cm.sender == "friend@friend.example":
+                ch.send(cm.conversation_id, "answer", conversation_id=cm.message_id)
+
+        ch.on_message(handler)
+        with patch("smtplib.SMTP") as smtp:
+            ch.smtp = smtp
+            yield ch
+
+    def test_only_an_answered_email_is_marked_as_read(self, channel):
+        """Regression: every unread email in the inbox was marked as read."""
+        server = _FakeServer(self.INBOX)
+        _poll(channel, server)
+        assert channel.received == ["stranger@evil.example", "friend@friend.example"]
+        assert server.read == {b"2"}
+
+    def test_an_unread_email_is_handled_once(self, channel):
+        server = _FakeServer(self.INBOX)
+        _poll(channel, server, times=2)
+        assert len(channel.received) == 2
+        assert [c for c in server.commands if c[0] == "FETCH"] == [
+            ("FETCH", uid, "(BODY.PEEK[])") for uid in (b"1", b"2", b"3")
+        ]
+
+    def test_an_answer_that_was_not_sent_leaves_the_email_unread(self, channel):
+        channel.smtp.side_effect = ConnectionError("refused")
+        server = _FakeServer(self.INBOX)
+        _poll(channel, server)
+        assert server.read == set()
+
+    def test_marking_as_read_is_tried_again(self, channel):
+        class FlakyServer(_FakeServer):
+            failures = 1
+
+            def uid(self, command, *args):
+                if command == "STORE" and self.failures:
+                    self.failures -= 1
+                    raise OSError("connection reset")
+                return super().uid(command, *args)
+
+        server = FlakyServer(self.INBOX)
+        _poll(channel, server, times=2)
+        assert channel.received.count("friend@friend.example") == 1
+        assert server.read == {b"2"}
+
+    def test_the_connection_checks_the_certificate_and_times_out(self, channel):
+        server = _FakeServer([])
+        _poll(channel, server)
+        (kwargs,) = server.connections
+        assert kwargs["timeout"] == 30
+        assert kwargs["ssl_context"].verify_mode == ssl.CERT_REQUIRED
+        assert kwargs["ssl_context"].check_hostname is True
+
+    def test_an_outage_is_logged_once(self, channel, caplog):
+        def refuse(*_args, **_kwargs):
+            raise ssl.SSLCertVerificationError("self-signed certificate")
+
+        with caplog.at_level(logging.WARNING, logger="alp.channels.email_channel"):
+            _poll(channel, refuse, times=3)  # type: ignore[arg-type]
+        assert len(caplog.records) == 1
+        assert "self-signed certificate" in caplog.text

@@ -81,6 +81,34 @@ class TestSend:
             payload = mock_post.call_args[1]["json"]
             assert payload["message_reference"] == {"message_id": "msg-123"}
 
+    def test_a_long_reply_is_sent_in_parts(self):
+        """Regression: Discord refuses over 2000 characters, so it was lost."""
+        ch = DiscordChannel(bot_token="tok")
+        content = " ".join(f"word{i}" for i in range(700))
+        assert len(content) > 4000
+
+        with patch("httpx.post", return_value=MagicMock(status_code=200)) as post:
+            assert ch.send("123", content, conversation_id="9") is True
+
+        payloads = [call.kwargs["json"] for call in post.call_args_list]
+        assert len(payloads) == 3
+        assert all(len(payload["content"]) <= 2000 for payload in payloads)
+        assert " ".join(payload["content"] for payload in payloads) == content
+        # One reply, so the author is notified once.
+        assert ["message_reference" in p for p in payloads] == [True, False, False]
+
+    def test_a_part_that_fails_fails_the_send(self):
+        ch = DiscordChannel(bot_token="tok")
+        responses = [MagicMock(status_code=200), MagicMock(status_code=500, text="x")]
+        with patch("httpx.post", side_effect=responses):
+            assert ch.send("123", "x" * 3000) is False
+
+    def test_empty_content_is_not_sent(self):
+        ch = DiscordChannel(bot_token="tok")
+        with patch("httpx.post") as post:
+            assert ch.send("123", " \n") is False
+        post.assert_not_called()
+
     def test_send_refuses_empty_channel(self):
         """Defensive guard for #459 follow-up: an empty `channel` arg
         would build /channels//messages and silently 404. We refuse

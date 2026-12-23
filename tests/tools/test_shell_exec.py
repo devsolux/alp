@@ -18,6 +18,8 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from alp.core import get_python_executable
+from alp.core.types import ToolCall, ToolResult
+from alp.tools._stubs import ORIGIN_SYSTEM, ToolExecutor
 from alp.tools.shell_exec import ShellExecTool
 
 
@@ -63,7 +65,7 @@ class TestShellExecTool:
         assert tool.spec.name == "shell_exec"
         assert tool.spec.category == "system"
         assert tool.spec.requires_confirmation is True
-        assert tool.spec.timeout_seconds == 60.0
+        assert tool.spec.timeout_seconds > 300
         assert "code:execute" in tool.spec.required_capabilities
         assert "command" in tool.spec.parameters["properties"]
         assert "command" in tool.spec.parameters["required"]
@@ -121,6 +123,27 @@ class TestShellExecTool:
         assert "timed out" in result.content
         time.sleep(3.2)
         assert not marker.exists()
+
+    def test_executor_waits_for_the_requested_timeout(self, monkeypatch):
+        """A command may run past the default limit of a tool (regression)."""
+        waited = []
+
+        class Future:
+            def result(self, timeout):
+                waited.append(timeout)
+                return ToolResult(tool_name="shell_exec", content="ok", success=True)
+
+        monkeypatch.setattr(
+            "alp.tools._stubs._TOOL_RUNNER.submit", lambda *args, **kwargs: Future()
+        )
+        call = ToolCall(
+            id="1",
+            name="shell_exec",
+            arguments='{"command": "make test", "timeout": 300}',
+        )
+        result = ToolExecutor([ShellExecTool()]).execute(call, origin=ORIGIN_SYSTEM)
+        assert result.success is True, result.content
+        assert waited[0] > 300
 
     def test_timeout_capped_at_max(self):
         tool = ShellExecTool()

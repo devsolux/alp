@@ -216,10 +216,18 @@ alp team edit Marketing --schedule interval --schedule-value 86400 \
   --schedule-task "Draft this week's post"
 ```
 
-`interval` takes seconds (at least 60); `cron` takes a five-field expression evaluated in
-`[system_prompt] timezone`. A scheduled run has the same limits as any run and nobody to ask
-for approvals, so guarded actions end it `review_needed`. A schedule is skipped while the
-team's previous scheduled run is still running, and paused or archived teams don't run.
+`interval` takes seconds (at least 60) and counts from the team's last scheduled run, or from
+its creation before the first one. A run that came due while ALP was off starts once when ALP
+is back, however many intervals passed. A schedule that you change while ALP is running counts
+from the change; other edits don't move the next run.
+
+`cron` takes a five-field expression evaluated in `[system_prompt] timezone`. A time that
+passed while ALP was off is skipped. When the clocks go back, a time in the repeated hour runs
+once; a schedule that runs every hour runs in both.
+
+A scheduled run has the same limits as any run and nobody to ask for approvals, so guarded
+actions end it `review_needed`. A schedule is skipped while the team's previous scheduled run is
+still running, and paused or archived teams don't run.
 Scheduled runs happen while `alp serve` (or the desktop app) is running.
 
 ## Templates

@@ -15,13 +15,16 @@ from alp.engine._base import EngineConnectionError
 from alp.engine.cloud import (
     PROVIDER_KEY_ENV_VARS,
     CloudEngine,
+    _drop_rejected_option,
     _is_codex_model,
     _is_deepseek_model,
     _is_openai_model,
     _is_openrouter_model,
     _openrouter_model_id,
+    codex_client_from_env,
     provider_key_present,
 )
+from tests.engine.cloud_fakes import async_chat_client, chat_chunk, use_async_client
 from tests.engine.conftest import CLOUD_KEY_ENV_VARS
 
 
@@ -44,6 +47,7 @@ class TestProviderKeyPresent:
 
     def test_lists_every_key_the_engine_reads(self) -> None:
         source = inspect.getsource(CloudEngine._init_clients)
+        source += inspect.getsource(codex_client_from_env)
         read = set(re.findall(r'os\.environ\.get\(\s*"([A-Z_]+_API_KEY)"', source))
         assert read == set(PROVIDER_KEY_ENV_VARS)
         assert set(CLOUD_KEY_ENV_VARS) == set(PROVIDER_KEY_ENV_VARS)
@@ -210,16 +214,7 @@ class TestOpenAIUnsupportedTemperatureRetry:
         )
 
     def _fake_stream_resp(self):
-        return [
-            SimpleNamespace(
-                choices=[
-                    SimpleNamespace(
-                        delta=SimpleNamespace(content="stream-ok", tool_calls=None),
-                        finish_reason="stop",
-                    )
-                ]
-            )
-        ]
+        return [chat_chunk("stream-ok", finish_reason="stop")]
 
     def test_retries_without_temperature_on_unsupported_value(
         self, monkeypatch: pytest.MonkeyPatch
@@ -303,30 +298,30 @@ class TestOpenAIUnsupportedTemperatureRetry:
         assert "temperature" in calls[0]
         assert "temperature" not in calls[1]
 
-    def test_is_unsupported_temperature_error_variations(self) -> None:
-        from alp.engine.cloud import _is_unsupported_temperature_error
+    @pytest.mark.parametrize(
+        "message",
+        [
+            # Standard OpenAI 400 (#426)
+            "Unsupported value: 'temperature' does not support 0.7",
+            "param: temperature, code: unsupported_value",
+            "Only the default (1) value is supported for temperature",
+            # OpenAI-compatible / LiteLLM proxy (#1019)
+            "Unsupported parameter: 'temperature' is not supported with this model.",
+        ],
+    )
+    def test_a_rejected_temperature_is_dropped(self, message: str) -> None:
+        request = {"model": "m", "temperature": 0.7, "top_p": 0.5}
+        assert _drop_rejected_option(Exception(message), request) is True
+        assert request == {"model": "m", "top_p": 0.5}
 
-        # Standard OpenAI 400 (#426)
-        assert _is_unsupported_temperature_error(
-            Exception("Unsupported value: 'temperature' does not support 0.7")
-        )
-        assert _is_unsupported_temperature_error(
-            Exception("param: temperature, code: unsupported_value")
-        )
-        assert _is_unsupported_temperature_error(
-            Exception("Only the default (1) value is supported for temperature")
-        )
-        # OpenAI-compatible / LiteLLM proxy (#1019)
-        assert _is_unsupported_temperature_error(
-            Exception(
-                "Unsupported parameter: 'temperature' is not supported with this model."
-            )
-        )
-        # Not temperature related
-        assert not _is_unsupported_temperature_error(
-            Exception("Unsupported parameter: 'max_tokens' is not supported")
-        )
-        assert not _is_unsupported_temperature_error(Exception("Rate limit exceeded"))
+    @pytest.mark.parametrize(
+        "message",
+        ["Unsupported parameter: 'max_tokens' is not supported", "Rate limit exceeded"],
+    )
+    def test_other_errors_drop_nothing(self, message: str) -> None:
+        request = {"model": "m", "temperature": 0.7}
+        assert _drop_rejected_option(Exception(message), request) is False
+        assert request == {"model": "m", "temperature": 0.7}
 
     def test_unrelated_400_is_not_retried(
         self, monkeypatch: pytest.MonkeyPatch
@@ -375,12 +370,9 @@ class TestOpenAIUnsupportedTemperatureRetry:
                 raise err
             return self._fake_stream_resp()
 
-        fake_client = mock.MagicMock()
-        fake_client.chat.completions.create.side_effect = create
-
         EngineRegistry.register_value("cloud", CloudEngine)
         engine = CloudEngine()
-        engine._openai_client = fake_client
+        use_async_client(engine, "openai", async_chat_client(create))
 
         tokens = [
             t
@@ -413,12 +405,9 @@ class TestOpenAIUnsupportedTemperatureRetry:
                 raise err
             return self._fake_stream_resp()
 
-        fake_client = mock.MagicMock()
-        fake_client.chat.completions.create.side_effect = create
-
         EngineRegistry.register_value("cloud", CloudEngine)
         engine = CloudEngine()
-        engine._openai_client = fake_client
+        use_async_client(engine, "openai", async_chat_client(create))
 
         chunks = [
             c
@@ -491,12 +480,9 @@ class TestOpenAIUnsupportedTemperatureRetry:
                 raise err
             return self._fake_stream_resp()
 
-        fake_client = mock.MagicMock()
-        fake_client.chat.completions.create.side_effect = create
-
         EngineRegistry.register_value("cloud", CloudEngine)
         engine = CloudEngine()
-        engine._openrouter_client = fake_client
+        use_async_client(engine, "openrouter", async_chat_client(create))
 
         tokens = [
             t

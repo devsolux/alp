@@ -3,7 +3,9 @@ import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('../lib/store', () => ({ useAppStore: vi.fn() }));
 
-import { SyncStatusDisplay, disconnectDescription } from './ConnectorsPage';
+import { MemoryRouter } from 'react-router';
+import { SyncStatusDisplay, connectErrorContent, disconnectDescription } from './ConnectorsPage';
+import { ApiError } from '@/lib/api';
 import { translator } from '@/lib/locale';
 import type { SyncStatus } from '../types/connectors';
 
@@ -42,6 +44,36 @@ describe('connector lifecycle status', () => {
 
     expect(html).toContain('Sync Now');
     expect(html).toMatch(/<button[^>]*disabled/);
+  });
+});
+
+describe('a connection the server refused', () => {
+  const shown = (id: string, err: unknown) =>
+    renderToStaticMarkup(<MemoryRouter>{connectErrorContent(id, err, translator('en'))}</MemoryRouter>);
+
+  it('says to sign in as the operator, with the link, when a folder needs it', () => {
+    const detail = 'This action needs an operator session. Sign in as the operator in Settings.';
+    const html = shown('obsidian', new ApiError(detail, { status: 401, code: 'operator_required' }));
+
+    expect(html).toContain('Sign in as the operator to do this.');
+    expect(html).toContain('href="/settings#settings-operator"');
+    expect(html).not.toContain(detail);
+  });
+
+  it('says why nobody can sign in on a server without operator sessions', () => {
+    const html = shown('whatsapp', new ApiError('Operator sessions are not available on this server.', {
+      status: 403,
+      code: 'operator_unavailable',
+    }));
+
+    expect(html).toContain('This server doesn’t offer operator sessions');
+    expect(html).not.toContain('<a');
+  });
+
+  it('keeps the server’s reason for every other failure', () => {
+    expect(shown('obsidian', new ApiError('Folder not found: /vault', { status: 400 }))).toBe('Folder not found: /vault');
+    expect(shown('gmail_imap', new Error('LOGIN failed'))).toContain('Use a 16-character app password');
+    expect(shown('obsidian', new Error(''))).toContain('Check the details you entered');
   });
 });
 

@@ -62,6 +62,15 @@ class TestALPConfig:
 
 
 class TestGenerateDefaultToml:
+    def test_security_section_matches_the_defaults(self):
+        """Regression: it wrote ``mode = "warn"``, which redacts nothing."""
+        import tomllib
+
+        written = tomllib.loads(generate_default_toml(HardwareInfo()))["security"]
+        defaults = ALPConfig().security
+        assert written["mode"] == "redact"
+        assert written == {key: getattr(defaults, key) for key in written}
+
     def test_includes_server_section(self):
         hw = HardwareInfo(cpu_brand="Test CPU", cpu_count=4, ram_gb=16.0)
         toml_str = generate_default_toml(hw)

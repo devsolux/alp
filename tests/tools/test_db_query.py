@@ -3,6 +3,11 @@
 from __future__ import annotations
 
 import sqlite3
+import sys
+import types
+from unittest.mock import MagicMock
+
+import pytest
 
 from alp.tools.db_query import DatabaseQueryTool
 
@@ -290,10 +295,6 @@ class TestReadOnlyMultiStatement:
     )
 
     def test_postgres_multi_statement_never_reaches_the_server(self, monkeypatch):
-        import sys
-        import types
-        from unittest.mock import MagicMock
-
         fake = types.ModuleType("psycopg2")
         conn = MagicMock()
         fake.connect = MagicMock(return_value=conn)
@@ -311,3 +312,45 @@ class TestReadOnlyMultiStatement:
         result = DatabaseQueryTool().execute(query="SELECT 1 AS one;")
         assert result.success is True
         assert "one" in result.content
+
+
+class TestPostgresTransactions:
+    """A fake psycopg2 that, like the real one, commits only when told to."""
+
+    @pytest.fixture
+    def postgres(self, monkeypatch):
+        conn = MagicMock()
+        conn.cursor.return_value.description = None
+        conn.cursor.return_value.rowcount = 3
+        fake = types.ModuleType("psycopg2")
+        fake.connect = MagicMock(return_value=conn)
+        monkeypatch.setitem(sys.modules, "psycopg2", fake)
+        return conn
+
+    @staticmethod
+    def _run(**params):
+        return DatabaseQueryTool().execute(db_url="postgresql://u@db/app", **params)
+
+    def test_write_is_committed_before_the_connection_closes(self, postgres):
+        result = self._run(query="UPDATE t SET a = 1", read_only=False)
+        assert result.success is True
+        assert "Rows affected: 3" in result.content
+        calls = [name for name, _, _ in postgres.method_calls]
+        assert calls.index("commit") < calls.index("close")
+
+    def test_failed_commit_is_an_error(self, postgres):
+        postgres.commit.side_effect = RuntimeError("deferred constraint")
+        result = self._run(query="UPDATE t SET a = 1", read_only=False)
+        assert result.success is False
+        assert "deferred constraint" in result.content
+
+    def test_failed_statement_is_not_committed(self, postgres):
+        postgres.cursor.return_value.execute.side_effect = RuntimeError("syntax")
+        result = self._run(query="UPDATE t SET", read_only=False)
+        assert result.success is False
+        postgres.commit.assert_not_called()
+        postgres.close.assert_called_once()
+
+    def test_read_only_query_does_not_commit(self, postgres):
+        assert self._run(query="SELECT 1").success is True
+        postgres.commit.assert_not_called()

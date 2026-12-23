@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
-import pytest
+import uuid
 
-rank_bm25 = pytest.importorskip("rank_bm25")
-
-from alp.core.events import EventBus, EventType  # noqa: E402
-from alp.core.registry import MemoryRegistry  # noqa: E402
-from alp.tools.storage.bm25 import BM25Memory  # noqa: E402
+from alp.core.events import EventBus, EventType
+from alp.core.registry import MemoryRegistry
+from alp.tools.storage.bm25 import BM25Memory
 
 
 def _make_backend() -> BM25Memory:
@@ -33,8 +31,7 @@ def test_registration_in_memory_registry():
 def test_store_returns_id():
     backend = _make_backend()
     doc_id = backend.store("hello world")
-    assert isinstance(doc_id, str)
-    assert len(doc_id) == 32  # hex UUID
+    assert uuid.UUID(doc_id)
 
 
 # -- retrieve ---------------------------------------------------------------

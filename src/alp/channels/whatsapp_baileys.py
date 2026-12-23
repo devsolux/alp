@@ -7,6 +7,7 @@ incoming-message forwarding.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import shutil
@@ -89,13 +90,16 @@ class WhatsAppBaileysChannel(BaseChannel):
     def _ensure_bridge(self) -> Path:
         """Copy bundled bridge to runtime dir and run ``npm install`` if needed.
 
+        The dependencies are installed again when the bundled ``package.json``
+        is not the one they were last installed from.
+
         Returns the path to ``src/bridge.ts``, which Node.js 24+ runs directly
         through its built-in TypeScript type stripping (no compile step).
 
         Raises
         ------
         RuntimeError
-            If ``node`` is not found on ``PATH``.
+            If ``node`` is not found on ``PATH`` or ``npm install`` fails.
         """
         if shutil.which("node") is None:
             raise RuntimeError(
@@ -106,14 +110,9 @@ class WhatsAppBaileysChannel(BaseChannel):
         runtime = self._runtime_dir
         runtime.mkdir(parents=True, exist_ok=True)
 
-        # Copy package.json + src/ from bundled source if not already present,
-        # or if the bundled version is newer.
-        pkg_dst = runtime / "package.json"
-        pkg_src = _BRIDGE_SRC / "package.json"
-        if pkg_src.exists() and (
-            not pkg_dst.exists() or pkg_src.stat().st_mtime > pkg_dst.stat().st_mtime
-        ):
-            shutil.copy2(pkg_src, pkg_dst)
+        # Copy package.json + src/ from the bundled source.
+        package_json = _BRIDGE_SRC / "package.json"
+        shutil.copy2(package_json, runtime / "package.json")
 
         src_dst = runtime / "src"
         src_src = _BRIDGE_SRC / "src"
@@ -122,16 +121,27 @@ class WhatsAppBaileysChannel(BaseChannel):
                 shutil.rmtree(src_dst)
             shutil.copytree(src_src, src_dst)
 
-        # Run npm install if node_modules is missing.
-        node_modules = runtime / "node_modules"
-        if not node_modules.exists():
+        # Run npm install if node_modules is missing or from another version.
+        installed = runtime / ".installed-package-json.sha256"
+        digest = hashlib.sha256(package_json.read_bytes()).hexdigest()
+        if (
+            not (runtime / "node_modules").exists()
+            or not installed.exists()
+            or installed.read_text().strip() != digest
+        ):
             logger.info("Running npm install in %s", runtime)
-            subprocess.run(
-                ["npm", "install", "--omit=dev"],
-                cwd=str(runtime),
-                check=True,
-                capture_output=True,
-            )
+            try:
+                subprocess.run(
+                    ["npm", "install", "--omit=dev"],
+                    cwd=str(runtime),
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                )
+            except subprocess.CalledProcessError as exc:
+                output = (exc.stderr or "").strip()[-500:]
+                raise RuntimeError(f"npm install failed: {output or exc}") from exc
+            installed.write_text(digest)
 
         bridge_ts = runtime / "src" / "bridge.ts"
         if not bridge_ts.exists():
@@ -149,7 +159,7 @@ class WhatsAppBaileysChannel(BaseChannel):
 
         try:
             bridge_ts = self._ensure_bridge()
-        except RuntimeError as exc:
+        except (OSError, RuntimeError) as exc:
             logger.error("Bridge setup failed: %s", exc)
             self._status = ChannelStatus.ERROR
             return
@@ -318,6 +328,13 @@ class WhatsAppBaileysChannel(BaseChannel):
                         "message_id": cm.message_id,
                     },
                 )
+
+        elif event_type == "send_error":
+            # One message failed (a number without WhatsApp, for example);
+            # the connection is fine.
+            logger.warning(
+                "WhatsApp message not sent: %s", event.get("message", "unknown")
+            )
 
         elif event_type == "error":
             logger.error("Bridge error: %s", event.get("message", "unknown"))

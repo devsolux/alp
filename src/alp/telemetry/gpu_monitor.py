@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import threading
 import time
 from collections.abc import Generator
@@ -90,12 +91,12 @@ GPU_SPECS: dict[str, GpuHardwareSpec] = {
 def lookup_gpu_spec(name: str) -> GpuHardwareSpec | None:
     """Return the :class:`GpuHardwareSpec` for *name*, or ``None`` if unknown.
 
-    Matches are case-insensitive substring lookups against the keys in
-    :data:`GPU_SPECS`.
+    A name matches the first key of :data:`GPU_SPECS` that it contains, in any
+    case. A key that ends in a number must match all of it: an "A100" is not
+    an "A10".
     """
-    upper = name.upper()
     for key, spec in GPU_SPECS.items():
-        if key.upper() in upper:
+        if re.search(rf"{re.escape(key)}(?!(?<=\d)\d)", name, re.IGNORECASE):
             return spec
     return None
 

@@ -394,10 +394,7 @@ class TestMemoryPipeline:
         assert "machine" in results[0].content.lower()
 
     def test_bm25_index_and_retrieve(self, tmp_path):
-        try:
-            from alp.tools.storage.bm25 import BM25Memory
-        except ImportError:
-            pytest.skip("rank_bm25 not installed")
+        from alp.tools.storage.bm25 import BM25Memory
 
         backend = BM25Memory()
         backend.store("Neural networks for NLP", source="a.md")

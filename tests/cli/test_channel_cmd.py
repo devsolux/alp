@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from unittest import mock
 
+import pytest
 from click.testing import CliRunner
 
 from alp.channels._stubs import ChannelStatus
@@ -89,8 +90,17 @@ class TestChannelSend:
                 cli,
                 ["channel", "send", "slack", "Hello!"],
             )
-        assert result.exit_code == 0
+        assert result.exit_code == 1
         assert "Failed to send" in result.output
+
+
+@pytest.mark.parametrize("args", [["list"], ["send", "general", "Hi"], ["status"]])
+def test_missing_channel_type_exits_1(args: list[str]) -> None:
+    config_p, _, _ = _patch_channel()
+    with config_p:
+        result = CliRunner().invoke(cli, ["channel", *args])
+    assert result.exit_code == 1
+    assert "No channel type specified" in result.output
 
 
 class TestChannelStatus:

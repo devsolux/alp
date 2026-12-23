@@ -211,9 +211,7 @@ Add an `EnvironmentVariables` dictionary to the plist:
 ```xml
 <key>EnvironmentVariables</key>
 <dict>
-    <key>ALP_ENGINE_DEFAULT</key>
-    <string>ollama</string>
-    <key>ALP_OLLAMA_HOST</key>
+    <key>OLLAMA_HOST</key>
     <string>http://localhost:11434</string>
 </dict>
 ```

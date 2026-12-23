@@ -1,0 +1,33 @@
+# Keeps local state, secrets and build output out of every image and out of the
+# build context. The images under deploy/docker/ build from the repository root.
+
+# Version control and local agent settings
+.git
+.worktrees
+.claude/settings.local.json
+CLAUDE.local.md
+
+# Secrets
+**/.env
+**/.env.*
+!**/.env.example
+
+# Dependencies and build output
+**/.venv
+**/node_modules
+**/target
+**/dist
+**/__pycache__
+**/*.py[cod]
+**/.pytest_cache
+**/.ruff_cache
+**/*.tsbuildinfo
+.ci-reports
+site
+src/alp/server/static
+
+# Local data
+**/*.db
+**/*.sqlite
+**/*.log
+**/.DS_Store

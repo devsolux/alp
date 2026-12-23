@@ -10,31 +10,36 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import AsyncIterator, Sequence
+from contextlib import aclosing
 from typing import Any
 
 import httpx
 
 from alp.core.types import Message
+from alp.engine._base import join_system_messages, normalize_finish_reason
+from alp.engine._sampling import take_sampling_options
+from alp.engine._stubs import StreamChunk
+from alp.engine.cloud import (
+    _ANTHROPIC_SAMPLING,
+    _GOOGLE_SAMPLING,
+    CloudEngine,
+    _drop_rejected_option,
+    _is_codex_model,
+    codex_client_from_env,
+    stream_codex,
+)
+from alp.engine.cloud_models import provider_for_model
+from alp.engine.ollama import _ollama_request_options
 
 # ---------------------------------------------------------------------------
 # Key / provider detection
 # ---------------------------------------------------------------------------
 
-_OPENAI_PREFIXES = ("gpt-", "o1-", "o3-", "o4-", "chatgpt-")
-_ANTHROPIC_PREFIXES = ("claude-",)
-_GOOGLE_PREFIXES = ("gemini-",)
-# MiniMax and DeepSeek are matched case-insensitively ("MiniMax-M4",
-# "minimax-m4", "deepseek-v4-pro"). An Ollama tag such as "deepseek-r1:8b"
-# carries a ":" and stays local.
-_MINIMAX_PREFIX = "minimax-"
-_DEEPSEEK_PREFIX = "deepseek-"
-# Atlas Cloud IDs are already "vendor/model", so they must be recognised by
-# their routing prefix before the generic '"/" means OpenRouter' fallback
-# below — otherwise "atlascloud/openai/gpt-5.4-mini" is sent to OpenRouter.
-_ATLASCLOUD_PREFIX = "atlascloud/"
-
-# HuggingFace orgs that host local-only quantised models — never route to cloud.
+# HuggingFace orgs that host local-only quantised models, and the names Ollama
+# gives to models it pulls from HuggingFace — never route to cloud.
 _LOCAL_HF_ORGS = (
+    "hf.co/",
+    "huggingface.co/",
     "mlx-community/",
     "bartowski/",
     "unsloth/",
@@ -62,25 +67,16 @@ def _load_keys() -> dict[str, str]:
 
 
 def get_provider(model: str) -> str | None:
-    """Return the provider for a model name, or None if it's a local model."""
-    # Bare GPT-OSS names and Ollama tags are local, despite the "gpt-" prefix.
-    # Provider-qualified IDs (e.g. "openai/gpt-oss-20b") still route to cloud.
-    if model == "gpt-oss" or model.startswith(("gpt-oss:", "gpt-oss-")):
-        return None
-    if any(model.startswith(p) for p in _OPENAI_PREFIXES):
-        return "openai"
-    if any(model.startswith(p) for p in _ANTHROPIC_PREFIXES):
-        return "anthropic"
-    if any(model.startswith(p) for p in _GOOGLE_PREFIXES):
-        return "google"
-    lowered = model.lower()
-    if ":" not in model:
-        if lowered.startswith(_MINIMAX_PREFIX):
-            return "minimax"
-        if lowered.startswith(_DEEPSEEK_PREFIX):
-            return "deepseek"
-    if model.startswith(_ATLASCLOUD_PREFIX):
-        return "atlascloud"
+    """Return the provider for a model name, or None if it's a local model.
+
+    The cloud engine's rules decide, so both send a model to the same place.
+    Only the bare OpenRouter IDs below are this router's own.
+    """
+    if _is_codex_model(model):
+        return "codex"
+    provider = provider_for_model(model)
+    if provider is not None:
+        return provider
     if any(model.startswith(org) for org in _LOCAL_HF_ORGS):
         return None  # local model, never route to cloud
     if "/" in model:  # openrouter format: "meta-llama/llama-3-8b"
@@ -121,17 +117,14 @@ def _to_anthropic_msgs(
     messages: Sequence[Message],
 ) -> tuple[str, list[dict[str, Any]]]:
     """Return (system_text, chat_messages) in Anthropic format."""
-    system_text = ""
     chat: list[dict[str, Any]] = []
     for m in messages:
         role = m.role.value if hasattr(m.role, "value") else str(m.role)
-        if role == "system":
-            system_text = m.content or ""
-        else:
+        if role != "system":
             # Anthropic only allows "user" and "assistant"
             ar = "user" if role != "assistant" else "assistant"
             chat.append({"role": ar, "content": m.content or ""})
-    return system_text, chat
+    return join_system_messages(messages), chat
 
 
 def _to_google_contents(messages: Sequence[Message]) -> list[dict[str, Any]]:
@@ -151,8 +144,17 @@ def _to_google_contents(messages: Sequence[Message]) -> list[dict[str, Any]]:
     return contents
 
 
+def _camel_case(name: str) -> str:
+    """The name of a Gemini option in the REST API; the SDK uses snake case."""
+    first, *rest = name.split("_")
+    return first + "".join(part.capitalize() for part in rest)
+
+
 # ---------------------------------------------------------------------------
 # Streaming generators
+#
+# ``**sampling`` takes the options in ``alp.engine._sampling.SAMPLING_OPTIONS``.
+# Each generator sends the ones that the engine sends to the same provider.
 # ---------------------------------------------------------------------------
 
 
@@ -161,66 +163,83 @@ async def _stream_openai(
     messages: Sequence[Message],
     temperature: float,
     max_tokens: int,
+    provider: str = "openai",
     base_url: str = "https://api.openai.com/v1",
     api_key_name: str = "OPENAI_API_KEY",
-) -> AsyncIterator[str]:
+    **sampling: Any,
+) -> AsyncIterator[StreamChunk]:
     keys = _load_keys()
     api_key = keys.get(api_key_name, "")
     if not api_key:
         raise ValueError(f"{api_key_name} not set — add it in the Cloud Models tab")
 
-    payload = {
-        "model": model,
-        "messages": _to_openai_msgs(messages),
-        "temperature": temperature,
-        "max_tokens": max_tokens,
-        "stream": True,
-    }
+    payload = CloudEngine._chat_request(
+        provider,
+        messages,
+        model=model,
+        temperature=temperature,
+        max_tokens=max_tokens,
+        **sampling,
+    )
+    # The OpenAI SDK merges ``extra_body`` into the request; so does this.
+    payload.update(payload.pop("extra_body", {}))
+    payload["stream"] = True
 
     async with httpx.AsyncClient(timeout=180) as client:
-        async with client.stream(
-            "POST",
-            f"{base_url}/chat/completions",
-            json=payload,
-            headers={
-                "Authorization": f"Bearer {api_key}",
-                "Content-Type": "application/json",
-            },
-        ) as resp:
-            resp.raise_for_status()
-            async for line in resp.aiter_lines():
-                if not line.startswith("data: "):
-                    continue
-                data = line[6:].strip()
-                if data == "[DONE]":
-                    break
-                try:
-                    chunk = json.loads(data)
-                    delta = chunk["choices"][0]["delta"].get("content") or ""
-                    if delta:
-                        yield delta
-                except Exception:
-                    pass
+        while True:
+            async with client.stream(
+                "POST",
+                f"{base_url}/chat/completions",
+                json=payload,
+                headers={
+                    "Authorization": f"Bearer {api_key}",
+                    "Content-Type": "application/json",
+                },
+            ) as resp:
+                if resp.is_client_error:
+                    await resp.aread()
+                    if _drop_rejected_option(ValueError(resp.text), payload):
+                        continue
+                resp.raise_for_status()
+                async for line in resp.aiter_lines():
+                    if not line.startswith("data: "):
+                        continue
+                    data = line[6:].strip()
+                    if data == "[DONE]":
+                        break
+                    try:
+                        choice = json.loads(data)["choices"][0]
+                        text = (choice.get("delta") or {}).get("content")
+                        finish = choice.get("finish_reason")
+                    except Exception:
+                        continue
+                    if text:
+                        yield StreamChunk(content=text)
+                    if finish:
+                        yield StreamChunk(finish_reason=normalize_finish_reason(finish))
+            return
 
 
 async def _stream_anthropic(
     model: str,
     messages: Sequence[Message],
-    temperature: float,
     max_tokens: int,
-) -> AsyncIterator[str]:
+    **sampling: Any,
+) -> AsyncIterator[StreamChunk]:
     keys = _load_keys()
     api_key = keys.get("ANTHROPIC_API_KEY", "")
     if not api_key:
         raise ValueError("ANTHROPIC_API_KEY not set — add it in the Cloud Models tab")
 
     system_text, chat_msgs = _to_anthropic_msgs(messages)
+    # No temperature, like the engine: Claude 4.7 and later answer one other
+    # than their default with a 400, also in the API version sent below.
     payload: dict[str, Any] = {
         "model": model,
         "messages": chat_msgs,
         "max_tokens": max_tokens,
-        "temperature": temperature,
         "stream": True,
+        **take_sampling_options(sampling, _ANTHROPIC_SAMPLING),
     }
     if system_text:
         payload["system"] = system_text
@@ -243,12 +262,15 @@ async def _stream_anthropic(
                 data = line[6:].strip()
                 try:
                     event = json.loads(data)
-                    if event.get("type") == "content_block_delta":
-                        text = event.get("delta", {}).get("text", "")
-                        if text:
-                            yield text
+                    delta = event.get("delta") or {}
+                    text = delta.get("text")
+                    finish = delta.get("stop_reason")
                 except Exception:
-                    pass
+                    continue
+                if event.get("type") == "content_block_delta" and text:
+                    yield StreamChunk(content=text)
+                if event.get("type") == "message_delta" and finish:
+                    yield StreamChunk(finish_reason=normalize_finish_reason(finish))
 
 
 async def _stream_google(
@@ -256,18 +278,21 @@ async def _stream_google(
     messages: Sequence[Message],
     temperature: float,
     max_tokens: int,
-) -> AsyncIterator[str]:
+    **sampling: Any,
+) -> AsyncIterator[StreamChunk]:
     keys = _load_keys()
     api_key = keys.get("GEMINI_API_KEY") or keys.get("GOOGLE_API_KEY", "")
     if not api_key:
         raise ValueError("GEMINI_API_KEY not set — add it in the Cloud Models tab")
 
     contents = _to_google_contents(messages)
+    options = take_sampling_options(sampling, _GOOGLE_SAMPLING)
     payload: dict[str, Any] = {
         "contents": contents,
         "generationConfig": {
             "temperature": temperature,
             "maxOutputTokens": max_tokens,
+            **{_camel_case(name): value for name, value in options.items()},
         },
     }
 
@@ -287,18 +312,17 @@ async def _stream_google(
                     continue
                 data = line[6:].strip()
                 try:
-                    chunk = json.loads(data)
-                    parts = (
-                        chunk.get("candidates", [{}])[0]
-                        .get("content", {})
-                        .get("parts", [])
-                    )
-                    for part in parts:
-                        text = part.get("text", "")
-                        if text:
-                            yield text
+                    candidate = json.loads(data).get("candidates", [{}])[0]
+                    parts = candidate.get("content", {}).get("parts", [])
+                    texts = [part.get("text", "") for part in parts]
+                    finish = candidate.get("finishReason")
                 except Exception:
-                    pass
+                    continue
+                for text in texts:
+                    if text:
+                        yield StreamChunk(content=text)
+                if finish:
+                    yield StreamChunk(finish_reason=normalize_finish_reason(finish))
 
 
 # ---------------------------------------------------------------------------
@@ -315,8 +339,9 @@ async def stream_local(
     messages: Sequence[Message],
     temperature: float = 0.7,
     max_tokens: int = 1024,
-) -> AsyncIterator[str]:
-    """Stream tokens directly from Ollama, bypassing the engine system."""
+    **sampling: Any,
+) -> AsyncIterator[StreamChunk]:
+    """Stream an answer directly from Ollama, bypassing the engine system."""
     payload = {
         "model": model,
         "messages": _to_openai_msgs(messages),
@@ -324,10 +349,9 @@ async def stream_local(
         # Disable extended thinking (Qwen3.5 etc.) — when enabled all tokens
         # go into the 'thinking' field and 'content' stays empty.
         "think": False,
-        "options": {
-            "temperature": temperature,
-            "num_predict": max_tokens,
-        },
+        "options": _ollama_request_options(
+            kwargs=sampling, temperature=temperature, max_tokens=max_tokens
+        ),
     }
     host = _ollama_host()
     async with httpx.AsyncClient(timeout=300) as client:
@@ -338,13 +362,17 @@ async def stream_local(
                     continue
                 try:
                     data = json.loads(line)
-                    token = data.get("message", {}).get("content", "")
-                    if token:
-                        yield token
-                    if data.get("done"):
-                        break
+                    text = data.get("message", {}).get("content", "")
+                    done = data.get("done")
                 except Exception:
-                    pass
+                    continue
+                if text:
+                    yield StreamChunk(content=text)
+                if done:
+                    yield StreamChunk(
+                        finish_reason=normalize_finish_reason(data.get("done_reason"))
+                    )
+                    break
 
 
 async def list_local_models() -> list[str]:
@@ -370,21 +398,26 @@ async def stream_cloud(
     messages: Sequence[Message],
     temperature: float = 0.7,
     max_tokens: int = 1024,
-) -> AsyncIterator[str]:
-    """Stream tokens from a cloud provider for the given model."""
+    **sampling: Any,
+) -> AsyncIterator[StreamChunk]:
+    """Stream an answer from a cloud provider for the given model."""
     provider = get_provider(model)
 
     if provider == "openai":
-        async for token in _stream_openai(model, messages, temperature, max_tokens):
-            yield token
+        async for chunk in _stream_openai(
+            model, messages, temperature, max_tokens, **sampling
+        ):
+            yield chunk
 
     elif provider == "anthropic":
-        async for token in _stream_anthropic(model, messages, temperature, max_tokens):
-            yield token
+        async for chunk in _stream_anthropic(model, messages, max_tokens, **sampling):
+            yield chunk
 
     elif provider == "google":
-        async for token in _stream_google(model, messages, temperature, max_tokens):
-            yield token
+        async for chunk in _stream_google(
+            model, messages, temperature, max_tokens, **sampling
+        ):
+            yield chunk
 
     elif provider == "openrouter":
         keys = _load_keys()
@@ -393,15 +426,17 @@ async def stream_cloud(
             raise ValueError(
                 "OPENROUTER_API_KEY not set — add it in the Cloud Models tab"
             )
-        async for token in _stream_openai(
+        async for chunk in _stream_openai(
             _openrouter_model_id(model),
             messages,
             temperature,
             max_tokens,
+            provider="openrouter",
             base_url="https://openrouter.ai/api/v1",
             api_key_name="OPENROUTER_API_KEY",
+            **sampling,
         ):
-            yield token
+            yield chunk
 
     elif provider == "atlascloud":
         keys = _load_keys()
@@ -410,30 +445,34 @@ async def stream_cloud(
             raise ValueError(
                 "ATLASCLOUD_API_KEY not set — add it in the Cloud Models tab"
             )
-        async for token in _stream_openai(
-            model.removeprefix(_ATLASCLOUD_PREFIX),
+        async for chunk in _stream_openai(
+            model.removeprefix("atlascloud/"),
             messages,
             temperature,
             max_tokens,
+            provider="atlascloud",
             base_url="https://api.atlascloud.ai/v1",
             api_key_name="ATLASCLOUD_API_KEY",
+            **sampling,
         ):
-            yield token
+            yield chunk
 
     elif provider == "minimax":
         keys = _load_keys()
         api_key = keys.get("MINIMAX_API_KEY", "")
         if not api_key:
             raise ValueError("MINIMAX_API_KEY not set — add it in the Cloud Models tab")
-        async for token in _stream_openai(
+        async for chunk in _stream_openai(
             model,
             messages,
             temperature,
             max_tokens,
+            provider="minimax",
             base_url="https://api.minimax.io/v1",
             api_key_name="MINIMAX_API_KEY",
+            **sampling,
         ):
-            yield token
+            yield chunk
 
     elif provider == "deepseek":
         keys = _load_keys()
@@ -442,15 +481,26 @@ async def stream_cloud(
             raise ValueError(
                 "DEEPSEEK_API_KEY not set — add it in the Cloud Models tab"
             )
-        async for token in _stream_openai(
+        async for chunk in _stream_openai(
             model,
             messages,
             temperature,
             max_tokens,
+            provider="deepseek",
             base_url="https://api.deepseek.com/v1",
             api_key_name="DEEPSEEK_API_KEY",
+            **sampling,
         ):
-            yield token
+            yield chunk
+
+    elif provider == "codex":
+        # The engine sends the Responses API no sampling options either.
+        client = codex_client_from_env()
+        if client is None:
+            raise ValueError("OPENAI_CODEX_API_KEY not set")
+        async with aclosing(stream_codex(client, messages, model=model)) as chunks:
+            async for chunk in chunks:
+                yield chunk
 
     else:
         raise ValueError(f"Unknown cloud provider for model: {model!r}")

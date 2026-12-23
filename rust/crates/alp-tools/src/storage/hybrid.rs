@@ -12,6 +12,7 @@
 
 use crate::storage::traits::MemoryBackend;
 use alp_core::{ALPError, RetrievalResult};
+use parking_lot::Mutex;
 use std::collections::HashMap;
 
 /// Default RRF smoothing constant.
@@ -21,20 +22,23 @@ const DEFAULT_K: f64 = 60.0;
 pub struct HybridMemory {
     backends: Vec<Box<dyn MemoryBackend>>,
     k: f64,
+    /// The id each backend gave a document, by the id `store` returned.
+    backend_ids: Mutex<HashMap<String, Vec<String>>>,
 }
 
 impl HybridMemory {
     /// Create a new `HybridMemory` combining the given backends with default `k=60`.
     pub fn new(backends: Vec<Box<dyn MemoryBackend>>) -> Self {
-        Self {
-            backends,
-            k: DEFAULT_K,
-        }
+        Self::with_k(backends, DEFAULT_K)
     }
 
     /// Create a new `HybridMemory` with a custom RRF smoothing constant.
     pub fn with_k(backends: Vec<Box<dyn MemoryBackend>>, k: f64) -> Self {
-        Self { backends, k }
+        Self {
+            backends,
+            k,
+            backend_ids: Mutex::new(HashMap::new()),
+        }
     }
 
     /// Fuse ranked result lists from multiple backends using Reciprocal Rank Fusion.
@@ -85,11 +89,14 @@ impl MemoryBackend for HybridMemory {
         source: &str,
         metadata: Option<&serde_json::Value>,
     ) -> Result<String, ALPError> {
-        let mut last_id = String::new();
-        for backend in &self.backends {
-            last_id = backend.store(content, source, metadata)?;
-        }
-        Ok(last_id)
+        let ids = self
+            .backends
+            .iter()
+            .map(|backend| backend.store(content, source, metadata))
+            .collect::<Result<Vec<_>, _>>()?;
+        let id = ids.last().cloned().unwrap_or_default();
+        self.backend_ids.lock().insert(id.clone(), ids);
+        Ok(id)
     }
 
     fn retrieve(&self, query: &str, top_k: usize) -> Result<Vec<RetrievalResult>, ALPError> {
@@ -103,12 +110,21 @@ impl MemoryBackend for HybridMemory {
     }
 
     fn delete(&self, doc_id: &str) -> Result<bool, ALPError> {
+        // A document stored by an earlier instance is known only by the id
+        // given, which one of the backends assigned.
+        let ids = self
+            .backend_ids
+            .lock()
+            .get(doc_id)
+            .cloned()
+            .unwrap_or_else(|| vec![doc_id.to_string(); self.backends.len()]);
         let mut any_deleted = false;
-        for backend in &self.backends {
-            if backend.delete(doc_id)? {
+        for (backend, id) in self.backends.iter().zip(&ids) {
+            if backend.delete(id)? {
                 any_deleted = true;
             }
         }
+        self.backend_ids.lock().remove(doc_id);
         Ok(any_deleted)
     }
 
@@ -116,6 +132,7 @@ impl MemoryBackend for HybridMemory {
         for backend in &self.backends {
             backend.clear()?;
         }
+        self.backend_ids.lock().clear();
         Ok(())
     }
 
@@ -232,5 +249,26 @@ mod tests {
         // RRF: 1/(60+1) + 1/(60+1) = 2/61
         let expected = 2.0 / 61.0;
         assert!((fused[0].score - expected).abs() < 1e-10);
+    }
+
+    #[test]
+    fn test_hybrid_delete_removes_the_document_from_every_backend() {
+        // Each backend assigns its own id; only the last one's was returned,
+        // so the other backends kept serving a deleted document.
+        let mem = make_hybrid();
+        let id = mem.store("secret plan", "s1", None).unwrap();
+        mem.store("public plan", "s2", None).unwrap();
+
+        assert!(mem.delete(&id).unwrap());
+
+        let contents: Vec<String> = mem
+            .retrieve("plan", 5)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.content)
+            .collect();
+        assert_eq!(contents, ["public plan"]);
+        assert_eq!(mem.count().unwrap(), 1);
+        assert!(!mem.delete(&id).unwrap());
     }
 }

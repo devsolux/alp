@@ -222,3 +222,18 @@ def test_event_bus_retrieve():
         assert any(e.data.get("backend") == "hybrid" for e in events)
     finally:
         mod.get_event_bus = original
+
+
+def test_delete_and_clear_reach_the_bm25_index():
+    from alp.tools.storage.bm25 import BM25Memory
+
+    backend = HybridMemory(sparse=BM25Memory(), dense=_FakeBackend())
+    first = backend.store("the first harbour report")
+    backend.store("the second harbour report")
+
+    assert backend.delete(first) is True
+    assert [r.content for r in backend.retrieve("harbour")] == [
+        "the second harbour report"
+    ]
+    backend.clear()
+    assert backend.retrieve("harbour") == []

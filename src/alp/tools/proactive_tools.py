@@ -270,6 +270,19 @@ class GetPendingActionsTool(BaseTool):
 # ---------------------------------------------------------------------------
 
 
+def _boolean(value: Any) -> bool | None:
+    """*value* as a boolean, or ``None`` when it is neither true nor false.
+
+    Models also send the words ``"true"`` and ``"false"``, and
+    ``bool("false")`` is ``True``.
+    """
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return {"true": True, "false": False}.get(value.strip().lower())
+    return None
+
+
 @ToolRegistry.register("record_decision")
 class RecordDecisionTool(BaseTool):
     """Record a user approval or denial for a queued action."""
@@ -316,9 +329,20 @@ class RecordDecisionTool(BaseTool):
     def execute(self, **params: Any) -> ToolResult:
         store = self._store or get_store()
         action_id = params["action_id"]
-        approved = bool(params.get("approved", False))
-        remember = bool(params.get("remember", False))
+        approved = _boolean(params.get("approved"))
+        remember_param = params.get("remember")
+        remember = False if remember_param is None else _boolean(remember_param)
         notes = params.get("notes", "")
+
+        # Refused before anything is recorded: a guess could approve an action.
+        for name, value in (("approved", approved), ("remember", remember)):
+            if value is None:
+                return ToolResult(
+                    tool_name=self.spec.name,
+                    success=False,
+                    content=f"'{name}' must be true or false. Nothing was recorded.",
+                    metadata={"action_id": action_id, "status": "rejected"},
+                )
 
         action = store.get_action(action_id)
         if action is None:
@@ -528,7 +552,8 @@ def _exec_sms_send(payload: dict[str, Any]) -> tuple[bool, str]:
     try:
         from alp.channels.imessage_daemon import send_imessage
 
-        send_imessage(contact, body)
+        if not send_imessage(contact, body):
+            return False, f"The iMessage to {contact} was not sent; see the log"
         return True, f"Sent iMessage to {contact}"
     except Exception as exc:
         return False, str(exc)

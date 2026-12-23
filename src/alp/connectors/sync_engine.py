@@ -26,6 +26,7 @@ from typing import Any
 from alp.connectors._stubs import BaseConnector
 from alp.connectors.pipeline import IngestionPipeline
 from alp.core.config import DEFAULT_CONFIG_DIR
+from alp.core.sqlite_migrations import Migration, add_columns, execute_all, migrate
 
 # ---------------------------------------------------------------------------
 # DDL
@@ -40,6 +41,38 @@ CREATE TABLE IF NOT EXISTS sync_state (
     error         TEXT
 );
 """
+
+# An interrupted run saved by ALP 1.0.0 has no start time. Dropping its cursor
+# makes the next run read everything since ``last_sync`` again; the pipeline
+# skips what is already indexed. Only Dropbox and Outlook keep a cursor after a
+# completed run: it means "changes since" and misses nothing.
+_RESTART_INTERRUPTED_RUNS = (
+    "UPDATE sync_state SET cursor = NULL "
+    "WHERE connector_id NOT IN ('dropbox', 'outlook')"
+)
+
+# WhatsApp exports added after the first sync were skipped by the age of their
+# messages. Without the watermark the next sync reads every export once.
+_READ_EVERY_WHATSAPP_EXPORT = (
+    "UPDATE sync_state SET last_sync = NULL WHERE connector_id = 'whatsapp'"
+)
+
+# Schema history, oldest first. Append new steps; never edit released ones
+# (see alp.core.sqlite_migrations). ALP 1.0.0 created the table without a
+# version, so step 1 also runs on files that already have it.
+MIGRATIONS = (
+    Migration(1, "sync_state table", execute_all(_CREATE_STATE_TABLE)),
+    Migration(
+        2,
+        "start time of an interrupted run",
+        add_columns("sync_state", [("run_started_at", "TEXT")]),
+    ),
+    Migration(
+        3,
+        "re-read what earlier syncs skipped",
+        execute_all(_RESTART_INTERRUPTED_RUNS, _READ_EVERY_WHATSAPP_EXPORT),
+    ),
+)
 
 _BATCH_SIZE = 100
 
@@ -83,8 +116,7 @@ class SyncEngine:
         self._conn = sqlite3.connect(str(db_path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA journal_mode=WAL;")
-        self._conn.execute(_CREATE_STATE_TABLE)
-        self._conn.commit()
+        migrate(self._conn, MIGRATIONS, store="sync_state")
 
     def __enter__(self) -> SyncEngine:
         return self
@@ -119,6 +151,13 @@ class SyncEngine:
         drops that cursor, so an expired page token cannot block every later
         sync.
 
+        A completed run moves ``last_sync`` to its own start time. A run that
+        resumed from the cursor of an interrupted one moves it to the start of
+        the first interrupted run instead: it never re-read the pages before
+        the cursor, so items that appeared there since then are still unread
+        and belong to the next sync. Until then ``since`` stays what it was,
+        which keeps the query that the cursor belongs to.
+
         On error the checkpoint is updated with the error message and the
         exception is re-raised so callers can handle it.
         """
@@ -139,7 +178,9 @@ class SyncEngine:
         # Captured before the first fetch, not at completion, so items
         # created/modified while this sync was running are still covered
         # by the *next* sync's `since` filter instead of being skipped.
-        sync_started_at = datetime.now(tz=UTC).isoformat()
+        # An interrupted run left its start time next to its cursor.
+        interrupted_at = checkpoint["run_started_at"] if checkpoint else None
+        run_started_at: str = interrupted_at or datetime.now(tz=UTC).isoformat()
 
         items_ingested = 0
         docs_seen = 0
@@ -173,6 +214,7 @@ class SyncEngine:
                         connector_id,
                         prior_items + items_ingested,
                         cursor=current_cursor,
+                        run_started_at=run_started_at,
                     )
 
             # Ingest any remaining documents.
@@ -187,6 +229,7 @@ class SyncEngine:
                 prior_items + items_ingested,
                 cursor=current_cursor,
                 error=str(exc),
+                run_started_at=run_started_at,
             )
             raise
 
@@ -200,18 +243,20 @@ class SyncEngine:
                 prior_items + items_ingested,
                 cursor=current_cursor,
                 error=None,
+                run_started_at=run_started_at,
             )
             return items_ingested
 
         # Final checkpoint on successful completion — clear any previous
-        # error, advance the watermark to when this sync started and keep the
-        # cursor the connector reports now (None once pagination finished).
+        # error, advance the watermark to when this sync (or the interrupted
+        # one it resumed) started and keep the cursor the connector reports
+        # now (None once pagination finished).
         self._save_checkpoint(
             connector_id,
             prior_items + items_ingested,
             cursor=_reported_cursor(connector),
             error=None,
-            last_sync=sync_started_at,
+            last_sync=run_started_at,
         )
         return items_ingested
 
@@ -222,7 +267,7 @@ class SyncEngine:
     def get_checkpoint(self, connector_id: str) -> dict[str, Any] | None:
         """Return the last checkpoint, or ``None`` if never synced."""
         sql = (
-            "SELECT items_synced, cursor, last_sync, error"
+            "SELECT items_synced, cursor, last_sync, error, run_started_at"
             " FROM sync_state WHERE connector_id = ?"
         )
         row = self._conn.execute(sql, (connector_id,)).fetchone()
@@ -235,6 +280,7 @@ class SyncEngine:
             "cursor": row["cursor"],
             "last_sync": row["last_sync"],
             "error": row["error"],
+            "run_started_at": row["run_started_at"],
         }
 
     def reset_checkpoint(self, connector_id: str) -> None:
@@ -264,13 +310,15 @@ class SyncEngine:
         self._conn.execute(
             """
             INSERT INTO sync_state
-                (connector_id, items_synced, cursor, last_sync, error)
-            VALUES (?, ?, ?, ?, ?)
+                (connector_id, items_synced, cursor, last_sync, error,
+                 run_started_at)
+            VALUES (?, ?, ?, ?, ?, ?)
             ON CONFLICT(connector_id) DO UPDATE SET
-                items_synced = excluded.items_synced,
-                cursor       = excluded.cursor,
-                last_sync    = excluded.last_sync,
-                error        = excluded.error
+                items_synced   = excluded.items_synced,
+                cursor         = excluded.cursor,
+                last_sync      = excluded.last_sync,
+                error          = excluded.error,
+                run_started_at = excluded.run_started_at
             """,
             (
                 connector_id,
@@ -278,6 +326,7 @@ class SyncEngine:
                 checkpoint.get("cursor"),
                 checkpoint.get("last_sync"),
                 checkpoint.get("error"),
+                checkpoint.get("run_started_at"),
             ),
         )
         self._conn.commit()
@@ -294,6 +343,7 @@ class SyncEngine:
         cursor: str | None = None,
         error: str | None = None,
         last_sync: str | None = None,
+        run_started_at: str | None = None,
     ) -> None:
         """UPSERT a checkpoint row into the state database.
 
@@ -302,19 +352,32 @@ class SyncEngine:
         existing watermark on progress/error checkpoints, so a failed or
         still-in-progress sync can never permanently skip unprocessed
         items (#782).
+
+        ``run_started_at`` is when an unfinished run started. It is kept only
+        next to a cursor: without one, the next run reads everything since
+        ``last_sync`` again and its own start time is right.
         """
         self._conn.execute(
             """
             INSERT INTO sync_state
-                (connector_id, items_synced, cursor, last_sync, error)
-            VALUES (?, ?, ?, ?, ?)
+                (connector_id, items_synced, cursor, last_sync, error,
+                 run_started_at)
+            VALUES (?, ?, ?, ?, ?, ?)
             ON CONFLICT(connector_id) DO UPDATE SET
-                items_synced = excluded.items_synced,
-                cursor       = excluded.cursor,
-                last_sync    = COALESCE(excluded.last_sync, sync_state.last_sync),
-                error        = excluded.error
+                items_synced   = excluded.items_synced,
+                cursor         = excluded.cursor,
+                last_sync      = COALESCE(excluded.last_sync, sync_state.last_sync),
+                error          = excluded.error,
+                run_started_at = excluded.run_started_at
             """,
-            (connector_id, items_synced, cursor, last_sync, error),
+            (
+                connector_id,
+                items_synced,
+                cursor,
+                last_sync,
+                error,
+                run_started_at if cursor is not None else None,
+            ),
         )
         self._conn.commit()
 

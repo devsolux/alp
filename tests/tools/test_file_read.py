@@ -33,6 +33,14 @@ class TestFileReadTool:
         assert "hello world" in result.content
         assert result.metadata["size_bytes"] > 0
 
+    def test_reads_text_that_is_not_utf8(self, tmp_path):
+        """Regression: the Rust reader refused the whole file."""
+        f = tmp_path / "latin1.txt"
+        f.write_bytes("café\nend\n".encode("latin-1"))
+        result = FileReadTool().execute(path=str(f))
+        assert result.success is True
+        assert result.content == "caf\ufffd\nend\n"
+
     def test_max_lines(self, tmp_path):
         f = tmp_path / "test.txt"
         f.write_text("line1\nline2\nline3\nline4\n", encoding="utf-8")
@@ -42,6 +50,16 @@ class TestFileReadTool:
         assert "line1" in result.content
         assert "line2" in result.content
         assert "line3" not in result.content
+
+    def test_max_lines_as_text(self, tmp_path):
+        f = tmp_path / "test.txt"
+        f.write_text("line1\nline2\nline3\n", encoding="utf-8")
+        tool = FileReadTool()
+        assert tool.execute(path=str(f), max_lines="2").content == "line1\nline2\n"
+        for bad in ("two", "", [2]):
+            result = tool.execute(path=str(f), max_lines=bad)
+            assert result.success is False
+            assert "max_lines must be an integer" in result.content
 
     def test_allowed_dirs_blocks(self, tmp_path):
         f = tmp_path / "secret.txt"

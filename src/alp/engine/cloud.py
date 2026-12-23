@@ -5,24 +5,34 @@ OpenAI, Anthropic, Google, MiniMax, DeepSeek, and Atlas Cloud API backends.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
+import re
 import time
 import uuid
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from contextlib import aclosing
+from dataclasses import dataclass
+from functools import partial
 from typing import Any
+from weakref import WeakKeyDictionary
 
 import httpx
 
 from alp.core.registry import EngineRegistry
-from alp.core.types import Message
+from alp.core.types import Message, Role
 from alp.engine._base import (
     EngineConnectionError,
     InferenceEngine,
+    join_system_messages,
     messages_to_dicts,
+    normalize_finish_reason,
+    tool_call_deltas,
 )
-from alp.engine._stubs import StreamChunk
+from alp.engine._sampling import SAMPLING_OPTIONS, take_sampling_options
+from alp.engine._stubs import ResponseFormat, StreamChunk
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +46,8 @@ _OPENAI_MODELS = [
     "gpt-5.4",
 ]
 _ANTHROPIC_MODELS = [
+    "claude-opus-5-6",
+    "claude-sonnet-5-6",
     "claude-opus-5-5",
     "claude-sonnet-5-5",
     "claude-haiku-5-5",
@@ -57,7 +69,9 @@ _ANTHROPIC_UNFORCED_TOOL_PREFIXES = (
     "claude-mythos-5-1",
     "claude-mythos-5-2",
     "claude-opus-5-5",
+    "claude-opus-5-6",
     "claude-sonnet-5-5",
+    "claude-sonnet-5-6",
 )
 _GOOGLE_MODELS = [
     "gemini-4-carbon",
@@ -85,7 +99,7 @@ _DEEPSEEK_MODELS = [
 # any ID from there works as "openrouter/<id>".
 _OPENROUTER_POPULAR = [
     "openrouter/auto",
-    "openrouter/anthropic/claude-sonnet-5.5",
+    "openrouter/anthropic/claude-sonnet-5.6",
     "openrouter/openai/gpt-6.2-sol",
     "openrouter/google/gemini-4-carbon",
     "openrouter/deepseek/deepseek-v4-pro",
@@ -144,14 +158,26 @@ _CODEX_MODELS = [
 ]
 
 
+def _has_vendor_prefix(model: str, *prefixes: str) -> bool:
+    """Whether *model* is a provider's own ID, starting with one of *prefixes*.
+
+    Local models carry vendor names too. A ":" marks an Ollama tag such as
+    "deepseek-r1:8b" or "minimax-m3:cloud", a "/" a Hugging Face ID such as
+    "deepseek-ai/DeepSeek-R1", and gpt-oss is OpenAI's open-weight family. A
+    prompt for one of them must never go to the vendor's API.
+    """
+    name = model.lower()
+    if ":" in name or "/" in name or name.startswith("gpt-oss"):
+        return False
+    return name.startswith(prefixes)
+
+
 def _is_minimax_model(model: str) -> bool:
-    # A ":" marks an Ollama tag such as "minimax-m3:cloud", which Ollama serves.
-    return model.lower().startswith("minimax") and ":" not in model
+    return _has_vendor_prefix(model, "minimax-")
 
 
 def _is_deepseek_model(model: str) -> bool:
-    # Ollama tags such as "deepseek-r1:8b" run locally, not on DeepSeek's API.
-    return model.lower().startswith("deepseek") and ":" not in model
+    return _has_vendor_prefix(model, "deepseek-")
 
 
 def _is_openrouter_model(model: str) -> bool:
@@ -177,29 +203,11 @@ def _is_codex_model(model: str) -> bool:
 
 
 def _is_anthropic_model(model: str) -> bool:
-    # Aggregator-prefixed IDs are excluded: "atlascloud/anthropic/claude-*"
-    # contains "claude" but must go to the aggregator, not the Anthropic SDK.
-    return (
-        "claude" in model.lower()
-        and not _is_openrouter_model(model)
-        and not _is_atlascloud_model(model)
-    )
+    return _has_vendor_prefix(model, "claude-")
 
 
 def _is_google_model(model: str) -> bool:
-    return (
-        "gemini" in model.lower()
-        and not _is_openrouter_model(model)
-        and not _is_atlascloud_model(model)
-    )
-
-
-# Positive prefix predicate for genuine OpenAI models. Kept in sync with
-# ``server/cloud_router.py:_OPENAI_PREFIXES`` so local-vs-cloud classification
-# agrees across the codebase. Used by ``_client_for_model``/``can_serve`` so the
-# cloud engine never claims it can serve an unrecognized (e.g. local Ollama)
-# model name just because an OpenAI key happens to be present (see #335).
-_OPENAI_PREFIXES = ("gpt-", "chatgpt-", "o1", "o3", "o4")
+    return _has_vendor_prefix(model, "gemini-")
 
 
 def _is_openai_model(model: str) -> bool:
@@ -217,54 +225,145 @@ def _is_openai_model(model: str) -> bool:
     this predicate (or ``_client_for_model``) should treat a configured custom
     base_url as "serves anything".
     """
-    m = model.lower()
-    if m in (name.lower() for name in _OPENAI_MODELS):
-        return True
-    return m.startswith(_OPENAI_PREFIXES)
+    return model.lower() in ("o1", "o3", "o4") or _has_vendor_prefix(
+        model, "gpt-", "chatgpt-", "o1-", "o3-", "o4-"
+    )
 
 
 def _is_openai_reasoning_model(model: str) -> bool:
     """Check if model is an OpenAI o-series reasoning model that restricts temperature.
 
     Other models that reject a temperature are caught at call time by
-    ``_is_unsupported_temperature_error``.
+    ``_drop_rejected_option``.
     """
     return model.lower().startswith(("o1", "o3"))
 
 
-def _is_unsupported_temperature_error(exc: Exception) -> bool:
-    """True if an OpenAI 400 says the model rejects a non-default temperature.
+@dataclass(frozen=True, slots=True)
+class _ChatProvider:
+    """How one provider's OpenAI-compatible chat API differs from the others."""
 
-    Some models only accept the default temperature and return
-    ``code: unsupported_value`` for ``param: temperature`` (see #426, #1019). We
-    can't enumerate every such model up front, so detect the error and retry
-    without temperature — mirroring the tools-400 retry in the local engines.
+    label: str
+    key_hint: str
+    # Sampling options the provider documents, by its own name for them.
+    sampling: Mapping[str, str]
+
+
+# The options the OpenAI SDK takes as arguments. The others that a provider
+# adds to the API travel in ``extra_body``.
+_OPENAI_SAMPLING = {
+    name: name for name in ("top_p", "stop", "frequency_penalty", "presence_penalty")
+}
+_CHAT_PROVIDERS = {
+    "openai": _ChatProvider(
+        "OpenAI",
+        "OPENAI_API_KEY and install alp[inference-cloud]",
+        _OPENAI_SAMPLING,
+    ),
+    "openrouter": _ChatProvider(
+        "OpenRouter",
+        "OPENROUTER_API_KEY",
+        {name: name for name in SAMPLING_OPTIONS},
+    ),
+    "atlascloud": _ChatProvider(
+        "Atlas Cloud",
+        "ATLASCLOUD_API_KEY",
+        {name: name for name in ("top_p", "top_k", "repetition_penalty")},
+    ),
+    # MiniMax fixes top_p for its models and ignores the penalties.
+    "minimax": _ChatProvider("MiniMax", "MINIMAX_API_KEY", {}),
+    "deepseek": _ChatProvider(
+        "DeepSeek", "DEEPSEEK_API_KEY", {"top_p": "top_p", "stop": "stop"}
+    ),
+}
+
+
+def _chat_provider_id(model: str) -> str:
+    """The key in ``_CHAT_PROVIDERS`` that serves *model*.
+
+    An unrecognized name falls through to OpenAI, which answers with an error.
+    """
+    if _is_openrouter_model(model):
+        return "openrouter"
+    if _is_atlascloud_model(model):
+        return "atlascloud"
+    if _is_minimax_model(model):
+        return "minimax"
+    if _is_deepseek_model(model):
+        return "deepseek"
+    return "openai"
+
+
+def _drop_rejected_option(exc: Exception, create_kwargs: dict[str, Any]) -> bool:
+    """Remove the option that *exc* says the model rejects from *create_kwargs*.
+
+    Some models only accept the default temperature or no ``top_p`` at all, and
+    answer with ``code: unsupported_value`` or ``unsupported_parameter`` (see
+    #426, #1019). We can't enumerate every such model up front, so the caller
+    tries again without the option. Returns ``False`` when no option is to blame.
     """
     message = str(exc).lower()
-    if "temperature" not in message:
-        return False
-    return (
-        "unsupported_value" in message
-        or "unsupported value" in message
-        or "only the default" in message
-        or "does not support" in message
-        or "unsupported parameter" in message
-        or "is not supported" in message
-    )
+    if any(
+        phrase in message
+        for phrase in (
+            "unsupported_value",
+            "unsupported value",
+            "only the default",
+            "does not support",
+            "unsupported parameter",
+            "is not supported",
+        )
+    ):
+        for option in ("temperature", *_OPENAI_SAMPLING):
+            # Whole words only: "stop" is also part of other names.
+            if option in create_kwargs and re.search(rf"\b{option}\b", message):
+                del create_kwargs[option]
+                return True
+    # A compatible server that does not know ``stream_options`` need not name it.
+    if getattr(exc, "status_code", None) in (400, 422):
+        return create_kwargs.pop("stream_options", None) is not None
+    return False
 
 
-def _chat_completion_with_temperature_retry(
-    client: Any,
-    create_kwargs: dict[str, Any],
-) -> Any:
-    """Invoke client.chat.completions.create, retrying without temperature on 400."""
-    try:
-        return client.chat.completions.create(**create_kwargs)
-    except Exception as exc:
-        if "temperature" in create_kwargs and _is_unsupported_temperature_error(exc):
-            create_kwargs.pop("temperature", None)
+def _create_chat_completion(client: Any, create_kwargs: dict[str, Any]) -> Any:
+    """Call ``chat.completions.create``, again without an option it rejects."""
+    while True:
+        try:
             return client.chat.completions.create(**create_kwargs)
-        raise
+        except Exception as exc:
+            if not _drop_rejected_option(exc, create_kwargs):
+                raise
+
+
+async def _create_chat_stream(client: Any, create_kwargs: dict[str, Any]) -> Any:
+    """``_create_chat_completion`` for an async client."""
+    while True:
+        try:
+            return await client.chat.completions.create(**create_kwargs)
+        except Exception as exc:
+            if not _drop_rejected_option(exc, create_kwargs):
+                raise
+
+
+def _token_usage(prompt_tokens: Any, completion_tokens: Any) -> dict[str, int]:
+    """Token counts in the shape every engine reports; ``None`` counts as zero."""
+    prompt_tokens = prompt_tokens or 0
+    completion_tokens = completion_tokens or 0
+    return {
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "total_tokens": prompt_tokens + completion_tokens,
+    }
+
+
+def _chat_usage(usage: Any) -> dict[str, int]:
+    """Token counts from a chat completion's ``usage``, which may be missing."""
+    if not usage:
+        return _token_usage(0, 0)
+    return {
+        **_token_usage(usage.prompt_tokens, usage.completion_tokens),
+        "total_tokens": usage.total_tokens or 0,
+    }
 
 
 def _first_choice_or_raise(resp: Any, *, provider: str, model: str) -> Any:
@@ -383,6 +482,287 @@ def _convert_tools_to_google(
     return declarations
 
 
+def _tool_arguments(arguments: Any) -> dict[str, Any]:
+    """A tool call's arguments as the object Anthropic and Google expect."""
+    if isinstance(arguments, str):
+        try:
+            arguments = json.loads(arguments)
+        except json.JSONDecodeError:
+            arguments = {"input": arguments}
+    return arguments if isinstance(arguments, dict) else {}
+
+
+def _convert_tools_to_codex(openai_tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Convert OpenAI function-calling tools to the flat Responses API format."""
+    result = []
+    for tool in openai_tools:
+        func = tool.get("function", {})
+        result.append(
+            {
+                "type": "function",
+                "name": func.get("name", ""),
+                "description": func.get("description", ""),
+                "parameters": func.get("parameters", {}),
+                # The Responses API is strict unless told otherwise, and then
+                # refuses schemas with optional parameters.
+                "strict": func.get("strict", False),
+            }
+        )
+    return result
+
+
+def codex_client_from_env() -> dict[str, str] | None:
+    """Where and as whom to call the Responses API, or ``None`` without a key.
+
+    Supports both standard API keys (api.openai.com) and ChatGPT OAuth tokens
+    (chatgpt.com) via the OPENAI_CODEX_BASE_URL override.
+    """
+    token = os.environ.get("OPENAI_CODEX_API_KEY")
+    if not token:
+        return None
+    url = os.environ.get("OPENAI_CODEX_BASE_URL", "https://api.openai.com/v1")
+    url = url.rstrip("/")
+    if not url.endswith("/responses"):
+        url += "/responses"
+    return {"token": token, "url": url}
+
+
+def _codex_build_input(
+    messages: Sequence[Message],
+) -> tuple[str, list[dict[str, Any]]]:
+    """Convert messages to the Responses API: (instructions, input items)."""
+    items: list[dict[str, Any]] = []
+    for m in messages:
+        if m.role == Role.USER:
+            items.append(
+                {"role": "user", "content": [{"type": "input_text", "text": m.text}]}
+            )
+        elif m.role == Role.ASSISTANT:
+            if m.text:
+                items.append({"role": "assistant", "content": m.text})
+            for tc in m.tool_calls or []:
+                items.append(
+                    {
+                        "type": "function_call",
+                        "call_id": tc.id,
+                        "name": tc.name,
+                        "arguments": tc.arguments,
+                    }
+                )
+        elif m.role == Role.TOOL:
+            items.append(
+                {
+                    "type": "function_call_output",
+                    "call_id": m.tool_call_id or "",
+                    "output": m.text,
+                }
+            )
+    return join_system_messages(messages), items
+
+
+def _codex_request(
+    client: dict[str, str],
+    messages: Sequence[Message],
+    *,
+    model: str,
+    stream: bool,
+    tools: list[dict[str, Any]] | None = None,
+    tool_choice: Any = None,
+) -> dict[str, Any]:
+    """The httpx arguments of a Responses API call."""
+    instructions, items = _codex_build_input(messages)
+    body: dict[str, Any] = {
+        "model": model.removeprefix("codex/"),
+        "input": items,
+        "store": False,
+        "stream": stream,
+    }
+    if instructions:
+        body["instructions"] = instructions
+    if tools:
+        body["tools"] = _convert_tools_to_codex(tools)
+        if isinstance(tool_choice, dict) and "function" in tool_choice:
+            # Flat like the tools: {"type": "function", "name": ...}.
+            tool_choice = {"type": "function", **tool_choice["function"]}
+        if tool_choice is not None:
+            body["tool_choice"] = tool_choice
+    headers = {
+        "Authorization": f"Bearer {client['token']}",
+        "Content-Type": "application/json",
+        "OpenAI-Beta": "responses=experimental",
+    }
+    if stream:
+        headers["Accept"] = "text/event-stream"
+    return {"json": body, "headers": headers, "timeout": 120.0}
+
+
+def _codex_outcome(
+    response: dict[str, Any], *, tool_calls: bool
+) -> tuple[str, dict[str, int]]:
+    """The finish reason and the token usage of a finished response."""
+    if response.get("status") == "failed":
+        error = response.get("error") or {}
+        raise EngineConnectionError(
+            f"Codex could not answer: {error.get('message') or 'no error message'}"
+        )
+    if response.get("status") == "incomplete":
+        details = response.get("incomplete_details") or {}
+        finish = normalize_finish_reason(details.get("reason") or "length")
+    else:
+        finish = normalize_finish_reason("stop", tool_calls=tool_calls)
+    usage = response.get("usage") or {}
+    return finish, _token_usage(usage.get("input_tokens"), usage.get("output_tokens"))
+
+
+async def stream_codex(
+    client: dict[str, str], messages: Sequence[Message], **options: Any
+) -> AsyncIterator[StreamChunk]:
+    """Stream an answer from the Responses API (SSE).
+
+    *options* are those of ``_codex_request``: ``model``, ``tools`` and
+    ``tool_choice``.
+    """
+    tool_call_count = 0
+    finish = "stop"
+    usage: dict[str, int] | None = None
+    request = _codex_request(client, messages, stream=True, **options)
+    async with httpx.AsyncClient() as http:
+        async with http.stream("POST", client["url"], **request) as resp:
+            resp.raise_for_status()
+            async for line in resp.aiter_lines():
+                if not line.startswith("data:"):
+                    continue
+                payload = line[len("data:") :].strip()
+                if payload == "[DONE]":
+                    break
+                try:
+                    event = json.loads(payload)
+                except json.JSONDecodeError:
+                    continue
+                etype = event.get("type", "")
+                item = event.get("item") or {}
+                if etype == "response.output_text.delta":
+                    if event.get("delta"):
+                        yield StreamChunk(content=event["delta"])
+                elif (
+                    etype == "response.output_item.done"
+                    and item.get("type") == "function_call"
+                ):
+                    yield StreamChunk(
+                        tool_calls=[
+                            {
+                                "index": tool_call_count,
+                                "id": item.get("call_id", ""),
+                                "type": "function",
+                                "function": {
+                                    "name": item.get("name", ""),
+                                    "arguments": item.get("arguments", ""),
+                                },
+                            }
+                        ]
+                    )
+                    tool_call_count += 1
+                elif etype == "error":
+                    raise EngineConnectionError(
+                        f"Codex could not answer: {event.get('message')}"
+                    )
+                elif etype in (
+                    "response.completed",
+                    "response.incomplete",
+                    "response.failed",
+                ):
+                    finish, usage = _codex_outcome(
+                        event.get("response") or {}, tool_calls=bool(tool_call_count)
+                    )
+    yield StreamChunk(finish_reason=finish, usage=usage)
+
+
+class _AsyncClients:
+    """The providers' async clients, which streaming uses.
+
+    The synchronous clients would block the event loop between tokens. Pooled
+    connections die with the loop that opened them, so every loop gets its own
+    clients.
+    """
+
+    def __init__(self) -> None:
+        self._factories: dict[str, Callable[[], Any]] = {}
+        self._by_loop: WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, Any]] = (
+            WeakKeyDictionary()
+        )
+
+    def register(self, provider: str, factory: Callable[[], Any]) -> None:
+        """Build *provider*'s client with *factory* when a stream needs it."""
+        self._factories[provider] = factory
+
+    def get(self, provider: str) -> Any:
+        """The client for the running loop, or ``None`` without a key for it."""
+        clients = self._by_loop.setdefault(asyncio.get_running_loop(), {})
+        if provider not in clients and provider in self._factories:
+            clients[provider] = self._factories[provider]()
+        return clients.get(provider)
+
+    def close(self) -> None:
+        """Best-effort close, on the loop each client belongs to."""
+        self._factories.clear()
+        by_loop = list(self._by_loop.items())
+        self._by_loop.clear()
+        for loop, clients in by_loop:
+            for client in clients.values():
+                # Google's async client calls it ``aclose``.
+                close = getattr(client, "aclose", None) or client.close
+                try:
+                    if loop.is_running():
+                        asyncio.run_coroutine_threadsafe(close(), loop)
+                    elif not loop.is_closed():
+                        loop.run_until_complete(close())
+                except Exception:  # noqa: BLE001 — cleanup must never mask the close
+                    logger.debug("Async client did not close cleanly", exc_info=True)
+
+
+_ANTHROPIC_SAMPLING = {"stop": "stop_sequences"}
+_GOOGLE_SAMPLING = {
+    "top_p": "top_p",
+    "top_k": "top_k",
+    "frequency_penalty": "frequency_penalty",
+    "presence_penalty": "presence_penalty",
+    "stop": "stop_sequences",
+}
+
+
+def _google_usage(resp: Any) -> dict[str, int] | None:
+    """Token counts of a Gemini reply, or ``None`` when it reports none."""
+    usage = getattr(resp, "usage_metadata", None)
+    if not usage:
+        return None
+    return _token_usage(
+        getattr(usage, "prompt_token_count", 0),
+        getattr(usage, "candidates_token_count", 0),
+    )
+
+
+def _google_stop_reason(resp: Any) -> Any:
+    """Why Gemini stopped. A blocked prompt has a block reason, no candidates."""
+    candidates = getattr(resp, "candidates", None)
+    if candidates:
+        return getattr(candidates[0], "finish_reason", None)
+    feedback = getattr(resp, "prompt_feedback", None)
+    return "content_filter" if getattr(feedback, "block_reason", None) else None
+
+
+def _google_call_delta(index: int, call: dict[str, Any]) -> dict[str, Any]:
+    """A tool call in the shape of an OpenAI stream delta."""
+    delta = {
+        "index": index,
+        "id": call["id"],
+        "type": "function",
+        "function": {"name": call["name"], "arguments": call["arguments"]},
+    }
+    if "thought_signature" in call:
+        delta["thought_signature"] = call["thought_signature"]
+    return delta
+
+
 @EngineRegistry.register("cloud")
 class CloudEngine(InferenceEngine):
     """Cloud inference via OpenAI, Anthropic, Google, MiniMax, DeepSeek, and
@@ -400,6 +780,7 @@ class CloudEngine(InferenceEngine):
         self._minimax_client: Any = None
         self._deepseek_client: Any = None
         self._codex_client: Any = None
+        self._async_clients = _AsyncClients()
         # Gemini thought_signatures: tool_call_id -> signature bytes
         self._thought_sigs: dict[str, bytes] = {}
         self._init_clients()
@@ -410,6 +791,7 @@ class CloudEngine(InferenceEngine):
                 import openai
 
                 self._openai_client = openai.OpenAI()
+                self._async_clients.register("openai", openai.AsyncOpenAI)
             except ImportError:
                 pass
         if os.environ.get("ANTHROPIC_API_KEY"):
@@ -417,6 +799,7 @@ class CloudEngine(InferenceEngine):
                 import anthropic
 
                 self._anthropic_client = anthropic.Anthropic()
+                self._async_clients.register("anthropic", anthropic.AsyncAnthropic)
             except ImportError:
                 pass
         gemini_key = os.environ.get("GEMINI_API_KEY") or os.environ.get(
@@ -427,79 +810,284 @@ class CloudEngine(InferenceEngine):
                 from google import genai
 
                 self._google_client = genai.Client(api_key=gemini_key)
-            except ImportError:
-                pass
-        openrouter_key = os.environ.get("OPENROUTER_API_KEY")
-        if openrouter_key:
-            try:
-                import openai
-
-                self._openrouter_client = openai.OpenAI(
-                    base_url="https://openrouter.ai/api/v1",
-                    api_key=openrouter_key,
+                self._async_clients.register(
+                    "google", lambda: genai.Client(api_key=gemini_key).aio
                 )
             except ImportError:
                 pass
-        atlascloud_key = os.environ.get("ATLASCLOUD_API_KEY")
-        if atlascloud_key:
-            try:
-                import openai
+        self._init_compatible_client(
+            "openrouter",
+            "https://openrouter.ai/api/v1",
+            os.environ.get("OPENROUTER_API_KEY"),
+        )
+        self._init_compatible_client(
+            "atlascloud",
+            "https://api.atlascloud.ai/v1",
+            os.environ.get("ATLASCLOUD_API_KEY"),
+        )
+        self._init_compatible_client(
+            "minimax",
+            "https://api.minimax.io/v1",
+            os.environ.get("MINIMAX_API_KEY"),
+        )
+        self._init_compatible_client(
+            "deepseek",
+            "https://api.deepseek.com/v1",
+            os.environ.get("DEEPSEEK_API_KEY"),
+        )
+        self._codex_client = codex_client_from_env()
 
-                self._atlascloud_client = openai.OpenAI(
-                    base_url="https://api.atlascloud.ai/v1",
-                    api_key=atlascloud_key,
-                )
-            except ImportError:
-                pass
-        minimax_key = os.environ.get("MINIMAX_API_KEY")
-        if minimax_key:
-            try:
-                import openai
+    def _init_compatible_client(
+        self, provider: str, base_url: str, api_key: str | None
+    ) -> None:
+        """Set up the OpenAI SDK for another provider's compatible API."""
+        if not api_key:
+            return
+        try:
+            import openai
+        except ImportError:
+            return
+        client = openai.OpenAI(base_url=base_url, api_key=api_key)
+        setattr(self, f"_{provider}_client", client)
+        self._async_clients.register(
+            provider, partial(openai.AsyncOpenAI, base_url=base_url, api_key=api_key)
+        )
 
-                self._minimax_client = openai.OpenAI(
-                    base_url="https://api.minimax.io/v1",
-                    api_key=minimax_key,
-                )
-            except ImportError:
-                pass
-        deepseek_key = os.environ.get("DEEPSEEK_API_KEY")
-        if deepseek_key:
-            try:
-                import openai
+    # -- OpenAI chat completions: OpenAI and the compatible providers --------
 
-                self._deepseek_client = openai.OpenAI(
-                    base_url="https://api.deepseek.com/v1",
-                    api_key=deepseek_key,
-                )
-            except ImportError:
-                pass
-        # Codex — uses the OpenAI Responses API.
-        # Supports both standard API keys (api.openai.com) and ChatGPT
-        # OAuth tokens (chatgpt.com) via OPENAI_CODEX_BASE_URL override.
-        codex_token = os.environ.get("OPENAI_CODEX_API_KEY")
-        if codex_token:
-            codex_url = os.environ.get(
-                "OPENAI_CODEX_BASE_URL",
-                "https://api.openai.com/v1",
-            ).rstrip("/")
-            if not codex_url.endswith("/responses"):
-                codex_url += "/responses"
-            self._codex_client = {
-                "token": codex_token,
-                "url": codex_url,
+    @staticmethod
+    def _chat_request(
+        provider: str,
+        messages: Sequence[Message],
+        *,
+        model: str,
+        temperature: float,
+        max_tokens: int,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        """The ``chat.completions.create`` arguments for *provider*."""
+        sampling = take_sampling_options(kwargs, _CHAT_PROVIDERS[provider].sampling)
+        response_format = kwargs.pop("response_format", None)
+        if provider == "openai":
+            request: dict[str, Any] = {
+                "model": model,
+                "messages": messages_to_dicts(messages),
+                "max_completion_tokens": max_tokens,
+                **{key: value for key, value in kwargs.items() if value is not None},
             }
+            if _is_openai_reasoning_model(model):
+                # The o-series accepts no sampling options at all.
+                sampling = {}
+            else:
+                request["temperature"] = temperature
+        else:
+            if provider == "openrouter":
+                model = _openrouter_model_id(model)
+            elif provider == "atlascloud":
+                # Strip the "atlascloud/" prefix to get the gateway's own ID.
+                model = model.removeprefix("atlascloud/")
+            elif provider == "minimax":
+                # MiniMax requires temperature in (0.0, 1.0]; clamp zero
+                temperature = min(max(temperature, 0.01), 1.0)
+            request = {
+                "model": model,
+                "messages": messages_to_dicts(messages),
+                "max_tokens": max_tokens,
+                "temperature": temperature,
+            }
+            if kwargs.get("tools"):
+                request["tools"] = kwargs["tools"]
+            if kwargs.get("tool_choice") is not None:
+                request["tool_choice"] = kwargs["tool_choice"]
+
+        for option, value in sampling.items():
+            if option in _OPENAI_SAMPLING:
+                request[option] = value
+            else:
+                request.setdefault("extra_body", {})[option] = value
+
+        # Structured output / JSON mode, for the providers that take it.
+        if response_format is not None and provider in ("openai", "atlascloud"):
+            if isinstance(response_format, ResponseFormat):
+                if response_format.type == "json_schema" and response_format.schema:
+                    response_format = {
+                        "type": "json_schema",
+                        "json_schema": {
+                            "name": "response",
+                            "schema": response_format.schema,
+                        },
+                    }
+                else:
+                    response_format = {"type": "json_object"}
+            # An OpenAI-format response_format dict is sent unchanged.
+            request["response_format"] = response_format
+        return request
+
+    def _generate_chat(
+        self, messages: Sequence[Message], *, model: str, **kwargs: Any
+    ) -> dict[str, Any]:
+        provider = _chat_provider_id(model)
+        spec = _CHAT_PROVIDERS[provider]
+        client = getattr(self, f"_{provider}_client")
+        if client is None:
+            raise EngineConnectionError(
+                f"{spec.label} client not available — set {spec.key_hint}"
+            )
+        request = self._chat_request(provider, messages, model=model, **kwargs)
+        t0 = time.monotonic()
+        resp = _create_chat_completion(client, request)
+        elapsed = time.monotonic() - t0
+        choice = _first_choice_or_raise(
+            resp, provider=spec.label, model=request["model"]
+        )
+        result: dict[str, Any] = {
+            "content": choice.message.content or "",
+            "usage": _chat_usage(resp.usage),
+            "model": resp.model,
+            "finish_reason": normalize_finish_reason(choice.finish_reason),
+            "ttft": elapsed,
+        }
+        if getattr(choice.message, "tool_calls", None):
+            # Flat shape, like the other engines: agents read tc["name"].
+            result["tool_calls"] = [
+                {
+                    "id": tc.id,
+                    "name": tc.function.name,
+                    "arguments": tc.function.arguments,
+                }
+                for tc in choice.message.tool_calls
+            ]
+        return result
+
+    async def _stream_full_chat(
+        self, messages: Sequence[Message], *, model: str, **kwargs: Any
+    ) -> AsyncIterator[StreamChunk]:
+        """Yield StreamChunks from an OpenAI-compatible streaming response."""
+        provider = _chat_provider_id(model)
+        client = self._async_clients.get(provider)
+        if client is None:
+            raise EngineConnectionError(
+                f"{_CHAT_PROVIDERS[provider].label} client not available"
+            )
+        request = self._chat_request(provider, messages, model=model, **kwargs)
+        request["stream"] = True
+        request["stream_options"] = {"include_usage": True}
+        async with await _create_chat_stream(client, request) as chunks:
+            async for chunk in chunks:
+                usage = _chat_usage(chunk.usage) if chunk.usage else None
+                # The usage arrives in a last chunk that has no choices.
+                choice = chunk.choices[0] if chunk.choices else None
+                delta = choice.delta if choice else None
+                tool_calls = tool_call_deltas(delta.tool_calls) if delta else None
+                content = delta.content if delta else None
+                finish = None
+                if choice and choice.finish_reason:
+                    finish = normalize_finish_reason(choice.finish_reason)
+                if content or tool_calls or finish or usage:
+                    yield StreamChunk(
+                        content=content,
+                        tool_calls=tool_calls,
+                        finish_reason=finish,
+                        usage=usage,
+                    )
+
+    # -- Codex: the OpenAI Responses API -------------------------------------
+
+    def _generate_codex(
+        self,
+        messages: Sequence[Message],
+        *,
+        model: str,
+        tools: list[dict[str, Any]] | None = None,
+        tool_choice: Any = None,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        """Generate via Codex Responses API (ChatGPT Plus/Pro)."""
+        if self._codex_client is None:
+            raise EngineConnectionError(
+                "Codex client not available — set OPENAI_CODEX_API_KEY"
+            )
+        request = _codex_request(
+            self._codex_client,
+            messages,
+            model=model,
+            stream=False,
+            tools=tools,
+            tool_choice=tool_choice,
+        )
+        t0 = time.monotonic()
+        resp = httpx.post(self._codex_client["url"], **request)
+        elapsed = time.monotonic() - t0
+        resp.raise_for_status()
+        data = resp.json()
+
+        # The output array holds "reasoning", "message" and "function_call"
+        # items; the text is in the content blocks of the messages.
+        text_parts: list[str] = []
+        tool_calls: list[dict[str, Any]] = []
+        for item in data.get("output") or []:
+            if item.get("type") == "function_call":
+                tool_calls.append(
+                    {
+                        "id": item.get("call_id", ""),
+                        "name": item.get("name", ""),
+                        "arguments": item.get("arguments", ""),
+                    }
+                )
+            elif item.get("type") in ("message", None):
+                text_parts.extend(
+                    block.get("text", "")
+                    for block in item.get("content") or []
+                    if block.get("type") == "output_text"
+                )
+        finish, usage = _codex_outcome(data, tool_calls=bool(tool_calls))
+        result: dict[str, Any] = {
+            "content": data.get("output_text") or "".join(text_parts),
+            "usage": usage,
+            "model": request["json"]["model"],
+            "finish_reason": finish,
+            "ttft": elapsed,
+        }
+        if tool_calls:
+            result["tool_calls"] = tool_calls
+        return result
+
+    async def _stream_full_codex(
+        self,
+        messages: Sequence[Message],
+        *,
+        model: str,
+        tools: list[dict[str, Any]] | None = None,
+        tool_choice: Any = None,
+        **kwargs: Any,
+    ) -> AsyncIterator[StreamChunk]:
+        """Stream via Codex Responses API (SSE)."""
+        if self._codex_client is None:
+            raise EngineConnectionError("Codex client not available")
+        async with aclosing(
+            stream_codex(
+                self._codex_client,
+                messages,
+                model=model,
+                tools=tools,
+                tool_choice=tool_choice,
+            )
+        ) as chunks:
+            async for chunk in chunks:
+                yield chunk
+
+    # -- Anthropic -------------------------------------------------------------
 
     def _prepare_anthropic_messages(
         self,
         messages: Sequence[Message],
     ) -> tuple[str, list[dict[str, Any]]]:
         """Extract system text and convert messages to Anthropic format."""
-        system_text = ""
         chat_msgs: list[dict[str, Any]] = []
         for m in messages:
             if m.role.value == "system":
-                system_text = m.content
-            elif m.role.value == "tool":
+                continue
+            if m.role.value == "tool":
                 tool_result_block = {
                     "type": "tool_result",
                     "tool_use_id": m.tool_call_id or "",
@@ -525,199 +1113,42 @@ class CloudEngine(InferenceEngine):
                 if m.content:
                     content_blocks.append({"type": "text", "text": m.content})
                 for tc in m.tool_calls:
-                    args = tc.arguments
-                    if isinstance(args, str):
-                        try:
-                            args = json.loads(args)
-                        except (json.JSONDecodeError, TypeError):
-                            args = {"input": args}
                     content_blocks.append(
                         {
                             "type": "tool_use",
                             "id": tc.id,
                             "name": tc.name,
-                            "input": args if isinstance(args, dict) else {},
+                            "input": _tool_arguments(tc.arguments),
                         }
                     )
                 chat_msgs.append({"role": "assistant", "content": content_blocks})
             else:
                 chat_msgs.append({"role": m.role.value, "content": m.content})
-        return system_text, chat_msgs
+        return join_system_messages(messages), chat_msgs
 
-    @staticmethod
-    def _codex_build_input(
-        messages: Sequence[Message],
-    ) -> tuple[str, list[dict[str, Any]]]:
-        """Convert Message list to Codex Responses API format.
-
-        Returns (system_instructions, input_messages).
-        """
-        instructions = ""
-        input_msgs: list[dict[str, Any]] = []
-        for m in messages:
-            if m.role.value == "system":
-                instructions = m.content
-            elif m.role.value in ("user", "assistant"):
-                input_msgs.append(
-                    {
-                        "role": m.role.value,
-                        "content": [{"type": "input_text", "text": m.content}],
-                    }
-                )
-        return instructions, input_msgs
-
-    def _generate_codex(
+    def _anthropic_request(
         self,
         messages: Sequence[Message],
         *,
         model: str,
-        temperature: float,
         max_tokens: int,
         **kwargs: Any,
     ) -> dict[str, Any]:
-        """Generate via Codex Responses API (ChatGPT Plus/Pro)."""
-        if self._codex_client is None:
-            raise EngineConnectionError(
-                "Codex client not available — set OPENAI_CODEX_API_KEY"
-            )
-        actual_model = model.removeprefix("codex/")
-        instructions, input_msgs = self._codex_build_input(messages)
-
-        body: dict[str, Any] = {
-            "model": actual_model,
-            "input": input_msgs,
-            "store": False,
-            "stream": False,
-        }
-        if instructions:
-            body["instructions"] = instructions
-
-        headers = {
-            "Authorization": f"Bearer {self._codex_client['token']}",
-            "Content-Type": "application/json",
-            "OpenAI-Beta": "responses=experimental",
-        }
-
-        t0 = time.monotonic()
-        resp = httpx.post(
-            self._codex_client["url"],
-            json=body,
-            headers=headers,
-            timeout=120.0,
-        )
-        elapsed = time.monotonic() - t0
-        resp.raise_for_status()
-        data = resp.json()
-
-        # Extract text from Responses API output.
-        # The output array contains items of type "reasoning" and "message";
-        # we want the "message" item's content blocks.
-        content = data.get("output_text", "")
-        if not content:
-            for item in data.get("output", []):
-                if item.get("type") not in ("message", None):
-                    continue
-                for block in item.get("content", []):
-                    if block.get("type") == "output_text":
-                        content = block.get("text", "")
-                        break
-                if content:
-                    break
-
-        usage_data = data.get("usage", {})
-        prompt_tokens = usage_data.get("input_tokens", 0)
-        completion_tokens = usage_data.get("output_tokens", 0)
-
-        return {
-            "content": content,
-            "usage": {
-                "prompt_tokens": prompt_tokens,
-                "completion_tokens": completion_tokens,
-                "total_tokens": prompt_tokens + completion_tokens,
-            },
-            "model": actual_model,
-            "finish_reason": "stop",
-            "ttft": elapsed,
-        }
-
-    def _generate_openai(
-        self,
-        messages: Sequence[Message],
-        *,
-        model: str,
-        temperature: float,
-        max_tokens: int,
-        **kwargs: Any,
-    ) -> dict[str, Any]:
-        if self._openai_client is None:
-            raise EngineConnectionError(
-                "OpenAI client not available — set "
-                "OPENAI_API_KEY and install "
-                "alp[inference-cloud]"
-            )
-        # Extract response_format before spreading kwargs into create_kwargs
-        response_format = kwargs.pop("response_format", None)
-        create_kwargs: dict[str, Any] = {
+        """The ``messages.create`` arguments, without structured output."""
+        system_text, chat_msgs = self._prepare_anthropic_messages(messages)
+        # No temperature: the SDK's API version, 2026-10-21, rejects
+        # temperature, top_p and top_k on every Claude model.
+        request: dict[str, Any] = {
             "model": model,
-            "messages": messages_to_dicts(messages),
-            "max_completion_tokens": max_tokens,
-            **kwargs,
+            "messages": chat_msgs,
+            "max_tokens": max_tokens,
+            **take_sampling_options(kwargs, _ANTHROPIC_SAMPLING),
         }
-        if not _is_openai_reasoning_model(model):
-            create_kwargs["temperature"] = temperature
-
-        # Apply structured output / JSON mode
-        if response_format is not None:
-            from alp.engine._stubs import ResponseFormat
-
-            if isinstance(response_format, ResponseFormat):
-                if response_format.type == "json_schema" and response_format.schema:
-                    create_kwargs["response_format"] = {
-                        "type": "json_schema",
-                        "json_schema": {
-                            "name": "response",
-                            "schema": response_format.schema,
-                        },
-                    }
-                else:
-                    create_kwargs["response_format"] = {"type": "json_object"}
-            else:
-                # An OpenAI-format response_format dict is sent unchanged.
-                create_kwargs["response_format"] = response_format
-
-        t0 = time.monotonic()
-        resp = _chat_completion_with_temperature_retry(
-            self._openai_client, create_kwargs
-        )
-        elapsed = time.monotonic() - t0
-        choice = _first_choice_or_raise(resp, provider="OpenAI", model=model)
-        usage = resp.usage
-        prompt_tokens = usage.prompt_tokens if usage else 0
-        completion_tokens = usage.completion_tokens if usage else 0
-        result = {
-            "content": choice.message.content or "",
-            "usage": {
-                "prompt_tokens": prompt_tokens,
-                "completion_tokens": completion_tokens,
-                "total_tokens": (usage.total_tokens if usage else 0),
-            },
-            "model": resp.model,
-            "finish_reason": choice.finish_reason or "stop",
-            "ttft": elapsed,
-        }
-
-        # Extract tool_calls if present
-        if hasattr(choice.message, "tool_calls") and choice.message.tool_calls:
-            result["tool_calls"] = [
-                {
-                    "id": tc.id,
-                    "name": tc.function.name,
-                    "arguments": tc.function.arguments,
-                }
-                for tc in choice.message.tool_calls
-            ]
-
-        return result
+        if system_text:
+            request["system"] = system_text
+        if kwargs.get("tools"):
+            request["tools"] = _convert_tools_to_anthropic(kwargs["tools"])
+        return request
 
     def _generate_anthropic(
         self,
@@ -734,53 +1165,34 @@ class CloudEngine(InferenceEngine):
                 "ANTHROPIC_API_KEY and install "
                 "alp[inference-cloud]"
             )
-        system_text, chat_msgs = self._prepare_anthropic_messages(messages)
-        create_kwargs: dict[str, Any] = {
-            "model": model,
-            "messages": chat_msgs,
-            "max_tokens": max_tokens,
-        }
-        # No temperature: the SDK's API version, 2026-10-21, rejects
-        # temperature, top_p and top_k on every Claude model.
-        if system_text:
-            create_kwargs["system"] = system_text
-
-        # Convert and pass tools in Anthropic format
-        raw_tools = kwargs.pop("tools", None)
-        if raw_tools:
-            create_kwargs["tools"] = _convert_tools_to_anthropic(raw_tools)
+        create_kwargs = self._anthropic_request(
+            messages, model=model, max_tokens=max_tokens, **kwargs
+        )
 
         # Apply structured output via Anthropic's tool_choice pattern
-        response_format = kwargs.pop("response_format", None)
-        if response_format is not None:
-            from alp.engine._stubs import ResponseFormat
-
-            if isinstance(response_format, ResponseFormat):
-                json_tool = {
+        response_format = kwargs.get("response_format")
+        if isinstance(response_format, ResponseFormat):
+            json_tool = {
+                "name": "json_output",
+                "description": "Output structured JSON response",
+                "input_schema": response_format.schema or {"type": "object"},
+            }
+            create_kwargs.setdefault("tools", []).append(json_tool)
+            if model.startswith(_ANTHROPIC_UNFORCED_TOOL_PREFIXES):
+                create_kwargs["tool_choice"] = {"type": "auto"}
+                instruction = (
+                    "Answer only by calling the json_output tool with the "
+                    "complete response."
+                )
+                system_text = create_kwargs.get("system")
+                create_kwargs["system"] = (
+                    f"{system_text}\n\n{instruction}" if system_text else instruction
+                )
+            else:
+                create_kwargs["tool_choice"] = {
+                    "type": "tool",
                     "name": "json_output",
-                    "description": "Output structured JSON response",
-                    "input_schema": response_format.schema or {"type": "object"},
                 }
-                if "tools" not in create_kwargs:
-                    create_kwargs["tools"] = [json_tool]
-                else:
-                    create_kwargs["tools"].append(json_tool)
-                if model.startswith(_ANTHROPIC_UNFORCED_TOOL_PREFIXES):
-                    create_kwargs["tool_choice"] = {"type": "auto"}
-                    instruction = (
-                        "Answer only by calling the json_output tool with the "
-                        "complete response."
-                    )
-                    create_kwargs["system"] = (
-                        f"{system_text}\n\n{instruction}"
-                        if system_text
-                        else instruction
-                    )
-                else:
-                    create_kwargs["tool_choice"] = {
-                        "type": "tool",
-                        "name": "json_output",
-                    }
 
         t0 = time.monotonic()
         resp = self._anthropic_client.messages.create(**create_kwargs)
@@ -831,19 +1243,16 @@ class CloudEngine(InferenceEngine):
             elif hasattr(block, "text"):
                 content_parts.append(block.text)
 
-        content = "\n".join(content_parts) if content_parts else ""
-        prompt_tokens = resp.usage.input_tokens if resp.usage else 0
-        completion_tokens = resp.usage.output_tokens if resp.usage else 0
-
+        usage = resp.usage
         result: dict[str, Any] = {
-            "content": content,
-            "usage": {
-                "prompt_tokens": prompt_tokens,
-                "completion_tokens": completion_tokens,
-                "total_tokens": prompt_tokens + completion_tokens,
-            },
+            "content": "\n".join(content_parts),
+            "usage": (
+                _token_usage(usage.input_tokens, usage.output_tokens)
+                if usage
+                else _token_usage(0, 0)
+            ),
             "model": resp.model,
-            "finish_reason": resp.stop_reason or "stop",
+            "finish_reason": normalize_finish_reason(resp.stop_reason),
             "ttft": elapsed,
             "content_blocks": content_blocks,
         }
@@ -855,1014 +1264,6 @@ class CloudEngine(InferenceEngine):
 
         return result
 
-    def _generate_google(
-        self,
-        messages: Sequence[Message],
-        *,
-        model: str,
-        temperature: float,
-        max_tokens: int,
-        **kwargs: Any,
-    ) -> dict[str, Any]:
-        if self._google_client is None:
-            raise EngineConnectionError(
-                "Google client not available — set "
-                "GEMINI_API_KEY or GOOGLE_API_KEY and install "
-                "alp[inference-google]"
-            )
-        # Build contents from messages, converting tool roles for Gemini
-        system_text = ""
-        contents: list[dict[str, Any]] = []
-        for m in messages:
-            if m.role.value == "system":
-                system_text = m.content
-            elif m.role.value == "tool":
-                # Gemini expects function responses as role="user" with
-                # function_response parts
-                fn_resp_part = {
-                    "function_response": {
-                        "name": m.name or "unknown",
-                        "response": {"result": m.content},
-                    }
-                }
-                # Merge consecutive tool results into a single user message
-                if (
-                    contents
-                    and contents[-1]["role"] == "user"
-                    and contents[-1]["parts"]
-                    and "function_response" in contents[-1]["parts"][-1]
-                ):
-                    contents[-1]["parts"].append(fn_resp_part)
-                else:
-                    contents.append({"role": "user", "parts": [fn_resp_part]})
-            elif m.role.value == "assistant" and m.tool_calls:
-                # Convert assistant tool_calls to function_call parts
-                parts: list[dict[str, Any]] = []
-                if m.content:
-                    parts.append({"text": m.content})
-                for tc in m.tool_calls:
-                    args = tc.arguments
-                    if isinstance(args, str):
-                        try:
-                            args = json.loads(args)
-                        except (json.JSONDecodeError, TypeError):
-                            args = {"input": args}
-                    fc_part: dict[str, Any] = {
-                        "function_call": {
-                            "name": tc.name,
-                            "args": args if isinstance(args, dict) else {},
-                        }
-                    }
-                    # Replay thought_signature for Gemini reasoning models
-                    sig = self._thought_sigs.get(tc.id)
-                    if sig is not None:
-                        fc_part["thought_signature"] = sig
-                    parts.append(fc_part)
-                contents.append({"role": "model", "parts": parts})
-            elif m.role.value == "assistant":
-                contents.append({"role": "model", "parts": [{"text": m.content}]})
-            else:
-                contents.append({"role": "user", "parts": [{"text": m.content}]})
-
-        from google.genai import types as genai_types
-
-        config = genai_types.GenerateContentConfig(
-            temperature=temperature,
-            max_output_tokens=max_tokens,
-        )
-        if system_text:
-            config.system_instruction = system_text
-
-        # Convert and pass tools in Google format
-        raw_tools = kwargs.pop("tools", None)
-        if raw_tools:
-            declarations = _convert_tools_to_google(raw_tools)
-            config.tools = [{"function_declarations": declarations}]
-
-        # Apply structured output / JSON mode for Google
-        response_format = kwargs.pop("response_format", None)
-        if response_format is not None:
-            from alp.engine._stubs import ResponseFormat
-
-            if isinstance(response_format, ResponseFormat):
-                config.response_mime_type = "application/json"
-                if response_format.schema:
-                    config.response_schema = response_format.schema
-
-        t0 = time.monotonic()
-        resp = self._google_client.models.generate_content(
-            model=model,
-            contents=contents,
-            config=config,
-        )
-        elapsed = time.monotonic() - t0
-
-        # Extract text and function_call parts from response
-        text_parts: list[str] = []
-        tool_calls: list[dict[str, Any]] = []
-        candidates = getattr(resp, "candidates", None)
-        if candidates:
-            parts = getattr(candidates[0].content, "parts", [])
-            for part in parts:
-                if hasattr(part, "function_call") and part.function_call:
-                    fc = part.function_call
-                    fc_args = dict(fc.args) if hasattr(fc.args, "items") else {}
-                    tc_dict: dict[str, Any] = {
-                        "id": f"google_{fc.name}",
-                        "name": fc.name,
-                        "arguments": json.dumps(fc_args),
-                    }
-                    # Preserve thought_signature for Gemini reasoning models
-                    sig = getattr(part, "thought_signature", None)
-                    if sig is not None:
-                        tc_dict["thought_signature"] = sig
-                        self._thought_sigs[tc_dict["id"]] = sig
-                    tool_calls.append(tc_dict)
-                elif hasattr(part, "text") and part.text:
-                    text_parts.append(part.text)
-
-        # Guard against resp.text ValueError when only function_call parts
-        if text_parts:
-            content = "\n".join(text_parts)
-        else:
-            try:
-                content = resp.text or ""
-            except (ValueError, AttributeError):
-                content = ""
-
-        um = resp.usage_metadata
-        prompt_tokens = getattr(um, "prompt_token_count", 0) if um else 0
-        completion_tokens = getattr(um, "candidates_token_count", 0) if um else 0
-
-        result: dict[str, Any] = {
-            "content": content,
-            "usage": {
-                "prompt_tokens": prompt_tokens,
-                "completion_tokens": completion_tokens,
-                "total_tokens": prompt_tokens + completion_tokens,
-            },
-            "model": model,
-            "finish_reason": "stop",
-            "ttft": elapsed,
-        }
-
-        if tool_calls:
-            result["tool_calls"] = tool_calls
-
-        return result
-
-    def _generate_openrouter(
-        self,
-        messages: Sequence[Message],
-        *,
-        model: str,
-        temperature: float,
-        max_tokens: int,
-        **kwargs: Any,
-    ) -> dict[str, Any]:
-        if self._openrouter_client is None:
-            raise EngineConnectionError(
-                "OpenRouter client not available — set OPENROUTER_API_KEY"
-            )
-        # Strip the "openrouter/" prefix to get the actual model ID
-        actual_model = _openrouter_model_id(model)
-        kwargs.pop("response_format", None)
-        create_kwargs: dict[str, Any] = {
-            "model": actual_model,
-            "messages": messages_to_dicts(messages),
-            "max_tokens": max_tokens,
-            "temperature": temperature,
-        }
-        # Forward tools / tool_choice (OpenRouter is OpenAI-compatible).
-        tools = kwargs.pop("tools", None)
-        if tools:
-            create_kwargs["tools"] = tools
-        tool_choice = kwargs.pop("tool_choice", None)
-        if tool_choice is not None:
-            create_kwargs["tool_choice"] = tool_choice
-        t0 = time.monotonic()
-        resp = _chat_completion_with_temperature_retry(
-            self._openrouter_client, create_kwargs
-        )
-        elapsed = time.monotonic() - t0
-        choice = _first_choice_or_raise(resp, provider="OpenRouter", model=actual_model)
-        usage = resp.usage
-        prompt_tokens = usage.prompt_tokens if usage else 0
-        completion_tokens = usage.completion_tokens if usage else 0
-        result: dict[str, Any] = {
-            "content": choice.message.content or "",
-            "usage": {
-                "prompt_tokens": prompt_tokens,
-                "completion_tokens": completion_tokens,
-                "total_tokens": (usage.total_tokens if usage else 0),
-            },
-            "model": resp.model,
-            "finish_reason": choice.finish_reason or "stop",
-            "ttft": elapsed,
-        }
-        if getattr(choice.message, "tool_calls", None):
-            # Flat shape, like the other engines: agents read tc["name"].
-            result["tool_calls"] = [
-                {
-                    "id": tc.id,
-                    "name": tc.function.name,
-                    "arguments": tc.function.arguments,
-                }
-                for tc in choice.message.tool_calls
-            ]
-        return result
-
-    def _generate_atlascloud(
-        self,
-        messages: Sequence[Message],
-        *,
-        model: str,
-        temperature: float,
-        max_tokens: int,
-        **kwargs: Any,
-    ) -> dict[str, Any]:
-        if self._atlascloud_client is None:
-            raise EngineConnectionError(
-                "Atlas Cloud client not available — set ATLASCLOUD_API_KEY"
-            )
-        # Strip the "atlascloud/" prefix to get the gateway's own model ID.
-        actual_model = model.removeprefix("atlascloud/")
-        create_kwargs: dict[str, Any] = {
-            "model": actual_model,
-            "messages": messages_to_dicts(messages),
-            "max_tokens": max_tokens,
-            "temperature": temperature,
-        }
-        # Atlas Cloud is OpenAI-compatible: response_format, tools and
-        # tool_choice all pass straight through.
-        response_format = kwargs.pop("response_format", None)
-        if response_format is not None:
-            create_kwargs["response_format"] = response_format
-        tools = kwargs.pop("tools", None)
-        if tools:
-            create_kwargs["tools"] = tools
-        tool_choice = kwargs.pop("tool_choice", None)
-        if tool_choice is not None:
-            create_kwargs["tool_choice"] = tool_choice
-        t0 = time.monotonic()
-        resp = _chat_completion_with_temperature_retry(
-            self._atlascloud_client, create_kwargs
-        )
-        elapsed = time.monotonic() - t0
-        choice = _first_choice_or_raise(
-            resp, provider="Atlas Cloud", model=actual_model
-        )
-        usage = resp.usage
-        prompt_tokens = usage.prompt_tokens if usage else 0
-        completion_tokens = usage.completion_tokens if usage else 0
-        result: dict[str, Any] = {
-            "content": choice.message.content or "",
-            "usage": {
-                "prompt_tokens": prompt_tokens,
-                "completion_tokens": completion_tokens,
-                "total_tokens": (usage.total_tokens if usage else 0),
-            },
-            "model": resp.model,
-            "finish_reason": choice.finish_reason or "stop",
-            "ttft": elapsed,
-        }
-        if getattr(choice.message, "tool_calls", None):
-            # Flat shape, like the other engines: agents read tc["name"].
-            result["tool_calls"] = [
-                {
-                    "id": tc.id,
-                    "name": tc.function.name,
-                    "arguments": tc.function.arguments,
-                }
-                for tc in choice.message.tool_calls
-            ]
-        return result
-
-    def _generate_minimax(
-        self,
-        messages: Sequence[Message],
-        *,
-        model: str,
-        temperature: float,
-        max_tokens: int,
-        **kwargs: Any,
-    ) -> dict[str, Any]:
-        if self._minimax_client is None:
-            raise EngineConnectionError(
-                "MiniMax client not available — set MINIMAX_API_KEY"
-            )
-        # MiniMax requires temperature in (0.0, 1.0]; clamp zero
-        temperature = max(temperature, 0.01)
-        temperature = min(temperature, 1.0)
-        kwargs.pop("response_format", None)
-        create_kwargs: dict[str, Any] = {
-            "model": model,
-            "messages": messages_to_dicts(messages),
-            "max_tokens": max_tokens,
-            "temperature": temperature,
-        }
-        t0 = time.monotonic()
-        resp = _chat_completion_with_temperature_retry(
-            self._minimax_client, create_kwargs
-        )
-        elapsed = time.monotonic() - t0
-        choice = _first_choice_or_raise(resp, provider="MiniMax", model=model)
-        usage = resp.usage
-        prompt_tokens = usage.prompt_tokens if usage else 0
-        completion_tokens = usage.completion_tokens if usage else 0
-        result: dict[str, Any] = {
-            "content": choice.message.content or "",
-            "usage": {
-                "prompt_tokens": prompt_tokens,
-                "completion_tokens": completion_tokens,
-                "total_tokens": (usage.total_tokens if usage else 0),
-            },
-            "model": resp.model,
-            "finish_reason": choice.finish_reason or "stop",
-            "ttft": elapsed,
-        }
-        if hasattr(choice.message, "tool_calls") and choice.message.tool_calls:
-            result["tool_calls"] = [
-                {
-                    "id": tc.id,
-                    "name": tc.function.name,
-                    "arguments": tc.function.arguments,
-                }
-                for tc in choice.message.tool_calls
-            ]
-        return result
-
-    def _generate_deepseek(
-        self,
-        messages: Sequence[Message],
-        *,
-        model: str,
-        temperature: float,
-        max_tokens: int,
-        **kwargs: Any,
-    ) -> dict[str, Any]:
-        if self._deepseek_client is None:
-            raise EngineConnectionError(
-                "DeepSeek client not available — set DEEPSEEK_API_KEY"
-            )
-        kwargs.pop("response_format", None)
-        create_kwargs: dict[str, Any] = {
-            "model": model,
-            "messages": messages_to_dicts(messages),
-            "max_tokens": max_tokens,
-            "temperature": temperature,
-        }
-        t0 = time.monotonic()
-        resp = _chat_completion_with_temperature_retry(
-            self._deepseek_client, create_kwargs
-        )
-        elapsed = time.monotonic() - t0
-        choice = _first_choice_or_raise(resp, provider="DeepSeek", model=model)
-        usage = resp.usage
-        prompt_tokens = usage.prompt_tokens if usage else 0
-        completion_tokens = usage.completion_tokens if usage else 0
-        result: dict[str, Any] = {
-            "content": choice.message.content or "",
-            "usage": {
-                "prompt_tokens": prompt_tokens,
-                "completion_tokens": completion_tokens,
-                "total_tokens": (usage.total_tokens if usage else 0),
-            },
-            "model": resp.model,
-            "finish_reason": choice.finish_reason or "stop",
-            "ttft": elapsed,
-        }
-        if hasattr(choice.message, "tool_calls") and choice.message.tool_calls:
-            result["tool_calls"] = [
-                {
-                    "id": tc.id,
-                    "name": tc.function.name,
-                    "arguments": tc.function.arguments,
-                }
-                for tc in choice.message.tool_calls
-            ]
-        return result
-
-    def generate(
-        self,
-        messages: Sequence[Message],
-        *,
-        model: str,
-        temperature: float = 0.7,
-        max_tokens: int = 1024,
-        **kwargs: Any,
-    ) -> dict[str, Any]:
-        kw = dict(
-            model=model,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            **kwargs,
-        )
-        if _is_codex_model(model):
-            return self._generate_codex(messages, **kw)
-        if _is_openrouter_model(model):
-            return self._generate_openrouter(messages, **kw)
-        if _is_atlascloud_model(model):
-            return self._generate_atlascloud(messages, **kw)
-        if _is_minimax_model(model):
-            return self._generate_minimax(messages, **kw)
-        if _is_deepseek_model(model):
-            return self._generate_deepseek(messages, **kw)
-        if _is_anthropic_model(model):
-            return self._generate_anthropic(messages, **kw)
-        if _is_google_model(model):
-            return self._generate_google(messages, **kw)
-        return self._generate_openai(messages, **kw)
-
-    async def stream(
-        self,
-        messages: Sequence[Message],
-        *,
-        model: str,
-        temperature: float = 0.7,
-        max_tokens: int = 1024,
-        **kwargs: Any,
-    ) -> AsyncIterator[str]:
-        kw = dict(
-            model=model,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            **kwargs,
-        )
-        if _is_codex_model(model):
-            async for token in self._stream_codex(messages, **kw):
-                yield token
-        elif _is_openrouter_model(model):
-            async for token in self._stream_openrouter(messages, **kw):
-                yield token
-        elif _is_atlascloud_model(model):
-            async for token in self._stream_atlascloud(messages, **kw):
-                yield token
-        elif _is_minimax_model(model):
-            async for token in self._stream_minimax(messages, **kw):
-                yield token
-        elif _is_deepseek_model(model):
-            async for token in self._stream_deepseek(messages, **kw):
-                yield token
-        elif _is_anthropic_model(model):
-            async for token in self._stream_anthropic(messages, **kw):
-                yield token
-        elif _is_google_model(model):
-            async for token in self._stream_google(messages, **kw):
-                yield token
-        else:
-            async for token in self._stream_openai(messages, **kw):
-                yield token
-
-    async def _stream_codex(
-        self,
-        messages: Sequence[Message],
-        *,
-        model: str,
-        temperature: float,
-        max_tokens: int,
-        **kwargs: Any,
-    ) -> AsyncIterator[str]:
-        """Stream via Codex Responses API (SSE)."""
-        if self._codex_client is None:
-            raise EngineConnectionError("Codex client not available")
-        actual_model = model.removeprefix("codex/")
-        instructions, input_msgs = self._codex_build_input(messages)
-
-        body: dict[str, Any] = {
-            "model": actual_model,
-            "input": input_msgs,
-            "store": False,
-            "stream": True,
-        }
-        if instructions:
-            body["instructions"] = instructions
-
-        headers = {
-            "Authorization": f"Bearer {self._codex_client['token']}",
-            "Content-Type": "application/json",
-            "Accept": "text/event-stream",
-            "OpenAI-Beta": "responses=experimental",
-        }
-
-        async with httpx.AsyncClient() as client:
-            async with client.stream(
-                "POST",
-                self._codex_client["url"],
-                json=body,
-                headers=headers,
-                timeout=120.0,
-            ) as resp:
-                resp.raise_for_status()
-                async for line in resp.aiter_lines():
-                    if not line.startswith("data: "):
-                        continue
-                    payload = line[6:]
-                    if payload == "[DONE]":
-                        break
-                    try:
-                        event = json.loads(payload)
-                    except (json.JSONDecodeError, ValueError):
-                        continue
-                    etype = event.get("type", "")
-                    if etype == "response.output_text.delta":
-                        delta = event.get("delta", "")
-                        if delta:
-                            yield delta
-
-    async def _stream_openai(
-        self,
-        messages: Sequence[Message],
-        *,
-        model: str,
-        temperature: float,
-        max_tokens: int,
-        **kwargs: Any,
-    ) -> AsyncIterator[str]:
-        if self._openai_client is None:
-            raise EngineConnectionError("OpenAI client not available")
-        create_kwargs: dict[str, Any] = {
-            "model": model,
-            "messages": messages_to_dicts(messages),
-            "max_completion_tokens": max_tokens,
-            "stream": True,
-            **kwargs,
-        }
-        if not _is_openai_reasoning_model(model):
-            create_kwargs["temperature"] = temperature
-        resp = _chat_completion_with_temperature_retry(
-            self._openai_client, create_kwargs
-        )
-        for chunk in resp:
-            delta = chunk.choices[0].delta if chunk.choices else None
-            if delta and delta.content:
-                yield delta.content
-
-    async def _stream_anthropic(
-        self,
-        messages: Sequence[Message],
-        *,
-        model: str,
-        temperature: float,
-        max_tokens: int,
-        **kwargs: Any,
-    ) -> AsyncIterator[str]:
-        if self._anthropic_client is None:
-            raise EngineConnectionError("Anthropic client not available")
-        system_text = ""
-        chat_msgs: list[dict[str, Any]] = []
-        for m in messages:
-            if m.role.value == "system":
-                system_text = m.content
-            else:
-                chat_msgs.append({"role": m.role.value, "content": m.content})
-        create_kwargs: dict[str, Any] = {
-            "model": model,
-            "messages": chat_msgs,
-            "max_tokens": max_tokens,
-        }
-        # No temperature: the SDK's API version, 2026-10-21, rejects
-        # temperature, top_p and top_k on every Claude model.
-        if system_text:
-            create_kwargs["system"] = system_text
-        with self._anthropic_client.messages.stream(**create_kwargs) as stream:
-            for text in stream.text_stream:
-                yield text
-
-    async def _stream_google(
-        self,
-        messages: Sequence[Message],
-        *,
-        model: str,
-        temperature: float,
-        max_tokens: int,
-        **kwargs: Any,
-    ) -> AsyncIterator[str]:
-        if self._google_client is None:
-            raise EngineConnectionError("Google client not available")
-        system_text = ""
-        contents: list[dict[str, Any]] = []
-        for m in messages:
-            if m.role.value == "system":
-                system_text = m.content
-            elif m.role.value == "assistant":
-                contents.append({"role": "model", "parts": [{"text": m.content}]})
-            else:
-                contents.append({"role": "user", "parts": [{"text": m.content}]})
-
-        from google.genai import types as genai_types
-
-        config = genai_types.GenerateContentConfig(
-            temperature=temperature,
-            max_output_tokens=max_tokens,
-        )
-        if system_text:
-            config.system_instruction = system_text
-
-        for chunk in self._google_client.models.generate_content_stream(
-            model=model,
-            contents=contents,
-            config=config,
-        ):
-            if chunk.text:
-                yield chunk.text
-
-    async def _stream_full_google(
-        self,
-        messages: Sequence[Message],
-        *,
-        model: str,
-        temperature: float,
-        max_tokens: int,
-        **kwargs: Any,
-    ) -> AsyncIterator[StreamChunk]:
-        """Stream Google text and function-call parts as full chunks."""
-        if self._google_client is None:
-            raise EngineConnectionError("Google client not available")
-
-        system_text = ""
-        contents: list[dict[str, Any]] = []
-        for message in messages:
-            if message.role.value == "system":
-                system_text = message.content
-            elif message.role.value == "tool":
-                function_response = {
-                    "function_response": {
-                        "name": message.name or "unknown",
-                        "response": {"result": message.content},
-                    }
-                }
-                if (
-                    contents
-                    and contents[-1]["role"] == "user"
-                    and contents[-1]["parts"]
-                    and "function_response" in contents[-1]["parts"][-1]
-                ):
-                    contents[-1]["parts"].append(function_response)
-                else:
-                    contents.append({"role": "user", "parts": [function_response]})
-            elif message.role.value == "assistant" and message.tool_calls:
-                parts: list[dict[str, Any]] = []
-                if message.content:
-                    parts.append({"text": message.content})
-                for tool_call in message.tool_calls:
-                    args = tool_call.arguments
-                    if isinstance(args, str):
-                        try:
-                            args = json.loads(args)
-                        except (json.JSONDecodeError, TypeError):
-                            args = {"input": args}
-                    function_call_part: dict[str, Any] = {
-                        "function_call": {
-                            "name": tool_call.name,
-                            "args": args if isinstance(args, dict) else {},
-                        }
-                    }
-                    signature = self._thought_sigs.get(tool_call.id)
-                    if signature is not None:
-                        function_call_part["thought_signature"] = signature
-                    parts.append(function_call_part)
-                contents.append({"role": "model", "parts": parts})
-            elif message.role.value == "assistant":
-                contents.append({"role": "model", "parts": [{"text": message.content}]})
-            else:
-                contents.append({"role": "user", "parts": [{"text": message.content}]})
-
-        from google.genai import types as genai_types
-
-        config = genai_types.GenerateContentConfig(
-            temperature=temperature,
-            max_output_tokens=max_tokens,
-        )
-        if system_text:
-            config.system_instruction = system_text
-
-        tools = kwargs.pop("tools", None)
-        if tools:
-            config.tools = [{"function_declarations": _convert_tools_to_google(tools)}]
-
-        tool_call_count = 0
-        stream_id = uuid.uuid4().hex
-        final_usage: dict[str, Any] | None = None
-        for chunk in self._google_client.models.generate_content_stream(
-            model=model,
-            contents=contents,
-            config=config,
-        ):
-            usage_metadata = getattr(chunk, "usage_metadata", None)
-            if usage_metadata is not None:
-                prompt_tokens = getattr(usage_metadata, "prompt_token_count", 0) or 0
-                completion_tokens = (
-                    getattr(usage_metadata, "candidates_token_count", 0) or 0
-                )
-                final_usage = {
-                    "prompt_tokens": prompt_tokens,
-                    "completion_tokens": completion_tokens,
-                    "total_tokens": prompt_tokens + completion_tokens,
-                }
-
-            candidates = getattr(chunk, "candidates", None)
-            parts = []
-            if candidates:
-                parts = getattr(candidates[0].content, "parts", []) or []
-
-            if parts:
-                text_found = False
-                calls: list[dict[str, Any]] = []
-                for part in parts:
-                    text = getattr(part, "text", None)
-                    if text:
-                        text_found = True
-                        yield StreamChunk(content=text)
-
-                    function_call = getattr(part, "function_call", None)
-                    if function_call:
-                        name = getattr(function_call, "name", "")
-                        raw_args = getattr(function_call, "args", {})
-                        args = dict(raw_args) if hasattr(raw_args, "items") else {}
-                        # Gemini emits complete function-call parts, so each part is
-                        # a distinct invocation. The same function may legitimately
-                        # be called more than once in a parallel response.
-                        tool_index = tool_call_count
-                        # The engine is shared across server requests, and saved
-                        # thought signatures are keyed by tool-call ID. Include a
-                        # per-stream nonce so concurrent conversations cannot
-                        # overwrite each other's signatures.
-                        tool_id = f"google_{stream_id}_{tool_index}"
-                        tool_call_count += 1
-                        tool_call = {
-                            "index": tool_index,
-                            "id": tool_id,
-                            "type": "function",
-                            "function": {
-                                "name": name,
-                                "arguments": json.dumps(args),
-                            },
-                        }
-                        calls.append(tool_call)
-                        signature = getattr(part, "thought_signature", None)
-                        if signature is not None:
-                            tool_call["thought_signature"] = signature
-                            self._thought_sigs[tool_id] = signature
-                if calls:
-                    yield StreamChunk(tool_calls=calls)
-                if text_found:
-                    continue
-
-            try:
-                text = chunk.text
-            except (AttributeError, ValueError):
-                text = None
-            if text:
-                yield StreamChunk(content=text)
-
-        yield StreamChunk(
-            finish_reason="tool_calls" if tool_call_count else "stop",
-            usage=final_usage,
-        )
-
-    async def _stream_openrouter(
-        self,
-        messages: Sequence[Message],
-        *,
-        model: str,
-        temperature: float,
-        max_tokens: int,
-        **kwargs: Any,
-    ) -> AsyncIterator[str]:
-        if self._openrouter_client is None:
-            raise EngineConnectionError("OpenRouter client not available")
-        actual_model = _openrouter_model_id(model)
-        create_kwargs: dict[str, Any] = {
-            "model": actual_model,
-            "messages": messages_to_dicts(messages),
-            "max_tokens": max_tokens,
-            "temperature": temperature,
-            "stream": True,
-        }
-        # Forward tools / tool_choice (OpenRouter is OpenAI-compatible).
-        tools = kwargs.pop("tools", None)
-        if tools:
-            create_kwargs["tools"] = tools
-        tool_choice = kwargs.pop("tool_choice", None)
-        if tool_choice is not None:
-            create_kwargs["tool_choice"] = tool_choice
-        resp = _chat_completion_with_temperature_retry(
-            self._openrouter_client, create_kwargs
-        )
-        for chunk in resp:
-            delta = chunk.choices[0].delta if chunk.choices else None
-            if delta and delta.content:
-                yield delta.content
-
-    async def _stream_atlascloud(
-        self,
-        messages: Sequence[Message],
-        *,
-        model: str,
-        temperature: float,
-        max_tokens: int,
-        **kwargs: Any,
-    ) -> AsyncIterator[str]:
-        if self._atlascloud_client is None:
-            raise EngineConnectionError("Atlas Cloud client not available")
-        actual_model = model.removeprefix("atlascloud/")
-        create_kwargs: dict[str, Any] = {
-            "model": actual_model,
-            "messages": messages_to_dicts(messages),
-            "max_tokens": max_tokens,
-            "temperature": temperature,
-            "stream": True,
-        }
-        # Forward tools / tool_choice (Atlas Cloud is OpenAI-compatible).
-        tools = kwargs.pop("tools", None)
-        if tools:
-            create_kwargs["tools"] = tools
-        tool_choice = kwargs.pop("tool_choice", None)
-        if tool_choice is not None:
-            create_kwargs["tool_choice"] = tool_choice
-        resp = _chat_completion_with_temperature_retry(
-            self._atlascloud_client, create_kwargs
-        )
-        for chunk in resp:
-            delta = chunk.choices[0].delta if chunk.choices else None
-            if delta and delta.content:
-                yield delta.content
-
-    async def _stream_minimax(
-        self,
-        messages: Sequence[Message],
-        *,
-        model: str,
-        temperature: float,
-        max_tokens: int,
-        **kwargs: Any,
-    ) -> AsyncIterator[str]:
-        if self._minimax_client is None:
-            raise EngineConnectionError("MiniMax client not available")
-        temperature = max(temperature, 0.01)
-        temperature = min(temperature, 1.0)
-        create_kwargs: dict[str, Any] = {
-            "model": model,
-            "messages": messages_to_dicts(messages),
-            "max_tokens": max_tokens,
-            "temperature": temperature,
-            "stream": True,
-        }
-        resp = _chat_completion_with_temperature_retry(
-            self._minimax_client, create_kwargs
-        )
-        for chunk in resp:
-            delta = chunk.choices[0].delta if chunk.choices else None
-            if delta and delta.content:
-                yield delta.content
-
-    async def _stream_deepseek(
-        self,
-        messages: Sequence[Message],
-        *,
-        model: str,
-        temperature: float,
-        max_tokens: int,
-        **kwargs: Any,
-    ) -> AsyncIterator[str]:
-        if self._deepseek_client is None:
-            raise EngineConnectionError("DeepSeek client not available")
-        create_kwargs: dict[str, Any] = {
-            "model": model,
-            "messages": messages_to_dicts(messages),
-            "max_tokens": max_tokens,
-            "temperature": temperature,
-            "stream": True,
-        }
-        resp = _chat_completion_with_temperature_retry(
-            self._deepseek_client, create_kwargs
-        )
-        for chunk in resp:
-            delta = chunk.choices[0].delta if chunk.choices else None
-            if delta and delta.content:
-                yield delta.content
-
-    # -- stream_full: rich streaming with tool_calls support ----------------
-
-    async def _stream_full_openai(
-        self,
-        messages: Sequence[Message],
-        *,
-        model: str,
-        temperature: float,
-        max_tokens: int,
-        **kwargs: Any,
-    ) -> AsyncIterator[StreamChunk]:
-        """Yield StreamChunks from an OpenAI-compatible streaming response.
-
-        Works for OpenAI, OpenRouter, Atlas Cloud, MiniMax, DeepSeek, and Codex.
-        """
-        if _is_codex_model(model):
-            # Codex uses Responses API — fall back to base stream_full wrapper
-            async for chunk in super().stream_full(
-                messages,
-                model=model,
-                temperature=temperature,
-                max_tokens=max_tokens,
-                **kwargs,
-            ):
-                yield chunk
-            return
-        if _is_openrouter_model(model):
-            client = self._openrouter_client
-            if client is None:
-                raise EngineConnectionError("OpenRouter client not available")
-            actual_model = _openrouter_model_id(model)
-            create_kwargs: dict[str, Any] = {
-                "model": actual_model,
-                "messages": messages_to_dicts(messages),
-                "max_tokens": max_tokens,
-                "temperature": temperature,
-                "stream": True,
-                **kwargs,
-            }
-        elif _is_atlascloud_model(model):
-            client = self._atlascloud_client
-            if client is None:
-                raise EngineConnectionError("Atlas Cloud client not available")
-            create_kwargs = {
-                "model": model.removeprefix("atlascloud/"),
-                "messages": messages_to_dicts(messages),
-                "max_tokens": max_tokens,
-                "temperature": temperature,
-                "stream": True,
-                **kwargs,
-            }
-        elif _is_minimax_model(model):
-            client = self._minimax_client
-            if client is None:
-                raise EngineConnectionError("MiniMax client not available")
-            temperature = max(temperature, 0.01)
-            temperature = min(temperature, 1.0)
-            create_kwargs = {
-                "model": model,
-                "messages": messages_to_dicts(messages),
-                "max_tokens": max_tokens,
-                "temperature": temperature,
-                "stream": True,
-                **kwargs,
-            }
-        elif _is_deepseek_model(model):
-            client = self._deepseek_client
-            if client is None:
-                raise EngineConnectionError("DeepSeek client not available")
-            create_kwargs = {
-                "model": model,
-                "messages": messages_to_dicts(messages),
-                "max_tokens": max_tokens,
-                "temperature": temperature,
-                "stream": True,
-                **kwargs,
-            }
-        else:
-            client = self._openai_client
-            if client is None:
-                raise EngineConnectionError("OpenAI client not available")
-            create_kwargs = {
-                "model": model,
-                "messages": messages_to_dicts(messages),
-                "max_completion_tokens": max_tokens,
-                "stream": True,
-                **kwargs,
-            }
-            if not _is_openai_reasoning_model(model):
-                create_kwargs["temperature"] = temperature
-        resp = _chat_completion_with_temperature_retry(client, create_kwargs)
-        for chunk in resp:
-            choice = chunk.choices[0] if chunk.choices else None
-            if not choice:
-                continue
-            delta = choice.delta
-            content = delta.content if delta else None
-            tool_calls = None
-            if delta and delta.tool_calls:
-                tool_calls = [
-                    {
-                        "index": tc.index,
-                        "id": tc.id or "",
-                        "function": {
-                            "name": (tc.function.name or "") if tc.function else "",
-                            "arguments": (
-                                (tc.function.arguments or "") if tc.function else ""
-                            ),
-                        },
-                    }
-                    for tc in delta.tool_calls
-                ]
-            finish = choice.finish_reason
-            if content or tool_calls or finish:
-                yield StreamChunk(
-                    content=content,
-                    tool_calls=tool_calls,
-                    finish_reason=finish,
-                )
-
     async def _stream_full_anthropic(
         self,
         messages: Sequence[Message],
@@ -1873,26 +1274,16 @@ class CloudEngine(InferenceEngine):
         **kwargs: Any,
     ) -> AsyncIterator[StreamChunk]:
         """Yield StreamChunks from an Anthropic streaming response."""
-        if self._anthropic_client is None:
+        client = self._async_clients.get("anthropic")
+        if client is None:
             raise EngineConnectionError("Anthropic client not available")
-        system_text, chat_msgs = self._prepare_anthropic_messages(messages)
-        create_kwargs: dict[str, Any] = {
-            "model": model,
-            "messages": chat_msgs,
-            "max_tokens": max_tokens,
-        }
-        # No temperature: the SDK's API version, 2026-10-21, rejects
-        # temperature, top_p and top_k on every Claude model.
-        if system_text:
-            create_kwargs["system"] = system_text
-        raw_tools = kwargs.pop("tools", None)
-        if raw_tools:
-            create_kwargs["tools"] = _convert_tools_to_anthropic(raw_tools)
-        kwargs.pop("tool_choice", None)
+        request = self._anthropic_request(
+            messages, model=model, max_tokens=max_tokens, **kwargs
+        )
 
-        with self._anthropic_client.messages.stream(**create_kwargs) as stream:
+        async with client.messages.stream(**request) as stream:
             tool_index = -1
-            for event in stream:
+            async for event in stream:
                 if event.type == "content_block_start":
                     block = event.content_block
                     if block.type == "tool_use":
@@ -1920,34 +1311,280 @@ class CloudEngine(InferenceEngine):
                             ]
                         )
                 elif event.type == "message_delta":
-                    stop_reason = event.delta.stop_reason
-                    finish = "tool_calls" if stop_reason == "tool_use" else "stop"
-                    yield StreamChunk(finish_reason=finish)
+                    yield StreamChunk(
+                        finish_reason=normalize_finish_reason(event.delta.stop_reason)
+                    )
 
-            # End-of-stream parity with ``_generate_anthropic``: emit
-            # ``content_blocks`` (every block kind, including server_tool_use
-            # and thinking) and ``tool_results`` (web_search_tool_result +
-            # tool_result) so streaming traces see what non-streaming traces
-            # see.
+            # End-of-stream parity with ``_generate_anthropic``: emit the
+            # token usage, ``content_blocks`` (every block kind, including
+            # server_tool_use and thinking) and ``tool_results``
+            # (web_search_tool_result + tool_result) so streaming traces see
+            # what non-streaming traces see.
             try:
-                final_msg = stream.get_final_message()
+                final_msg = await stream.get_final_message()
             except Exception as exc:  # noqa: BLE001 — SDK shape varies
                 logger.debug("Anthropic stream.get_final_message() failed: %s", exc)
-                final_msg = None
-            if final_msg is not None and getattr(final_msg, "content", None):
-                content_blocks: list[dict[str, Any]] = []
-                tool_results: list[dict[str, Any]] = []
-                for block in final_msg.content:
-                    btype = getattr(block, "type", None) or type(block).__name__
-                    serialized = _serialize_anthropic_block(block)
-                    content_blocks.append(serialized)
-                    if btype in ("web_search_tool_result", "tool_result"):
-                        tool_results.append(serialized)
-                if content_blocks or tool_results:
+                return
+            content_blocks: list[dict[str, Any]] = []
+            tool_results: list[dict[str, Any]] = []
+            for block in final_msg.content or []:
+                btype = getattr(block, "type", None) or type(block).__name__
+                serialized = _serialize_anthropic_block(block)
+                content_blocks.append(serialized)
+                if btype in ("web_search_tool_result", "tool_result"):
+                    tool_results.append(serialized)
+            usage = final_msg.usage
+            yield StreamChunk(
+                usage=_token_usage(usage.input_tokens, usage.output_tokens),
+                content_blocks=content_blocks or None,
+                tool_results=tool_results or None,
+            )
+
+    # -- Google ----------------------------------------------------------------
+
+    def _google_request(
+        self,
+        messages: Sequence[Message],
+        *,
+        model: str,
+        temperature: float,
+        max_tokens: int,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        """The ``generate_content`` arguments, with tool roles for Gemini."""
+        contents: list[dict[str, Any]] = []
+        for m in messages:
+            if m.role.value == "system":
+                continue
+            if m.role.value == "tool":
+                # Gemini expects function responses as role="user" with
+                # function_response parts
+                fn_resp_part = {
+                    "function_response": {
+                        "name": m.name or "unknown",
+                        "response": {"result": m.content},
+                    }
+                }
+                # Merge consecutive tool results into a single user message
+                if (
+                    contents
+                    and contents[-1]["role"] == "user"
+                    and contents[-1]["parts"]
+                    and "function_response" in contents[-1]["parts"][-1]
+                ):
+                    contents[-1]["parts"].append(fn_resp_part)
+                else:
+                    contents.append({"role": "user", "parts": [fn_resp_part]})
+            elif m.role.value == "assistant" and m.tool_calls:
+                # Convert assistant tool_calls to function_call parts
+                parts: list[dict[str, Any]] = []
+                if m.content:
+                    parts.append({"text": m.content})
+                for tc in m.tool_calls:
+                    fc_part: dict[str, Any] = {
+                        "function_call": {
+                            "name": tc.name,
+                            "args": _tool_arguments(tc.arguments),
+                        }
+                    }
+                    # Replay thought_signature for Gemini reasoning models
+                    sig = self._thought_sigs.get(tc.id)
+                    if sig is not None:
+                        fc_part["thought_signature"] = sig
+                    parts.append(fc_part)
+                contents.append({"role": "model", "parts": parts})
+            elif m.role.value == "assistant":
+                contents.append({"role": "model", "parts": [{"text": m.content}]})
+            else:
+                contents.append({"role": "user", "parts": [{"text": m.content}]})
+
+        from google.genai import types as genai_types
+
+        config = genai_types.GenerateContentConfig(
+            temperature=temperature,
+            max_output_tokens=max_tokens,
+            **take_sampling_options(kwargs, _GOOGLE_SAMPLING),
+        )
+        system_text = join_system_messages(messages)
+        if system_text:
+            config.system_instruction = system_text
+
+        # Convert and pass tools in Google format
+        if kwargs.get("tools"):
+            declarations = _convert_tools_to_google(kwargs["tools"])
+            config.tools = [{"function_declarations": declarations}]
+
+        # Apply structured output / JSON mode for Google
+        response_format = kwargs.get("response_format")
+        if isinstance(response_format, ResponseFormat):
+            config.response_mime_type = "application/json"
+            if response_format.schema:
+                config.response_schema = response_format.schema
+        return {"model": model, "contents": contents, "config": config}
+
+    def _read_google_parts(
+        self, resp: Any, *, reply_id: str, first_index: int = 0
+    ) -> tuple[list[str], list[dict[str, Any]]]:
+        """The text parts and the tool calls of a reply or of one of its chunks.
+
+        Every level of a Gemini reply is optional: a blocked prompt has no
+        candidates, and an answer that ran out of tokens while thinking has
+        no parts.
+        """
+        candidates = getattr(resp, "candidates", None) or []
+        content = getattr(candidates[0], "content", None) if candidates else None
+        texts: list[str] = []
+        tool_calls: list[dict[str, Any]] = []
+        for part in getattr(content, "parts", None) or []:
+            fc = getattr(part, "function_call", None)
+            if fc:
+                fc_args = dict(fc.args) if hasattr(fc.args, "items") else {}
+                # Gemini emits complete function-call parts, so each part is a
+                # distinct invocation, also of the same function. The engine is
+                # shared across server requests and saved thought signatures are
+                # keyed by tool-call ID, so *reply_id* keeps concurrent
+                # conversations from overwriting each other's.
+                tc_dict: dict[str, Any] = {
+                    "id": f"google_{reply_id}_{first_index + len(tool_calls)}",
+                    "name": fc.name,
+                    "arguments": json.dumps(fc_args),
+                }
+                # Preserve thought_signature for Gemini reasoning models
+                sig = getattr(part, "thought_signature", None)
+                if sig is not None:
+                    tc_dict["thought_signature"] = sig
+                    self._thought_sigs[tc_dict["id"]] = sig
+                tool_calls.append(tc_dict)
+            elif getattr(part, "text", None):
+                texts.append(part.text)
+
+        if not texts:
+            # resp.text raises ValueError when there are only function_call parts
+            try:
+                text = resp.text
+            except (ValueError, AttributeError):
+                text = None
+            if text:
+                texts.append(text)
+        return texts, tool_calls
+
+    def _generate_google(
+        self, messages: Sequence[Message], **kwargs: Any
+    ) -> dict[str, Any]:
+        if self._google_client is None:
+            raise EngineConnectionError(
+                "Google client not available — set "
+                "GEMINI_API_KEY or GOOGLE_API_KEY and install "
+                "alp[inference-google]"
+            )
+        request = self._google_request(messages, **kwargs)
+        t0 = time.monotonic()
+        resp = self._google_client.models.generate_content(**request)
+        elapsed = time.monotonic() - t0
+
+        texts, tool_calls = self._read_google_parts(resp, reply_id=uuid.uuid4().hex)
+        result: dict[str, Any] = {
+            "content": "\n".join(texts),
+            "usage": _google_usage(resp) or _token_usage(0, 0),
+            "model": request["model"],
+            "finish_reason": normalize_finish_reason(
+                _google_stop_reason(resp), tool_calls=bool(tool_calls)
+            ),
+            "ttft": elapsed,
+        }
+
+        if tool_calls:
+            result["tool_calls"] = tool_calls
+
+        return result
+
+    async def _stream_full_google(
+        self, messages: Sequence[Message], **kwargs: Any
+    ) -> AsyncIterator[StreamChunk]:
+        """Stream Google text and function-call parts as full chunks."""
+        client = self._async_clients.get("google")
+        if client is None:
+            raise EngineConnectionError("Google client not available")
+        request = self._google_request(messages, **kwargs)
+
+        reply_id = uuid.uuid4().hex
+        tool_call_count = 0
+        stop_reason: Any = None
+        final_usage: dict[str, int] | None = None
+        async with aclosing(
+            await client.models.generate_content_stream(**request)
+        ) as chunks:
+            async for chunk in chunks:
+                final_usage = _google_usage(chunk) or final_usage
+                stop_reason = _google_stop_reason(chunk) or stop_reason
+                texts, calls = self._read_google_parts(
+                    chunk, reply_id=reply_id, first_index=tool_call_count
+                )
+                for text in texts:
+                    yield StreamChunk(content=text)
+                if calls:
                     yield StreamChunk(
-                        content_blocks=content_blocks or None,
-                        tool_results=tool_results or None,
+                        tool_calls=[
+                            _google_call_delta(tool_call_count + i, call)
+                            for i, call in enumerate(calls)
+                        ]
                     )
+                    tool_call_count += len(calls)
+
+        yield StreamChunk(
+            finish_reason=normalize_finish_reason(
+                stop_reason, tool_calls=bool(tool_call_count)
+            ),
+            usage=final_usage,
+        )
+
+    # -- InferenceEngine interface -------------------------------------------
+
+    def generate(
+        self,
+        messages: Sequence[Message],
+        *,
+        model: str,
+        temperature: float = 0.7,
+        max_tokens: int = 1024,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        kw = dict(
+            model=model,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            **kwargs,
+        )
+        if _is_codex_model(model):
+            return self._generate_codex(messages, **kw)
+        if _is_anthropic_model(model):
+            return self._generate_anthropic(messages, **kw)
+        if _is_google_model(model):
+            return self._generate_google(messages, **kw)
+        return self._generate_chat(messages, **kw)
+
+    async def stream(
+        self,
+        messages: Sequence[Message],
+        *,
+        model: str,
+        temperature: float = 0.7,
+        max_tokens: int = 1024,
+        **kwargs: Any,
+    ) -> AsyncIterator[str]:
+        """Yield the text of :meth:`stream_full`."""
+        async with aclosing(
+            self.stream_full(
+                messages,
+                model=model,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                **kwargs,
+            )
+        ) as chunks:
+            async for chunk in chunks:
+                if chunk.content:
+                    yield chunk.content
 
     async def stream_full(
         self,
@@ -1958,21 +1595,29 @@ class CloudEngine(InferenceEngine):
         max_tokens: int = 1024,
         **kwargs: Any,
     ) -> AsyncIterator[StreamChunk]:
-        """Yield StreamChunks with content, tool_calls, and finish_reason."""
-        kw = dict(
-            model=model,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            **kwargs,
-        )
-        if _is_anthropic_model(model):
-            async for chunk in self._stream_full_anthropic(messages, **kw):
-                yield chunk
+        """Yield StreamChunks with content, tool_calls, and finish_reason.
+
+        A caller that stops early closes this generator, and ``aclosing`` passes
+        that on, so the provider's stream ends as well.
+        """
+        if _is_codex_model(model):
+            source = self._stream_full_codex
+        elif _is_anthropic_model(model):
+            source = self._stream_full_anthropic
         elif _is_google_model(model):
-            async for chunk in self._stream_full_google(messages, **kw):
-                yield chunk
+            source = self._stream_full_google
         else:
-            async for chunk in self._stream_full_openai(messages, **kw):
+            source = self._stream_full_chat
+        async with aclosing(
+            source(
+                messages,
+                model=model,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                **kwargs,
+            )
+        ) as chunks:
+            async for chunk in chunks:
                 yield chunk
 
     def list_models(self) -> list[str]:
@@ -2052,36 +1697,26 @@ class CloudEngine(InferenceEngine):
         )
 
     def close(self) -> None:
-        if self._openai_client is not None:
-            if hasattr(self._openai_client, "close"):
-                self._openai_client.close()
-            self._openai_client = None
-        if self._anthropic_client is not None:
-            if hasattr(self._anthropic_client, "close"):
-                self._anthropic_client.close()
-            self._anthropic_client = None
-        if self._google_client is not None:
-            self._google_client = None
-        if self._openrouter_client is not None:
-            if hasattr(self._openrouter_client, "close"):
-                self._openrouter_client.close()
-            self._openrouter_client = None
-        if self._atlascloud_client is not None:
-            if hasattr(self._atlascloud_client, "close"):
-                self._atlascloud_client.close()
-            self._atlascloud_client = None
-        if self._minimax_client is not None:
-            if hasattr(self._minimax_client, "close"):
-                self._minimax_client.close()
-            self._minimax_client = None
-        # Release the DeepSeek client too, so its httpx pool does not
-        # outlive close().
-        if self._deepseek_client is not None:
-            if hasattr(self._deepseek_client, "close"):
-                self._deepseek_client.close()
-            self._deepseek_client = None
-        if self._codex_client is not None:
-            self._codex_client = None
+        for name in (
+            "_openai_client",
+            "_anthropic_client",
+            "_google_client",
+            "_openrouter_client",
+            "_atlascloud_client",
+            "_minimax_client",
+            "_deepseek_client",
+            "_codex_client",
+        ):
+            client = getattr(self, name)
+            if hasattr(client, "close"):
+                client.close()
+            setattr(self, name, None)
+        self._async_clients.close()
 
 
-__all__ = ["CloudEngine", "_annotate_anthropic_cache"]
+__all__ = [
+    "CloudEngine",
+    "_annotate_anthropic_cache",
+    "codex_client_from_env",
+    "stream_codex",
+]

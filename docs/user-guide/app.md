@@ -231,7 +231,8 @@ Russian or Arabic, press the keys in the same positions as on an English layout.
 The quick-chat panel floats above other apps. It shows answers as plain text with simple
 formatting. Only `https://` links are clickable, and they open in your default browser; other
 links show as text. The panel keeps its chat in `~/.alp/overlay-conversation.json`, and the
-main window adds it to your chats.
+main window adds its new messages to your chats. If you delete that chat in the main window, it
+stays deleted until you continue it in the panel.
 
 ## Chats
 

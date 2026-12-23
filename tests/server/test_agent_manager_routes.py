@@ -200,6 +200,137 @@ class TestAgentManagerRoutes:
         assert resp.json()["sent"] is True
         instance.post.assert_awaited_once()
 
+    # ── SendBlue connection ──────────────────────────────────
+
+    SENDBLUE = {"api_key_id": "k", "api_secret_key": "s", "from_number": "+15550000000"}
+
+    def _bind_sendblue(self, operator, name="a", **config):
+        """A new agent with a SendBlue binding: (binding URL, response)."""
+        agent_id = operator.post("/v1/managed-agents", json={"name": name}).json()["id"]
+        url = f"/v1/managed-agents/{agent_id}/channels"
+        resp = operator.post(
+            url,
+            json={"channel_type": "sendblue", "config": {**self.SENDBLUE, **config}},
+        )
+        assert resp.status_code == 200, resp.text
+        return url, resp.json()
+
+    @pytest.fixture
+    def sendblue_home(self, app, monkeypatch, tmp_path):
+        from alp.core.config import ALPConfig
+
+        monkeypatch.setenv("ALP_HOME", str(tmp_path / "alp-home"))
+        app.state.config = ALPConfig()
+
+    @pytest.mark.usefixtures("sendblue_home")
+    def test_unbinding_sendblue_stops_the_channel(self, app, operator):
+        """Regression: the agent kept answering texts after the unbind."""
+        url, binding = self._bind_sendblue(operator)
+        channel = app.state.sendblue_channel
+        assert channel.status().value == "connected"
+
+        assert operator.delete(f"{url}/{binding['id']}").status_code == 200
+
+        assert app.state.sendblue_channel is None
+        assert app.state.channel_bridge.adapter("sendblue") is None
+        assert channel.status().value == "disconnected"
+        health = operator.get("/v1/channels/sendblue/health").json()
+        assert health["ready"] is False
+
+    @pytest.mark.usefixtures("sendblue_home")
+    def test_unbinding_keeps_a_sendblue_channel_still_in_use(self, app, operator):
+        first_url, first = self._bind_sendblue(operator, "first")
+        second_url, second = self._bind_sendblue(operator, "second")
+        other_url, other = self._bind_sendblue(operator, "other", api_key_id="k2")
+        active = app.state.sendblue_channel
+
+        # The active channel is the "k2" one, then nobody else's.
+        operator.delete(f"{first_url}/{first['id']}")
+        operator.delete(f"{second_url}/{second['id']}")
+        assert app.state.sendblue_channel is active
+        operator.delete(f"{other_url}/{other['id']}")
+        assert app.state.sendblue_channel is None
+
+        first_url, first = self._bind_sendblue(operator, "first again")
+        self._bind_sendblue(operator, "second again")
+        operator.delete(f"{first_url}/{first['id']}")
+        assert app.state.sendblue_channel is not None
+
+    @pytest.mark.usefixtures("sendblue_home")
+    def test_an_error_while_stopping_a_channel_is_logged(
+        self, app, manager, operator, caplog
+    ):
+        url, binding = self._bind_sendblue(operator)
+        app.state.sendblue_channel.disconnect = MagicMock(side_effect=OSError("boom"))
+
+        assert operator.delete(f"{url}/{binding['id']}").status_code == 200
+
+        assert "Failed to stop the sendblue channel" in caplog.text
+        assert app.state.sendblue_channel is None
+        assert manager.list_channel_bindings(url.split("/")[3]) == []
+
+    @pytest.mark.usefixtures("sendblue_home")
+    def test_sendblue_reconnects_without_the_secret(self, app, manager, operator):
+        """The web UI never sees the saved secret, so it can't send it back."""
+        url, binding = self._bind_sendblue(operator)
+        app.state.sendblue_channel = None
+        public = {"api_key_id": "k", "from_number": "+15550000000"}
+        assert binding["config"] == public
+
+        resp = operator.post(url, json={"channel_type": "sendblue", "config": public})
+
+        assert resp.status_code == 200
+        assert resp.json() == binding
+        assert app.state.sendblue_channel._api_secret_key == "s"
+        assert len(manager.list_channel_bindings(url.split("/")[3])) == 1
+
+        unknown = operator.post(
+            url,
+            json={"channel_type": "sendblue", "config": {**public, "api_key_id": "x"}},
+        )
+        assert unknown.status_code == 400
+        assert len(manager.list_channel_bindings(url.split("/")[3])) == 1
+
+    @pytest.mark.usefixtures("sendblue_home")
+    def test_sendblue_test_message_with_the_saved_secret(self, client, operator):
+        self._bind_sendblue(operator)
+        body = {
+            "api_key_id": "k",
+            "api_secret_key": "",
+            "from_number": "+15550000000",
+            "to_number": "+15551234567",
+        }
+        mock_resp = MagicMock(status_code=200)
+        mock_resp.json.return_value = {"ok": True}
+        with patch("httpx.AsyncClient") as mock_client_cls:
+            instance = mock_client_cls.return_value.__aenter__.return_value
+            instance.post = AsyncMock(return_value=mock_resp)
+
+            # The API key alone must not send texts from a connected number.
+            refused = client.post("/v1/channels/sendblue/test", json=body)
+            assert refused.status_code == 401
+            unknown = operator.post(
+                "/v1/channels/sendblue/test", json={**body, "api_key_id": "x"}
+            )
+            assert unknown.status_code == 400
+            instance.post.assert_not_awaited()
+
+            sent = operator.post("/v1/channels/sendblue/test", json=body)
+        assert sent.json()["sent"] is True
+        headers = instance.post.await_args.kwargs["headers"]
+        assert headers["sb-api-secret-key"] == "s"
+
+    @pytest.mark.parametrize("route", ["verify", "register-webhook", "test"])
+    @pytest.mark.parametrize("body", [b"{not json", b"[]", b'{"api_key_id": 5}'])
+    def test_malformed_sendblue_bodies_are_422(self, client, route, body):
+        """Regression: they raised, so the client got a 500."""
+        resp = client.post(
+            f"/v1/channels/sendblue/{route}",
+            content=body,
+            headers={"Content-Type": "application/json"},
+        )
+        assert resp.status_code == 422
+
     def test_create_agent(self, operator):
         resp = operator.post(
             "/v1/managed-agents",
@@ -327,6 +458,142 @@ class TestAgentManagerRoutes:
         url = f"/v1/managed-agents/{agent_id}/channels/{binding_id}"
         unbind_resp = operator.delete(url)
         assert unbind_resp.status_code == 200
+
+    def test_responses_never_carry_channel_secrets(self, manager, client, operator):
+        """Regression: the API key alone read the saved tokens."""
+        agent_id = operator.post("/v1/managed-agents", json={"name": "a"}).json()["id"]
+        saved = {
+            "bot_token": "xoxb-secret",
+            "app_token": "",
+            "api_secret_key": "sb-secret",
+            "api_key": "key-secret",
+            "app_password": "mail-secret",
+            "webhook_url": "https://hooks.test/secret",
+            "api_key_id": "public-id",
+            "channel": "#research",
+        }
+        url = f"/v1/managed-agents/{agent_id}"
+        bound = operator.post(
+            f"{url}/channels", json={"channel_type": "discord", "config": saved}
+        )
+        listed = client.get(f"{url}/channels")
+        state = client.get(f"{url}/state")
+
+        for response, binding in (
+            (bound, bound.json()),
+            (listed, listed.json()["bindings"][0]),
+            (state, state.json()["channels"][0]),
+        ):
+            assert "secret" not in response.text.replace("api_secret_key", "").replace(
+                "secrets_set", ""
+            )
+            assert binding["config"] == {
+                "api_key_id": "public-id",
+                "channel": "#research",
+            }
+            assert binding["secrets_set"] == [
+                "api_key",
+                "api_secret_key",
+                "app_password",
+                "bot_token",
+                "webhook_url",
+            ]
+        # The stored binding keeps them.
+        assert manager.list_channel_bindings(agent_id)[0]["config"] == saved
+
+    def test_unbinding_checks_the_binding_and_its_agent(self, manager, operator):
+        """Regression: both answered 200, and the second removed the binding."""
+        ids = [
+            operator.post("/v1/managed-agents", json={"name": n}).json()["id"]
+            for n in ("a", "b")
+        ]
+        binding = manager.bind_channel(ids[0], channel_type="telegram")
+
+        for agent_id, binding_id in ((ids[0], "missing"), (ids[1], binding["id"])):
+            resp = operator.delete(
+                f"/v1/managed-agents/{agent_id}/channels/{binding_id}"
+            )
+            assert resp.status_code == 404
+        assert manager.list_channel_bindings(ids[0]) == [binding]
+
+    def test_task_routes_check_the_task_and_its_agent(self, manager, client, operator):
+        """Regression: any agent id read, changed and deleted any task."""
+        ids = [
+            operator.post("/v1/managed-agents", json={"name": n}).json()["id"]
+            for n in ("a", "b")
+        ]
+        task = manager.create_task(ids[0], description="mine")
+
+        for agent_id, task_id in ((ids[0], "missing"), (ids[1], task["id"])):
+            url = f"/v1/managed-agents/{agent_id}/tasks/{task_id}"
+            assert client.get(url).status_code == 404
+            assert client.patch(url, json={"status": "failed"}).status_code == 404
+            assert client.delete(url).status_code == 404
+        assert manager.list_tasks(ids[0]) == [task]
+
+        url = f"/v1/managed-agents/{ids[0]}/tasks/{task['id']}"
+        assert client.patch(url, json={"description": "new"}).json()["description"] == (
+            "new"
+        )
+        assert client.delete(url).status_code == 200
+        assert manager.list_tasks(ids[0]) == []
+
+    @pytest.fixture
+    def imessage(self, app, monkeypatch, tmp_path):
+        """iMessage with a fake chat.db, no agent and no real signals."""
+        import sqlite3
+
+        from alp.channels import imessage_daemon
+        from alp.server import agent_manager_routes
+
+        db = tmp_path / "chat.db"
+        conn = sqlite3.connect(db)
+        conn.executescript(
+            "CREATE TABLE message (ROWID INTEGER PRIMARY KEY, text TEXT,"
+            " handle_id INTEGER, is_from_me INTEGER, date INTEGER);"
+            "CREATE TABLE handle (ROWID INTEGER PRIMARY KEY, id TEXT);"
+            "CREATE TABLE chat (ROWID INTEGER PRIMARY KEY, chat_identifier TEXT);"
+            "CREATE TABLE chat_message_join (chat_id INTEGER, message_id INTEGER);"
+        )
+        conn.close()
+        signals: list[tuple[int, int]] = []
+        monkeypatch.setattr(imessage_daemon, "_DEFAULT_DB_PATH", str(db))
+        monkeypatch.setattr(imessage_daemon, "_PID_FILE", str(tmp_path / "im.pid"))
+        monkeypatch.setattr(imessage_daemon, "_POLL_INTERVAL", 0.01)
+        monkeypatch.setattr(imessage_daemon, "_in_process", None)
+        monkeypatch.setattr(
+            imessage_daemon.os, "kill", lambda pid, sig: signals.append((pid, sig))
+        )
+        monkeypatch.setattr(
+            agent_manager_routes, "build_deep_research_tools", lambda **_: [object()]
+        )
+        monkeypatch.setattr("alp.agents.deep_research.DeepResearchAgent", MagicMock())
+        app.state.engine = object()
+        yield SimpleNamespace(daemon=imessage_daemon, signals=signals)
+        if imessage_daemon._in_process is not None:
+            imessage_daemon._in_process.stop.set()
+
+    def test_an_imessage_binding_runs_and_stops_in_the_server(self, operator, imessage):
+        """Regression: the thread died at once, and unbinding stopped the server."""
+        agent_id = operator.post("/v1/managed-agents", json={"name": "a"}).json()["id"]
+        url = f"/v1/managed-agents/{agent_id}/channels"
+        binding = operator.post(
+            url,
+            json={
+                "channel_type": "imessage",
+                "config": {"identifier": "+15551234567"},
+            },
+        ).json()
+        running = imessage.daemon._in_process
+        assert running is not None
+        running.thread.join(timeout=0.2)
+        assert running.thread.is_alive()
+
+        assert operator.delete(f"{url}/{binding['id']}").status_code == 200
+
+        running.thread.join(timeout=5)
+        assert not running.thread.is_alive()
+        assert imessage.signals == []
 
     def test_templates(self, client):
         resp = client.get("/v1/templates")
@@ -1015,6 +1282,7 @@ class TestLightweightSystemEngineResolution:
             intelligence=SimpleNamespace(preferred_engine=preferred),
             engine=SimpleNamespace(default=default, ollama=SimpleNamespace(host="")),
             agent=SimpleNamespace(),
+            security=SimpleNamespace(enabled=False),
         )
 
     def _capture_get_engine(self, monkeypatch):
@@ -1079,6 +1347,41 @@ class TestLightweightSystemEngineResolution:
 
         instrumented.assert_called_once_with(resolved_engine, runtime_bus)
         assert system.engine is wrapped_engine
+
+    def test_agent_runs_get_the_configured_redaction(self, monkeypatch):
+        """Regression: the engine built for agent runs sent prompts unscanned."""
+        pytest.importorskip("fastapi")
+        from alp.core.config import ALPConfig
+        from alp.core.events import EventBus
+        from alp.core.types import Message, Role
+        from alp.server import agent_manager_routes as amr
+
+        # Built at run time so secret scanners do not flag this file.
+        secret = "AKIA" + "IOSFODNN7" + "EXAMPLE"
+        engine = MagicMock(engine_id="vllm")
+        engine.generate.return_value = {"content": "ok", "usage": {}}
+        monkeypatch.setattr(
+            "alp.engine._discovery.get_engine",
+            MagicMock(return_value=("vllm", engine)),
+        )
+        runtime = SimpleNamespace(
+            bus=EventBus(),
+            memory_backend=object(),
+            channel_backend=None,
+            channel_bridge=None,
+            knowledge_db_path=None,
+        )
+
+        system = amr._make_lightweight_system(
+            engine=MagicMock(), model="m", config=ALPConfig(), runtime=runtime
+        )
+        system.engine.generate(
+            [Message(role=Role.USER, content=f"my key is {secret}")], model="m"
+        )
+
+        (sent,) = engine.generate.call_args.args[0]
+        assert "my key is" in sent.content
+        assert secret not in sent.content
 
     def test_caches_tool_memory_backend_when_prompt_context_is_disabled(
         self,

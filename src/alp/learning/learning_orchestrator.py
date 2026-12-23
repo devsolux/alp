@@ -96,7 +96,8 @@ class LearningOrchestrator:
         6. Run LoRA training (if lora_config provided AND enough pairs
            AND torch available)
         7. Run post-learning eval (if eval_fn provided)
-        8. Accept/reject based on improvement threshold
+        8. Accept/reject based on improvement threshold; a rejected run
+           puts the agent configs back as they were
         """
         result: dict[str, Any] = {
             "timestamp": time.time(),
@@ -156,8 +157,11 @@ class LearningOrchestrator:
         # 5. Evolve agent configs
         recommendations = self._evolver.analyze()
         result["agent_configs_evolved"] = len(recommendations) > 0
+        snapshots: dict[str, tuple[int, bytes | None]] = {}
         for rec in recommendations:
             agent_name = rec.get("recommended_agent", "default")
+            if agent_name not in snapshots:
+                snapshots[agent_name] = self._evolver.snapshot(agent_name)
             tools = rec.get("recommended_tools", [])
             max_turns = rec.get("recommended_max_turns", 10)
             self._evolver.write_config(agent_name, tools=tools, max_turns=max_turns)
@@ -188,6 +192,8 @@ class LearningOrchestrator:
                     f"eval improvement {improvement:.4f} below "
                     f"threshold {self._min_improvement}"
                 )
+                for agent_name, snapshot in snapshots.items():
+                    self._evolver.restore(agent_name, snapshot)
         else:
             # No eval gate — always accept
             result["accepted"] = True

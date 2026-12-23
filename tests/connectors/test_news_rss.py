@@ -189,6 +189,82 @@ def test_sync_since_accepts_aware_and_naive_values(connector, since):
     assert all(d.timestamp.tzinfo is not None for d in docs)
 
 
+def _rss(*items: str) -> str:
+    return (
+        f"<rss><channel>{''.join(f'<item>{i}</item>' for i in items)}</channel></rss>"
+    )
+
+
+def _doc_ids(connector, xml: str) -> list[str]:
+    with patch("alp.connectors.news_rss._fetch_feed", return_value=xml):
+        return [doc.doc_id for doc in connector.sync()]
+
+
+def test_items_whose_titles_start_alike_are_all_indexed(connector, tmp_path):
+    """Regression: the id was the first 40 characters of the title, so of
+    three advisories with a common prefix only one was stored."""
+    from alp.connectors.pipeline import IngestionPipeline
+    from alp.connectors.store import KnowledgeStore
+
+    prefix = "Security update for the Linux kernel, live patch"
+    xml = _rss(
+        *(
+            f"<title>{prefix} {i}</title><description>zebra{i}</description>"
+            f"<link>https://example.com/{i}</link>"
+            for i in range(3)
+        )
+    )
+    with (
+        patch("alp.connectors.news_rss._fetch_feed", return_value=xml),
+        KnowledgeStore(db_path=tmp_path / "knowledge.db") as store,
+    ):
+        IngestionPipeline(store).ingest(connector.sync())
+
+        assert [len(store.retrieve(f"zebra{i}")) for i in range(3)] == [1, 1, 1]
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        "<guid>42</guid><link>https://example.com/{n}</link><title>T{n}</title>",
+        "<link>https://example.com/a</link><title>T{n}</title>",
+        "<title>T</title><description>{n}</description>",
+    ],
+    ids=["guid", "link", "title"],
+)
+def test_an_item_keeps_its_id_when_the_feed_edits_it(connector, item):
+    """The guid identifies an item, else its link, else its title and date."""
+    first = _doc_ids(connector, _rss(item.replace("{n}", "1")))
+    edited = _doc_ids(connector, _rss(item.replace("{n}", "2")))
+
+    assert first == edited
+    assert first[0].startswith("news_rss:")
+
+
+def test_atom_entries_are_identified_by_their_id(connector):
+    entry = "<entry><id>urn:{id}</id><title>{title}</title></entry>"
+    ids = [
+        _doc_ids(
+            connector,
+            '<feed xmlns="http://www.w3.org/2005/Atom">'
+            + entry.replace("{id}", key).replace("{title}", title)
+            + "</feed>",
+        )
+        for key, title in (("1", "A"), ("1", "B"), ("2", "A"))
+    ]
+
+    assert ids[0] == ids[1] != ids[2]
+
+
+def test_the_same_guid_in_two_feeds_is_two_documents(tmp_path):
+    """A guid only has to be unique in its feed; the id never shows the feed
+    URL, which can hold a key."""
+    ids = _doc_ids(_two_feed_connector(tmp_path), _rss("<guid>1</guid>"))
+
+    assert len(set(ids)) == 2
+    assert not any("s3cret" in doc_id for doc_id in ids)
+
+
 def test_disconnect(connector):
     connector.disconnect()
     assert connector.is_connected() is False

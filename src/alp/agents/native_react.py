@@ -10,6 +10,7 @@ import re
 from typing import Any
 
 from alp.agents._stubs import AgentContext, AgentResult, ToolUsingAgent
+from alp.agents._text_calls import find_action
 from alp.agents.prompt_loader import (
     load_few_shot_exemplars,
     load_system_prompt_override,
@@ -51,6 +52,16 @@ the response can take one of two forms:
   4. Synthesize a Final Answer from what you learned
 
 {skill_examples}{tool_descriptions}"""
+
+
+# A line that calls a tool. Models also write "Action: None" before an answer.
+_ACTION_LINE = re.compile(
+    r"^[ \t]*Action:\s*(?!(?:none|n/a)\b)\S", re.MULTILINE | re.IGNORECASE
+)
+# What ends a step: the result of its action, or the next step.
+_NEXT_STEP = re.compile(
+    r"\n[ \t]*(?:Observation|Thought|Action|Final Answer):", re.IGNORECASE
+)
 
 
 def _unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -198,14 +209,19 @@ class NativeReActAgent(ToolUsingAgent):
         final_match = re.search(
             r"Final Answer:\s*(.+)", text, re.DOTALL | re.IGNORECASE
         )
-        if final_match:
+        if final_match and not _ACTION_LINE.search(text, 0, final_match.start()):
             result["final_answer"] = final_match.group(1).strip()
             return result
 
         # Extract Action and Action Input
-        action_match = re.search(r"Action:\s*(.+)", text, re.IGNORECASE)
-        if action_match:
-            result["action"] = action_match.group(1).strip()
+        if call := find_action(text):
+            result["action"], action_end = call
+            # The model may write on past its action, with a made-up result
+            # and an answer built on it. Only the step itself counts.
+            next_step = _NEXT_STEP.search(text, action_end)
+            if next_step:
+                text = text[: next_step.start()]
+            result["step"] = text
 
         input_match = re.search(
             r"Action Input:\s*(.+?)(?=\n\n|\nThought:|\Z)",
@@ -279,7 +295,7 @@ class NativeReActAgent(ToolUsingAgent):
             for k in total_usage:
                 total_usage[k] += usage.get(k, 0)
 
-            content = result.get("content", "")
+            content = self._strip_think_tags(result.get("content", ""))
             parsed = self._parse_response(content)
 
             if parsed.get("parse_error"):
@@ -319,7 +335,8 @@ class NativeReActAgent(ToolUsingAgent):
                 )
 
             # Execute action
-            messages.append(Message(role=Role.ASSISTANT, content=content))
+            step = parsed.get("step", content)
+            messages.append(Message(role=Role.ASSISTANT, content=step))
 
             tool_call = ToolCall(
                 id=f"react_{turns}",

@@ -105,6 +105,40 @@ for handler in self._handlers:
         logger.exception("Channel handler error")
 ```
 
+### Which messages are answered
+
+A platform can deliver the same message twice, and a channel can restart. These rules keep
+an agent from answering a message twice, or answering one that is not for it:
+
+| Channel | Rule |
+|---------|------|
+| Slack | The event is acknowledged before the agent runs, because Slack sends it again after three seconds. A message that arrives again is dropped by its channel and timestamp; the last 1,000 are remembered |
+| X (Twitter) | The ID of the last mention is saved for each bot account in `~/.alp/twitter_since_id.json`. The first start saves the newest mention and answers none of the older ones |
+| Email, Gmail | Reading leaves mail unread. Only a message that got a reply is marked as read; mail from senders who are not allowed is left as it is |
+
+### Reconnecting
+
+The WhatsApp (Baileys) bridge reconnects after 1 second, then doubles the delay up to 60 seconds. An
+open connection resets it. When connecting again cannot help (the device was logged out,
+another client took over the session, or WhatsApp refused the account), the bridge stops
+and the channel's status becomes `ERROR`. A single message that could not be sent is only
+logged; the channel stays connected.
+
+The bridge's npm packages are installed on the first `connect()`, and again when an ALP
+update changes the bundled `package.json`.
+
+---
+
+## Long Messages
+
+Telegram accepts 4,096 characters in a message and Discord 2,000. `split_message()` in
+`src/alp/channels/_split.py` breaks a longer text at spaces and line breaks. `send()` returns
+`False` as soon as one part fails.
+
+SMS and iMessage answers (Twilio, SendBlue) go through the server's channel bridge. It turns
+Markdown into plain text and sends at most 1,500 characters at a time. `/more` sends the
+next part.
+
 ---
 
 ## Event Flow
@@ -147,6 +181,7 @@ Channel implementations use Python's `threading` module rather than asyncio. Thi
 |-----------|--------|-------|
 | `connect()`, `send()`, `disconnect()` | Caller thread | All public methods are thread-safe |
 | Listener loop | Background daemon thread | Started in `connect()`, joined in `disconnect()` |
+| iMessage daemon | Its own process, or a server thread | `alp channels imessage-start` starts a process that is recorded in a PID file. A binding made in the web UI runs in a thread of the server and stops with it |
 | Handler callbacks | Background daemon thread | Called from listener thread -- use thread-safe data structures |
 
 !!! warning "Handler thread safety"

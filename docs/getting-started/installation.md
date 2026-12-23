@@ -375,7 +375,6 @@ ALP uses optional extras to keep the base installation lightweight.
 |-------|----------------|-------------|
 | `memory-faiss` | `uv sync --extra memory-faiss` | FAISS vector store |
 | `memory-colbert` | `uv sync --extra memory-colbert` | ColBERTv2 late-interaction retrieval |
-| `memory-bm25` | `uv sync --extra memory-bm25` | BM25 sparse retrieval |
 
 !!! tip "SQLite memory is always available"
     The default SQLite/FTS5 memory backend requires no additional dependencies.

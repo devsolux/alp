@@ -75,16 +75,10 @@ class OperatorManager:
             )
 
         task_id = f"operator:{operator_id}"
-
-        # Check if already active
-        try:
-            existing = scheduler.list_tasks()
-            for t in existing:
-                if t.id == task_id and t.status == "active":
-                    logger.info("Operator %s already active", operator_id)
-                    return task_id
-        except Exception:
-            pass
+        self._cancel_duplicates(scheduler, operator_id)
+        if any(t.id == task_id for t in scheduler.list_tasks(status="active")):
+            logger.info("Operator %s already active", operator_id)
+            return task_id
 
         tools_str = ",".join(manifest.tools) if manifest.tools else ""
         metadata: dict[str, Any] = {
@@ -95,20 +89,15 @@ class OperatorManager:
             "metrics": manifest.metrics,
         }
 
-        # Use the scheduler's create_task but with a deterministic ID
-        task = scheduler.create_task(
+        scheduler.create_task(
             prompt=_TICK_PROMPT,
             schedule_type=manifest.schedule_type,
             schedule_value=manifest.schedule_value,
             agent="operative",
             tools=tools_str,
             metadata=metadata,
+            task_id=task_id,
         )
-
-        # Override the random ID with our deterministic one
-        task_dict = task.to_dict()
-        task_dict["id"] = task_id
-        scheduler._store.save_task(task_dict)
         logger.info("Activated operator %s (task_id=%s)", operator_id, task_id)
         return task_id
 
@@ -117,6 +106,7 @@ class OperatorManager:
         scheduler = self._system.scheduler
         if scheduler is None:
             raise RuntimeError("TaskScheduler not available.")
+        self._cancel_duplicates(scheduler, operator_id)
         task_id = f"operator:{operator_id}"
         try:
             scheduler.cancel_task(task_id)
@@ -129,6 +119,7 @@ class OperatorManager:
         scheduler = self._system.scheduler
         if scheduler is None:
             raise RuntimeError("TaskScheduler not available.")
+        self._cancel_duplicates(scheduler, operator_id)
         scheduler.pause_task(f"operator:{operator_id}")
         logger.info("Paused operator %s", operator_id)
 
@@ -137,8 +128,25 @@ class OperatorManager:
         scheduler = self._system.scheduler
         if scheduler is None:
             raise RuntimeError("TaskScheduler not available.")
+        self._cancel_duplicates(scheduler, operator_id)
         scheduler.resume_task(f"operator:{operator_id}")
         logger.info("Resumed operator %s", operator_id)
+
+    @staticmethod
+    def _cancel_duplicates(scheduler: Any, operator_id: str) -> None:
+        """Cancel every task that runs this operator under another ID.
+
+        An operator has one task, ``operator:{id}``. Any other would run each
+        tick again and go on after the operator is paused or deactivated.
+        """
+        for task in scheduler.list_tasks():
+            if (
+                task.metadata.get("operator_id") == operator_id
+                and task.id != f"operator:{operator_id}"
+                and task.status in ("active", "paused")
+            ):
+                scheduler.cancel_task(task.id)
+                logger.info("Cancelled duplicate task of operator %s", operator_id)
 
     def status(self) -> list[dict[str, Any]]:
         """Return status of all registered operators.

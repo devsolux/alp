@@ -86,3 +86,23 @@ describe('links in assistant markdown', () => {
     expect(shellOpen).not.toHaveBeenCalled();
   });
 });
+
+describe('images in assistant markdown', () => {
+  it.each([
+    'https://other.example/p.png?q=chat-text',
+    '//other.example/p.png',
+    'http://127.0.0.1:9/p.png',
+  ])('shows the text of %s instead of requesting it', (src) => {
+    const html = render({ content: `Done. ![chart](${src})` });
+
+    expect(html).not.toContain('<img');
+    expect(html).toContain('[chart]');
+    expect(html).toContain(`title="${src}"`);
+  });
+
+  it('keeps an image ALP serves itself', () => {
+    expect(render({ content: '![chart](/v1/files/chart.png)' })).toContain(
+      '<img src="/v1/files/chart.png" alt="chart"/>',
+    );
+  });
+});

@@ -21,6 +21,7 @@ from alp.agents.tool_resolver import (
 from alp.agents.tool_resolver import (
     ensure_registries_populated as _ensure_registries_populated,
 )
+from alp.channels._bindings import public_binding
 from alp.core.run_context import RunContext, use_run
 from alp.server.model_capabilities import is_embed_only_model
 from alp.server.runs import RunEventStream, StreamDone, request_run, sse_event
@@ -202,6 +203,62 @@ class BindChannelRequest(BaseModel):
     routing_mode: str = "dedicated"
 
 
+def _saved_sendblue_binding(
+    manager: AgentManager, api_key_id: str, from_number: str, *agent_ids: str
+) -> dict[str, Any] | None:
+    """The SendBlue binding with this key id and number, of any agent or *agent_ids*."""
+    for agent_id in agent_ids or [agent["id"] for agent in manager.list_agents()]:
+        for binding in manager.list_channel_bindings(agent_id):
+            config = binding["config"]
+            if (
+                binding["channel_type"] == "sendblue"
+                and config.get("api_secret_key")
+                and config.get("api_key_id", "") == api_key_id
+                and config.get("from_number", "") == from_number
+            ):
+                return binding
+    return None
+
+
+def _disconnect_sendblue(
+    app_state: Any, manager: AgentManager, config: dict[str, Any]
+) -> None:
+    """Stop answering texts for the removed SendBlue binding with *config*.
+
+    The server has one SendBlue channel. It keeps running when it belongs to
+    another connection, or when another agent is bound to the same one.
+    """
+    channel = getattr(app_state, "sendblue_channel", None)
+    api_key_id = config.get("api_key_id", "")
+    from_number = config.get("from_number", "")
+    if (
+        channel is None
+        or channel._api_key_id != api_key_id
+        or from_number not in ("", channel._from_number)
+        or _saved_sendblue_binding(manager, api_key_id, from_number) is not None
+    ):
+        return
+    app_state.sendblue_channel = None
+    bridge = getattr(app_state, "channel_bridge", None)
+    if hasattr(bridge, "remove_channel") and bridge.adapter("sendblue") is channel:
+        bridge.remove_channel("sendblue")
+    channel.disconnect()
+
+
+class SendBlueCredentials(BaseModel):
+    api_key_id: str = ""
+    api_secret_key: str = ""
+
+
+class SendBlueWebhookRequest(SendBlueCredentials):
+    webhook_url: str = ""
+
+
+class SendBlueTestRequest(SendBlueCredentials):
+    from_number: str = ""
+    to_number: str = ""
+
+
 class SendMessageRequest(BaseModel):
     content: str
     mode: str = "queued"
@@ -350,6 +407,12 @@ def _make_lightweight_system(
             host = cfg.engine.ollama.host if cfg else ""
             plain_engine = OllamaEngine(host=host) if host else OllamaEngine()
 
+        # The scanners that guard the server's engine guard this one too.
+        # Telemetry goes around them, so it only sees the redacted text.
+        from alp.security import guard_engine
+
+        plain_engine = guard_engine(cfg, plain_engine, _get_runtime_event_bus(runtime))
+
         # Wrap with InstrumentedEngine so agent ticks are recorded
         # in telemetry (tokens, FLOPs, energy).
         try:
@@ -378,9 +441,6 @@ def _parse_param_count(model_name: str) -> float:
     return float(m.group(1)) if m else 0.0
 
 
-_CLOUD_PREFIXES = ("gpt-", "claude-", "gemini-", "o1-", "o3-", "o4-")
-
-
 def _pick_recommended_model(
     model_ids: list[str],
     configured: str = "",
@@ -395,13 +455,12 @@ def _pick_recommended_model(
     Embedding-only models (nomic-embed-text, etc.) are excluded — they return
     HTTP 400 "does not support chat" when used as the generation model.
     """
+    from alp.engine.cloud_models import is_cloud_model
+
     if configured and configured in model_ids and not is_embed_only_model(configured):
         return {"model": configured, "reason": "Configured default model"}
     local = [
-        m
-        for m in model_ids
-        if not any(m.startswith(p) for p in _CLOUD_PREFIXES)
-        and not is_embed_only_model(m)
+        m for m in model_ids if not is_cloud_model(m) and not is_embed_only_model(m)
     ]
     if not local:
         # Fall back to any non-cloud model, still skipping embedders.
@@ -533,6 +592,7 @@ _SAMPLER_PARAM_KEYS = (
     "repetition_penalty",
     "frequency_penalty",
     "presence_penalty",
+    "stop",
 )
 
 
@@ -1814,6 +1874,13 @@ def create_agent_manager_router(
 
     # ── Tasks ────────────────────────────────────────────────
 
+    def agent_task(agent_id: str, task_id: str) -> dict[str, Any]:
+        """The task, or a 404 when this agent has no such task."""
+        task = manager._get_task(task_id)
+        if not task or task["agent_id"] != agent_id:
+            raise HTTPException(status_code=404, detail="Task not found")
+        return task
+
     @agents_router.get("/{agent_id}/tasks")
     async def list_tasks(agent_id: str, status: str | None = None):
         return {"tasks": manager.list_tasks(agent_id, status=status)}
@@ -1826,13 +1893,11 @@ def create_agent_manager_router(
 
     @agents_router.get("/{agent_id}/tasks/{task_id}")
     async def get_task(agent_id: str, task_id: str):
-        task = manager._get_task(task_id)
-        if not task:
-            raise HTTPException(status_code=404, detail="Task not found")
-        return task
+        return agent_task(agent_id, task_id)
 
     @agents_router.patch("/{agent_id}/tasks/{task_id}")
     async def update_task(agent_id: str, task_id: str, req: UpdateTaskRequest):
+        agent_task(agent_id, task_id)
         kwargs: dict[str, Any] = {}
         if req.description is not None:
             kwargs["description"] = req.description
@@ -1846,6 +1911,7 @@ def create_agent_manager_router(
 
     @agents_router.delete("/{agent_id}/tasks/{task_id}")
     async def delete_task(agent_id: str, task_id: str):
+        agent_task(agent_id, task_id)
         manager.delete_task(task_id)
         return {"status": "deleted"}
 
@@ -1853,7 +1919,8 @@ def create_agent_manager_router(
 
     @agents_router.get("/{agent_id}/channels")
     async def list_channels(agent_id: str):
-        return {"bindings": manager.list_channel_bindings(agent_id)}
+        bindings = manager.list_channel_bindings(agent_id)
+        return {"bindings": [public_binding(b) for b in bindings]}
 
     @agents_router.post("/{agent_id}/channels")
     async def bind_channel(
@@ -1864,26 +1931,44 @@ def create_agent_manager_router(
         require_change(request)
         if not manager.get_agent(agent_id):
             raise HTTPException(status_code=404, detail="Agent not found")
-        binding = manager.bind_channel(
-            agent_id,
-            channel_type=req.channel_type,
-            config=req.config,
-            routing_mode=req.routing_mode,
-        )
+        config = req.config or {}
+        api_key_id = config.get("api_key_id", "")
+        if (
+            req.channel_type == "sendblue"
+            and api_key_id
+            and not config.get("api_secret_key")
+        ):
+            # Clients never see the saved secret, so a request without it
+            # connects this agent's saved binding again.
+            binding = _saved_sendblue_binding(
+                manager, api_key_id, config.get("from_number", ""), agent_id
+            )
+            if binding is None:
+                raise HTTPException(
+                    status_code=400,
+                    detail="api_secret_key is required: this agent has no saved "
+                    "SendBlue connection with this key and number",
+                )
+            config = binding["config"]
+        else:
+            binding = manager.bind_channel(
+                agent_id,
+                channel_type=req.channel_type,
+                config=config,
+                routing_mode=req.routing_mode,
+            )
 
         # Start iMessage daemon if binding iMessage
         if req.channel_type == "imessage":
-            identifier = (req.config or {}).get("identifier", "")
+            identifier = config.get("identifier", "")
             if identifier:
                 try:
                     from alp.channels.imessage_daemon import (
                         is_running,
-                        run_daemon,
+                        start_in_process,
                     )
 
                     if not is_running():
-                        import threading
-
                         engine = getattr(request.app.state, "engine", None)
                         if engine:
                             tools = build_deep_research_tools(engine=engine, model="")
@@ -1912,22 +1997,14 @@ def create_agent_manager_router(
                                     result = agent_inst.run(text)
                                     return result.content or "No results."
 
-                                t = threading.Thread(
-                                    target=run_daemon,
-                                    kwargs={
-                                        "chat_identifier": identifier,
-                                        "handler": handler,
-                                    },
-                                    daemon=True,
+                                start_in_process(
+                                    chat_identifier=identifier, handler=handler
                                 )
-                                t.start()
                 except Exception as exc:
                     logger.warning("Failed to start iMessage daemon: %s", exc)
 
         # Initialize SendBlue channel if binding sendblue
         if req.channel_type == "sendblue":
-            config = req.config or {}
-            api_key_id = config.get("api_key_id", "")
             api_secret_key = config.get("api_secret_key", "")
             from_number = config.get("from_number", "")
             if api_key_id and api_secret_key:
@@ -2018,7 +2095,6 @@ def create_agent_manager_router(
 
         # Start Slack via slack-bolt Socket Mode
         if req.channel_type == "slack":
-            config = req.config or {}
             bot_token = config.get("bot_token", "")
             app_token = config.get("app_token", "")
             if bot_token and app_token:
@@ -2050,7 +2126,7 @@ def create_agent_manager_router(
                         exc,
                     )
 
-        return binding
+        return public_binding(binding)
 
     @agents_router.delete("/{agent_id}/channels/{binding_id}")
     async def unbind_channel(
@@ -2059,25 +2135,28 @@ def create_agent_manager_router(
         request: Request,
     ):
         require_change(request)
-        try:
-            binding = manager._get_binding(binding_id)
-            if binding:
-                ch_type = binding.get("channel_type")
-                if ch_type == "imessage":
-                    from alp.channels.imessage_daemon import (
-                        stop_daemon,
-                    )
-
-                    stop_daemon()
-                elif ch_type == "slack":
-                    from alp.channels.slack_daemon import (
-                        stop_daemon as stop_slack_daemon,
-                    )
-
-                    stop_slack_daemon()
-        except Exception:
-            pass
+        binding = manager._get_binding(binding_id)
+        if not binding or binding["agent_id"] != agent_id:
+            raise HTTPException(status_code=404, detail="Channel binding not found")
         manager.unbind_channel(binding_id)
+        ch_type = binding["channel_type"]
+        try:
+            if ch_type == "imessage":
+                from alp.channels.imessage_daemon import (
+                    stop_daemon,
+                )
+
+                stop_daemon(binding["config"].get("identifier", ""))
+            elif ch_type == "slack":
+                from alp.channels.slack_daemon import (
+                    stop_daemon as stop_slack_daemon,
+                )
+
+                stop_slack_daemon()
+            elif ch_type == "sendblue":
+                _disconnect_sendblue(request.app.state, manager, binding["config"])
+        except Exception:
+            logger.exception("Failed to stop the %s channel", ch_type)
         return {"status": "unbound"}
 
     # ── Messaging ────────────────────────────────────────────
@@ -2088,9 +2167,19 @@ def create_agent_manager_router(
 
     @agents_router.post("/{agent_id}/messages")
     async def send_message(agent_id: str, req: SendMessageRequest, request: Request):
+        from alp.agents.service import AgentServiceError
+
         agent_record = manager.get_agent(agent_id)
         if not agent_record:
             raise HTTPException(status_code=404, detail="Agent not found")
+        if agent_record["status"] == "archived":
+            raise _service_error(
+                AgentServiceError(
+                    "agent_archived",
+                    "The agent is archived and takes no messages",
+                    kind="conflict",
+                )
+            )
 
         # Auto-recover error-state agents on immediate messages
         if req.mode == "immediate" and agent_record["status"] in (
@@ -2107,7 +2196,7 @@ def create_agent_manager_router(
                 # Unlike the queued/immediate paths, streaming runs directly
                 # in the request, so it must acquire the same tick guard here.
                 try:
-                    manager.start_tick(agent_id)
+                    _store_call(manager.start_tick, agent_id)
                     stream_tick_acquired = True
                 except ValueError:
                     raise HTTPException(
@@ -2241,7 +2330,9 @@ def create_agent_manager_router(
         return {
             "agent": agent,
             "tasks": manager.list_tasks(agent_id),
-            "channels": manager.list_channel_bindings(agent_id),
+            "channels": [
+                public_binding(b) for b in manager.list_channel_bindings(agent_id)
+            ],
             "messages": manager.list_messages(agent_id),
             "checkpoint": manager.get_latest_checkpoint(agent_id),
         }
@@ -2466,11 +2557,10 @@ def create_agent_manager_router(
     sendblue_router = APIRouter(prefix="/v1/channels/sendblue", tags=["sendblue"])
 
     @sendblue_router.post("/verify")
-    async def sendblue_verify(request: Request):
+    async def sendblue_verify(req: SendBlueCredentials):
         """Verify SendBlue credentials and return assigned phone lines."""
-        body = await request.json()
-        api_key_id = body.get("api_key_id", "")
-        api_secret_key = body.get("api_secret_key", "")
+        api_key_id = req.api_key_id
+        api_secret_key = req.api_secret_key
         if not api_key_id or not api_secret_key:
             raise HTTPException(
                 status_code=400,
@@ -2533,7 +2623,7 @@ def create_agent_manager_router(
             )
 
     @sendblue_router.post("/register-webhook")
-    async def sendblue_register_webhook(request: Request):
+    async def sendblue_register_webhook(req: SendBlueWebhookRequest, request: Request):
         """Auto-register the /webhooks/sendblue endpoint with SendBlue.
 
         The webhook carries the configured secret, which SendBlue sends back
@@ -2541,10 +2631,7 @@ def create_agent_manager_router(
         """
         from alp.channels.sendblue import resolve_webhook_secret
 
-        body = await request.json()
-        api_key_id = body.get("api_key_id", "")
-        api_secret_key = body.get("api_secret_key", "")
-        webhook_url = body.get("webhook_url", "")
+        webhook_url = req.webhook_url
         if not webhook_url:
             raise HTTPException(
                 status_code=400,
@@ -2573,8 +2660,8 @@ def create_agent_manager_router(
                 resp = await client.post(
                     "https://api.sendblue.com/api/account/webhooks",
                     headers={
-                        "sb-api-key-id": api_key_id,
-                        "sb-api-secret-key": api_secret_key,
+                        "sb-api-key-id": req.api_key_id,
+                        "sb-api-secret-key": req.api_secret_key,
                         "Content-Type": "application/json",
                     },
                     # https://docs.sendblue.com/getting-started/webhooks
@@ -2595,18 +2682,31 @@ def create_agent_manager_router(
             )
 
     @sendblue_router.post("/test")
-    async def sendblue_test(request: Request):
-        """Send a test message via SendBlue to verify the setup works."""
-        body = await request.json()
-        api_key_id = body.get("api_key_id", "")
-        api_secret_key = body.get("api_secret_key", "")
-        from_number = body.get("from_number", "")
-        to_number = body.get("to_number", "")
+    async def sendblue_test(req: SendBlueTestRequest, request: Request):
+        """Send a test message via SendBlue to verify the setup works.
+
+        Without ``api_secret_key`` it uses the saved binding with this key id
+        and number, which needs the operator session: the API key alone must
+        not send texts from a connected number.
+        """
+        api_secret_key = req.api_secret_key
+        from_number = req.from_number
+        to_number = req.to_number
         if not to_number:
             raise HTTPException(
                 status_code=400,
                 detail="to_number is required",
             )
+        if not api_secret_key:
+            require_change(request)
+            saved = _saved_sendblue_binding(manager, req.api_key_id, from_number)
+            if saved is None:
+                raise HTTPException(
+                    status_code=400,
+                    detail="api_secret_key is required: there is no saved SendBlue "
+                    "connection with this key and number",
+                )
+            api_secret_key = saved["config"]["api_secret_key"]
 
         import httpx
 
@@ -2626,7 +2726,7 @@ def create_agent_manager_router(
                 resp = await client.post(
                     "https://api.sendblue.com/api/send-message",
                     headers={
-                        "sb-api-key-id": api_key_id,
+                        "sb-api-key-id": req.api_key_id,
                         "sb-api-secret-key": api_secret_key,
                         "Content-Type": "application/json",
                     },

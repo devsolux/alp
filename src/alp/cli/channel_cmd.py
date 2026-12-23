@@ -174,12 +174,7 @@ def channel_list(
     from alp.core.config import load_config
 
     config = load_config()
-
-    try:
-        ch = _get_channel(channel_type, config)
-    except click.ClickException as exc:
-        console.print(f"[red]{exc.message}[/red]")
-        return
+    ch = _get_channel(channel_type, config)
 
     try:
         channels = ch.list_channels()
@@ -216,12 +211,7 @@ def channel_send(
     from alp.core.config import load_config
 
     config = load_config()
-
-    try:
-        ch = _get_channel(channel_type, config)
-    except click.ClickException as exc:
-        console.print(f"[red]{exc.message}[/red]")
-        return
+    ch = _get_channel(channel_type, config)
 
     ok = ch.send(target, message)
     if ok:
@@ -230,6 +220,7 @@ def channel_send(
         console.print(
             f"[red]Failed to send message to {target}[/red]",
         )
+        raise SystemExit(1)
 
 
 @channel.command("status")
@@ -246,12 +237,7 @@ def channel_status(
     from alp.core.config import load_config
 
     config = load_config()
-
-    try:
-        ch = _get_channel(channel_type, config)
-    except click.ClickException as exc:
-        console.print(f"[red]{exc.message}[/red]")
-        return
+    ch = _get_channel(channel_type, config)
 
     st = ch.status()
     color = {

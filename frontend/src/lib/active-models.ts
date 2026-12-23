@@ -92,8 +92,8 @@ export function withProviderStarted(
 
 /** Notes for ALP's own picks; other models show only their id. */
 export const CLOUD_MODEL_NOTES: Record<string, (t: Translate) => string> = {
-  'claude-sonnet-5-5': (t) => t('{1} — balanced', { 1: 'Claude Sonnet 5.5' }),
-  'claude-opus-5-5': (t) => t('{1} — most capable', { 1: 'Claude Opus 5.5' }),
+  'claude-sonnet-5-6': (t) => t('{1} — balanced', { 1: 'Claude Sonnet 5.6' }),
+  'claude-opus-5-6': (t) => t('{1} — most capable', { 1: 'Claude Opus 5.6' }),
   'claude-haiku-5-5': (t) => t('{1} — fastest', { 1: 'Claude Haiku 5.5' }),
   'gpt-6.2-sol': (t) => t('{1} — balanced', { 1: 'GPT-6.2 Sol' }),
   'gpt-6.2-astra': (t) => t('{1} — most capable', { 1: 'GPT-6.2 Astra' }),

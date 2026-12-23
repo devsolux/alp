@@ -7,9 +7,11 @@ GPU_PEAK_TFLOPS_BF16: dict[str, float] = {
     "H200": 989.0,
     "A100": 312.0,
     "A10G": 31.2,
-    "L4": 30.3,
-    "L40": 181.0,
+    # A device name finds the first entry it contains, so the longest of these
+    # names comes first.
     "L40S": 362.0,
+    "L40": 181.0,
+    "L4": 30.3,
     "T4": 65.1,
     "V100": 125.0,
     "4090": 82.6,

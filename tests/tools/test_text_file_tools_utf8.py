@@ -56,10 +56,14 @@ def test_memory_manage_round_trips_utf8(tmp_path: Path) -> None:
     assert f"caf{_E} {_JP}" in text
     assert f"pr{_E}f{_E}re le th{_E}" in text
 
-    assert tool.execute(action="update", entry=f"th{_E}", new_entry="eau").success
+    assert tool.execute(
+        action="update",
+        entry=f"pr{_E}f{_E}re le th{_E}",
+        new_entry=f"pr{_E}f{_E}re le eau",
+    ).success
     assert f"pr{_E}f{_E}re le eau" in _utf8(path)
 
-    assert tool.execute(action="remove", entry=f"pr{_E}f{_E}re").success
+    assert tool.execute(action="remove", entry=f"pr{_E}f{_E}re le eau").success
     assert f"pr{_E}f{_E}re" not in _utf8(path)
 
 
@@ -78,11 +82,11 @@ def test_user_profile_manage_round_trips_utf8(tmp_path: Path) -> None:
     assert f"Montr{_E}al" in text
 
     assert tool.execute(
-        action="update", entry=f"Montr{_E}al", new_entry=f"Qu{_E}bec"
+        action="update", entry=f"Ville: Montr{_E}al", new_entry=f"Ville: Qu{_E}bec"
     ).success
     assert f"Qu{_E}bec" in _utf8(path)
 
-    assert tool.execute(action="remove", entry=f"Qu{_E}bec").success
+    assert tool.execute(action="remove", entry=f"Ville: Qu{_E}bec").success
     assert f"Qu{_E}bec" not in _utf8(path)
 
 

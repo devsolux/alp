@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import json
 from unittest.mock import MagicMock
 
+import pytest
+
+from alp.core.config import load_config
 from alp.scheduler.scheduler import ScheduledTask
+from alp.scheduler.store import SchedulerStore
 from alp.scheduler.tools import (
     CancelScheduledTaskTool,
     ListScheduledTasksTool,
@@ -50,42 +55,64 @@ class TestToolSpecs:
             assert cls().spec.category == "scheduler"
 
 
-# -- Scheduler not available --------------------------------------------------
+# -- The configured task database --------------------------------------------
 
 
-class TestNoScheduler:
-    def test_schedule_task_no_scheduler(self):
-        tool = ScheduleTaskTool()
-        tool._scheduler = None
-        result = tool.execute(
-            prompt="hello", schedule_type="once", schedule_value="2026-01-01"
+@pytest.fixture
+def task_db(tmp_path, monkeypatch):
+    """A config file whose task database is in *tmp_path*."""
+    db = tmp_path / "state" / "scheduler.db"
+    config = tmp_path / "config.toml"
+    config.write_text(f'[scheduler]\ndb_path = "{db}"\n', encoding="utf-8")
+    monkeypatch.setenv("ALP_CONFIG", str(config))
+    load_config.cache_clear()
+    yield db
+    load_config.cache_clear()
+
+
+class TestConfiguredDatabase:
+    """Without an injected scheduler, the tools use the one ``alp`` shows."""
+
+    def test_an_agent_can_manage_its_tasks(self, task_db):
+        created = ScheduleTaskTool().execute(
+            prompt="hello", schedule_type="interval", schedule_value="3600"
+        )
+        assert created.success, created.content
+        task_id = json.loads(created.content)["task_id"]
+
+        assert PauseScheduledTaskTool().execute(task_id=task_id).success
+        assert _status(task_db, task_id) == "paused"
+        assert ResumeScheduledTaskTool().execute(task_id=task_id).success
+        assert _status(task_db, task_id) == "active"
+        listed = ListScheduledTasksTool().execute(status="active")
+        assert [task["id"] for task in json.loads(listed.content)] == [task_id]
+        assert CancelScheduledTaskTool().execute(task_id=task_id).success
+        assert _status(task_db, task_id) == "cancelled"
+
+    def test_a_schedule_that_cannot_run_is_an_error(self, task_db):
+        result = ScheduleTaskTool().execute(
+            prompt="hello", schedule_type="cron", schedule_value="every day"
         )
         assert not result.success
-        assert "not available" in result.content
+        assert json.loads(ListScheduledTasksTool().execute().content) == []
 
-    def test_list_no_scheduler(self):
-        tool = ListScheduledTasksTool()
-        tool._scheduler = None
-        result = tool.execute()
-        assert not result.success
+    def test_an_unknown_task_is_an_error(self, task_db):
+        for cls in (
+            PauseScheduledTaskTool,
+            ResumeScheduledTaskTool,
+            CancelScheduledTaskTool,
+        ):
+            result = cls().execute(task_id="abc")
+            assert not result.success
+            assert "Task not found" in result.content
 
-    def test_pause_no_scheduler(self):
-        tool = PauseScheduledTaskTool()
-        tool._scheduler = None
-        result = tool.execute(task_id="abc")
-        assert not result.success
 
-    def test_resume_no_scheduler(self):
-        tool = ResumeScheduledTaskTool()
-        tool._scheduler = None
-        result = tool.execute(task_id="abc")
-        assert not result.success
-
-    def test_cancel_no_scheduler(self):
-        tool = CancelScheduledTaskTool()
-        tool._scheduler = None
-        result = tool.execute(task_id="abc")
-        assert not result.success
+def _status(db, task_id: str) -> str:
+    store = SchedulerStore(db)
+    try:
+        return store.get_task(task_id)["status"]
+    finally:
+        store.close()
 
 
 # -- With injected scheduler --------------------------------------------------

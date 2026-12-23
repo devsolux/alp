@@ -23,7 +23,8 @@ def main() -> int:
     for exc in policy["exceptions"]:
         purl_type = PURL_TYPES[Path(exc["lockfile"]).name]
         purl = f"pkg:{purl_type}/{exc['package']}@{exc['version']}"
-        for advisory in exc["advisories"]:
+        # Trivy names a finding by its CVE when it has one, else by GHSA/RUSTSEC ID.
+        for advisory in [*exc["advisories"], *exc.get("cves", [])]:
             entries.append(
                 {
                     "id": advisory,

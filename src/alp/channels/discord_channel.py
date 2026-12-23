@@ -8,6 +8,7 @@ import os
 import threading
 from typing import Any
 
+from alp.channels._split import split_message
 from alp.channels._stubs import (
     BaseChannel,
     ChannelHandler,
@@ -18,6 +19,9 @@ from alp.core.events import EventBus, EventType
 from alp.core.registry import ChannelRegistry
 
 logger = logging.getLogger(__name__)
+
+# Discord refuses a longer message with a 400.
+_DISCORD_MAX_LEN = 2000
 
 
 @ChannelRegistry.register("discord")
@@ -163,25 +167,30 @@ class DiscordChannel(BaseChannel):
                 "Authorization": f"Bot {self._token}",
                 "Content-Type": "application/json",
             }
-            payload: dict[str, Any] = {"content": content}
-            if conversation_id:
-                payload["message_reference"] = {"message_id": conversation_id}
+            chunks = split_message(content, _DISCORD_MAX_LEN)
+            if not chunks:
+                return False
+            for index, chunk in enumerate(chunks):
+                payload: dict[str, Any] = {"content": chunk}
+                # Only the first part is a reply: each one notifies the author.
+                if conversation_id and index == 0:
+                    payload["message_reference"] = {"message_id": conversation_id}
 
-            resp = httpx.post(
-                url,
-                json=payload,
-                headers=headers,
-                timeout=10.0,
-            )
-            if resp.status_code < 300:
-                self._publish_sent(channel, content, conversation_id)
-                return True
-            logger.warning(
-                "Discord API returned status %d: %s",
-                resp.status_code,
-                resp.text,
-            )
-            return False
+                resp = httpx.post(
+                    url,
+                    json=payload,
+                    headers=headers,
+                    timeout=10.0,
+                )
+                if resp.status_code >= 300:
+                    logger.warning(
+                        "Discord API returned status %d: %s",
+                        resp.status_code,
+                        resp.text,
+                    )
+                    return False
+            self._publish_sent(channel, content, conversation_id)
+            return True
         except Exception:
             logger.debug("Discord send failed", exc_info=True)
             return False

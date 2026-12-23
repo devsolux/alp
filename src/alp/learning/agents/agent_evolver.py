@@ -7,46 +7,17 @@ updated TOML config files with automatic versioning and rollback.
 
 from __future__ import annotations
 
+import re
 import shutil
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
+import tomlkit
+
 from alp.core.types import StepType, Trace
 from alp.learning.routing._utils import classify_query
 from alp.traces.store import TraceStore
-
-
-def _format_toml_value(value: Any) -> str:
-    """Format a Python value as a TOML literal."""
-    if isinstance(value, bool):
-        return "true" if value else "false"
-    if isinstance(value, int):
-        return str(value)
-    if isinstance(value, float):
-        return str(value)
-    if isinstance(value, str):
-        # Escape backslashes and quotes for TOML basic strings
-        escaped = value.replace("\\", "\\\\").replace('"', '\\"')
-        return f'"{escaped}"'
-    if isinstance(value, list):
-        items = ", ".join(_format_toml_value(v) for v in value)
-        return f"[{items}]"
-    return repr(value)
-
-
-def _write_toml(path: Path, data: dict[str, Any]) -> None:
-    """Write a dict as TOML to *path* using manual formatting."""
-    lines: list[str] = []
-    for section_name, section_data in data.items():
-        if isinstance(section_data, dict):
-            lines.append(f"[{section_name}]")
-            for key, value in section_data.items():
-                lines.append(f"{key} = {_format_toml_value(value)}")
-            lines.append("")
-        else:
-            lines.append(f"{section_name} = {_format_toml_value(section_data)}")
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 class AgentConfigEvolver:
@@ -218,7 +189,7 @@ class AgentConfigEvolver:
             }
         }
 
-        _write_toml(config_path, data)
+        config_path.write_text(tomlkit.dumps(data), encoding="utf-8")
         return config_path
 
     # ------------------------------------------------------------------
@@ -230,28 +201,24 @@ class AgentConfigEvolver:
 
         Returns a list of dicts with ``version``, ``path``, and ``modified``.
         Versions are numbered starting from 1 (oldest archived) through to
-        the current (highest version number).
+        the current (highest version number). A version keeps its number when
+        it is archived.
         """
-        versions: list[dict[str, Any]] = []
-
-        # Collect archived versions from .history/
-        pattern = f"{agent_name}.v*.toml"
-        archived = sorted(self._history_dir.glob(pattern))
-        for idx, archived_path in enumerate(archived, start=1):
-            versions.append(
-                {
-                    "version": idx,
-                    "path": str(archived_path),
-                    "modified": archived_path.stat().st_mtime,
-                }
-            )
+        versions = [
+            {
+                "version": number,
+                "path": str(archived_path),
+                "modified": archived_path.stat().st_mtime,
+            }
+            for number, archived_path in self._archived_versions(agent_name)
+        ]
 
         # Current version
         current = self._config_dir / f"{agent_name}.toml"
         if current.exists():
             versions.append(
                 {
-                    "version": len(versions) + 1,
+                    "version": self._next_version(agent_name),
                     "path": str(current),
                     "modified": current.stat().st_mtime,
                 }
@@ -296,24 +263,49 @@ class AgentConfigEvolver:
         shutil.copy2(str(target_path), str(config_path))
 
     # ------------------------------------------------------------------
+    # snapshot / restore
+    # ------------------------------------------------------------------
+
+    def snapshot(self, agent_name: str) -> tuple[int, bytes | None]:
+        """Return the state :meth:`restore` needs to undo later writes."""
+        config_path = self._config_dir / f"{agent_name}.toml"
+        content = config_path.read_bytes() if config_path.exists() else None
+        return self._next_version(agent_name), content
+
+    def restore(self, agent_name: str, snapshot: tuple[int, bytes | None]) -> None:
+        """Put the config and its history back as *snapshot* found them."""
+        version, content = snapshot
+        for number, path in self._archived_versions(agent_name):
+            if number >= version:
+                path.unlink()
+        config_path = self._config_dir / f"{agent_name}.toml"
+        if content is None:
+            config_path.unlink(missing_ok=True)
+        else:
+            config_path.write_bytes(content)
+
+    # ------------------------------------------------------------------
     # internal helpers
     # ------------------------------------------------------------------
 
+    def _archived_versions(self, agent_name: str) -> list[tuple[int, Path]]:
+        """Return ``(number, path)`` of each archived version, oldest first."""
+        name = re.compile(re.escape(agent_name) + r"\.v(\d+)\.toml")
+        return sorted(
+            (int(match[1]), path)
+            for path in self._history_dir.iterdir()
+            if (match := name.fullmatch(path.name))
+        )
+
+    def _next_version(self, agent_name: str) -> int:
+        """Return the number the current config has until it is archived."""
+        archived = self._archived_versions(agent_name)
+        return archived[-1][0] + 1 if archived else 1
+
     def _archive(self, agent_name: str, config_path: Path) -> Path:
         """Copy *config_path* into ``.history/`` with a version suffix."""
-        # Determine next version number in .history/
-        pattern = f"{agent_name}.v*.toml"
-        existing = list(self._history_dir.glob(pattern))
-        version_nums = []
-        for p in existing:
-            # Extract version number from name like "my_agent.v3.toml"
-            stem = p.stem  # "my_agent.v3"
-            parts = stem.rsplit(".v", 1)
-            if len(parts) == 2 and parts[1].isdigit():
-                version_nums.append(int(parts[1]))
-        next_ver = max(version_nums, default=0) + 1
-
-        dest = self._history_dir / f"{agent_name}.v{next_ver}.toml"
+        version = self._next_version(agent_name)
+        dest = self._history_dir / f"{agent_name}.v{version}.toml"
         shutil.copy2(str(config_path), str(dest))
         return dest
 

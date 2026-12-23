@@ -1,4 +1,7 @@
 //! FLOPs estimation and Model FLOPs Utilization (MFU) computation.
+//!
+//! The tables, the name lookups and the results match
+//! `src/alp/telemetry/flops.py`; change both together.
 
 /// Peak TFLOPS (FP16/BF16) for common GPU/accelerator models.
 pub const GPU_PEAK_TFLOPS: &[(&str, f64)] = &[
@@ -6,9 +9,11 @@ pub const GPU_PEAK_TFLOPS: &[(&str, f64)] = &[
     ("H200", 989.0),
     ("A100", 312.0),
     ("A10G", 31.2),
-    ("L4", 30.3),
-    ("L40", 181.0),
+    // A device name finds the first entry it contains, so the longest of
+    // these names comes first.
     ("L40S", 362.0),
+    ("L40", 181.0),
+    ("L4", 30.3),
     ("T4", 65.1),
     ("V100", 125.0),
     ("4090", 82.6),
@@ -33,25 +38,42 @@ pub const MODEL_PARAMS: &[(&str, f64)] = &[
     ("llama-3.1-8b", 8.0),
     ("mistral-7b", 7.0),
     ("mixtral-8x7b", 47.0),
-    ("claude-opus", 137.0),
+    // Apple Foundation Models. "Core Advanced" activates 1-4B of its 20B
+    // parameters per request; the upper bound counts. It comes first because
+    // "afm-3" is a prefix of both longer names.
+    ("afm-3-core-advanced", 4.0),
+    ("afm-3-core", 3.0),
+    ("afm-3", 3.0),
 ];
 
-/// Look up a value in a `&[(&str, f64)]` table using case-insensitive substring matching.
-fn lookup(table: &[(&str, f64)], key: &str) -> Option<f64> {
-    let key_lower = key.to_lowercase();
-    // Try exact match first (case-insensitive)
-    for &(name, val) in table {
-        if name.to_lowercase() == key_lower {
-            return Some(val);
-        }
-    }
-    // Fall back to substring match
-    for &(name, val) in table {
-        if key_lower.contains(&name.to_lowercase()) || name.to_lowercase().contains(&key_lower) {
-            return Some(val);
-        }
-    }
-    None
+/// The parameter count (billions) of `model`: its own entry, or else the
+/// first one whose name before the tag starts the model's name.
+fn params_b(model: &str) -> Option<f64> {
+    let entry = MODEL_PARAMS
+        .iter()
+        .find(|(name, _)| *name == model)
+        .or_else(|| {
+            MODEL_PARAMS.iter().find(|(name, _)| {
+                let family = name.split_once(':').map_or(*name, |(family, _)| family);
+                model.starts_with(family)
+            })
+        });
+    entry.map(|&(_, params_b)| params_b)
+}
+
+/// The peak TFLOPS of `gpu_name`: its own entry, or else the first one whose
+/// name occurs in it, in any case.
+fn peak_tflops(gpu_name: &str) -> Option<f64> {
+    let entry = GPU_PEAK_TFLOPS
+        .iter()
+        .find(|(name, _)| *name == gpu_name)
+        .or_else(|| {
+            let gpu_name = gpu_name.to_lowercase();
+            GPU_PEAK_TFLOPS
+                .iter()
+                .find(|(name, _)| gpu_name.contains(&name.to_lowercase()))
+        });
+    entry.map(|&(_, tflops)| tflops)
 }
 
 /// Estimate FLOPs for a model inference using the `2 * params * tokens` approximation.
@@ -60,7 +82,7 @@ fn lookup(table: &[(&str, f64)], key: &str) -> Option<f64> {
 /// Returns `(total_flops, flops_per_token)`. If the model is not found in `MODEL_PARAMS`,
 /// returns `(0.0, 0.0)`.
 pub fn estimate_flops(model: &str, input_tokens: u64, output_tokens: u64) -> (f64, f64) {
-    let params_b = match lookup(MODEL_PARAMS, model) {
+    let params_b = match params_b(model) {
         Some(p) => p,
         None => return (0.0, 0.0),
     };
@@ -90,7 +112,7 @@ pub fn estimate_flops_no_kv_cache(
     input_tokens: u64,
     output_tokens: u64,
 ) -> (f64, f64) {
-    let params_b = match lookup(MODEL_PARAMS, model) {
+    let params_b = match params_b(model) {
         Some(p) => p,
         None => return (0.0, 0.0),
     };
@@ -108,9 +130,9 @@ pub fn estimate_flops_no_kv_cache(
     (total_flops, flops_per_token)
 }
 
-/// Compute Model FLOPs Utilization (MFU).
+/// Compute Model FLOPs Utilization (MFU) as a percentage.
 ///
-/// MFU = actual_flops / (peak_tflops * 1e12 * duration_s * num_gpus)
+/// MFU = 100 * actual_flops / (peak_tflops * 1e12 * duration_s * num_gpus)
 ///
 /// Returns 0.0 if the GPU is not found or inputs are zero.
 pub fn compute_mfu(flops: f64, duration_s: f64, gpu_name: &str, num_gpus: u32) -> f64 {
@@ -118,7 +140,7 @@ pub fn compute_mfu(flops: f64, duration_s: f64, gpu_name: &str, num_gpus: u32) -
         return 0.0;
     }
 
-    let peak_tflops = match lookup(GPU_PEAK_TFLOPS, gpu_name) {
+    let peak_tflops = match peak_tflops(gpu_name) {
         Some(p) => p,
         None => return 0.0,
     };
@@ -126,7 +148,7 @@ pub fn compute_mfu(flops: f64, duration_s: f64, gpu_name: &str, num_gpus: u32) -
     let peak_flops_per_sec = peak_tflops * 1e12 * num_gpus as f64;
     let theoretical_flops = peak_flops_per_sec * duration_s;
 
-    flops / theoretical_flops
+    flops / theoretical_flops * 100.0
 }
 
 #[cfg(test)]
@@ -167,8 +189,8 @@ mod tests {
     fn compute_mfu_basic() {
         // 1e12 FLOPs in 1 second on a single H100 (989 TFLOPS)
         let mfu = compute_mfu(1e12, 1.0, "H100", 1);
-        // MFU = 1e12 / (989e12) ~= 0.001011
-        let expected = 1e12 / (989.0 * 1e12);
+        // MFU = 100 * 1e12 / (989e12) ~= 0.1011 %
+        let expected = 100.0 * 1e12 / (989.0 * 1e12);
         assert!(
             (mfu - expected).abs() < 1e-9,
             "mfu = {mfu}, expected = {expected}"
@@ -209,15 +231,15 @@ mod tests {
 
     #[test]
     fn lookup_case_insensitive() {
-        assert!(lookup(GPU_PEAK_TFLOPS, "h100").is_some());
-        assert!(lookup(GPU_PEAK_TFLOPS, "H100").is_some());
+        assert!(peak_tflops("h100").is_some());
+        assert!(peak_tflops("H100").is_some());
     }
 
     #[test]
     fn lookup_substring_match() {
         // "NVIDIA RTX 4090" should match "4090"
-        assert!(lookup(GPU_PEAK_TFLOPS, "NVIDIA RTX 4090").is_some());
-        assert!(lookup(MODEL_PARAMS, "mistral-7b-instruct").is_some());
+        assert!(peak_tflops("NVIDIA RTX 4090").is_some());
+        assert!(params_b("mistral-7b-instruct").is_some());
     }
 
     #[test]
@@ -231,6 +253,54 @@ mod tests {
     fn all_models_have_positive_params() {
         for &(name, params) in MODEL_PARAMS {
             assert!(params > 0.0, "{name} has non-positive params: {params}");
+        }
+    }
+
+    #[test]
+    fn mfu_and_flops_match_the_python_functions() {
+        // Expected values come from src/alp/telemetry/flops.py. MFU used to be
+        // a ratio, and the AFM models were missing.
+        for (gpu, expected) in [
+            ("H100", 0.10111223458038424),
+            ("h100", 0.10111223458038424),
+            ("NVIDIA H100 80GB", 0.10111223458038424),
+            ("L40S", 0.2762430939226519),
+            // A name that is only part of a table entry is unknown.
+            ("M3", 0.0),
+            ("", 0.0),
+        ] {
+            let mfu = compute_mfu(1e12, 1.0, gpu, 1);
+            assert!((mfu - expected).abs() < 1e-12, "{gpu:?}: {mfu}");
+        }
+
+        for (model, expected_params_b) in [
+            ("afm-3-core-advanced", 4.0),
+            ("afm-3-core-advanced:latest", 4.0),
+            ("afm-3-core", 3.0),
+            ("afm-3", 3.0),
+            ("afm-3-mini", 3.0),
+            ("qwen3.5:0.8b", 0.8),
+            ("qwen3.5:27b", 9.0),
+            ("qwen3.6:35b", 3.0),
+            ("qwen4:35b", 3.0),
+            ("mixtral-8x7b-instruct", 47.0),
+            ("claude-opus-4", 0.0),
+            ("meta/llama-3.1-70b", 0.0),
+            ("mistral", 0.0),
+            ("", 0.0),
+        ] {
+            let (total, per_token) = estimate_flops(model, 100, 10);
+            assert_eq!(per_token, 2.0 * expected_params_b * 1e9, "{model:?}");
+            assert_eq!(total, per_token * 110.0, "{model:?}");
+        }
+    }
+
+    #[test]
+    fn a_full_device_name_finds_its_own_gpu() {
+        // "NVIDIA L40S" found the L4 entry, because "L4" is part of its name.
+        for &(name, tflops) in GPU_PEAK_TFLOPS {
+            let device = format!("NVIDIA {name} 48GB");
+            assert_eq!(peak_tflops(&device), Some(tflops), "{device}");
         }
     }
 }

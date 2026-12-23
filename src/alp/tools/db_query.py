@@ -332,6 +332,10 @@ class DatabaseQueryTool(BaseTool):
             rows = cursor.fetchmany(max_rows) if cursor.description else []
             row_count = len(rows)
 
+            # Closing the connection rolls back whatever is not committed
+            if not read_only:
+                conn.commit()
+
             # Format output
             if column_names:
                 content = _format_table(column_names, rows)

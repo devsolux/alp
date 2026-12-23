@@ -1214,6 +1214,22 @@ function emptySectionText(group: ConnectorGroup, t: Translate): string {
   }
 }
 
+/**
+ * Why a connector couldn’t be connected. Choosing a folder needs the operator:
+ * a request refused for want of it gets the sign-in line with its link.
+ */
+export function connectErrorContent(id: string, err: unknown, t: Translate): ReactNode {
+  const refusal = operatorRefusal(err);
+  if (refusal) return <OperatorRefusalText refusal={refusal} />;
+  const message = err instanceof Error ? err.message : '';
+  if (id === 'gmail_imap' && (message.includes('auth') || message.includes('credentials') || message.includes('LOGIN'))) {
+    return t('Gmail didn’t accept the sign-in. Use a 16-character app password, not your regular Gmail password.');
+  }
+  // startServerOAuth's own messages (pop-ups blocked, timed out) are
+  // translation keys; text from the server passes through t() as is.
+  return message ? t(message) : t('Couldn’t connect. Check the details you entered, then try again.');
+}
+
 function ConnectorsSection() {
   const t = useTranslation();
   const locale = useLocale();
@@ -1273,7 +1289,8 @@ function ConnectorsSection() {
 
   const [connectingId, setConnectingId] = useState<string | null>(null);
   const [connectStage, setConnectStage] = useState<ConnectStage>('');
-  const [connectError, setConnectError] = useState<string>('');
+  // A sentence, or the operator sign-in line when the server refused the folder.
+  const [connectError, setConnectError] = useState<ReactNode>('');
 
   useEffect(() => () => disconnectAbortRef.current?.abort(), []);
 
@@ -1377,15 +1394,8 @@ function ConnectorsSection() {
       setExpandedId(null);
       loadConnectors();
       loadSyncStatuses();
-    } catch (err: any) {
-      const message: string = err.message || '';
-      if (id === 'gmail_imap' && (message.includes('auth') || message.includes('credentials') || message.includes('LOGIN'))) {
-        setConnectError(t('Gmail didn’t accept the sign-in. Use a 16-character app password, not your regular Gmail password.'));
-      } else {
-        // startServerOAuth's own messages (pop-ups blocked, timed out) are
-        // translation keys; text from the server passes through t() as is.
-        setConnectError(message ? t(message) : t('Couldn’t connect. Check the details you entered, then try again.'));
-      }
+    } catch (err) {
+      setConnectError(connectErrorContent(id, err, t));
       setConnectStage('');
     } finally {
       setLoading(false);

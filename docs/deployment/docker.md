@@ -29,8 +29,11 @@ This brings up two services:
 
 | Service  | Port  | Description                        |
 |----------|-------|------------------------------------|
-| `alp` | 8000  | ALP API server              |
-| `ollama` | 11434 | Ollama inference engine            |
+| `alp`    | 8000  | ALP API server                     |
+| `ollama` | 11434 | Ollama inference engine, published on `127.0.0.1` only |
+
+Ollama has no authentication, so Compose does not publish it to your network.
+The `alp` service reaches it over the Compose network.
 
 Verify the server is running:
 
@@ -48,34 +51,15 @@ Expected response:
 
 ### CPU-Only Image (`Dockerfile`)
 
-The default `Dockerfile` uses a multi-stage build based on `python:3.12-slim` to produce a minimal image.
+The default `deploy/docker/Dockerfile` uses a multi-stage build based on the Python 3.13 slim image, pinned by digest, to produce a minimal image.
 
 **Build stages:**
 
-1. **Builder stage** -- installs `uv` and the `alp[server]` package (which includes FastAPI, uvicorn, and all server dependencies) from the project source.
-2. **Runtime stage** -- copies only the installed Python packages and application code from the builder, keeping the final image small.
+1. **Frontend stage** -- builds the web UI.
+2. **Builder stage** -- installs the locked dependencies from `uv.lock`, the `alp` package and the native `alp_rust` extension.
+3. **Runtime stage** -- copies only the installed packages from the builder and runs as the unprivileged user `alp` (uid 10001). ALP keeps its state in `/home/alp/.alp`.
 
-```dockerfile
-FROM python:3.12-slim AS builder
-
-WORKDIR /app
-COPY pyproject.toml README.md ./
-COPY src/ src/
-
-RUN pip install --no-cache-dir uv && \
-    uv pip install --system ".[server]"
-
-FROM python:3.12-slim
-
-COPY --from=builder /usr/local /usr/local
-COPY --from=builder /app /app
-WORKDIR /app
-
-EXPOSE 8000
-
-ENTRYPOINT ["alp"]
-CMD ["serve", "--host", "0.0.0.0", "--port", "8000"]
-```
+`.dockerignore` keeps `.git`, `.env` files and local build output out of the build context.
 
 Build it manually from the repository root:
 
@@ -83,11 +67,9 @@ Build it manually from the repository root:
 docker build -f deploy/docker/Dockerfile -t alp:latest .
 ```
 
-Run it standalone:
-
-```bash
-docker run -d -e ALP_API_KEY -p 127.0.0.1:8000:8000 alp:latest
-```
+The image contains no model server and no packages for cloud providers, and `alp serve` stops
+when it finds no engine. Connect it to a model server, as below, or use Docker Compose, which
+starts Ollama too.
 
 ### Running the built image with a host Ollama server
 
@@ -126,46 +108,16 @@ read it from the shell environment.
 
 The GPU image is built on `nvidia/cuda:12.4.0-runtime-ubuntu22.04` and includes the CUDA 12.4 runtime libraries, enabling GPU-accelerated inference when paired with a GPU-capable engine like vLLM or SGLang.
 
-```dockerfile
-FROM nvidia/cuda:12.4.0-runtime-ubuntu22.04 AS builder
-
-RUN apt-get update && \
-    apt-get install -y --no-install-recommends python3 python3-pip python3-venv && \
-    rm -rf /var/lib/apt/lists/*
-
-WORKDIR /app
-COPY pyproject.toml README.md ./
-COPY src/ src/
-
-RUN pip install --no-cache-dir uv && \
-    uv pip install --system ".[server]"
-
-FROM nvidia/cuda:12.4.0-runtime-ubuntu22.04
-
-RUN apt-get update && \
-    apt-get install -y --no-install-recommends python3 python3-pip && \
-    rm -rf /var/lib/apt/lists/*
-
-COPY --from=builder /usr/local /usr/local
-COPY --from=builder /app /app
-WORKDIR /app
-
-EXPOSE 8000
-
-ENTRYPOINT ["alp"]
-CMD ["serve", "--host", "0.0.0.0", "--port", "8000"]
-```
-
 Build the GPU image:
 
 ```bash
-docker build -f Dockerfile.gpu -t alp:gpu .
+docker build -f deploy/docker/Dockerfile.gpu -t alp:gpu .
 ```
 
 Run with GPU access (requires the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)):
 
 ```bash
-docker run -d --gpus all -p 8000:8000 alp:gpu
+docker run -d --gpus all -e ALP_API_KEY -p 127.0.0.1:8000:8000 alp:gpu
 ```
 
 !!! note "NVIDIA Container Toolkit required"
@@ -173,126 +125,67 @@ docker run -d --gpus all -p 8000:8000 alp:gpu
 
 ## Docker Compose Configuration
 
-The `docker-compose.yml` defines a complete deployment with the ALP API server and an Ollama backend:
-
-```yaml
-version: "3.9"
-
-services:
-  alp:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    ports:
-      - "8000:8000"
-    environment:
-      - ALP_ENGINE_DEFAULT=ollama
-      - ALP_OLLAMA_HOST=http://ollama:11434
-    depends_on:
-      - ollama
-    restart: unless-stopped
-
-  ollama:
-    image: ollama/ollama
-    ports:
-      - "11434:11434"
-    volumes:
-      - ollama-models:/root/.ollama
-    restart: unless-stopped
-
-volumes:
-  ollama-models:
-```
+[`deploy/docker/docker-compose.yml`](https://github.com/devsolux/alp/blob/main/deploy/docker/docker-compose.yml) defines a complete deployment with the ALP API server and an Ollama backend. To change it, add a `docker-compose.override.yml` next to it with only the keys you want to change; Compose merges the two files.
 
 ### Environment Variables
 
 The `alp` service is configured through environment variables:
 
-| Variable                      | Description                                             | Default                    |
-|-------------------------------|---------------------------------------------------------|----------------------------|
-| `ALP_ENGINE_DEFAULT`   | Inference engine backend to use                         | `ollama`                   |
-| `ALP_OLLAMA_HOST`      | URL of the Ollama server (uses Docker service name)     | `http://ollama:11434`      |
+| Variable      | Description                                         | Value in Compose                     |
+|---------------|-----------------------------------------------------|--------------------------------------|
+| `ALP_API_KEY` | API key that clients must send                      | Required; read from `.env`           |
+| `OLLAMA_HOST` | URL of the Ollama server (the Compose service name) | `http://ollama:11434`                |
+
+To choose another engine, pass `--engine` in the service's `command`, or set `[engine] default` in a mounted `config.toml`.
 
 ### Volumes
 
-The `ollama-models` named volume persists downloaded models across container restarts, so models do not need to be re-pulled after a `docker compose down` / `docker compose up` cycle.
+The `alp-data` named volume holds ALP's state (`/home/alp/.alp`): configuration, memory, conversations, traces and approvals. The `ollama-models` named volume persists downloaded models across container restarts, so models do not need to be re-pulled after a `docker compose down` / `docker compose up` cycle.
 
 ### Service Dependencies
 
-The `alp` service declares `depends_on: ollama`, ensuring the Ollama container starts before the API server. Both services use `restart: unless-stopped` to automatically recover from crashes.
+The `alp` service waits until Ollama's health check passes before it starts. Both services use `restart: unless-stopped` to automatically recover from crashes.
 
 ## Custom Configuration
 
 ### Mounting a Configuration File
 
-To use a custom `config.toml`, mount it into the container at the expected path (`~/.alp/config.toml`, which is `/root/.alp/config.toml` in the container):
+To use a custom `config.toml`, mount it at `/home/alp/.alp/config.toml` in `docker-compose.override.yml`:
 
 ```yaml
 services:
   alp:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    ports:
-      - "8000:8000"
     volumes:
-      - ./my-config.toml:/root/.alp/config.toml:ro
-    environment:
-      - ALP_ENGINE_DEFAULT=ollama
-      - ALP_OLLAMA_HOST=http://ollama:11434
-    depends_on:
-      - ollama
-    restart: unless-stopped
+      - ./my-config.toml:/home/alp/.alp/config.toml:ro
 ```
+
+The file must be readable by uid 10001. With a read-only mount, settings that you change in the web UI cannot be saved.
 
 ### Persisting Data
 
-To persist telemetry data, memory databases, and trace records across container restarts, mount the entire ALP data directory:
+Compose keeps all state in the `alp-data` volume, including across `docker compose down`. `docker compose down -v` deletes it.
 
-```yaml
-services:
-  alp:
-    # ... other config ...
-    volumes:
-      - alp-data:/root/.alp
+With plain `docker run`, mount a volume yourself:
 
-volumes:
-  ollama-models:
-  alp-data:
+```bash
+docker run -d -e ALP_API_KEY -p 127.0.0.1:8000:8000 \
+  -v alp-data:/home/alp/.alp alp:latest
 ```
 
-This preserves:
-
-- `telemetry.db` -- inference call telemetry records
-- `memory.db` -- the default SQLite memory backend
-- `traces.db` -- interaction trace records
-- `config.toml` -- user configuration
+A host directory works too, but it must be writable by uid 10001.
 
 ### Using the GPU Image with Compose
 
-To use the GPU Dockerfile in your Compose setup, change the `dockerfile` field and add GPU resource reservations:
+Add the override file for your GPU, from the repository root:
 
-```yaml
-services:
-  alp:
-    build:
-      context: .
-      dockerfile: Dockerfile.gpu
-    ports:
-      - "8000:8000"
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: all
-              capabilities: [gpu]
-    environment:
-      - ALP_ENGINE_DEFAULT=ollama
-      - ALP_OLLAMA_HOST=http://ollama:11434
-    depends_on:
-      - ollama
-    restart: unless-stopped
+```bash
+# NVIDIA
+docker compose -f deploy/docker/docker-compose.yml \
+  -f deploy/docker/docker-compose.gpu.nvidia.yml up -d
+
+# AMD (ROCm)
+docker compose -f deploy/docker/docker-compose.yml \
+  -f deploy/docker/docker-compose.gpu.rocm.yml up -d
 ```
 
 ## Health Check
@@ -322,7 +215,7 @@ services:
   alp:
     # ... other config ...
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
       interval: 30s
       timeout: 10s
       retries: 3

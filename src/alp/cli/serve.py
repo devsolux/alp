@@ -14,6 +14,7 @@ from alp.core.credentials import inject_credentials
 from alp.core.events import EventBus
 from alp.core.paths import get_config_dir
 from alp.engine import (
+    configured_sampling,
     discover_engines,
     discover_models,
     get_engine,
@@ -240,6 +241,21 @@ def serve(
     bind_host = host or config.server.host
     bind_port = port if port is not None else config.server.port
 
+    # A server that is already running owns this ALP directory. Stop here,
+    # before the steps below reset its agents, approvals and operator token.
+    from alp.cli.daemon_cmd import claim_server_state, clear_server_state
+
+    try:
+        claim_server_state(os.getpid(), bind_host, bind_port)
+    except RuntimeError as exc:
+        console.print(
+            f"[red bold]{exc}.[/red bold]\n\n"
+            "Stop it with [cyan]alp stop[/cyan], or set ALP_HOME to another "
+            "directory to run a second server."
+        )
+        sys.exit(1)
+    ctx.call_on_close(lambda: clear_server_state(os.getpid()))
+
     # Set up engine
     register_builtin_models()
     bus = EventBus(record_history=False)
@@ -275,12 +291,6 @@ def serve(
 
     engine_name, engine = resolved
 
-    # Apply security guardrails
-    from alp.security import setup_security
-
-    sec = setup_security(config, engine, bus)
-    engine = sec.engine
-
     # If cloud API keys are set, prepare a cloud engine. We build the
     # MultiEngine after local discovery so healthy local fallbacks such as
     # Ollama stay visible even when the configured preferred engine is MLX.
@@ -302,27 +312,6 @@ def serve(
         except Exception as exc:
             logger.debug("Cloud engine init failed: %s", exc)
 
-    # Wrap engine with InstrumentedEngine for telemetry recording
-    try:
-        from alp.telemetry.instrumented_engine import InstrumentedEngine
-
-        energy_mon = None
-        try:
-            from alp.telemetry.energy_monitor import create_energy_monitor
-
-            energy_mon = create_energy_monitor()
-            if energy_mon is not None:
-                console.print(
-                    f"  Energy: [cyan]{energy_mon.vendor().value}[/cyan] "
-                    f"({energy_mon.energy_method()})"
-                )
-        except Exception as exc:
-            logger.debug("Energy monitor creation failed: %s", exc)
-
-        engine = InstrumentedEngine(engine, bus, energy_monitor=energy_mon)
-    except Exception as exc:
-        logger.debug("Engine instrumentation failed: %s", exc)
-
     # Discover models
     all_engines = discover_engines(config)
     all_models = discover_models(all_engines)
@@ -343,6 +332,35 @@ def serve(
         engine_name = "multi"
         all_models[engine_name] = engine.list_models()
         merge_discovered_models(engine_name, all_models[engine_name])
+
+    # Guard and measure the composed engine, not its parts: every engine it
+    # routes to, now or after a cloud reload, is then scanned and recorded
+    # exactly once. Telemetry sits outside the guard, so traces only ever see
+    # the redacted text.
+    from alp.security import setup_security
+
+    sec = setup_security(config, engine, bus)
+    engine = sec.engine
+
+    try:
+        from alp.telemetry.instrumented_engine import InstrumentedEngine
+
+        energy_mon = None
+        try:
+            from alp.telemetry.energy_monitor import create_energy_monitor
+
+            energy_mon = create_energy_monitor()
+            if energy_mon is not None:
+                console.print(
+                    f"  Energy: [cyan]{energy_mon.vendor().value}[/cyan] "
+                    f"({energy_mon.energy_method()})"
+                )
+        except Exception as exc:
+            logger.debug("Energy monitor creation failed: %s", exc)
+
+        engine = InstrumentedEngine(engine, bus, energy_monitor=energy_mon)
+    except Exception as exc:
+        logger.debug("Engine instrumentation failed: %s", exc)
 
     # Resolve model
     configured_model = (
@@ -475,6 +493,7 @@ def serve(
                     )
 
                 agent = agent_cls(engine, model_name, **agent_kwargs)
+                agent._sampler_params = configured_sampling(config.intelligence)
                 from alp.security.runtime import wire_agent_security
 
                 wire_agent_security(

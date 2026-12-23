@@ -104,6 +104,7 @@ import type { ConnectRequest, ConnectorTool, SetupStep } from '@/types/connector
 import { listConnectors, connectSource, getConnectorTools, startServerOAuth } from '@/lib/connectors-api';
 import { Switch } from '@/components/settings/controls';
 import type { ToolApproval, ToolCallInfo } from '@/types';
+import { untrustedMarkdownComponents } from '@/components/Chat/MessageBubble';
 import { ToolCallCard } from '@/components/Chat/ToolCallCard';
 import { ApprovalCard } from '@/components/Chat/ApprovalCard';
 import type { ApprovalDecision } from '@/lib/approvals';
@@ -653,26 +654,16 @@ export async function runAgentLearning(agentId: string, t: Translate): Promise<b
 }
 
 /**
- * Re-creates the SendBlue bridge by binding the channel again with its saved
- * settings. Resolves to false, after a toast, when it failed.
+ * Re-creates the SendBlue bridge from the saved connection. The server never
+ * sends the secret key, and without one it connects the binding with this key
+ * ID and number again. Resolves to false, after a toast, when it failed.
  */
 export async function reconnectSendBlue(agentId: string, binding: ChannelBinding, t: Translate): Promise<boolean> {
-  try {
-    await unbindAgentChannel(agentId, binding.id);
-  } catch (err) {
-    reportFailure(t('Couldn’t reconnect iMessage / SMS'), err, t);
-    return false;
-  }
   try {
     await bindAgentChannel(agentId, 'sendblue', binding.config || {});
     return true;
   } catch (err) {
-    reportFailure(
-      t('Couldn’t reconnect iMessage / SMS'),
-      err,
-      t,
-      t('The old connection was removed. Choose Set Up and enter your SendBlue API key and secret again.'),
-    );
+    reportFailure(t('Couldn’t reconnect iMessage / SMS'), err, t);
     return false;
   }
 }
@@ -942,7 +933,7 @@ function LaunchWizard({
   const UNIVERSAL_DEFAULTS = {
     memoryExtraction: 'structured_json',
     observationCompression: 'summarize',
-    retrievalStrategy: 'sqlite',
+    retrievalStrategy: 'hybrid_with_self_eval',
     taskDecomposition: 'hierarchical',
     maxTurns: 25,
     temperature: 0.3,
@@ -1373,9 +1364,9 @@ function LaunchWizard({
                       <label htmlFor={ids.retrieval} className={FIELD_LABEL_SM}>{t('Retrieval Strategy')}</label>
                       <select id={ids.retrieval} aria-describedby={ids.retrievalHint} value={wizard.retrievalStrategy} onChange={(e) => setWizard((w) => ({ ...w, retrievalStrategy: e.target.value }))}
                         className={FIELD_SM}>
-                        <option value="sqlite">BM25 (SQLite FTS5)</option>
-                        <option value="hybrid">{t('Hybrid (BM25 + Semantic)')}</option>
-                        <option value="colbert">ColBERTv2</option>
+                        <option value="hybrid_with_self_eval">{t('Hybrid (BM25 + Semantic)')}</option>
+                        <option value="keyword">{t('Keyword search')}</option>
+                        <option value="semantic">{t('Semantic search')}</option>
                         <option value="none">{t('None')}</option>
                       </select>
                       <FieldHint id={ids.retrievalHint}>{t('How the agent searches your knowledge base.')}</FieldHint>
@@ -2298,7 +2289,7 @@ function InteractTab({ agentId, agentStatus, onRunStateChange }: { agentId: stri
               <div className="rounded-lg border border-line bg-canvas px-3 py-2 text-sm text-fg">
                 <div className="mb-1 text-xs text-fg-3">{t('Result')}</div>
                 <div className="prose max-w-none">
-                  <ReactMarkdown remarkPlugins={[remarkGfm]}>{stream.answer}</ReactMarkdown>
+                  <ReactMarkdown remarkPlugins={[remarkGfm]} components={untrustedMarkdownComponents}>{stream.answer}</ReactMarkdown>
                 </div>
               </div>
             )}
@@ -2332,7 +2323,7 @@ function InteractTab({ agentId, agentStatus, onRunStateChange }: { agentId: stri
               <div className="rounded-lg border border-line bg-canvas px-3 py-2 text-sm text-fg">
                 <div className="mb-1 text-xs text-fg-3">{t('Result')}</div>
                 <div className="prose max-w-none">
-                  <ReactMarkdown remarkPlugins={[remarkGfm]}>{findings}</ReactMarkdown>
+                  <ReactMarkdown remarkPlugins={[remarkGfm]} components={untrustedMarkdownComponents}>{findings}</ReactMarkdown>
                 </div>
               </div>
             ) : (
@@ -3077,7 +3068,6 @@ function SendBlueWizard({
     const reconnected = await reconnectSendBlue(agentId, binding, t);
     setReconnecting(false);
     if (reconnected) setHealthy(true);
-    // Refresh either way: a failed reconnect may already have removed the old binding.
     onDone();
   };
 
@@ -3140,10 +3130,10 @@ function SendBlueWizard({
     if (!testNumber.trim()) return;
     setError('');
     try {
-      const cfg = binding?.config || {};
+      // Without a secret key the server uses the saved one.
       await sendblueTest(
-        (cfg.api_key_id as string) || apiKey,
-        (cfg.api_secret_key as string) || apiSecret,
+        (binding?.config?.api_key_id as string) || apiKey,
+        apiSecret,
         activeNumber || selectedNumber,
         testNumber.trim(),
       );

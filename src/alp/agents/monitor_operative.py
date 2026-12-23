@@ -14,12 +14,15 @@ OperativeAgent pattern (session_store, memory_backend, operator_id).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
 from typing import Any
 
 from alp.agents._stubs import AgentContext, AgentResult, ToolUsingAgent
+from alp.agents._text_calls import find_action
+from alp.agents.operator_state import OperatorStateMixin
 from alp.agents.prompt_loader import (
     load_few_shot_exemplars,
     load_system_prompt_override,
@@ -82,7 +85,7 @@ hallucinations and is a failure mode.
 
 
 @AgentRegistry.register("monitor_operative")
-class MonitorOperativeAgent(ToolUsingAgent):
+class MonitorOperativeAgent(OperatorStateMixin, ToolUsingAgent):
     """Long-horizon agent with configurable memory, compression, retrieval,
     and decomposition strategies.
 
@@ -100,10 +103,17 @@ class MonitorOperativeAgent(ToolUsingAgent):
     """
 
     agent_id = "monitor_operative"
+    state_namespace = "monitor_operative"
     accepts_tools = True
     _default_temperature = 0.3
     _default_max_tokens = 4096
     _default_max_turns = 25
+    strategy_choices = {
+        "memory_extraction": VALID_MEMORY_EXTRACTION,
+        "observation_compression": VALID_OBSERVATION_COMPRESSION,
+        "retrieval_strategy": VALID_RETRIEVAL_STRATEGY,
+        "task_decomposition": VALID_TASK_DECOMPOSITION,
+    }
 
     def __init__(
         self,
@@ -303,7 +313,8 @@ class MonitorOperativeAgent(ToolUsingAgent):
                             content=f"Result: {observation_content}",
                         )
                     )
-                    self._extract_and_store(tc.name, tool_result.content)
+                    if tool_result.success:
+                        self._extract_and_store(tc.name, tool_result.content)
                     continue
 
                 # No tool calls at all -> check continuation, then final answer
@@ -339,19 +350,11 @@ class MonitorOperativeAgent(ToolUsingAgent):
                 tool_result = self._executor.execute(tc)
                 all_tool_results.append(tool_result)
 
-                # Track explicit state storage
-                if tc.name == "memory_store" and self._operator_id:
-                    try:
-                        args = json.loads(tc.arguments)
-                        state_key = f"monitor_operative:{self._operator_id}:state"
-                        if args.get("key", "") == state_key:
-                            state_stored_by_tool = True
-                    except (json.JSONDecodeError, TypeError) as exc:
-                        logger.debug(
-                            "Failed to parse tool call arguments"
-                            " for state tracking: %s",
-                            exc,
-                        )
+                # Keep a state the agent stored itself via memory_store
+                state = self._state_in_call(tc) if tool_result.success else None
+                if state:
+                    self._persist_state(state)
+                    state_stored_by_tool = True
 
                 # Compress observation if strategy requires it
                 observation_content = self._compress_observation(tool_result.content)
@@ -366,7 +369,8 @@ class MonitorOperativeAgent(ToolUsingAgent):
                 )
 
                 # Extract and store findings based on memory strategy
-                self._extract_and_store(tc.name, tool_result.content)
+                if tool_result.success:
+                    self._extract_and_store(tc.name, tool_result.content)
         else:
             # Max turns exceeded
             self._save_session(input, content)
@@ -408,15 +412,11 @@ class MonitorOperativeAgent(ToolUsingAgent):
         3. <tool_name query="..."> or <tool_name>...</tool_name> (inline XML)
         """
         # Format 1: Action / Action Input
-        action_match = re.search(r"Action:\s*(.+)", text, re.IGNORECASE)
-        input_match = re.search(
-            r"Action Input:\s*(.+?)(?=\n\n|\Z)", text, re.DOTALL | re.IGNORECASE
-        )
-        if action_match:
-            return (
-                action_match.group(1).strip(),
-                input_match.group(1).strip() if input_match else "{}",
+        if call := find_action(text):
+            input_match = re.search(
+                r"Action Input:\s*(.+?)(?=\n\n|\Z)", text, re.DOTALL | re.IGNORECASE
             )
+            return call[0], input_match.group(1).strip() if input_match else "{}"
 
         # Format 2: <tool_call>tool_name ... </tool_call>
         xml_match = re.search(
@@ -481,25 +481,6 @@ class MonitorOperativeAgent(ToolUsingAgent):
     # Message building
     # ------------------------------------------------------------------
 
-    def _build_operative_messages(
-        self,
-        input: str,
-        context: AgentContext | None,
-        *,
-        system_prompt: str | None = None,
-        session_messages: list[Message] | None = None,
-    ) -> list[Message]:
-        """Build message list with system prompt, session history, and input."""
-        messages: list[Message] = []
-        if system_prompt:
-            messages.append(Message(role=Role.SYSTEM, content=system_prompt))
-        if session_messages:
-            messages.extend(session_messages)
-        if context and context.conversation.messages:
-            messages.extend(context.conversation.messages)
-        messages.append(Message(role=Role.USER, content=input))
-        return messages
-
     def _build_tool_descriptions(self) -> str:
         """Build a text description of available tools for the system prompt."""
         if not self._tools:
@@ -553,9 +534,8 @@ class MonitorOperativeAgent(ToolUsingAgent):
         The extraction strategy depends on ``_memory_extraction``:
 
         - ``causality_graph``: Extract causal relationships via
-          :meth:`_extract_causality` and store as KG triples.
-        - ``scratchpad``: Append raw content to a scratchpad key in
-          memory.
+          :meth:`_extract_causality` and store one sentence for each.
+        - ``scratchpad``: Add the start of the raw content to memory.
         - ``structured_json``: Attempt to parse JSON from the content
           and store structured data.
         - ``none``: Do nothing.
@@ -575,13 +555,11 @@ class MonitorOperativeAgent(ToolUsingAgent):
     def _extract_causality(self, tool_name: str, content: str) -> None:
         """Extract causal relationships from tool output and store them.
 
-        Uses the LLM to identify cause-effect patterns, then stores
-        them via the memory backend.
+        Uses the LLM to identify cause-effect patterns, then stores each one
+        as a sentence that a later memory search can find.
         """
-        if not self._memory_backend or not content.strip():
-            return
         # Only attempt extraction for substantial outputs
-        if len(content) < 50:
+        if len(content.strip()) < 50:
             return
         try:
             extract_messages = [
@@ -597,158 +575,60 @@ class MonitorOperativeAgent(ToolUsingAgent):
                 Message(role=Role.USER, content=content[:4000]),
             ]
             result = self._generate(extract_messages)
-            raw = result.get("content", "")
-            # Try to parse JSON from the response
-            raw = raw.strip()
+            raw = self._strip_think_tags(result.get("content", ""))
             if raw.startswith("```"):
                 # Strip code fences
                 lines = raw.split("\n")
                 raw = "\n".join(lines[1:-1] if len(lines) > 2 else lines)
             relations = json.loads(raw)
-            if isinstance(relations, list):
-                operator_prefix = (
-                    f"monitor_operative:{self._operator_id}"
-                    if self._operator_id
-                    else "monitor_operative"
-                )
-                for rel in relations[:10]:  # Cap at 10 per extraction
-                    if isinstance(rel, dict) and "cause" in rel and "effect" in rel:
-                        key = f"{operator_prefix}:causality:{rel['cause'][:50]}"
-                        value = json.dumps(rel)
-                        try:
-                            self._memory_backend.store(key, value)
-                        except Exception as exc:
-                            logger.debug(
-                                "Failed to store causality relation in memory: %s",
-                                exc,
-                            )
-        except (json.JSONDecodeError, Exception):
-            logger.debug(
-                "Causality extraction failed for tool %s output",
-                tool_name,
+        except Exception as exc:
+            logger.warning(
+                "Causality extraction failed for tool %s output: %s", tool_name, exc
             )
+            return
+        if not isinstance(relations, list):
+            return
+        for rel in relations[:10]:  # Cap at 10 per extraction
+            if isinstance(rel, dict) and rel.get("cause") and rel.get("effect"):
+                self._store_finding(
+                    "causality",
+                    tool_name,
+                    f"{rel['cause']} causes {rel['effect']}",
+                    {"confidence": rel.get("confidence")},
+                )
 
     def _store_scratchpad(self, tool_name: str, content: str) -> None:
-        """Append content to a scratchpad entry in memory."""
-        if not self._memory_backend:
-            return
-        operator_prefix = (
-            f"monitor_operative:{self._operator_id}"
-            if self._operator_id
-            else "monitor_operative"
-        )
-        key = f"{operator_prefix}:scratchpad:{tool_name}"
-        # Truncate long content
-        snippet = content[:1000] if len(content) > 1000 else content
-        try:
-            self._memory_backend.store(key, snippet)
-        except Exception:
-            logger.debug("Could not store scratchpad for tool %s", tool_name)
+        """Add the start of the content to the scratchpad in memory."""
+        self._store_finding("scratchpad", tool_name, content[:1000])
 
     def _store_structured(self, tool_name: str, content: str) -> None:
-        """Try to parse JSON from tool output and store structured data."""
-        if not self._memory_backend:
-            return
-        operator_prefix = (
-            f"monitor_operative:{self._operator_id}"
-            if self._operator_id
-            else "monitor_operative"
-        )
+        """Store JSON tool output as it is, and the start of any other text."""
         try:
-            data = json.loads(content)
-            key = f"{operator_prefix}:structured:{tool_name}"
-            self._memory_backend.store(key, json.dumps(data))
+            text = json.dumps(json.loads(content), ensure_ascii=False)
         except (json.JSONDecodeError, TypeError):
-            # Not JSON -- store as plain text truncated
-            key = f"{operator_prefix}:structured:{tool_name}"
-            try:
-                self._memory_backend.store(key, content[:1000])
-            except Exception as exc:
-                logger.debug(
-                    "Failed to store structured data for tool %s: %s",
-                    tool_name,
-                    exc,
-                )
+            text = content[:1000]
+        self._store_finding("structured", tool_name, text)
 
-    # ------------------------------------------------------------------
-    # State persistence (OperativeAgent pattern)
-    # ------------------------------------------------------------------
-
-    def _recall_state(self) -> str:
-        """Retrieve previous state from memory backend."""
-        if not self._memory_backend or not self._operator_id:
-            return ""
-        state_key = f"monitor_operative:{self._operator_id}:state"
-        try:
-            result = self._memory_backend.retrieve(state_key)
-            if result:
-                return result if isinstance(result, str) else str(result)
-        except Exception:
-            logger.debug(
-                "No previous state for monitor_operative %s",
-                self._operator_id,
-            )
-        return ""
-
-    def _load_session(self) -> list[Message]:
-        """Load recent session history for this operator."""
-        if not self._session_store or not self._operator_id:
-            return []
-        session_id = f"monitor_operative:{self._operator_id}"
-        try:
-            session = self._session_store.get_or_create(session_id)
-            if hasattr(session, "messages") and session.messages:
-                recent = session.messages[-10:]
-                return [
-                    Message(
-                        role=Role(m.get("role", "user")),
-                        content=m.get("content", ""),
-                    )
-                    for m in recent
-                    if isinstance(m, dict)
-                ]
-        except Exception:
-            logger.debug(
-                "Could not load session for monitor_operative %s",
-                self._operator_id,
-            )
-        return []
-
-    def _save_session(self, input_text: str, response: str) -> None:
-        """Save the tick's prompt and response to the session store."""
-        if not self._session_store or not self._operator_id:
+    def _store_finding(
+        self,
+        kind: str,
+        tool_name: str,
+        text: str,
+        metadata: dict[str, Any] | None = None,
+    ) -> None:
+        """Store *text* in memory; the same finding again replaces itself."""
+        if not text.strip():
             return
-        session_id = f"monitor_operative:{self._operator_id}"
+        owner = self._operator_name if self._operator_id else self.state_namespace
+        digest = hashlib.sha256(text.encode()).hexdigest()[:12]
         try:
-            self._session_store.save_message(
-                session_id,
-                {"role": "user", "content": input_text},
+            self._replace_document(
+                f"{owner}:{kind}:{tool_name}:{digest}",
+                text,
+                {"kind": kind, "tool": tool_name, **(metadata or {})},
             )
-            self._session_store.save_message(
-                session_id,
-                {"role": "assistant", "content": response},
-            )
-        except Exception:
-            logger.debug(
-                "Could not save session for monitor_operative %s",
-                self._operator_id,
-            )
-
-    def _auto_persist_state(self, content: str) -> None:
-        """Auto-persist a state summary if agent didn't store explicitly."""
-        if not self._memory_backend or not self._operator_id:
-            return
-        if not content or not content.strip():
-            return
-        state_key = f"monitor_operative:{self._operator_id}:state"
-        try:
-            summary = content[:1000]
-            self._memory_backend.store(state_key, summary)
-        except Exception:
-            logger.debug(
-                "Could not auto-persist state for monitor_operative %s",
-                self._operator_id,
-            )
+        except Exception as exc:
+            logger.warning("Could not store a %s finding in memory: %s", kind, exc)
 
 
 __all__ = ["MonitorOperativeAgent", "MONITOR_OPERATIVE_SYSTEM_PROMPT"]

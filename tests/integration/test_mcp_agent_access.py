@@ -188,6 +188,7 @@ def test_scheduled_tick_and_channel_message(env):
     scheduler.register_agent(env.b["id"])
     time.sleep(0.01)
     scheduler._check_due_agents()
+    assert scheduler.wait_stopped()
 
     assert env.call_log() == ["beta:echo"]
     pending = [

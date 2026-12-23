@@ -10,7 +10,7 @@ import pytest
 import alp.security.scanner as scanner_module
 from alp.core.config import ALPConfig, CapabilitiesConfig, SecurityConfig
 from alp.core.events import EventBus
-from alp.security import SecurityContext, setup_security
+from alp.security import SecurityContext, guard_engine, setup_security
 
 
 def _make_mock_engine() -> MagicMock:
@@ -205,3 +205,23 @@ def test_empty_explicit_policy_grants_no_baseline_privileges(tmp_path):
             assert not security.capability_policy.check("arbitrary-agent", capability)
     finally:
         security.audit_logger.close()
+
+
+def test_guard_engine_never_wraps_twice() -> None:
+    from alp.telemetry.instrumented_engine import InstrumentedEngine
+
+    config = _make_config()
+    guarded = guard_engine(config, _make_mock_engine())
+    instrumented = InstrumentedEngine(guarded, EventBus())
+
+    assert guard_engine(config, guarded) is guarded
+    assert guard_engine(config, instrumented) is instrumented
+
+
+def test_guard_engine_leaves_the_engine_alone_when_scanning_is_off() -> None:
+    engine = _make_mock_engine()
+    no_scanners = _make_config()
+    no_scanners.security.secret_scanner = no_scanners.security.pii_scanner = False
+
+    assert guard_engine(_make_config(enabled=False), engine) is engine
+    assert guard_engine(no_scanners, engine) is engine

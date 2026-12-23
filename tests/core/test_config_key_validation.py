@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from types import NoneType, UnionType
 from typing import get_args, get_origin
 
 import pytest
@@ -99,7 +100,12 @@ class TestValidateConfigKey:
                     pending.append((key, hints[fld.name]))
                     continue
                 assert not isinstance(resolved, str), key
-                assert resolved == hints[fld.name], key
+                # A setting that can be unset resolves to the type of its value.
+                expected = hints[fld.name]
+                if get_origin(expected) is UnionType:
+                    (expected,) = set(get_args(expected)) - {NoneType}
+                assert resolved == expected, key
                 checked += 1
 
         assert checked > 100
+        assert validate_config_key("intelligence.top_p") is float

@@ -126,15 +126,11 @@ backend = MemoryRegistry.create(
 
 **Registry key:** `bm25`
 
-Classic probabilistic ranking using the BM25 Okapi algorithm. In-memory implementation using the `rank_bm25` library.
+Classic probabilistic ranking using the BM25 Okapi algorithm. It keeps its index in memory and needs no extra package.
 
 - **Scoring:** BM25 Okapi term-frequency scoring
 - **Persistence:** In-memory only
-- **Dependencies:** `rank-bm25`
-
-```bash
-uv sync --extra memory-bm25
-```
+- **Dependencies:** None
 
 ```python
 backend = MemoryRegistry.create("bm25")
@@ -194,7 +190,7 @@ The hybrid backend over-fetches (3x `top_k`) from each sub-backend before applyi
 | SQLite/FTS5 | Keyword (BM25)    | Yes         | None                 | Good     | Fast     |
 | FAISS       | Dense (cosine)    | No          | faiss, transformers  | Better   | Fast     |
 | ColBERTv2   | Late interaction  | No          | colbert-ai, torch    | Best     | Slower   |
-| BM25        | Keyword (Okapi)   | No          | rank-bm25            | Good     | Fast     |
+| BM25        | Keyword (Okapi)   | No          | None                 | Good     | Fast     |
 | Hybrid      | Fusion (RRF)      | Mixed       | Sub-backend deps     | Better   | Medium   |
 
 ---

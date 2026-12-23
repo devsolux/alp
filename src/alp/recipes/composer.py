@@ -133,7 +133,7 @@ def recipe_to_operator(recipe: Recipe) -> OperatorManifest:
         system_prompt=prompt,
         system_prompt_path=prompt_path,
         max_turns=recipe.max_turns or 20,
-        temperature=recipe.temperature or 0.3,
+        temperature=0.3 if recipe.temperature is None else recipe.temperature,
         schedule_type=recipe.schedule_type,
         schedule_value=recipe.schedule_value or "300",
         required_capabilities=list(recipe.required_capabilities),

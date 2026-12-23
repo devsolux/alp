@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 pydantic = pytest.importorskip("pydantic")
+from pydantic import ValidationError  # noqa: E402
 
 from alp.server.models import (  # noqa: E402
     ChatCompletionChunk,
@@ -111,3 +112,17 @@ class TestChatMessage:
     def test_with_tool_call_id(self):
         msg = ChatMessage(role="tool", content="result", tool_call_id="abc")
         assert msg.tool_call_id == "abc"
+
+
+class TestNullContent:
+    """OpenAI clients send ``content: null`` with an assistant's tool calls."""
+
+    def test_an_assistant_message_may_omit_its_text(self):
+        call = {"id": "1", "type": "function", "function": {"name": "f"}}
+        message = ChatMessage(role="assistant", content=None, tool_calls=[call])
+        assert message.content is None
+
+    @pytest.mark.parametrize("role", ["user", "system", "tool"])
+    def test_other_roles_need_text(self, role):
+        with pytest.raises(ValidationError, match="content must be a string"):
+            ChatMessage(role=role, content=None)

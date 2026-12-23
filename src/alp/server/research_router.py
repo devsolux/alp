@@ -38,10 +38,15 @@ from alp.agents.research_loop import (
 )
 from alp.connectors.hybrid_search import HybridSearch
 from alp.connectors.store import KnowledgeStore
-from alp.core.config import DEFAULT_CONFIG_DIR, ALPConfig, load_config
+from alp.core.config import ALPConfig, load_config
+from alp.core.events import EventBus
 from alp.core.types import TelemetryRecord
 from alp.engine._base import InferenceEngine
 from alp.engine._discovery import get_engine
+from alp.security import guard_engine
+from alp.server.routes import engine_layers
+from alp.server.storage_paths import telemetry_db_path
+from alp.telemetry.instrumented_engine import InstrumentedEngine
 from alp.telemetry.store import TelemetryStore
 from alp.tools.storage.embeddings import available_embedder
 
@@ -141,6 +146,7 @@ def _build_planner_engine(
 
 
 def _record_research_telemetry(
+    config: ALPConfig,
     *,
     engine_key: str,
     model: str,
@@ -159,12 +165,14 @@ def _record_research_telemetry(
     rolls research into the same numbers — Power (W) and Energy (kJ) stop
     reading 0.0 after a research-only session.
 
+    Nothing is written while ``[telemetry] enabled`` is off.
+
     Failures are swallowed — telemetry persistence is best-effort and must
     never break the user-visible SSE stream.
     """
-    if not usage:
+    if not usage or not config.telemetry.enabled:
         return
-    db_path = DEFAULT_CONFIG_DIR / "telemetry.db"
+    db_path = telemetry_db_path(config)
     try:
         store = TelemetryStore(db_path)
     except Exception as exc:  # noqa: BLE001
@@ -384,6 +392,7 @@ async def _stream_research(
     active_engine_key: str = "",
     active_model: str = "",
     request_model: str = "",
+    bus: EventBus | None = None,
 ) -> AsyncGenerator[str]:
     """Drive ResearchAgent on a worker thread; yield SSE frames as they land.
 
@@ -410,6 +419,14 @@ async def _stream_research(
             active_engine_key=active_engine_key,
             active_model=active_model,
             request_model=request_model,
+        )
+        # The server's own engine is guarded; a dedicated planner engine from
+        # [deep_research] is not yet.
+        engine = guard_engine(config, engine, bus)
+        # An instrumented engine records each planner call itself, so the
+        # run's totals would count the same tokens again.
+        records_own_calls = any(
+            isinstance(layer, InstrumentedEngine) for layer in engine_layers(engine)
         )
 
         # Each request gets its own thin set of connectors. Constructing them
@@ -467,16 +484,18 @@ async def _stream_research(
             # Persist token usage *and* GPU energy/power so /v1/telemetry/energy
             # rolls research into the same Power/Energy numbers as chat —
             # this is what the launch-video System panel reads.
-            _record_research_telemetry(
-                engine_key=engine_key,
-                model=model,
-                usage=usage_dict,
-                latency_seconds=time.time() - t0,
-                energy_joules=totals["energy_j"],
-                mean_power_watts=totals["mean_power_w"],
-                peak_power_watts=totals["peak_power_w"],
-                energy_method="polling" if sampler.available else "",
-            )
+            if not records_own_calls:
+                _record_research_telemetry(
+                    config,
+                    engine_key=engine_key,
+                    model=model,
+                    usage=usage_dict,
+                    latency_seconds=time.time() - t0,
+                    energy_joules=totals["energy_j"],
+                    mean_power_watts=totals["mean_power_w"],
+                    peak_power_watts=totals["peak_power_w"],
+                    energy_method="polling" if sampler.available else "",
+                )
             # Forward the aggregated token usage so the consumer can attach it
             # to the terminal `done` frame. Internal event type — never sent to
             # the client directly.
@@ -588,6 +607,7 @@ async def research(req: ResearchRequest, request: Request) -> StreamingResponse:
             active_engine_key=active_engine_key,
             active_model=active_model,
             request_model=req.model or "",
+            bus=getattr(request.app.state, "bus", None),
         ),
         media_type="text/event-stream",
         headers={

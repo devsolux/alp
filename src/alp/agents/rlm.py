@@ -365,6 +365,7 @@ class RLMAgent(ToolUsingAgent):
             model=self._sub_model,
             temperature=self._sub_temperature,
             max_tokens=self._sub_max_tokens,
+            **self._sampler_params,
         )
 
         # Single-turn tool resolution
@@ -401,6 +402,7 @@ class RLMAgent(ToolUsingAgent):
                 model=self._sub_model,
                 temperature=self._sub_temperature,
                 max_tokens=self._sub_max_tokens,
+                **self._sampler_params,
             )
             return followup.get("content", "")
 

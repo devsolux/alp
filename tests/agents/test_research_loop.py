@@ -11,6 +11,7 @@ from collections.abc import Sequence
 from typing import Any
 from unittest.mock import MagicMock
 
+import httpx
 import pytest
 
 from alp.agents.research_loop import (
@@ -23,6 +24,7 @@ from alp.agents.research_loop import (
     shape_results_for_model,
 )
 from alp.connectors.hybrid_search import SearchHit
+from alp.engine.cloud import CloudEngine
 
 
 class _MockEngine:
@@ -45,7 +47,6 @@ class _MockEngine:
         model: str,
         temperature: float = 0.0,
         max_tokens: int = 1024,
-        num_ctx: int = 8192,
         tools: list[dict[str, Any]] | None = None,
         **kwargs: Any,
     ) -> dict[str, Any]:
@@ -611,3 +612,73 @@ def test_final_answer_event_carries_renumbered_sources(
     # Two cited sources, in the order they appeared in the synthesis.
     assert [s["ref"] for s in final["sources"]] == [1, 2]
     assert [s["title"] for s in final["sources"]] == ["B", "A"]
+
+
+@pytest.mark.parametrize(
+    ("arguments", "expected"),
+    [
+        ('["a"]', {"query": "", "limit": 20}),
+        ('"a"', {"query": "", "limit": 20}),
+        ("not json", {"query": "", "limit": 20}),
+        (["a"], {"query": "", "limit": 20}),
+        ({"query": "a"}, {"query": "a", "limit": 20}),
+        ('{"query": "a", "limit": "ten"}', {"query": "a", "limit": 20}),
+        ('{"query": "a", "limit": [5]}', {"query": "a", "limit": 20}),
+        ('{"query": "a", "limit": Infinity}', {"query": "a", "limit": 20}),
+        ('{"query": "a", "limit": "5"}', {"query": "a", "limit": 5}),
+        ('{"query": "a", "person": {"name": "x"}}', {"query": "a", "limit": 20}),
+        ('{"query": "a", "sources": {"gmail": 1}}', {"query": "a", "limit": 20}),
+    ],
+)
+def test_odd_search_arguments_do_not_end_the_run(
+    stub_search: MagicMock, arguments: Any, expected: dict[str, Any]
+) -> None:
+    """The model writes the arguments, so any JSON value can arrive."""
+    call = _search_call("call-1")
+    call["tool_calls"][0]["arguments"] = arguments
+    engine = _MockEngine(responses=[call, _text_response("done")])
+
+    result = ResearchAgent(engine, stub_search, model="mock").run("question")
+
+    assert result.answer == "done"
+    query, options = (
+        stub_search.search.call_args.args[0],
+        stub_search.search.call_args.kwargs,
+    )
+    assert {"query": query, "limit": options["limit"]} == expected
+    assert options["person"] is None
+    assert options["sources"] is None
+    # The next request repeats the call, with arguments the engine can parse.
+    sent = engine.calls[1]["messages"][-2].tool_calls[0].arguments
+    assert isinstance(json.loads(sent), dict)
+
+
+def test_runs_on_the_openai_client(stub_search: MagicMock) -> None:
+    """The OpenAI SDK raises a TypeError for an argument it does not know."""
+    openai = pytest.importorskip("openai")
+    bodies: list[dict[str, Any]] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        message = {"role": "assistant", "content": "Nothing found."}
+        choice = {"index": 0, "finish_reason": "stop", "message": message}
+        return httpx.Response(
+            200,
+            json={
+                "id": "c1",
+                "object": "chat.completion",
+                "created": 0,
+                "model": "gpt-6.2-sol",
+                "choices": [choice],
+            },
+        )
+
+    engine = CloudEngine()
+    engine._openai_client = openai.OpenAI(
+        api_key="test",
+        http_client=httpx.Client(transport=httpx.MockTransport(answer)),
+    )
+    agent = ResearchAgent(engine, stub_search, model="gpt-6.2-sol")
+
+    assert agent.run("anything new?").answer == "Nothing found."
+    assert "num_ctx" not in bodies[0]

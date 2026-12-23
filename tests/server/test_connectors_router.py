@@ -41,6 +41,7 @@ def app():
 
     from alp.server import connectors_router
     from alp.server.connectors_router import create_connectors_router
+    from alp.server.operator import OPERATOR_HEADER, OperatorAuthority
 
     # The router keeps connector instances for the life of the process; start
     # each test without one an earlier test connected (an Obsidian vault set
@@ -53,7 +54,13 @@ def app():
     # a second ``prefix="/v1"`` here would produce ``/v1/v1/connectors``
     # and every request would 404.
     _app.include_router(router)
-    return TestClient(_app)
+    # Choosing a folder and connecting a private local source need the
+    # operator; the client is signed in as one.
+    bootstrap = "c" * 40
+    authority = OperatorAuthority(bootstrap=bootstrap, local=True)
+    _app.state.operator_authority = authority
+    session, _ = authority.exchange(bootstrap)
+    return TestClient(_app, headers={OPERATOR_HEADER: session})
 
 
 def test_list_connectors(app):
@@ -245,11 +252,15 @@ def test_disconnect_purges_previously_ingested_content(app) -> None:
         )
 
 
-def test_disconnect_cancels_inflight_sync_before_purge(app) -> None:
+def test_disconnect_cancels_inflight_sync_before_purge(app, monkeypatch) -> None:
     from alp.connectors._stubs import BaseConnector, Document, SyncStatus
     from alp.connectors.store import KnowledgeStore
+    from alp.server import connectors_router
     from alp.server.connectors_router import _instances
 
+    # The events below decide the order; the timeouts only end a broken run, so
+    # they are long enough for a busy machine.
+    monkeypatch.setattr(connectors_router, "_SYNC_STOP_TIMEOUT_SECONDS", 60)
     started = threading.Event()
     released = threading.Event()
     disconnect_called = threading.Event()
@@ -263,7 +274,7 @@ def test_disconnect_cancels_inflight_sync_before_purge(app) -> None:
 
         def sync(self, **kwargs):
             started.set()
-            released.wait(timeout=2)
+            released.wait(timeout=60)
             yield Document(
                 doc_id="obsidian:late-write",
                 source="obsidian",
@@ -286,10 +297,10 @@ def test_disconnect_cancels_inflight_sync_before_purge(app) -> None:
     disconnect_thread = threading.Thread(target=disconnect_request)
     try:
         assert app.post("/v1/connectors/obsidian/sync").status_code == 200
-        assert started.wait(timeout=2)
+        assert started.wait(timeout=30)
         disconnect_thread.start()
 
-        deadline = time.monotonic() + 2
+        deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
             if app.get("/v1/connectors/obsidian/sync").json()["state"] == "stopping":
                 break
@@ -300,7 +311,7 @@ def test_disconnect_cancels_inflight_sync_before_purge(app) -> None:
         # Credentials remain intact until the old writer has stopped.
         assert not disconnect_called.is_set()
         released.set()
-        disconnect_thread.join(timeout=3)
+        disconnect_thread.join(timeout=30)
         assert not disconnect_thread.is_alive()
         assert responses[0].status_code == 200
         assert disconnect_called.is_set()
@@ -1521,6 +1532,465 @@ def test_connect_whatsapp_reports_a_folder_without_exports(
         assert "No WhatsApp chat exports" in response.json()["detail"]
     finally:
         _instances.pop("whatsapp", None)
+
+
+@pytest.fixture
+def folder_connector(app, monkeypatch):
+    """The Obsidian or WhatsApp connector as a fresh, disconnected install."""
+    from alp.server.connectors_router import _ensure_connectors_registered, _instances
+
+    monkeypatch.delenv("ALP_WORKSPACE", raising=False)
+    _ensure_connectors_registered()
+
+    def reset() -> None:
+        for connector_id in ("obsidian", "whatsapp"):
+            response = app.post(f"/v1/connectors/{connector_id}/disconnect")
+            assert response.status_code == 200, response.text
+            _instances.pop(connector_id, None)
+
+    reset()
+    yield app
+    reset()
+
+
+def _connect_and_sync(app, connector_id: str, payload: dict) -> dict:
+    """Connect and wait for the sync that starts; returns the sync status."""
+    response = app.post(f"/v1/connectors/{connector_id}/connect", json=payload)
+    assert response.status_code == 200, response.text
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        status = app.get(f"/v1/connectors/{connector_id}/sync").json()
+        if status["state"] != "syncing":
+            assert status["error"] is None
+            return status
+        time.sleep(0.01)
+    pytest.fail("the sync did not finish")
+
+
+def _doc_ids(source: str) -> set[str]:
+    from alp.connectors.store import KnowledgeStore
+
+    with KnowledgeStore() as store:
+        rows = store._conn.execute(
+            "SELECT doc_id FROM knowledge_chunks WHERE source = ?", (source,)
+        ).fetchall()
+    return {row[0] for row in rows}
+
+
+# -- Who may choose a folder ------------------------------------------------
+
+
+@pytest.mark.parametrize("connector_id", ["obsidian", "whatsapp"])
+@pytest.mark.parametrize("exists", [True, False])
+def test_an_api_key_alone_cannot_choose_a_folder(
+    folder_connector, tmp_path: Path, connector_id: str, exists: bool
+) -> None:
+    """Regression: any API client could connect any folder of the server and
+    read its files back through chat. The answer must not even say whether
+    the folder exists."""
+    from fastapi.testclient import TestClient
+
+    folder = _filesystem_source(connector_id, tmp_path)
+    client = TestClient(folder_connector.app)  # no operator session
+    path = folder if exists else tmp_path / "missing"
+
+    response = client.post(
+        f"/v1/connectors/{connector_id}/connect", json={"path": str(path)}
+    )
+
+    assert response.status_code == 401
+    assert "operator session" in response.json()["detail"]
+    detail = client.get(f"/v1/connectors/{connector_id}").json()
+    assert detail["connected"] is False
+    assert _doc_ids(connector_id) == set()
+
+
+def test_a_server_without_operator_sessions_refuses_folders(
+    folder_connector, tmp_path: Path
+) -> None:
+    from alp.server.operator import OperatorAuthority
+
+    state = folder_connector.app.state
+    state.operator_authority = OperatorAuthority(bootstrap=None, local=False)
+
+    response = folder_connector.post(
+        "/v1/connectors/obsidian/connect", json={"path": str(tmp_path)}
+    )
+
+    assert response.status_code == 403
+    assert "not available on this server" in response.json()["detail"]
+
+
+def test_workspace_roots_admit_folders_inside_and_refuse_outside(
+    folder_connector, tmp_path: Path, monkeypatch
+) -> None:
+    from fastapi.testclient import TestClient
+
+    work = tmp_path / "work"
+    vault = work / "vault"
+    vault.mkdir(parents=True)
+    (vault / "in.md").write_text("inside")
+    outside = tmp_path / "work-private"  # shares the root's name as a prefix
+    outside.mkdir()
+    (work / "link").symlink_to(outside)
+    monkeypatch.setenv("ALP_WORKSPACE", os.pathsep.join(["", str(work)]))
+    client = TestClient(folder_connector.app)
+
+    for refused in (outside, work / "link", work / ".." / outside.name):
+        response = client.post(
+            "/v1/connectors/obsidian/connect", json={"path": str(refused)}
+        )
+        assert response.status_code == 403, refused
+    _connect_and_sync(client, "obsidian", {"path": str(vault)})
+
+    assert _doc_ids("obsidian") == {"obsidian:in.md"}
+
+
+@pytest.mark.parametrize("connector_id", ["obsidian", "whatsapp"])
+def test_alp_data_directory_is_refused_even_for_the_operator(
+    folder_connector, tmp_path: Path, monkeypatch, connector_id: str
+) -> None:
+    home = tmp_path / "alp-home"
+    (home / "connectors").mkdir(parents=True)
+    (home / "notes.txt").write_text("1/15/24, 10:30 AM - Alice: secret\n")
+    (tmp_path / "link").symlink_to(home)
+    monkeypatch.setenv("ALP_HOME", str(home))
+    paths = [home, home / "connectors", tmp_path / "link"]
+    if (tmp_path / "ALP-HOME").exists():  # a case-insensitive disk
+        paths.append(tmp_path / "ALP-HOME")
+
+    for path in paths:
+        response = folder_connector.post(
+            f"/v1/connectors/{connector_id}/connect", json={"path": str(path)}
+        )
+        assert response.status_code == 403, path
+        assert "own data directory" in response.json()["detail"]
+
+
+# -- Who may connect a source without a credential ---------------------------
+
+
+def test_only_public_local_connectors_are_open_to_every_client(app) -> None:
+    """A new ``local`` connector needs the operator until it says otherwise."""
+    from alp.core.registry import ConnectorRegistry
+    from alp.server.connectors_router import _ensure_connectors_registered
+
+    _ensure_connectors_registered()
+    local = {
+        key: connector
+        for key in ConnectorRegistry.keys()
+        if getattr(connector := ConnectorRegistry.get(key), "auth_type", "") == "local"
+        and connector.__module__.startswith("alp.connectors.")
+    }
+
+    assert {k for k, c in local.items() if c.public_source} == {
+        "hackernews",
+        "news_rss",
+    }
+    assert {"imessage", "apple_mail", "apple_notes", "icloud_drive"} <= set(local)
+
+
+@pytest.mark.parametrize("connector_id", ["imessage", "apple_notes", "icloud_drive"])
+def test_an_api_key_alone_cannot_connect_a_private_local_source(
+    app, connector_id: str, monkeypatch, tmp_path: Path
+) -> None:
+    """Regression: any API client could connect iMessage and read the messages
+    back through chat and search."""
+    from fastapi.testclient import TestClient
+
+    from alp.connectors import _local_access
+    from alp.server.connectors_router import _ensure_connectors_registered
+
+    monkeypatch.setenv("ALP_HOME", str(tmp_path))
+    # A workspace root admits folders, not the apps of this computer.
+    monkeypatch.setenv("ALP_WORKSPACE", str(tmp_path))
+    connected: list[str] = []
+    monkeypatch.setattr(
+        _local_access, "connect_local", lambda cid, _instance: connected.append(cid)
+    )
+    _ensure_connectors_registered()
+    url = f"/v1/connectors/{connector_id}/connect"
+
+    refused = TestClient(app.app).post(url, json={})
+
+    assert refused.status_code == 401
+    assert "operator session" in refused.json()["detail"]
+    assert connected == []
+
+    assert app.post(url, json={}).status_code == 200
+    assert connected == [connector_id]
+
+
+def test_any_client_may_connect_hacker_news(app, monkeypatch) -> None:
+    from fastapi.testclient import TestClient
+
+    from alp.connectors import _local_access
+    from alp.server.connectors_router import _ensure_connectors_registered
+
+    connected: list[str] = []
+    monkeypatch.setattr(
+        _local_access, "connect_local", lambda cid, _instance: connected.append(cid)
+    )
+    _ensure_connectors_registered()
+
+    response = TestClient(app.app).post("/v1/connectors/hackernews/connect", json={})
+
+    assert response.status_code == 200
+    assert connected == ["hackernews"]
+
+
+# -- Pointing a connected source elsewhere ----------------------------------
+
+
+def test_changing_the_folder_replaces_the_index(
+    folder_connector, tmp_path: Path
+) -> None:
+    """Regression: the new vault was synced from the old vault's watermark, so
+    notes older than the last sync were never indexed, and the old vault's
+    notes stayed searchable."""
+    old, new = tmp_path / "old", tmp_path / "new"
+    old.mkdir()
+    new.mkdir()
+    (old / "a.md").write_text("from the old vault")
+    (new / "b.md").write_text("from the new vault")
+    os.utime(new / "b.md", (1_600_000_000, 1_600_000_000))
+    _connect_and_sync(folder_connector, "obsidian", {"path": str(old)})
+    assert _doc_ids("obsidian") == {"obsidian:a.md"}
+
+    status = _connect_and_sync(folder_connector, "obsidian", {"path": str(new)})
+
+    assert _doc_ids("obsidian") == {"obsidian:b.md"}
+    assert status["items_synced"] == 1
+
+
+def test_connecting_the_same_folder_again_purges_nothing(
+    folder_connector, tmp_path: Path
+) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    (vault / "a.md").write_text("kept")
+    link = tmp_path / "link"
+    link.symlink_to(vault)
+    _connect_and_sync(folder_connector, "obsidian", {"path": str(vault)})
+
+    with patch("alp.connectors.purge.purge_connector_data") as purge:
+        _connect_and_sync(folder_connector, "obsidian", {"path": f" {vault}/ "})
+        _connect_and_sync(folder_connector, "obsidian", {"path": str(link)})
+
+    purge.assert_not_called()
+    assert _doc_ids("obsidian") == {"obsidian:a.md"}
+
+
+def test_a_refused_new_folder_keeps_the_old_index(
+    folder_connector, tmp_path: Path
+) -> None:
+    exports = _filesystem_source("whatsapp", tmp_path)
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    _connect_and_sync(folder_connector, "whatsapp", {"path": str(exports)})
+    indexed = _doc_ids("whatsapp")
+    assert indexed
+
+    for path in (empty, tmp_path / "missing"):
+        response = folder_connector.post(
+            "/v1/connectors/whatsapp/connect", json={"path": str(path)}
+        )
+        assert response.status_code == 400
+
+    assert _doc_ids("whatsapp") == indexed
+    assert folder_connector.get("/v1/connectors/whatsapp").json()["connected"] is True
+
+
+def test_changing_the_folder_reports_a_failed_cleanup(
+    folder_connector, tmp_path: Path
+) -> None:
+    old, new = tmp_path / "old", tmp_path / "new"
+    old.mkdir()
+    new.mkdir()
+    _connect_and_sync(folder_connector, "obsidian", {"path": str(old)})
+
+    with patch(
+        "alp.connectors.purge.purge_connector_data",
+        side_effect=RuntimeError("disk is read-only"),
+    ):
+        response = folder_connector.post(
+            "/v1/connectors/obsidian/connect", json={"path": str(new)}
+        )
+
+    assert response.status_code == 500
+    assert "disk is read-only" in response.json()["detail"]
+    assert "Disconnect and connect again" in response.json()["detail"]
+
+
+class _BlockingSync:
+    """Replaces a connector's ``sync`` with one that waits to be released."""
+
+    def __init__(self, instance) -> None:
+        from alp.connectors._stubs import Document
+
+        self.started = threading.Event()
+        self.released = threading.Event()
+        self.runs = 0
+        real_sync = instance.sync
+
+        def sync(**kwargs):
+            self.runs += 1
+            if self.runs > 1:
+                yield from real_sync(**kwargs)
+                return
+            self.started.set()
+            self.released.wait(timeout=10)
+            yield Document(
+                doc_id="obsidian:late.md",
+                source="obsidian",
+                doc_type="note",
+                content="written by the old sync",
+            )
+
+        instance.sync = sync
+
+
+def test_changing_the_folder_stops_the_running_sync_first(
+    folder_connector, tmp_path: Path, monkeypatch
+) -> None:
+    from alp.server import connectors_router
+
+    old, new = tmp_path / "old", tmp_path / "new"
+    old.mkdir()
+    new.mkdir()
+    (new / "b.md").write_text("from the new vault")
+    instance = _fresh_instance("obsidian")
+    blocking = _BlockingSync(instance)
+    connect = "/v1/connectors/obsidian/connect"
+    try:
+        assert folder_connector.post(connect, json={"path": str(old)}).is_success
+        assert blocking.started.wait(timeout=5)
+
+        # A sync that does not stop in time: nothing changes.
+        monkeypatch.setattr(connectors_router, "_SYNC_STOP_TIMEOUT_SECONDS", 0.05)
+        response = folder_connector.post(connect, json={"path": str(new)})
+        assert response.status_code == 409
+        assert instance._vault_path == str(old.resolve())
+    finally:
+        blocking.released.set()
+    monkeypatch.undo()
+    assert folder_connector.post("/v1/connectors/obsidian/disconnect").is_success
+
+    # One that does stop writes nothing more, and the new folder is synced.
+    blocking = _BlockingSync(instance)
+    assert folder_connector.post(connect, json={"path": str(old)}).is_success
+    assert blocking.started.wait(timeout=5)
+    threading.Timer(0.1, blocking.released.set).start()
+    _connect_and_sync(folder_connector, "obsidian", {"path": str(new)})
+
+    assert _doc_ids("obsidian") == {"obsidian:b.md"}
+
+
+def test_a_refused_new_folder_resumes_the_sync_it_stopped(
+    folder_connector, tmp_path: Path
+) -> None:
+    exports = _filesystem_source("whatsapp", tmp_path)
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    blocking = _BlockingSync(_fresh_instance("whatsapp"))
+    connect = "/v1/connectors/whatsapp/connect"
+    assert folder_connector.post(connect, json={"path": str(exports)}).is_success
+    assert blocking.started.wait(timeout=5)
+    threading.Timer(0.1, blocking.released.set).start()
+
+    assert folder_connector.post(connect, json={"path": str(empty)}).status_code == 400
+
+    deadline = time.monotonic() + 5
+    while not _doc_ids("whatsapp") and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert blocking.runs == 2
+    assert len(_doc_ids("whatsapp")) == 1
+
+
+def _fresh_instance(connector_id: str):
+    from alp.core.registry import ConnectorRegistry
+    from alp.server.connectors_router import _instances
+
+    _instances[connector_id] = ConnectorRegistry.get(connector_id)()
+    return _instances[connector_id]
+
+
+@pytest.mark.parametrize(
+    ("payload", "purged"),
+    [
+        ({"email": "other@example.com", "password": "pw"}, True),
+        ({"code": "other@example.com:pw"}, True),
+        (
+            {
+                "email": "me@example.com",
+                "password": "pw",
+                "host": "mail.example.net",
+            },
+            True,
+        ),
+        # A new app password for the same mailbox keeps its index.
+        ({"email": " Me@Example.com ", "password": "new"}, False),
+        (
+            {
+                "email": "me@example.com",
+                "password": "new",
+                "host": "IMAP.example.com",
+            },
+            False,
+        ),
+        # Nothing is saved without a password, so nothing may be deleted.
+        ({"email": "other@example.com"}, False),
+        ({}, False),
+    ],
+)
+def test_changing_the_mailbox_replaces_the_index(
+    folder_connector, monkeypatch, payload: dict, purged: bool
+) -> None:
+    """Regression: another mailbox was synced from the old one's watermark, and
+    the old mail stayed searchable."""
+    from alp.connectors import oauth
+    from alp.connectors.imap import IMAPConnector
+    from alp.connectors.pipeline import IngestionPipeline
+    from alp.connectors.store import KnowledgeStore
+    from alp.connectors.sync_engine import SyncEngine
+
+    monkeypatch.setattr(
+        IMAPConnector, "_open_authenticated_imap", lambda self, *args: object()
+    )
+    monkeypatch.setattr(IMAPConnector, "_close_imap", staticmethod(lambda imap: None))
+    monkeypatch.setattr(IMAPConnector, "sync", lambda self, **kwargs: iter(()))
+    instance = _fresh_instance("imap")
+    saved = Path(instance._credentials_path)
+    monkeypatch.setattr(oauth, "_CONNECTORS_DIR", saved.parent)
+    oauth.save_tokens(
+        str(saved),
+        {
+            "email": "me@example.com",
+            "password": "pw",
+            "imap_host": "imap.example.com",
+            "validated": True,
+        },
+    )
+    synced_at = "2026-10-01T08:00:00+00:00"
+    with KnowledgeStore() as store:
+        store.store("old mail", source="imap", doc_id="imap:1", source_id="1")
+        with SyncEngine(IngestionPipeline(store)) as engine:
+            engine._save_checkpoint("imap", 1, last_sync=synced_at)
+    seen: list[str | None] = []
+    monkeypatch.setattr(
+        SyncEngine,
+        "sync",
+        lambda self, connector, **kwargs: seen.append(
+            (self.get_checkpoint("imap") or {}).get("last_sync")
+        ),
+    )
+    try:
+        _connect_and_sync(folder_connector, "imap", payload)
+
+        assert _doc_ids("imap") == (set() if purged else {"imap:1"})
+        assert seen == [None if purged else synced_at]
+    finally:
+        folder_connector.post("/v1/connectors/imap/disconnect")
 
 
 # ---------------------------------------------------------------------------

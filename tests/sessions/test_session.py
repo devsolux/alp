@@ -257,3 +257,17 @@ class TestSessionStore:
         assert reloaded.messages[0].channel == "telegram"
         assert reloaded.messages[1].channel == "discord"
         store.close()
+
+
+def test_get_returns_one_session_with_its_messages(tmp_path):
+    store = SessionStore(tmp_path / "sessions.db")
+    session = store.get_or_create("u1", display_name="Alice")
+    store.save_message(session.session_id, "user", "hello")
+
+    found = store.get(session.session_id)
+
+    assert found is not None
+    assert found.identity == SessionIdentity(user_id="u1", display_name="Alice")
+    assert [m.content for m in found.messages] == ["hello"]
+    assert store.get("missing") is None
+    store.close()

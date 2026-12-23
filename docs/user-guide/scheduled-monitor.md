@@ -33,16 +33,19 @@ The operative agent uses memory to track state across runs, so indexing your dat
 ### 4. Create a scheduled task
 
 ```bash
-alp scheduler start
-
-alp scheduler create \
-  --prompt "Check for new emails about Project X and update your notes" \
-  --schedule "0 9 * * 1-5" \
+alp scheduler create "Check for new emails about Project X and update your notes" \
+  --type cron --value "0 9 * * 1-5" \
   --agent operative \
   --tools "knowledge_search,knowledge_sql,memory_store,think"
 ```
 
-This creates a task that runs at 9 AM every weekday. The operative agent will search your indexed data, process new information, and store notes in memory for the next run.
+Then run the scheduler and leave it running:
+
+```bash
+alp scheduler start
+```
+
+The task runs at 9 AM UTC every weekday. The operative agent will search your indexed data, process new information, and store notes in memory for the next run.
 
 ## How Scheduling Works
 
@@ -64,7 +67,7 @@ Common examples:
 
 | Expression | Meaning |
 |------------|---------|
-| `0 9 * * 1-5` | 9 AM, Monday through Friday |
+| `0 9 * * 1-5` | 9 AM UTC, Monday through Friday |
 | `0 6 * * *` | 6 AM every day |
 | `*/30 * * * *` | Every 30 minutes |
 | `0 9,17 * * *` | 9 AM and 5 PM daily |
@@ -73,32 +76,30 @@ Common examples:
 ### CLI commands
 
 ```bash
-# Start the scheduler daemon
+# Run due tasks until Ctrl+C
 alp scheduler start
 
 # Create a new scheduled task
-alp scheduler create \
-  --prompt "Summarize any new research papers in my library" \
-  --schedule "0 8 * * *" \
+alp scheduler create "Summarize any new research papers in my library" \
+  --type cron --value "0 8 * * *" \
   --agent operative
 
 # List all scheduled tasks
 alp scheduler list
 
-# View task details and run history
-alp scheduler status <task-id>
+# View the run history of a task
+alp scheduler logs <task-id>
 
-# Pause / resume / delete a task
+# Pause / resume / cancel a task
 alp scheduler pause <task-id>
 alp scheduler resume <task-id>
-alp scheduler delete <task-id>
+alp scheduler cancel <task-id>
 
-# Run a task immediately (outside its schedule)
-alp scheduler run <task-id>
-
-# Stop the scheduler daemon
-alp scheduler stop
+# Run the active task of an agent now (outside its schedule)
+alp scheduler run-task operative
 ```
+
+A scheduled run has nobody to ask, so tool calls that need approval are refused. See [Task Scheduler](scheduler.md#what-happens-during-a-run).
 
 ## Configuration Reference
 
@@ -152,9 +153,8 @@ default_backend = "sqlite"
 ### Daily inbox monitor
 
 ```bash
-alp scheduler create \
-  --prompt "Review my recent emails. Flag anything urgent and summarize the rest. Store a daily summary." \
-  --schedule "0 9 * * 1-5" \
+alp scheduler create "Review my recent emails. Flag anything urgent and summarize the rest. Store a daily summary." \
+  --type cron --value "0 9 * * 1-5" \
   --agent operative \
   --tools "knowledge_search,memory_store,think"
 ```
@@ -162,9 +162,8 @@ alp scheduler create \
 ### Research tracker
 
 ```bash
-alp scheduler create \
-  --prompt "Search for new papers related to 'efficient transformers'. Compare with papers I've already indexed and note what's new." \
-  --schedule "0 8 * * 1" \
+alp scheduler create "Search for new papers related to 'efficient transformers'. Compare with papers I've already indexed and note what's new." \
+  --type cron --value "0 8 * * 1" \
   --agent operative \
   --tools "knowledge_search,web_search,memory_store,think"
 ```
@@ -172,9 +171,8 @@ alp scheduler create \
 ### Status reporter
 
 ```bash
-alp scheduler create \
-  --prompt "Check the project status documents and generate a weekly progress summary. Note any blockers." \
-  --schedule "0 17 * * 5" \
+alp scheduler create "Check the project status documents and generate a weekly progress summary. Note any blockers." \
+  --type cron --value "0 17 * * 5" \
   --agent operative \
   --tools "knowledge_search,knowledge_sql,memory_store,think"
 ```
@@ -190,12 +188,12 @@ The operative agent differs from other agents in that it maintains state across 
 
 ## Troubleshooting
 
-**"Scheduler not running"** -- Start the scheduler daemon with `alp scheduler start`. It must be running for scheduled tasks to execute.
+**Tasks don't run** -- Tasks run only while `alp scheduler start` is running. It needs an inference engine: if it exits with "Cannot run scheduled tasks", check that Ollama is running (`ollama serve`).
 
-**Task doesn't run on time** -- Check that Ollama is running (`ollama serve`). The scheduler triggers the agent, but the agent needs an inference engine. Verify the schedule with `alp scheduler status <task-id>`.
+**Task doesn't run on time** -- Cron times are UTC. Check the next run with `alp scheduler list` and the errors of past runs with `alp scheduler logs <task-id>`.
 
 **Agent produces inconsistent results** -- Keep `temperature` at `0.3` or lower for scheduled tasks. Higher temperatures introduce randomness that compounds across runs.
 
-**Memory grows too large** -- Periodically review with `alp memory stats`. Clear old entries with `alp memory clear --before 2026-01-01` if needed.
+**Memory grows too large** -- Periodically review with `alp memory stats`. `alp memory clear` deletes everything that is indexed; run `alp memory index` afterwards for the folders you still need.
 
 **Agent runs too long** -- Reduce `max_turns` or simplify the prompt. The operative agent is thorough and may use all available turns.

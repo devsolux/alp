@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from typing import Any
 
 from alp.core.events import EventBus, EventType
@@ -188,6 +188,57 @@ class GuardrailsEngine(InferenceEngine):
 
         return messages
 
+    def check_input(self, messages: Sequence[Message]) -> None:
+        """Raise ``SecurityBlockError`` when BLOCK mode refuses *messages*.
+
+        A streaming caller asks before it sends the response headers, while it
+        can still answer with an error status. The other modes never refuse a
+        prompt, so they are left to the call itself.
+        """
+        if self._mode == RedactionMode.BLOCK:
+            self._prepare_messages(messages)
+
+    def _alert_on_streamed_output(self, text: str, mode: str) -> None:
+        """Scan a finished stream; its tokens are out, so only report findings."""
+        if not self._scan_output or not text or self._bus is None:
+            return
+        result = self._scan_text(text)
+        if result.clean:
+            return
+        self._bus.publish(
+            EventType.SECURITY_ALERT,
+            {
+                "direction": "output",
+                "findings": [
+                    {
+                        "pattern": f.pattern_name,
+                        "threat": f.threat_level.value,
+                        "description": f.description,
+                    }
+                    for f in result.findings
+                ],
+                "mode": mode,
+            },
+        )
+
+    async def guard_stream(
+        self,
+        messages: Sequence[Message],
+        source: Callable[[Sequence[Message]], AsyncIterator[StreamChunk]],
+    ) -> AsyncIterator[StreamChunk]:
+        """Apply the input and output policy around any stream of chunks.
+
+        *source* receives the prepared messages. ``stream_full()`` uses it for
+        the wrapped engine; the server also uses it when it streams straight
+        from a provider instead of through the engine.
+        """
+        accumulated = []
+        async for chunk in source(self._prepare_messages(messages)):
+            if chunk.content:
+                accumulated.append(chunk.content)
+            yield chunk
+        self._alert_on_streamed_output("".join(accumulated), "stream_full_post_hoc")
+
     # -- InferenceEngine interface -------------------------------------------
 
     def generate(
@@ -233,10 +284,9 @@ class GuardrailsEngine(InferenceEngine):
         **kwargs: Any,
     ) -> AsyncIterator[str]:
         """Scan input before yielding tokens; scan output post-hoc for alerts."""
-        messages = self._prepare_messages(messages)
         accumulated = []
         async for token in self._engine.stream(
-            messages,
+            self._prepare_messages(messages),
             model=model,
             temperature=temperature,
             max_tokens=max_tokens,
@@ -244,29 +294,7 @@ class GuardrailsEngine(InferenceEngine):
         ):
             accumulated.append(token)
             yield token
-
-        # Post-hoc scan of accumulated output for logging only
-        if self._scan_output:
-            full_output = "".join(accumulated)
-            if full_output:
-                result = self._scan_text(full_output)
-                if not result.clean and self._bus:
-                    finding_dicts = [
-                        {
-                            "pattern": f.pattern_name,
-                            "threat": f.threat_level.value,
-                            "description": f.description,
-                        }
-                        for f in result.findings
-                    ]
-                    self._bus.publish(
-                        EventType.SECURITY_ALERT,
-                        {
-                            "direction": "output",
-                            "findings": finding_dicts,
-                            "mode": "stream_post_hoc",
-                        },
-                    )
+        self._alert_on_streamed_output("".join(accumulated), "stream_post_hoc")
 
     async def stream_full(
         self,
@@ -278,41 +306,18 @@ class GuardrailsEngine(InferenceEngine):
         **kwargs: Any,
     ) -> AsyncIterator[StreamChunk]:
         """Scan input before yielding chunks; scan output post-hoc for alerts."""
-        messages = self._prepare_messages(messages)
-        accumulated: list[str] = []
-        async for chunk in self._engine.stream_full(
-            messages,
-            model=model,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            **kwargs,
-        ):
-            if chunk.content:
-                accumulated.append(chunk.content)
-            yield chunk
 
-        # Post-hoc scan of accumulated output
-        if self._scan_output:
-            full_output = "".join(accumulated)
-            if full_output:
-                result = self._scan_text(full_output)
-                if not result.clean and self._bus:
-                    finding_dicts = [
-                        {
-                            "pattern": f.pattern_name,
-                            "threat": f.threat_level.value,
-                            "description": f.description,
-                        }
-                        for f in result.findings
-                    ]
-                    self._bus.publish(
-                        EventType.SECURITY_ALERT,
-                        {
-                            "direction": "output",
-                            "findings": finding_dicts,
-                            "mode": "stream_full_post_hoc",
-                        },
-                    )
+        def source(prepared: Sequence[Message]) -> AsyncIterator[StreamChunk]:
+            return self._engine.stream_full(
+                prepared,
+                model=model,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                **kwargs,
+            )
+
+        async for chunk in self.guard_stream(messages, source):
+            yield chunk
 
     def list_models(self) -> list[str]:
         """Delegate to wrapped engine."""
@@ -327,4 +332,17 @@ class GuardrailsEngine(InferenceEngine):
         self._engine.close()
 
 
-__all__ = ["GuardrailsEngine", "SecurityBlockError"]
+def find_guard(engine: Any) -> GuardrailsEngine | None:
+    """Return the guard that every call to *engine* passes through, if any.
+
+    Looks through the telemetry wrapper only. An engine that is guarded inside
+    a ``MultiEngine`` does not count: its siblings are not.
+    """
+    from alp.telemetry.instrumented_engine import InstrumentedEngine
+
+    while isinstance(engine, InstrumentedEngine):
+        engine = engine._inner
+    return engine if isinstance(engine, GuardrailsEngine) else None
+
+
+__all__ = ["GuardrailsEngine", "SecurityBlockError", "find_guard"]

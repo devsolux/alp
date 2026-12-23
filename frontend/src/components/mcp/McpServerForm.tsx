@@ -821,7 +821,7 @@ export function McpServerDialog({
 }) {
   const nameRef = useRef<HTMLInputElement | null>(null);
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} disablePointerDismissal onOpenChange={onOpenChange}>
       <DialogContent
         initialFocus={nameRef}
         className="flex max-h-[calc(100dvh-2rem)] flex-col gap-0 overflow-hidden p-0 sm:max-w-xl"

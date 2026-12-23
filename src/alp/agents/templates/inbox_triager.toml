@@ -11,7 +11,7 @@ max_turns = 20
 temperature = 0.3
 memory_extraction = "structured_json"
 observation_compression = "summarize"
-retrieval_strategy = "sqlite"
+retrieval_strategy = "hybrid_with_self_eval"
 task_decomposition = "phased"
 system_prompt_template = """You are an Inbox Triager agent. Your job is to monitor incoming messages across email and messaging channels, categorize them by priority and topic, summarize key information, and flag items that need immediate attention.
 

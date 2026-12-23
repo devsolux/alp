@@ -11,6 +11,7 @@ import re
 from typing import Any
 
 from alp.agents._stubs import AgentContext, AgentResult, ToolUsingAgent
+from alp.agents._text_calls import find_action
 from alp.agents.prompt_loader import (
     load_few_shot_exemplars,
     load_system_prompt_override,
@@ -152,12 +153,14 @@ class NativeOpenHandsAgent(ToolUsingAgent):
     @staticmethod
     def _strip_tool_call_text(text: str) -> str:
         """Remove raw tool call artifacts from final output."""
-        # Remove Action: ... Action Input: ... blocks
+        # Remove Action: ... Action Input: ... blocks, where find_action() sees
+        # one; "Recommended action: restart it." is part of the answer.
         text = re.sub(
-            r"Action:\s*.+?(?:Action Input:\s*.+?)?(?=\n\n|\Z)",
+            r"(?:^[ \t]*Action:|\bAction:(?=[^\n]+\n\s*Action Input:))"
+            r".+?(?=\n\n|\Z)",
             "",
             text,
-            flags=re.DOTALL | re.IGNORECASE,
+            flags=re.DOTALL | re.IGNORECASE | re.MULTILINE,
         )
         # Remove <tool_call>...</tool_call> or </tool_name> blocks
         text = re.sub(r"<tool_call>.*?</\w+>", "", text, flags=re.DOTALL)
@@ -227,15 +230,11 @@ class NativeOpenHandsAgent(ToolUsingAgent):
                 return None
 
         # Format 1: Action / Action Input
-        action_match = re.search(r"Action:\s*(.+)", text, re.IGNORECASE)
-        input_match = re.search(
-            r"Action Input:\s*(.+?)(?=\n\n|\Z)", text, re.DOTALL | re.IGNORECASE
-        )
-        if action_match:
-            return (
-                action_match.group(1).strip(),
-                input_match.group(1).strip() if input_match else "{}",
+        if call := find_action(text):
+            input_match = re.search(
+                r"Action Input:\s*(.+?)(?=\n\n|\Z)", text, re.DOTALL | re.IGNORECASE
             )
+            return call[0], input_match.group(1).strip() if input_match else "{}"
 
         # Format 2: <tool_call>tool_name ... </tool_call> or </tool_name>
         xml_match = re.search(

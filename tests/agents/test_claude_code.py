@@ -89,7 +89,7 @@ class TestEnsureRunner:
 
         assert package["main"] == "index.mjs"
         assert (_RUNNER_SRC / package["main"]).is_file()
-        assert package["dependencies"]["@anthropic-ai/claude-agent-sdk"] == "0.3.352"
+        assert package["dependencies"]["@anthropic-ai/claude-agent-sdk"] == "0.3.355"
         assert "@anthropic-ai/claude-code" not in package["dependencies"]
 
     def test_creates_runner_dir(self, tmp_path, monkeypatch):
@@ -142,7 +142,7 @@ class TestEnsureRunner:
             / "package.json"
         )
         installed.parent.mkdir(parents=True)
-        installed.write_text('{"version":"0.3.352"}')
+        installed.write_text('{"version":"0.3.355"}')
         monkeypatch.setenv("ALP_HOME", str(home_dir))
 
         with (

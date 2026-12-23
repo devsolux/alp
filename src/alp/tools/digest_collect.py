@@ -5,10 +5,10 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from alp.connectors._stubs import Document
+from alp.connectors._stubs import Document, to_utc
 from alp.core.registry import ConnectorRegistry, ToolRegistry
 from alp.core.types import ToolResult
 from alp.tools._stubs import BaseTool, ToolSpec
@@ -43,6 +43,11 @@ for _section_name, _ids in _SECTION_ORDER:
     for _cid in _ids:
         _CONNECTOR_TO_SECTION[_cid] = _section_name
 
+# Connectors that read a database on this computer and yield the oldest item
+# first. The others yield what a digest wants first, and reading them to the end
+# would cost requests.
+_OLDEST_FIRST = frozenset({"imessage", "apple_notes", "apple_contacts"})
+
 
 # ---------------------------------------------------------------------------
 # Per-connector human-readable formatters
@@ -63,9 +68,8 @@ def _format_duration(seconds: float) -> str:
 
 def _time_ago(ts: datetime) -> str:
     """Return a human-readable relative time like '2h ago' or '15m ago'."""
-    now = datetime.now()
-    ts_naive = ts.replace(tzinfo=None) if ts.tzinfo else ts
-    delta = now - ts_naive
+    # Connectors give aware UTC times; a naive one is local time.
+    delta = datetime.now(UTC) - to_utc(ts)
     total_seconds = max(0, int(delta.total_seconds()))
     if total_seconds < 60:
         return "just now"
@@ -514,7 +518,7 @@ class DigestCollectTool(BaseTool):
                 for d in connector.sync(**sync_kwargs):
                     if d.doc_id not in seen_ids:
                         docs.append(d)
-                    if len(docs) >= max_per_source:
+                    if len(docs) >= max_per_source and source not in _OLDEST_FIRST:
                         break
 
                 if unacted_only and source == "imessage":
@@ -522,6 +526,9 @@ class DigestCollectTool(BaseTool):
 
                 if unacted_only and source == "gcalendar":
                     docs = _filter_pending_invites(docs)
+
+                if source in _OLDEST_FIRST:
+                    docs = sorted(docs, key=lambda d: d.timestamp)[-max_per_source:]
 
                 collected_docs[source] = docs
             except Exception as exc:

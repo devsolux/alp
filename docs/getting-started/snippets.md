@@ -81,9 +81,11 @@ Any OpenAI-compatible client works against this endpoint.
 ## Docker Deployment (2 commands)
 
 ```bash
-docker build -t alp .
-docker run -p 8000:8000 alp serve --host 0.0.0.0
+export ALP_API_KEY="$(openssl rand -hex 32)"
+docker compose -f deploy/docker/docker-compose.yml up -d
 ```
+
+This starts ALP and Ollama. See [Docker](../deployment/docker.md).
 
 ## Custom Tool (10 lines)
 

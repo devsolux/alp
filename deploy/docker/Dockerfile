@@ -3,7 +3,7 @@
 # safe rollbacks (#563).
 
 # Stage 1: Build frontend SPA
-FROM node:24.24.0-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS frontend
+FROM node:24.24.0-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS frontend
 
 WORKDIR /frontend
 COPY frontend/package.json frontend/package-lock.json frontend/.npmrc ./
@@ -13,7 +13,7 @@ COPY frontend/ .
 RUN npm run build
 
 # Stage 2: Build Python package
-FROM python:3.13.18-slim-bookworm@sha256:f0fa218d5b06f9b9235024fa061cde2cb141f726de52134471053d2d9b5324a3 AS builder
+FROM python:3.13.18-slim-bookworm@sha256:e7eb637a371cde6969075753238611dfda78dc9eeea4b5790708ebf4f1addee7 AS builder
 
 RUN apt-get update && \
     apt-get install -y --no-install-recommends build-essential ca-certificates curl && \
@@ -37,7 +37,7 @@ COPY pyproject.toml uv.lock README.md ./
 RUN pip install --no-cache-dir uv && \
     uv export --frozen --no-dev --extra server --no-emit-project > requirements.txt && \
     uv pip install --system --no-deps -r requirements.txt && \
-    uv pip install --system --no-deps "maturin>=1.16.0,<2"
+    uv pip install --system --no-deps "maturin>=1.17.0,<2"
 
 # Copy the source and the non-src force-include paths (see pyproject
 # [tool.hatch.build.targets.wheel.force-include]) before building the project.
@@ -62,7 +62,7 @@ RUN uv pip install --system --no-deps . && \
     rm -rf /tmp/alp-rust-wheel rust
 
 # Stage 3: Runtime
-FROM python:3.13.18-slim-bookworm@sha256:f0fa218d5b06f9b9235024fa061cde2cb141f726de52134471053d2d9b5324a3
+FROM python:3.13.18-slim-bookworm@sha256:e7eb637a371cde6969075753238611dfda78dc9eeea4b5790708ebf4f1addee7
 
 COPY --from=builder /usr/local /usr/local
 COPY --from=builder /app /app
@@ -71,9 +71,12 @@ WORKDIR /app
 # Run as an unprivileged user — the server needs no root privileges, so dropping
 # them limits the blast radius of a compromise (#565). The app writes only to
 # $HOME (config/cache/state), which is owned by this user.
+# ~/.alp must exist with that owner: Docker gives a new volume mounted there the
+# ownership it finds in the image.
 RUN groupadd --system --gid 10001 alp && \
     useradd --system --uid 10001 --gid alp \
-        --create-home --home-dir /home/alp alp
+        --create-home --home-dir /home/alp alp && \
+    install -d -o alp -g alp -m 700 /home/alp/.alp
 ENV HOME=/home/alp
 USER alp
 

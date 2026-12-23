@@ -3,6 +3,13 @@
 use pyo3::prelude::*;
 use std::collections::HashMap;
 
+/// The first 50 characters of `text`, for a `__repr__`.
+fn preview(text: &str) -> &str {
+    text.char_indices()
+        .nth(50)
+        .map_or(text, |(end, _)| &text[..end])
+}
+
 #[pyclass(name = "Message", from_py_object)]
 #[derive(Clone)]
 pub struct PyMessage {
@@ -32,7 +39,7 @@ impl PyMessage {
         format!(
             "Message(role='{}', content='{}')",
             self.role,
-            &self.content[..self.content.len().min(50)]
+            preview(&self.content)
         )
     }
 }
@@ -232,7 +239,39 @@ impl PyAgentResult {
         format!(
             "AgentResult(turns={}, content='{}')",
             self.turns,
-            &self.content[..self.content.len().min(50)]
+            preview(&self.content)
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repr_cuts_long_text_between_characters() {
+        // Byte 50 falls inside a character here; slicing there panicked.
+        let text = format!("a{}", "\u{1f600}".repeat(60));
+        let shown = format!("a{}", "\u{1f600}".repeat(49));
+
+        let message = PyMessage::new("user".into(), text.clone());
+        assert_eq!(
+            message.__repr__(),
+            format!("Message(role='user', content='{shown}')")
+        );
+        let result = PyAgentResult {
+            content: text,
+            turns: 2,
+        };
+        assert_eq!(
+            result.__repr__(),
+            format!("AgentResult(turns=2, content='{shown}')")
+        );
+
+        let short = PyMessage::new("user".into(), "caf\u{e9}".into());
+        assert_eq!(
+            short.__repr__(),
+            "Message(role='user', content='caf\u{e9}')"
+        );
     }
 }

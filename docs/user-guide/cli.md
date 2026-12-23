@@ -302,8 +302,8 @@ alp memory index ./docs/ --backend sqlite
 | Option                      | Type   | Default | Description                          |
 |-----------------------------|--------|---------|--------------------------------------|
 | `--backend`, `-b`           | string | config  | Override the default memory backend  |
-| `--chunk-size`              | int    | `512`   | Chunk size in tokens                 |
-| `--chunk-overlap`           | int    | `64`    | Overlap between chunks in tokens     |
+| `--chunk-size`              | int    | `512`   | Chunk size in words                  |
+| `--chunk-overlap`           | int    | `64`    | Overlap between chunks in words      |
 
 The ingestion pipeline supports text, markdown, code files, and PDF (with `pdfplumber` installed). Binary files and hidden directories are automatically skipped.
 
@@ -344,6 +344,8 @@ alp memory stats --backend sqlite
 Query and manage inference telemetry data stored in SQLite. Recording is off
 by default; turn it on with `alp config set telemetry.enabled true` and restart
 `alp serve` or the app.
+
+With nothing recorded yet, these commands report an empty result.
 
 ### `alp telemetry stats`
 
@@ -516,6 +518,20 @@ changes nothing. `create` shows the plan and applies it without asking; `create 
 was planned against: if the agent changed in the meantime, the command fails with
 `revision_conflict` and changes nothing.
 
+### Scheduling
+
+An agent with a cron or interval schedule runs while `alp serve` or `alp agents daemon` is
+running. These commands take the agent's ID:
+
+| Command | What it does |
+|---|---|
+| `start ID` | Turns the agent's schedule on, or fails if it has none. |
+| `stop ID` | Turns the schedule off until you start the agent again. |
+| `pause ID` / `resume ID` | Set the same state, also for an agent without a schedule. |
+
+A running `alp serve` or daemon follows these at once. It picks up an agent created with
+`alp agents create` when it next starts.
+
 ### Asking an agent
 
 ```bash
@@ -594,6 +610,10 @@ On a loopback address without `ALP_OPERATOR_TOKEN`, the server creates an operat
 credential at each start and prints where it is (`~/.alp/operator-token`). Sign in with it
 in the web UI under **Settings → Operator** to approve actions from chat. See
 [Approvals](approvals.md#the-operator-session).
+
+One server runs per ALP directory. While one is running, a second `alp serve` stops with an
+error, also with another `--port`, and leaves the running server alone. To run two, set
+`ALP_HOME` to another directory for the second one.
 
 !!! note "Server Dependencies"
     The `serve` command requires the server extra:

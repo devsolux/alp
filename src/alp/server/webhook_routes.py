@@ -9,13 +9,18 @@ import json
 import logging
 from collections.abc import Callable
 from typing import Any
+from urllib.parse import parse_qsl
 
 from fastapi import APIRouter, Request, Response
 from starlette.responses import PlainTextResponse
 
 from alp.channels.allowlist import check_sender
+from alp.server.channel_bridge import SMS_MAX_LENGTH, format_for_sms
 
 logger = logging.getLogger(__name__)
+
+# Meta sends webhook payloads of up to 3 MB; Twilio's are far smaller.
+_MAX_BODY_BYTES = 3 * 1024 * 1024
 
 
 def _log_task_exception(task: asyncio.Task) -> None:
@@ -29,6 +34,20 @@ def _log_task_exception(task: asyncio.Task) -> None:
             exc,
             exc_info=exc,
         )
+
+
+async def _read_body(request: Request) -> bytes | None:
+    """The request body, or ``None`` once it is over the size limit.
+
+    For a signature over the whole body, which an unauthenticated caller makes
+    the server read first.
+    """
+    body = bytearray()
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > _MAX_BODY_BYTES:
+            return None
+    return bytes(body)
 
 
 class _MalformedPayload(ValueError):
@@ -142,33 +161,6 @@ def _validate_twilio_signature(
         return False
 
 
-def _format_for_sms(text: str) -> str:
-    """Strip markdown/LaTeX formatting for clean iMessage/SMS display."""
-    import re
-
-    # Remove markdown headers (## Header -> Header)
-    text = re.sub(r"^#{1,6}\s+", "", text, flags=re.MULTILINE)
-    # Remove bold/italic markers
-    text = re.sub(r"\*{1,3}([^*]+)\*{1,3}", r"\1", text)
-    text = re.sub(r"_{1,3}([^_]+)_{1,3}", r"\1", text)
-    # Remove inline code backticks
-    text = re.sub(r"`([^`]+)`", r"\1", text)
-    # Remove code blocks
-    text = re.sub(r"```[\s\S]*?```", "", text)
-    # Remove LaTeX
-    text = re.sub(r"\$\$[\s\S]*?\$\$", "", text)
-    text = re.sub(r"\$[^$]+\$", "", text)
-    # Remove markdown links [text](url) -> text
-    text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
-    # Remove image syntax ![alt](url)
-    text = re.sub(r"!\[[^\]]*\]\([^)]+\)", "", text)
-    # Convert markdown bullet lists to plain bullets
-    text = re.sub(r"^[\s]*[-*]\s+", "- ", text, flags=re.MULTILINE)
-    # Collapse excessive blank lines
-    text = re.sub(r"\n{3,}", "\n\n", text)
-    return text.strip()
-
-
 def _bluebubbles_chat_guid(data: dict[str, Any]) -> str:
     """The GUID of the chat a BlueBubbles message belongs to, or ``""``.
 
@@ -184,15 +176,18 @@ def _bluebubbles_chat_guid(data: dict[str, Any]) -> str:
     return ""
 
 
-_SMS_REPLY_LIMIT = 1500
 _UNAVAILABLE = "Sorry, I couldn't process that right now. Try again in a moment."
 
 
 def _sms_text(response: str) -> str:
-    """*response* as plain text within Twilio's SMS limit."""
-    clean = _format_for_sms(response)
-    if len(clean) > _SMS_REPLY_LIMIT:
-        clean = clean[:_SMS_REPLY_LIMIT] + "\n\n(truncated)"
+    """*response* as plain text within Twilio's SMS limit.
+
+    For an answer without a bridge, which has no session to keep the rest in.
+    """
+    clean = format_for_sms(response)
+    if len(clean) > SMS_MAX_LENGTH:
+        notice = "\n\n(truncated)"
+        clean = clean[: SMS_MAX_LENGTH - len(notice)] + notice
     return clean
 
 
@@ -320,8 +315,6 @@ def create_webhook_router(
 
     @router.post("/twilio")
     async def twilio_incoming(request: Request) -> Response:
-        form = await request.form()
-        params = dict(form)
         signature = request.headers.get("X-Twilio-Signature", "")
         url = str(request.url)
         empty_twiml = Response(
@@ -334,13 +327,15 @@ def create_webhook_router(
         if not twilio_auth_token:
             logger.error("Twilio webhook rejected: TWILIO_AUTH_TOKEN not configured.")
             return Response("Webhook signature verification not configured", 403)
+        form = await _read_body(request)
+        if form is None:
+            return Response("Payload too large", status_code=413)
+        params = dict(parse_qsl(form.decode("latin-1"), keep_blank_values=True))
         if not _validate_twilio_signature(twilio_auth_token, url, params, signature):
             return Response("Invalid signature", status_code=403)
 
         from_number = params.get("From", "")
         body = params.get("Body", "")
-        if not isinstance(from_number, str) or not isinstance(body, str):
-            return Response("Malformed payload", status_code=400)
         if not from_number or not body:
             return empty_twiml
 
@@ -367,18 +362,18 @@ def create_webhook_router(
                     from_number,
                     body,
                     "twilio",
-                    max_length=1600,
+                    max_length=SMS_MAX_LENGTH,
                 )
             else:
                 try:
-                    response = _research_fallback(app_state, body)
+                    response = _sms_text(_research_fallback(app_state, body))
                 except Exception:
                     logger.exception("Twilio research fallback failed")
                     response = _UNAVAILABLE
 
             if response and send_sms is not None:
                 try:
-                    send_sms(from_number, _sms_text(response))
+                    send_sms(from_number, response)
                 except Exception as exc:
                     logger.warning("Twilio reply failed: %s", type(exc).__name__)
 
@@ -455,12 +450,13 @@ def create_webhook_router(
     async def whatsapp_incoming(
         request: Request,
     ) -> Response:
-        body_bytes = await request.body()
-
         # Fail closed: reject when no app secret is configured to verify HMAC.
         if not whatsapp_app_secret:
             logger.error("WhatsApp webhook rejected: app secret not configured.")
             return Response("Webhook signature verification not configured", 403)
+        body_bytes = await _read_body(request)
+        if body_bytes is None:
+            return Response("Payload too large", status_code=413)
         signature = request.headers.get("X-Hub-Signature-256", "")
         expected = (
             "sha256="
@@ -593,9 +589,8 @@ def create_webhook_router(
                 with lock:
                     q["pending"] = max(0, q["pending"] - 1)
 
-            # Format response for clean text message display
             if response:
-                reply_channel.send(from_number, _format_for_sms(response))
+                reply_channel.send(from_number, response)
 
         task = asyncio.create_task(asyncio.to_thread(_handle_and_reply))
         task.add_done_callback(_log_task_exception)

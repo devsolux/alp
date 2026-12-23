@@ -1,4 +1,4 @@
-"""Tests for CloudEngine.stream_full, _stream_full_openai, _stream_full_anthropic,
+"""Tests for CloudEngine.stream_full, _stream_full_chat, _stream_full_anthropic,
 and _prepare_anthropic_messages."""
 
 from __future__ import annotations
@@ -6,12 +6,13 @@ from __future__ import annotations
 import sys
 from types import ModuleType, SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from alp.core.types import Message, Role, ToolCall
 from alp.engine._stubs import StreamChunk
+from tests.engine.cloud_fakes import AsyncStream, async_stream, use_async_client
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -19,15 +20,12 @@ from alp.engine._stubs import StreamChunk
 
 
 def _make_cloud_engine(**overrides: Any) -> Any:
-    """Create a CloudEngine without calling __init__ (no env vars needed)."""
+    """Create a CloudEngine that streams from the given ``<provider>_client``s."""
     from alp.engine.cloud import CloudEngine
 
-    engine = CloudEngine.__new__(CloudEngine)
-    engine._openai_client = overrides.get("openai_client")
-    engine._anthropic_client = overrides.get("anthropic_client")
-    engine._google_client = overrides.get("google_client")
-    engine._openrouter_client = overrides.get("openrouter_client")
-    engine._minimax_client = overrides.get("minimax_client")
+    engine = CloudEngine()
+    for name, client in overrides.items():
+        use_async_client(engine, name.removesuffix("_client"), client)
     return engine
 
 
@@ -46,6 +44,7 @@ def _openai_chunk(
     choice.finish_reason = finish_reason
     chunk = MagicMock()
     chunk.choices = [choice]
+    chunk.usage = None
     return chunk
 
 
@@ -96,12 +95,12 @@ def _google_types_modules() -> dict[str, ModuleType]:
 
 
 # ---------------------------------------------------------------------------
-# _stream_full_openai tests
+# _stream_full_chat tests
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_stream_full_openai_content():
+async def test_stream_full_chat_content():
     """Mock OpenAI streaming response with content chunks."""
     mock_client = MagicMock()
     chunks = [
@@ -109,13 +108,13 @@ async def test_stream_full_openai_content():
         _openai_chunk(content=" world"),
         _openai_chunk(finish_reason="stop"),
     ]
-    mock_client.chat.completions.create.return_value = iter(chunks)
+    mock_client.chat.completions.create = async_stream(chunks)
 
     engine = _make_cloud_engine(openai_client=mock_client)
     msgs = [Message(role=Role.USER, content="hi")]
 
     result: list[StreamChunk] = []
-    async for sc in engine._stream_full_openai(
+    async for sc in engine._stream_full_chat(
         msgs,
         model="gpt-6.2-sol",
         temperature=0.7,
@@ -130,7 +129,7 @@ async def test_stream_full_openai_content():
 
 
 @pytest.mark.asyncio
-async def test_stream_full_openai_tool_calls():
+async def test_stream_full_chat_tool_calls():
     """Mock response with tool_call deltas, verify StreamChunk.tool_calls format."""
     mock_client = MagicMock()
     tc1 = _openai_tool_call_delta(index=0, tc_id="call_1", name="calc", arguments="")
@@ -140,13 +139,13 @@ async def test_stream_full_openai_tool_calls():
         _openai_chunk(tool_calls=[tc2]),
         _openai_chunk(finish_reason="tool_calls"),
     ]
-    mock_client.chat.completions.create.return_value = iter(chunks)
+    mock_client.chat.completions.create = async_stream(chunks)
 
     engine = _make_cloud_engine(openai_client=mock_client)
     msgs = [Message(role=Role.USER, content="calc")]
 
     result: list[StreamChunk] = []
-    async for sc in engine._stream_full_openai(
+    async for sc in engine._stream_full_chat(
         msgs,
         model="gpt-6.2-sol",
         temperature=0.7,
@@ -162,20 +161,20 @@ async def test_stream_full_openai_tool_calls():
 
 
 @pytest.mark.asyncio
-async def test_stream_full_openai_finish_reason():
+async def test_stream_full_chat_finish_reason():
     """Verify finish_reason='tool_calls' and 'stop' propagated correctly."""
     mock_client = MagicMock()
     chunks_stop = [
         _openai_chunk(content="ok"),
         _openai_chunk(finish_reason="stop"),
     ]
-    mock_client.chat.completions.create.return_value = iter(chunks_stop)
+    mock_client.chat.completions.create = async_stream(chunks_stop)
 
     engine = _make_cloud_engine(openai_client=mock_client)
     msgs = [Message(role=Role.USER, content="hi")]
 
     result = []
-    async for sc in engine._stream_full_openai(
+    async for sc in engine._stream_full_chat(
         msgs,
         model="gpt-6.2-sol",
         temperature=0.7,
@@ -191,10 +190,10 @@ async def test_stream_full_openai_finish_reason():
         _openai_chunk(tool_calls=[tc]),
         _openai_chunk(finish_reason="tool_calls"),
     ]
-    mock_client.chat.completions.create.return_value = iter(chunks_tc)
+    mock_client.chat.completions.create = async_stream(chunks_tc)
 
     result2 = []
-    async for sc in engine._stream_full_openai(
+    async for sc in engine._stream_full_chat(
         msgs,
         model="gpt-6.2-sol",
         temperature=0.7,
@@ -241,9 +240,7 @@ async def test_stream_full_anthropic_content():
         _anthropic_event("message_delta", delta=msg_delta),
     ]
 
-    mock_stream = MagicMock()
-    mock_stream.__enter__ = MagicMock(return_value=iter(events))
-    mock_stream.__exit__ = MagicMock(return_value=False)
+    mock_stream = AsyncStream(events)
 
     mock_anthropic = MagicMock()
     mock_anthropic.messages.stream.return_value = mock_stream
@@ -294,9 +291,7 @@ async def test_stream_full_anthropic_tool_calls():
         _anthropic_event("message_delta", delta=msg_delta),
     ]
 
-    mock_stream = MagicMock()
-    mock_stream.__enter__ = MagicMock(return_value=iter(events))
-    mock_stream.__exit__ = MagicMock(return_value=False)
+    mock_stream = AsyncStream(events)
 
     mock_anthropic = MagicMock()
     mock_anthropic.messages.stream.return_value = mock_stream
@@ -337,9 +332,7 @@ async def test_stream_full_anthropic_finish_reason():
 
     # Test tool_use -> tool_calls
     events_tool = [_anthropic_event("message_delta", delta=msg_delta_tool)]
-    mock_stream = MagicMock()
-    mock_stream.__enter__ = MagicMock(return_value=iter(events_tool))
-    mock_stream.__exit__ = MagicMock(return_value=False)
+    mock_stream = AsyncStream(events_tool)
 
     mock_anthropic = MagicMock()
     mock_anthropic.messages.stream.return_value = mock_stream
@@ -359,9 +352,7 @@ async def test_stream_full_anthropic_finish_reason():
 
     # Test end_turn -> stop
     events_stop = [_anthropic_event("message_delta", delta=msg_delta_stop)]
-    mock_stream2 = MagicMock()
-    mock_stream2.__enter__ = MagicMock(return_value=iter(events_stop))
-    mock_stream2.__exit__ = MagicMock(return_value=False)
+    mock_stream2 = AsyncStream(events_stop)
     mock_anthropic.messages.stream.return_value = mock_stream2
 
     result2 = []
@@ -454,11 +445,10 @@ def test_prepare_anthropic_messages_tool_calls():
 async def test_stream_full_google_text_only(monkeypatch: pytest.MonkeyPatch):
     """Google text chunks retain their content and finish normally."""
     client = MagicMock()
-    client.models.generate_content_stream.return_value = iter(
+    client.models.generate_content_stream = async_stream(
         [_google_stream_chunk(text="Hello"), _google_stream_chunk(text=" world")]
     )
     engine = _make_cloud_engine(google_client=client)
-    engine._thought_sigs = {}
     messages = [Message(role=Role.USER, content="hi")]
     modules = _google_types_modules()
 
@@ -484,11 +474,8 @@ async def test_stream_full_google_preserves_tool_calls(monkeypatch: pytest.Monke
         function_call=function_call, text=None, thought_signature=b"sig"
     )
     client = MagicMock()
-    client.models.generate_content_stream.return_value = iter(
-        [_google_stream_chunk(part)]
-    )
+    client.models.generate_content_stream = async_stream([_google_stream_chunk(part)])
     engine = _make_cloud_engine(google_client=client)
-    engine._thought_sigs = {}
     messages = [Message(role=Role.USER, content="weather")]
     modules = _google_types_modules()
 
@@ -553,14 +540,13 @@ async def test_stream_full_google_preserves_mixed_and_multiple_calls(
         function_call=calendar, text=None, thought_signature=None
     )
     client = MagicMock()
-    client.models.generate_content_stream.return_value = iter(
+    client.models.generate_content_stream = async_stream(
         [
             _google_stream_chunk(text_part, weather_part),
             _google_stream_chunk(calendar_part),
         ]
     )
     engine = _make_cloud_engine(google_client=client)
-    engine._thought_sigs = {}
     modules = _google_types_modules()
 
     with monkeypatch.context() as patch:
@@ -602,11 +588,8 @@ async def test_stream_full_google_keeps_parallel_same_name_calls_distinct(
         SimpleNamespace(function_call=london, text=None, thought_signature=None),
     ]
     client = MagicMock()
-    client.models.generate_content_stream.return_value = iter(
-        [_google_stream_chunk(*parts)]
-    )
+    client.models.generate_content_stream = async_stream([_google_stream_chunk(*parts)])
     engine = _make_cloud_engine(google_client=client)
-    engine._thought_sigs = {}
 
     with monkeypatch.context() as patch:
         for name, module in _google_types_modules().items():
@@ -644,12 +627,13 @@ async def test_stream_full_google_ids_are_unique_across_requests(
         thought_signature=b"london-sig",
     )
     client = MagicMock()
-    client.models.generate_content_stream.side_effect = [
-        iter([_google_stream_chunk(first_part)]),
-        iter([_google_stream_chunk(second_part)]),
-    ]
+    client.models.generate_content_stream = AsyncMock(
+        side_effect=[
+            AsyncStream([_google_stream_chunk(first_part)]),
+            AsyncStream([_google_stream_chunk(second_part)]),
+        ]
+    )
     engine = _make_cloud_engine(google_client=client)
-    engine._thought_sigs = {}
 
     with monkeypatch.context() as patch:
         for name, module in _google_types_modules().items():
@@ -681,14 +665,13 @@ async def test_stream_full_google_emits_final_usage(monkeypatch: pytest.MonkeyPa
     """Google's final usage metadata is normalized onto the terminal chunk."""
     usage = SimpleNamespace(prompt_token_count=12, candidates_token_count=5)
     client = MagicMock()
-    client.models.generate_content_stream.return_value = iter(
+    client.models.generate_content_stream = async_stream(
         [
             _google_stream_chunk(text="Hello"),
             _google_stream_chunk(usage_metadata=usage),
         ]
     )
     engine = _make_cloud_engine(google_client=client)
-    engine._thought_sigs = {}
 
     with monkeypatch.context() as patch:
         for name, module in _google_types_modules().items():
@@ -715,7 +698,7 @@ async def test_stream_full_google_replays_signature_on_part(
 ):
     """A saved Gemini signature is replayed beside, not inside, function_call."""
     client = MagicMock()
-    client.models.generate_content_stream.return_value = iter([])
+    client.models.generate_content_stream = async_stream([])
     engine = _make_cloud_engine(google_client=client)
     engine._thought_sigs = {"google_get_weather_0": b"sig"}
     messages = [
@@ -768,9 +751,7 @@ async def test_stream_full_routes_to_anthropic():
     msg_delta = MagicMock()
     msg_delta.stop_reason = "end_turn"
     events = [_anthropic_event("message_delta", delta=msg_delta)]
-    mock_stream = MagicMock()
-    mock_stream.__enter__ = MagicMock(return_value=iter(events))
-    mock_stream.__exit__ = MagicMock(return_value=False)
+    mock_stream = AsyncStream(events)
 
     mock_anthropic = MagicMock()
     mock_anthropic.messages.stream.return_value = mock_stream
@@ -789,13 +770,13 @@ async def test_stream_full_routes_to_anthropic():
 
 @pytest.mark.asyncio
 async def test_stream_full_routes_to_openai():
-    """model='gpt-xxx' routes to _stream_full_openai."""
+    """model='gpt-xxx' routes to _stream_full_chat."""
     mock_client = MagicMock()
     chunks = [
         _openai_chunk(content="hi"),
         _openai_chunk(finish_reason="stop"),
     ]
-    mock_client.chat.completions.create.return_value = iter(chunks)
+    mock_client.chat.completions.create = async_stream(chunks)
 
     engine = _make_cloud_engine(openai_client=mock_client)
     msgs = [Message(role=Role.USER, content="test")]

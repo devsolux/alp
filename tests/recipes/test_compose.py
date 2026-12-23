@@ -360,6 +360,17 @@ class TestRecipeToOperatorManifest:
         with pytest.raises(ValueError, match="no \\[schedule\\]"):
             r.to_operator_manifest()
 
+    def test_operator_keeps_a_zero_temperature(self) -> None:
+        """Regression: 0 counted as unset and became 0.3."""
+        r = Recipe(
+            name="exact",
+            kind="operator",
+            schedule_type="interval",
+            schedule_value="300",
+            temperature=0.0,
+        )
+        assert r.to_operator_manifest().temperature == 0.0
+
     def test_operator_defaults(self) -> None:
         r = Recipe(
             name="minimal-op",
@@ -483,3 +494,44 @@ def test_stop_and_status_register_bundled_operator_recipes():
     assert {"researcher", "correspondent", "sentinel", "inbox-triage"} <= set(
         manager.ids
     )
+
+
+def test_status_shows_the_state_and_schedule_of_an_operator(monkeypatch):
+    # It read keys that OperatorManager.status() does not return, so every
+    # operator was "unknown" with no schedule.
+    from unittest.mock import MagicMock
+
+    from click.testing import CliRunner
+
+    from alp.cli.compose_cmd import compose
+
+    status = {
+        "id": "researcher",
+        "status": "active",
+        "schedule_type": "interval",
+        "schedule_value": "3600",
+        "last_run": None,
+    }
+    monkeypatch.setattr("alp.system.SystemBuilder.build", lambda self: MagicMock())
+    monkeypatch.setattr(
+        "alp.operators.manager.OperatorManager.status", lambda self: [status]
+    )
+    result = CliRunner().invoke(compose, ["status"], env={"COLUMNS": "120"})
+    assert result.exit_code == 0, result.output
+    assert "active" in result.output
+    assert "interval=3600" in result.output
+    assert "unknown" not in result.output
+
+
+def test_status_exits_1_when_no_system_can_be_built(monkeypatch):
+    from click.testing import CliRunner
+
+    from alp.cli.compose_cmd import compose
+
+    def no_engine(self):
+        raise RuntimeError("No inference engine available.")
+
+    monkeypatch.setattr("alp.system.SystemBuilder.build", no_engine)
+    result = CliRunner().invoke(compose, ["status"])
+    assert result.exit_code == 1
+    assert "No inference engine available." in result.output

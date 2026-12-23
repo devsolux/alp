@@ -263,6 +263,51 @@ class TestAskAgentOption:
         )
         assert result.exit_code == 0
 
+    @pytest.mark.parametrize("agent", [None, "simple"])
+    def test_configured_sampling(self, runner, agent_setup, agent):
+        """The ``[intelligence]`` sampling options reach the engine when set."""
+        _register_agents()
+        agent_setup.config.agent.default_agent = ""
+        agent_setup.config.intelligence.top_k = 3
+        agent_setup.config.intelligence.repetition_penalty = 1.33
+
+        args = ["--agent", agent] if agent else []
+        result = runner.invoke(cli, ["ask", *args, "Hello"])
+
+        assert result.exit_code == 0, result.output
+        options = agent_setup.engine.generate.call_args.kwargs
+        assert (options["top_k"], options["repetition_penalty"]) == (3, 1.33)
+        assert not {"top_p", "stop"} & options.keys()
+
+    @pytest.mark.parametrize("agent", ["simple", "orchestrator", "native_react"])
+    @pytest.mark.parametrize("source", ["inline", "file"])
+    def test_configured_system_prompt(
+        self, runner, agent_setup, tmp_path, agent, source
+    ):
+        """``[agent] system_prompt`` and ``system_prompt_path`` reach the model."""
+        from alp.agents.native_react import NativeReActAgent
+        from alp.core.registry import AgentRegistry
+
+        _register_agents()
+        if not AgentRegistry.contains("native_react"):
+            AgentRegistry.register_value("native_react", NativeReActAgent)
+        config = agent_setup.config
+        config.agent.default_system_prompt = "THE DEFAULT"
+        if source == "inline":
+            config.agent.system_prompt = "MY RULES"
+        else:
+            (tmp_path / "prompt.md").write_text("MY RULES")
+            config.agent.system_prompt_path = str(tmp_path / "prompt.md")
+
+        result = runner.invoke(cli, ["ask", "--agent", agent, "Hello"])
+
+        assert result.exit_code == 0, result.output
+        messages = agent_setup.engine.generate.call_args_list[0].args[0]
+        system = [m.content for m in messages if m.role == "system"]
+        assert len(system) == 1
+        assert system[0].count("MY RULES") == 1
+        assert "THE DEFAULT" not in system[0]
+
     @pytest.mark.parametrize(
         ("tools_enabled", "agent_tools"),
         [

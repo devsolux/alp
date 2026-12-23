@@ -5,7 +5,10 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
+import pytest
+
 from alp.core.types import StepType, Trace, TraceStep
+from alp.learning.agents.agent_evolver import AgentConfigEvolver
 from alp.learning.learning_orchestrator import LearningOrchestrator
 from alp.traces.store import TraceStore
 
@@ -144,6 +147,40 @@ class TestLearningOrchestrator:
 
         assert result.get("accepted") is False or result["status"] == "rejected"
         assert "timestamp" in result
+        store.close()
+
+    @pytest.mark.parametrize("existing", [False, True])
+    def test_rejected_run_leaves_agent_configs_as_they_were(
+        self, tmp_path: Path, existing: bool
+    ) -> None:
+        store = TraceStore(tmp_path / "traces.db")
+        config_dir = tmp_path / "configs"
+        _populate_store(store, count=10)
+        # A second query class recommends the same agent, so it is written twice.
+        store.save(_make_trace(query="hello", tools=["think"]))
+        evolver = AgentConfigEvolver(store, config_dir=config_dir)
+        if existing:
+            evolver.write_config("orchestrator", tools=["old"])
+            evolver.write_config("orchestrator", tools=["mine"])
+
+        def files() -> dict[Path, bytes]:
+            return {p: p.read_bytes() for p in config_dir.rglob("*.toml")}
+
+        before = files()
+        written: list[dict[Path, bytes]] = []
+        scores = iter([0.8, 0.7])
+
+        def eval_fn() -> float:
+            written.append(files())
+            return next(scores)
+
+        result = LearningOrchestrator(
+            trace_store=store, config_dir=config_dir, eval_fn=eval_fn
+        ).run()
+
+        assert result["status"] == "rejected"
+        assert written[1] != before
+        assert files() == before
         store.close()
 
     def test_run_with_eval_gate_accepts(self, tmp_path: Path) -> None:

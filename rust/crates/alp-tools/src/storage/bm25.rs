@@ -193,4 +193,21 @@ mod tests {
         let results = mem.retrieve("anything", 5).unwrap();
         assert!(results.is_empty());
     }
+
+    #[test]
+    fn test_bm25_delete_and_clear() {
+        let mem = BM25Memory::default();
+        let id = mem.store("alpha beta", "s1", None).unwrap();
+        mem.store("alpha gamma", "s2", None).unwrap();
+
+        assert!(mem.delete(&id).unwrap());
+        assert!(!mem.delete(&id).unwrap());
+        let results = mem.retrieve("alpha", 5).unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].content, "alpha gamma");
+
+        mem.clear().unwrap();
+        assert_eq!(mem.count().unwrap(), 0);
+        assert!(mem.retrieve("alpha", 5).unwrap().is_empty());
+    }
 }

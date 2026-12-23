@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import sys
 import threading
 import time
 
 import pytest
 
 from alp.core.registry import ToolRegistry
+from alp.core.types import ToolCall
+from alp.tools._stubs import ORIGIN_SYSTEM, ToolExecutor
 from alp.tools.repl import ReplTool
 
 
@@ -179,6 +182,21 @@ class TestReplErrorHandling:
         assert not result.success
         assert "NameError" in result.content
 
+    def test_output_before_an_error_is_kept(self):
+        result = ReplTool().execute(code="print('before')\n1 / 0")
+        assert not result.success
+        assert result.content == "before\nZeroDivisionError: division by zero"
+
+    def test_long_output_does_not_cut_off_the_error(self):
+        result = ReplTool(max_output=50).execute(code="print('x' * 200)\n1 / 0")
+        assert "output truncated" in result.content
+        assert result.content.endswith("ZeroDivisionError: division by zero")
+
+    def test_system_exit_is_an_error(self):
+        result = ReplTool().execute(code="print('before')\nraise SystemExit(3)")
+        assert not result.success
+        assert result.content == "before\nSystemExit: 3"
+
     def test_error_doesnt_corrupt_session(self):
         tool = ReplTool()
         tool.execute(code="x = 10", session_id="err")
@@ -334,6 +352,80 @@ while True:
         result = tool.execute(code=code)
         assert not result.success
         assert "timed out" in result.content
+
+    def test_output_before_the_deadline_is_kept(self):
+        result = ReplTool(timeout=0.2).execute(code="print('step 1')\nwhile True: pass")
+        assert not result.success
+        assert result.content == "step 1\nExecution timed out after 0.2 seconds."
+
+    def test_executor_leaves_time_for_the_tool_to_report_its_own_timeout(self):
+        tool = ReplTool(timeout=1)
+        call = ToolCall(
+            id="1", name="repl", arguments='{"code": "print(1)\\nwhile True: pass"}'
+        )
+        result = ToolExecutor([tool]).execute(call, origin=ORIGIN_SYSTEM)
+        assert result.content == "1\nExecution timed out after 1 seconds."
+        assert ReplTool().spec.timeout_seconds > 30
+
+
+class TestReplOverlappingCalls:
+    """``sys.stdout`` belongs to the process, not to one call (regression)."""
+
+    @staticmethod
+    def _start(tool, code, barriers):
+        """Run *code*, which can call ``wait(name)``, on its own thread."""
+        session = tool._resolve_session(None)
+        session.namespace["wait"] = lambda name: barriers[name].wait(timeout=20)
+        results = []
+        thread = threading.Thread(
+            target=lambda: results.append(
+                tool.execute(code=code, session_id=session.session_id)
+            )
+        )
+        thread.start()
+        return thread, results
+
+    def test_each_call_gets_its_own_output(self, capsys):
+        before = sys.stdout, sys.stderr
+        tool = ReplTool(timeout=30)
+        barriers = {name: threading.Barrier(2) for name in ("start", "end")}
+        # "a" starts first and ends first, while "b" is still running.
+        first, a = self._start(
+            tool, "print('a1')\nwait('start')\nprint('a2')", barriers
+        )
+        second, b = self._start(
+            tool, "wait('start')\nprint('b1')\nwait('end')\nprint('b2')", barriers
+        )
+        first.join()
+        print("from the server")
+        barriers["end"].wait(timeout=20)
+        second.join()
+
+        assert a[0].content == "a1\na2\n"
+        assert b[0].content == "b1\nb2\n"
+        assert (sys.stdout, sys.stderr) == before
+        assert capsys.readouterr().out == "from the server\n"
+
+    def test_native_call_past_its_deadline_does_not_keep_the_output(self, capsys):
+        before = sys.stdout, sys.stderr
+        tool = ReplTool(timeout=0.2)
+        barriers = {"end": threading.Barrier(2)}
+        thread, stuck = self._start(tool, "print('x')\nwait('end')", barriers)
+        thread.join()
+        assert stuck[0].content == "x\nExecution timed out after 0.2 seconds."
+
+        print("from the server")
+        assert capsys.readouterr().out == "from the server\n"
+        assert tool.execute(code="print('next')").content == "next\n"
+
+        worker = next(
+            t
+            for t in threading.enumerate()
+            if t.name == f"alp-repl-{stuck[0].metadata['session_id']}"
+        )
+        barriers["end"].wait(timeout=20)
+        worker.join(timeout=20)
+        assert (sys.stdout, sys.stderr) == before
 
 
 class TestReplOutput:

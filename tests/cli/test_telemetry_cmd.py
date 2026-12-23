@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 from unittest import mock
 
+import pytest
 from click.testing import CliRunner
 
 from alp.cli import cli
@@ -174,3 +175,22 @@ class TestTelemetryClear:
             result = CliRunner().invoke(cli, ["telemetry", "clear"], input="n\n")
         assert result.exit_code == 0
         assert "Aborted" in result.output
+
+
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [
+        (["stats"], "No telemetry data recorded yet."),
+        (["export"], "[]"),
+        (["clear", "--yes"], "Deleted 0 telemetry records."),
+    ],
+)
+def test_fresh_install_has_no_telemetry(
+    tmp_path: Path, args: list[str], expected: str
+) -> None:
+    patch, db_path = _patch_config(tmp_path)
+    with patch:
+        result = CliRunner().invoke(cli, ["telemetry", *args])
+    assert result.exit_code == 0, result.output
+    assert expected in result.output
+    assert not db_path.exists()

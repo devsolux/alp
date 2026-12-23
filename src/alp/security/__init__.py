@@ -22,6 +22,45 @@ class SecurityContext:
     rate_limiter: Any = None
 
 
+def guard_engine(config: Any, engine: Any, bus: EventBus | None = None) -> Any:
+    """Wrap *engine* with the configured secret and PII scanners.
+
+    Returns *engine* unchanged when scanning is off or it is already guarded,
+    so a prompt is never scanned twice.
+    """
+    if not config.security.enabled:
+        return engine
+
+    from alp.security._stubs import BaseScanner
+    from alp.security.guardrails import GuardrailsEngine, find_guard
+    from alp.security.scanner import PIIScanner, SecretScanner
+    from alp.security.types import RedactionMode
+
+    if find_guard(engine) is not None:
+        return engine
+    try:
+        scanners: list[BaseScanner] = []
+        if config.security.secret_scanner:
+            scanners.append(SecretScanner())
+        if config.security.pii_scanner:
+            scanners.append(PIIScanner())
+        if not scanners:
+            return engine
+        return GuardrailsEngine(
+            engine,
+            scanners=scanners,
+            mode=RedactionMode(config.security.mode),
+            scan_input=config.security.scan_input,
+            scan_output=config.security.scan_output,
+            bus=bus,
+        )
+    except Exception as exc:
+        if config.security.profile in {"shared", "server"}:
+            raise RuntimeError("Security scanner initialization failed") from exc
+        logger.warning("Failed to set up security scanners: %s", exc)
+        return engine
+
+
 def setup_security(
     config: Any,
     engine: Any,
@@ -34,34 +73,9 @@ def setup_security(
     if not config.security.enabled:
         return SecurityContext(engine=engine)
 
-    from alp.security._stubs import BaseScanner
     from alp.security.audit import AuditLogger
-    from alp.security.guardrails import GuardrailsEngine
-    from alp.security.scanner import PIIScanner, SecretScanner
-    from alp.security.types import RedactionMode
 
-    # Scanners + engine wrapping
-    try:
-        scanners: list[BaseScanner] = []
-        if config.security.secret_scanner:
-            scanners.append(SecretScanner())
-        if config.security.pii_scanner:
-            scanners.append(PIIScanner())
-
-        if scanners:
-            mode = RedactionMode(config.security.mode)
-            engine = GuardrailsEngine(
-                engine,
-                scanners=scanners,
-                mode=mode,
-                scan_input=config.security.scan_input,
-                scan_output=config.security.scan_output,
-                bus=bus,
-            )
-    except Exception as exc:
-        if config.security.profile in {"shared", "server"}:
-            raise RuntimeError("Security scanner initialization failed") from exc
-        logger.warning("Failed to set up security scanners: %s", exc)
+    engine = guard_engine(config, engine, bus)
 
     # Capability policy
     cap_policy = None
@@ -148,6 +162,7 @@ __all__ = [
     "ThreatLevel",
     "check_ssrf",
     "filter_sensitive_paths",
+    "guard_engine",
     "is_private_ip",
     "is_sensitive_file",
     "setup_security",

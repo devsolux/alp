@@ -21,7 +21,8 @@ conversation.
   prompt. A missing or empty file is skipped, and each file is capped in length so it cannot
   crowd out the rest of the prompt.
 - **The agent can add to them.** With the `memory_manage` and `user_profile_manage` tools
-  enabled, the agent records a new fact in `MEMORY.md` or `USER.md` during a conversation.
+  enabled, the agent records a new fact in `MEMORY.md` or `USER.md` during a conversation. It
+  can also change or remove a whole entry.
 - **You stay in charge.** Open the files in any editor. Delete a line and the next conversation
   does not know it. Nothing is hidden in a vector database or an embedding cache.
 - **Personas keep contexts apart.** `~/.alp/personas/work/` holds its own three files; choose

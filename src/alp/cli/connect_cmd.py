@@ -8,7 +8,8 @@ stores credentials exactly like Connectors does:
   localhost.
 - Email (gmail_imap, imap): ``connect_with_credentials``.
 - Pasted credentials (notion, slack, granola, dropbox): ``handle_callback``.
-- Folders (obsidian, whatsapp): ``set_path``, which saves the folder.
+- Folders (obsidian, whatsapp): ``set_path``, which saves the folder. When it
+  replaces another folder, what ALP indexed from the old one is deleted.
 - Token connectors: ``set_token``, or ``configure`` for weather.
 - Local connectors (Apple apps, iMessage, iCloud Drive, Hacker News): the
   command is the opt-in. It is stored, then checked, and refused (exit 1) with
@@ -261,7 +262,14 @@ def _accepted_options(source: str, connector_cls: type, instance: object) -> set
 def _connect_filesystem(
     console: Console, connector_cls: type, source: str, path: str
 ) -> None:
-    """Validate the folder with ``set_path``, which also saves it owner-only."""
+    """Validate the folder with ``set_path``, which also saves it owner-only.
+
+    A folder that replaces another one starts clean: the indexed content and
+    the sync checkpoint of the old folder are deleted, as the server does.
+    """
+    from alp.connectors._folder_settings import folder_settings_path, load_folder
+    from alp.connectors.purge import purge_connector_data
+
     if not path:
         raise click.UsageError(
             f"{source} requires a --path argument (e.g. --path ~/vault)."
@@ -272,12 +280,24 @@ def _connect_filesystem(
         raise click.ClickException(f"Failed to create {source} connector: {exc}")
     if not hasattr(instance, "set_path"):
         raise click.ClickException(f"{source} cannot be connected from the CLI.")
+    settings_path = folder_settings_path(source)
+    old_folder = load_folder(settings_path)
     try:
         instance.set_path(path)
     except (ValueError, OSError) as exc:
         # set_path raises ValueError with a message written for the user.
         raise click.ClickException(f"Could not connect {source}: {exc}") from None
     console.print(f"[green]{escape(source)} connected at path: {escape(path)}[/green]")
+    if not old_folder or load_folder(settings_path) == old_folder:
+        return
+    try:
+        purge_connector_data(source, instance)
+    except Exception as exc:  # noqa: BLE001
+        raise click.ClickException(
+            f"Deleting what was indexed from {old_folder} failed: {exc}. Run "
+            f"`alp connect --disconnect {source}`, then connect it again."
+        ) from None
+    console.print(f"[dim]Deleted what was indexed from {escape(old_folder)}.[/dim]")
 
 
 def _connect_oauth_provider(

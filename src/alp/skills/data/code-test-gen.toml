@@ -15,11 +15,6 @@ arguments_template = '{"thought": "Identify all functions, classes, and methods 
 output_key = "analysis"
 
 [[skill.steps]]
-tool_name = "code_interpreter"
-arguments_template = '{"code": "# Generate pytest-style unit tests based on the analysis:\\n# {analysis}\\nprint(\"Tests generated successfully\")"}'
-output_key = "generated_tests"
-
-[[skill.steps]]
 tool_name = "think"
-arguments_template = '{"thought": "Review the generated tests for completeness and correctness. Suggest additional test cases if needed: {generated_tests}"}'
-output_key = "review"
+arguments_template = '{"thought": "Write pytest-style unit tests for each item, covering normal inputs and edge cases, then review them for completeness and correctness: {analysis}"}'
+output_key = "tests"

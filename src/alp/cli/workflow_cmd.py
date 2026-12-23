@@ -48,16 +48,19 @@ def run(workflow_name: str, input_text: str | None) -> None:
         workflows = discover_workflows()
         if workflow_name not in workflows:
             console.print(f"[red]Workflow '{workflow_name}' not found.[/red]")
-            return
-        console.print(f"[green]Workflow '{workflow_name}' started.[/green]")
-        # Full execution would need a ALPSystem — just report for now
+            raise SystemExit(1)
+        # Execution needs an ALPSystem, which this command doesn't build.
         console.print(
-            "[dim]Note: Full workflow execution requires a running system.[/dim]"
+            f"[red]Workflow '{workflow_name}' was not run: `alp workflow run` "
+            "cannot execute workflows yet.[/red]"
         )
+        raise SystemExit(1)
     except ImportError:
         console.print("[red]Workflow system not available.[/red]")
+        raise SystemExit(1)
     except Exception as exc:
         console.print(f"[red]Error: {exc}[/red]")
+        raise SystemExit(1)
 
 
 @workflow.command()

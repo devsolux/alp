@@ -8,6 +8,8 @@ import json as json_mod
 import logging
 import sys
 import time
+from pathlib import Path
+from typing import Any
 
 import click
 from rich.console import Console
@@ -21,6 +23,7 @@ from alp.core.types import Message, Role
 from alp.engine import (
     EngineConnectionError,
     EngineContextLengthError,
+    configured_sampling,
     discover_engines,
     discover_models,
     get_engine,
@@ -51,6 +54,24 @@ LOCAL_ENGINES = {
     "uzu",
     "vllm",
 }
+
+
+def _train_learned_router(policy: Any, config: ALPConfig) -> None:
+    """Teach the ``learned`` policy from the recorded traces, if there are any.
+
+    A new policy knows nothing, and every ``alp ask`` starts with a new one.
+    ``update()`` fits here: it reads the newest 100 traces, so a long history
+    does not slow the query down, and it compares only models that have
+    ``min_samples`` of them.
+    """
+    policy.min_samples = config.learning.routing.min_samples
+    trace_db = Path(config.traces.db_path).expanduser()
+    if not trace_db.is_file():
+        return
+    from alp.traces.store import TraceStore
+
+    with contextlib.closing(TraceStore(trace_db)) as store:
+        policy.update(store)
 
 
 def _resolve_research_model(model_name: str | None, config: ALPConfig | None) -> str:
@@ -383,6 +404,8 @@ def _run_agent_body(
     # Import agents to trigger registration
     import alp.agents  # noqa: F401
     from alp.agents._stubs import AgentContext
+    from alp.agents.construction import names_parameter, place_system_prompt
+    from alp.agents.prompt_loader import configured_system_prompt
     from alp.core.registry import AgentRegistry
 
     if not AgentRegistry.contains(agent_name):
@@ -488,20 +511,24 @@ def _run_agent_body(
     # files actually reach the model. Only passed to agents whose __init__
     # explicitly accepts a `prompt_builder` kwarg. Agents with specialized
     # prompt machinery opt in by naming and forwarding the parameter.
-    import inspect as _inspect
-
-    if "prompt_builder" in _inspect.signature(agent_cls.__init__).parameters:
+    # An `[agent]` system prompt replaces the default one in the builder.
+    system_prompt = configured_system_prompt(config)
+    if names_parameter(agent_cls, "prompt_builder"):
         from alp.prompt.builder import SystemPromptBuilder
 
         agent_kwargs["prompt_builder"] = SystemPromptBuilder(
-            agent_template=config.agent.default_system_prompt or "",
+            agent_template=system_prompt or config.agent.default_system_prompt or "",
             memory_files_config=memory_files_config or config.memory_files,
             system_prompt_config=config.system_prompt,
             skill_catalog_xml=skill_catalog_xml,
             skill_few_shot_examples=skill_few_shot_examples,
         )
+    ctx = AgentContext()
+    if system_prompt:
+        place_system_prompt(agent_cls, system_prompt, agent_kwargs, ctx)
 
     agent = agent_cls(engine, model_name, **agent_kwargs)
+    agent._sampler_params = configured_sampling(config.intelligence)
     from alp.security.runtime import wire_agent_security
 
     wire_agent_security(
@@ -515,7 +542,6 @@ def _run_agent_body(
     agent._mcp_runtime = mcp_runtime
     if skill_manager is not None:
         agent._skill_manager = skill_manager
-    ctx = AgentContext()
 
     # Inject memory context into conversation if available
     if not no_context and config.agent.context_from_memory:
@@ -1041,6 +1067,8 @@ def ask(
                         default_model=preferred_model,
                         fallback_model=fallback_model,
                     )
+                    if effective_router_policy == "learned":
+                        _train_learned_router(policy, config)
                     routing_context = build_routing_context(
                         query_text,
                         model=preferred_model,
@@ -1215,6 +1243,7 @@ def ask(
                 model=model_name,
                 temperature=temperature,
                 max_tokens=max_tokens,
+                **configured_sampling(config.intelligence),
             )
     except EngineContextLengthError as exc:
         # Not a reachability problem — pointing the user at server/host

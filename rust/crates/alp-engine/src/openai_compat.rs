@@ -1,5 +1,6 @@
 //! Generic OpenAI-compatible inference engine (llama.cpp, MLX, LM Studio, etc.).
 
+use crate::http::{json_headers, openai_event, token_stream};
 use crate::traits::{InferenceEngine, TokenStream};
 use alp_core::error::{ALPError, EngineError};
 use alp_core::{GenerateResult, Message, ToolCall, Usage};
@@ -63,19 +64,8 @@ impl OpenAICompatEngine {
         Self::new("apple_fm", host, None, 120.0)
     }
 
-    fn build_headers(&self) -> reqwest::header::HeaderMap {
-        let mut headers = reqwest::header::HeaderMap::new();
-        headers.insert(
-            reqwest::header::CONTENT_TYPE,
-            "application/json".parse().unwrap(),
-        );
-        if let Some(ref key) = self.api_key {
-            headers.insert(
-                reqwest::header::AUTHORIZATION,
-                format!("Bearer {key}").parse().unwrap(),
-            );
-        }
-        headers
+    fn headers(&self) -> Result<reqwest::header::HeaderMap, ALPError> {
+        json_headers(self.api_key.as_deref())
     }
 }
 
@@ -117,7 +107,7 @@ impl InferenceEngine for OpenAICompatEngine {
         let resp = self
             .client
             .post(format!("{}/v1/chat/completions", self.host))
-            .headers(self.build_headers())
+            .headers(self.headers()?)
             .json(&payload)
             .send()
             .map_err(|e| {
@@ -211,21 +201,9 @@ impl InferenceEngine for OpenAICompatEngine {
             .build()
             .map_err(|e| ALPError::Engine(EngineError::Connection(e.to_string())))?;
 
-        let mut headers = reqwest::header::HeaderMap::new();
-        headers.insert(
-            reqwest::header::CONTENT_TYPE,
-            "application/json".parse().unwrap(),
-        );
-        if let Some(ref key) = self.api_key {
-            headers.insert(
-                reqwest::header::AUTHORIZATION,
-                format!("Bearer {key}").parse().unwrap(),
-            );
-        }
-
         let resp = async_client
             .post(format!("{}/v1/chat/completions", self.host))
-            .headers(headers)
+            .headers(self.headers()?)
             .json(&payload)
             .send()
             .await
@@ -244,43 +222,14 @@ impl InferenceEngine for OpenAICompatEngine {
             ))));
         }
 
-        use futures::StreamExt;
-        let byte_stream = resp.bytes_stream();
-
-        let token_stream = byte_stream.filter_map(|chunk_result| async {
-            match chunk_result {
-                Ok(bytes) => {
-                    let text = String::from_utf8_lossy(&bytes);
-                    for line in text.lines() {
-                        let line = line.trim();
-                        if line.is_empty() || line == "data: [DONE]" {
-                            continue;
-                        }
-                        let json_str = line.trim_prefix("data: ");
-                        if let Ok(chunk) = serde_json::from_str::<Value>(json_str) {
-                            let content = chunk["choices"][0]["delta"]["content"]
-                                .as_str()
-                                .unwrap_or("")
-                                .to_string();
-                            if !content.is_empty() {
-                                return Some(Ok(content));
-                            }
-                        }
-                    }
-                    None
-                }
-                Err(e) => Some(Err(ALPError::Engine(EngineError::Streaming(e.to_string())))),
-            }
-        });
-
-        Ok(Box::pin(token_stream))
+        Ok(token_stream(resp, openai_event))
     }
 
     fn list_models(&self) -> Result<Vec<String>, ALPError> {
         let resp = self
             .client
             .get(format!("{}/v1/models", self.host))
-            .headers(self.build_headers())
+            .headers(self.headers()?)
             .send()
             .map_err(|_| {
                 ALPError::Engine(EngineError::Connection(format!(
@@ -306,9 +255,12 @@ impl InferenceEngine for OpenAICompatEngine {
     }
 
     fn health(&self) -> bool {
+        let Ok(headers) = self.headers() else {
+            return false;
+        };
         self.client
             .get(format!("{}/v1/models", self.host))
-            .headers(self.build_headers())
+            .headers(headers)
             .timeout(std::time::Duration::from_secs(2))
             .send()
             .map(|r| r.status().is_success())

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import signal
-import sys
-from datetime import UTC
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import UTC, datetime
 
 import click
 from rich.console import Console
@@ -12,15 +14,10 @@ from rich.table import Table
 
 
 def _get_store() -> SchedulerStore:  # noqa: F821
-    """Build a SchedulerStore from user config."""
-    from alp.core.config import DEFAULT_CONFIG_DIR, load_config
-    from alp.scheduler.store import SchedulerStore
+    """Open the task database of the user's config."""
+    from alp.scheduler.store import open_configured_store
 
-    config = load_config()
-    db_path = getattr(getattr(config, "scheduler", None), "db_path", None) or str(
-        DEFAULT_CONFIG_DIR / "scheduler.db"
-    )
-    return SchedulerStore(db_path)
+    return open_configured_store()
 
 
 def _get_scheduler(store: SchedulerStore) -> TaskScheduler:  # noqa: F821
@@ -28,6 +25,15 @@ def _get_scheduler(store: SchedulerStore) -> TaskScheduler:  # noqa: F821
     from alp.scheduler.scheduler import TaskScheduler
 
     return TaskScheduler(store)
+
+
+@contextmanager
+def _task_errors() -> Iterator[None]:
+    """Report an unknown task ID or an unusable schedule and exit 1."""
+    try:
+        yield
+    except (KeyError, ValueError) as exc:
+        raise click.ClickException(str(exc.args[0] if exc.args else exc)) from exc
 
 
 @click.group()
@@ -89,7 +95,7 @@ def scheduler_create(
 @click.option(
     "--status",
     default=None,
-    type=click.Choice(["active", "paused", "completed", "cancelled"]),
+    type=click.Choice(["active", "paused", "completed", "cancelled", "failed"]),
     help="Filter by status.",
 )
 def scheduler_list(status: str | None) -> None:
@@ -119,6 +125,7 @@ def scheduler_list(status: str | None) -> None:
                 "paused": "yellow",
                 "completed": "dim",
                 "cancelled": "red",
+                "failed": "red",
             }.get(t.status, "white")
             table.add_row(
                 t.id,
@@ -140,11 +147,9 @@ def scheduler_pause(task_id: str) -> None:
     console = Console()
     store = _get_store()
     try:
-        sched = _get_scheduler(store)
-        sched.pause_task(task_id)
+        with _task_errors():
+            _get_scheduler(store).pause_task(task_id)
         console.print(f"[yellow]Task {task_id} paused[/yellow]")
-    except KeyError:
-        console.print(f"[red]Task not found: {task_id}[/red]")
     finally:
         store.close()
 
@@ -152,15 +157,13 @@ def scheduler_pause(task_id: str) -> None:
 @scheduler.command("resume")
 @click.argument("task_id")
 def scheduler_resume(task_id: str) -> None:
-    """Resume a paused task."""
+    """Resume a paused task, or run a finished one-time task again."""
     console = Console()
     store = _get_store()
     try:
-        sched = _get_scheduler(store)
-        sched.resume_task(task_id)
+        with _task_errors():
+            _get_scheduler(store).resume_task(task_id)
         console.print(f"[green]Task {task_id} resumed[/green]")
-    except KeyError:
-        console.print(f"[red]Task not found: {task_id}[/red]")
     finally:
         store.close()
 
@@ -172,11 +175,9 @@ def scheduler_cancel(task_id: str) -> None:
     console = Console()
     store = _get_store()
     try:
-        sched = _get_scheduler(store)
-        sched.cancel_task(task_id)
+        with _task_errors():
+            _get_scheduler(store).cancel_task(task_id)
         console.print(f"[red]Task {task_id} cancelled[/red]")
-    except KeyError:
-        console.print(f"[red]Task not found: {task_id}[/red]")
     finally:
         store.close()
 
@@ -204,6 +205,8 @@ def scheduler_logs(task_id: str, limit: int) -> None:
 
         for log in logs:
             success_str = "[green]yes[/green]" if log["success"] else "[red]no[/red]"
+            if not log["finished_at"]:
+                success_str = "[dim]unfinished[/dim]"
             result_text = log["result"]
             result_short = (
                 (result_text[:37] + "...") if len(result_text) > 40 else result_text
@@ -265,35 +268,30 @@ def scheduler_run_task(agent_name: str, dry_run: bool) -> None:
         from alp.core.config import load_config
         from alp.system import SystemBuilder
 
-        system = SystemBuilder(load_config()).build()
-        result = system.ask(match.prompt, agent=match.agent)
-
-        # Log the run result in the scheduler store
-        from datetime import datetime
-
-        if isinstance(result, (dict, list)):
-            import json as _json
-
-            result_str = _json.dumps(result, default=str)
-        else:
-            result_str = str(result) if result is not None else ""
-
-        now = datetime.now(UTC).isoformat()
+        started_at = datetime.now(UTC).isoformat()
+        reply = error = ""
+        with SystemBuilder(load_config()).sessions(True).build() as system:
+            sched.set_system(system)
+            try:
+                reply = sched.ask(match)
+            except Exception as exc:
+                error = str(exc) or type(exc).__name__
         store.log_run(
             task_id=match.id,
-            started_at=now,
-            finished_at=now,
-            success=True,
-            result=result_str,
-            error="",
+            started_at=started_at,
+            finished_at=datetime.now(UTC).isoformat(),
+            success=not error,
+            result=reply,
+            error=error,
         )
+        if error:
+            raise click.ClickException(error)
 
         console.print("[green]Done.[/green]")
-        if result:
-            console.print(result)
+        if reply:
+            console.print(reply, markup=False)
     except Exception as exc:
-        console.print(f"[red]Error: {exc}[/red]")
-        raise SystemExit(1)
+        raise click.ClickException(str(exc)) from exc
     finally:
         store.close()
 
@@ -301,39 +299,48 @@ def scheduler_run_task(agent_name: str, dry_run: bool) -> None:
 @scheduler.command("start")
 @click.option(
     "--poll-interval",
-    default=60,
-    type=int,
-    help="Seconds between poll cycles.",
+    default=None,
+    type=click.IntRange(min=1),
+    help="Seconds between poll cycles (default: [scheduler] poll_interval).",
 )
-def scheduler_start(poll_interval: int) -> None:
-    """Start the scheduler daemon (foreground)."""
+def scheduler_start(poll_interval: int | None) -> None:
+    """Run scheduled tasks in the foreground until stopped."""
+    from alp.core.config import load_config
+    from alp.system import SystemBuilder
+
     console = Console()
-    store = _get_store()
+    config = load_config()
+    if poll_interval is not None:
+        config.scheduler.poll_interval = poll_interval
+    try:
+        # Operators keep their state between ticks in the session store.
+        system = SystemBuilder(config).scheduler(True).sessions(True).build()
+    except Exception as exc:
+        raise click.ClickException(f"Cannot run scheduled tasks: {exc}") from exc
+    sched = system.scheduler
+    if sched is None:
+        system.close()
+        raise click.ClickException("Cannot run scheduled tasks without a task store.")
 
-    from alp.scheduler.scheduler import TaskScheduler
-
-    sched = TaskScheduler(store, poll_interval=poll_interval)
+    stop = threading.Event()
+    for signum in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(signum, lambda *_: stop.set())
     sched.start()
     console.print(
-        f"[green]Scheduler running (poll every {poll_interval}s). "
+        f"[green]Scheduler running (poll every {config.scheduler.poll_interval}s). "
         "Press Ctrl+C to stop.[/green]"
     )
+    # On Windows, Ctrl+C does not interrupt a wait that has no timeout.
+    while not stop.wait(1.0):
+        pass
 
-    def _handle_signal(signum: int, frame: object) -> None:
-        sched.stop()
-        store.close()
-        console.print("\n[yellow]Scheduler stopped.[/yellow]")
-        sys.exit(0)
-
-    signal.signal(signal.SIGINT, _handle_signal)
-    signal.signal(signal.SIGTERM, _handle_signal)
-
-    # Block main thread until the daemon thread dies
-    try:
-        signal.pause()
-    except AttributeError:
-        # signal.pause() not available on Windows
-        import time
-
-        while True:
-            time.sleep(1)
+    console.print("\n[dim]Stopping...[/dim]")
+    if sched.stop():
+        system.close()
+    else:
+        # The task's thread still uses the system. Both end with the process.
+        console.print(
+            "[yellow]The running task did not finish in time. Its run is logged "
+            "as interrupted and is not repeated.[/yellow]"
+        )
+    console.print("[yellow]Scheduler stopped.[/yellow]")

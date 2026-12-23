@@ -53,7 +53,7 @@ MAX_TEXT_LENGTH = 20_000
 class FieldRule:
     """How one public config field is validated and whether null clears it."""
 
-    kind: str  # str, int, float, bool, enum, list, schedule
+    kind: str  # str, int, float, bool, enum, list, strings, schedule
     clearable: bool = True
     low: float | None = None
     high: float | None = None
@@ -74,6 +74,7 @@ CONFIG_FIELDS: dict[str, FieldRule] = {
     "repetition_penalty": FieldRule("float", low=0.0, high=10.0),
     "frequency_penalty": FieldRule("float", low=-2.0, high=2.0),
     "presence_penalty": FieldRule("float", low=-2.0, high=2.0),
+    "stop": FieldRule("strings", max_length=200, help="Texts that end an answer."),
     "max_tokens": FieldRule("int", low=1, high=1_000_000),
     "max_turns": FieldRule("int", low=1, high=200),
     "timeout_seconds": FieldRule("int", low=1, high=86_400),
@@ -187,6 +188,21 @@ def _check_value(key: str, rule: FieldRule, value: Any) -> Any:
             raise _invalid("invalid_config", f"{where} must be text or seconds")
         if isinstance(value, str) and len(value) > rule.max_length:
             raise _invalid("invalid_config", f"{where} is too long")
+        return value
+    if rule.kind == "strings":
+        if (
+            not isinstance(value, list)
+            or len(value) > 16
+            or not all(
+                isinstance(item, str) and 0 < len(item) <= rule.max_length
+                for item in value
+            )
+        ):
+            raise _invalid(
+                "invalid_config",
+                f"{where} must be a list of at most 16 texts of 1 to "
+                f"{rule.max_length} characters",
+            )
         return value
     if rule.kind == "list":
         if not isinstance(value, list) or len(value) > 200:

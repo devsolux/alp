@@ -40,7 +40,7 @@ cd alp
     Add extras for the backends you work on:
 
     ```bash
-    uv sync --extra dev --extra memory-faiss --extra memory-colbert --extra memory-bm25
+    uv sync --extra dev --extra memory-faiss --extra memory-colbert
     uv sync --extra dev --extra inference-google
     uv sync --extra dev --extra docs
     ```
@@ -223,10 +223,10 @@ src/alp/
 
     learning/                   # Router policies and reward functions
         _stubs.py               # RouterPolicy ABC, RewardFunction ABC
-        heuristic_policy.py     # Wire HeuristicRouter to registry
-        trace_policy.py         # TraceDrivenPolicy — learns from traces
-        grpo_policy.py          # GRPORouterPolicy — RL training stub
-        heuristic_reward.py     # HeuristicRewardFunction
+        routing/                # Model selection
+            heuristic_policy.py # Wire HeuristicRouter to registry
+            learned_router.py   # LearnedRouterPolicy — learns from traces
+            heuristic_reward.py # HeuristicRewardFunction
 
     traces/                     # Full interaction recording
         store.py                # TraceStore — SQLite persistence

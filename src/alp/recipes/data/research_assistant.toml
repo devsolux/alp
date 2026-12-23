@@ -17,8 +17,8 @@ tools = ["web_search", "http_request", "memory_store", "memory_search", "think",
 system_prompt = "You are a research assistant. Investigate topics thoroughly using web search and memory. Store important findings and synthesize comprehensive answers."
 
 [learning]
-routing = "grpo"
-agent = "icl_updater"
+routing = "learned"
+agent = "none"
 
 [eval]
 suites = ["reasoning"]

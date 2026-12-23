@@ -11,6 +11,7 @@ import alp
 from alp.core.config import ALPConfig, load_config
 from alp.core.events import EventBus
 from alp.core.types import Message, Role
+from alp.engine import configured_sampling
 from alp.engine._discovery import get_engine
 from alp.system import ALPSystem, SystemBuilder
 from alp.telemetry.instrumented_engine import InstrumentedEngine
@@ -45,7 +46,11 @@ class MemoryHandle:
         chunk_size: int = 512,
         chunk_overlap: int = 64,
     ) -> dict[str, Any]:
-        """Index a file or directory into memory."""
+        """Index a file or directory into memory.
+
+        Indexing a file again replaces what it had stored before, where the
+        backend can do that (``replace_source``).
+        """
         from alp.tools.storage.chunking import ChunkConfig
         from alp.tools.storage.ingest import ingest_path
 
@@ -53,14 +58,19 @@ class MemoryHandle:
         cfg = ChunkConfig(chunk_size=chunk_size, chunk_overlap=chunk_overlap)
         chunks = ingest_path(Path(path), config=cfg)
 
-        doc_ids: list[str] = []
+        by_source: dict[str, list[tuple[str, dict[str, Any] | None]]] = {}
         for chunk in chunks:
-            doc_id = backend.store(
-                chunk.content,
-                source=chunk.source,
-                metadata={"index": chunk.index},
-            )
-            doc_ids.append(doc_id)
+            metadata = {"offset": chunk.offset, "index": chunk.index}
+            by_source.setdefault(chunk.source, []).append((chunk.content, metadata))
+
+        doc_ids: list[str] = []
+        replace_source = getattr(backend, "replace_source", None)
+        for source, documents in by_source.items():
+            if callable(replace_source):
+                doc_ids.extend(replace_source(source, documents))
+                continue
+            for content, metadata in documents:
+                doc_ids.append(backend.store(content, source=source, metadata=metadata))
 
         return {
             "chunks": len(chunks),
@@ -311,6 +321,7 @@ class ALP:
             model=model_name,
             temperature=temperature,
             max_tokens=max_tokens,
+            **configured_sampling(self._config.intelligence),
         )
 
         return {
@@ -355,6 +366,7 @@ class ALP:
             model=model_name,
             temperature=temperature,
             max_tokens=max_tokens,
+            **configured_sampling(self._config.intelligence),
         ):
             yield token
 
@@ -400,6 +412,7 @@ class ALP:
             model=model_name,
             temperature=temperature,
             max_tokens=max_tokens,
+            **configured_sampling(self._config.intelligence),
         ):
             parts.append(token)
             yield {"token": token, "index": i}
@@ -440,6 +453,12 @@ class ALP:
         """Run an agent and return the result dict."""
         import alp.agents  # noqa: F401
         from alp.agents._stubs import AgentContext
+        from alp.agents.construction import (
+            names_parameter,
+            place_system_prompt,
+            result_usage,
+        )
+        from alp.agents.prompt_loader import configured_system_prompt
         from alp.core.registry import AgentRegistry
 
         if not AgentRegistry.contains(agent_name):
@@ -513,19 +532,25 @@ class ALP:
 
         # Wire the SystemPromptBuilder so SOUL.md / MEMORY.md / USER.md reach
         # the model — mirrors ``cli/ask.py`` and ``cli/serve.py``. Guarded so
-        # agents whose ``__init__`` doesn't accept the kwarg opt out.
-        import inspect as _inspect
-
-        if "prompt_builder" in _inspect.signature(agent_cls.__init__).parameters:
+        # agents whose ``__init__`` doesn't accept the kwarg opt out. An
+        # ``[agent]`` system prompt replaces the default one in the builder.
+        system_prompt = configured_system_prompt(self._config)
+        if names_parameter(agent_cls, "prompt_builder"):
             from alp.prompt.builder import SystemPromptBuilder
 
             agent_kwargs["prompt_builder"] = SystemPromptBuilder(
-                agent_template=self._config.agent.default_system_prompt or "",
+                agent_template=(
+                    system_prompt or self._config.agent.default_system_prompt or ""
+                ),
                 memory_files_config=self._config.memory_files,
                 system_prompt_config=self._config.system_prompt,
             )
+        ctx = AgentContext()
+        if system_prompt:
+            place_system_prompt(agent_cls, system_prompt, agent_kwargs, ctx)
 
         agent_obj = agent_cls(self._engine, model_name, **agent_kwargs)
+        agent_obj._sampler_params = configured_sampling(self._config.intelligence)
         from alp.security.runtime import wire_agent_security
 
         wire_agent_security(
@@ -535,7 +560,6 @@ class ALP:
             rate_limiter=self._rate_limiter,
             agent_id=agent_name,
         )
-        ctx = AgentContext()
 
         # Context injection
         if context and self._config.agent.context_from_memory:
@@ -569,7 +593,7 @@ class ALP:
         result = agent_obj.run(query, context=ctx)
         return {
             "content": result.content,
-            "usage": {},
+            "usage": result_usage(result),
             "tool_results": [
                 {
                     "tool_name": tr.tool_name,

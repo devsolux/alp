@@ -386,7 +386,7 @@ For research workflows that compare multiple models across multiple benchmarks, 
 uv run alp eval run --config src/alp/evals/configs/full-suite.toml
 ```
 
-When `--config` is provided, the `-b`/`--benchmark` and `-m`/`--model` options are not required. All settings come from the config file. The CLI expands the matrix, prints a progress table, and writes results to the configured `output_dir`.
+When `--config` is provided, the `-b`/`--benchmark` and `-m`/`--model` options are not required. All settings come from the config file. The CLI expands the matrix, prints a progress table, and writes results to the configured `output_dir`. A failed run doesn't stop the others; the command exits with status 1 when every run failed.
 
 ### Config file format
 

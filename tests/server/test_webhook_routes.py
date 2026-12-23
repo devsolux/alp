@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
@@ -249,6 +250,60 @@ class TestWebhooksFailClosed:
             headers={"Content-Type": "application/json"},
         )
         assert resp.status_code == 403
+
+    @pytest.mark.parametrize("channel", ["whatsapp", "twilio"])
+    @pytest.mark.parametrize("configured", [False, True])
+    def test_an_unsigned_body_is_not_read_without_limit(
+        self, mock_bridge, channel, configured
+    ):
+        """Regression: any caller could make the server hold a huge body."""
+        secrets = {"whatsapp_app_secret": "wa_secret", "twilio_auth_token": "tok"}
+        c = self._client(mock_bridge, **(secrets if configured else {}))
+        chunk = b"a" * (1024 * 1024)
+        sent = 0
+
+        def body():
+            nonlocal sent
+            for _ in range(20):
+                sent += 1
+                yield chunk
+
+        async def receive_all():
+            """Run the ASGI app directly: TestClient reads the body up front."""
+            chunks = body()
+            status = []
+
+            async def receive():
+                data = next(chunks, None)
+                return {
+                    "type": "http.request",
+                    "body": data or b"",
+                    "more_body": data is not None,
+                }
+
+            async def send(message):
+                if message["type"] == "http.response.start":
+                    status.append(message["status"])
+
+            scope = {
+                "type": "http",
+                "http_version": "1.1",
+                "method": "POST",
+                "scheme": "http",
+                "path": f"/webhooks/{channel}",
+                "raw_path": f"/webhooks/{channel}".encode(),
+                "query_string": b"",
+                "root_path": "",
+                "headers": [(b"content-type", b"application/x-www-form-urlencoded")],
+                "client": ("127.0.0.1", 1),
+                "server": ("testserver", 80),
+            }
+            await c.app(scope, receive, send)
+            return status
+
+        assert asyncio.run(receive_all()) == [413 if configured else 403]
+        assert sent == (4 if configured else 0)
+        mock_bridge.handle_incoming.assert_not_called()
 
     def test_whatsapp_verify_without_token_rejected(self, mock_bridge):
         c = self._client(mock_bridge)  # no whatsapp_verify_token

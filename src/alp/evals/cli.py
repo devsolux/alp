@@ -1168,10 +1168,12 @@ def _run_from_config(
         except Exception as exc:
             console.print(f"  [red bold]FAILED:[/red bold] {exc}")
 
+    if not summaries:
+        raise click.ClickException("Every run failed")
+
     # Print overall summary table
-    if summaries:
-        print_section(console, "Suite Results")
-        print_suite_summary(console, summaries, suite_name)
+    print_section(console, "Suite Results")
+    print_suite_summary(console, summaries, suite_name)
 
 
 @click.group()
@@ -1570,10 +1572,12 @@ def run_all(
             if judge_backend is not None:
                 judge_backend.close()
 
+    if not summaries:
+        raise click.ClickException("Every run failed")
+
     # Print overall summary
-    if summaries:
-        print_section(console, "Suite Results")
-        print_suite_summary(console, summaries, f"All Benchmarks / {model}")
+    print_section(console, "Suite Results")
+    print_suite_summary(console, summaries, f"All Benchmarks / {model}")
 
 
 @main.command()

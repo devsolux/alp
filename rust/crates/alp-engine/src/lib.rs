@@ -5,6 +5,7 @@
 
 pub mod discovery;
 pub mod engine_enum;
+mod http;
 pub mod llamacpp;
 pub mod ollama;
 pub mod openai_compat;

@@ -18,6 +18,11 @@ DANGEROUS_CAPABILITIES: frozenset[str] = frozenset(
     }
 )
 
+# Files the operating system adds to a folder by itself: Finder writes a
+# .DS_Store into the folders it shows. They are not part of a package, so an
+# install never copies one and a digest does not cover it.
+IGNORED_FILES: frozenset[str] = frozenset({".DS_Store"})
+
 
 class TrustTier(str, Enum):
     """Trust tier for a skill, ordered from most to least trusted."""
@@ -59,6 +64,7 @@ def has_dangerous_capabilities(manifest: SkillManifest) -> list[str]:
 
 __all__ = [
     "DANGEROUS_CAPABILITIES",
+    "IGNORED_FILES",
     "KNOWN_CAPABILITIES",
     "TrustTier",
     "classify_trust_tier",

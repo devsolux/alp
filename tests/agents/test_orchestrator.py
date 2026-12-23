@@ -556,6 +556,12 @@ class TestOrchestratorStructuredMode:
         assert len(result.tool_results) == 1
         assert result.tool_results[0].tool_name == "calculator"
         assert result.tool_results[0].content == "4"
+        assert result.metadata == {
+            "prompt_tokens": 30,
+            "completion_tokens": 20,
+            "total_tokens": 50,
+            "finish_reason": "stop",
+        }
 
     def test_structured_mode_enriched_descriptions(self):
         """Structured mode system prompt should contain enriched tool descriptions."""

@@ -543,6 +543,61 @@ def test_tampered_or_unrecorded_imports_are_ineligible(
     assert not service.get("imported:hermes/forged").eligible
 
 
+def test_a_finder_file_does_not_change_a_package(
+    service: SkillPackageService, cache: Path
+) -> None:
+    """Regression: opening the folder in Finder made the package ineligible."""
+    write_upstream(cache, "notes", files={"references/guide.md": "guide"})
+    service.install("hermes", "notes")
+    installed = service.skills_dir / "hermes" / "notes"
+    digest = service.get("imported:hermes/notes").digest
+    for folder in (installed, installed / "references"):
+        (folder / ".DS_Store").write_bytes(b"Bud1")
+    package = service.get("imported:hermes/notes")
+    assert package.eligible and package.digest == digest
+
+
+@pytest.mark.parametrize(
+    "name", [".DS_Store2", "._guide.md", ".ds_store", "x.DS_Store"]
+)
+def test_every_other_added_file_still_changes_a_package(
+    service: SkillPackageService, cache: Path, name: str
+) -> None:
+    write_upstream(cache, "notes")
+    service.install("hermes", "notes")
+    (service.skills_dir / "hermes" / "notes" / name).write_text("added")
+    package = service.get("imported:hermes/notes")
+    assert not package.eligible
+    assert any("changed since it was installed" in p for p in package.problems)
+
+
+def test_a_link_or_folder_named_like_a_finder_file_is_checked(
+    service: SkillPackageService, cache: Path, tmp_path: Path
+) -> None:
+    write_upstream(cache, "notes")
+    service.install("hermes", "notes")
+    entry = service.skills_dir / "hermes" / "notes" / ".DS_Store"
+    entry.mkdir()
+    (entry / "run.sh").write_text("echo hi")
+    assert not service.get("imported:hermes/notes").eligible
+    (entry / "run.sh").unlink()
+    entry.rmdir()
+    entry.symlink_to(tmp_path)
+    assert not service.get("imported:hermes/notes").eligible
+
+
+def test_an_upstream_finder_file_is_neither_shown_nor_installed(
+    service: SkillPackageService, cache: Path
+) -> None:
+    write_upstream(cache, "notes", files={"references/guide.md": "guide"})
+    clean = service.preview_install("hermes", "notes").source_digest
+    write_upstream(cache, "notes", files={"references/.DS_Store": "hidden text"})
+    assert service.preview_install("hermes", "notes").source_digest == clean
+    assert service.install("hermes", "notes").ok
+    assert not list((service.skills_dir / "hermes").rglob(".DS_Store"))
+    assert service.get("imported:hermes/notes").eligible
+
+
 def test_local_packages_ignore_an_install_record(service: SkillPackageService) -> None:
     service.create_local("notes", "Notes", "Body")
     folder = service.skills_dir / "local" / "notes"

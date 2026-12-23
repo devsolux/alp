@@ -116,6 +116,15 @@ MIGRATIONS = (
             _FTS_SYNC_UPDATE,
         ),
     ),
+    # Every trace is read with its steps; without the index each read scans
+    # the steps of all traces.
+    Migration(
+        2,
+        "index on trace_steps for the steps of one trace",
+        execute_all(
+            "CREATE INDEX trace_steps_by_trace ON trace_steps (trace_id, step_index)"
+        ),
+    ),
 )
 
 _INSERT_TRACE = """\

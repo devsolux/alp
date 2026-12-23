@@ -6,6 +6,7 @@ import json
 import logging
 import os
 from collections.abc import AsyncIterator, Sequence
+from contextlib import aclosing
 from typing import Any
 
 import httpx
@@ -17,9 +18,11 @@ from alp.engine._base import (
     EngineConnectionError,
     InferenceEngine,
     estimate_prompt_tokens,
+    json_object_or_raise,
     messages_to_dicts,
+    normalize_finish_reason,
 )
-from alp.engine._stubs import StreamChunk
+from alp.engine._stubs import ModelListUnavailable, StreamChunk
 
 logger = logging.getLogger(__name__)
 
@@ -34,7 +37,8 @@ class NIMEngine(InferenceEngine):
     """NVIDIA NIM inference engine.
 
     Supports local and remote NIM deployments with OpenAI-compatible API.
-    Requires NIM_API_KEY for NVIDIA-hosted NIM endpoints, optional for self-hosted.
+    NVIDIA-hosted endpoints need NIM_API_KEY. Without it the engine sends them
+    nothing, not even a health check. A self-hosted NIM needs no key.
     """
 
     engine_id = "nim"
@@ -55,6 +59,12 @@ class NIMEngine(InferenceEngine):
 
         api_key = os.environ.get("NIM_API_KEY", "")
         self._api_key = api_key if api_key else None
+        # NVIDIA lists its hosted models without a key, so asking it would make
+        # a provider nobody set up look ready, and prompts would go there.
+        hostname = httpx.URL(self._host).host
+        self._key_missing = self._api_key is None and hostname.endswith(
+            ".api.nvidia.com"
+        )
 
         headers = {}
         if self._api_key:
@@ -66,6 +76,14 @@ class NIMEngine(InferenceEngine):
             timeout=timeout,
             headers=headers,
         )
+
+    def _require_key(self) -> None:
+        """Raise before a request that NVIDIA would refuse without a key."""
+        if self._key_missing:
+            raise EngineConnectionError(
+                f"NIM engine at {self._host} needs a key. Set NIM_API_KEY, or "
+                "NIM_HOST to the address of your own NIM."
+            )
 
     def _get_headers(self) -> dict[str, str]:
         """Get headers for requests, including auth if configured."""
@@ -83,13 +101,14 @@ class NIMEngine(InferenceEngine):
         max_tokens: int = 1024,
         **kwargs: Any,
     ) -> dict[str, Any]:
+        self._require_key()
         payload: dict[str, Any] = {
             "model": model,
             "messages": messages_to_dicts(messages),
             "temperature": temperature,
             "max_tokens": max_tokens,
             "stream": False,
-            **kwargs,
+            **{key: value for key, value in kwargs.items() if value is not None},
         }
         if "tools" in payload and "tool_choice" not in payload:
             payload["tool_choice"] = "auto"
@@ -107,23 +126,24 @@ class NIMEngine(InferenceEngine):
                     f"NIM engine at {self._host} returned {exc.response.status_code}"
                 ) from exc
             raise
-        data = resp.json()
-        choices = data.get("choices", [])
+        data = json_object_or_raise(resp, f"NIM engine at {self._host}")
+        usage = data.get("usage") or {}
+        choices = data.get("choices") or []
         if not choices:
             return {
                 "content": "",
-                "usage": data.get("usage", {}),
+                "usage": usage,
                 "model": data.get("model", model),
                 "finish_reason": "error",
             }
         choice = choices[0]
-        usage = data.get("usage", {})
-        reported_prompt = usage.get("prompt_tokens", 0)
+        message = choice.get("message") or {}
+        reported_prompt = usage.get("prompt_tokens") or 0
         estimated_prompt = estimate_prompt_tokens(messages)
         prompt_tokens = max(reported_prompt, estimated_prompt)
-        completion_tokens = usage.get("completion_tokens", 0)
+        completion_tokens = usage.get("completion_tokens") or 0
         result: dict[str, Any] = {
-            "content": choice["message"].get("content") or "",
+            "content": message.get("content") or "",
             "usage": {
                 "prompt_tokens": prompt_tokens,
                 "prompt_tokens_evaluated": reported_prompt or prompt_tokens,
@@ -131,9 +151,9 @@ class NIMEngine(InferenceEngine):
                 "total_tokens": prompt_tokens + completion_tokens,
             },
             "model": data.get("model", model),
-            "finish_reason": choice.get("finish_reason", "stop"),
+            "finish_reason": normalize_finish_reason(choice.get("finish_reason")),
         }
-        raw_tool_calls = choice["message"].get("tool_calls", [])
+        raw_tool_calls = message.get("tool_calls")
         if raw_tool_calls:
             result["tool_calls"] = [
                 {
@@ -144,6 +164,61 @@ class NIMEngine(InferenceEngine):
                 for tc in raw_tool_calls
             ]
         return result
+
+    async def _stream_chunks(
+        self, payload: dict[str, Any]
+    ) -> AsyncIterator[dict[str, Any]]:
+        """Send *payload* and yield the decoded chunks of the answer."""
+        self._require_key()
+        url = f"{self._api_prefix}/chat/completions"
+        try:
+            async with httpx.AsyncClient(
+                base_url=self._host,
+                timeout=self._timeout,
+                headers=self._get_headers(),
+            ) as client:
+                answered = False
+                while not answered:
+                    async with client.stream("POST", url, json=payload) as resp:
+                        if resp.status_code in (400, 422):
+                            await resp.aread()
+                            # An older NIM may not know the option. Anything the
+                            # caller asked for is never taken out.
+                            if (
+                                "stream_options" in payload
+                                and "stream_options" in resp.text
+                            ):
+                                del payload["stream_options"]
+                                continue
+                        resp.raise_for_status()
+                        async for line in resp.aiter_lines():
+                            if not line.startswith("data:"):
+                                continue
+                            answered = True
+                            data_str = line[len("data:") :].strip()
+                            if data_str == "[DONE]":
+                                break
+                            try:
+                                chunk = json.loads(data_str)
+                            except json.JSONDecodeError:
+                                continue
+                            yield chunk
+                        if not answered:
+                            raise EngineConnectionError(
+                                f"NIM engine at {self._host} did not answer with an "
+                                "event stream. Make sure the address belongs to the "
+                                "model server."
+                            )
+        except (httpx.ConnectError, httpx.TimeoutException) as exc:
+            raise EngineConnectionError(
+                f"NIM engine not reachable at {self._host}"
+            ) from exc
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code in (502, 503, 504):
+                raise EngineConnectionError(
+                    f"NIM engine at {self._host} returned {exc.response.status_code}"
+                ) from exc
+            raise
 
     async def stream(
         self,
@@ -160,46 +235,16 @@ class NIMEngine(InferenceEngine):
             "temperature": temperature,
             "max_tokens": max_tokens,
             "stream": True,
-            **kwargs,
+            **{key: value for key, value in kwargs.items() if value is not None},
         }
         if "tools" in payload and "tool_choice" not in payload:
             payload["tool_choice"] = "auto"
-        try:
-            url = f"{self._api_prefix}/chat/completions"
-            async with httpx.AsyncClient(
-                base_url=self._host,
-                timeout=self._timeout,
-                headers=self._get_headers(),
-            ) as client:
-                async with client.stream("POST", url, json=payload) as resp:
-                    resp.raise_for_status()
-                    async for line in resp.aiter_lines():
-                        if not line.startswith("data:"):
-                            continue
-                        data_str = line[len("data:") :].strip()
-                        if data_str == "[DONE]":
-                            break
-                        try:
-                            chunk = json.loads(data_str)
-                        except json.JSONDecodeError:
-                            continue
-                        choices = chunk.get("choices", [])
-                        if not choices:
-                            continue
-                        delta = choices[0].get("delta", {})
-                        content = delta.get("content")
-                        if content:
-                            yield content
-        except (httpx.ConnectError, httpx.TimeoutException) as exc:
-            raise EngineConnectionError(
-                f"NIM engine not reachable at {self._host}"
-            ) from exc
-        except httpx.HTTPStatusError as exc:
-            if exc.response.status_code in (502, 503, 504):
-                raise EngineConnectionError(
-                    f"NIM engine at {self._host} returned {exc.response.status_code}"
-                ) from exc
-            raise
+        async with aclosing(self._stream_chunks(payload)) as chunks:
+            async for chunk in chunks:
+                choice = (chunk.get("choices") or [{}])[0]
+                content = (choice.get("delta") or {}).get("content")
+                if content:
+                    yield content
 
     async def stream_full(
         self,
@@ -211,82 +256,56 @@ class NIMEngine(InferenceEngine):
         **kwargs: Any,
     ) -> AsyncIterator[StreamChunk]:
         """Yield StreamChunks with content, tool_calls, and finish_reason."""
-        msg_dicts = messages_to_dicts(messages)
         payload: dict[str, Any] = {
             "model": model,
-            "messages": msg_dicts,
+            "messages": messages_to_dicts(messages),
             "temperature": temperature,
             "max_tokens": max_tokens,
             "stream": True,
-            **kwargs,
+            # The token usage of a stream is reported only when asked for.
+            "stream_options": {"include_usage": True},
+            **{key: value for key, value in kwargs.items() if value is not None},
         }
         if "tools" in payload and "tool_choice" not in payload:
             payload["tool_choice"] = "auto"
-        try:
-            url = f"{self._api_prefix}/chat/completions"
-            async with httpx.AsyncClient(
-                base_url=self._host,
-                timeout=self._timeout,
-                headers=self._get_headers(),
-            ) as client:
-                async with client.stream("POST", url, json=payload) as resp:
-                    resp.raise_for_status()
-                    async for line in resp.aiter_lines():
-                        if not line.startswith("data:"):
-                            continue
-                        data_str = line[len("data:") :].strip()
-                        if data_str == "[DONE]":
-                            break
-                        try:
-                            chunk = json.loads(data_str)
-                        except json.JSONDecodeError:
-                            continue
-                        choices = chunk.get("choices", [])
-                        if not choices:
-                            continue
-                        choice = choices[0]
-                        delta = choice.get("delta", {})
-                        finish = choice.get("finish_reason")
-                        content = delta.get("content")
-                        tool_calls = delta.get("tool_calls")
-                        usage = chunk.get("usage")
+        async with aclosing(self._stream_chunks(payload)) as chunks:
+            async for chunk in chunks:
+                # The usage arrives in a last chunk that has no choices.
+                choice = (chunk.get("choices") or [{}])[0]
+                delta = choice.get("delta") or {}
+                finish = choice.get("finish_reason")
+                content = delta.get("content")
+                tool_calls = delta.get("tool_calls")
+                usage = chunk.get("usage")
 
-                        if content or tool_calls or finish or usage:
-                            yield StreamChunk(
-                                content=content,
-                                tool_calls=tool_calls,
-                                finish_reason=finish,
-                                usage=usage,
-                            )
-        except (httpx.ConnectError, httpx.TimeoutException) as exc:
-            raise EngineConnectionError(
-                f"NIM engine not reachable at {self._host}"
-            ) from exc
-        except httpx.HTTPStatusError as exc:
-            if exc.response.status_code in (502, 503, 504):
-                raise EngineConnectionError(
-                    f"NIM engine at {self._host} returned {exc.response.status_code}"
-                ) from exc
-            raise
+                if content or tool_calls or finish or usage:
+                    yield StreamChunk(
+                        content=content,
+                        tool_calls=tool_calls,
+                        finish_reason=normalize_finish_reason(finish)
+                        if finish
+                        else None,
+                        usage=usage,
+                    )
 
     def list_models(self) -> list[str]:
+        if self._key_missing:
+            return ModelListUnavailable()
         try:
             resp = self._client.get(
                 f"{self._api_prefix}/models",
                 headers=self._get_headers(),
             )
             resp.raise_for_status()
-        except (
-            httpx.ConnectError,
-            httpx.TimeoutException,
-            httpx.HTTPStatusError,
-        ) as exc:
+            data = json_object_or_raise(resp, f"NIM engine at {self._host}")
+        except (httpx.HTTPError, EngineConnectionError) as exc:
             logger.warning("Failed to list models from NIM at %s: %s", self._host, exc)
-            return []
-        data = resp.json()
-        return [m["id"] for m in data.get("data", [])]
+            return ModelListUnavailable()
+        return [m["id"] for m in data.get("data") or []]
 
     def health(self) -> bool:
+        if self._key_missing:
+            return False
         try:
             resp = self._client.get(
                 f"{self._api_prefix}/health/ready",

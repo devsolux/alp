@@ -150,6 +150,9 @@ class TestSocketModeEvents:
         import types
 
         listeners: list = []
+        received: list = []
+        # For each acknowledgement, how many messages were handled before it.
+        acks: list[int] = []
 
         class _Client:
             def __init__(self, **_kwargs):
@@ -162,7 +165,7 @@ class TestSocketModeEvents:
                 pass
 
             def send_socket_mode_response(self, _response):
-                pass
+                acks.append(len(received))
 
         modules = {
             "slack_sdk.socket_mode": types.SimpleNamespace(SocketModeClient=_Client),
@@ -178,7 +181,6 @@ class TestSocketModeEvents:
             monkeypatch.setitem(sys.modules, name, module)
 
         ch = SlackChannel(bot_token="xoxb-test", app_token="xapp-test")
-        received: list = []
         ch.on_message(received.append)
         ch._stop_event.set()
         ch._socket_mode_loop()
@@ -191,6 +193,7 @@ class TestSocketModeEvents:
             listener(_Client(), req)
             return received
 
+        _deliver.acks = acks
         return _deliver
 
     def test_a_user_message_is_delivered(self, deliver):
@@ -211,3 +214,27 @@ class TestSocketModeEvents:
             }
         )
         assert received == []
+
+    def test_an_event_is_acknowledged_before_the_agent_runs(self, deliver):
+        """Regression: Slack waits three seconds, then sends the event again."""
+        received = deliver(
+            {"type": "message", "user": "U1", "text": "hi", "channel": "D1", "ts": "1"}
+        )
+        assert len(received) == 1
+        assert deliver.acks == [0]
+
+    def test_a_redelivered_message_is_handled_once(self, deliver):
+        event = {"type": "message", "user": "U1", "text": "hi", "channel": "D1"}
+        for ts in ("1", "1", "2", "1"):
+            received = deliver({**event, "ts": ts})
+        other_channel = deliver({**event, "channel": "D2", "ts": "1"})
+        assert [m.message_id for m in received[:2]] == ["1", "2"]
+        assert len(other_channel) == 3
+        assert len(deliver.acks) == 5
+
+    def test_the_memory_of_handled_messages_is_bounded(self, monkeypatch):
+        monkeypatch.setattr("alp.channels.slack._MAX_SEEN", 3)
+        ch = SlackChannel(bot_token="xoxb-test")
+        for ts in range(10):
+            assert ch._first_delivery({"channel": "D1", "ts": str(ts)})
+        assert [ts for _channel, ts in ch._seen] == ["7", "8", "9"]

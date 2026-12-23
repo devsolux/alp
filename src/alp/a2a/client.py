@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from alp.a2a.protocol import A2ARequest, A2ATask, AgentCard
+from alp.a2a.protocol import A2AError, A2ARequest, A2ATask, AgentCard, TaskState
 
 
 class A2AClient:
@@ -39,30 +39,39 @@ class A2AClient:
         )
         return self._card
 
-    def send_task(self, input_text: str, **kwargs: Any) -> A2ATask:
-        """Send a task to the remote agent and return the result."""
+    def _call(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        """Make one JSON-RPC call and return the task object it answers with.
+
+        Raises :class:`A2AError` with the remote agent's message for a
+        JSON-RPC error, and for an answer that carries no task.
+        """
         import httpx
 
-        request = A2ARequest(
-            method="tasks/send",
-            params={
-                "message": {
-                    "role": "user",
-                    "parts": [{"text": input_text}],
-                },
-            },
-        )
         resp = httpx.post(
             f"{self._base_url}/a2a/tasks",
-            json=request.to_dict(),
+            json=A2ARequest(method=method, params=params).to_dict(),
             timeout=self._timeout,
         )
         resp.raise_for_status()
-        data = resp.json()
-        result = data.get("result", {})
+        answer = resp.json()
+        if not isinstance(answer, dict):
+            answer = {}
+        error = answer.get("error")
+        if isinstance(error, dict):
+            message = str(error.get("message", "Unknown error"))[:500]
+            raise A2AError(f"{message} (code {error.get('code')})")
+        result = answer.get("result")
+        if not isinstance(result, dict):
+            raise A2AError(f"The remote agent sent no task in answer to {method}")
+        return result
+
+    def send_task(self, input_text: str, **kwargs: Any) -> A2ATask:
+        """Send a task to the remote agent and return the result."""
+        message = {"role": "user", "parts": [{"text": input_text}]}
+        result = self._call("tasks/send", {"message": message})
         return A2ATask(
             task_id=result.get("id", ""),
-            state=result.get("state", "unknown"),
+            state=_task_state(result),
             input_text=result.get("input", input_text),
             output_text=result.get("output", ""),
             history=result.get("history", []),
@@ -70,46 +79,30 @@ class A2AClient:
 
     def get_task(self, task_id: str) -> A2ATask:
         """Get the status of a previously submitted task."""
-        import httpx
-
-        request = A2ARequest(
-            method="tasks/get",
-            params={"id": task_id},
-        )
-        resp = httpx.post(
-            f"{self._base_url}/a2a/tasks",
-            json=request.to_dict(),
-            timeout=self._timeout,
-        )
-        resp.raise_for_status()
-        data = resp.json()
-        result = data.get("result", {})
+        result = self._call("tasks/get", {"id": task_id})
         return A2ATask(
             task_id=result.get("id", task_id),
-            state=result.get("state", "unknown"),
+            state=_task_state(result),
             output_text=result.get("output", ""),
         )
 
     def cancel_task(self, task_id: str) -> A2ATask:
         """Cancel a running task."""
-        import httpx
-
-        request = A2ARequest(
-            method="tasks/cancel",
-            params={"id": task_id},
-        )
-        resp = httpx.post(
-            f"{self._base_url}/a2a/tasks",
-            json=request.to_dict(),
-            timeout=self._timeout,
-        )
-        resp.raise_for_status()
-        data = resp.json()
-        result = data.get("result", {})
+        result = self._call("tasks/cancel", {"id": task_id})
         return A2ATask(
             task_id=result.get("id", task_id),
-            state=result.get("state", "canceled"),
+            state=_task_state(result, default=TaskState.CANCELED),
         )
+
+
+def _task_state(
+    result: dict[str, Any], default: TaskState = TaskState.UNKNOWN
+) -> TaskState:
+    """The state a remote agent reports; ``UNKNOWN`` for one A2A lacks."""
+    try:
+        return TaskState(result.get("state", default))
+    except ValueError:
+        return TaskState.UNKNOWN
 
 
 __all__ = ["A2AClient"]

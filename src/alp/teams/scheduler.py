@@ -4,6 +4,10 @@ A team with a ``cron`` or ``interval`` schedule runs its scheduled task on its
 own, with the same bounds as any run. Nobody watches a scheduled run, so a
 guarded action in it is not approved: the run ends ``review_needed`` and the
 operator reruns it interactively.
+
+An interval counts from the team's last scheduled run, also across restarts. A
+run that came due while nobody could start it starts once, however many
+intervals passed. A cron time that passed is skipped.
 """
 
 from __future__ import annotations
@@ -52,8 +56,8 @@ class TeamScheduler:
         self._poll = max(0.05, float(poll_seconds))
         self._tz = timezone_name or None
         self._clock = clock
-        # team_id -> (schedule key, next fire time)
-        self._due: dict[str, tuple[tuple[Any, ...], float]] = {}
+        # team_id -> (schedule type and value, next fire time)
+        self._due: dict[str, tuple[tuple[str, str], float]] = {}
         self._running: dict[str, threading.Thread] = {}
         self._lock = threading.Lock()
         self._stop = threading.Event()
@@ -114,26 +118,21 @@ class TeamScheduler:
         teams = self._runner.store.list()
         seen: set[str] = set()
         for team in teams:
-            schedule = team["schedule"]
-            if team["status"] != "active" or schedule["type"] == "manual":
+            if team["status"] != "active":
                 continue
             seen.add(team["id"])
-            key = (team["revision"], schedule["type"], schedule["value"])
+            schedule = team["schedule"]
+            key = (schedule["type"], schedule["value"])
             with self._lock:
                 known = self._due.get(team["id"])
                 if known is None or known[0] != key:
-                    fire = next_fire(schedule["type"], schedule["value"], now, self._tz)
-                    if fire is None:
-                        continue
-                    self._due[team["id"]] = (key, fire)
-                    continue
+                    # A schedule changed while this runs counts from now.
+                    since = now if known else self._last_run(team, now)
+                    known = (key, self._fire_after(key, since, now))
+                    self._due[team["id"]] = known
                 if known[1] > now:
                     continue
-                fire = next_fire(schedule["type"], schedule["value"], now, self._tz)
-                self._due[team["id"]] = (
-                    key,
-                    fire if fire is not None else float("inf"),
-                )
+                self._due[team["id"]] = (key, self._fire_after(key, now, now))
                 busy = self._running.get(team["id"])
                 if busy is not None and busy.is_alive():
                     logger.info(
@@ -151,6 +150,19 @@ class TeamScheduler:
                 if team_id not in seen:
                     del self._due[team_id]
         return started
+
+    def _fire_after(self, key: tuple[str, str], since: float, now: float) -> float:
+        """When the schedule *key* fires next; never for a manual one."""
+        kind, value = key
+        fire = next_fire(kind, value, since if kind == "interval" else now, self._tz)
+        return float("inf") if fire is None else fire
+
+    def _last_run(self, team: dict[str, Any], now: float) -> float:
+        """When the team's last scheduled run started, or its creation time."""
+        runs = self._runner.store.list_runs(team["id"], limit=500)
+        started = (run["started_at"] for run in runs if run["trigger"] == "schedule")
+        # A clock that was set back must not put off the next run.
+        return min(now, next(started, team["created_at"]))
 
     def _launch(self, team: dict[str, Any]) -> None:
         from alp.teams.runner import TeamRunError

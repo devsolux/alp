@@ -79,6 +79,18 @@ class InstrumentedEngine(InferenceEngine):
         self._energy_monitor = energy_monitor
         self._publishes_events = True
 
+    def _engine_label(self, model: str) -> str:
+        """Name the engine that served *model* behind guard and routing layers."""
+        from alp.engine.multi import MultiEngine
+        from alp.security.guardrails import GuardrailsEngine
+
+        engine = self._inner
+        while isinstance(engine, GuardrailsEngine):
+            engine = engine._engine
+        if isinstance(engine, MultiEngine):
+            return engine.served_by(model)
+        return getattr(engine, "engine_id", "unknown")
+
     def generate(
         self,
         messages: Sequence[Message],
@@ -216,7 +228,7 @@ class InstrumentedEngine(InferenceEngine):
             else 0.0
         )
 
-        engine_id = getattr(self._inner, "engine_id", "unknown")
+        engine_id = self._engine_label(model)
 
         prompt_tok = usage.get("prompt_tokens", 0)
         record = TelemetryRecord(
@@ -423,7 +435,7 @@ class InstrumentedEngine(InferenceEngine):
             else 0.0
         )
 
-        engine_id = getattr(self._inner, "engine_id", "unknown")
+        engine_id = self._engine_label(model)
         record = TelemetryRecord(
             timestamp=timestamp,
             model_id=model,

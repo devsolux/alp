@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from unittest import mock
 
 from alp.core.registry import EngineRegistry
 from alp.core.types import Message, Role
 from alp.engine.litellm import LiteLLMEngine
+from tests.engine.cloud_fakes import AsyncStream, chat_chunk, usage_chunk
 
 
 class TestLiteLLMEngineHealth:
@@ -158,13 +160,28 @@ class TestLiteLLMEngineStream:
         # sync litellm.completion makes blocking network reads inside an
         # ``async def``, stalling the event loop between tokens.
         chunk1 = SimpleNamespace(
-            choices=[SimpleNamespace(delta=SimpleNamespace(content="Hel"))]
+            choices=[
+                SimpleNamespace(
+                    delta=SimpleNamespace(content="Hel", tool_calls=None),
+                    finish_reason=None,
+                )
+            ]
         )
         chunk2 = SimpleNamespace(
-            choices=[SimpleNamespace(delta=SimpleNamespace(content="lo!"))]
+            choices=[
+                SimpleNamespace(
+                    delta=SimpleNamespace(content="lo!", tool_calls=None),
+                    finish_reason=None,
+                )
+            ]
         )
         chunk3 = SimpleNamespace(
-            choices=[SimpleNamespace(delta=SimpleNamespace(content=None))]
+            choices=[
+                SimpleNamespace(
+                    delta=SimpleNamespace(content=None, tool_calls=None),
+                    finish_reason=None,
+                )
+            ]
         )
 
         async def _chunks():
@@ -176,7 +193,6 @@ class TestLiteLLMEngineStream:
 
         with mock.patch.dict("sys.modules", {"litellm": fake_litellm}):
             engine = LiteLLMEngine()
-            import asyncio
 
             async def collect() -> list[str]:
                 tokens: list[str] = []
@@ -191,6 +207,58 @@ class TestLiteLLMEngineStream:
         assert tokens == ["Hel", "lo!"]
         fake_litellm.acompletion.assert_awaited_once()
         assert fake_litellm.completion.call_count == 0
+
+
+class TestLiteLLMEngineStreamFull:
+    # Regression: without its own stream_full the engine inherited the text-only
+    # one, so a streamed tool call vanished and the answer looked complete.
+    def test_tool_calls_finish_reason_and_usage(self) -> None:
+        call = SimpleNamespace(
+            index=0,
+            id="call_1",
+            function=SimpleNamespace(name="calculator", arguments="{}"),
+        )
+        stream = AsyncStream(
+            [
+                chat_chunk(tool_calls=[call]),
+                chat_chunk(finish_reason="tool_calls"),
+                usage_chunk(12, 3),
+            ]
+        )
+        fake_litellm = mock.MagicMock()
+        fake_litellm.acompletion = mock.AsyncMock(return_value=stream)
+        tools = [{"type": "function", "function": {"name": "calculator"}}]
+
+        async def collect() -> list:
+            return [
+                chunk
+                async for chunk in LiteLLMEngine().stream_full(
+                    [Message(role=Role.USER, content="Hi")],
+                    model="gpt-6-luna",
+                    tools=tools,
+                )
+            ]
+
+        with mock.patch.dict("sys.modules", {"litellm": fake_litellm}):
+            chunks = asyncio.run(collect())
+
+        assert chunks[0].tool_calls == [
+            {
+                "index": 0,
+                "id": "call_1",
+                "function": {"name": "calculator", "arguments": "{}"},
+            }
+        ]
+        assert chunks[1].finish_reason == "tool_calls"
+        assert chunks[2].usage == {
+            "prompt_tokens": 12,
+            "completion_tokens": 3,
+            "total_tokens": 15,
+        }
+        sent = fake_litellm.acompletion.call_args.kwargs
+        assert sent["tools"] == tools
+        assert sent["stream_options"] == {"include_usage": True}
+        assert stream.closed
 
 
 class TestLiteLLMEngineListModels:

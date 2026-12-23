@@ -296,10 +296,13 @@ class TestRLMSubLMCalls:
             },
         ]
         agent = RLMAgent(engine, "test-model")
+        agent._sampler_params = {"top_p": 0.22}
         result = agent.run("Calculate")
         assert result.content == "4"
         # engine.generate should be called at least twice (root + sub)
         assert engine.generate.call_count >= 2
+        sampling = [call.kwargs["top_p"] for call in engine.generate.call_args_list]
+        assert set(sampling) == {0.22}
 
 
 class TestRLMMultiTurn:

@@ -109,6 +109,40 @@ def _oauth_callback_url(request: Request, provider: str) -> str:
     return f"{base_url}/v1/connectors/oauth/{provider}/callback"
 
 
+def _switches_source(connector_id: str, req: ConnectRequest) -> bool:
+    """Whether *req* points a connected folder or mailbox connector elsewhere.
+
+    False for a connector that is not set up yet, for the folder or the
+    address it already reads (a new app password keeps the index), and for
+    connectors whose saved credential does not name an account.
+    """
+    from alp.connectors._folder_settings import (
+        folder_settings_path,
+        load_folder,
+        validate_folder,
+    )
+    from alp.connectors.oauth import _CONNECTORS_DIR, load_tokens
+
+    folder = load_folder(folder_settings_path(connector_id))
+    if folder:
+        return bool(req.path) and str(validate_folder(req.path)) != folder
+
+    saved = load_tokens(str(_CONNECTORS_DIR / f"{connector_id}.json")) or {}
+    if req.email and req.password:
+        email = req.email
+    else:
+        # A mail connector also takes "address:app password" as its code.
+        email = (req.code or req.token or "").partition(":")[0]
+    if not saved.get("email") or not email.strip():
+        return False
+    if email.strip().casefold() != str(saved["email"]).casefold():
+        return True
+    # Only the generic IMAP connector takes a server. Without one in the
+    # request the address alone decides.
+    host = (req.host or "").strip().casefold() if connector_id == "imap" else ""
+    return bool(host) and host != str(saved.get("imap_host", "")).casefold()
+
+
 def _oauth_result_page(title: str, message: str, *, ok: bool) -> str:
     from html import escape
 
@@ -220,6 +254,8 @@ def create_connectors_router():
         raise ImportError("pydantic is required for the connectors router")
 
     from alp.core.registry import ConnectorRegistry
+    from alp.server.operator import require_operator
+    from alp.server.path_access import require_path_access
 
     router = APIRouter(prefix="/v1/connectors", tags=["connectors"])
 
@@ -524,6 +560,62 @@ def create_connectors_router():
             t.start()
         return "started"
 
+    def _stop_sync(connector_id: str) -> bool:
+        """Cancel the connector's sync and wait for it; whether one was running.
+
+        Raises HTTP 409 when the worker has not stopped in time. The connector
+        then stays in the "stopping" state, with its connection and indexed
+        content as they were, until a disconnect completes.
+        """
+        with _sync_lock:
+            _sync_generations[connector_id] = _sync_generations.get(connector_id, 0) + 1
+            cancel_event = _sync_cancel_events.get(connector_id)
+            sync_thread = _sync_threads.get(connector_id)
+            if cancel_event is not None:
+                cancel_event.set()
+            running = sync_thread is not None and sync_thread.is_alive()
+            if running:
+                previous_state = _sync_state.get(connector_id, {})
+                _sync_state[connector_id] = {
+                    **previous_state,
+                    "state": "stopping",
+                    "error": None,
+                }
+
+        if running:
+            sync_thread.join(timeout=_SYNC_STOP_TIMEOUT_SECONDS)
+            if sync_thread.is_alive():
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        f"Sync for '{connector_id}' is still stopping; "
+                        "indexed content was not purged"
+                    ),
+                )
+        return running
+
+    def _forget_sync(connector_id: str) -> None:
+        """Drop the state of a stopped sync, so that a new one can start."""
+        with _sync_lock:
+            _sync_cancel_events.pop(connector_id, None)
+            _sync_threads.pop(connector_id, None)
+            _sync_state.pop(connector_id, None)
+
+    def _purge(connector_id: str, instance: Any) -> None:
+        """Delete what the connector indexed and its sync checkpoint.
+
+        The routine is shared with ``alp connect``; it keeps a source another
+        connected connector also writes (Gmail OAuth and Gmail IMAP both
+        write source='gmail'), judged by the cached instances here.
+        """
+        from alp.connectors.purge import purge_connector_data
+
+        purge_connector_data(
+            connector_id,
+            instance,
+            is_connected=lambda other_id: _get_or_create(other_id).is_connected(),
+        )
+
     # ------------------------------------------------------------------
     # Endpoints
     # ------------------------------------------------------------------
@@ -629,8 +721,17 @@ def create_connectors_router():
 
     @router.post("/{connector_id}/connect")
     @_serialized_sync
-    def connect_connector(connector_id: str, req: ConnectRequest):
+    def connect_connector(connector_id: str, req: ConnectRequest, request: Request):
         """Connect a connector using the supplied credentials.
+
+        Choosing a folder needs the operator session or a workspace root
+        (:func:`~alp.server.path_access.require_path_access`). A connector
+        that reads an app or folder of this computer without a credential
+        (iMessage, the Apple apps, iCloud Drive) needs the operator session:
+        whoever connects it can read the content back through search and
+        chat. Pointing a connected folder or mailbox connector at another one
+        stops its sync and deletes what it indexed before the new source is
+        synced, as a disconnect would.
 
         A plain ``def``: FastAPI runs it in its threadpool. Connecting
         validates credentials over the network (``set_token``,
@@ -646,18 +747,32 @@ def create_connectors_router():
             )
         _reject_pending_disconnect(connector_id)
         instance = _get_or_create(connector_id)
+        switching = False
+        interrupted = False
 
         try:
             auth_type = getattr(instance, "auth_type", "unknown")
 
             if auth_type == "filesystem":
-                # Filesystem connectors read one folder. ``set_path``
-                # validates it (absolute, existing, no ``..``) and saves it
-                # under the config dir, so it survives a restart.
                 if not req.path or not req.path.strip():
                     raise HTTPException(
                         status_code=400, detail="A folder path is required"
                     )
+                require_path_access(request, req.path)
+            elif auth_type == "local" and not getattr(instance, "public_source", False):
+                require_operator(request)
+
+            switching = _switches_source(connector_id, req)
+            if switching:
+                # The worker reads through this instance: it must not go on
+                # with the old position in the new source.
+                interrupted = _stop_sync(connector_id)
+                _forget_sync(connector_id)
+
+            if auth_type == "filesystem":
+                # Filesystem connectors read one folder. ``set_path``
+                # validates it (absolute, existing, no ``..``) and saves it
+                # under the config dir, so it survives a restart.
                 set_path = getattr(instance, "set_path", None)
                 if not callable(set_path):
                     raise HTTPException(
@@ -750,10 +865,27 @@ def create_connectors_router():
                     detail=f"Connector '{connector_id}' cannot be connected here",
                 )
 
-        except HTTPException:
-            raise
         except Exception as exc:
+            if interrupted:
+                # The old source is still the connected one: go on with it.
+                _start_sync(connector_id, instance)
+            if isinstance(exc, HTTPException):
+                raise
             raise HTTPException(status_code=400, detail=str(exc))
+
+        if switching:
+            try:
+                _purge(connector_id, instance)
+            except Exception as exc:  # noqa: BLE001
+                logger.exception("Cleanup of the old source of %s", connector_id)
+                raise HTTPException(
+                    status_code=500,
+                    detail=(
+                        "Connected, but deleting what was indexed from the "
+                        f"previous source failed: {exc}. Disconnect and connect "
+                        "again."
+                    ),
+                )
 
         # Auto-trigger a full backfill on a successful connect. Routed
         # through the same _start_sync helper that POST /sync uses so the
@@ -782,30 +914,7 @@ def create_connectors_router():
                 detail=f"Connector '{connector_id}' not found",
             )
         instance = _get_or_create(connector_id)
-        with _sync_lock:
-            _sync_generations[connector_id] = _sync_generations.get(connector_id, 0) + 1
-            cancel_event = _sync_cancel_events.get(connector_id)
-            sync_thread = _sync_threads.get(connector_id)
-            if cancel_event is not None:
-                cancel_event.set()
-            if sync_thread is not None and sync_thread.is_alive():
-                previous_state = _sync_state.get(connector_id, {})
-                _sync_state[connector_id] = {
-                    **previous_state,
-                    "state": "stopping",
-                    "error": None,
-                }
-
-        if sync_thread is not None and sync_thread.is_alive():
-            sync_thread.join(timeout=_SYNC_STOP_TIMEOUT_SECONDS)
-        if sync_thread is not None and sync_thread.is_alive():
-            raise HTTPException(
-                status_code=409,
-                detail=(
-                    f"Sync for '{connector_id}' is still stopping; "
-                    "indexed content was not purged"
-                ),
-            )
+        _stop_sync(connector_id)
 
         # Only revoke/delete credentials after the worker has relinquished
         # the old connection.  A timeout must leave the connector usable and
@@ -816,18 +925,9 @@ def create_connectors_router():
         except Exception as exc:
             raise HTTPException(status_code=500, detail=str(exc))
 
-        # Purge only now that the in-flight writer has stopped. The routine is
-        # shared with ``alp connect --disconnect``; it keeps a source another
-        # connected connector also writes (Gmail OAuth and Gmail IMAP both
-        # write source='gmail'), judged by the cached instances here.
+        # Purge only now that the in-flight writer has stopped.
         try:
-            from alp.connectors.purge import purge_connector_data
-
-            purge_connector_data(
-                connector_id,
-                instance,
-                is_connected=lambda other_id: _get_or_create(other_id).is_connected(),
-            )
+            _purge(connector_id, instance)
         except Exception as exc:  # noqa: BLE001
             logger.exception("Disconnect cleanup failed for %s", connector_id)
             raise HTTPException(
@@ -835,10 +935,7 @@ def create_connectors_router():
                 detail=f"Disconnected, but indexed-data cleanup failed: {exc}",
             )
 
-        with _sync_lock:
-            _sync_cancel_events.pop(connector_id, None)
-            _sync_threads.pop(connector_id, None)
-            _sync_state.pop(connector_id, None)
+        _forget_sync(connector_id)
 
         return {
             "connector_id": connector_id,

@@ -166,3 +166,31 @@ class TestLearnedRouterPolicy:
         result = policy.update(mock_store)
         assert isinstance(result, dict)
         assert "policy_map" in result
+
+    def test_update_decides_the_model(self, tmp_path: Path) -> None:
+        """What update() learns is what select_model() picks."""
+        store = TraceStore(tmp_path / "traces.db")
+        for _ in range(5):
+            store.save(_make_trace(query="hello", model="good"))
+            store.save(
+                _make_trace(query="hello", model="bad", outcome="error", feedback=0.1)
+            )
+        policy = LearnedRouterPolicy(available_models=["bad", "good"])
+        context = RoutingContext(query="hello")
+        assert policy.select_model(context) == "bad"
+
+        policy.update(store)
+
+        assert policy.select_model(context) == "good"
+        store.close()
+
+    def test_update_ignores_traces_without_a_model(self, tmp_path: Path) -> None:
+        store = TraceStore(tmp_path / "traces.db")
+        for _ in range(5):
+            store.save(_make_trace(query="hello", model=""))
+        policy = LearnedRouterPolicy(default_model="default")
+
+        policy.update(store)
+
+        assert policy.policy_map == {}
+        store.close()

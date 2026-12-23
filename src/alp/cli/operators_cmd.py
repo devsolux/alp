@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import shutil
+from contextlib import closing
 from pathlib import Path
 
 import click
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
 
@@ -75,7 +77,7 @@ def list_operators() -> None:
 
         console.print(table)
     except Exception as exc:
-        console.print(f"[red]Error: {exc}[/red]")
+        raise click.ClickException(str(exc)) from exc
 
 
 @operators.command()
@@ -86,8 +88,7 @@ def info(operator_id: str) -> None:
     try:
         manifest = _find_manifest(operator_id)
         if manifest is None:
-            console.print(f"[red]Operator not found: {operator_id}[/red]")
-            return
+            raise click.ClickException(f"Operator not found: {operator_id}")
 
         console.print(f"[bold cyan]{manifest.name}[/bold cyan] ({manifest.id})")
         console.print(f"  Version: {manifest.version}")
@@ -104,7 +105,7 @@ def info(operator_id: str) -> None:
             preview = manifest.system_prompt[:200].replace("\n", " ")
             console.print(f"  System prompt: {preview}...")
     except Exception as exc:
-        console.print(f"[red]Error: {exc}[/red]")
+        raise click.ClickException(str(exc)) from exc
 
 
 @operators.command()
@@ -118,7 +119,7 @@ def activate(operator_id: str) -> None:
         msg = f"Activated operator {operator_id} (task: {task_id})"
         console.print(f"[green]{msg}[/green]")
     except Exception as exc:
-        console.print(f"[red]Error: {exc}[/red]")
+        raise click.ClickException(str(exc)) from exc
 
 
 @operators.command()
@@ -131,7 +132,7 @@ def deactivate(operator_id: str) -> None:
         manager.deactivate(operator_id)
         console.print(f"[yellow]Deactivated operator {operator_id}[/yellow]")
     except Exception as exc:
-        console.print(f"[red]Error: {exc}[/red]")
+        raise click.ClickException(str(exc)) from exc
 
 
 @operators.command()
@@ -144,7 +145,7 @@ def pause(operator_id: str) -> None:
         manager.pause(operator_id)
         console.print(f"[yellow]Paused operator {operator_id}[/yellow]")
     except Exception as exc:
-        console.print(f"[red]Error: {exc}[/red]")
+        raise click.ClickException(str(exc)) from exc
 
 
 @operators.command()
@@ -157,7 +158,7 @@ def resume(operator_id: str) -> None:
         manager.resume(operator_id)
         console.print(f"[green]Resumed operator {operator_id}[/green]")
     except Exception as exc:
-        console.print(f"[red]Error: {exc}[/red]")
+        raise click.ClickException(str(exc)) from exc
 
 
 @operators.command("run")
@@ -171,7 +172,7 @@ def run_once(operator_id: str) -> None:
         result = manager.run_once(operator_id)
         console.print(f"\n[bold]Result:[/bold]\n{result}")
     except Exception as exc:
-        console.print(f"[red]Error: {exc}[/red]")
+        raise click.ClickException(str(exc)) from exc
 
 
 @operators.command()
@@ -191,9 +192,8 @@ def logs(operator_id: str, lines: int) -> None:
 
             db_path = str(DEFAULT_CONFIG_DIR / "scheduler.db")
 
-        store = SchedulerStore(db_path=db_path)
-        task_id = f"operator:{operator_id}"
-        runs = store.get_runs(task_id, limit=lines)
+        with closing(SchedulerStore(db_path=db_path)) as store:
+            runs = store.get_run_logs(f"operator:{operator_id}", limit=lines)
 
         if not runs:
             console.print(f"[dim]No logs found for operator {operator_id}[/dim]")
@@ -206,17 +206,18 @@ def logs(operator_id: str, lines: int) -> None:
         table.add_column("Result", style="cyan", max_width=60)
 
         for run in runs:
-            success = "[green]yes[/green]" if run.get("success") else "[red]no[/red]"
-            result_text = run.get("result", "")[:60]
+            success = "[green]yes[/green]" if run["success"] else "[red]no[/red]"
+            if not run["finished_at"]:
+                success = "[dim]unfinished[/dim]"
             table.add_row(
-                run.get("started_at", ""),
-                run.get("finished_at", ""),
+                run["started_at"],
+                run["finished_at"] or "",
                 success,
-                result_text,
+                escape((run["error"] or run["result"])[:60]),
             )
         console.print(table)
     except Exception as exc:
-        console.print(f"[red]Error: {exc}[/red]")
+        raise click.ClickException(str(exc)) from exc
 
 
 @operators.command()
@@ -229,8 +230,7 @@ def install(path: str) -> None:
 
         src = Path(path)
         if not src.exists():
-            console.print(f"[red]File not found: {path}[/red]")
-            return
+            raise click.ClickException(f"File not found: {path}")
 
         dest_dir = DEFAULT_CONFIG_DIR / "operators"
         dest_dir.mkdir(parents=True, exist_ok=True)
@@ -238,7 +238,7 @@ def install(path: str) -> None:
         shutil.copy2(src, dest)
         console.print(f"[green]Installed operator to {dest}[/green]")
     except Exception as exc:
-        console.print(f"[red]Error: {exc}[/red]")
+        raise click.ClickException(str(exc)) from exc
 
 
 # -- Helpers -----------------------------------------------------------------

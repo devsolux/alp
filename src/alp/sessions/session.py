@@ -365,22 +365,36 @@ class SessionStore:
         params.append(limit)
 
         rows = self._conn.execute(sql, params).fetchall()
-        sessions = []
-        for row in rows:
-            sessions.append(
-                Session(
-                    session_id=row[0],
-                    identity=SessionIdentity(
-                        user_id=row[1],
-                        display_name=row[2] or "",
-                        channel_ids=json.loads(row[3]) if row[3] else {},
-                    ),
-                    created_at=row[4] or 0.0,
-                    last_activity=row[5] or 0.0,
-                    metadata=json.loads(row[6]) if row[6] else {},
-                )
-            )
-        return sessions
+        return [self._row_to_session(row) for row in rows]
+
+    @staticmethod
+    def _row_to_session(row: tuple) -> Session:
+        return Session(
+            session_id=row[0],
+            identity=SessionIdentity(
+                user_id=row[1],
+                display_name=row[2] or "",
+                channel_ids=json.loads(row[3]) if row[3] else {},
+            ),
+            created_at=row[4] or 0.0,
+            last_activity=row[5] or 0.0,
+            metadata=json.loads(row[6]) if row[6] else {},
+        )
+
+    @_db_locked
+    def get(self, session_id: str) -> Session | None:
+        """Return one session with its messages, or ``None``."""
+        row = self._conn.execute(
+            "SELECT session_id, user_id, display_name,"
+            " channel_ids, created_at, last_activity,"
+            " metadata FROM sessions WHERE session_id = ?",
+            (session_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        session = self._row_to_session(row)
+        session.messages = self._load_messages(session_id)
+        return session
 
     def _load_messages(self, session_id: str) -> list[SessionMessage]:
         rows = self._conn.execute(

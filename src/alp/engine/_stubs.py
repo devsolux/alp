@@ -51,6 +51,14 @@ class ResponseFormat:
     schema: dict[str, Any] | None = field(default=None)
 
 
+class ModelListUnavailable(list[str]):
+    """The empty model list of an engine that could not ask its server.
+
+    A plain ``[]`` means the server answered and has no models. Callers that
+    decide where a prompt goes must not take an outage for that answer.
+    """
+
+
 class InferenceEngine(ABC):
     """Base class for all inference engine backends.
 
@@ -114,7 +122,11 @@ class InferenceEngine(ABC):
 
     @abstractmethod
     def list_models(self) -> list[str]:
-        """Return identifiers of models available on this engine."""
+        """Return identifiers of models available on this engine.
+
+        Returns :class:`ModelListUnavailable` when the engine's server cannot
+        be reached or gives no usable answer.
+        """
 
     @abstractmethod
     def health(self) -> bool:
@@ -138,4 +150,9 @@ class InferenceEngine(ABC):
         """Optional warm-up hook called before the first request."""
 
 
-__all__ = ["InferenceEngine", "ResponseFormat", "StreamChunk"]
+__all__ = [
+    "InferenceEngine",
+    "ModelListUnavailable",
+    "ResponseFormat",
+    "StreamChunk",
+]

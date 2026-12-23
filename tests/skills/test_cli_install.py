@@ -23,7 +23,7 @@ def _build_fake_hermes_cache(cache_root: Path) -> None:
             description: A research skill
             ---
 
-            Use the Bash tool to fetch data, then Read the file.
+            Use the Bash tool to fetch data, then the Read tool.
         """)
     )
     (skill / "references").mkdir()

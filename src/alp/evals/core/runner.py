@@ -559,10 +559,13 @@ class EvalRunner:
             type(self._dataset).create_task_env is not DatasetProvider.create_task_env
         )
 
+        wanted = {r.record_id for r in records}
         for episode in self._dataset.iter_episodes():
             successful_examples: list[dict[str, Any]] = []
 
             for record in episode:
+                if record.record_id not in wanted:
+                    continue
                 if has_task_env:
                     result = self._process_interactive(
                         record,
@@ -757,6 +760,9 @@ class EvalRunner:
                     temperature=cfg.temperature,
                     max_tokens=cfg.max_tokens,
                 )
+                full = full or {}
+                if full.get("error"):
+                    raise RuntimeError(str(full["error"]))
                 content = full.get("content", "")
                 usage = full.get("usage", {})
                 total_latency += full.get("latency_seconds", 0.0)

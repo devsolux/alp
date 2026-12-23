@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import logging
+import shutil
 import subprocess
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+# How long one clone or pull may take, in seconds.
+GIT_TIMEOUT = 600.0
 
 
 @dataclass(slots=True)
@@ -61,8 +65,9 @@ class SourceResolver(ABC):
                     check=True,
                     capture_output=True,
                     text=True,
+                    timeout=GIT_TIMEOUT,
                 )
-            except subprocess.CalledProcessError:
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
                 if not self.list_skills():
                     raise
                 self.refresh_warning = (
@@ -72,7 +77,17 @@ class SourceResolver(ABC):
                 logging.getLogger(__name__).warning(self.refresh_warning)
         else:
             cache.parent.mkdir(parents=True, exist_ok=True)
-            subprocess.run(["git", "clone", repo_url, str(cache)], check=True)
+            try:
+                subprocess.run(
+                    ["git", "clone", repo_url, str(cache)],
+                    check=True,
+                    timeout=GIT_TIMEOUT,
+                )
+            except subprocess.TimeoutExpired:
+                # The killed git leaves a half-made clone, which the next
+                # refresh would take for a cache and try to pull.
+                shutil.rmtree(cache, ignore_errors=True)
+                raise
 
     def resolve(self, query: str) -> list[ResolvedSkill]:
         """Filter list_skills() by name (substring match).

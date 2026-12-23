@@ -103,7 +103,7 @@ tokens each call uses; it doesn't estimate what a provider charges.
 
 | Provider | Model IDs | Context |
 |----------|-----------|---------|
-| Anthropic | `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`, `claude-fable-5-2`, `claude-opus-5`, `claude-sonnet-5`, `claude-opus-4-8`, `claude-opus-4-7`, `claude-opus-4-6`, `claude-sonnet-4-6` | 1M |
+| Anthropic | `claude-opus-5-6`, `claude-sonnet-5-6`, `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`, `claude-fable-5-2`, `claude-opus-5`, `claude-sonnet-5`, `claude-opus-4-8`, `claude-opus-4-7`, `claude-opus-4-6`, `claude-sonnet-4-6` | 1M |
 | Anthropic | `claude-haiku-4-5` | 200K |
 | OpenAI | `gpt-6.2-astra`, `gpt-6.2-sol`, `gpt-6.1-terra`, `gpt-6-luna`, `gpt-5.4` | 1.05M |
 | OpenAI Codex | `codex/gpt-6.2-sol`, `codex/gpt-6.2-astra`, `codex/gpt-6.1-terra`, `codex/gpt-6-luna` | 1.05M |
@@ -161,9 +161,9 @@ class IntelligenceConfig:
     # Generation defaults (overridable per-call)
     temperature: float = 0.7
     max_tokens: int = 1024
-    top_p: float = 0.9
-    top_k: int = 40
-    repetition_penalty: float = 1.0
+    top_p: float | None = None
+    top_k: int | None = None
+    repetition_penalty: float | None = None
     stop_sequences: str = ""      # Comma-separated stop strings
 ```
 
@@ -187,10 +187,12 @@ These fields set the default sampling parameters for every inference call. Indiv
 |-------|------|---------|-------------|
 | `temperature` | `float` | `0.7` | Sampling temperature. Lower values produce more deterministic output; higher values increase diversity. |
 | `max_tokens` | `int` | `1024` | Maximum number of tokens to generate per call. |
-| `top_p` | `float` | `0.9` | Nucleus sampling probability mass. At each step, only tokens comprising the top-p probability mass are considered. |
-| `top_k` | `int` | `40` | Top-k sampling: only consider the top-k most likely tokens at each step. |
-| `repetition_penalty` | `float` | `1.0` | Penalize repeated token sequences. Values greater than 1.0 reduce repetition. |
+| `top_p` | `float` | unset | Nucleus sampling probability mass. At each step, only tokens comprising the top-p probability mass are considered. |
+| `top_k` | `int` | unset | Top-k sampling: only consider the top-k most likely tokens at each step. |
+| `repetition_penalty` | `float` | unset | Penalize repeated token sequences. Values greater than 1.0 reduce repetition. |
 | `stop_sequences` | `str` | `""` | Comma-separated stop strings. Generation halts when any stop string appears in the output. |
+
+`top_p`, `top_k`, `repetition_penalty` and `stop_sequences` are sent only when you set them; otherwise the model's own defaults apply. Each engine sends the ones its provider supports and leaves out the rest: Anthropic, for example, gets only `stop_sequences`, and OpenAI gets `top_p` and `stop_sequences`.
 
 !!! note "Generation parameters"
     Generation parameters (`temperature`, `max_tokens`) live under `[intelligence]` in the config file, not under `[agent]`.
@@ -205,7 +207,7 @@ temperature = 0.7
 max_tokens = 1024
 # top_p = 0.9
 # top_k = 40
-# repetition_penalty = 1.0
+# repetition_penalty = 1.1
 # stop_sequences = ""
 
 # Local weight overrides (optional)
@@ -262,4 +264,4 @@ from alp.intelligence import (
 
 ## Integration with Learning
 
-The Learning primitive consumes the model catalog to make routing decisions. The `HeuristicRouter` and `TraceDrivenPolicy` both read `ModelRegistry` to compare model sizes when selecting between candidates. See the [Learning & Traces](learning.md) documentation for full details on routing policies, the `RouterPolicy` ABC, and the trace-driven feedback loop.
+The Learning primitive consumes the model catalog to make routing decisions. The `HeuristicRouter` and `LearnedRouterPolicy` both read `ModelRegistry` to compare model sizes when selecting between candidates. See the [Learning & Traces](learning.md) documentation for full details on routing policies, the `RouterPolicy` ABC, and the trace-driven feedback loop.

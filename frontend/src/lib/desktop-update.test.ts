@@ -33,6 +33,23 @@ describe('desktop update flow', () => {
     expect(useDesktopUpdate.getState()).toMatchObject({ phase: 'idle', update: null });
   });
 
+  it('keeps an install that started while a check was running', async () => {
+    mocks.check.mockResolvedValueOnce(v101);
+    await useDesktopUpdate.getState().check();
+
+    let answer!: (update: DesktopUpdate | null) => void;
+    mocks.check.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+    const check = useDesktopUpdate.getState().check();
+    mocks.install.mockReturnValue(new Promise(() => {}));
+    void useDesktopUpdate.getState().install();
+    answer(v102);
+
+    await expect(check).resolves.toEqual(v101);
+    expect(useDesktopUpdate.getState()).toMatchObject({ phase: 'downloading', update: v101 });
+    void useDesktopUpdate.getState().install();
+    expect(mocks.install).toHaveBeenCalledOnce();
+  });
+
   it('lets a failed check reject so Settings can say so', async () => {
     mocks.check.mockRejectedValueOnce(new Error('offline'));
     await expect(useDesktopUpdate.getState().check()).rejects.toThrow('offline');

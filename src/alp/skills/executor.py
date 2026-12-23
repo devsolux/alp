@@ -25,6 +25,10 @@ class SkillResult:
 # Resolver callback: given a skill name and the current context, returns a SkillResult.
 SkillResolver = Callable[[str, dict[str, Any]], SkillResult]
 
+PLACEHOLDER_RE = re.compile(r"\{(\w+)\}")
+# A JSON string of a template, or a placeholder outside one.
+_TEMPLATE_TOKEN_RE = re.compile(r'"(?:[^"\\]|\\.)*"|\{(\w+)\}')
+
 
 class SkillExecutor:
     """Execute a skill manifest step-by-step.
@@ -46,6 +50,13 @@ class SkillExecutor:
     def set_skill_resolver(self, resolver: SkillResolver) -> None:
         """Register a callback used to delegate ``skill_name`` steps."""
         self._skill_resolver = resolver
+
+    def tool_limits(self) -> dict[str, float]:
+        """The time limit in seconds of each tool a step can call."""
+        return {
+            spec.name: spec.timeout_seconds
+            for spec in self._tool_executor.available_tools()
+        }
 
     def run(
         self,
@@ -80,9 +91,7 @@ class SkillExecutor:
 
             if step.skill_name:
                 # Delegate to sub-skill resolver
-                result = self._run_sub_skill(
-                    step.skill_name, rendered, ctx, manifest.name, i
-                )
+                result = self._run_sub_skill(step.skill_name, rendered, ctx)
             else:
                 # Execute via tool executor
                 tool_call = ToolCall(
@@ -121,61 +130,66 @@ class SkillExecutor:
         skill_name: str,
         rendered_args: str,
         parent_ctx: dict[str, Any],
-        parent_skill: str,
-        step_index: int,
     ) -> ToolResult:
-        """Invoke the skill resolver and convert its result to a ToolResult."""
+        """Run a nested skill and return its last step's result as this step's."""
+
+        def fail(content: str) -> ToolResult:
+            return ToolResult(tool_name=skill_name, content=content, success=False)
+
         if self._skill_resolver is None:
-            return ToolResult(
-                tool_name=skill_name,
-                content=f"No skill resolver registered for sub-skill '{skill_name}'",
-                success=False,
+            return fail(f"No skill resolver registered for sub-skill '{skill_name}'")
+
+        try:
+            args = json.loads(rendered_args or "{}")
+        except json.JSONDecodeError as exc:
+            return fail(f"Invalid arguments JSON: {exc}")
+        if not isinstance(args, dict):
+            return fail(
+                f"Invalid arguments: expected a JSON object, got {type(args).__name__}."
             )
 
-        # Parse rendered args and merge into a copy of the parent context
-        try:
-            args: dict[str, Any] = json.loads(rendered_args)
-        except json.JSONDecodeError:
-            args = {}
-
-        child_ctx = {**parent_ctx, **args}
-
-        sub_result: SkillResult = self._skill_resolver(skill_name, child_ctx)
-
-        # Expose the final context value under the first output_key, or the
-        # last step's content, as the synthetic "content" of this ToolResult.
-        content: Any = ""
-        if sub_result.context:
-            # Return the last stored value from the child's context that is
-            # not already in the parent context (i.e. the output of the sub-skill).
-            new_keys = [k for k in sub_result.context if k not in parent_ctx]
-            if new_keys:
-                content = sub_result.context[new_keys[-1]]
-            else:
-                content = (
-                    list(sub_result.context.values())[-1] if sub_result.context else ""
-                )
-        elif sub_result.step_results:
-            content = sub_result.step_results[-1].content
-
+        sub_result = self._skill_resolver(skill_name, {**parent_ctx, **args})
+        if not sub_result.step_results:
+            return fail(f"Skill '{skill_name}' has no steps to run")
+        # The last step that ran: the skill's output, or the step that failed.
         return ToolResult(
             tool_name=skill_name,
-            content=content,
+            content=sub_result.step_results[-1].content,
             success=sub_result.success,
         )
 
     @staticmethod
     def _render_template(template: str, ctx: dict[str, Any]) -> str:
-        """Simple {key} placeholder rendering."""
+        """Fill the ``{key}`` placeholders of a JSON *template* from *ctx*.
 
-        def _replace(match: re.Match) -> str:
-            key = match.group(1)
-            val = ctx.get(key, match.group(0))
-            if isinstance(val, str):
-                return val
-            return json.dumps(val)
+        Each JSON string is decoded, filled and encoded again, so no value can
+        end the string it stands in. A placeholder outside quotes becomes one
+        JSON value. An unknown placeholder stays as it is inside a string.
+        """
 
-        return re.sub(r"\{(\w+)\}", _replace, template)
+        def fill(match: re.Match) -> str:
+            value = ctx.get(match[1], match[0])
+            return value if isinstance(value, str) else json.dumps(value)
+
+        def render(match: re.Match) -> str:
+            key = match[1]
+            if key is None:
+                return json.dumps(PLACEHOLDER_RE.sub(fill, json.loads(match[0])))
+            if key not in ctx:
+                raise ValueError(f"no value for {match[0]}")
+            return json.dumps(_as_json(ctx[key]))
+
+        return _TEMPLATE_TOKEN_RE.sub(render, template)
 
 
-__all__ = ["SkillExecutor", "SkillResolver", "SkillResult"]
+def _as_json(value: Any) -> Any:
+    """What *value* means outside quotes: text that is JSON is that JSON."""
+    if isinstance(value, str):
+        try:
+            return json.loads(value)
+        except ValueError:
+            pass
+    return value
+
+
+__all__ = ["PLACEHOLDER_RE", "SkillExecutor", "SkillResolver", "SkillResult"]

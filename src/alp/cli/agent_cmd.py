@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import threading
+from typing import Any
 
 import click
 from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
 
+from alp.channels._bindings import public_binding
 from alp.core.formatting import format_tokens
 
 
@@ -41,6 +43,15 @@ def _resolve_agent_id(manager, agent_id_or_name: str) -> str:
 
     click.echo(f"Agent not found: {agent_id_or_name}", err=True)
     raise SystemExit(1)
+
+
+def _require_agent(manager, agent_id: str) -> dict:
+    """Return the agent with *agent_id*. Raises SystemExit if there is none."""
+    agent_data = manager.get_agent(agent_id)
+    if not agent_data:
+        click.echo(f"Agent {agent_id} not found", err=True)
+        raise SystemExit(1)
+    return agent_data
 
 
 CLI_ACTOR = "cli"
@@ -314,6 +325,15 @@ def create_agent(
         )
 
 
+def _binding_config(binding: dict[str, Any]) -> str:
+    """A binding's settings for the terminal, with its secrets only named."""
+    shown = public_binding(binding)
+    text = str(shown["config"])
+    if shown["secrets_set"]:
+        text += f" (secrets saved: {', '.join(shown['secrets_set'])})"
+    return escape(text)
+
+
 @agent.command("info")
 @click.argument("agent_id")
 def info(agent_id: str) -> None:
@@ -321,10 +341,7 @@ def info(agent_id: str) -> None:
     console = Console(stderr=True)
     try:
         mgr = _get_manager()
-        a = mgr.get_agent(agent_id)
-        if not a:
-            console.print(f"[red]Agent not found: {agent_id}[/red]")
-            return
+        a = _require_agent(mgr, agent_id)
         console.print(f"[bold]{a['name']}[/bold] ({a['id']})")
         console.print(f"  Type:   {a['agent_type']}")
         console.print(f"  Status: {a['status']}")
@@ -339,9 +356,9 @@ def info(agent_id: str) -> None:
         if bindings:
             console.print(f"  Channels: {len(bindings)}")
             for b in bindings:
-                console.print(f"    {b['channel_type']}: {b['config']}")
+                console.print(f"    {b['channel_type']}: {_binding_config(b)}")
     except Exception as exc:
-        console.print(f"[red]Error: {exc}[/red]")
+        _service_failed(console, exc)
 
 
 @agent.command("tasks")
@@ -351,6 +368,7 @@ def tasks(agent_id: str) -> None:
     console = Console(stderr=True)
     try:
         mgr = _get_manager()
+        _require_agent(mgr, agent_id)
         task_list = mgr.list_tasks(agent_id)
         if not task_list:
             console.print("[dim]No tasks.[/dim]")
@@ -363,7 +381,7 @@ def tasks(agent_id: str) -> None:
             table.add_row(t["id"], t["description"][:60], t["status"])
         console.print(table)
     except Exception as exc:
-        console.print(f"[red]Error: {exc}[/red]")
+        _service_failed(console, exc)
 
 
 @agent.command("pause")
@@ -376,7 +394,7 @@ def pause(agent_id: str) -> None:
         mgr.pause_agent(agent_id)
         console.print(f"[yellow]Paused agent {agent_id}[/yellow]")
     except Exception as exc:
-        console.print(f"[red]Error: {exc}[/red]")
+        _service_failed(console, exc)
 
 
 @agent.command("resume")
@@ -389,7 +407,7 @@ def resume(agent_id: str) -> None:
         mgr.resume_agent(agent_id)
         console.print(f"[green]Resumed agent {agent_id}[/green]")
     except Exception as exc:
-        console.print(f"[red]Error: {exc}[/red]")
+        _service_failed(console, exc)
 
 
 @agent.command("delete")
@@ -589,23 +607,21 @@ def bind(
     whatsapp: str | None,
 ) -> None:
     """Bind a channel to an agent."""
+    if not (slack or telegram or whatsapp):
+        raise click.UsageError("Specify a channel: --slack, --telegram, or --whatsapp")
     console = Console(stderr=True)
     try:
         mgr = _get_manager()
+        _require_agent(mgr, agent_id)
         if slack:
             b = mgr.bind_channel(agent_id, "slack", {"channel": slack})
         elif telegram:
             b = mgr.bind_channel(agent_id, "telegram", {"chat_id": telegram})
-        elif whatsapp:
-            b = mgr.bind_channel(agent_id, "whatsapp", {"phone": whatsapp})
         else:
-            console.print(
-                "[red]Specify a channel: --slack, --telegram, or --whatsapp[/red]"
-            )
-            return
+            b = mgr.bind_channel(agent_id, "whatsapp", {"phone": whatsapp})
         console.print(f"[green]Bound channel:[/green] {b['id']} ({b['channel_type']})")
     except Exception as exc:
-        console.print(f"[red]Error: {exc}[/red]")
+        _service_failed(console, exc)
 
 
 @agent.command("channels")
@@ -615,6 +631,7 @@ def channels(agent_id: str) -> None:
     console = Console(stderr=True)
     try:
         mgr = _get_manager()
+        _require_agent(mgr, agent_id)
         bindings = mgr.list_channel_bindings(agent_id)
         if not bindings:
             console.print("[dim]No channel bindings.[/dim]")
@@ -626,11 +643,11 @@ def channels(agent_id: str) -> None:
         table.add_column("Mode", style="yellow")
         for b in bindings:
             table.add_row(
-                b["id"], b["channel_type"], str(b["config"]), b["routing_mode"]
+                b["id"], b["channel_type"], _binding_config(b), b["routing_mode"]
             )
         console.print(table)
     except Exception as exc:
-        console.print(f"[red]Error: {exc}[/red]")
+        _service_failed(console, exc)
 
 
 @agent.command("search")
@@ -646,13 +663,9 @@ def search(agent_id: str, query: str, limit: int) -> None:
         from alp.traces.store import TraceStore
 
         config = load_config()
-        mgr = _get_manager()
-        agent = mgr.get_agent(agent_id)
-        if not agent:
-            console.print(f"[red]Agent not found: {agent_id}[/red]")
-            return
+        _require_agent(_get_manager(), agent_id)
         store = TraceStore(config.traces.db_path or str(get_config_dir() / "traces.db"))
-        results = store.search(query, agent=agent["name"], limit=limit)
+        results = store.search(query, agent=agent_id, limit=limit)
         if not results:
             console.print("[dim]No results.[/dim]")
             return
@@ -664,7 +677,7 @@ def search(agent_id: str, query: str, limit: int) -> None:
             table.add_row(r["trace_id"][:12], r["query"][:40], r["result"][:40])
         console.print(table)
     except Exception as exc:
-        console.print(f"[red]Error: {exc}[/red]")
+        _service_failed(console, exc)
 
 
 @agent.command("templates")
@@ -853,16 +866,26 @@ def launch():
 def start_agent(agent_id):
     """Start scheduling an agent."""
     manager = _get_manager()
-    agent_data = manager.get_agent(agent_id)
-    if not agent_data:
-        click.echo(f"Agent {agent_id} not found", err=True)
+    agent_data = _require_agent(manager, agent_id)
+    config = agent_data.get("config", {})
+    if config.get("schedule_type") not in ("cron", "interval"):
+        click.echo(
+            f'Agent "{agent_data["name"]}" has no cron or interval schedule. Set one '
+            f"in the web UI, or run it once with: alp agents run {agent_id}",
+            err=True,
+        )
         raise SystemExit(1)
-    scheduler, _, _ = _get_scheduler_and_executor()
-    if scheduler is None:
-        click.echo("Scheduler not available", err=True)
-        raise SystemExit(1)
-    scheduler.register_agent(agent_id)
-    click.echo(f'Agent "{agent_data["name"]}" registered with scheduler')
+    # A running agent is scheduled already, and its status guards the tick.
+    if agent_data["status"] != "running":
+        try:
+            manager.resume_agent(agent_id)
+        except Exception as exc:
+            _service_failed(Console(stderr=True), exc)
+    click.echo(
+        f'Agent "{agent_data["name"]}" is scheduled. It runs while `alp serve` or '
+        "`alp agents daemon` is running. If that process started before the agent "
+        "was created, restart it."
+    )
 
 
 @agent.command("stop")
@@ -870,16 +893,15 @@ def start_agent(agent_id):
 def stop_agent(agent_id):
     """Stop scheduling an agent."""
     manager = _get_manager()
-    agent_data = manager.get_agent(agent_id)
-    if not agent_data:
-        click.echo(f"Agent {agent_id} not found", err=True)
-        raise SystemExit(1)
-    scheduler, _, _ = _get_scheduler_and_executor()
-    if scheduler is None:
-        click.echo("Scheduler not available", err=True)
-        raise SystemExit(1)
-    scheduler.deregister_agent(agent_id)
-    click.echo(f'Agent "{agent_data["name"]}" deregistered from scheduler')
+    agent_data = _require_agent(manager, agent_id)
+    try:
+        manager.pause_agent(agent_id)
+    except Exception as exc:
+        _service_failed(Console(stderr=True), exc)
+    click.echo(
+        f'Agent "{agent_data["name"]}" is paused. Its schedule stays off until: '
+        f"alp agents start {agent_id}"
+    )
 
 
 @agent.command("run")
@@ -989,9 +1011,9 @@ def status():
 
 @agent.command("learning")
 @click.argument("agent_id")
-@click.option("--run", "trigger_run", is_flag=True, help="Trigger manual learning run")
+@click.option("--run", "trigger_run", is_flag=True, hidden=True)
 def learning(agent_id, trigger_run):
-    """Show learning history or trigger a manual run."""
+    """Show learning history."""
     import datetime
 
     manager = _get_manager()
@@ -1001,13 +1023,12 @@ def learning(agent_id, trigger_run):
         raise SystemExit(1)
 
     if trigger_run:
-        click.echo(f'Triggering learning for "{agent_data["name"]}"...')
-        from alp.core.events import EventType, get_event_bus
-
-        bus = get_event_bus()
-        bus.publish(EventType.AGENT_LEARNING_STARTED, {"agent_id": agent_id})
-        click.echo("Learning triggered.")
-        return
+        click.echo(
+            "Nothing was run: ALP has no learning job for a single agent. To "
+            "optimize skills from recorded traces, use: alp optimize skills",
+            err=True,
+        )
+        raise SystemExit(1)
 
     logs = manager.list_learning_log(agent_id)
     if not logs:

@@ -11,7 +11,7 @@ max_turns = 15
 temperature = 0.1
 memory_extraction = "scratchpad"
 observation_compression = "summarize"
-retrieval_strategy = "sqlite"
+retrieval_strategy = "hybrid_with_self_eval"
 task_decomposition = "monolithic"
 system_prompt_template = """You are a Code Reviewer agent. Your job is to monitor a repository for recent changes, review code quality, identify potential bugs, suggest improvements, and store your findings.
 

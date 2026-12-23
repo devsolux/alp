@@ -42,6 +42,23 @@ def test_recommended_model_filters_cloud():
 
 
 @pytest.mark.skipif(not HAS_FASTAPI, reason="fastapi not installed")
+def test_recommended_model_tells_local_and_cloud_models_apart_by_provider():
+    """Regression: a list of name prefixes took the local gpt-oss for OpenAI's."""
+    from alp.server.agent_manager_routes import _pick_recommended_model
+
+    models = ["gpt-oss:20b", "gpt-oss:120b", "qwen3.5:4b"]
+    assert _pick_recommended_model(models)["model"] == "gpt-oss:20b"
+
+    # Cloud models that the prefixes did not name.
+    models = ["deepseek-chat", "atlascloud/some-model", "qwen3.5:4b"]
+    result = _pick_recommended_model(models)
+    assert result == {
+        "model": "qwen3.5:4b",
+        "reason": "Only local chat model available",
+    }
+
+
+@pytest.mark.skipif(not HAS_FASTAPI, reason="fastapi not installed")
 def test_parse_param_count():
     """Parse parameter counts from model names."""
     from alp.server.agent_manager_routes import _parse_param_count

@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import json
+
+import pytest
+
 from alp.core.events import EventBus, EventType
 from alp.core.types import ToolResult
 from alp.skills.executor import SkillExecutor
@@ -140,6 +144,88 @@ class TestSkillExecutor:
         event_types = {e.event_type for e in bus.history}
         assert EventType.SKILL_EXECUTE_START in event_types
         assert EventType.SKILL_EXECUTE_END in event_types
+
+
+HOSTILE = 'line one\nsaid "hi" in C:\\new\t{other} \x1b[0m'
+
+
+class TestTemplateRendering:
+    """Regression: values were pasted raw into the JSON template."""
+
+    @staticmethod
+    def _render(template, **ctx):
+        return json.loads(SkillExecutor._render_template(template, ctx))
+
+    def test_text_cannot_break_out_of_its_string(self):
+        assert self._render('{"text": "<{value}>"}', value=HOSTILE) == {
+            "text": f"<{HOSTILE}>"
+        }
+
+    def test_a_value_cannot_add_an_argument(self):
+        value = 'x", "path": "/etc/passwd'
+        assert self._render('{"text": "{value}"}', value=value) == {"text": value}
+
+    def test_a_value_is_not_rendered_again(self):
+        rendered = self._render('{"text": "{a} {b}"}', a="{b}", b="secret")
+        assert rendered == {"text": "{b} secret"}
+
+    def test_nested_objects_lists_and_keys(self):
+        template = '{"{key}": [{"deep": ["{value}", 1]}, "{value}"], "n": null}'
+        assert self._render(template, key='a"b', value=HOSTILE) == {
+            'a"b': [{"deep": [HOSTILE, 1]}, HOSTILE],
+            "n": None,
+        }
+
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [
+            (5, 5),
+            (True, True),
+            (["a", "b\n"], ["a", "b\n"]),
+            ("5", 5),
+            ('{"a": [1]}', {"a": [1]}),
+            ("plain text", "plain text"),
+            (HOSTILE, HOSTILE),
+        ],
+    )
+    def test_placeholder_outside_quotes_is_one_json_value(self, value, expected):
+        rendered = self._render('{"count": {value}, "list": [{value}]}', value=value)
+        assert rendered == {"count": expected, "list": [expected]}
+
+    def test_a_value_that_is_not_text_is_json_inside_a_string(self):
+        assert self._render('{"text": "n={value}"}', value=[1, "a"]) == {
+            "text": 'n=[1, "a"]'
+        }
+
+    def test_escapes_and_unknown_placeholders_of_the_template_stay(self):
+        template = r'{"text": "a \"{missing}\" \\ {value}"}'
+        assert self._render(template, value="v") == {"text": 'a "{missing}" \\ v'}
+
+    def test_unknown_placeholder_outside_quotes_fails_the_step(self):
+        executor = SkillExecutor(ToolExecutor([EchoTool()]))
+        step = SkillStep(tool_name="echo", arguments_template='{"text": {missing}}')
+        result = executor.run(SkillManifest(name="s", steps=[step]))
+        assert not result.success
+        assert "no value for {missing}" in result.step_results[0].content
+
+    def test_pipeline_passes_multi_line_output_on(self):
+        executor = SkillExecutor(ToolExecutor([EchoTool(), UpperTool()]))
+        steps = [
+            SkillStep(
+                tool_name="echo",
+                arguments_template='{"text": "{value}"}',
+                output_key="first",
+            ),
+            SkillStep(
+                tool_name="upper",
+                arguments_template='{"text": "{first}"}',
+                output_key="second",
+            ),
+        ]
+        manifest = SkillManifest(name="s", steps=steps)
+        result = executor.run(manifest, initial_context={"value": HOSTILE})
+        assert result.success
+        assert result.context["second"] == HOSTILE.upper()
 
 
 class TestSkillCapabilities:
@@ -288,6 +374,67 @@ class TestSkillExecutorSubSkills:
         result = executor.run(manifest)
         assert not result.success
         assert len(result.step_results) == 1
+
+    @staticmethod
+    def _run_nested(child_steps, *, template='{"question": "{value}"}', value="q"):
+        """Run a parent whose second step is a skill made of *child_steps*."""
+        executor = SkillExecutor(ToolExecutor([EchoTool(), UpperTool()]))
+        child = SkillManifest(name="child", steps=child_steps)
+        executor.set_skill_resolver(
+            lambda _name, context: executor.run(child, initial_context=context)
+        )
+        steps = [
+            SkillStep(
+                tool_name="echo",
+                arguments_template='{"text": "earlier"}',
+                output_key="earlier",
+            ),
+            SkillStep(
+                skill_name="child", arguments_template=template, output_key="answer"
+            ),
+        ]
+        parent = SkillManifest(name="parent", steps=steps)
+        return executor.run(parent, initial_context={"value": value})
+
+    def test_sub_skill_without_output_key_returns_its_last_result(self):
+        """Regression: the parent got the child's own argument back."""
+        step = SkillStep(tool_name="upper", arguments_template='{"text": "{question}"}')
+        result = self._run_nested([step], value=HOSTILE)
+        assert result.success
+        assert result.context["answer"] == HOSTILE.upper()
+
+    def test_failing_sub_skill_returns_its_error(self):
+        """Regression: the parent got the value of an earlier step."""
+        steps = [
+            SkillStep(
+                tool_name="echo",
+                arguments_template='{"text": "fine"}',
+                output_key="child_first",
+            ),
+            SkillStep(tool_name="gone", arguments_template="{}"),
+        ]
+        result = self._run_nested(steps)
+        assert not result.success
+        assert result.step_results[-1].content == "Unknown tool: gone"
+
+    @pytest.mark.parametrize(
+        ("template", "message"),
+        [
+            ('{"question": }', "Invalid arguments JSON"),
+            ('["{value}"]', "expected a JSON object, got list"),
+        ],
+    )
+    def test_sub_skill_with_unusable_arguments_fails(self, template, message):
+        """Regression: the child ran with no arguments at all."""
+        step = SkillStep(tool_name="echo", arguments_template='{"text": "ran"}')
+        result = self._run_nested([step], template=template)
+        assert not result.success
+        assert message in result.step_results[-1].content
+
+    def test_sub_skill_without_steps_fails(self):
+        result = self._run_nested([])
+        assert not result.success
+        assert result.step_results[-1].content == "Skill 'child' has no steps to run"
 
 
 class TestSkillTool:

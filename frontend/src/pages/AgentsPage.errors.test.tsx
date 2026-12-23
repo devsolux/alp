@@ -90,7 +90,7 @@ const sendblue: ChannelBinding = {
   id: 'b1',
   agent_id: 'a1',
   channel_type: 'sendblue',
-  config: { api_key_id: 'k', api_secret_key: 's', from_number: '+15550100' },
+  config: { api_key_id: 'k', from_number: '+15550100' },
   session_id: '',
   routing_mode: 'dedicated',
 };
@@ -175,7 +175,7 @@ describe('Agent action toasts go through the translator', () => {
   });
 
   it('translates the default next step when no specific one is given', async () => {
-    mocks.unbindAgentChannel.mockRejectedValue(new Error('Failed: 500'));
+    mocks.bindAgentChannel.mockRejectedValue(new Error('Failed: 500'));
 
     await reconnectSendBlue('a1', sendblue, bracketing);
 
@@ -361,28 +361,16 @@ describe('Agent actions report their failures', () => {
     expect(description).toContain('choose Run Learning again');
   });
 
-  it('reports a SendBlue reconnect that could not remove the old bridge', async () => {
-    mocks.unbindAgentChannel.mockRejectedValue(new Error('Failed: 500'));
-
-    await expect(reconnectSendBlue('a1', sendblue, en)).resolves.toBe(false);
-
-    expect(mocks.bindAgentChannel).not.toHaveBeenCalled();
-    expect(shownError()).toEqual([
-      'Couldn’t reconnect iMessage / SMS',
-      'Check that the ALP server is running, then try again.',
-    ]);
-  });
-
-  it('says how to set SendBlue up again when the old bridge is gone', async () => {
-    mocks.unbindAgentChannel.mockResolvedValue(undefined);
+  it('reports a failed SendBlue reconnect, which keeps the saved connection', async () => {
     mocks.bindAgentChannel.mockRejectedValue(new Error('Failed: 502'));
 
     await expect(reconnectSendBlue('a1', sendblue, en)).resolves.toBe(false);
 
-    expect(mocks.bindAgentChannel).toHaveBeenCalledWith('a1', 'sendblue', sendblue.config);
-    const [title, description] = shownError();
-    expect(title).toBe('Couldn’t reconnect iMessage / SMS');
-    expect(description).toContain('The old connection was removed. Choose Set Up');
+    expect(mocks.unbindAgentChannel).not.toHaveBeenCalled();
+    expect(shownError()).toEqual([
+      'Couldn’t reconnect iMessage / SMS',
+      'Check that the ALP server is running, then try again.',
+    ]);
   });
 
   it('says to sign in when the server wants the operator session for a channel', async () => {
@@ -414,11 +402,17 @@ describe('Agent actions report their failures', () => {
     expect(description).not.toContain('operator sessions');
   });
 
-  it('reconnects SendBlue with its saved settings', async () => {
-    mocks.unbindAgentChannel.mockResolvedValue(undefined);
+  it('reconnects SendBlue without the secret key, which only the server has', async () => {
     mocks.bindAgentChannel.mockResolvedValue(sendblue);
 
     await expect(reconnectSendBlue('a1', sendblue, en)).resolves.toBe(true);
+
+    // Unbinding first would delete the saved secret key.
+    expect(mocks.unbindAgentChannel).not.toHaveBeenCalled();
+    expect(mocks.bindAgentChannel).toHaveBeenCalledWith('a1', 'sendblue', {
+      api_key_id: 'k',
+      from_number: '+15550100',
+    });
     expect(mocks.toast.error).not.toHaveBeenCalled();
   });
 });

@@ -96,6 +96,11 @@ class BaseConnector(ABC):
     # indexes nothing, so the router never starts a sync for it and its
     # sync() yields nothing.
     syncs: bool = True
+    # True for a ``local`` connector that reads a public web source (Hacker
+    # News, RSS). The server lets any API client connect one; every other
+    # local connector reads private data of this computer and needs the
+    # operator.
+    public_source: bool = False
     # The resume position of the running sync() that sync_status() reports as
     # ``cursor``. It belongs to one run only: see reset_sync_cursor().
     _last_cursor: str | None = None

@@ -8,7 +8,7 @@ Steps performed by ``import_skill``:
 4. Decide on scripts (default-skip; opt-in via with_scripts=True).
 5. Write to disk at <target_root>/<source>/<name>/:
    - translated SKILL.md
-   - references/, assets/, templates/ (always copied)
+   - references/, assets/, templates/ (always copied, without .DS_Store)
    - scripts/ (only if approved)
    - .source metadata file
 6. Return ImportResult with status, warnings, translated/missing tools.
@@ -16,6 +16,7 @@ Steps performed by ``import_skill``:
 
 from __future__ import annotations
 
+import os
 import shutil
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -24,8 +25,10 @@ from pathlib import Path
 import yaml
 
 from alp.core.paths import get_config_dir
+from alp.skills.loader import parse_frontmatter_yaml, split_skill_markdown
 from alp.skills.parser import SkillParser
 from alp.skills.security import (
+    IGNORED_FILES,
     KNOWN_CAPABILITIES,
     TrustTier,
     classify_trust_tier,
@@ -53,6 +56,15 @@ class ImportResult:
     trust_tier: TrustTier = TrustTier.UNREVIEWED
     dangerous_capabilities: list[str] = field(default_factory=list)
     requires_confirmation: bool = False
+
+
+def _ignored(directory: str, names: list[str]) -> list[str]:
+    """The files of *directory* that are never part of a package."""
+    return [
+        name
+        for name in names
+        if name in IGNORED_FILES and os.path.isfile(os.path.join(directory, name))
+    ]
 
 
 class SkillImporter:
@@ -105,7 +117,9 @@ class SkillImporter:
                 return result
 
         try:
-            frontmatter, body = self._read_skill_md(source_md)
+            frontmatter_text, body = split_skill_markdown(source_md)
+            body = body.lstrip("\n")
+            frontmatter = parse_frontmatter_yaml(frontmatter_text)
             manifest = self._parser.parse_frontmatter(
                 frontmatter, markdown_content=body
             )
@@ -195,12 +209,12 @@ class SkillImporter:
         for subdir in COPIED_SUBDIRS:
             src_sub = resolved.path / subdir
             if src_sub.exists():
-                shutil.copytree(src_sub, target_dir / subdir)
+                shutil.copytree(src_sub, target_dir / subdir, ignore=_ignored)
 
         # 3c. Scripts (gated by with_scripts)
         scripts_src = resolved.path / "scripts"
         if scripts_src.exists() and with_scripts:
-            shutil.copytree(scripts_src, target_dir / "scripts")
+            shutil.copytree(scripts_src, target_dir / "scripts", ignore=_ignored)
             result.scripts_imported = True
         elif scripts_src.exists():
             result.warnings.append(
@@ -224,25 +238,6 @@ class SkillImporter:
         if root.is_symlink():
             return [root]
         return [path for path in root.rglob("*") if path.is_symlink()]
-
-    def _read_skill_md(self, path: Path) -> tuple[dict, str]:
-        """Parse a SKILL.md file into (frontmatter dict, markdown body)."""
-        raw = path.read_text(encoding="utf-8")
-        if not raw.startswith("---"):
-            return {}, raw
-        rest = raw[3:].lstrip("\n")
-        end = rest.find("\n---")
-        if end == -1:
-            return {}, raw
-        fm_text = rest[:end]
-        body = rest[end + 4 :].lstrip("\n")
-        try:
-            fm = yaml.safe_load(fm_text)
-            if not isinstance(fm, dict):
-                fm = {}
-        except yaml.YAMLError:
-            fm = {}
-        return fm, body
 
     def _render_skill_md(self, frontmatter: dict, body: str) -> str:
         """Re-serialize a SKILL.md file from frontmatter dict + body."""

@@ -6,10 +6,12 @@ import json
 import os
 import re
 from pathlib import Path
+from typing import get_args, get_origin
 
 import click
 import httpx
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.syntax import Syntax
 from rich.table import Table
@@ -25,6 +27,8 @@ def _get_config_path(path: str | None) -> Path:
     from alp.core.config import DEFAULT_CONFIG_PATH
 
     if path:
+        if not Path(path).exists():
+            raise FileNotFoundError(f"Config file not found: {path}")
         return Path(path)
     return Path(os.environ.get("ALP_CONFIG", DEFAULT_CONFIG_PATH))
 
@@ -219,7 +223,8 @@ def show_group(ctx: click.Context, path: str | None, as_json: bool) -> None:
             config_path = _get_config_path(path)
             _show_loaded_config(console, config_path, as_json)
         except Exception as exc:
-            console.print(f"[red]Error: {exc}[/red]")
+            console.print(f"[red]Error: {escape(str(exc))}[/red]")
+            raise SystemExit(1)
 
 
 @show_group.command()
@@ -232,7 +237,8 @@ def loaded(path: str | None, as_json: bool) -> None:
         config_path = _get_config_path(path)
         _show_loaded_config(console, config_path, as_json)
     except Exception as exc:
-        console.print(f"[red]Error: {exc}[/red]")
+        console.print(f"[red]Error: {escape(str(exc))}[/red]")
+        raise SystemExit(1)
 
 
 @show_group.command()
@@ -244,7 +250,8 @@ def toml(path: str | None) -> None:
         config_path = _get_config_path(path)
         _show_toml_config(console, config_path)
     except Exception as exc:
-        console.print(f"[red]Error: {exc}[/red]")
+        console.print(f"[red]Error: {escape(str(exc))}[/red]")
+        raise SystemExit(1)
 
 
 @show_group.command("json")
@@ -256,7 +263,8 @@ def as_json(path: str | None) -> None:
         config_path = _get_config_path(path)
         _show_json_config(console, config_path)
     except Exception as exc:
-        console.print(f"[red]Error: {exc}[/red]")
+        console.print(f"[red]Error: {escape(str(exc))}[/red]")
+        raise SystemExit(1)
 
 
 @show_group.command()
@@ -266,7 +274,8 @@ def hardware() -> None:
     try:
         _show_hardware(console)
     except Exception as exc:
-        console.print(f"[red]Error: {exc}[/red]")
+        console.print(f"[red]Error: {escape(str(exc))}[/red]")
+        raise SystemExit(1)
 
 
 # Register the show group under config
@@ -321,8 +330,25 @@ def _probe_engine_host(url: str, console: Console) -> None:
         )
 
 
+def _coerce_list(value: str, item_type: type) -> list:
+    """Parse a TOML array or a comma-separated list of *item_type* items."""
+    import tomlkit
+
+    if not value.strip().startswith("["):
+        return [
+            _coerce_value(v.strip(), item_type) for v in value.split(",") if v.strip()
+        ]
+    items = tomlkit.value(value.strip()).unwrap()
+    if not all(type(item) is item_type for item in items):
+        raise ValueError(f"every item must be a {item_type.__name__}")
+    return items
+
+
 def _coerce_value(value: str, target_type: type) -> object:
     """Coerce a CLI string value to the target Python type."""
+    if target_type is list or get_origin(target_type) is list:
+        # A field annotated as a bare ``list`` holds strings.
+        return _coerce_list(value, *(get_args(target_type) or (str,)))
     if target_type is bool:
         low = value.lower()
         if low in ("true", "1", "yes"):
@@ -343,7 +369,10 @@ def _coerce_value(value: str, target_type: type) -> object:
 @click.argument("key")
 @click.argument("value")
 def set_config(key: str, value: str) -> None:
-    """Set a configuration value (e.g. alp config set engine.ollama.host URL)."""
+    """Set a configuration value (e.g. alp config set engine.ollama.host URL).
+
+    A list setting takes a comma-separated list or a TOML array.
+    """
     from alp.core.config import (
         DEFAULT_CONFIG_DIR,
         validate_config_key,
@@ -364,15 +393,15 @@ def set_config(key: str, value: str) -> None:
         typed_value = _coerce_value(value, target_type)
     except (ValueError, TypeError) as exc:
         console.print(
-            f"[red]Error:[/red] Cannot convert {value!r} to "
-            f"{target_type.__name__}: {exc}"
+            f"[red]Error:[/red] Cannot convert {escape(repr(value))} to "
+            f"{target_type.__name__}: {escape(str(exc))}"
         )
         raise SystemExit(1)
 
     config_path = Path(os.environ.get("ALP_CONFIG", DEFAULT_CONFIG_DIR / "config.toml"))
     write_config_values(config_path, {key: typed_value})
 
-    console.print(f"[green]Set[/green] {key} = {value!r}")
+    console.print(f"[green]Set[/green] {key} = {escape(repr(typed_value))}")
 
     # Probe engine host if applicable
     if re.match(r"^engine\.\w+\.host$", key):

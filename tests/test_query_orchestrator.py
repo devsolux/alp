@@ -20,9 +20,10 @@ class _FakeEngine:
         self._reply = reply
         self.calls: list[dict[str, Any]] = []
 
-    def generate(self, messages, *, model, temperature, max_tokens, **_):
+    def generate(self, messages, *, model, temperature, max_tokens, **options):
         self.calls.append(
             {
+                **options,
                 "messages": list(messages),
                 "model": model,
                 "temperature": temperature,
@@ -52,6 +53,7 @@ class _FakeSystem:
     trace_store: Any | None = None
     trace_collector: Any | None = None
     _skill_few_shot_examples: list[str] | None = None
+    rate_limiter: Any | None = None
 
 
 class TestAskDirectEngineMode:
@@ -89,6 +91,47 @@ class TestAskDirectEngineMode:
 
         assert engine.calls[0]["temperature"] == 0.42
         assert engine.calls[0]["max_tokens"] == 77
+
+    def test_sends_system_prompt_and_prior_messages(self):
+        engine = _FakeEngine({"content": ""})
+        orchestrator = QueryOrchestrator(_FakeSystem(engine=engine))
+
+        orchestrator.ask(
+            "and now?",
+            context=False,
+            agent="none",
+            system_prompt="Be brief.",
+            prior_messages=[
+                Message(role=Role.USER, content="first"),
+                Message(role=Role.ASSISTANT, content="answer"),
+            ],
+        )
+
+        assert [(m.role, m.content) for m in engine.calls[0]["messages"]] == [
+            (Role.SYSTEM, "Be brief."),
+            (Role.USER, "first"),
+            (Role.ASSISTANT, "answer"),
+            (Role.USER, "and now?"),
+        ]
+
+    def test_memory_context_joins_the_system_prompt(self):
+        """Some chat templates refuse a second system message."""
+        engine = _FakeEngine({"content": ""})
+        orchestrator = QueryOrchestrator(_FakeSystem(engine=engine))
+
+        with patch(
+            "alp.tools.storage.context.inject_context",
+            side_effect=lambda query, messages, *args, **kwargs: [
+                Message(role=Role.SYSTEM, content="Remembered."),
+                *messages,
+            ],
+        ):
+            orchestrator.ask("q", agent="none", system_prompt="Be brief.")
+
+        assert [(m.role, m.content) for m in engine.calls[0]["messages"]] == [
+            (Role.SYSTEM, "Be brief.\n\nRemembered."),
+            (Role.USER, "q"),
+        ]
 
 
 class TestAskAgentRouting:
@@ -203,3 +246,103 @@ class TestRunAgentPersonaWiring:
         seen = self._run("", "configured prompt")
         assert seen["system_prompt"] == ""
         assert seen["prompt_builder"] is None
+
+
+class TestAgentsGetWhatTheyAccept:
+    """One keyword that a class does not take must not cost it the others."""
+
+    @staticmethod
+    def _ask(agent: str, config: ALPConfig | None = None, **kwargs: Any):
+        engine = _FakeEngine(
+            {
+                "content": "Final Answer: hi",
+                "usage": {
+                    "prompt_tokens": 7,
+                    "completion_tokens": 2,
+                    "total_tokens": 9,
+                },
+            }
+        )
+        system = _FakeSystem(config=config or ALPConfig(), engine=engine)
+        result = QueryOrchestrator(system).ask(
+            "hi", context=False, agent=agent, **kwargs
+        )
+        return engine.calls, result
+
+    @pytest.mark.parametrize(
+        "agent",
+        [
+            "simple",
+            "orchestrator",
+            "native_react",
+            "native_openhands",
+            "operative",
+            "monitor_operative",
+            "deep_research",
+        ],
+    )
+    def test_prompt_and_settings_reach_every_agent(self, agent, builtin_agent_types):
+        calls, result = self._ask(
+            agent,
+            system_prompt="MY RULES",
+            temperature=0.0,
+            max_tokens=33,
+            operator_id="op",
+        )
+        assert (calls[0]["temperature"], calls[0]["max_tokens"]) == (0.0, 33)
+        system = [m.content for m in calls[0]["messages"] if m.role == Role.SYSTEM]
+        assert len(system) == 1
+        assert "MY RULES" in system[0]
+        assert result["usage"]["total_tokens"] % 9 == 0
+        assert result["usage"]["total_tokens"] > 0
+
+    @pytest.mark.parametrize("agent", ["simple", "native_react", "orchestrator"])
+    def test_prompt_file_reaches_the_agent(self, agent, tmp_path, builtin_agent_types):
+        (tmp_path / "prompt.md").write_text("FROM THE FILE")
+        config = ALPConfig()
+        config.agent.system_prompt_path = str(tmp_path / "prompt.md")
+        calls, _ = self._ask(agent, config)
+        assert "FROM THE FILE" in calls[0]["messages"][0].content
+
+    @pytest.mark.parametrize("agent", ["none", "simple", "native_react"])
+    def test_configured_sampling_reaches_the_engine(self, agent, builtin_agent_types):
+        config = ALPConfig()
+        config.intelligence.top_p = 0.22
+        config.intelligence.stop_sequences = "END"
+        calls, _ = self._ask(agent, config)
+        assert (calls[0]["top_p"], calls[0]["stop"]) == (0.22, ["END"])
+        assert not {"top_k", "repetition_penalty"} & calls[0].keys()
+
+    def test_unsupported_keyword_keeps_tools_and_bus(self):
+        seen: dict[str, Any] = {}
+
+        class _Agent:
+            accepts_tools = True
+
+            def __init__(self, engine, model, *, bus=None, tools=None, max_turns=None):
+                seen.update(bus=bus, tools=tools, max_turns=max_turns)
+
+            def run(self, *_, **__):
+                return AgentResult(content="hi", turns=1)
+
+        system = _FakeSystem(tools=["a tool"])
+        with patch("alp.core.registry.AgentRegistry.get", return_value=_Agent):
+            QueryOrchestrator(system).ask(
+                "hi", context=False, agent="custom", system_prompt="rules"
+            )
+        assert seen == {
+            "bus": system.bus,
+            "tools": ["a tool"],
+            "max_turns": system.config.agent.max_turns,
+        }
+
+    def test_an_error_in_the_constructor_is_not_hidden(self):
+        class _Broken:
+            def __init__(self, engine, model, **kwargs):
+                raise TypeError("a bug in the agent")
+
+        with (
+            patch("alp.core.registry.AgentRegistry.get", return_value=_Broken),
+            pytest.raises(TypeError, match="a bug in the agent"),
+        ):
+            QueryOrchestrator(_FakeSystem()).ask("hi", context=False, agent="custom")

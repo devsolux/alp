@@ -72,28 +72,37 @@ if [ -f "$OUT_FILE" ] && { [ "$TARGET" != "aarch64-pc-windows-msvc" ] || [ -d "$
     exit 0
 fi
 
+# Pinned release and the SHA-256 of each asset. Bump them together, with the
+# digests from the release's sha256sum.txt.
+OLLAMA_VERSION="0.40.25"
+RELEASE_URL="https://github.com/ollama/ollama/releases/download/v${OLLAMA_VERSION}"
+
 # Map target triple to Ollama release asset
-RELEASE_URL="https://github.com/ollama/ollama/releases/latest/download"
 
 case "$TARGET" in
     *apple-darwin)
         ASSET_URL="${RELEASE_URL}/ollama-darwin.tgz"
+        ASSET_SHA256="156f23311c9c6fe4c103f9f8dcbb9333856993d670991ab77205cfe23eadd988"
         ARCHIVE_TYPE="tgz"
         ;;
     x86_64-unknown-linux-gnu)
         ASSET_URL="${RELEASE_URL}/ollama-linux-amd64.tar.zst"
+        ASSET_SHA256="48dae470e2cf4a5d42d36dcf8a9364facef4bd277bf2a7a5e7518a9991d4ef99"
         ARCHIVE_TYPE="zst"
         ;;
     aarch64-unknown-linux-gnu)
         ASSET_URL="${RELEASE_URL}/ollama-linux-arm64.tar.zst"
+        ASSET_SHA256="cdc2e8b70f6550fc42979eafc2dc1b8d1d2ed9343f430660696bb0a81027c373"
         ARCHIVE_TYPE="zst"
         ;;
     x86_64-pc-windows-msvc)
         ASSET_URL="${RELEASE_URL}/ollama-windows-amd64.zip"
+        ASSET_SHA256="200af8fb0c11526e1f35fff6302edd18908e571da77d30a228eeed49a73b0ec1"
         ARCHIVE_TYPE="zip"
         ;;
     aarch64-pc-windows-msvc)
         ASSET_URL="${RELEASE_URL}/ollama-windows-arm64.zip"
+        ASSET_SHA256="52b7b14809a96b14f982600a73dac4d23b9d53bdda49ead6018ea0fdb8570d3a"
         ARCHIVE_TYPE="zip"
         ;;
     *)
@@ -108,6 +117,20 @@ trap 'rm -rf "$OLLAMA_TMP_DIR"' EXIT
 echo "Downloading: $ASSET_URL"
 ARCHIVE_FILE="$OLLAMA_TMP_DIR/ollama-archive"
 curl -fSL --progress-bar "$ASSET_URL" -o "$ARCHIVE_FILE"
+
+# macOS ships shasum, Linux and Git Bash ship sha256sum.
+if command -v sha256sum &>/dev/null; then
+    ACTUAL_SHA256="$(sha256sum < "$ARCHIVE_FILE")"
+else
+    ACTUAL_SHA256="$(shasum -a 256 < "$ARCHIVE_FILE")"
+fi
+ACTUAL_SHA256="${ACTUAL_SHA256%% *}"
+if [ "$ACTUAL_SHA256" != "$ASSET_SHA256" ]; then
+    echo "Checksum mismatch for $ASSET_URL" >&2
+    echo "  expected $ASSET_SHA256" >&2
+    echo "  got      $ACTUAL_SHA256" >&2
+    exit 1
+fi
 
 echo "Extracting..."
 case "$ARCHIVE_TYPE" in

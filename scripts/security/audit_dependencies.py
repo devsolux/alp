@@ -47,6 +47,7 @@ def read_policy(path: Path, today: dt.date | None = None) -> list[dict]:
             "upstream",
             "expires",
             "only_parents",
+            "cves",
         }:
             raise AuditError("Unrecognized exception policy field")
         scope, name, version = (
@@ -85,6 +86,18 @@ def read_policy(path: Path, today: dt.date | None = None) -> list[dict]:
             )
         ):
             raise AuditError("Exception must identify exact advisory IDs")
+        # CVE names of the same advisories, for Trivy (scripts/ci/trivy-ignore.py).
+        # OSV answers with GHSA and PYSEC IDs, so this audit matches `advisories` only.
+        cves = entry.get("cves", ["CVE-0000-0000"])
+        if (
+            not isinstance(cves, list)
+            or not cves
+            or not all(
+                isinstance(c, str) and re.fullmatch(r"CVE-[0-9]{4}-[0-9]{4,}", c)
+                for c in cves
+            )
+        ):
+            raise AuditError("Exception CVE aliases must be exact CVE IDs")
         if (
             not isinstance(entry.get("reason"), str)
             or len(entry["reason"].strip()) < 30

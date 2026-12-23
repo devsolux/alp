@@ -73,13 +73,16 @@ export const useDesktopUpdate = create<DesktopUpdateStore>((set, get) => ({
     // A download in progress or an installed update waiting for a relaunch is not replaced.
     if (phase === 'downloading' || phase === 'ready') return current;
     const update = await checkForDesktopUpdate();
+    // The user may have started the install while the check ran.
+    const now = get();
+    if (now.phase === 'downloading' || now.phase === 'ready') return now.update;
     if (update) {
       const same = current?.version === update.version;
       set({
         phase: 'available',
         update,
         error: null,
-        dismissed: same && phase === 'available' ? get().dismissed : false,
+        dismissed: same && phase === 'available' ? now.dismissed : false,
       });
     } else {
       set({ phase: 'idle', update: null, error: null, dismissed: false });

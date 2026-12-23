@@ -135,6 +135,23 @@ def test_local_serve_writes_a_private_token_file(tmp_path) -> None:
     assert not path.exists()
 
 
+def test_only_the_server_that_wrote_the_token_file_removes_it(tmp_path) -> None:
+    def start() -> OperatorAuthority:
+        return OperatorAuthority.from_runtime(
+            _config(), bind_host="127.0.0.1", config_dir=tmp_path, environ={}
+        )
+
+    first, second = start(), start()
+    path = tmp_path / TOKEN_FILE_NAME
+
+    first.remove_token_file()
+    assert second.exchange(path.read_text().strip()) is not None
+
+    second.remove_token_file()
+    assert not path.exists()
+    second.remove_token_file()  # already gone
+
+
 def test_the_launcher_credential_wins_and_no_file_is_written(tmp_path) -> None:
     environ = {OPERATOR_TOKEN_ENV: BOOTSTRAP, "PATH": "/usr/bin"}
     authority = OperatorAuthority.from_runtime(

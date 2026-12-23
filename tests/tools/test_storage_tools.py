@@ -200,6 +200,46 @@ class TestMemoryIndexTool:
         finally:
             os.unlink(path)
 
+    def test_index_again_replaces_the_old_chunks(self, tmp_path):
+        """Indexing a path twice stored its content twice (regression)."""
+        pytest.importorskip("alp_rust")
+        from alp.tools.storage.sqlite import SQLiteMemory
+
+        docs = tmp_path / "docs"
+        docs.mkdir()
+        (docs / "a.txt").write_text("the first apple", encoding="utf-8")
+        (docs / "b.txt").write_text("a banana", encoding="utf-8")
+        memory = SQLiteMemory(tmp_path / "memory.db")
+        try:
+            memory.store("an apple noted by hand")
+            tool = MemoryIndexTool(memory)
+            assert tool.execute(path=str(docs)).success
+            assert memory.count() == 3
+            (docs / "a.txt").write_text("the second apple", encoding="utf-8")
+            assert tool.execute(path=str(docs)).success
+            assert tool.execute(path=str(docs / "a.txt")).success
+            assert memory.count() == 3
+            found = {result.content for result in memory.retrieve("apple")}
+            assert found == {"the second apple", "an apple noted by hand"}
+        finally:
+            memory.close()
+
+    def test_index_without_text_is_an_error(self, backend, tmp_path):
+        photo = tmp_path / "photo.png"
+        photo.write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00")
+        result = MemoryIndexTool(backend).execute(path=str(photo))
+        assert result.success is False
+        assert "No indexable text" in result.content
+        assert backend._data == {}
+
+    def test_chunk_size_counts_words(self, backend, tmp_path):
+        properties = MemoryIndexTool().spec.parameters["properties"]
+        assert "in words" in properties["chunk_size"]["description"]
+        doc = tmp_path / "doc.txt"
+        doc.write_text("word " * 200, encoding="utf-8")
+        MemoryIndexTool(backend).execute(path=str(doc), chunk_size=80, chunk_overlap=0)
+        assert max(len(d["content"].split()) for d in backend._data.values()) == 80
+
     @pytest.mark.parametrize("name", [".env", "id_rsa", "server.pem"])
     def test_index_refuses_sensitive_file_named_directly(self, backend, tmp_path, name):
         secret = tmp_path / name

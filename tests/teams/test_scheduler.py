@@ -78,9 +78,93 @@ def test_paused_and_changed_schedules(world) -> None:
     world.service.set_status(team["id"], "paused", actor="test")
     assert scheduler.tick(60.0) == []
     world.service.set_status(team["id"], "active", actor="test")
-    # A changed team (new revision) learns its schedule again.
     assert scheduler.tick(60.0) == []
     assert scheduler.tick(120.0) == [team["id"]]
+    _wait(scheduler)
+    # A changed schedule counts from the change.
+    world.service.update(
+        team["id"],
+        actor="test",
+        expected_revision=world.service.get(team["id"])["revision"],
+        schedule={"type": "interval", "value": "300", "task": "Write the report"},
+    )
+    assert scheduler.tick(130.0) == []
+    assert scheduler.tick(429.0) == []
+    assert scheduler.tick(430.0) == [team["id"]]
+    _wait(scheduler)
+
+
+def test_an_interval_counts_across_restarts(world) -> None:
+    # Every process start counted the interval from zero, so a daily team
+    # never ran on a machine that is off at night.
+    team = _scheduled(world, value="86400")
+    day, start = 86_400.0, team["created_at"]
+    assert TeamScheduler(world.runner).tick(start + 10) == []
+
+    # Due since the first day: one run after a week, not seven.
+    scheduler = TeamScheduler(world.runner)
+    assert scheduler.tick(start + 7 * day) == [team["id"]]
+    _wait(scheduler)
+    assert scheduler.tick(start + 7 * day + 1) == []
+    assert scheduler.tick(start + 8 * day - 1) == []
+
+    # The next process counts from the run on record.
+    (run,) = world.runner.store.list_runs(team["id"])
+    restarted = TeamScheduler(world.runner)
+    assert restarted.tick(run["started_at"] + day - 1) == []
+    assert restarted.tick(run["started_at"] + day) == [team["id"]]
+    _wait(restarted)
+
+
+def test_only_scheduled_runs_move_the_interval(world) -> None:
+    team = _scheduled(world, value="3600")
+    world.runner.run(team["id"], "By hand", trigger="cli")
+    scheduler = TeamScheduler(world.runner)
+    assert scheduler.tick(team["created_at"] + 3_599) == []
+    assert scheduler.tick(team["created_at"] + 3_600) == [team["id"]]
+    _wait(scheduler)
+
+
+def test_an_edit_that_keeps_the_schedule_does_not_restart_it(world) -> None:
+    team = _scheduled(world, value="3600")
+    scheduler = TeamScheduler(world.runner)
+    scheduler.tick(0.0)
+    world.service.update(
+        team["id"],
+        actor="test",
+        expected_revision=team["revision"],
+        description="Reworded",
+    )
+    assert scheduler.tick(3_000.0) == []
+    assert scheduler.tick(3_600.0) == [team["id"]]
+    _wait(scheduler)
+
+
+def test_a_schedule_added_to_an_old_team_counts_from_now(world) -> None:
+    team = world.service.create(
+        actor="test", name="Manual", lead=world.agent("Lead")["id"]
+    )
+    old = team["created_at"] + 30 * 86_400.0
+    scheduler = TeamScheduler(world.runner)
+    assert scheduler.tick(old) == []
+    world.service.update(
+        team["id"],
+        actor="test",
+        expected_revision=team["revision"],
+        schedule={"type": "interval", "value": "3600", "task": "Write the report"},
+    )
+    assert scheduler.tick(old + 5) == []
+    assert scheduler.tick(old + 3_604) == []
+    assert scheduler.tick(old + 3_605) == [team["id"]]
+    _wait(scheduler)
+
+
+def test_a_cron_time_that_passed_is_skipped(world) -> None:
+    team = _scheduled(world, value="0 * * * *", kind="cron")
+    hour = (team["created_at"] // 3_600 + 48) * 3_600
+    scheduler = TeamScheduler(world.runner, timezone_name="UTC")
+    assert scheduler.tick(hour + 60) == []
+    assert scheduler.tick(hour + 3_600) == [team["id"]]
     _wait(scheduler)
 
 

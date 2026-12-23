@@ -8,6 +8,7 @@ from typing import Any
 from alp.core.paths import get_config_dir
 from alp.core.registry import ToolRegistry
 from alp.core.types import ToolResult
+from alp.tools._entry_file import EntryFile
 from alp.tools._stubs import BaseTool, ToolSpec
 
 
@@ -18,7 +19,7 @@ class UserProfileManageTool(BaseTool):
     def __init__(self, user_path: Path | str | None = None) -> None:
         if user_path is None:
             user_path = get_config_dir() / "USER.md"
-        self._user_path = Path(user_path).expanduser()
+        self._file = EntryFile(Path(user_path).expanduser(), "User profile")
 
     @property
     def spec(self) -> ToolSpec:
@@ -36,7 +37,8 @@ class UserProfileManageTool(BaseTool):
                     "entry": {
                         "type": "string",
                         "description": (
-                            "The profile entry content (for add/update/remove)."
+                            "The profile entry. To update or remove one, pass its"
+                            " whole text as 'read' shows it."
                         ),
                     },
                     "new_entry": {
@@ -52,95 +54,7 @@ class UserProfileManageTool(BaseTool):
         )
 
     def execute(self, **params: Any) -> ToolResult:
-        action = params.get("action", "read")
-        entry = params.get("entry", "")
-        new_entry = params.get("new_entry", "")
-        if action == "read":
-            return self._read()
-        elif action == "add":
-            return self._add(entry)
-        elif action == "update":
-            return self._update(entry, new_entry)
-        elif action == "remove":
-            return self._remove(entry)
-        return ToolResult(
-            tool_name=self.spec.name,
-            success=False,
-            content=f"Unknown action: {action}",
+        success, content = self._file.run(
+            params.get("action", "read"), params.get("entry"), params.get("new_entry")
         )
-
-    def _read(self) -> ToolResult:
-        content = ""
-        if self._user_path.exists():
-            content = self._user_path.read_text(encoding="utf-8")
-        return ToolResult(
-            tool_name=self.spec.name,
-            success=True,
-            content=content or "(empty)",
-        )
-
-    def _add(self, entry: str) -> ToolResult:
-        if not entry:
-            return ToolResult(
-                tool_name=self.spec.name,
-                success=False,
-                content="Entry cannot be empty.",
-            )
-        self._user_path.parent.mkdir(parents=True, exist_ok=True)
-        existing = (
-            self._user_path.read_text(encoding="utf-8")
-            if self._user_path.exists()
-            else ""
-        )
-        self._user_path.write_text(
-            existing.rstrip() + f"\n- {entry}\n", encoding="utf-8"
-        )
-        return ToolResult(
-            tool_name=self.spec.name,
-            success=True,
-            content=f"Added: {entry}",
-        )
-
-    def _update(self, old: str, new: str) -> ToolResult:
-        if not self._user_path.exists():
-            return ToolResult(
-                tool_name=self.spec.name,
-                success=False,
-                content="User profile file does not exist.",
-            )
-        text = self._user_path.read_text(encoding="utf-8")
-        if old not in text:
-            return ToolResult(
-                tool_name=self.spec.name,
-                success=False,
-                content=f"Entry not found: {old}",
-            )
-        self._user_path.write_text(text.replace(old, new, 1), encoding="utf-8")
-        return ToolResult(
-            tool_name=self.spec.name,
-            success=True,
-            content=f"Updated: {old} -> {new}",
-        )
-
-    def _remove(self, entry: str) -> ToolResult:
-        if not self._user_path.exists():
-            return ToolResult(
-                tool_name=self.spec.name,
-                success=False,
-                content="User profile file does not exist.",
-            )
-        text = self._user_path.read_text(encoding="utf-8")
-        lines = text.split("\n")
-        new_lines = [ln for ln in lines if entry not in ln]
-        if len(new_lines) == len(lines):
-            return ToolResult(
-                tool_name=self.spec.name,
-                success=False,
-                content=f"Entry not found: {entry}",
-            )
-        self._user_path.write_text("\n".join(new_lines), encoding="utf-8")
-        return ToolResult(
-            tool_name=self.spec.name,
-            success=True,
-            content=f"Removed: {entry}",
-        )
+        return ToolResult(tool_name=self.spec.name, success=success, content=content)

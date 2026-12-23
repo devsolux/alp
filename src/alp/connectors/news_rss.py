@@ -9,6 +9,7 @@ URL.
 
 from __future__ import annotations
 
+import hashlib
 import http.client
 import ipaddress
 import json
@@ -289,6 +290,7 @@ def _parse_rss_items(xml_text: str, max_items: int = 5) -> list[dict[str, str]]:
                 "description": _summary(item_el.findtext("description") or ""),
                 "link": (item_el.findtext("link") or "").strip(),
                 "pubDate": (item_el.findtext("pubDate") or "").strip(),
+                "guid": (item_el.findtext("guid") or "").strip(),
             }
         )
 
@@ -313,10 +315,23 @@ def _parse_rss_items(xml_text: str, max_items: int = 5) -> list[dict[str, str]]:
                     "description": _summary(summary),
                     "link": _atom_link(entry_el),
                     "pubDate": updated.strip(),
+                    "guid": (entry_el.findtext(f"{_ATOM}id") or "").strip(),
                 }
             )
 
     return items
+
+
+def _doc_id(feed_url: str, item: dict[str, str]) -> str:
+    """A stable id for *item*: its feed plus its guid, or else its link.
+
+    An item without either is told apart by its title and date. The feed is
+    part of the id because a guid only has to be unique within its feed; it is
+    hashed because a private feed's URL can hold a key.
+    """
+    key = item.get("guid") or item["link"] or f"{item['title']}\n{item['pubDate']}"
+    digest = hashlib.sha256(f"{feed_url}\n{key}".encode()).hexdigest()
+    return f"news_rss:{digest[:32]}"
 
 
 def _parse_pub_date(date_str: str) -> datetime | None:
@@ -361,6 +376,7 @@ class NewsRSSConnector(BaseConnector):
     connector_id = "news_rss"
     display_name = "News / RSS"
     auth_type = "local"
+    public_source = True
 
     def __init__(self, *, config_path: str = _DEFAULT_CONFIG_PATH) -> None:
         self._config_path = Path(config_path)
@@ -437,10 +453,9 @@ class NewsRSSConnector(BaseConnector):
                     continue
 
                 title = item["title"] or "Untitled"
-                doc_id = f"rss-{feed_name}-{title[:40]}"
 
                 yield Document(
-                    doc_id=doc_id,
+                    doc_id=_doc_id(feed_url, item),
                     source="news_rss",
                     doc_type="article",
                     content=item["description"],

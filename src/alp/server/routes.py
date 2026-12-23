@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
+import time
 import uuid
+from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import replace
 from typing import Any, Literal
 
@@ -13,6 +16,7 @@ from fastapi.responses import StreamingResponse
 
 from alp.core.run_context import RunContext, current_run, use_run
 from alp.core.types import Message, Role, ToolCall
+from alp.engine._stubs import ModelListUnavailable, StreamChunk
 from alp.server.model_capabilities import is_embed_only_model
 from alp.server.models import (
     ChatCompletionChunk,
@@ -24,6 +28,7 @@ from alp.server.models import (
     DeltaMessage,
     ModelListResponse,
     ModelObject,
+    ModelRequest,
     StreamChoice,
     UsageInfo,
 )
@@ -177,7 +182,11 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
             from alp.tools.storage.context import ContextConfig, inject_context
 
             memory_service = getattr(request.app.state, "memory_service", None)
-            facts = memory_service.list_facts() if memory_service is not None else []
+            facts = (
+                await asyncio.to_thread(memory_service.list_facts)
+                if memory_service is not None
+                else []
+            )
 
             # Extract query from the last user message
             query_text = ""
@@ -199,7 +208,8 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
                     min_score=config.tools.storage.context_min_score,
                     max_context_tokens=config.tools.storage.context_max_tokens,
                 )
-                enriched = inject_context(
+                enriched = await asyncio.to_thread(
+                    inject_context,
                     query_text,
                     messages,
                     memory_backend,
@@ -296,6 +306,7 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
                 memory_service=getattr(request.app.state, "memory_service", None),
             )
         if use_server_agent:
+            _refuse_blocked_input(engine, _to_messages(request_body.messages))
             return await _handle_agent_stream(
                 agent,
                 model,
@@ -430,25 +441,34 @@ def _remember_exchange(
     )
 
 
-def _engine_key_for_model(engine: Any, model: str) -> str | None:
-    """Resolve the engine that advertised *model* through wrapper layers."""
-    from alp.engine.multi import MultiEngine
+def engine_layers(engine: Any) -> list[Any]:
+    """Return *engine* and what its telemetry and guard wrappers hold.
+
+    The last entry is the engine itself, or the ``MultiEngine`` that routes
+    between several.
+    """
     from alp.security.guardrails import GuardrailsEngine
     from alp.telemetry.instrumented_engine import InstrumentedEngine
 
-    current = engine
-    while current is not None:
-        if isinstance(current, MultiEngine):
-            return current.engine_key_for(model)
-        if isinstance(current, InstrumentedEngine):
-            current = current._inner
-            continue
-        if isinstance(current, GuardrailsEngine):
-            current = current._engine
-            continue
-        engine_id = getattr(current, "engine_id", None)
-        return engine_id if isinstance(engine_id, str) else None
-    return None
+    layers = [engine]
+    while True:
+        if isinstance(layers[-1], InstrumentedEngine):
+            layers.append(layers[-1]._inner)
+        elif isinstance(layers[-1], GuardrailsEngine):
+            layers.append(layers[-1]._engine)
+        else:
+            return layers
+
+
+def _engine_key_for_model(engine: Any, model: str) -> str | None:
+    """Resolve the engine that advertised *model* through wrapper layers."""
+    from alp.engine.multi import MultiEngine
+
+    current = engine_layers(engine)[-1]
+    if isinstance(current, MultiEngine):
+        return current.engine_key_for(model)
+    engine_id = getattr(current, "engine_id", None)
+    return engine_id if isinstance(engine_id, str) else None
 
 
 def _serving_engine(engine: Any, model: str) -> Any | None:
@@ -459,22 +479,64 @@ def _serving_engine(engine: Any, model: str) -> Any | None:
     owner for it.
     """
     from alp.engine.multi import MultiEngine
-    from alp.security.guardrails import GuardrailsEngine
-    from alp.telemetry.instrumented_engine import InstrumentedEngine
 
-    current = engine
-    while True:
-        if isinstance(current, InstrumentedEngine):
-            current = current._inner
-        elif isinstance(current, GuardrailsEngine):
-            current = current._engine
-        elif isinstance(current, MultiEngine):
-            key = current.engine_key_for(model)
-            current = next((eng for k, eng in current._engines if k == key), None)
-            if current is None:
-                return None
-        else:
-            return current
+    current = engine_layers(engine)[-1]
+    while isinstance(current, MultiEngine):
+        key = current.engine_key_for(model)
+        owner = next((eng for k, eng in current._engines if k == key), None)
+        if owner is None:
+            return None
+        current = engine_layers(owner)[-1]
+    return current
+
+
+def _ollama_engine(engine: Any) -> Any:
+    """Return the Ollama engine behind *engine*, which owns the model store.
+
+    Pulling and deleting go to the host that engine is configured with, also
+    when it is one of several engines. Raises a 501 when there is none.
+    """
+    from alp.engine.multi import MultiEngine
+
+    current = engine_layers(engine)[-1]
+    parts = (
+        [eng for _key, eng in current._engines]
+        if isinstance(current, MultiEngine)
+        else [current]
+    )
+    for part in parts:
+        candidate = engine_layers(part)[-1]
+        if getattr(candidate, "engine_id", None) == "ollama":
+            return candidate
+    raise HTTPException(status_code=501, detail="Only supported with an Ollama engine")
+
+
+def _refuse_blocked_input(engine: Any, messages: list[Message]) -> None:
+    """Raise ``SecurityBlockError`` before a stream starts.
+
+    Once the response headers are out, a refused prompt could only be reported
+    inside a 200 stream.
+    """
+    from alp.security.guardrails import find_guard
+
+    guard = find_guard(engine)
+    if guard is not None:
+        guard.check_input(messages)
+
+
+def _guarded_stream(
+    engine: Any,
+    messages: list[Message],
+    source: Callable[[Sequence[Message]], AsyncIterator[StreamChunk]],
+) -> AsyncIterator[StreamChunk]:
+    """Stream from *source* under the policy that guards *engine*.
+
+    For streams that go straight to a provider instead of through *engine*.
+    """
+    from alp.security.guardrails import find_guard
+
+    guard = find_guard(engine)
+    return source(messages) if guard is None else guard.guard_stream(messages, source)
 
 
 def _model_location(engine: Any, model: str) -> Literal["local", "cloud"]:
@@ -500,37 +562,26 @@ def _local_engine_advertises(
     When a local engine lists the exact ID, it owns the model.
     """
     from alp.engine.multi import MultiEngine
-    from alp.security.guardrails import GuardrailsEngine
-    from alp.telemetry.instrumented_engine import InstrumentedEngine
 
-    current = engine
-    mapped_owner = False
-    while True:
-        if isinstance(current, InstrumentedEngine):
-            current = current._inner
-        elif isinstance(current, GuardrailsEngine):
-            current = current._engine
-        elif isinstance(current, MultiEngine):
-            key = current.engine_key_for(model)
-            current = next((eng for k, eng in current._engines if k == key), None)
-            if current is None:
-                return False
-            mapped_owner = True
-        else:
-            break
-    if getattr(current, "is_cloud", False) is True:
+    serving = _serving_engine(engine, model)
+    if serving is None or getattr(serving, "is_cloud", False) is True:
         return False
-    if mapped_owner:
+    if isinstance(engine_layers(engine)[-1], MultiEngine):
         return True
     if known_models is not None:
         return model in known_models
     try:
-        return model in current.list_models()
+        models = serving.list_models()
     except Exception:
+        models = ModelListUnavailable()
+    if isinstance(models, ModelListUnavailable):
+        # The engine is down or restarting: an ID that may be its own must
+        # fail here rather than leave the machine.
         logging.getLogger("alp.server").debug(
             "Local model discovery failed; keeping ambiguous provider IDs local"
         )
         return "/" in model
+    return model in models
 
 
 def _uses_direct_cloud_router(engine: Any, model: str) -> bool:
@@ -554,6 +605,33 @@ def _uses_direct_cloud_router(engine: Any, model: str) -> bool:
     return not _local_engine_advertises(engine, model)
 
 
+# The finish reasons an OpenAI client knows.
+_CLIENT_FINISH_REASONS = frozenset({"stop", "length", "tool_calls", "content_filter"})
+
+
+def _client_finish_reason(reason: Any) -> str:
+    """Return an engine's finish *reason* as an OpenAI client understands it.
+
+    There is no value for ALP's "error", an answer that is not usable. It
+    becomes "stop": the others would make a client ask for the rest of the
+    answer, look for tool calls or report a content filter.
+    """
+    return reason if reason in _CLIENT_FINISH_REASONS else "stop"
+
+
+def _sampling_options(req: ChatCompletionRequest, app_config: Any) -> dict[str, Any]:
+    """The sampling options of a direct call: the request's, else the configured."""
+    from alp.engine import configured_sampling
+    from alp.engine._sampling import SAMPLING_OPTIONS
+
+    options = {} if app_config is None else configured_sampling(app_config.intelligence)
+    for option in SAMPLING_OPTIONS:
+        value = getattr(req, option)
+        if value is not None:
+            options[option] = [value] if isinstance(value, str) else value
+    return options
+
+
 def _handle_direct(
     engine,
     model: str,
@@ -565,14 +643,14 @@ def _handle_direct(
     """Direct engine call without agent."""
     messages = _to_messages(req.messages)
     messages = _ensure_identity_prompt(messages, app_config)
-    kwargs: dict[str, Any] = {}
+    kwargs = _sampling_options(req, app_config)
     if req.tools:
         kwargs["tools"] = req.tools
     if bus:
         from alp.telemetry.instrumented_engine import InstrumentedEngine
         from alp.telemetry.wrapper import instrumented_generate
 
-        # `app.state.engine` may already be an InstrumentedEngine (the
+        # `app.state.engine` may already contain an InstrumentedEngine (the
         # common case when telemetry is wired in). If we then wrap it
         # with `instrumented_generate`, BOTH layers fire a
         # TELEMETRY_RECORD per call:
@@ -583,11 +661,11 @@ def _handle_direct(
         #     tokens only; no energy meter).
         #
         # Counting both would double every request, and a bare record
-        # would stand in for the full one. So when the engine is already
-        # an InstrumentedEngine, call `generate` directly: it publishes
-        # the full record itself. Only engines that aren't instrumented
-        # go through the wrapper.
-        if isinstance(engine, InstrumentedEngine):
+        # would stand in for the full one. So when the engine already has
+        # an InstrumentedEngine layer, call `generate` directly: it
+        # publishes the full record itself. Only engines that aren't
+        # instrumented go through the wrapper.
+        if any(isinstance(e, InstrumentedEngine) for e in engine_layers(engine)):
             result = engine.generate(
                 messages,
                 model=model,
@@ -637,7 +715,7 @@ def _handle_direct(
         choices=[
             Choice(
                 message=choice_msg,
-                finish_reason=result.get("finish_reason", "stop"),
+                finish_reason=_client_finish_reason(result.get("finish_reason")),
             )
         ],
         usage=UsageInfo(
@@ -692,7 +770,7 @@ def _handle_agent(
             ctx.conversation.add(m)
 
     # Last message is the input
-    input_text = req.messages[-1].content if req.messages else ""
+    input_text = (req.messages[-1].content or "") if req.messages else ""
 
     worker = agent.fork(model=model)
     if trace_store is not None:
@@ -720,6 +798,11 @@ def _handle_agent(
         if Path(audio_path).exists():
             audio_meta = AudioMeta(url="/api/digest/audio")
 
+    # The agent runs its tools itself, so the client gets no calls to answer.
+    finish_reason = _client_finish_reason(result.metadata.get("finish_reason"))
+    if finish_reason == "tool_calls":
+        finish_reason = "stop"
+
     return ChatCompletionResponse(
         model=model,
         choices=[
@@ -729,7 +812,7 @@ def _handle_agent(
                     content=result.content,
                     audio=audio_meta,
                 ),
-                finish_reason="stop",
+                finish_reason=finish_reason,
             )
         ],
         usage=usage,
@@ -831,7 +914,10 @@ async def _handle_agent_stream(
             id=chunk_id,
             model=model,
             choices=[
-                StreamChoice(delta=DeltaMessage(), finish_reason="stop"),
+                StreamChoice(
+                    delta=DeltaMessage(),
+                    finish_reason=response.choices[0].finish_reason,
+                ),
             ],
         )
         finish_data = _json.loads(finish_chunk.model_dump_json())
@@ -889,6 +975,8 @@ async def _handle_stream_tools(
     """
     messages = _to_messages(req.messages)
     messages = _ensure_identity_prompt(messages, app_config)
+    _refuse_blocked_input(engine, messages)
+    sampling = _sampling_options(req, app_config)
     chunk_id = f"chatcmpl-{uuid.uuid4().hex[:12]}"
     use_cloud = await asyncio.to_thread(_uses_direct_cloud_router, engine, model)
     telemetry_engine = (
@@ -918,6 +1006,7 @@ async def _handle_stream_tools(
                 temperature=req.temperature,
                 max_tokens=req.max_tokens,
                 tools=req.tools,
+                **sampling,
             ):
                 if sc.content:
                     full_content += sc.content
@@ -937,7 +1026,7 @@ async def _handle_stream_tools(
                     )
                     yield f"data: {tc_chunk.model_dump_json()}\n\n"
                 if sc.finish_reason:
-                    finish_reason = sc.finish_reason
+                    finish_reason = _client_finish_reason(sc.finish_reason)
         except Exception as exc:
             import logging
 
@@ -1012,12 +1101,13 @@ async def _handle_stream(
     tokens and record a minimal ``Trace`` once the stream completes
     successfully.
     """
-    import time
-
+    from alp.engine.multi import MultiEngine
     from alp.server.cloud_router import stream_cloud, stream_local
 
     messages = _to_messages(req.messages)
     messages = _ensure_identity_prompt(messages, app_config)
+    _refuse_blocked_input(engine, messages)
+    sampling = _sampling_options(req, app_config)
     chunk_id = f"chatcmpl-{uuid.uuid4().hex[:12]}"
 
     # Last user message — recorded as the trace query.
@@ -1037,6 +1127,7 @@ async def _handle_stream(
     async def generate():
         started_at = time.time()
         full_content = ""
+        finish_reason = "stop"
         # Start with the configured route, then correct it below if the
         # MultiEngine safety path deliberately bypasses that route.
         actual_telemetry_engine = telemetry_engine
@@ -1053,53 +1144,51 @@ async def _handle_stream(
         yield f"data: {first_chunk.model_dump_json()}\n\n"
 
         try:
-            # Cloud models → direct cloud API (reads keys from disk).
-            # Local models → engine.stream() first so mock engines work in
-            # tests.  Fall back to stream_local() only when the engine would
-            # mis-route the request to a cloud backend (MultiEngine routing
-            # confusion), which is detected by checking the routed engine's
-            # is_cloud attribute.
+            # Cloud models go straight to the provider's API, and a local model
+            # that a MultiEngine would send to its cloud engine goes straight
+            # to Ollama. Neither passes through the engine, so the guard that
+            # wraps the engine is applied here.
+            composite = engine_layers(engine)[-1]
             if use_cloud:
-                token_iter = stream_cloud(
-                    model, messages, req.temperature, req.max_tokens
+                answer = _guarded_stream(
+                    engine,
+                    messages,
+                    lambda prepared: stream_cloud(
+                        model, prepared, req.temperature, req.max_tokens, **sampling
+                    ),
+                )
+            elif (
+                isinstance(composite, MultiEngine)
+                and composite.served_by(model) == "cloud"
+            ):
+                actual_telemetry_engine = "ollama"
+                answer = _guarded_stream(
+                    engine,
+                    messages,
+                    lambda prepared: stream_local(
+                        model, prepared, req.temperature, req.max_tokens, **sampling
+                    ),
                 )
             else:
-                # Use engine.stream() by default (preserves mock-engine
-                # compatibility in tests).  Only fall back to stream_local()
-                # when a real MultiEngine would mis-route the local model to a
-                # cloud backend — detected via isinstance so mocks are not
-                # accidentally matched.
-                _use_local_fallback = False
-                try:
-                    from alp.engine.multi import MultiEngine
-
-                    _inner = getattr(engine, "_inner", engine)
-                    if isinstance(_inner, MultiEngine):
-                        _routed = _inner._engine_for(model)
-                        if _routed is not None and getattr(_routed, "is_cloud", False):
-                            _use_local_fallback = True
-                except Exception:
-                    pass
-                if _use_local_fallback:
-                    actual_telemetry_engine = "ollama"
-                    token_iter = stream_local(
-                        model, messages, req.temperature, req.max_tokens
-                    )
-                else:
-                    token_iter = engine.stream(
-                        messages,
-                        model=model,
-                        temperature=req.temperature,
-                        max_tokens=req.max_tokens,
-                    )
-            async for token in token_iter:
-                full_content += token
+                answer = engine.stream_full(
+                    messages,
+                    model=model,
+                    temperature=req.temperature,
+                    max_tokens=req.max_tokens,
+                    **sampling,
+                )
+            async for part in answer:
+                if part.finish_reason:
+                    finish_reason = _client_finish_reason(part.finish_reason)
+                if not part.content:
+                    continue
+                full_content += part.content
                 chunk = ChatCompletionChunk(
                     id=chunk_id,
                     model=model,
                     choices=[
                         StreamChoice(
-                            delta=DeltaMessage(content=token),
+                            delta=DeltaMessage(content=part.content),
                         )
                     ],
                 )
@@ -1164,7 +1253,7 @@ async def _handle_stream(
             choices=[
                 StreamChoice(
                     delta=DeltaMessage(),
-                    finish_reason="stop",
+                    finish_reason=finish_reason,
                 )
             ],
         )
@@ -1267,25 +1356,16 @@ async def list_cloud_models(request: Request, refresh: bool = False) -> dict[str
 
 
 @router.post("/v1/models/pull")
-async def pull_model(request: Request):
+async def pull_model(body: ModelRequest, request: Request):
     """Pull / download a model from the Ollama registry."""
-    body = await request.json()
-    model_name = body.get("model", "").strip()
+    model_name = body.model.strip()
     if not model_name:
         raise HTTPException(status_code=400, detail="'model' field is required")
 
-    engine = request.app.state.engine
-    engine_name = getattr(request.app.state, "engine_name", "")
-    # Only Ollama supports pulling
-    if engine_name != "ollama" and getattr(engine, "engine_id", "") != "ollama":
-        raise HTTPException(
-            status_code=501,
-            detail="Model pulling is only supported with the Ollama engine",
-        )
+    host = _ollama_engine(request.app.state.engine)._host
 
     import httpx as _httpx
 
-    host = getattr(engine, "_host", "http://localhost:11434")
     try:
         async with _httpx.AsyncClient(base_url=host, timeout=600.0) as client:
             resp = await client.post(
@@ -1305,7 +1385,7 @@ async def pull_model(request: Request):
 
 
 @router.post("/v1/models/load")
-async def load_model(request: Request):
+async def load_model(body: ModelRequest, request: Request):
     """Load a model into memory ahead of the first message.
 
     Only an Ollama engine needs this. The server, not the UI, decides: it
@@ -1313,8 +1393,7 @@ async def load_model(request: Request):
     Ollama host. Every other engine (cloud providers, NIM, LM Studio and the
     rest) answers ``skipped`` without a network call.
     """
-    body = await request.json()
-    model_name = body.get("model", "").strip() if isinstance(body, dict) else ""
+    model_name = body.model.strip()
     if not model_name:
         raise HTTPException(status_code=400, detail="'model' field is required")
 
@@ -1358,14 +1437,10 @@ async def load_model(request: Request):
 @router.delete("/v1/models/{model_name:path}")
 async def delete_model(model_name: str, request: Request):
     """Delete a model from Ollama."""
-    engine = request.app.state.engine
-    engine_name = getattr(request.app.state, "engine_name", "")
-    if engine_name != "ollama" and getattr(engine, "engine_id", "") != "ollama":
-        raise HTTPException(status_code=501, detail="Only supported with Ollama engine")
+    host = _ollama_engine(request.app.state.engine)._host
 
     import httpx as _httpx
 
-    host = getattr(engine, "_host", "http://localhost:11434")
     try:
         async with _httpx.AsyncClient(base_url=host, timeout=30.0) as client:
             resp = await client.request(
@@ -1383,6 +1458,69 @@ async def delete_model(model_name: str, request: Request):
         )
 
     return {"status": "deleted", "model": model_name}
+
+
+_CLOUD_RELOAD_LOCK = threading.Lock()
+
+
+def _swap_cloud_engine(app_state: Any, cloud: Any | None) -> None:
+    """Make *cloud* the server's cloud engine; ``None`` removes the current one.
+
+    The change happens inside the telemetry and guard layers, so the new
+    engine is scanned and recorded like the others, and everything that holds
+    the outer engine (agents, the scheduler, memory) follows it.
+    """
+    from alp.engine.multi import MultiEngine
+    from alp.telemetry.instrumented_engine import InstrumentedEngine
+
+    layers = engine_layers(getattr(app_state, "engine", None))
+    current = layers[-1]
+    replacement = current
+    detached: list[Any] = []
+    if isinstance(current, MultiEngine):
+        detached = current.replace_engine("cloud", cloud)
+    elif getattr(current, "engine_id", None) == "cloud":
+        # The cloud engine is the only one. Without a key there is nothing to
+        # put in its place: it stays, closed, and reports itself unhealthy.
+        detached = [current]
+        replacement = cloud or current
+    elif cloud is not None and current is not None:
+        engine_name = getattr(app_state, "engine_name", "") or "local"
+        replacement = MultiEngine([(engine_name, current), ("cloud", cloud)])
+        app_state.engine_name = "multi"
+
+    if replacement is not current:
+        if len(layers) == 1:
+            app_state.engine = replacement
+        elif isinstance(layers[-2], InstrumentedEngine):
+            layers[-2]._inner = replacement
+        else:
+            layers[-2]._engine = replacement
+    if cloud is None:
+        for engine in detached:
+            engine.close()
+    app_state.health_probe = HealthProbe()
+
+
+def _reload_cloud(app_state: Any) -> dict[str, str]:
+    """Build a cloud engine from the current keys and swap it in."""
+    from alp.engine.cloud import CloudEngine
+
+    with _CLOUD_RELOAD_LOCK:
+        try:
+            cloud = CloudEngine()
+            if cloud.health():
+                _swap_cloud_engine(app_state, cloud)
+                return {"status": "ok", "message": "Cloud engine reloaded"}
+        except Exception as exc:
+            _swap_cloud_engine(app_state, None)
+            return {"status": "error", "message": str(exc)}
+        # The last key is gone: stop using the engine that still holds it.
+        _swap_cloud_engine(app_state, None)
+        return {
+            "status": "no_cloud",
+            "message": "No cloud models available (check API keys)",
+        }
 
 
 @router.post("/v1/cloud/reload")
@@ -1422,42 +1560,7 @@ async def reload_cloud_engine(request: Request):
             else:
                 os.environ.pop(key, None)
 
-    # Try to build a fresh CloudEngine.
-    try:
-        from alp.engine.cloud import CloudEngine
-        from alp.engine.multi import MultiEngine
-
-        cloud = CloudEngine()
-        if not cloud.health():
-            return {
-                "status": "no_cloud",
-                "message": "No cloud models available (check API keys)",
-            }
-    except Exception as exc:
-        return {"status": "error", "message": str(exc)}
-
-    # Locate the innermost engine, working through InstrumentedEngine layers.
-    outer = request.app.state.engine
-    inner = getattr(outer, "_inner", outer)
-
-    if isinstance(inner, MultiEngine):
-        # Replace or insert the cloud entry in the existing MultiEngine.
-        new_engines = [(k, e) for k, e in inner._engines if k != "cloud"]
-        new_engines.append(("cloud", cloud))
-        inner._engines = new_engines
-        inner._refresh_map()
-    else:
-        # Wrap the existing engine (which may be security-wrapped) with a new
-        # MultiEngine that includes the cloud engine.
-        engine_name = getattr(request.app.state, "engine_name", "local")
-        new_multi = MultiEngine([(engine_name, inner), ("cloud", cloud)])
-        if hasattr(outer, "_inner"):
-            outer._inner = new_multi
-        else:
-            request.app.state.engine = new_multi
-        request.app.state.engine_name = "multi"
-
-    return {"status": "ok", "message": "Cloud engine reloaded"}
+    return await asyncio.to_thread(_reload_cloud, request.app.state)
 
 
 @router.get("/v1/usage")
@@ -1468,11 +1571,11 @@ async def usage(request: Request):
     counters start at zero each time a new model + agent is launched.
     Token counts only: ALP never estimates prices.
     """
-    from alp.core.config import DEFAULT_CONFIG_DIR
+    from alp.server.storage_paths import telemetry_db_path
     from alp.server.usage import compute_usage, usage_to_dict
     from alp.telemetry.aggregator import TelemetryAggregator
 
-    db_path = DEFAULT_CONFIG_DIR / "telemetry.db"
+    db_path = telemetry_db_path(getattr(request.app.state, "config", None))
     if not db_path.exists():
         return usage_to_dict(compute_usage(0, 0, 0))
 
@@ -1501,12 +1604,12 @@ async def usage(request: Request):
 
 
 @router.post("/v1/telemetry/reset")
-async def reset_telemetry():
+async def reset_telemetry(request: Request):
     """Clear all stored telemetry records."""
-    from alp.core.config import DEFAULT_CONFIG_DIR
+    from alp.server.storage_paths import telemetry_db_path
     from alp.telemetry.aggregator import TelemetryAggregator
 
-    db_path = DEFAULT_CONFIG_DIR / "telemetry.db"
+    db_path = telemetry_db_path(getattr(request.app.state, "config", None))
     if not db_path.exists():
         return {"status": "ok", "records_cleared": 0}
 
@@ -1533,12 +1636,34 @@ async def server_info(request: Request):
     }
 
 
+class HealthProbe:
+    """Shares one engine health check between the clients that poll for it.
+
+    A check asks every configured engine over the network and can take seconds
+    when one is down. It runs on a worker thread, one at a time, and its answer
+    counts for ``TTL_SECONDS``.
+    """
+
+    TTL_SECONDS = 2.0
+
+    def __init__(self) -> None:
+        self._lock = asyncio.Lock()
+        self._healthy = False
+        self._expires = 0.0
+
+    async def check(self, engine: Any) -> bool:
+        async with self._lock:
+            if time.monotonic() >= self._expires:
+                self._healthy = await asyncio.to_thread(engine.health)
+                self._expires = time.monotonic() + self.TTL_SECONDS
+            return self._healthy
+
+
 @router.get("/health")
 async def health(request: Request):
     """Health check endpoint."""
-    engine = request.app.state.engine
-    healthy = engine.health()
-    if not healthy:
+    state = request.app.state
+    if not await state.health_probe.check(state.engine):
         raise HTTPException(status_code=503, detail="Engine unhealthy")
     return {"status": "ok"}
 

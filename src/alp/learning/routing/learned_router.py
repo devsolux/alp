@@ -170,8 +170,10 @@ class LearnedRouterPolicy(RouterPolicy):
 
         class_model_scores: dict[str, dict[str, list[float]]] = {}
         for trace in traces:
+            if not trace.model:
+                continue
             query_class = classify_query(trace.query)
-            model = trace.model or "unknown"
+            model = trace.model
             outcome_score = 1.0 if trace.outcome == "success" else 0.0
             fb = trace.feedback if trace.feedback is not None else 0.5
             composite = 0.6 * outcome_score + 0.4 * fb
@@ -192,7 +194,10 @@ class LearnedRouterPolicy(RouterPolicy):
                     if avg > best_score:
                         best_score = avg
                         best_model = model
-            if best_model and best_model != self._policy_map.get(qclass):
+            if best_model is None:
+                continue
+            self._confidence[qclass] = sum(len(s) for s in model_scores.values())
+            if best_model != self._policy_map.get(qclass):
                 self._policy_map[qclass] = best_model
                 changes[qclass] = best_model
 

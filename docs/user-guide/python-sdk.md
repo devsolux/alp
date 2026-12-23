@@ -236,10 +236,12 @@ index(
 | Parameter       | Type  | Default | Description                           |
 |-----------------|-------|---------|---------------------------------------|
 | `path`          | `str` | --      | Path to a file or directory to index  |
-| `chunk_size`    | `int` | `512`   | Chunk size in tokens                  |
-| `chunk_overlap` | `int` | `64`    | Overlap between chunks in tokens      |
+| `chunk_size`    | `int` | `512`   | Chunk size in words                   |
+| `chunk_overlap` | `int` | `64`    | Overlap between chunks in words       |
 
 **Returns:** A dictionary with `chunks` (count), `doc_ids` (list), and `path`.
+
+With the default `sqlite` backend, indexing a file again replaces what it had stored before.
 
 ```python
 result = j.memory.index("./docs/")

@@ -5,9 +5,12 @@ from __future__ import annotations
 import json
 import sqlite3
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from alp.core.sqlite_migrations import Migration, execute_all, migrate
+
+if TYPE_CHECKING:
+    from alp.core.config import ALPConfig
 
 _CREATE_TASKS_TABLE = """\
 CREATE TABLE IF NOT EXISTS scheduled_tasks (
@@ -59,6 +62,18 @@ INSERT INTO task_run_logs
     (task_id, started_at, finished_at, success, result, error)
 VALUES (?, ?, ?, ?, ?, ?)
 """
+
+
+def open_configured_store(config: ALPConfig | None = None) -> SchedulerStore:
+    """Open the task database that ``[scheduler] db_path`` names."""
+    from alp.core.config import load_config
+    from alp.core.paths import get_config_dir
+
+    config = config or load_config()
+    path = Path(config.scheduler.db_path or get_config_dir() / "scheduler.db")
+    path = path.expanduser()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return SchedulerStore(path)
 
 
 class SchedulerStore:
@@ -129,7 +144,66 @@ class SchedulerStore:
         self._conn.execute("DELETE FROM scheduled_tasks WHERE id = ?", (task_id,))
         self._conn.commit()
 
+    def claim_task(self, task_id: str, due: str | None, next_run: str) -> bool:
+        """Move an active task from *due* to *next_run*, in one statement.
+
+        Of several schedulers that saw the task due, only one gets ``True``.
+        """
+        cursor = self._conn.execute(
+            "UPDATE scheduled_tasks SET next_run = ? "
+            "WHERE id = ? AND status = 'active' AND next_run IS ?",
+            (next_run, task_id, due),
+        )
+        self._conn.commit()
+        return cursor.rowcount == 1
+
+    def settle_task(
+        self, task_id: str, last_run: str, next_run: str | None, status: str | None
+    ) -> None:
+        """Record a run on its task: the next run, and a final *status* if any.
+
+        A task cancelled during the run stays cancelled.
+        """
+        self._conn.execute(
+            "UPDATE scheduled_tasks SET last_run = ?, "
+            "next_run = CASE status WHEN 'cancelled' THEN NULL ELSE ? END, "
+            "status = CASE status WHEN 'cancelled' THEN status "
+            "ELSE COALESCE(?, status) END WHERE id = ?",
+            (last_run, next_run, status, task_id),
+        )
+        self._conn.commit()
+
     # -- Run logs ------------------------------------------------------------
+
+    def start_run(self, task_id: str, started_at: str) -> int:
+        """Log a run that starts now (no ``finished_at``); return the log ID."""
+        cursor = self._conn.execute(
+            "INSERT INTO task_run_logs (task_id, started_at) VALUES (?, ?)",
+            (task_id, started_at),
+        )
+        self._conn.commit()
+        return int(cursor.lastrowid or 0)
+
+    def finish_run(
+        self, run_id: int, finished_at: str, success: bool, result: str, error: str
+    ) -> None:
+        """Record how the run that :meth:`start_run` logged ended."""
+        self._conn.execute(
+            "UPDATE task_run_logs SET finished_at = ?, success = ?, result = ?, "
+            "error = ? WHERE id = ?",
+            (finished_at, int(success), result, error, run_id),
+        )
+        self._conn.commit()
+
+    def interrupt_runs(self, task_id: str, finished_at: str, error: str) -> int:
+        """End *task_id*'s unfinished runs with *error*; return how many."""
+        cursor = self._conn.execute(
+            "UPDATE task_run_logs SET finished_at = ?, error = ? "
+            "WHERE task_id = ? AND finished_at IS NULL",
+            (finished_at, error, task_id),
+        )
+        self._conn.commit()
+        return cursor.rowcount
 
     def log_run(
         self,
@@ -140,7 +214,7 @@ class SchedulerStore:
         result: str = "",
         error: str = "",
     ) -> None:
-        """Record a single execution of a task."""
+        """Record a finished execution of a task."""
         self._conn.execute(
             _INSERT_LOG,
             (task_id, started_at, finished_at, int(success), result, error),

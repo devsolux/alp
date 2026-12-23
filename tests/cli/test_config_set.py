@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import os
+import tomllib
 from pathlib import Path
 from unittest import mock
 
+import pytest
 from click.testing import CliRunner
 
 from alp.cli import cli
@@ -41,6 +43,25 @@ class TestConfigSet:
         assert result.exit_code == 0
         content = config_file.read_text()
         assert "http://192.168.1.50:11434" in content
+
+    def test_set_stores_a_setting_that_is_unset_by_default(
+        self, tmp_path: Path
+    ) -> None:
+        config_file = tmp_path / "config.toml"
+        with mock.patch.dict(os.environ, {"ALP_CONFIG": str(config_file)}):
+            for key, value in (("top_p", "0.9"), ("top_k", "40")):
+                result = CliRunner().invoke(
+                    cli, ["config", "set", f"intelligence.{key}", value]
+                )
+                assert result.exit_code == 0, result.output
+            refused = CliRunner().invoke(
+                cli, ["config", "set", "intelligence.top_p", "high"]
+            )
+        assert refused.exit_code == 1
+        assert tomllib.loads(config_file.read_text())["intelligence"] == {
+            "top_p": 0.9,
+            "top_k": 40,
+        }
 
     def test_set_preserves_existing_keys(self, tmp_path: Path) -> None:
         """config set preserves other keys in the file."""
@@ -188,6 +209,42 @@ class TestConfigSet:
         assert result.exit_code == 0
         content = config_file.read_text()
         assert "0.9" in content
+
+    @pytest.mark.parametrize(
+        ("key", "value", "expected"),
+        [
+            ("security.allowed_dirs", "/srv/a, /srv/b", ["/srv/a", "/srv/b"]),
+            ("security.allowed_dirs", '["/srv/a,b"]', ["/srv/a,b"]),
+            ("digest.sections", "messages", ["messages"]),
+            ("tools.mcp.allowed_hosts", "", []),
+            ("server.cors_origins", "http://a.test", ["http://a.test"]),
+        ],
+    )
+    def test_set_list_value(
+        self, tmp_path: Path, key: str, value: str, expected: list[str]
+    ) -> None:
+        """A list setting is stored as a TOML array, not as one string."""
+        config_file = tmp_path / "config.toml"
+        with mock.patch.dict(os.environ, {"ALP_CONFIG": str(config_file)}):
+            result = CliRunner().invoke(cli, ["config", "set", key, value])
+        assert result.exit_code == 0, result.output
+        saved = tomllib.loads(config_file.read_text(encoding="utf-8"))
+        for part in key.split("."):
+            saved = saved[part]
+        assert saved == expected
+
+    @pytest.mark.parametrize("value", ["[1, 2]", '["a"', '["a"] b', '[["a"]]'])
+    def test_set_list_rejects_what_does_not_fit(
+        self, tmp_path: Path, value: str
+    ) -> None:
+        config_file = tmp_path / "config.toml"
+        with mock.patch.dict(os.environ, {"ALP_CONFIG": str(config_file)}):
+            result = CliRunner().invoke(
+                cli, ["config", "set", "security.trusted_read_tools", value]
+            )
+        assert result.exit_code == 1
+        assert "Cannot convert" in result.output
+        assert not config_file.exists()
 
     def test_set_missing_args(self) -> None:
         """config set with missing args shows usage error."""

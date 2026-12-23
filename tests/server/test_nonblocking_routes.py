@@ -81,3 +81,101 @@ def test_sync_stream_cancellation_waits_for_next_before_close() -> None:
         assert closed.is_set()
 
     asyncio.run(exercise())
+
+
+def _served(engine, **kwargs):
+    from alp.core.config import ALPConfig
+    from alp.server.app import create_app
+
+    config = ALPConfig()
+    config.traces.enabled = False
+    config.security.enabled = False
+    return create_app(engine, "m", config=config, **kwargs)
+
+
+def _client(app):
+    import httpx
+
+    return httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://localhost"
+    )
+
+
+def test_health_checks_share_one_engine_probe_off_the_event_loop() -> None:
+    from unittest.mock import MagicMock
+
+    calls: list[int] = []
+    release = threading.Event()
+
+    def slow_health() -> bool:
+        calls.append(threading.get_ident())
+        assert release.wait(timeout=10)
+        return True
+
+    engine = MagicMock(engine_id="ollama")
+    engine.health.side_effect = slow_health
+    app = _served(engine)
+
+    async def exercise() -> list[int]:
+        async with _client(app) as client:
+            probes = [asyncio.create_task(client.get("/health")) for _ in range(5)]
+            while not calls:
+                await asyncio.sleep(0.01)
+            # The engine is still being asked, and the server answers others.
+            info = await asyncio.wait_for(client.get("/v1/info"), timeout=5)
+            assert info.status_code == 200
+            release.set()
+            return [(await probe).status_code for probe in probes]
+
+    assert asyncio.run(exercise()) == [200] * 5
+    assert len(calls) == 1
+    assert calls[0] != threading.get_ident()
+
+
+def test_health_asks_the_engine_again_once_the_answer_expires(monkeypatch) -> None:
+    from alp.server.routes import HealthProbe
+
+    answers = iter([False, True])
+    engine = SimpleNamespace(health=lambda: next(answers))
+    monkeypatch.setattr(HealthProbe, "TTL_SECONDS", 0.0)
+    probe = HealthProbe()
+
+    async def exercise() -> tuple[bool, bool]:
+        return await probe.check(engine), await probe.check(engine)
+
+    assert asyncio.run(exercise()) == (False, True)
+
+
+def test_memory_context_is_built_off_the_event_loop() -> None:
+    from unittest.mock import MagicMock
+
+    threads: dict[str, int] = {}
+    engine = MagicMock(engine_id="ollama")
+    engine.generate.return_value = {"content": "ok", "usage": {}}
+    memory_service = MagicMock()
+
+    def list_facts():
+        threads["facts"] = threading.get_ident()
+        return []
+
+    memory_service.list_facts.side_effect = list_facts
+    app = _served(engine, memory_backend=MagicMock(), memory_service=memory_service)
+    app.state.config.agent.context_from_memory = True
+
+    def inject_context(query, messages, backend, **kwargs):
+        threads["context"] = threading.get_ident()
+        return messages
+
+    async def exercise() -> int:
+        async with _client(app) as client:
+            response = await client.post(
+                "/v1/chat/completions",
+                json={"model": "m", "messages": [{"role": "user", "content": "hi"}]},
+            )
+        return response.status_code
+
+    with patch("alp.tools.storage.context.inject_context", inject_context):
+        assert asyncio.run(exercise()) == 200
+
+    assert set(threads) == {"facts", "context"}
+    assert threading.get_ident() not in threads.values()

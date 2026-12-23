@@ -798,8 +798,8 @@ reference pages.
   `alp.security.ssrf`, with at most 5 redirects and 10 MB per feed. RSS and Atom are parsed
   with `xml.etree` (Atom: the `alternate` link, `content` when there is no `summary`,
   `published` when there is no `updated`).
-- **Sync:** up to 5 items per feed; `doc_id` is `rss-<feed>-<title[:40]>`. A feed that
-  fails is skipped and named in `sync_status().error` (HTTP status, unreachable, not a feed;
+- **Sync:** up to 5 items per feed; `doc_id` is `news_rss:<hash of the feed URL and the item's
+  guid, else its link, else its title and date>`. A feed that fails is skipped and named in `sync_status().error` (HTTP status, unreachable, not a feed;
   never the URL, which can hold a key); when every feed fails the sync raises.
 - **Sync `since`:** compared with the parsed date, which `_parse_pub_date` makes aware UTC (a
   date without a zone is read as UTC).
@@ -834,6 +834,9 @@ reference pages.
   text`) lines, with U+200E marks, narrow no-break spaces and `a. m.`/`p. m.`. The day/month
   order is chosen once per file (`_date_order`). Undated lines continue the message above;
   dated lines without `Sender:` (notices) are skipped.
+- **Sync:** the cursor lists each export's name, size and mtime. A new or changed export is
+  read however old its messages are; an unchanged one is not opened. `since` filters by
+  message time only without a cursor (the digest).
 - **Times:** each content line is labelled with the wall-clock time the export shows
   (`_Message.wall_time`); the document `timestamp` reads those times as the computer's local
   time and converts them to UTC (`to_utc`). A naive `since` is local time too.

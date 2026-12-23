@@ -486,6 +486,32 @@ class TestSystemBuilderEngineInstance:
         finally:
             system.close()
 
+    def test_the_scheduler_runs_tasks_with_the_system(
+        self, tmp_path, builtin_agent_types
+    ):
+        # The scheduler was built without the system, so it ran nothing.
+        config = ALPConfig()
+        config.scheduler.db_path = str(tmp_path / "scheduler.db")
+        engine = self._fake_engine(healthy=True)
+        engine.list_models.return_value = ["stub-model"]
+        engine.generate.return_value = {"content": "the report", "usage": {}}
+        system = (
+            SystemBuilder(config)
+            .engine_instance(engine, key="endpoint")
+            .model("stub-model")
+            .telemetry(False)
+            .traces(False)
+            .scheduler(True)
+            .build()
+        )
+        try:
+            task = system.scheduler.create_task("report", "interval", "3600")
+            system.scheduler._execute_task(task)
+            (log,) = system.scheduler_store.get_run_logs(task.id)
+            assert (log["success"], log["result"]) == (1, "the report")
+        finally:
+            system.close()
+
 
 class TestALPSystemClose:
     def test_close_with_scheduler_store(self):
@@ -570,6 +596,27 @@ class TestALPSystemClose:
         assert system.scheduler_store is None
         assert system.scheduler is None
         assert system.container_runner is None
+
+    def test_close_stops_the_ticks_before_what_they_use(self):
+        calls = MagicMock()
+        system = ALPSystem(
+            config=ALPConfig(),
+            bus=EventBus(),
+            engine=calls.engine,
+            engine_key="mock",
+            model="test",
+            trace_store=calls.trace_store,
+            agent_manager=calls.agent_manager,
+            agent_scheduler=calls.agent_scheduler,
+        )
+        system.close()
+        names = [name for name, *_ in calls.mock_calls]
+        assert [name for name in names if "__" not in name] == [
+            "agent_scheduler.stop",
+            "engine.close",
+            "trace_store.close",
+            "agent_manager.close",
+        ]
 
     def test_close_with_agent_scheduler(self):
         engine = MagicMock()

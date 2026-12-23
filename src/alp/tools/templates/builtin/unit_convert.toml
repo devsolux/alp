@@ -1,17 +1,37 @@
 [tool]
 name = "unit_convert"
-description = "Convert between common units."
+description = "Convert a length, mass or temperature to another unit."
 [tool.parameters]
 type = "object"
+required = ["value", "from_unit", "to_unit"]
 [tool.parameters.properties.value]
 type = "number"
 description = "Value to convert."
 [tool.parameters.properties.from_unit]
 type = "string"
+enum = ["mm", "cm", "m", "km", "in", "ft", "yd", "mi", "g", "kg", "oz", "lb", "C", "F", "K"]
 description = "Source unit."
 [tool.parameters.properties.to_unit]
 type = "string"
-description = "Target unit."
+enum = ["mm", "cm", "m", "km", "in", "ft", "yd", "mi", "g", "kg", "oz", "lb", "C", "F", "K"]
+description = "Target unit, of the same kind as the source unit."
 [tool.action]
 type = "python"
-expression = "str(float(value))"
+# Whole factors keep the results exact: micrometres for lengths, nanograms for
+# masses. A target unit of another kind is not in the table and fails.
+expression = '''(
+  float(value)
+  * {"mm": 1000, "cm": 10000, "m": 1000000, "km": 1000000000,
+     "in": 25400, "ft": 304800, "yd": 914400, "mi": 1609344000}[from_unit]
+  / {"mm": 1000, "cm": 10000, "m": 1000000, "km": 1000000000,
+     "in": 25400, "ft": 304800, "yd": 914400, "mi": 1609344000}[to_unit]
+  if from_unit in ["mm", "cm", "m", "km", "in", "ft", "yd", "mi"]
+  else float(value)
+  * {"g": 1000000000, "kg": 1000000000000, "oz": 28349523125, "lb": 453592370000}[from_unit]
+  / {"g": 1000000000, "kg": 1000000000000, "oz": 28349523125, "lb": 453592370000}[to_unit]
+  if from_unit in ["g", "kg", "oz", "lb"]
+  else (float(value) - {"C": 0, "F": 32, "K": 273.15}[from_unit])
+  / {"C": 1, "F": 1.8, "K": 1}[from_unit]
+  * {"C": 1, "F": 1.8, "K": 1}[to_unit]
+  + {"C": 0, "F": 32, "K": 273.15}[to_unit]
+)'''

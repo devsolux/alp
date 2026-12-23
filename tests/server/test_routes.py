@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from functools import partial
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -12,6 +13,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from alp.core.events import EventBus, EventType  # noqa: E402
 from alp.core.types import Role  # noqa: E402
+from alp.engine._stubs import InferenceEngine, StreamChunk  # noqa: E402
 from alp.server.app import create_app  # noqa: E402
 
 # ---------------------------------------------------------------------------
@@ -44,6 +46,7 @@ def _make_engine(content="Hello from server", models=None):
             yield token
 
     engine.stream = mock_stream
+    engine.stream_full = partial(InferenceEngine.stream_full, engine)
     return engine
 
 
@@ -609,7 +612,7 @@ class TestChatCompletions:
         engine = MultiEngine([("cloud", routed_cloud)])
 
         async def local_stream(model, messages, temperature, max_tokens):
-            yield "actual-local"
+            yield StreamChunk(content="actual-local")
 
         app = create_app(engine, "qwen3.5:9b", config=_test_config())
         with patch(
@@ -1620,7 +1623,7 @@ class TestModelsEndpoint:
         )
 
         async def direct_cloud_tokens():
-            yield "wrong backend"
+            yield StreamChunk(content="wrong backend")
 
         with patch(
             "alp.server.cloud_router.stream_cloud",
@@ -1843,7 +1846,7 @@ class TestModelsEndpoint:
         )
 
         async def direct_cloud_tokens():
-            yield "wrong backend"
+            yield StreamChunk(content="wrong backend")
 
         with patch(
             "alp.server.cloud_router.stream_cloud",
@@ -2047,7 +2050,7 @@ class TestLocalEngineStreaming:
         app = create_app(engine, model, config=_test_config())
 
         async def direct_cloud_tokens():
-            yield "wrong backend"
+            yield StreamChunk(content="wrong backend")
 
         with patch(
             "alp.server.cloud_router.stream_cloud",

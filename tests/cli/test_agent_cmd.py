@@ -4,9 +4,15 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
 
+import pytest
 from click.testing import CliRunner
 
+from alp.agents.manager import AgentManager
+from alp.agents.scheduler import AgentScheduler
 from alp.cli import cli
+from alp.core.config import ALPConfig
+from alp.core.types import Trace
+from alp.traces.store import TraceStore
 
 
 class TestAgentCmd:
@@ -283,3 +289,126 @@ class TestAgentAccessCommands:
         result = self._run("delete", "scout", "--yes")
         assert result.exit_code == 0, result.output
         assert env.get_agent(agent["id"])["status"] == "archived"
+
+
+class TestAgentCommandResults:
+    """Agent commands do what they report, and exit 1 when they do not."""
+
+    @pytest.fixture
+    def db_path(self, tmp_path):
+        path = str(tmp_path / "agents.db")
+        with patch(
+            "alp.cli.agent_cmd._get_manager",
+            side_effect=lambda: AgentManager(db_path=path),
+        ):
+            yield path
+
+    @staticmethod
+    def _run(*args: str):
+        return CliRunner().invoke(cli, ["agents", *args])
+
+    def test_stop_and_start_reach_a_running_scheduler(self, db_path) -> None:
+        """The CLI is another process: only the shared database connects them."""
+        manager = AgentManager(db_path=db_path)
+        agent_id = manager.create_agent(
+            "Demo", config={"schedule_type": "interval", "schedule_value": 0}
+        )["id"]
+        executor = MagicMock()
+        scheduler = AgentScheduler(manager, executor)
+        scheduler.register_agent(agent_id)
+
+        assert self._run("stop", agent_id).exit_code == 0
+        scheduler._check_due_agents()
+        executor.execute_tick.assert_not_called()
+
+        assert self._run("start", agent_id).exit_code == 0
+        scheduler._check_due_agents()
+        assert scheduler.wait_stopped()
+        executor.execute_tick.assert_called_once_with(agent_id)
+        manager.close()
+
+    def test_start_leaves_a_running_tick_alone(self, db_path) -> None:
+        manager = AgentManager(db_path=db_path)
+        agent_id = manager.create_agent(
+            "Demo", config={"schedule_type": "interval", "schedule_value": 60}
+        )["id"]
+        manager.start_tick(agent_id)
+
+        assert self._run("start", agent_id).exit_code == 0
+        assert manager.get_agent(agent_id)["status"] == "running"
+        manager.close()
+
+    def test_start_needs_a_schedule(self, db_path) -> None:
+        manager = AgentManager(db_path=db_path)
+        agent_id = manager.create_agent("Demo")["id"]
+        manager.close()
+
+        result = self._run("start", agent_id)
+
+        assert result.exit_code == 1
+        assert f"alp agents run {agent_id}" in result.output
+
+    def test_learning_run_does_not_claim_success(self, db_path) -> None:
+        manager = AgentManager(db_path=db_path)
+        agent_id = manager.create_agent("Demo")["id"]
+        manager.close()
+
+        result = self._run("learning", agent_id, "--run")
+
+        assert result.exit_code == 1
+        assert "alp optimize skills" in result.output
+
+    def test_search_finds_the_traces_of_an_agent(self, db_path, tmp_path) -> None:
+        manager = AgentManager(db_path=db_path)
+        agent_id = manager.create_agent("Demo")["id"]
+        manager.close()
+        config = ALPConfig()
+        config.traces.db_path = str(tmp_path / "traces.db")
+        store = TraceStore(config.traces.db_path)
+        store.save(Trace(query="weather", agent=agent_id, result="sunny in Bremen"))
+        store.close()
+
+        with patch("alp.core.config.load_config", return_value=config):
+            result = self._run("search", agent_id, "Bremen")
+
+        assert result.exit_code == 0, result.output
+        assert "weather" in result.output
+
+    @pytest.mark.parametrize(
+        "args",
+        [
+            ("info", "nope"),
+            ("tasks", "nope"),
+            ("pause", "nope"),
+            ("resume", "nope"),
+            ("start", "nope"),
+            ("stop", "nope"),
+            ("channels", "nope"),
+            ("bind", "nope", "--slack", "#general"),
+            ("search", "nope", "query"),
+        ],
+    )
+    def test_unknown_agent_exits_1(self, db_path, args) -> None:
+        result = self._run(*args)
+        assert result.exit_code == 1, result.output
+        assert "nope" in result.output
+
+    @pytest.mark.parametrize("command", ["info", "channels"])
+    def test_channel_secrets_are_not_printed(self, db_path, command) -> None:
+        manager = AgentManager(db_path=db_path)
+        agent_id = manager.create_agent("Demo")["id"]
+        config = {"channel": "#general", "bot_token": "hidden-value"}
+        manager.bind_channel(agent_id, "slack", config)
+        manager.close()
+
+        result = self._run(command, agent_id)
+
+        assert result.exit_code == 0, result.output
+        assert "#general" in result.output
+        assert "bot_token" in result.output
+        assert "hidden-value" not in result.output
+
+    def test_bind_needs_a_channel(self, db_path) -> None:
+        result = self._run("bind", "nope")
+        assert result.exit_code == 2
+        assert "--slack" in result.output

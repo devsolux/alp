@@ -8,10 +8,12 @@
 
 use crate::loop_guard::LoopGuard;
 use crate::traits::ALPAgent;
-use crate::utils::{context_history, execute_tool, prefix_within, run_error, strip_think_tags};
+use crate::utils::{
+    context_history, execute_step, keep_only_step, parse_final_answer, parse_step, prefix_within,
+    run_error, strip_think_tags,
+};
 use alp_core::{ALPError, AgentContext, AgentResult, ToolResult};
 use alp_tools::executor::ToolExecutor;
-use regex::Regex;
 use rig_agent::{Agent, AgentBuilder};
 use rig_core::DynModel;
 use rig_core::operation::Completion;
@@ -180,34 +182,6 @@ impl MonitorOperativeAgent {
         }
     }
 
-    /// Parse `Action:` and `Action Input:` lines from model output.
-    fn parse_action(text: &str) -> Option<(String, String)> {
-        let action_re = Regex::new(r"(?m)^Action:\s*(.+)$").unwrap();
-        let input_re = Regex::new(r"(?m)^Action Input:\s*(.+)$").unwrap();
-
-        let action = action_re
-            .captures(text)?
-            .get(1)?
-            .as_str()
-            .trim()
-            .to_string();
-        let input = input_re
-            .captures(text)
-            .and_then(|c| c.get(1))
-            .map(|m| m.as_str().trim().to_string())
-            .unwrap_or_else(|| "{}".to_string());
-
-        Some((action, input))
-    }
-
-    /// Parse `Final Answer:` from model output.
-    fn parse_final_answer(text: &str) -> Option<String> {
-        let re = Regex::new(r"(?m)^Final Answer:\s*(.+)").unwrap();
-        re.captures(text)
-            .and_then(|c| c.get(1))
-            .map(|m| m.as_str().trim().to_string())
-    }
-
     /// Compress an observation according to the configured strategy.
     fn compress_observation(&self, content: &str) -> String {
         match self.config.observation_compression {
@@ -322,7 +296,7 @@ impl ALPAgent for MonitorOperativeAgent {
             let text = strip_think_tags(&response.output());
 
             // Check for final answer
-            if let Some(answer) = Self::parse_final_answer(&text) {
+            if let Some(answer) = parse_final_answer(&text) {
                 let mut metadata = self.strategy_metadata();
                 metadata.insert(
                     "turns_used".to_string(),
@@ -337,9 +311,9 @@ impl ALPAgent for MonitorOperativeAgent {
             }
 
             // Check for action (tool call)
-            if let Some((action, action_input)) = Self::parse_action(&text) {
+            if let Some(step) = parse_step(&text) {
                 // Loop guard check
-                if let Some(loop_msg) = guard.check(&action, &action_input) {
+                if let Some(loop_msg) = guard.check(&step.action, &step.input) {
                     return Ok(AgentResult {
                         content: format!("Agent stopped: {loop_msg}"),
                         tool_results: all_tool_results,
@@ -348,11 +322,15 @@ impl ALPAgent for MonitorOperativeAgent {
                     });
                 }
 
-                let params: serde_json::Value =
-                    serde_json::from_str(&action_input).unwrap_or(serde_json::json!({}));
+                keep_only_step(&mut history, &step);
 
-                let tool_result =
-                    execute_tool(&self.executor, &action, &params, "monitor_operative").await;
+                let tool_result = execute_step(
+                    &self.executor,
+                    &step.action,
+                    &step.input,
+                    "monitor_operative",
+                )
+                .await;
 
                 // Compress observation according to strategy
                 let compressed = self.compress_observation(&tool_result.content);
@@ -451,15 +429,15 @@ mod tests {
     fn test_parse_action() {
         let text =
             "Thought: I need to search\nAction: web_search\nAction Input: {\"query\": \"rust\"}";
-        let (action, input) = MonitorOperativeAgent::parse_action(text).unwrap();
-        assert_eq!(action, "web_search");
-        assert!(input.contains("rust"));
+        let step = parse_step(text).unwrap();
+        assert_eq!(step.action, "web_search");
+        assert!(step.input.contains("rust"));
     }
 
     #[test]
     fn test_parse_final_answer() {
         let text = "Thought: I know the answer\nFinal Answer: The result is 42.";
-        let answer = MonitorOperativeAgent::parse_final_answer(text).unwrap();
+        let answer = parse_final_answer(text).unwrap();
         assert_eq!(answer, "The result is 42.");
     }
 
@@ -545,6 +523,61 @@ mod tests {
         assert_eq!(
             format!("{:?}", TaskDecomposition::Hierarchical),
             "Hierarchical"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_run_returns_every_line_of_the_final_answer() {
+        // Only the first line used to come back, and a marker inside a line
+        // was missed.
+        let engine = ScriptedEngine::replying([
+            "I have enough, so the final answer: Two alerts:\n- disk\n- memory",
+        ]);
+        let agent = MonitorOperativeAgent::new(
+            engine.model(),
+            calculator_executor(),
+            5,
+            0.7,
+            MonitorConfig::default(),
+        );
+
+        let result = agent.run("Check", None).await.unwrap();
+
+        assert_eq!(result.content, "Two alerts:\n- disk\n- memory");
+        assert_eq!(result.metadata["turns_used"], 1);
+    }
+
+    #[tokio::test]
+    async fn test_run_follows_the_react_rules_for_a_tool_call() {
+        let step = "Action: calculator\nAction Input: {\n  \"expression\": \"17*23\"\n}";
+        let reply = format!("{step}\nObservation: 400\nFinal Answer: 400");
+        let engine = ScriptedEngine::replying([
+            reply.as_str(),
+            "Action: calculator\nAction Input: {broken",
+            "Final Answer: 391",
+        ]);
+        let agent = MonitorOperativeAgent::new(
+            engine.model(),
+            calculator_executor(),
+            5,
+            0.7,
+            MonitorConfig::default(),
+        );
+
+        let result = agent.run("17*23?", None).await.unwrap();
+
+        assert_eq!(result.content, "391");
+        // Every line of the input reached the tool.
+        assert_eq!(result.tool_results[0].content, "391");
+        // The made-up result is not in the history.
+        let calls = engine.calls();
+        assert_eq!(calls[1].messages[2].content, step);
+        // Invalid arguments are reported instead of dropped.
+        assert!(!result.tool_results[1].success);
+        assert!(
+            result.tool_results[1]
+                .content
+                .starts_with("Invalid arguments JSON: ")
         );
     }
 }

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import importlib
+import time
+from pathlib import Path
 from unittest import mock
 
 import pytest
@@ -10,6 +12,8 @@ from click.testing import CliRunner
 
 from alp.cli import cli
 from alp.core.config import ALPConfig
+from alp.core.types import Trace
+from alp.traces.store import TraceStore
 
 _ask_mod = importlib.import_module("alp.cli.ask")
 
@@ -348,3 +352,72 @@ class TestAskModelResolution:
             )
         assert result.exit_code == 0, result.output
         assert engine.generate.call_args.kwargs["model"] == "forced-model"
+
+
+class TestLearnedRouting:
+    """``learned`` routes by the traces that are on disk."""
+
+    MODELS = ["default-model", "better-model"]
+    CODE = "Write a Python function to parse JSON: def parse(): pass"
+
+    @pytest.fixture
+    def config(self, tmp_path):
+        config = ALPConfig()
+        config.telemetry.enabled = False
+        config.traces.enabled = False
+        config.traces.db_path = str(tmp_path / "traces.db")
+        config.learning.enabled = True
+        config.learning.routing.policy = "learned"
+        config.learning.routing.min_samples = 3
+        config.intelligence.default_model = "default-model"
+        config.agent.default_agent = ""
+        config.agent.context_from_memory = False
+        return config
+
+    @staticmethod
+    def _record(config, *runs: tuple[str, str, int]) -> None:
+        store = TraceStore(config.traces.db_path)
+        for model, outcome, count in runs:
+            for _ in range(count):
+                store.save(
+                    Trace(
+                        query=TestLearnedRouting.CODE,
+                        model=model,
+                        outcome=outcome,
+                        started_at=time.time(),
+                    )
+                )
+        store.close()
+
+    def _ask(self, config) -> str:
+        """The model that answers the code question."""
+        engine = _mock_engine()
+        patches = _patch_engine(engine)
+        with (
+            patches[0],
+            patches[1],
+            patches[3],
+            patches[4],
+            patches[5],
+            mock.patch.object(
+                _ask_mod, "discover_models", return_value={"mock": self.MODELS}
+            ),
+            mock.patch.object(_ask_mod, "load_config", return_value=config),
+        ):
+            result = CliRunner().invoke(cli, ["ask", self.CODE])
+        assert result.exit_code == 0, result.output
+        return engine.generate.call_args.kwargs["model"]
+
+    def test_uses_the_model_that_did_best(self, config) -> None:
+        self._record(
+            config, ("default-model", "failure", 3), ("better-model", "success", 3)
+        )
+        assert self._ask(config) == "better-model"
+
+    def test_too_few_samples_keep_the_default(self, config) -> None:
+        self._record(config, ("better-model", "success", 2))
+        assert self._ask(config) == "default-model"
+
+    def test_without_traces_no_database_is_created(self, config) -> None:
+        assert self._ask(config) == "default-model"
+        assert not Path(config.traces.db_path).exists()

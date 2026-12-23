@@ -230,6 +230,15 @@ class TestReadCapped:
             with pytest.raises(ResponseTooLargeError, match="larger than 100 bytes"):
                 read_capped(response, 100)
 
+    def test_length_in_a_head_response_does_not_count(self):
+        """It is the length of the body that GET would send."""
+        response = httpx.Response(
+            200,
+            headers={"Content-Length": "5000000"},
+            request=httpx.Request("HEAD", "http://public.example/f.zip"),
+        )
+        assert read_capped(response, 100) == b""
+
     def test_compressed_body_is_capped_after_decoding(self, monkeypatch):
         """Content-Length counts gzip bytes; the cap counts what is kept."""
         packed = gzip.compress(b"x" * 200_000)

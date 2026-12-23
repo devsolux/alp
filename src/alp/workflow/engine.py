@@ -3,17 +3,23 @@
 from __future__ import annotations
 
 import concurrent.futures
+import logging
+import threading
 import time
 from typing import Any
 
 from alp.core.events import EventBus, EventType
+from alp.core.run_context import RunContext, current_run, use_run
 from alp.workflow.graph import WorkflowGraph
 from alp.workflow.types import (
     NodeType,
+    WorkflowEdge,
     WorkflowNode,
     WorkflowResult,
     WorkflowStepResult,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class WorkflowEngine:
@@ -23,6 +29,22 @@ class WorkflowEngine:
     (same execution stage, no inter-dependencies) run via ThreadPoolExecutor.
     Condition nodes evaluate expressions against prior step outputs.
     Loop nodes use LoopGuard from Phase 14.3.
+
+    A node with incoming edges runs when at least one of them is taken: its
+    source ran, and its ``condition`` is met. The other nodes are skipped, and
+    so is everything reachable only through them; the result lists them in
+    ``metadata["skipped"]``. An edge's ``condition`` is one of:
+
+    * empty: always met;
+    * ``true`` or ``false``: met when the source's output is that word, in any
+      case, as a condition node's output is;
+    * an expression over ``outputs``, as in a condition node, for example
+      ``"'urgent' in outputs['triage']"``. One that cannot be evaluated is
+      not met.
+
+    A node that runs longer than ``default_node_timeout`` seconds fails, and
+    the workflow with it. Its thread cannot be stopped, but it can call no
+    more tools.
     """
 
     def __init__(
@@ -64,10 +86,15 @@ class WorkflowEngine:
         outputs: dict[str, str] = {"_input": initial_input}
         ctx = dict(context or {})
         all_steps: list[WorkflowStepResult] = []
+        skipped: list[str] = []
         success = True
+        run = current_run() or RunContext()
 
-        stages = graph.execution_stages()
-        for stage in stages:
+        for ready in graph.execution_stages():
+            stage = [nid for nid in ready if self._is_reached(nid, outputs, graph)]
+            skipped.extend(nid for nid in ready if nid not in stage)
+            if not stage:
+                continue
             if len(stage) == 1:
                 # Sequential execution
                 step = self._execute_node(
@@ -76,6 +103,7 @@ class WorkflowEngine:
                     ctx,
                     system,
                     graph,
+                    run,
                 )
                 all_steps.append(step)
                 outputs[stage[0]] = step.output
@@ -95,15 +123,14 @@ class WorkflowEngine:
                             dict(ctx),
                             system,
                             graph,
+                            run,
                         ): nid
                         for nid in stage
                     }
                     for future in concurrent.futures.as_completed(futures):
                         nid = futures[future]
                         try:
-                            step = future.result(
-                                timeout=self._default_node_timeout,
-                            )
+                            step = future.result()
                         except Exception as exc:
                             step = WorkflowStepResult(
                                 node_id=nid,
@@ -134,7 +161,40 @@ class WorkflowEngine:
             steps=all_steps,
             final_output=final_output,
             total_duration_seconds=total,
+            metadata={"skipped": skipped},
         )
+
+    def _is_reached(
+        self, node_id: str, outputs: dict[str, str], graph: WorkflowGraph
+    ) -> bool:
+        """Whether *node_id* starts the workflow or an edge to it is taken."""
+        incoming = [edge for edge in graph.edges if edge.target == node_id]
+        return not incoming or any(
+            # A skipped source has no output.
+            edge.source in outputs and self._condition_met(edge, outputs)
+            for edge in incoming
+        )
+
+    @staticmethod
+    def _condition_met(edge: WorkflowEdge, outputs: dict[str, str]) -> bool:
+        condition = edge.condition.strip()
+        if not condition:
+            return True
+        if condition.lower() in ("true", "false"):
+            return outputs[edge.source].strip().lower() == condition.lower()
+        from alp.tools.templates.loader import safe_eval_expr
+
+        try:
+            return bool(safe_eval_expr(condition, {"outputs": outputs}))
+        except Exception as exc:
+            logger.warning(
+                "Condition %r of the edge %s -> %s cannot be evaluated: %s",
+                condition,
+                edge.source,
+                edge.target,
+                exc,
+            )
+            return False
 
     def _execute_node(
         self,
@@ -143,8 +203,9 @@ class WorkflowEngine:
         ctx: dict[str, Any],
         system: Any,
         graph: WorkflowGraph,
+        run: RunContext,
     ) -> WorkflowStepResult:
-        """Execute a single workflow node."""
+        """Execute a single workflow node within the node timeout."""
         if self._bus:
             self._bus.publish(
                 EventType.WORKFLOW_NODE_START,
@@ -152,30 +213,34 @@ class WorkflowEngine:
             )
 
         t0 = time.time()
-        try:
-            if node.node_type == NodeType.AGENT:
-                result = self._run_agent_node(node, outputs, system, graph)
-            elif node.node_type == NodeType.TOOL:
-                result = self._run_tool_node(node, outputs, system)
-            elif node.node_type == NodeType.CONDITION:
-                result = self._run_condition_node(node, outputs)
-            elif node.node_type == NodeType.TRANSFORM:
-                result = self._run_transform_node(node, outputs)
-            elif node.node_type == NodeType.LOOP:
-                result = self._run_loop_node(node, outputs, system, graph)
-            else:
-                result = WorkflowStepResult(
-                    node_id=node.id,
-                    success=False,
-                    output=f"Unknown node type: {node.node_type}",
-                )
-        except Exception as exc:
+        timeout = self._default_node_timeout
+        # The deadline ends the tool calls of a node that outlives its timeout.
+        node_run = run.child(
+            agent_id=node.agent, deadline=time.monotonic() + float(timeout)
+        )
+        results: list[WorkflowStepResult] = []
+
+        def work() -> None:
+            with use_run(node_run):
+                results.append(self._run_node(node, outputs, system, graph))
+
+        worker = threading.Thread(
+            target=work, daemon=True, name=f"workflow-node-{node.id}"
+        )
+        worker.start()
+        worker.join(timeout)
+        if results:
+            result = results[0]
+        else:
             result = WorkflowStepResult(
                 node_id=node.id,
                 success=False,
-                output=f"Node error: {exc}",
+                output=f"Node timed out after {timeout}s",
             )
-
+        if node.node_type == NodeType.TOOL:
+            # What a tool read keeps gating the tool nodes after it. An agent
+            # checks the text it is given instead.
+            run.add_taint(node_run.taint())
         result.duration_seconds = time.time() - t0
 
         if self._bus:
@@ -189,6 +254,37 @@ class WorkflowEngine:
             )
 
         return result
+
+    def _run_node(
+        self,
+        node: WorkflowNode,
+        outputs: dict[str, str],
+        system: Any,
+        graph: WorkflowGraph,
+    ) -> WorkflowStepResult:
+        """Run the node's handler; an error becomes a failed step."""
+        try:
+            if node.node_type == NodeType.AGENT:
+                return self._run_agent_node(node, outputs, system, graph)
+            if node.node_type == NodeType.TOOL:
+                return self._run_tool_node(node, outputs, system)
+            if node.node_type == NodeType.CONDITION:
+                return self._run_condition_node(node, outputs)
+            if node.node_type == NodeType.TRANSFORM:
+                return self._run_transform_node(node, outputs)
+            if node.node_type == NodeType.LOOP:
+                return self._run_loop_node(node, outputs, system, graph)
+        except Exception as exc:
+            return WorkflowStepResult(
+                node_id=node.id,
+                success=False,
+                output=f"Node error: {exc}",
+            )
+        return WorkflowStepResult(
+            node_id=node.id,
+            success=False,
+            output=f"Unknown node type: {node.node_type}",
+        )
 
     def _get_node_input(
         self,
@@ -286,7 +382,7 @@ class WorkflowEngine:
         from alp.tools.templates.loader import safe_eval_expr
 
         try:
-            result = str(safe_eval_expr(expr, {"outputs": outputs}))
+            result = str(bool(safe_eval_expr(expr, {"outputs": outputs})))
         except Exception:
             result = "false"
         return WorkflowStepResult(
@@ -324,7 +420,10 @@ class WorkflowEngine:
         input_text = self._get_node_input(node, outputs, graph)
         max_iter = node.max_iterations
         last_output = input_text
+        run = current_run()
         for i in range(max_iter):
+            if run is not None and run.cancelled:
+                break  # the node timed out
             if system:
                 result = system.ask(last_output, agent=node.agent or None)
                 last_output = result.get("content", "")

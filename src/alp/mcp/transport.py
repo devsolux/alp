@@ -16,6 +16,8 @@ response being waited for is dropped.
 from __future__ import annotations
 
 import base64
+import codecs
+import io
 import json
 import logging
 import os
@@ -26,6 +28,7 @@ import threading
 import time
 from abc import ABC, abstractmethod
 from collections.abc import Iterator, Mapping, Sequence
+from concurrent.futures import Future
 from typing import TYPE_CHECKING, Any
 
 from alp.mcp.protocol import (
@@ -127,9 +130,10 @@ class MCPTransport(ABC):
     def send(self, request: MCPRequest, *, timeout: float | None = None) -> MCPResponse:
         """Send a request and return its response.
 
-        *timeout* bounds the wait for this response in seconds; ``None``
-        uses the transport's default. A request that times out is cancelled
-        as the binding prescribes and never resent.
+        *timeout* bounds the whole exchange in seconds, from sending the
+        request to its complete response; ``None`` uses the transport's
+        default. A request that times out is cancelled as the binding
+        prescribes and never resent.
         """
 
     @abstractmethod
@@ -190,6 +194,13 @@ class StdioTransport(MCPTransport):
         self._stdout_queue: queue.Queue[Any] = queue.Queue(
             maxsize=self._STDOUT_QUEUE_SIZE
         )
+        # Lines for the server's stdin, each with a claim on it: whoever gets
+        # the claim first either writes the line or drops it. ``None`` ends
+        # the writer.
+        self._stdin_queue: queue.SimpleQueue[tuple[str, Future[None]] | None] = (
+            queue.SimpleQueue()
+        )
+        self._writer_thread: threading.Thread | None = None
         self._reader_stop = threading.Event()
         self._reader_thread: threading.Thread | None = None
         self._stderr_thread: threading.Thread | None = None
@@ -198,8 +209,6 @@ class StdioTransport(MCPTransport):
         # response. Serialize complete write/read exchanges so response
         # correlation remains lossless.
         self._request_lock = threading.Lock()
-        # Keep each written line whole.
-        self._write_lock = threading.Lock()
         self._start()
 
     @property
@@ -235,6 +244,13 @@ class StdioTransport(MCPTransport):
                 "spawn_failed",
                 f"Could not start {self.program}: {exc.strerror or exc}",
             ) from exc
+        self._writer_thread = threading.Thread(
+            target=self._write_stdin,
+            args=(self._process,),
+            name="alp-mcp-stdin",
+            daemon=True,
+        )
+        self._writer_thread.start()
         self._reader_thread = threading.Thread(
             target=self._read_stdout,
             name="alp-mcp-stdout",
@@ -251,6 +267,40 @@ class StdioTransport(MCPTransport):
             daemon=True,
         )
         self._stderr_thread.start()
+
+    def _write_stdin(self, proc: subprocess.Popen[str]) -> None:
+        """Write the queued lines, then close the pipe.
+
+        A write blocks once the pipe is full and the server does not read. On
+        its own thread it holds up neither a request past its deadline nor
+        ``close()``, and every line that was started is written whole.
+        """
+        stdin = proc.stdin
+        if stdin is None:
+            return
+        while (item := self._stdin_queue.get()) is not None:
+            line, claim = item
+            if not claim.set_running_or_notify_cancel():
+                continue
+            try:
+                stdin.write(line + "\n")
+                stdin.flush()
+            except (OSError, ValueError):
+                # The server is gone: fail the request that waits for it.
+                self._queue_stdout(self._STDOUT_EOF)
+        try:
+            stdin.close()
+        except (OSError, ValueError):
+            pass
+
+    def _queue_stdout(self, item: Any) -> None:
+        """Hand *item* to the waiting request, unless the transport closes."""
+        while not self._reader_stop.is_set():
+            try:
+                self._stdout_queue.put(item, timeout=0.1)
+                return
+            except queue.Full:
+                continue
 
     def _read_stdout(self) -> None:
         """Read the subprocess pipe without tying up the request thread.
@@ -269,23 +319,12 @@ class StdioTransport(MCPTransport):
                 line = stdout.readline()
                 if not line:
                     break
-                if self._dispatch_unsolicited(line):
-                    continue
-                while not self._reader_stop.is_set():
-                    try:
-                        self._stdout_queue.put(line, timeout=0.1)
-                        break
-                    except queue.Full:
-                        continue
+                if not self._dispatch_unsolicited(line):
+                    self._queue_stdout(line)
         except (OSError, ValueError):
             pass  # Pipe closed during shutdown.
         finally:
-            while not self._reader_stop.is_set():
-                try:
-                    self._stdout_queue.put(self._STDOUT_EOF, timeout=0.1)
-                    break
-                except queue.Full:
-                    continue
+            self._queue_stdout(self._STDOUT_EOF)
 
     def _dispatch_unsolicited(self, line: str) -> bool:
         """Drop a notification or server request as soon as it arrives.
@@ -346,40 +385,29 @@ class StdioTransport(MCPTransport):
         except (OSError, ValueError):
             pass
 
-    def _write(self, payload: str) -> None:
-        with self._write_lock:
-            proc = self._process
-            if proc is None or proc.stdin is None:
-                raise MCPTransportError("closed", "MCP transport is closed")
-            try:
-                proc.stdin.write(payload + "\n")
-                proc.stdin.flush()
-            except (BrokenPipeError, OSError, ValueError) as exc:
-                raise self._exit_error() from exc
-
     def send(self, request: MCPRequest, *, timeout: float | None = None) -> MCPResponse:
         """Write the request as one line and read until its response.
 
         Lines that are not this request's response (notifications, stray
         replies, noise) are skipped. On timeout the request is cancelled with
-        ``notifications/cancelled``, as the stdio binding requires.
+        ``notifications/cancelled``, as the stdio binding requires, or never
+        sent if the server had not read far enough for its turn to come.
         """
         with self._request_lock:
-            proc = self._process
-            if proc is None or proc.stdin is None or proc.stdout is None:
+            if self._process is None:
                 raise MCPTransportError("closed", "MCP transport is closed")
-
-            self._write(request.to_json())
 
             wait = self._response_timeout if timeout is None else timeout
             deadline = time.monotonic() + wait
+            claim: Future[None] = Future()
+            self._stdin_queue.put((request.to_json(), claim))
             while True:
                 # Check the wall-clock deadline even when a server continuously
                 # floods stdout, so queued noise cannot extend the request.
                 try:
                     response_line = self._next_stdout_line(deadline, request.id)
                 except MCPTransportError as exc:
-                    if exc.code == "timeout":
+                    if exc.code == "timeout" and not claim.cancel():
                         self._cancel(request.id)
                     raise
                 response_line = response_line.strip()
@@ -399,16 +427,13 @@ class StdioTransport(MCPTransport):
                     return MCPResponse.from_dict(parsed)
 
     def _cancel(self, request_id: Any) -> None:
-        """Tell the server to stop working on *request_id* (best effort)."""
+        """Tell the server to stop working on *request_id*."""
         notice = MCPRequest(
             method="notifications/cancelled",
             params={"requestId": request_id, "reason": "timed out"},
             id=None,
         )
-        try:
-            self._write(notice.to_json())
-        except MCPTransportError:
-            pass
+        self._stdin_queue.put((notice.to_json(), Future()))
 
     def close(self) -> None:
         """Terminate the subprocess and close its pipes."""
@@ -426,17 +451,20 @@ class StdioTransport(MCPTransport):
                 except (queue.Empty, queue.Full):
                     pass
             # Closing stdin first lets a well-behaved server exit on its own.
-            try:
-                if self._process.stdin is not None:
-                    self._process.stdin.close()
-            except (OSError, ValueError):
-                pass
+            # The writer does it, and may be blocked on a server that does not
+            # read; ending the process frees it.
+            self._stdin_queue.put(None)
+            if self._writer_thread is not None:
+                self._writer_thread.join(timeout=0.5)
             self._process.terminate()
             try:
                 self._process.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 self._process.kill()
                 self._process.wait(timeout=5)
+            if self._writer_thread is not None:
+                self._writer_thread.join(timeout=1)
+                self._writer_thread = None
             if self._reader_thread is not None:
                 self._reader_thread.join(timeout=1)
                 readers_done = not self._reader_thread.is_alive()
@@ -507,7 +535,9 @@ class StreamableHTTPTransport(MCPTransport):
       stream. A modern error answered with HTTP 400 or 404 (for example an
       unsupported protocol version) is returned as the JSON-RPC error it is.
     * Closing the response stream cancels the request; it happens on
-      timeout and close, and the request is never resent.
+      timeout and close, and the request is never resent. The timeout covers
+      the whole exchange, so a stream that stays alive without answering ends
+      with it too.
     * ``Authorization: Bearer <token>`` when a token is set. Redirects are
       never followed, so the token never reaches another host. TLS
       certificates are verified. Session ids a server sends are ignored.
@@ -571,15 +601,22 @@ class StreamableHTTPTransport(MCPTransport):
             headers["Authorization"] = f"Bearer {self._token}"
         return headers
 
-    def _timeout(self, timeout: float | None) -> Any:
+    def _timeout(self, wait: float) -> Any:
         import httpx
 
-        read = self._request_timeout if timeout is None else timeout
-        return httpx.Timeout(
-            connect=self._connect_timeout,
-            read=read,
-            write=read,
-            pool=self._connect_timeout,
+        connect = min(self._connect_timeout, wait)
+        return httpx.Timeout(connect=connect, read=wait, write=wait, pool=connect)
+
+    def _timeout_error(self) -> MCPTransportError:
+        return MCPTransportError(
+            "timeout", f"Timeout communicating with MCP server at {self._safe_url()}"
+        )
+
+    def _size_error(self, what: str) -> MCPTransportError:
+        return MCPTransportError(
+            "response_too_large",
+            f"MCP server at {self._safe_url()} sent {what} larger than "
+            f"{self._max_message_bytes} bytes",
         )
 
     def _check_status(self, response: Any) -> None:
@@ -636,17 +673,20 @@ class StreamableHTTPTransport(MCPTransport):
             "http_status", f"MCP server at {where} returned HTTP {status}"
         )
 
-    def _read_body(self, response: Any) -> bytes:
+    def _iter_chunks(self, response: Any, deadline: float) -> Iterator[bytes]:
+        """The body as it arrives, until *deadline*."""
+        for chunk in response.iter_bytes():
+            if time.monotonic() >= deadline:
+                raise self._timeout_error()
+            yield chunk
+
+    def _read_body(self, response: Any, deadline: float) -> bytes:
         chunks: list[bytes] = []
         size = 0
-        for chunk in response.iter_bytes():
+        for chunk in self._iter_chunks(response, deadline):
             size += len(chunk)
             if size > self._max_message_bytes:
-                raise MCPTransportError(
-                    "response_too_large",
-                    f"MCP server at {self._safe_url()} sent a response larger "
-                    f"than {self._max_message_bytes} bytes",
-                )
+                raise self._size_error("a response")
             chunks.append(chunk)
         return b"".join(chunks)
 
@@ -664,18 +704,32 @@ class StreamableHTTPTransport(MCPTransport):
                 f"MCP server at {self._safe_url()} sent invalid JSON",
             ) from exc
 
-    def _iter_sse_messages(self, response: Any) -> Iterator[Any]:
+    def _iter_sse_lines(self, response: Any, deadline: float) -> Iterator[str]:
+        """The stream's lines, which end in LF, CRLF or CR as SSE defines."""
+        utf8 = codecs.getincrementaldecoder("utf-8")("replace")
+        decoder = io.IncrementalNewlineDecoder(utf8, translate=True)
+        parts: list[str] = []
+        size = 0
+        for chunk in self._iter_chunks(response, deadline):
+            first, *lines = decoder.decode(chunk).split("\n")
+            parts.append(first)
+            size += len(first)
+            for line in lines:
+                yield "".join(parts)
+                parts = [line]
+                size = len(line)
+            if size > self._max_message_bytes:
+                raise self._size_error("an event stream")
+        yield "".join(parts)
+
+    def _iter_sse_messages(self, response: Any, deadline: float) -> Iterator[Any]:
         """Yield each SSE event's ``data`` payload, parsed as JSON."""
         data_lines: list[str] = []
         size = 0
-        for line in response.iter_lines():
+        for line in self._iter_sse_lines(response, deadline):
             size += len(line) + 1
             if size > self._max_message_bytes:
-                raise MCPTransportError(
-                    "response_too_large",
-                    f"MCP server at {self._safe_url()} sent an event stream "
-                    f"larger than {self._max_message_bytes} bytes",
-                )
+                raise self._size_error("an event stream")
             if line == "":
                 size = 0  # The cap applies per event, keep-alives included.
                 if data_lines:
@@ -697,13 +751,15 @@ class StreamableHTTPTransport(MCPTransport):
             except (json.JSONDecodeError, ValueError):
                 return
 
-    def _error_answer(self, response: Any, request_id: Any) -> MCPResponse | None:
+    def _error_answer(
+        self, response: Any, request_id: Any, deadline: float
+    ) -> MCPResponse | None:
         """A JSON-RPC error carried by an HTTP 400/404 answer, if there is one."""
         content_type = response.headers.get("content-type", "").lower()
         if "application/json" not in content_type:
             return None
         try:
-            message = json.loads(self._read_body(response))
+            message = json.loads(self._read_body(response, deadline))
         except (MCPTransportError, ValueError, UnicodeDecodeError):
             return None
         if (
@@ -714,7 +770,29 @@ class StreamableHTTPTransport(MCPTransport):
             return MCPResponse(error=message["error"], id=request_id)
         return None
 
-    def _exchange(self, request: MCPRequest, timeout: float | None) -> MCPResponse:
+    def _exchange(self, request: MCPRequest, wait: float) -> MCPResponse:
+        """POST *request* and wait at most *wait* seconds for its response.
+
+        httpx limits each read and not the whole exchange, so the POST runs on
+        its own thread. Past the deadline that thread closes the stream, which
+        cancels the request, at the next data or when its read times out.
+        """
+        answer: Future[MCPResponse] = Future()
+        deadline = time.monotonic() + wait
+
+        def run() -> None:
+            try:
+                answer.set_result(self._post(request, wait, deadline))
+            except BaseException as exc:
+                answer.set_exception(exc)
+
+        threading.Thread(target=run, name="alp-mcp-post", daemon=True).start()
+        try:
+            return answer.result(timeout=wait)
+        except TimeoutError:
+            raise self._timeout_error() from None
+
+    def _post(self, request: MCPRequest, wait: float, deadline: float) -> MCPResponse:
         import httpx
 
         try:
@@ -723,18 +801,18 @@ class StreamableHTTPTransport(MCPTransport):
                 self._url,
                 content=request.to_json().encode("utf-8"),
                 headers=self._build_headers(request),
-                timeout=self._timeout(timeout),
+                timeout=self._timeout(wait),
             ) as response:
                 status = response.status_code
                 if status in (400, 404):
-                    answer = self._error_answer(response, request.id)
+                    answer = self._error_answer(response, request.id, deadline)
                     if answer is not None:
                         return answer
                 if not 200 <= status < 300:
                     self._check_status(response)
                 content_type = response.headers.get("content-type", "").lower()
                 if "text/event-stream" in content_type:
-                    for message in self._iter_sse_messages(response):
+                    for message in self._iter_sse_messages(response, deadline):
                         if _is_response_to(message, request.id):
                             return MCPResponse.from_dict(message)
                     raise MCPTransportError(
@@ -748,7 +826,7 @@ class StreamableHTTPTransport(MCPTransport):
                         f"MCP server at {self._safe_url()} answered with an "
                         "unexpected content type",
                     )
-                message = self._parse_json(self._read_body(response))
+                message = self._parse_json(self._read_body(response, deadline))
                 if _is_response_to(message, request.id):
                     return MCPResponse.from_dict(message)
                 raise MCPTransportError(
@@ -764,10 +842,7 @@ class StreamableHTTPTransport(MCPTransport):
                 f"Failed to connect to MCP server at {self._safe_url()}",
             ) from exc
         except httpx.TimeoutException as exc:
-            raise MCPTransportError(
-                "timeout",
-                f"Timeout communicating with MCP server at {self._safe_url()}",
-            ) from exc
+            raise self._timeout_error() from exc
         except httpx.HTTPError as exc:
             raise MCPTransportError(
                 "connect_failed",
@@ -780,7 +855,8 @@ class StreamableHTTPTransport(MCPTransport):
         with self._lock:
             if self._client.is_closed:
                 raise MCPTransportError("closed", "MCP transport is closed")
-            return self._exchange(request, timeout)
+            wait = self._request_timeout if timeout is None else timeout
+            return self._exchange(request, wait)
 
     def close(self) -> None:
         """Close the HTTP client; an open response stream is cancelled."""

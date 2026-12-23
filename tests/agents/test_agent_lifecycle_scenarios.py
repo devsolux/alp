@@ -76,6 +76,7 @@ def test_interval_scheduled_agent(scenario_harness: ScenarioHarness) -> None:
     with patch("alp.agents.scheduler.time") as mock_time:
         mock_time.time.return_value = base_time + 30
         h.scheduler._check_due_agents()
+    assert h.scheduler.wait_stopped()
 
     agent = h.manager.get_agent(aid)
     assert agent is not None
@@ -85,6 +86,7 @@ def test_interval_scheduled_agent(scenario_harness: ScenarioHarness) -> None:
     with patch("alp.agents.scheduler.time") as mock_time:
         mock_time.time.return_value = base_time + 61
         h.scheduler._check_due_agents()
+    assert h.scheduler.wait_stopped()
 
     agent = h.manager.get_agent(aid)
     assert agent is not None
@@ -375,6 +377,7 @@ def test_pause_resume(scenario_harness: ScenarioHarness) -> None:
     with patch("alp.agents.scheduler.time") as mock_time:
         mock_time.time.return_value = base_time + 61
         h.scheduler._check_due_agents()
+    assert h.scheduler.wait_stopped()
 
     agent = h.manager.get_agent(aid)
     assert agent is not None
@@ -387,6 +390,7 @@ def test_pause_resume(scenario_harness: ScenarioHarness) -> None:
     with patch("alp.agents.scheduler.time") as mock_time:
         mock_time.time.return_value = base_time + 61
         h.scheduler._check_due_agents()
+    assert h.scheduler.wait_stopped()
 
     agent = h.manager.get_agent(aid)
     assert agent is not None
@@ -426,6 +430,7 @@ def test_multi_agent_scheduling(scenario_harness: ScenarioHarness) -> None:
     with patch("alp.agents.scheduler.time") as mock_time:
         mock_time.time.return_value = base_time + 35
         h.scheduler._check_due_agents()
+    assert h.scheduler.wait_stopped()
 
     a0 = h.manager.get_agent(agents[0]["id"])
     a1 = h.manager.get_agent(agents[1]["id"])
@@ -442,6 +447,7 @@ def test_multi_agent_scheduling(scenario_harness: ScenarioHarness) -> None:
     with patch("alp.agents.scheduler.time") as mock_time:
         mock_time.time.return_value = base_time + 65
         h.scheduler._check_due_agents()
+    assert h.scheduler.wait_stopped()
 
     a0 = h.manager.get_agent(agents[0]["id"])
     a1 = h.manager.get_agent(agents[1]["id"])
@@ -456,6 +462,7 @@ def test_multi_agent_scheduling(scenario_harness: ScenarioHarness) -> None:
     with patch("alp.agents.scheduler.time") as mock_time:
         mock_time.time.return_value = base_time + 125
         h.scheduler._check_due_agents()
+    assert h.scheduler.wait_stopped()
 
     a0 = h.manager.get_agent(agents[0]["id"])
     a1 = h.manager.get_agent(agents[1]["id"])

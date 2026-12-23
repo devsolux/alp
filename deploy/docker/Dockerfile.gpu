@@ -3,7 +3,7 @@
 # safe rollbacks (#563).
 
 # Stage 1: Build frontend SPA
-FROM node:24.24.0-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS frontend
+FROM node:24.24.0-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS frontend
 
 WORKDIR /frontend
 COPY frontend/package.json frontend/package-lock.json frontend/.npmrc ./
@@ -39,7 +39,7 @@ WORKDIR /app
 # for the rationale behind the frozen export + --no-deps install.
 COPY pyproject.toml uv.lock README.md ./
 ENV UV_PYTHON_INSTALL_DIR=/opt/alp/python
-RUN pip install --no-cache-dir "uv==0.13.12" && \
+RUN pip install --no-cache-dir "uv==0.14.0" && \
     uv python install 3.13.18 && \
     uv venv --python 3.13.18 /opt/alp/venv
 ENV VIRTUAL_ENV=/opt/alp/venv
@@ -47,7 +47,7 @@ ENV PATH="/opt/alp/venv/bin:${PATH}"
 
 RUN uv export --frozen --no-dev --extra server --no-emit-project > requirements.txt && \
     uv pip install --python /opt/alp/venv/bin/python --no-deps -r requirements.txt && \
-    uv pip install --python /opt/alp/venv/bin/python --no-deps "maturin>=1.16.0,<2"
+    uv pip install --python /opt/alp/venv/bin/python --no-deps "maturin>=1.17.0,<2"
 
 COPY src/ src/
 COPY rust/ rust/
@@ -84,7 +84,8 @@ ENV PATH="/opt/alp/venv/bin:${PATH}"
 # world-accessible, so GPU workloads do not require root.
 RUN groupadd --system --gid 10001 alp && \
     useradd --system --uid 10001 --gid alp \
-        --create-home --home-dir /home/alp alp
+        --create-home --home-dir /home/alp alp && \
+    install -d -o alp -g alp -m 700 /home/alp/.alp
 ENV HOME=/home/alp
 USER alp
 

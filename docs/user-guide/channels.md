@@ -590,7 +590,7 @@ If `ready` is `false`, the Messaging tab shows a "Disconnected" badge with a "Re
 `WhatsAppBaileysChannel` is registered as `"whatsapp_baileys"` in `ChannelRegistry` and provides **bidirectional WhatsApp messaging** using the Baileys protocol. It spawns a Node.js bridge subprocess that handles QR-code authentication, incoming message forwarding, and outbound message delivery.
 
 !!! warning "Node.js 24+ required"
-    The Baileys bridge is a compiled Node.js application bundled inside the package. It is auto-installed to `~/.alp/whatsapp_baileys_bridge/` on first `connect()` call. If `node` is not found on `PATH`, `connect()` logs an error and sets the channel to `ChannelStatus.ERROR`.
+    The Baileys bridge is a Node.js program bundled inside the package. The first `connect()` installs it to `~/.alp/whatsapp_baileys_bridge/`; it is installed again when an ALP update changes its npm packages. If `node` is not found on `PATH`, `connect()` logs an error and sets the channel to `ChannelStatus.ERROR`.
 
 !!! note "WhatsApp account required"
     WhatsApp does not offer an official API for personal accounts. Baileys operates on the WhatsApp Web protocol. You must scan a QR code with your WhatsApp mobile app to authenticate on first use.

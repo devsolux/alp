@@ -204,11 +204,13 @@ class TestAnthropicStructuredOutput:
         assert "search" in tool_names
         assert "json_output" in tool_names
 
-    # Regression: Opus 5.5, Sonnet 5.5 and the Fable 5.1+ models answer a
+    # Regression: Opus and Sonnet 5.5+ and the Fable 5.1+ models answer a
     # forced tool_choice with a 400, so JSON mode must not force one on them.
     @pytest.mark.parametrize(
         "model",
         [
+            "claude-opus-5-6",
+            "claude-sonnet-5-6",
             "claude-opus-5-5",
             "claude-sonnet-5-5",
             "claude-fable-5-2",

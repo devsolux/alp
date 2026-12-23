@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from functools import partial
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -10,6 +11,7 @@ import pytest
 fastapi = pytest.importorskip("fastapi")
 from fastapi.testclient import TestClient  # noqa: E402
 
+from alp.engine._stubs import InferenceEngine  # noqa: E402
 from alp.server.app import create_app  # noqa: E402
 
 # ---------------------------------------------------------------------------
@@ -34,6 +36,7 @@ def _make_engine(engine_id="mock", models=None):
             yield token
 
     engine.stream = mock_stream
+    engine.stream_full = partial(InferenceEngine.stream_full, engine)
     return engine
 
 
@@ -268,6 +271,61 @@ class TestModelDelete:
         )
 
 
+class TestOllamaHost:
+    """Pull and delete use the host and engine that ``load`` uses."""
+
+    @pytest.mark.parametrize("composition", ["plain", "wrapped", "multi"])
+    @pytest.mark.parametrize("action", ["pull", "delete"])
+    def test_the_configured_ollama_host_is_used(self, composition, action):
+        from alp.core.events import EventBus
+        from alp.engine.multi import MultiEngine
+        from alp.security.guardrails import GuardrailsEngine
+        from alp.telemetry.instrumented_engine import InstrumentedEngine
+
+        engine = _make_ollama_engine(models=["qwen3.5:9b"])
+        engine._host = "http://10.0.0.5:11434"
+        name = "ollama"
+        if composition == "multi":
+            vllm = _make_engine(engine_id="vllm", models=["other"])
+            engine, name = MultiEngine([("vllm", vllm), ("ollama", engine)]), "multi"
+        if composition != "plain":
+            engine = InstrumentedEngine(GuardrailsEngine(engine), EventBus())
+        client = TestClient(_app(engine, engine_name=name))
+
+        with patch("httpx.AsyncClient") as MockClient:
+            instance = MockClient.return_value.__aenter__.return_value
+            instance.post = AsyncMock(return_value=_ok_response())
+            instance.request = AsyncMock(return_value=_ok_response())
+            if action == "pull":
+                resp = client.post("/v1/models/pull", json={"model": "new:1b"})
+            else:
+                resp = client.delete("/v1/models/qwen3.5:9b")
+
+        assert resp.status_code == 200
+        assert MockClient.call_args.kwargs["base_url"] == "http://10.0.0.5:11434"
+
+    def test_several_engines_without_ollama_are_refused(self):
+        from alp.engine.multi import MultiEngine
+
+        engine = MultiEngine([("vllm", _make_engine(engine_id="vllm"))])
+        client = TestClient(_app(engine, engine_name="multi"))
+        assert client.post("/v1/models/pull", json={"model": "foo"}).status_code == 501
+        assert client.delete("/v1/models/foo").status_code == 501
+
+
+@pytest.mark.parametrize("route", ["/v1/models/pull", "/v1/models/load"])
+@pytest.mark.parametrize("body", ["{bad", "[1]", '{"model": 5}', '{"model": null}'])
+def test_a_malformed_body_is_a_422(route, body):
+    client = TestClient(
+        _app(_make_ollama_engine(), engine_name="ollama"),
+        raise_server_exceptions=False,
+    )
+    resp = client.post(
+        route, content=body, headers={"Content-Type": "application/json"}
+    )
+    assert resp.status_code == 422
+
+
 # ---------------------------------------------------------------------------
 # Streaming resilience
 # ---------------------------------------------------------------------------
@@ -285,6 +343,7 @@ class TestStreamingResilience:
             raise RuntimeError("model not found")
 
         engine.stream = failing_stream
+        engine.stream_full = partial(InferenceEngine.stream_full, engine)
         app = create_app(engine, "test-model")
         client = TestClient(app)
 

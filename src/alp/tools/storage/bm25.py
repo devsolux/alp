@@ -10,21 +10,14 @@ from alp.core.events import EventType, get_event_bus
 from alp.core.registry import MemoryRegistry
 from alp.tools.storage._stubs import MemoryBackend, RetrievalResult
 
-_rust = get_rust_module()
-
-
-def _tokenize(text: str) -> list[str]:
-    """Lowercase whitespace tokenizer."""
-    return text.lower().split()
-
 
 @MemoryRegistry.register("bm25")
 class BM25Memory(MemoryBackend):
     """In-memory BM25 (Okapi) retrieval backend.
 
-    Uses the ``rank_bm25`` library to score documents against a query
-    using the classic BM25 probabilistic ranking function.  All data
-    lives in memory — there is no persistence across restarts.
+    ``alp_rust`` scores documents against a query with the classic BM25
+    probabilistic ranking function. All data lives in memory: there is no
+    persistence across restarts.
     """
 
     backend_id: str = "bm25"

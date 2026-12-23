@@ -5,10 +5,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-import textwrap
 import threading
 from typing import Any
 
+from alp.channels._split import split_message
 from alp.channels._stubs import (
     BaseChannel,
     ChannelHandler,
@@ -172,14 +172,9 @@ class TelegramChannel(BaseChannel):
             url = f"https://api.telegram.org/bot{self._token}/sendMessage"
             chat_id = channel
             reply_to = conversation_id
-            chunks = textwrap.wrap(
-                content,
-                width=_TELEGRAM_MAX_LEN,
-                break_long_words=True,
-                replace_whitespace=False,
-            )
+            chunks = split_message(content, _TELEGRAM_MAX_LEN)
             if not chunks:
-                # Empty content wraps to an empty chunk list -- there is
+                # Empty content has no chunks -- there is
                 # nothing to send, so this must not fall through to the
                 # success path below and report a message that was never
                 # transmitted (#783).

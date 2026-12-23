@@ -240,6 +240,10 @@ Both methods yield output in real time and, when `scan_output=True`, scan the ac
 !!! warning "Streaming and BLOCK mode"
     BLOCK and REDACT enforce policy on input during streaming; neither can block or sanitize output that has already been delivered. Use `generate()` with REDACT if you need guardrails to sanitize model output before returning it.
 
+### The API server
+
+`alp serve` puts one `GuardrailsEngine` around all of its engines, so the policy covers every local engine, the cloud engine (also after you change its key), messages streamed straight to a provider, and the runs of managed agents and teams. With `mode = "block"`, `POST /v1/chat/completions` answers `400` when a message contains a finding, streaming or not, and nothing is sent to a model.
+
 ---
 
 ## SecretScanner
@@ -473,7 +477,7 @@ Security settings live in the `[security]` section of `~/.alp/config.toml`.
 enabled = true
 scan_input = true
 scan_output = true
-mode = "warn"               # "warn" | "redact" | "block"
+mode = "redact"             # "warn" | "redact" | "block"
 secret_scanner = true
 pii_scanner = true
 audit_log_path = "~/.alp/audit.db"
@@ -487,14 +491,14 @@ enforce_tool_confirmation = true
 | `enabled` | `bool` | `true` | Enable the security subsystem |
 | `scan_input` | `bool` | `true` | Scan user input messages |
 | `scan_output` | `bool` | `true` | Scan model output content |
-| `mode` | `str` | `"warn"` | Action on findings: `warn`, `redact`, or `block` |
+| `mode` | `str` | `"redact"` | Action on findings: `warn`, `redact`, or `block` |
 | `secret_scanner` | `bool` | `true` | Run `SecretScanner` on all text |
 | `pii_scanner` | `bool` | `true` | Run `PIIScanner` on all text |
 | `audit_log_path` | `str` | `~/.alp/audit.db` | Path to the SQLite audit log |
 | `enforce_tool_confirmation` | `bool` | `true` | While on, a model's call to a tool marked as requiring confirmation, such as `git_commit`, asks for your approval. Calls that run code (`shell_exec`), send, change ALP or change data in a connected service ask whatever this says. See [Approvals](approvals.md) |
 
-!!! tip "Start with warn, tighten later"
-    `mode = "warn"` is a good starting point. It lets you observe what patterns are being triggered without disrupting normal usage. Switch to `"redact"` once you are satisfied that the scanner isn't producing too many false positives for your workload.
+!!! tip "See what is found before it is replaced"
+    With the default `"redact"`, models receive a placeholder instead of the secret or personal data. If that gets in the way of your work, set `mode = "warn"` for a while: the text is sent unchanged and the audit log lists what was found.
 
 ---
 

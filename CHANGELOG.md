@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Claude Opus 5.6 and Claude Sonnet 5.6** are in the model list, the cloud setup and the
+  OpenRouter picks. Anthropic keeps Opus 5.6 requests for 30 days, unless your organization
+  is approved for zero retention.
+- **Agents have a `stop` setting**: up to 16 texts that end an answer, next to the other
+  sampler settings.
 - **`alp mcp serve` runs ALP as an MCP server** for other MCP clients (Claude Code, Codex
   CLI and others), over stdio (the default) or loopback-only Streamable HTTP
   (`--transport streamable-http`, `http://127.0.0.1:8765/mcp`). It serves `calculator`
@@ -22,6 +27,118 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **New setups with an Anthropic or OpenRouter key start with Claude Sonnet 5.6** instead of
+  5.5, at the same price. Configurations that name a model keep it.
+- **A prompt blocked by `[security] mode = "block"` answers 400** with the reason, also for
+  streamed chats, instead of a 500. **Upgrade:** handle 400 in API clients.
+- **`finish_reason` in API answers is the engine's own.** `length` and `content_filter` now
+  reach the client, also when streaming. **Upgrade:** clients that wait for `stop` must
+  accept the other values too.
+- **`/v1/chat/completions` accepts `top_p`, `top_k`, `min_p`, `repetition_penalty`,
+  `frequency_penalty`, `presence_penalty` and `stop`.** Options the request leaves out come
+  from `[intelligence]`, where they are set. Streamed answers use them too.
+- **`top_p`, `top_k`, `repetition_penalty` and `stop_sequences` in `[intelligence]` take
+  effect** in `alp ask`, `alp chat`, `alp serve` and the Python SDK. They were documented
+  but never sent. Each provider gets the ones it supports. A managed agent has its own
+  settings. **Upgrade:** check these keys in your `config.toml`, because values that did
+  nothing before now change the answers.
+- **Managed-agent settings now apply to every run.** **Upgrade:** check `max_tokens`,
+  `temperature`, `max_turns` and the strategies of existing agents, which scheduled runs
+  ignored until now.
+- **Up to four scheduled agents run at the same time**, so a slow one no longer holds up the
+  others. One agent still runs once at a time. **Upgrade:** Python code can pass
+  `AgentScheduler(max_concurrent_ticks=1)` for the old behaviour.
+- **A delegated task cannot raise the agent's `max_tokens`.** The lower of the two limits
+  applies.
+- **Tool steps in managed-agent traces use `arguments` instead of `args`**, and their output
+  has `success`. **Upgrade:** adjust scripts that read `args`.
+- **An interrupted agent run is reported with `error_type` `interrupted`.**
+- **Breaking: `DeepResearchAgent` has no `system_prompt` argument.** It was ignored.
+  **Upgrade:** pass the prompt as a system message in the context.
+- **Breaking: `ResearchAgent` has no `num_ctx` argument.** **Upgrade:** set `ALP_NUM_CTX`
+  for Ollama; the default is still 16384.
+- **A `TypeError` in an agent's constructor is raised** instead of being hidden by a second
+  attempt with fewer settings. **Upgrade:** fix the constructor of a custom agent that
+  relied on it.
+- **`top_p`, `top_k` and `repetition_penalty` in `[intelligence]` are unset by default**
+  instead of 0.9, 40 and 1.0. ALP sends them only when you set them; otherwise the model's
+  own defaults apply. Python code that reads them gets `None`.
+- **`[sandbox] enabled = true` logs a warning at start.** The setting never isolated tools.
+  **Upgrade:** use `code_interpreter_docker` or `docker_shell_exec` for isolated code.
+- **`log` in the calculator is base 10**, also in the Python fallback. **Upgrade:** use `ln`
+  for the natural logarithm.
+- **A port in the host of `alp_rust.Engine("llamacpp_native", host=...)` is now used.** It
+  was always replaced by 8080, which is now only the default. **Upgrade:** correct the port
+  in the host if your server really listens on 8080.
+- **Breaking: `A2AClient` raises `A2AError`** when the remote agent answers with an error or
+  without a task, and a task's `state` is a `TaskState`. `A2AAgentTool` succeeds only for a
+  completed task; for any other it names the state and the task ID. **Upgrade:** catch
+  `A2AError` around `send_task`, `get_task` and `cancel_task`.
+- **Breaking: a skill step fails instead of running with missing input.** This applies to a
+  placeholder outside quotes that has no value, to a sub-skill whose arguments are not a
+  JSON object, and to a sub-skill that has only instructions. **Upgrade:** give the
+  placeholder a value, and give a sub-skill steps of its own.
+- **Breaking: the `unit_convert` tool template converts for real.** It handles length, mass
+  and temperature, and needs `value`, `from_unit` and `to_unit`. **Upgrade:** pass all
+  three; units of different kinds fail.
+- **Breaking: an interrupted scheduled run is not repeated.** If the scheduler stops or
+  crashes during a run, a recurring task goes on with its next run and a `once` task ends as
+  `failed`. A `once` task whose run fails also ends as `failed` instead of `completed`.
+  **Upgrade:** find these with `alp scheduler list --status failed` and run one again with
+  `alp scheduler resume ID`.
+- **Breaking: `TaskScheduler.start()` needs a system.** Without one it raises `RuntimeError`
+  instead of doing a dry run. **Upgrade:** use
+  `SystemBuilder().scheduler(True).build().scheduler`, or call `set_system()` first.
+- **Breaking: `WorkflowEngine` applies edge conditions and the node timeout.** A node runs
+  only if an edge to it is taken, and skipped nodes are listed in `metadata["skipped"]`. A
+  node that takes longer than `default_node_timeout` (300 seconds) fails the workflow.
+  Condition nodes output only true or false. **Upgrade:** check the `condition` of your
+  edges, and pass a larger `default_node_timeout` for slow nodes.
+- **`alp scheduler start` uses `[scheduler] poll_interval`.** `--poll-interval` overrides
+  it.
+- **`alp agents start` and `alp agents stop` now control the agent's schedule.** A running
+  `alp serve` or `alp agents daemon` follows them at once, and `stop` lasts until you start
+  the agent again. `start` fails for an agent without a cron or interval schedule. `alp
+  agents learning --run`, which never ran anything, now fails and names `alp optimize
+  skills`.
+- **Commands that fail now exit with a non-zero status.** This covers unknown agents in `alp
+  agents`, unknown names in `alp tool inspect`, `alp registry show` and `alp vault get`,
+  `alp workflow run`, `alp channel` without a channel type, a failed `alp channel send`,
+  `alp config show` with a missing or malformed file, `alp scheduler pause`, `resume`,
+  `cancel` and `run-task`, all `alp operators` commands, `alp compose status`, and
+  evaluation suites where every run failed. **Upgrade:** check scripts that relied on these
+  commands returning 0.
+- **`memory_manage` and `user_profile_manage` match whole entries.** Part of an entry
+  changes nothing and lists the entries that contain it. **Upgrade:** pass the whole entry
+  as `read` shows it.
+- **`apply_patch` is stricter and deletes files.** A patch to `/dev/null` removes the file
+  and keeps a `.bak` (it left an empty file). Hunks whose `@@` counts are wrong, and renames
+  or mode changes, are refused. **Upgrade:** leave out `path` for a patch with several
+  files; the result then lists them under `files` in the metadata.
+- **`http_request` results start with the status line**, such as `HTTP 404 Not Found`,
+  followed by the body, or by the headers for HEAD. `timeout` covers the whole request and
+  is at most 300 seconds. **Upgrade:** code that reads the result text must skip the status
+  line and the blank line after it.
+- **`image_generate` saves a PNG file and returns its path instead of a URL.** Without
+  `output_path`, the file goes to the first allowed directory or a temporary one. Sizes are
+  `1024x1024`, `1536x1024` and `1024x1536`. **Upgrade:** replace `256x256` and `512x512`,
+  and read `path` instead of `url` from the metadata.
+- **`memory_index` reports an error when a path has no indexable text** instead of "Indexed
+  0 chunks".
+- **`alp_rust.SchedulerStore.create_task` rejects a schedule that can never run.** An
+  invalid cron expression, an interval that is not a positive number, or a `once` value that
+  is not a Unix timestamp raises `ValueError`. **Upgrade:** catch `ValueError`, then delete
+  and re-create stored tasks that have no `next_run`.
+- **`alp_rust.FlopsEstimator` matches the Python functions.** `compute_mfu` returns a
+  percentage instead of a ratio, the Apple `afm-3` models are known, and `claude-opus` is
+  not. **Upgrade:** remove your own `* 100`.
+- **Cloud models are recognised by the start of their name.** Names with `:` or `/` belong
+  to a cloud provider's own API only with a routing prefix (`openrouter/`, `atlascloud/`,
+  `codex/`). **Upgrade:** use the provider's own model ID, for example `deepseek-v4-pro`
+  instead of `deepseek-ai/…`, or add the prefix.
+- **`finish_reason` has the same values for every engine:** `stop`, `length`, `tool_calls`,
+  `content_filter` or `error`. **Upgrade:** code that checks for Anthropic's `end_turn`,
+  `max_tokens` or `tool_use` must check for `stop`, `length` or `tool_calls`.
 - **The project is now licensed under the MIT License.** `LICENSE`, the Python, Rust, npm
   and Tauri package metadata, and the documentation now identify MIT, and the desktop
   bundle includes the root license file. **Upgrade:** replace any copy of the previous
@@ -67,19 +184,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reply.
 - **Dependencies refreshed to their current releases.** All three lockfiles (`uv.lock`, the
   Cargo lockfiles and `frontend/package-lock.json`) were regenerated. Python floors follow the
-  new lock, including croniter 8, openai 3.73, anthropic 2.22, google-genai 3.11 and uvicorn
-  0.58. The Rust workspace moves to rusqlite 0.44 (bundled SQLite 3.55). The web UI moves to
-  motion 15, TypeScript 7.1, vite 8.4.4 and lucide-react 1.94. The WhatsApp bridge moves to
-  Baileys 7.2.4, the Claude Code runner to `@anthropic-ai/claude-agent-sdk` 0.3.352, and the
-  Docker Node stages to Node 24.24.0.
-  vllm still holds fastapi below 0.137, torch at 2.14, numpy below 2.5 and transformers
-  below 5.26. python-telegram-bot holds httpx below 0.29.
+  new lock, including croniter 8, openai 3.74, anthropic 2.25, google-genai 3.12, uvicorn
+  0.58 and python-multipart 0.0.37. The Rust workspace moves to rusqlite 0.44 (bundled SQLite
+  3.55) and tokio 1.55. The web UI moves to motion 15, TypeScript 7.1, vite 8.4.5, Base UI 1.10
+  and lucide-react 1.95. The WhatsApp bridge moves to Baileys 7.3.0, the Claude Code runner to
+  `@anthropic-ai/claude-agent-sdk` 0.3.355, and the Docker images to Node 24.24.0, uv 0.14.0,
+  ROCm 7.2.4 and, in Compose, Ollama 0.40.25, all on current base-image digests.
+  python-telegram-bot holds httpx below 0.29, which holds openhands-sdk at 1.63, litellm at
+  1.109.5 and vllm at 0.33. vllm 0.33 in turn holds fastapi below 0.137, torch at 2.14, numpy
+  below 2.5 and transformers below 5.21.
   **Upgrade:** croniter 8 reads a few unusual cron expressions the way they are written:
   `*/N` day-of-month with a day-of-week range, wrapping stepped ranges such as `23-3/2`,
-  `W`/`#` with another day field, and `31-L`. Some reversed or zero-bound ranges such as
-  `2026-2025` and `6-0` are now rejected. Check schedules that use these forms (`alp
-  scheduler list`, Teams and digest schedules) after upgrading.
-
+  `W`/`#` with another day field, and `31-L`. A reversed range of years such as
+  `2026-2025` and a day-of-month or month range with a zero such as `6-0` are now
+  rejected; `6-0` still works as a day of the week. Check schedules that use these forms
+  (`alp scheduler list`, Teams and digest schedules) after upgrading.
 - **Breaking: inbound channels answer only the senders you list.** Every inbound channel has
   `allowed_senders`, and an empty list answers nobody. Accepted entries are E.164 phone
   numbers, email addresses, or Telegram, Discord, Slack or X user IDs. `["*"]` answers anyone.
@@ -91,7 +210,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Ignored a <channel> message from '<id>'` with the ID to add. SendBlue also needs
   `[channel.sendblue] webhook_secret` (or `SENDBLUE_WEBHOOK_SECRET`), and the webhook must be
   registered again with that secret.
-
 - **The docs site loads nothing from a third party.** It no longer requests Google Fonts
   (the typefaces come from the stylesheet and the reader's system), and it loads DocSearch's
   files from jsDelivr only once `extra.algolia` in `mkdocs.yml` is filled in.
@@ -108,9 +226,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to the same directory, so Claude Code loads the same files. Edit skills in `.agents/skills/`.
   A checkout needs git symlinks (`core.symlinks`, the default on macOS and Linux). The Claude
   Code subagents no longer read their preloaded skill a second time.
+- **Docker Compose keeps ALP's state in a volume.** The `alp` service had none, so
+  recreating the container lost its settings, memory and chats, and the documentation
+  mounted `/root/.alp`, which the unprivileged image user never reads. State now lives in
+  the `alp-data` volume at `/home/alp/.alp`. **Upgrade:** move your own mounts from
+  `/root/.alp` to `/home/alp/.alp` and make them writable by uid 10001.
 
 ### Removed
 
+- **Breaking: the tool templates `base64_encode`, `hash_compute`, `regex_extract` and
+  `date_info`.** The first three returned their input as the result, and `date_info` always
+  failed. **Upgrade:** use `code_interpreter` or a tool of your own for these.
 - **Earlier MCP revisions and their transport features:** the `initialize` /
   `notifications/initialized` handshake, `ping`, `Mcp-Session-Id` sessions, the HTTP
   `GET` listening stream and session `DELETE`, list-changed handling, and
@@ -125,6 +251,314 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The `toolorchestra` and `minions` agents can search the web with Claude 5.5 and later.**
+  They forced a tool call, which these models refuse.
+- **`WS /v1/chat/stream` works with real engines.** Every message failed before. A JSON
+  value that is not an object now gets an error frame instead of closing the socket.
+- **A second `alp serve` no longer harms the running one.** It used to delete the operator
+  token and reset running agents before it noticed the port was taken. It now stops at once.
+  **Upgrade:** set another `ALP_HOME` to run two servers.
+- **Archived agents stay archived and paused agents stay paused.** A message to an archived
+  agent answers 409 `agent_archived`; a paused agent answers and is paused again.
+- **A removed cloud key is no longer used.** Removing the last key closes the cloud engine.
+- **Pulling, loading and deleting models use the configured Ollama host**, also when the
+  server runs several engines. A malformed request body answers 422 instead of 500.
+- **`/v1/sessions` works.** It lists the active sessions, and `/v1/sessions/{id}` returns
+  one with its messages. Both always failed before.
+- **The API reads the configured databases** for telemetry, traces and sessions instead of
+  the default ones.
+- **Deep Research records telemetry only when it is on**, in the configured database.
+- **`content: null` is accepted in assistant messages**, as OpenAI clients send it with tool
+  calls.
+- **A slow engine no longer stalls the server.** `/health` and memory lookups run beside
+  other requests, and a health result is reused for two seconds.
+- **The digest schedule shows what you saved**, and a digest without audio answers 404.
+- **Indexing a path again through `/v1/memory/index` replaces its content** instead of
+  storing it twice. **Upgrade:** what this route stored before the upgrade stays, so
+  indexing the same path once more adds one more copy. To start clean, stop ALP, move
+  `~/.alp/memory.db` away and index again; that also removes what agents stored there.
+- **Streamed chats with Claude no longer send a `temperature`**, which Claude 4.7 and later
+  refuse. Streamed OpenAI chats send `max_completion_tokens` and try again without an option
+  the model rejects.
+- **A message to a managed agent is no longer lost when a run fails.** It stays pending
+  until a run succeeds, so the retry or the next run sees it.
+- **`operative` and `monitor_operative` agents remember between runs.** Session history,
+  state and findings were never saved. Failures to save now appear in the log as warnings.
+- **One unsupported option no longer costs an agent its other settings.** `ALPSystem.ask`
+  dropped the system prompt, temperature, token limit, tools and event bus when an agent
+  rejected one keyword.
+- **`[agent] system_prompt` and `system_prompt_path` work** for the agents that `alp ask`
+  and the Python SDK run.
+- **Scheduled and manual runs use the managed agent's own settings:** `temperature`,
+  `max_tokens`, `max_turns`, the sampler settings and the strategies. Only web chat used
+  them before. The agent wizard in the web UI offers only strategies that exist; its default
+  for retrieval, `sqlite`, did not.
+- **A running agent is no longer taken for a stalled one** because its last activity was in
+  an earlier run. Model calls now count as activity.
+- **`native_react` runs the tool when the model also writes a made-up result.** The text
+  after the action is dropped.
+- **Token usage is reported for agent runs** in `ALPSystem.ask` and the SDK.
+- **Context compression keeps your question** and no longer leaves a tool result without its
+  call.
+- **Research no longer stops on malformed search arguments** from the model, and
+  `ResearchAgent` works with OpenAI models. It sent an Ollama-only option that the OpenAI
+  client rejects.
+- **Traces of managed agents include tool arguments and durations**, and parallel calls keep
+  their own results.
+- **`ALPSystem.ask` with agent `none` sends `system_prompt` and `prior_messages`.**
+- **An interrupted agent run is no longer counted as a success**, and closing ALP stops
+  scheduled agents before the stores they use.
+- **The `learned` router policy works in `alp ask`.** It learns from the newest 100 traces
+  and honours `[learning.routing] min_samples`. It always fell back to the default model
+  before. A new index keeps reading traces fast; the trace database is upgraded when it is
+  first opened.
+- **`Memory.index` in the Python SDK replaces what it indexed from a file before** with the
+  `sqlite` backend, instead of adding a second copy.
+- **`alp chat` without an agent uses `temperature` and `max_tokens` from `[intelligence]`.**
+  Long answers ended after 1024 tokens.
+- **An answer such as "Recommended action: restart the router." is no longer taken for a
+  tool call.** The ReAct, OpenHands and monitor agents, in Python and in Rust, now need
+  `Action:` at the start of a line or an `Action Input:` on the next one. The OpenHands
+  agent also cut such an answer off.
+- **The Rust OpenHands agent passes on tool arguments that span several lines, and reports
+  invalid ones to the model.** In both cases the tool used to run with empty arguments.
+- **Email and Gmail channels no longer mark all your mail as read.** Only a message the
+  agent replied to is marked; mail from other senders stays unread.
+- **Removing a SendBlue channel stops it.** The agent kept answering texts until the server
+  restarted.
+- **Connecting iMessage in the web UI works, and removing it no longer stops the server.**
+  The listener crashed at the start, and removing the channel ended the server process.
+- **`alp channels imessage-start` starts the listener.** It reported success without
+  starting anything. It now waits until the listener runs, or fails and names the log file.
+- **A failed iMessage is reported as failed.** The proactive agent said "Sent" regardless.
+- **Slack messages are answered once.** Slack sent a message again when the agent took more
+  than three seconds, and the agent ran twice.
+- **One failed WhatsApp message no longer silences the channel.** The failure is logged and
+  the channel stays connected.
+- **The WhatsApp bridge reconnects with growing pauses, and updates reach existing
+  installs.** It retried in a tight loop, and its npm packages were installed only once. It
+  stops when the device is logged out or another client takes over the session.
+- **The X channel no longer answers old mentions after a restart.** Its position is saved in
+  `~/.alp/twitter_since_id.json`. **Upgrade:** the first start saves the newest mention and
+  answers none of the older ones.
+- **Discord replies over 2,000 characters arrive in parts.** They were refused and lost.
+- **Text messages keep prices and names such as `MAX_RETRY_COUNT`.** Removing Markdown
+  deleted the text between two dollar amounts, and underscores.
+- **`/more` sends the next part of a long answer.** Over Twilio it sent the first part
+  again.
+- **Chat notices name the agent, and `/agent` always answers.** "Finished" notices were
+  never sent, errors said "Agent 'unknown'", and an unknown agent got no reply.
+- **Channel and task requests check the agent.** An unknown binding or task, or one of
+  another agent, answers `404`. Malformed SendBlue requests answer `422` instead of `500`.
+- **Local `gpt-oss` models can be the recommended model.** They were taken for OpenAI's
+  cloud models.
+- **Agents can schedule tasks.** `schedule_task` and the four tools that list, pause, resume
+  and cancel tasks always answered that the scheduler is unavailable. They now use the same
+  task database as `alp scheduler`.
+- **Importing a skill leaves ordinary sentences alone.** "Read the file" became "file_read
+  the file". `Read`, `Write` and `Edit` are now translated only where the text names the
+  tool. **Upgrade:** reinstall an imported skill with `alp skill install <source>:<name>
+  --replace` to correct its text.
+- **An A100 is no longer taken for an A10** when ALP looks up a GPU by name, and the
+  optimizer no longer proposes the routing policies `grpo` and `bandit`, which do not exist.
+- **The Rust vLLM, SGLang and native llama.cpp engines accept IP addresses.**
+  `http://127.0.0.1` became `http://127.0.0.`, so the server could not be reached.
+- **The Rust ReAct and monitor agents read tool arguments that span several lines.** Only
+  the first line was used, so the tool ran without its arguments.
+- **The Rust ReAct and monitor agents report invalid tool arguments to the model.** The tool
+  used to run with empty arguments instead.
+- **The Rust ReAct and monitor agents forget results the model makes up.** Text written
+  after a tool call stayed in the conversation, next to the real result.
+- **MFU is correct for NVIDIA L40 and L40S cards.** Their full device names were taken for
+  an L4, which made MFU about 6 and 12 times too high.
+- **Skill pipelines work with any text.** A value with a line break, a quote or a backslash
+  no longer fails a step, and it cannot change the step's other arguments. **Upgrade:** pass
+  plain text to a placeholder inside quotes; if you escaped values yourself, stop. Put a
+  placeholder that stands for a JSON value outside the quotes.
+- **Built-in skills call their tools correctly.** `translate-doc` and `pdf-summarize` named
+  a tool or argument that does not exist. `knowledge-extract` and `topic-research` now
+  record the source of what they store. `backup-files` builds a valid archive name,
+  `code-test-gen` no longer runs text from your source file as code, and `dependency-audit`
+  searches for package names instead of sending the whole project file.
+- **A skill that calls another skill gets its real result.** The step returns the result of
+  the other skill's last step, or the error of the step that failed.
+- **A skill is no longer cut off after 30 seconds.** Its limit is the sum of its tools' time
+  limits, from 30 seconds to 15 minutes.
+- **Optimized skills with terminal output in their examples load again.** **Upgrade:** an
+  overlay that could not be read stays unreadable; run `alp optimize skills` again.
+- **A YAML mistake in `SKILL.md` is reported with its line** instead of as "Missing required
+  field: name".
+- **Opening an imported skill's folder in Finder no longer disables the skill.** `.DS_Store`
+  files are not part of a package and are never installed. **Upgrade:** if a skill's source
+  shipped such a file, reinstall it with `alp skill install <source>:<name> --replace`.
+- **Refreshing a skill source cannot hang forever.** `git clone` and `git pull` stop after
+  10 minutes, and a pull that times out falls back to the cached catalog.
+- **MCP timeouts cover the whole request.** A server that keeps its HTTP stream alive
+  without answering, or a local server that does not read its input, no longer blocks the
+  client past the timeout, and closing such a server no longer hangs. HTTP answers that
+  contain the character U+2028 are no longer lost.
+- **The A2A client reports remote errors.** The remote agent's message is no longer lost,
+  and `to_dict()` works on every task.
+- **`temperature = 0` in an operator recipe stays 0** instead of becoming 0.3.
+- **`alp scheduler start` runs your tasks.** It logged each due task as a successful
+  "[dry-run]" and used up `once` tasks. It now runs them with the configured engine and
+  exits with code 1 when there is none. A scheduler made with `SystemBuilder` runs tasks
+  too. Nobody can approve anything in a scheduled run, so tool calls that need approval are
+  refused. **Upgrade:** `once` tasks that came due earlier are marked `completed` but never
+  ran. Run `alp scheduler resume ID` for the ones you still want.
+- **An operator runs once per tick and stops when you stop it.** Activating one created two
+  tasks, and `deactivate` or `pause` stopped only one. **Upgrade:** run `alp operators
+  activate NAME` once for each active operator, or `deactivate` for one you stopped, to
+  cancel the leftover task.
+- **One broken task no longer blocks the others.** A task whose next run could not be
+  computed ran on every poll and kept later tasks from running. It now ends as `failed`, and
+  its log says why.
+- **Several schedulers can share one database.** Each ran the same due task. Now one of them
+  takes it.
+- **Failed scheduled runs are logged as failed.** A run that returned an error, such as an
+  unknown agent, counted as a success. `alp scheduler run-task` had the same problem and
+  also ignored the task's tools.
+- **Team intervals survive restarts and edits.** The interval started again with every start
+  of ALP and every edit of the team, so a daily team might never run. It now counts from the
+  last scheduled run. A run missed while ALP was off starts once.
+- **Daily cron jobs run once when the clocks go back.** A job in the repeated hour ran
+  twice, and a job in the host's time zone could also run an hour early that day. This
+  covers scheduled tasks, agents and teams. Hourly jobs still run in both hours.
+- **Workflow conditions and node timeouts work.** Every branch ran whatever its edge's
+  `condition` said, and node timeouts had no effect.
+- **`alp operators logs` and `alp compose status` show real data.** The first always failed;
+  the second showed every operator as "unknown" without a schedule.
+- **`alp digest --schedule` no longer damages `config.toml`.** It keeps comments and
+  existing `[digest]` settings, and rejects an invalid cron expression without changing
+  anything.
+- **`alp config set` stores list settings as lists.** `security.allowed_dirs`,
+  `digest.sections`, `tools.mcp.allowed_hosts` and other lists take comma-separated values
+  or a TOML array; a value that doesn't fit is an error. **Upgrade:** set any list you
+  changed with `alp config set` again, because it was saved as one string.
+- **`alp telemetry stats`, `export` and `clear` work before anything is recorded.** They
+  report an empty result and no longer create an empty database that broke the usage
+  endpoint.
+- **`alp agents search` finds an agent's traces.** It used to look them up by name, but they
+  are stored under the agent's ID.
+- **Rolling back an evolved agent config restores the version you asked for.** Version 10 no
+  longer sorts before version 2, and prompts with line breaks are saved as valid TOML.
+- **A rejected learning run puts the agent configs back.** It used to report `rejected` and
+  leave the new configs in place.
+- **Evaluations in episode mode run only the selected `record_ids`.** A backend error in an
+  interactive task now counts as an error, not as a wrong answer.
+- **`apply_patch` applies patches for several files correctly.** Each file gets its own
+  hunks (they all went into the last file, reported as a success), and every hunk is checked
+  before anything is written. Lines starting with `-- ` or `++ `, files without a final
+  newline, `\ No newline at end of file`, CRLF files, form feeds and trailing blank lines
+  are handled.
+- **`memory_manage` and `user_profile_manage` no longer lose entries.** `remove` or `update`
+  without an entry is refused (it emptied or corrupted the file), removing "Rome" leaves
+  "Romeo is a cat" alone, and parallel calls keep every entry.
+- **`db_query` commits PostgreSQL writes.** With `read_only` off, a write was reported as
+  done and then rolled back.
+- **`repl` calls that overlap keep their own output.** They could swap output and leave the
+  output of the ALP process redirected. Text printed before an error or timeout is now
+  shown.
+- **`shell_exec` and `http_request` honour their `timeout` parameter.** A command with
+  `timeout=120` was reported as timed out after 60 seconds while it kept running.
+- **`http_request` can send HEAD for large files.** The size of the file no longer counts as
+  a response over 1 MB.
+- **The git tools read files that are not UTF-8, and `git_status`, `git_diff` and `git_log`
+  always stop at 50 KB.** A Latin-1 file made `git_diff` fail, and a large diff could reach
+  the model whole.
+- **`file_read` accepts `max_lines` as text, and opens files that are not valid UTF-8.**
+  `"20"` failed with a `TypeError`, and a Latin-1 file with a read error; each invalid byte
+  sequence now shows as `�`.
+- **The digest shows the newest iMessage messages, with correct ages.** It showed the 15
+  oldest, and ages were off by the local UTC offset. Apple Notes and Apple Contacts also
+  show the newest items.
+- **`memory_index` replaces what it indexed from a path before.** Indexing a path twice
+  stored its content twice. A binary file is no longer indexed as text, and `chunk_size` is
+  documented as what it counts: words.
+- **`image_generate` works again.** It asked for `dall-e-3`, which OpenAI retired; it now
+  uses `gpt-image-2.6-flare`.
+- **The calculator supports the functions it advertises.** `log` (base 10), `log10` and
+  `log2` failed with "Unknown function", and `2**10` was rejected. `**` now works like `^`.
+- **The `bm25` and `hybrid` memory backends can delete and clear documents.** Both calls
+  raised `AttributeError`.
+- **The Rust ReAct and monitor agents return the whole final answer.** Only its first line
+  came back. An answer the model writes before its tool has run no longer counts as final.
+- **Streamed replies from the Rust engines are complete.** Text was lost when several events
+  arrived together, or when an event or character was split between network chunks. An error
+  during a stream is now reported after the text received so far.
+- **An API key with a line break no longer crashes the Rust engines.** They report an error
+  that does not show the key.
+- **`alp_rust.SessionStore` cleans up and consolidates correctly.** One expired session with
+  a checkpoint made `decay()` fail for all of them. `consolidate()` now puts a summary of
+  the removed messages before the kept ones.
+- **`alp_rust.SchedulerStore` understands standard cron expressions.** Ranges, lists, steps,
+  month and weekday names, and Sunday as 7 used to leave a task that never ran. When both
+  day fields are set, a day matching either one counts.
+- **`repr()` of `alp_rust.Message` and `alp_rust.AgentResult` no longer panics** on long
+  text with accents or emoji.
+- **Thompson sampling in the Rust router explores as intended.** Its random draws varied too
+  little, so it favoured early winners.
+- **The Rust hybrid memory deletes a document from all of its backends.** The others kept
+  returning it.
+- **Failed tool runs reach Rig agents as errors.** They were recorded as successes.
+- **Cloud answers no longer freeze the server.** Other requests keep running while a cloud
+  model streams, and stopping an answer also ends it at the provider.
+- **Answers that were cut off say so.** Ollama, Anthropic, Gemini and Codex now report
+  `length` when they hit the token limit, so agents continue the answer instead of treating
+  it as complete.
+- **DeepSeek, MiniMax and Codex models can use tools.** Tools were left out of non-streaming
+  DeepSeek and MiniMax requests, and Codex lost tools, tool results and earlier replies.
+- **Every system message reaches Anthropic, Gemini and Codex.** Only the last one was sent,
+  so retrieved memory could replace the agent's instructions.
+- **Gemini replies without text no longer crash.** Blocked or cut-off replies return their
+  reason, and two calls to the same function in one reply no longer overwrite each other.
+- **Streamed answers report their token usage.** ALP now asks OpenAI-compatible servers, NIM
+  and cloud providers for it, and retries without the option if a server refuses it.
+- **OpenAI-compatible servers fail with clear errors.** `"usage": null` is accepted, a web
+  page instead of an answer names the address to check, and streaming retries without tools
+  when a server does not support them.
+- **LiteLLM streams keep tool calls,** the finish reason and token usage.
+- **`o3`, `atlascloud/…` and `codex/…` models reach their provider** even when no engine
+  lists them. The server used to send `codex/…` to OpenRouter.
+- **An interrupted sync no longer skips items for good.** Something that arrived between a
+  failed sync and its retry, such as a new file in Google Drive or a new email, was never
+  fetched. The next sync now picks it up. **Upgrade:** to recover items that were already
+  skipped, disconnect the source and connect it again.
+- **WhatsApp chats exported later are indexed, however old they are.** An export added after
+  the first sync was ignored when its messages were older than that sync. Each new or
+  changed export is now read, and unchanged ones are skipped without being opened. The first
+  sync after the upgrade reads every export once.
+- **Connecting another folder or mailbox replaces the old one.** After you pointed Obsidian,
+  WhatsApp, IMAP or Gmail (app password) at another folder or mailbox, the old content
+  stayed searchable and older content in the new one was never indexed. ALP now deletes what
+  it indexed from the old source and syncs the new one in full. Saving the same folder, or a
+  new password for the same mailbox, deletes nothing. **Upgrade:** if you changed a folder
+  or mailbox before this version, disconnect the source and connect it again.
+- **News items with similar titles no longer overwrite each other.** Items in an RSS feed
+  whose titles began with the same 40 characters were stored as one. **Upgrade:** some older
+  items can appear twice; disconnect News/RSS and connect it again to clear them.
+- **A failed or repeated install can be rerun.** After a first run that stopped halfway,
+  `install.sh` failed with "uv: command not found" in the same shell. `--force` failed on
+  every existing install; it now updates the checkout and rebuilds the virtual environment.
+  The documented `ALP_HOME=… curl … | bash` set the variable for `curl` only: write
+  `curl … | ALP_HOME=… bash`.
+- **The Windows service script runs in Windows PowerShell 5.1.** `alp-service.ps1` contained
+  dashes that 5.1 misreads as quotes, so it did not parse. When the starter model cannot be
+  downloaded, `install.ps1` now names the command to run instead of promising a background
+  retry that does not exist.
+- **The deployment docs name settings that work.** `ALP_OLLAMA_HOST` and
+  `ALP_ENGINE_DEFAULT` were documented for Docker, systemd and launchd, but nothing reads
+  them. Use `OLLAMA_HOST`, and `--engine` or `[engine] default`.
+- **The quick-chat panel no longer loses or brings back messages.** Its chat is merged into
+  the main window by message, so messages that you add there stay, and a chat that you delete
+  stays deleted until you continue it in the panel. **New conversation** also stops the
+  answer that is still running, a failed answer is shown but not saved, and the panel finds
+  its models when it opens before the server is ready.
+- **Opening ALP again shows a minimized or hidden window** of the running desktop app.
+- **A click next to a skill or MCP server dialog no longer discards what you typed.**
+- **A setting changed just before you leave its page is saved,** two quick clicks on the
+  microphone start one recording, and a desktop update that is already installing is not
+  replaced by the result of an earlier check.
 - **Ctrl+C cancels `alp team run` as the run starts.** A Ctrl+C that arrived while the run's
   worker thread was starting skipped the cancel step, so the run kept going until the process
   exited.
@@ -136,7 +570,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   now refuses a link to one, too.
 - **Three docstrings render their return value** in the API reference instead of a parameter
   named `Returns`.
-
 - **Stable desktop releases reach the update channel.** tauri-action writes `latest.json`
   while the release is a draft, with API asset addresses; the channel accepts only the
   release's public download links, so desktop-v1.0.0 published but `desktop-latest` was never
@@ -188,6 +621,73 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **Nothing goes to NVIDIA without a `NIM_API_KEY`.** NVIDIA lists its hosted models without
+  a key, so ALP took its cloud for a ready engine: it asked it on every engine search, and
+  sent it your prompts when the local engine was down. **Upgrade:** set `NIM_API_KEY` if you
+  use the hosted NIM; your own NIM at `NIM_HOST` needs no key.
+- **Secrets and personal data are redacted for every engine.** Prompts of managed agents and
+  teams skipped the scan. With several engines, so did prompts to cloud and secondary
+  engines, streamed cloud prompts and a cloud engine added at runtime.
+- **`alp init --full` writes `mode = "redact"`**, the default. It wrote `"warn"`, which only
+  logs what it finds and sends the text unchanged. **Upgrade:** if you created your
+  `config.toml` with `--full`, change `[security] mode` to `"redact"`.
+- **A prompt for a local model stays on the machine while its engine is down.** An ID such
+  as `qwen/qwen3-4b` could go to OpenRouter. **Upgrade:** use the `openrouter/` prefix for
+  models you want from OpenRouter.
+- **Connecting a private local source needs the operator session.** This covers iMessage,
+  the Apple apps and iCloud Drive; Hacker News and news feeds stay open. **Upgrade:** sign
+  in under Settings → Operator, or use `alp connect`.
+- **ALP's data directory cannot be indexed under another spelling**, such as `~/.ALP` on a
+  case-insensitive disk.
+- **The email channel verifies the mail server's certificate.** IMAP and SMTP accepted any
+  certificate, so someone on the network could read the password. Connections also time out
+  after 30 seconds. **Upgrade:** for a server with a self-signed certificate, make the
+  certificate trusted, for example with `SSL_CERT_FILE`.
+- **An iMessage recipient can no longer run AppleScript.** Recipient and text were pasted
+  into the script. **Upgrade:** use a phone number or an email address as the recipient;
+  names and group chats are refused.
+- **The API and `alp agents` no longer show messaging channel secrets.** Bot tokens and
+  secret keys are left out of an agent's channels and state; `secrets_set` names the saved
+  ones. **Upgrade:** API clients that read a secret back must keep their own copy. To
+  reconnect SendBlue, leave out `api_secret_key`.
+- **`approved: "false"` no longer approves an action.** The proactive agent's decision tool
+  read any text as yes and could save an "always approve" permission. Anything except true
+  or false is now refused. **Upgrade:** check your saved permissions for ones you did not
+  give.
+- **The Gmail channel's token file is readable only by you.** It was created with default
+  permissions.
+- **WhatsApp and Twilio webhooks refuse bodies over 3 MiB.** An unsigned request could fill
+  the server's memory.
+- **Prompts for local models stay on the machine when the local engine is down.** Prompts
+  for `gpt-oss:*` could go to OpenAI while Ollama or another local server restarted. A model
+  now keeps its engine during an outage and the request fails instead. Local models with a
+  vendor's name in theirs, such as `qwen3.5-claude-distill`, are no longer taken for cloud
+  models.
+- **Connecting a folder needs the operator.** Any client with the API key could point the
+  Obsidian or WhatsApp connector at any folder on the server and read its files back through
+  search and chat. Choosing that folder now needs an operator session, unless
+  `ALP_WORKSPACE` names the folders clients may use and the path is inside one of them.
+  ALP's own data directory is always refused. The Connectors page shows the link to sign in.
+  **Upgrade:** API clients that call `POST /v1/connectors/{id}/connect` with a `path` must
+  send an operator session, or the server must set `ALP_WORKSPACE`. In a browser, sign in
+  under **Settings → Operator** first. `alp connect` is unchanged.
+- **Answers and agent output no longer load remote images.** A model, or a web page it had
+  read, could put a remote image into its answer, and showing it sent whatever the address
+  contained to that server. Such images now show as their description, with the address as a
+  tooltip. Links in agent results open the same way as links in chat.
+- **Compose publishes Ollama on `127.0.0.1` only.** Ollama has no authentication, and port
+  11434 was open to the whole network. **Upgrade:** if other machines use that Ollama,
+  publish the port yourself in `docker-compose.override.yml`.
+- **Docker images no longer contain the build checkout's private files.** The sandbox image
+  copied the whole checkout, including `.git` and any `.env`. It now copies only what it
+  needs, and a `.dockerignore` keeps secrets and local state out of every build.
+  **Upgrade:** rebuild `alp-sandbox`, and rotate any key that was in a `.env` when you
+  pushed or shared an older image.
+- **The desktop build pins its bundled Ollama** to 0.40.25 and checks the SHA-256 of the
+  download. It used to take the latest release unchecked.
+- **`make audit` and `make trivy` pass again with reviewed exceptions.** Every exception had
+  expired on 2026-12-16. Obsolete ones are gone, and the rest name the affected version, the
+  reason and a new end date in `.github/security/advisory-exceptions.json`.
 - **Inbound channels check who sent a message** (see the breaking change above). A webhook
   signature or bot token proves only that the platform delivered a message, so anyone who
   could text, mail or DM a channel got the agent's answers. Those answers drew on the

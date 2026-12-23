@@ -88,11 +88,9 @@ ALP is a local-first framework for building and running AI agents on your own ha
     ```bash
     alp init --preset scheduled-monitor --force
     alp memory index ~/Documents/
-    alp scheduler start
-    alp scheduler create \
-      --prompt "Check for new emails about Project X" \
-      --schedule "0 9 * * 1-5" --agent operative
-    # Persistent agent that runs on a cron schedule
+    alp scheduler create "Check for new emails about Project X" \
+      --type cron --value "0 9 * * 1-5" --agent operative
+    alp scheduler start    # runs due tasks until you stop it
     ```
 
 For complete copy-paste patterns, see [Code Snippets](snippets.md).

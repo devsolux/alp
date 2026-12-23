@@ -473,14 +473,15 @@ def compose_status() -> None:
 
         for s in statuses:
             table.add_row(
-                s.get("id", "?"),
-                s.get("state", "unknown"),
-                s.get("schedule", ""),
-                s.get("last_run", "-"),
+                s["id"],
+                s["status"],
+                f"{s['schedule_type']}={s['schedule_value']}",
+                s["last_run"] or "-",
             )
         console.print(table)
     except Exception as exc:
         console.print(f"[red]Error: {exc}[/red]")
+        sys.exit(1)
 
 
 __all__ = ["compose"]

@@ -81,10 +81,16 @@ class TestScoreComplexity:
 
     @pytest.mark.parametrize("word", ["first", "write"])
     def test_repeated_opening_word_does_not_block_scoring(self, word):
+        # CPU time of the scoring alone: the start-up and import of the child process
+        # take many seconds on a busy machine. The timeout only ends a runaway pattern.
         code = (
-            "import sys\n"
+            "import sys, time\n"
             "from alp.learning.routing.complexity import score_complexity\n"
-            "result = score_complexity(sys.stdin.read())\n"
+            "query = sys.stdin.read()\n"
+            "started = time.process_time()\n"
+            "result = score_complexity(query)\n"
+            "used = time.process_time() - started\n"
+            "assert used < 5, f'scoring took {used:.1f}s of CPU time'\n"
             "assert not result.signals['has_multi_step']\n"
             "assert not result.signals['has_creative']\n"
         )
@@ -94,7 +100,7 @@ class TestScoreComplexity:
             text=True,
             capture_output=True,
             check=True,
-            timeout=10,
+            timeout=120,
         )
 
     def test_reasoning_and_multi_step_combined(self) -> None:

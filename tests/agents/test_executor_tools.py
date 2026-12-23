@@ -701,8 +701,7 @@ def test_executor_closes_resolver_resources_when_pre_run_setup_fails(
         config={"model": "test-model"},
     )
     monkeypatch.setattr(
-        manager,
-        "get_pending_messages",
+        "alp.security.runtime.wire_agent_security",
         MagicMock(side_effect=RuntimeError("pre-run setup failed")),
     )
 

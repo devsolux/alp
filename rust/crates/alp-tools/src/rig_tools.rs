@@ -4,24 +4,39 @@
 //! its `Args` type (`schemars::JsonSchema`) by `rig_core::tool::args_schema`.
 
 use crate::traits::BaseTool;
-use rig_core::tool::{Tool as RigTool, ToolContext, args_schema};
+use rig_core::tool::{Tool as RigTool, ToolContext, ToolExecutionError, args_schema};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-/// Run a builtin tool on tokio's blocking pool. The file, shell, git and HTTP
+/// The output of a successful run, or the failure message of a failed one.
+fn execute<T: BaseTool>(tool: &T, params: &serde_json::Value) -> Result<String, String> {
+    let result = tool.execute(params).map_err(|e| e.to_string())?;
+    if result.success {
+        Ok(result.content)
+    } else {
+        Err(result.content)
+    }
+}
+
+/// [`execute`] on tokio's blocking pool. The file, shell, git and HTTP
 /// tools block the calling thread, and the HTTP tool's blocking reqwest
 /// client panics outright when it runs on an async runtime thread.
-async fn execute_blocking<T>(
-    tool: T,
-    params: serde_json::Value,
-) -> Result<alp_core::ToolResult, String>
+async fn execute_blocking<T>(tool: T, params: serde_json::Value) -> Result<String, String>
 where
     T: BaseTool + 'static,
 {
-    tokio::task::spawn_blocking(move || tool.execute(&params))
+    tokio::task::spawn_blocking(move || execute(&tool, &params))
         .await
         .map_err(|e| e.to_string())?
-        .map_err(|e| e.to_string())
+}
+
+/// `error` with its message shown to the model. By default rig shows only
+/// "the tool failed", so the model could not correct its call.
+fn readable_error<E>(error: E) -> ToolExecutionError
+where
+    E: std::error::Error + Send + Sync + 'static,
+{
+    ToolExecutionError::other(error.to_string()).with_source(error)
 }
 
 // ---------------------------------------------------------------------------
@@ -55,6 +70,10 @@ impl RigTool for RigCalculatorTool {
         args_schema::<CalculatorArgs>()
     }
 
+    fn map_error(&self, error: Self::Error) -> ToolExecutionError {
+        readable_error(error)
+    }
+
     async fn call(
         &self,
         _context: &mut ToolContext,
@@ -62,10 +81,7 @@ impl RigTool for RigCalculatorTool {
     ) -> Result<Self::Output, Self::Error> {
         use crate::builtin::calculator::CalculatorTool;
         let params = serde_json::json!({"expression": args.expression});
-        let result = CalculatorTool
-            .execute(&params)
-            .map_err(|e| CalculatorError(e.to_string()))?;
-        Ok(result.content)
+        execute(&CalculatorTool, &params).map_err(CalculatorError)
     }
 }
 
@@ -100,6 +116,10 @@ impl RigTool for RigThinkTool {
         args_schema::<ThinkArgs>()
     }
 
+    fn map_error(&self, error: Self::Error) -> ToolExecutionError {
+        readable_error(error)
+    }
+
     async fn call(
         &self,
         _context: &mut ToolContext,
@@ -107,10 +127,7 @@ impl RigTool for RigThinkTool {
     ) -> Result<Self::Output, Self::Error> {
         use crate::builtin::think::ThinkTool;
         let params = serde_json::json!({"thought": args.thought});
-        let result = ThinkTool
-            .execute(&params)
-            .map_err(|e| ThinkError(e.to_string()))?;
-        Ok(result.content)
+        execute(&ThinkTool, &params).map_err(ThinkError)
     }
 }
 
@@ -145,6 +162,10 @@ impl RigTool for RigFileReadTool {
         args_schema::<FileReadArgs>()
     }
 
+    fn map_error(&self, error: Self::Error) -> ToolExecutionError {
+        readable_error(error)
+    }
+
     async fn call(
         &self,
         _context: &mut ToolContext,
@@ -152,10 +173,9 @@ impl RigTool for RigFileReadTool {
     ) -> Result<Self::Output, Self::Error> {
         use crate::builtin::file_tools::FileReadTool;
         let params = serde_json::json!({"path": args.path});
-        let result = execute_blocking(FileReadTool, params)
+        execute_blocking(FileReadTool, params)
             .await
-            .map_err(FileReadError)?;
-        Ok(result.content)
+            .map_err(FileReadError)
     }
 }
 
@@ -192,6 +212,10 @@ impl RigTool for RigFileWriteTool {
         args_schema::<FileWriteArgs>()
     }
 
+    fn map_error(&self, error: Self::Error) -> ToolExecutionError {
+        readable_error(error)
+    }
+
     async fn call(
         &self,
         _context: &mut ToolContext,
@@ -199,10 +223,9 @@ impl RigTool for RigFileWriteTool {
     ) -> Result<Self::Output, Self::Error> {
         use crate::builtin::file_tools::FileWriteTool;
         let params = serde_json::json!({"path": args.path, "content": args.content});
-        let result = execute_blocking(FileWriteTool, params)
+        execute_blocking(FileWriteTool, params)
             .await
-            .map_err(FileWriteError)?;
-        Ok(result.content)
+            .map_err(FileWriteError)
     }
 }
 
@@ -239,6 +262,10 @@ impl RigTool for RigShellExecTool {
         args_schema::<ShellExecArgs>()
     }
 
+    fn map_error(&self, error: Self::Error) -> ToolExecutionError {
+        readable_error(error)
+    }
+
     async fn call(
         &self,
         _context: &mut ToolContext,
@@ -249,10 +276,9 @@ impl RigTool for RigShellExecTool {
         if let Some(cwd) = args.cwd {
             params["cwd"] = serde_json::Value::String(cwd);
         }
-        let result = execute_blocking(ShellExecTool, params)
+        execute_blocking(ShellExecTool, params)
             .await
-            .map_err(ShellExecError)?;
-        Ok(result.content)
+            .map_err(ShellExecError)
     }
 }
 
@@ -293,6 +319,10 @@ impl RigTool for RigHttpRequestTool {
         args_schema::<HttpRequestArgs>()
     }
 
+    fn map_error(&self, error: Self::Error) -> ToolExecutionError {
+        readable_error(error)
+    }
+
     async fn call(
         &self,
         _context: &mut ToolContext,
@@ -309,10 +339,9 @@ impl RigTool for RigHttpRequestTool {
         if let Some(headers) = args.headers {
             params["headers"] = headers;
         }
-        let result = execute_blocking(HttpRequestTool, params)
+        execute_blocking(HttpRequestTool, params)
             .await
-            .map_err(HttpRequestError)?;
-        Ok(result.content)
+            .map_err(HttpRequestError)
     }
 }
 
@@ -347,6 +376,10 @@ impl RigTool for RigGitStatusTool {
         args_schema::<GitStatusArgs>()
     }
 
+    fn map_error(&self, error: Self::Error) -> ToolExecutionError {
+        readable_error(error)
+    }
+
     async fn call(
         &self,
         _context: &mut ToolContext,
@@ -357,10 +390,9 @@ impl RigTool for RigGitStatusTool {
         if let Some(cwd) = args.cwd {
             params["cwd"] = serde_json::Value::String(cwd);
         }
-        let result = execute_blocking(GitStatusTool, params)
+        execute_blocking(GitStatusTool, params)
             .await
-            .map_err(GitStatusError)?;
-        Ok(result.content)
+            .map_err(GitStatusError)
     }
 }
 
@@ -391,6 +423,10 @@ impl RigTool for RigGitDiffTool {
         args_schema::<GitDiffArgs>()
     }
 
+    fn map_error(&self, error: Self::Error) -> ToolExecutionError {
+        readable_error(error)
+    }
+
     async fn call(
         &self,
         _context: &mut ToolContext,
@@ -401,10 +437,9 @@ impl RigTool for RigGitDiffTool {
         if let Some(cwd) = args.cwd {
             params["cwd"] = serde_json::Value::String(cwd);
         }
-        let result = execute_blocking(GitDiffTool, params)
+        execute_blocking(GitDiffTool, params)
             .await
-            .map_err(GitDiffError)?;
-        Ok(result.content)
+            .map_err(GitDiffError)
     }
 }
 
@@ -437,6 +472,10 @@ impl RigTool for RigGitLogTool {
         args_schema::<GitLogArgs>()
     }
 
+    fn map_error(&self, error: Self::Error) -> ToolExecutionError {
+        readable_error(error)
+    }
+
     async fn call(
         &self,
         _context: &mut ToolContext,
@@ -450,10 +489,9 @@ impl RigTool for RigGitLogTool {
         if let Some(count) = args.count {
             params["count"] = serde_json::Value::Number(count.into());
         }
-        let result = execute_blocking(GitLogTool, params)
+        execute_blocking(GitLogTool, params)
             .await
-            .map_err(GitLogError)?;
-        Ok(result.content)
+            .map_err(GitLogError)
     }
 }
 
@@ -553,7 +591,7 @@ mod tests {
         // a runtime in a context where blocking is not allowed") as soon as
         // it sends a request. A public IP passes the SSRF
         // check; reqwest then refuses the scheme without touching the network.
-        let output = RigHttpRequestTool
+        let error = RigHttpRequestTool
             .call(
                 &mut ToolContext::default(),
                 HttpRequestArgs {
@@ -564,8 +602,9 @@ mod tests {
                 },
             )
             .await
-            .unwrap();
-        assert!(output.starts_with("Request failed"), "{output}");
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("Request failed"), "{error}");
     }
 
     #[test]
@@ -574,5 +613,36 @@ mod tests {
             rig_core::tool::decode_args(&serde_json::json!({"count": 5})).unwrap();
         assert_eq!(args.count, Some(5));
         assert!(args.cwd.is_none());
+    }
+
+    #[tokio::test]
+    async fn test_a_failed_run_is_an_error_the_model_can_read() {
+        // A failed run used to come back as ordinary output, so rig recorded
+        // it as a success.
+        let error = RigCalculatorTool
+            .call(
+                &mut ToolContext::default(),
+                CalculatorArgs {
+                    expression: "2 +".into(),
+                },
+            )
+            .await
+            .unwrap_err();
+        let failure = RigCalculatorTool.map_error(error);
+        let shown = failure.model_output().as_text().unwrap();
+        assert!(shown.contains("Error evaluating '2 +'"), "{shown}");
+
+        let error = RigFileReadTool
+            .call(
+                &mut ToolContext::default(),
+                FileReadArgs {
+                    path: "/nonexistent-alp-dir/notes.txt".into(),
+                },
+            )
+            .await
+            .unwrap_err();
+        let failure = RigFileReadTool.map_error(error);
+        let shown = failure.model_output().as_text().unwrap();
+        assert!(shown.contains("/nonexistent-alp-dir/notes.txt"), "{shown}");
     }
 }

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import tomllib
 from datetime import datetime
 from unittest.mock import MagicMock, patch
 from zoneinfo import ZoneInfo
@@ -70,6 +71,36 @@ class TestDigestScheduleCLI:
         content = config_path.read_text()
         assert "enabled = true" in content
         assert '"0 7 * * *"' in content
+
+    def test_schedule_updates_a_section_with_a_header_comment(self, tmp_path):
+        """A commented ``[digest]`` header must not get a second table."""
+        config_path = tmp_path / "config.toml"
+        config_path.write_text('[digest]  # morning\nhonorific = "sir"\n')
+
+        with (
+            patch("alp.cli.digest_cmd.DEFAULT_CONFIG_PATH", config_path),
+            patch("alp.cli.digest_cmd._create_scheduler_task", return_value="abc"),
+        ):
+            result = CliRunner().invoke(digest, ["--schedule", "0 7 * * *"])
+
+        assert result.exit_code == 0, result.output
+        assert tomllib.loads(config_path.read_text()) == {
+            "digest": {"honorific": "sir", "enabled": True, "schedule": "0 7 * * *"}
+        }
+
+    def test_schedule_rejects_invalid_cron_without_writing(self, tmp_path):
+        config_path = tmp_path / "config.toml"
+
+        with (
+            patch("alp.cli.digest_cmd.DEFAULT_CONFIG_PATH", config_path),
+            patch("alp.cli.digest_cmd._create_scheduler_task") as mock_create,
+        ):
+            result = CliRunner().invoke(digest, ["--schedule", "every morning"])
+
+        assert result.exit_code == 2
+        assert "not a valid cron expression" in result.output
+        assert not config_path.exists()
+        mock_create.assert_not_called()
 
     def test_schedule_off(self):
         """``--schedule off`` disables the schedule."""

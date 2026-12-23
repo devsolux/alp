@@ -18,7 +18,10 @@
  * senders in [channel.whatsapp_baileys] allowed_senders.
  *   {"type":"status","status":"connected"|"disconnected"}
  *   {"type":"qr","data":"<qr-string>"}
+ *   {"type":"send_error","jid":"<jid>","message":"<description>"}
  *   {"type":"error","message":"<description>"}
+ *
+ * "send_error" is about one message; after "error" the channel needs attention.
  */
 
 import makeWASocket, {
@@ -58,6 +61,27 @@ function senderJid(key: WAMessageKey): string {
   return jidNormalizedUser(phone ?? known[0]);
 }
 
+const RECONNECT_BASE_MS = 1_000;
+const RECONNECT_MAX_MS = 60_000;
+
+/**
+ * Closing reasons that connecting again cannot fix, and what to tell the user.
+ * They are the ones Baileys' own reconnect policy stops at. badSession (500)
+ * is not one: despite its name it is an error on WhatsApp's side.
+ */
+const FINAL_REASONS: ReadonlyMap<number, string> = new Map([
+  [DisconnectReason.loggedOut, "Logged out from WhatsApp"],
+  [
+    DisconnectReason.connectionReplaced,
+    "Another client took over this WhatsApp session. Stop it, then restart the channel",
+  ],
+  [DisconnectReason.forbidden, "WhatsApp refused this account"],
+  [
+    DisconnectReason.multideviceMismatch,
+    "WhatsApp needs this device to be linked again",
+  ],
+]);
+
 function parseArgs(): { authDir: string } {
   const args = process.argv.slice(2);
   let authDir = "./auth";
@@ -80,6 +104,8 @@ async function main(): Promise<void> {
   const { state, saveCreds } = await useMultiFileAuthState(authDir);
 
   let sock: WASocket | null = null;
+  // Reconnects since the connection was last open.
+  let reconnects = 0;
 
   function startSocket(): void {
     sock = makeWASocket({
@@ -101,20 +127,29 @@ async function main(): Promise<void> {
       }
 
       if (connection === "close") {
-        // Baileys errors are Boom errors; anything but loggedOut reconnects.
+        // Baileys errors are Boom errors.
         const statusCode: number | undefined = (
           lastDisconnect?.error as { output?: { statusCode?: number } } | undefined
         )?.output?.statusCode;
 
-        if (statusCode === DisconnectReason.loggedOut) {
-          emit({ type: "status", status: "disconnected" });
-          emit({ type: "error", message: "Logged out from WhatsApp" });
-        } else {
-          // Attempt reconnect for transient failures.
-          emit({ type: "status", status: "disconnected" });
+        emit({ type: "status", status: "disconnected" });
+        const finalReason =
+          statusCode === undefined ? undefined : FINAL_REASONS.get(statusCode);
+        if (finalReason !== undefined) {
+          emit({ type: "error", message: finalReason });
+        } else if (statusCode === DisconnectReason.restartRequired) {
+          // WhatsApp asks for this right after a QR code was scanned.
           startSocket();
+        } else {
+          const delay = Math.min(
+            RECONNECT_BASE_MS * 2 ** reconnects,
+            RECONNECT_MAX_MS,
+          );
+          reconnects += 1;
+          setTimeout(startSocket, delay);
         }
       } else if (connection === "open") {
+        reconnects = 0;
         emit({ type: "status", status: "connected" });
       }
     });
@@ -163,7 +198,7 @@ async function main(): Promise<void> {
       try {
         await sock.sendMessage(cmd.jid as string, { text: cmd.text as string });
       } catch (err: any) {
-        emit({ type: "error", message: `Send failed: ${err.message}` });
+        emit({ type: "send_error", jid: cmd.jid, message: err.message });
       }
     } else if (cmd.type === "disconnect") {
       if (sock) {

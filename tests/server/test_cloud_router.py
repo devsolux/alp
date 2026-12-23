@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import json
 import os
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from alp.core.types import Message
+from alp.core.types import Message, Role
+from alp.engine._stubs import StreamChunk
 from alp.server import cloud_router
 
 
@@ -58,18 +60,18 @@ async def test_stream_cloud_sends_deepseek_to_its_api(monkeypatch):
         captured["model"] = model
         captured["base_url"] = kwargs["base_url"]
         captured["api_key_name"] = kwargs["api_key_name"]
-        yield "ok"
+        yield StreamChunk(content="ok")
 
     monkeypatch.setattr(cloud_router, "_stream_openai", fake_stream_openai)
 
-    tokens = [
-        token
-        async for token in cloud_router.stream_cloud(
+    texts = [
+        chunk.content
+        async for chunk in cloud_router.stream_cloud(
             "deepseek-v4-pro", [Message(role="user", content="hi")]
         )
     ]
 
-    assert tokens == ["ok"]
+    assert texts == ["ok"]
     assert captured == {
         "model": "deepseek-v4-pro",
         "base_url": "https://api.deepseek.com/v1",
@@ -106,6 +108,58 @@ def test_listed_cloud_models_route_like_the_cloud_engine():
         assert cloud_router.get_provider(model) == provider_for_model(model), model
 
 
+@pytest.mark.asyncio
+async def test_stream_cloud_sends_codex_to_the_responses_api(monkeypatch):
+    """The "/" in "codex/..." used to make OpenRouter the provider."""
+    import httpx
+
+    monkeypatch.setenv("OPENAI_CODEX_API_KEY", "test-key")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "other-key")
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        event = '{"type": "response.output_text.delta", "delta": "ok"}'
+        return httpx.Response(200, text=f"data: {event}\n\n")
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    monkeypatch.setattr("alp.engine.cloud.httpx.AsyncClient", lambda: client)
+
+    texts = [
+        chunk.content
+        async for chunk in cloud_router.stream_cloud(
+            "codex/gpt-6-luna", [Message(role="user", content="hi")]
+        )
+    ]
+
+    assert [text for text in texts if text] == ["ok"]
+    assert str(seen[0].url) == "https://api.openai.com/v1/responses"
+    assert seen[0].headers["authorization"] == "Bearer test-key"
+
+
+@pytest.mark.asyncio
+async def test_stream_cloud_without_codex_key_says_which_key(monkeypatch):
+    monkeypatch.delenv("OPENAI_CODEX_API_KEY", raising=False)
+
+    with pytest.raises(ValueError, match="OPENAI_CODEX_API_KEY"):
+        async for _ in cloud_router.stream_cloud(
+            "codex/gpt-6-luna", [Message(role="user", content="hi")]
+        ):
+            pass
+
+
+def test_anthropic_gets_every_system_message():
+    system, chat = cloud_router._to_anthropic_msgs(
+        [
+            Message(role="system", content="Operator instructions"),
+            Message(role="system", content="Retrieved memory"),
+            Message(role="user", content="hi"),
+        ]
+    )
+    assert system == "Operator instructions\n\nRetrieved memory"
+    assert chat == [{"role": "user", "content": "hi"}]
+
+
 def test_get_provider_detects_bare_openrouter_id():
     assert cloud_router.get_provider("anthropic/claude-haiku-5.5") == "openrouter"
 
@@ -132,18 +186,18 @@ async def test_stream_cloud_normalizes_openrouter_model_before_forwarding(
 
     async def fake_stream_openai(model, messages, temperature, max_tokens, **kwargs):
         captured["model"] = model
-        yield "ok"
+        yield StreamChunk(content="ok")
 
     monkeypatch.setattr(cloud_router, "_stream_openai", fake_stream_openai)
 
-    tokens = [
-        token
-        async for token in cloud_router.stream_cloud(
+    texts = [
+        chunk.content
+        async for chunk in cloud_router.stream_cloud(
             requested_model, [Message(role="user", content="hi")]
         )
     ]
 
-    assert tokens == ["ok"]
+    assert texts == ["ok"]
     assert captured["model"] == expected_forwarded_model
 
 
@@ -167,6 +221,10 @@ def _as_operator(monkeypatch) -> None:
     monkeypatch.setattr("alp.server.operator.require_operator", lambda request: None)
 
 
+def _app_state() -> SimpleNamespace:
+    return SimpleNamespace(state=SimpleNamespace(engine=None))
+
+
 @pytest.mark.asyncio
 async def test_reload_applies_submitted_keys(monkeypatch):
     from alp.server import routes
@@ -184,7 +242,7 @@ async def test_reload_applies_submitted_keys(monkeypatch):
             "NOT_A_KEY": "ignored",
         }
     }
-    request = SimpleNamespace(json=AsyncMock(return_value=body))
+    request = SimpleNamespace(json=AsyncMock(return_value=body), app=_app_state())
 
     result = await routes.reload_cloud_engine(request)
 
@@ -209,7 +267,7 @@ async def test_reload_without_keys_leaves_the_environment_unchanged(
     cloud = MagicMock()
     cloud.health.return_value = False
     monkeypatch.setattr("alp.engine.cloud.CloudEngine", lambda: cloud)
-    request = SimpleNamespace(json=AsyncMock(return_value={}))
+    request = SimpleNamespace(json=AsyncMock(return_value={}), app=_app_state())
 
     result = await routes.reload_cloud_engine(request)
 
@@ -300,3 +358,239 @@ async def test_google_stream_keeps_api_key_out_of_url_and_errors(monkeypatch):
     assert len(seen) == 1
     assert secret not in str(seen[0].url)
     assert seen[0].headers["x-goog-api-key"] == secret
+
+
+def _answer_with(monkeypatch, *bodies: str, status: int = 200) -> list[dict]:
+    """Make every provider answer with the stream in the last of *bodies*.
+
+    The ones before it are answers with *status* to the first requests.
+    Returns the list that every request body is added to.
+    """
+    import httpx
+
+    sent: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        if len(sent) < len(bodies):
+            return httpx.Response(status, text=bodies[len(sent) - 1])
+        return httpx.Response(200, text=bodies[-1])
+
+    real_client = httpx.AsyncClient
+    transport = httpx.MockTransport(handler)
+    monkeypatch.setattr(
+        cloud_router.httpx,
+        "AsyncClient",
+        lambda **kwargs: real_client(transport=transport, **kwargs),
+    )
+    return sent
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("model", "key", "events", "expected"),
+    [
+        (
+            "gpt-5-mini",
+            "OPENAI_API_KEY",
+            [
+                '{"choices": [{"delta": {"content": "Hi"}, "finish_reason": null}]}',
+                '{"choices": [{"delta": {}, "finish_reason": "length"}]}',
+                '{"choices": [], "usage": {}}',
+                "[DONE]",
+            ],
+            "length",
+        ),
+        (
+            "claude-sonnet-5-5",
+            "ANTHROPIC_API_KEY",
+            [
+                '{"type": "content_block_delta", "delta": {"text": "Hi"}}',
+                '{"type": "message_delta", "delta": {"stop_reason": "max_tokens"}}',
+                '{"type": "message_stop"}',
+            ],
+            "length",
+        ),
+        (
+            "gemini-3.8-flash",
+            "GEMINI_API_KEY",
+            [
+                '{"candidates": [{"content": {"parts": [{"text": "Hi"}]}}]}',
+                '{"candidates": [{"finishReason": "SAFETY"}]}',
+            ],
+            "content_filter",
+        ),
+    ],
+)
+async def test_stream_cloud_ends_with_the_providers_finish_reason(
+    monkeypatch, model, key, events, expected
+):
+    monkeypatch.setenv(key, "test-key")
+    _answer_with(monkeypatch, "".join(f"data: {event}\n\n" for event in events))
+
+    chunks = [
+        chunk
+        async for chunk in cloud_router.stream_cloud(
+            model, [Message(role=Role.USER, content="hi")]
+        )
+    ]
+
+    assert "".join(chunk.content or "" for chunk in chunks) == "Hi"
+    assert chunks[-1].finish_reason == expected
+
+
+@pytest.mark.asyncio
+async def test_stream_local_ends_with_ollamas_finish_reason(monkeypatch):
+    _answer_with(
+        monkeypatch,
+        '{"message": {"content": "Hi"}, "done": false}\n'
+        '{"message": {"content": ""}, "done": true, "done_reason": "length"}\n',
+    )
+
+    chunks = [
+        chunk
+        async for chunk in cloud_router.stream_local(
+            "qwen3.5:9b", [Message(role=Role.USER, content="hi")]
+        )
+    ]
+
+    assert chunks == [StreamChunk(content="Hi"), StreamChunk(finish_reason="length")]
+
+
+# Every option of ``alp.engine._sampling.SAMPLING_OPTIONS``.
+_ALL_SAMPLING = {
+    "top_p": 0.9,
+    "top_k": 7,
+    "min_p": 0.1,
+    "repetition_penalty": 1.1,
+    "frequency_penalty": 0.2,
+    "presence_penalty": 0.3,
+    "stop": ["END"],
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("model", "key", "expected"),
+    [
+        (
+            "gpt-5-mini",
+            "OPENAI_API_KEY",
+            {
+                "temperature": 0.0,
+                "max_completion_tokens": 50,
+                "top_p": 0.9,
+                "frequency_penalty": 0.2,
+                "presence_penalty": 0.3,
+                "stop": ["END"],
+            },
+        ),
+        # The o-series accepts no sampling options, not even a temperature.
+        ("o3-mini", "OPENAI_API_KEY", {"max_completion_tokens": 50}),
+        (
+            "openrouter/qwen/qwen4-max",
+            "OPENROUTER_API_KEY",
+            {"temperature": 0.0, "max_tokens": 50, **_ALL_SAMPLING},
+        ),
+        (
+            "atlascloud/qwen/qwen3.6-plus",
+            "ATLASCLOUD_API_KEY",
+            {
+                "temperature": 0.0,
+                "max_tokens": 50,
+                "top_p": 0.9,
+                "top_k": 7,
+                "repetition_penalty": 1.1,
+            },
+        ),
+        # MiniMax takes no temperature of zero.
+        ("MiniMax-M3", "MINIMAX_API_KEY", {"temperature": 0.01, "max_tokens": 50}),
+        (
+            "deepseek-v4-pro",
+            "DEEPSEEK_API_KEY",
+            {"temperature": 0.0, "max_tokens": 50, "top_p": 0.9, "stop": ["END"]},
+        ),
+        # Claude 4.7 and later refuse a temperature, top_p and top_k.
+        (
+            "claude-sonnet-5-5",
+            "ANTHROPIC_API_KEY",
+            {"max_tokens": 50, "stop_sequences": ["END"]},
+        ),
+        (
+            "gemini-3.8-flash",
+            "GEMINI_API_KEY",
+            {
+                "generationConfig": {
+                    "temperature": 0.0,
+                    "maxOutputTokens": 50,
+                    "topP": 0.9,
+                    "topK": 7,
+                    "frequencyPenalty": 0.2,
+                    "presencePenalty": 0.3,
+                    "stopSequences": ["END"],
+                }
+            },
+        ),
+    ],
+)
+async def test_stream_cloud_sends_the_sampling_options_the_provider_supports(
+    monkeypatch, model, key, expected
+):
+    """Regression: a streamed answer ignored every option but the temperature."""
+    monkeypatch.setenv(key, "test-key")
+    sent = _answer_with(monkeypatch, "")
+
+    async for _ in cloud_router.stream_cloud(
+        model, [Message(role=Role.USER, content="hi")], 0.0, 50, **_ALL_SAMPLING
+    ):
+        pass
+
+    (request,) = sent
+    for part_of_every_request in ("model", "messages", "contents", "stream"):
+        request.pop(part_of_every_request, None)
+    assert request == expected
+
+
+@pytest.mark.asyncio
+async def test_stream_cloud_tries_again_without_an_option_the_model_rejects(
+    monkeypatch,
+):
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    sent = _answer_with(
+        monkeypatch,
+        '{"error": {"code": "unsupported_value", "message": "Unsupported value: '
+        "'temperature' does not support 0.2 with this model.\"}}",
+        'data: {"choices": [{"delta": {"content": "Hi"}}]}\n\ndata: [DONE]\n\n',
+        status=400,
+    )
+
+    chunks = [
+        chunk
+        async for chunk in cloud_router.stream_cloud(
+            "gpt-5-mini", [Message(role=Role.USER, content="hi")], 0.2, 50, top_p=0.9
+        )
+    ]
+
+    assert chunks == [StreamChunk(content="Hi")]
+    assert [("temperature" in request, request["top_p"]) for request in sent] == [
+        (True, 0.9),
+        (False, 0.9),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_stream_local_sends_the_sampling_options(monkeypatch):
+    monkeypatch.delenv("ALP_NUM_CTX", raising=False)
+    sent = _answer_with(monkeypatch, '{"message": {"content": "Hi"}, "done": true}\n')
+
+    async for _ in cloud_router.stream_local(
+        "qwen3.5:9b", [Message(role=Role.USER, content="hi")], 0.2, 50, **_ALL_SAMPLING
+    ):
+        pass
+
+    options = sent[0]["options"]
+    # The same context window as the engine, or Ollama loads the model again.
+    assert options.pop("num_ctx") > 0
+    sampling = dict(_ALL_SAMPLING)
+    sampling["repeat_penalty"] = sampling.pop("repetition_penalty")
+    assert options == {"temperature": 0.2, "num_predict": 50, **sampling}

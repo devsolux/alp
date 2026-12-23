@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import logging
 from collections.abc import AsyncIterator, Sequence
+from contextlib import aclosing
 from typing import Any
 
 from alp.core.types import Message
 from alp.engine._base import InferenceEngine
-from alp.engine._stubs import StreamChunk
+from alp.engine._stubs import ModelListUnavailable, StreamChunk
+from alp.engine.cloud_models import is_cloud_model
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +39,8 @@ class MultiEngine(InferenceEngine):
                 model_ids = engine.list_models()
             except Exception as exc:
                 logger.debug("Failed to list models for %s: %s", key, exc)
+                model_ids = ModelListUnavailable()
+            if isinstance(model_ids, ModelListUnavailable):
                 # A transient discovery outage must not erase known ownership
                 # and let a private org/model request switch to a cloud route.
                 model_ids = [
@@ -50,8 +54,6 @@ class MultiEngine(InferenceEngine):
         self._model_map = model_map
         self._model_key_map = key_map
 
-    _CLOUD_PREFIXES = ("gpt-", "o1-", "o3-", "o4-", "claude-", "gemini-", "openrouter/")
-
     def _engine_for(self, model: str) -> InferenceEngine:
         """Find the engine that owns a model, refreshing the map once if needed."""
         engine = self._model_map.get(model)
@@ -64,7 +66,7 @@ class MultiEngine(InferenceEngine):
             return engine
         # If model looks like a cloud model, route to the cloud engine
         # rather than falling back to the local engine (which would 404).
-        if any(model.startswith(p) for p in self._CLOUD_PREFIXES):
+        if is_cloud_model(model):
             for key, eng in self._engines:
                 if key == "cloud":
                     logger.info("Routing cloud model %r to cloud engine", model)
@@ -105,14 +107,18 @@ class MultiEngine(InferenceEngine):
         max_tokens: int = 1024,
         **kwargs: Any,
     ) -> AsyncIterator[str]:
-        async for token in self._engine_for(model).stream(
-            messages,
-            model=model,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            **kwargs,
-        ):
-            yield token
+        # ``aclosing``: a caller that stops early also ends the engine's stream.
+        async with aclosing(
+            self._engine_for(model).stream(
+                messages,
+                model=model,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                **kwargs,
+            )
+        ) as tokens:
+            async for token in tokens:
+                yield token
 
     async def stream_full(
         self,
@@ -123,8 +129,11 @@ class MultiEngine(InferenceEngine):
     ) -> AsyncIterator[StreamChunk]:
         """Delegate stream_full() to the engine that owns the model."""
         engine = self._engine_for(model)
-        async for chunk in engine.stream_full(messages, model=model, **kwargs):
-            yield chunk
+        async with aclosing(
+            engine.stream_full(messages, model=model, **kwargs)
+        ) as chunks:
+            async for chunk in chunks:
+                yield chunk
 
     def list_models(self) -> list[str]:
         self._refresh_map()
@@ -137,6 +146,29 @@ class MultiEngine(InferenceEngine):
             return key
         self._refresh_map()
         return self._model_key_map.get(model)
+
+    def served_by(self, model: str) -> str:
+        """Name the engine a call for *model* went to, without asking any engine."""
+        key = self._model_key_map.get(model)
+        if key is None and is_cloud_model(model):
+            key = "cloud"
+        return key or self.engine_id
+
+    def replace_engine(
+        self, key: str, engine: InferenceEngine | None
+    ) -> list[InferenceEngine]:
+        """Put *engine* in place of the entry *key*, or drop the entry for ``None``.
+
+        Returns the engines that were taken out, for the caller to close. Calls
+        that are already running keep the engine they started with.
+        """
+        replaced = [eng for k, eng in self._engines if k == key]
+        engines = [(k, eng) for k, eng in self._engines if k != key]
+        if engine is not None:
+            engines.append((key, engine))
+        self._engines = engines
+        self._refresh_map()
+        return replaced
 
     def health(self) -> bool:
         return any(engine.health() for _key, engine in self._engines)

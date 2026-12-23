@@ -65,10 +65,6 @@ export function useServerSettings(apiUrl: string, handlers: ServerSettingsHandle
     void reload();
   }, [reload, apiUrl]);
 
-  useEffect(() => () => {
-    if (timer.current) clearTimeout(timer.current);
-  }, []);
-
   const flush = useCallback(async () => {
     timer.current = null;
     const patch = pending.current;
@@ -96,10 +92,18 @@ export function useServerSettings(apiUrl: string, handlers: ServerSettingsHandle
     resolvers.forEach((resolve) => resolve(result));
   }, []);
 
+  // Leaving Settings within the debounce window still saves the change it showed.
+  useEffect(() => () => {
+    if (!timer.current) return;
+    clearTimeout(timer.current);
+    void flush();
+  }, [flush]);
+
   const save = useCallback<ServerSettingsControl['save']>((patch, options = {}) => {
     pending.current = { ...pending.current, ...patch };
     setLoad((current) => current.kind === 'ready' ? { kind: 'ready', values: { ...current.values, ...patch } } : current);
     if (timer.current) clearTimeout(timer.current);
+    timer.current = null;
     const done = new Promise<ServerSettingsUpdate | null>((resolve) => waiting.current.push(resolve));
     if (options.debounce) {
       timer.current = setTimeout(() => { void flush(); }, DEBOUNCE_MS);

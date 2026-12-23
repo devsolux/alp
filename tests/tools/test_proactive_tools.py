@@ -18,6 +18,7 @@ from alp.tools.proactive_tools import (
     PROACTIVE_ACTIONS,
     ExecutePendingActionsTool,
     QueueActionTool,
+    RecordDecisionTool,
     auto_approval,
     parse_approval_response,
 )
@@ -243,4 +244,101 @@ def test_channel_reply_decides_once(tmp_path) -> None:
     assert first == [{"id": action.id, "approved": True, "remembered": False}]
     assert second == []
     assert store.get_action(action.id).status == "approved"
+    store.close()
+
+
+def _queued_sms(store: ApprovalStore):
+    return store.queue_action(
+        action_type="sms_send",
+        description="Text Sam",
+        payload={"contact": "+15551234567", "body": "Running late"},
+        permission_key="sms_send:contact:+15551234567",
+        tier=TIER_LOW,
+    )
+
+
+@pytest.mark.parametrize(
+    ("sent", "success", "message", "status"),
+    [
+        (True, True, "Sent iMessage to +15551234567", STATUS_EXECUTED),
+        (
+            False,
+            False,
+            "The iMessage to +15551234567 was not sent; see the log",
+            STATUS_FAILED,
+        ),
+    ],
+)
+def test_sms_send_reports_whether_the_message_went_out(
+    tmp_path, monkeypatch, sent, success, message, status
+) -> None:
+    """Regression: a failed send was reported and stored as sent."""
+    monkeypatch.setattr(
+        "alp.channels.imessage_daemon.send_imessage", lambda contact, body: sent
+    )
+    store = ApprovalStore(str(tmp_path / "approvals.db"))
+    action = _queued_sms(store)
+    assert store.decide(action.id, approved=True, decided_by="test").ok
+
+    result = ExecutePendingActionsTool(store=store).execute()
+
+    entry = json.loads(result.content)[0]
+    assert (entry["success"], entry["message"]) == (success, message)
+    assert store.get_action(action.id).status == status
+    store.close()
+
+
+@pytest.mark.parametrize(
+    ("approved", "remember", "decision"),
+    [
+        (True, True, "always_approve"),
+        ("true", "True", "always_approve"),
+        (False, True, "always_deny"),
+        # bool("false") is True: this used to save "always approve".
+        ("false", "true", "always_deny"),
+        ("true", "false", None),
+        ("true", None, None),
+    ],
+)
+def test_record_decision_reads_true_and_false(
+    tmp_path, approved, remember, decision
+) -> None:
+    store = ApprovalStore(str(tmp_path / "approvals.db"))
+    action = _queued_sms(store)
+
+    result = RecordDecisionTool(store=store).execute(
+        action_id=action.id, approved=approved, remember=remember
+    )
+
+    assert result.success is True
+    approving = str(approved).lower() == "true"
+    assert store.get_action(action.id).status == ("approved" if approving else "denied")
+    rule = store.get_permission(action.permission_key)
+    assert (rule.decision if rule else None) == decision
+    store.close()
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {},
+        {"approved": None},
+        {"approved": "yes"},
+        {"approved": "false please"},
+        {"approved": 1},
+        {"approved": ["false"]},
+        {"approved": True, "remember": "maybe"},
+        {"approved": True, "remember": 1},
+    ],
+)
+def test_record_decision_refuses_anything_else(tmp_path, params) -> None:
+    store = ApprovalStore(str(tmp_path / "approvals.db"))
+    action = _queued_sms(store)
+
+    result = RecordDecisionTool(store=store).execute(action_id=action.id, **params)
+
+    assert result.success is False
+    assert "must be true or false" in result.content
+    assert store.get_action(action.id).status == "pending"
+    assert store.get_permission(action.permission_key) is None
     store.close()

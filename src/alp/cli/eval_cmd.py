@@ -354,6 +354,7 @@ def eval_run(
             console.print("[red]Eval CLI module not available.[/red]")
             sys.exit(1)
 
+        failed = 0
         for i, rc in enumerate(run_configs, 1):
             console.print(
                 f"\n[bold]Run {i}/{len(run_configs)}:[/bold] "
@@ -367,7 +368,10 @@ def eval_run(
                 )
             except Exception as exc:
                 console.print(f"  [red bold]FAILED:[/red bold] {exc}")
+                failed += 1
 
+        if failed == len(run_configs):
+            sys.exit(1)
         return
 
     # CLI-driven mode: require --benchmark and --model

@@ -343,6 +343,34 @@ class TestVoiceInput:
 
 
 class TestChatAgents:
+    def test_direct_chat_uses_the_generation_settings(self) -> None:
+        """Regression: it sent none, so long answers ended at 1024 tokens."""
+        engine = MagicMock()
+        engine.engine_id = "mock"
+        engine.generate.return_value = {"content": "Hi."}
+        config = ALPConfig()
+        config.agent.default_agent = ""
+        config.agent.context_from_memory = False
+        config.intelligence.temperature = 0.1
+        config.intelligence.max_tokens = 4000
+        config.intelligence.top_p = 0.5
+
+        with (
+            patch("alp.cli.chat_cmd.load_config", return_value=config),
+            patch("alp.engine.get_engine", return_value=("mock", engine)),
+            patch("alp.intelligence.register_builtin_models"),
+            patch("alp.memory.build_memory_service", return_value=None),
+        ):
+            result = CliRunner().invoke(
+                chat, ["--model", "test-model"], input="Hello\n/quit\n"
+            )
+
+        assert result.exit_code == 0, result.output
+        sent = engine.generate.call_args.kwargs
+        assert (sent["temperature"], sent["max_tokens"]) == (0.1, 4000)
+        assert sent["top_p"] == 0.5
+        assert "top_k" not in sent
+
     def test_direct_chat_injects_auto_memory_facts(self, tmp_path) -> None:
         facts_path = tmp_path / "facts.jsonl"
         LocalFactStore(facts_path).add(

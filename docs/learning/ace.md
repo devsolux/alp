@@ -93,16 +93,23 @@ min_traces = 20
 
 ## Running
 
-Once configured, the same orchestrator that runs DSPy / GEPA also runs
-ACE — pick it via the `policy` field above. To force a one-shot run:
+No `alp` command starts ACE yet. Run it from Python on your recorded traces:
 
-```bash
-alp optimize agent --policy ace
+```python
+from pathlib import Path
+
+from alp.core.config import load_config
+from alp.learning.agents.ace_optimizer import ACEAgentOptimizer
+from alp.traces.store import TraceStore
+
+config = load_config()
+store = TraceStore(Path(config.traces.db_path).expanduser())
+print(ACEAgentOptimizer(config.learning.agent.ace).optimize(store))
 ```
 
-ACE writes intermediate state and the final playbook to `save_dir`.
-The ALP runtime will pick up the playbook on next agent start
-(via the same sidecar overlay mechanism the Skills System uses).
+ACE writes intermediate state and the final playbook to `save_dir`. ALP
+doesn't load the playbook by itself: copy the strategies you want to keep into
+your system prompt or `SOUL.md`.
 
 ## Trace adapter behavior
 

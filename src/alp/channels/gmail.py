@@ -30,6 +30,23 @@ from alp.core.registry import ChannelRegistry
 
 logger = logging.getLogger(__name__)
 
+# The most messages.list returns at once. Unread mail from senders ALP does
+# not answer stays unread, so it must not crowd out the rest.
+_MAX_UNREAD = 500
+
+
+def _save_token(path: str, token: str) -> None:
+    """Write the OAuth token readable by its owner only.
+
+    Not ``secure_write_text``: that also restricts the directory, which the
+    user chose here and may share with other files.
+    """
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as token_file:
+        # The mode above applies to a new file only.
+        os.chmod(path, 0o600)
+        token_file.write(token)
+
 
 @ChannelRegistry.register("gmail")
 class GmailChannel(BaseChannel):
@@ -78,6 +95,8 @@ class GmailChannel(BaseChannel):
         self._service: Any = None
         self._listener_thread: threading.Thread | None = None
         self._stop_event = threading.Event()
+        # Per thread, the address of its last successful send.
+        self._sent = threading.local()
 
     # -- connection lifecycle ---------------------------------------------------
 
@@ -125,8 +144,7 @@ class GmailChannel(BaseChannel):
 
                 # Save token for future use
                 if self._token_path and creds:
-                    with open(self._token_path, "w") as token_file:
-                        token_file.write(creds.to_json())
+                    _save_token(self._token_path, creds.to_json())
 
             self._service = build("gmail", "v1", credentials=creds)
             self._status = ChannelStatus.CONNECTED
@@ -194,6 +212,7 @@ class GmailChannel(BaseChannel):
                 body=body,
             ).execute()
 
+            self._sent.to = channel
             self._publish_sent(channel, content, conversation_id)
             return True
         except Exception:
@@ -218,6 +237,8 @@ class GmailChannel(BaseChannel):
 
     def _poll_loop(self) -> None:
         """Poll Gmail inbox for unread messages."""
+        # The unread messages looked at so far: ID -> answered or not.
+        seen: dict[str, bool] = {}
         while not self._stop_event.is_set():
             try:
                 if self._service is None:
@@ -226,13 +247,20 @@ class GmailChannel(BaseChannel):
                 results = (
                     self._service.users()
                     .messages()
-                    .list(userId=self._user_id, q="is:unread")
+                    .list(userId=self._user_id, q="is:unread", maxResults=_MAX_UNREAD)
                     .execute()
                 )
-                messages = results.get("messages", [])
+                unread = [ref["id"] for ref in results.get("messages", [])]
+                for msg_id in seen.keys() - set(unread):
+                    del seen[msg_id]
 
-                for msg_ref in messages:
-                    msg_id = msg_ref["id"]
+                for msg_id in unread:
+                    if self._stop_event.is_set():
+                        break
+                    if msg_id in seen:
+                        if seen[msg_id]:
+                            self._mark_read(msg_id)
+                        continue
                     msg = (
                         self._service.users()
                         .messages()
@@ -265,13 +293,14 @@ class GmailChannel(BaseChannel):
                     # Per the send contract the reply goes to the sender's
                     # address (conversation_id) and is threaded through the
                     # Gmail threadId (message_id), which send() passes on.
+                    seen[msg_id] = False
                     sender = parseaddr(headers.get("From", ""))[1]
                     if "SENT" in msg.get("labelIds", []):
                         # This account wrote it, e.g. a reply ALP sent to the
                         # same address; answering it would loop.
                         pass
                     elif sender:
-                        self._dispatch(
+                        seen[msg_id] = self._dispatch(
                             ChannelMessage(
                                 channel="gmail",
                                 sender=sender,
@@ -284,25 +313,32 @@ class GmailChannel(BaseChannel):
                     else:
                         logger.debug("Skipping a Gmail message without a sender")
 
-                    # Mark message as read
-                    self._service.users().messages().modify(
-                        userId=self._user_id,
-                        id=msg_id,
-                        body={"removeLabelIds": ["UNREAD"]},
-                    ).execute()
+                    # The mailbox is the owner's own: only a message that got
+                    # an answer is marked as read.
+                    if seen[msg_id]:
+                        self._mark_read(msg_id)
 
             except Exception:
                 logger.debug("Gmail poll error", exc_info=True)
 
             self._stop_event.wait(self._poll_interval)
 
-    def _dispatch(self, cm: ChannelMessage) -> None:
-        """Hand one inbound message to every handler and the event bus."""
+    def _mark_read(self, msg_id: str) -> None:
+        self._service.users().messages().modify(
+            userId=self._user_id,
+            id=msg_id,
+            body={"removeLabelIds": ["UNREAD"]},
+        ).execute()
+
+    def _dispatch(self, cm: ChannelMessage) -> bool:
+        """Hand *cm* to every handler; whether one of them answered it."""
+        self._sent.to = None
         for handler in self._handlers:
             try:
                 handler(cm)
             except Exception:
                 logger.exception("Gmail handler error")
+        answered = self._sent.to == cm.conversation_id
         if self._bus is not None:
             self._bus.publish(
                 EventType.CHANNEL_MESSAGE_RECEIVED,
@@ -313,6 +349,7 @@ class GmailChannel(BaseChannel):
                     "message_id": cm.message_id,
                 },
             )
+        return answered
 
     def _publish_sent(self, channel: str, content: str, conversation_id: str) -> None:
         """Publish a CHANNEL_MESSAGE_SENT event on the bus."""

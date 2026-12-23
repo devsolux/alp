@@ -38,7 +38,7 @@ This pattern applies across all five primitives:
 | Engine | `InferenceEngine` | Ollama, vLLM, SGLang, llama.cpp, Cloud |
 | Memory | `MemoryBackend` | SQLite, FAISS, ColBERT, BM25, Hybrid |
 | Agents | `BaseAgent` | Simple, Orchestrator, NativeReAct, NativeOpenHands, RLM, OpenHands, ClaudeCode, Operative, MonitorOperative |
-| Learning | `RouterPolicy` | Heuristic, TraceDriven, GRPO |
+| Learning | `RouterPolicy` | Heuristic, Learned |
 | Tools | `BaseTool` | Calculator, Think, Retrieval, LLM, FileRead |
 
 Adding a new implementation requires two things: implement the ABC and register it. The rest of the system discovers and uses it automatically.
@@ -289,7 +289,6 @@ Optional features that require additional packages:
 |---------|-------|----------|
 | FAISS memory | `alp[memory-faiss]` | `faiss-cpu`, `sentence-transformers` |
 | ColBERT memory | `alp[memory-colbert]` | `colbert-ai`, `torch` |
-| BM25 memory | `alp[memory-bm25]` | `rank-bm25` |
 | API server | `alp[server]` | `fastapi`, `uvicorn` |
 | Cloud inference | `alp[inference-cloud]` | `openai`, `anthropic`, `google-genai` |
 | vLLM engine | `alp[inference-vllm]` | `vllm` |

@@ -67,6 +67,7 @@ from alp.skills.requirements import (
     toolkit_view,
 )
 from alp.skills.security import (
+    IGNORED_FILES,
     KNOWN_CAPABILITIES,
     TrustTier,
     has_dangerous_capabilities,
@@ -806,6 +807,8 @@ def _walk(
         if stat.S_ISDIR(st.st_mode):
             _walk(Path(entry.path), f"{rel}/", depth + 1, budget, out)
         elif stat.S_ISREG(st.st_mode):
+            if entry.name in IGNORED_FILES:
+                continue
             budget.add(rel, st.st_size)
             out.append(_File(rel, Path(entry.path), st.st_size))
         else:
@@ -813,7 +816,11 @@ def _walk(
 
 
 def _scan_package(path: Path) -> list[_File]:
-    """Every file of an installed package except its install record."""
+    """Every file of an installed package except its install record.
+
+    Files in ``IGNORED_FILES`` are not part of the package. A link or a folder
+    with such a name is checked like any other.
+    """
     st = os.lstat(path)
     if stat.S_ISLNK(st.st_mode):
         raise _TreeError("The package folder is a symbolic link")

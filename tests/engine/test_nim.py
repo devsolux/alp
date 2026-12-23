@@ -7,6 +7,7 @@ from unittest.mock import MagicMock
 
 import httpx
 import pytest
+import respx
 
 from alp.core.types import Message, Role
 from alp.engine._base import EngineConnectionError
@@ -113,6 +114,67 @@ async def test_stream_full_parses_tool_and_usage_chunks(respx_mock) -> None:
     engine.close()
 
 
+def test_null_usage_counts_as_missing(respx_mock) -> None:
+    answer = {"choices": [{"message": {"content": "ok"}}], "usage": None}
+    respx_mock.post(_CHAT_URL).mock(return_value=httpx.Response(200, json=answer))
+    engine = NIMEngine(host=_HOST)
+
+    result = engine.generate(_message(), model="nim-model")
+
+    assert result["content"] == "ok"
+    assert result["usage"]["completion_tokens"] == 0
+    engine.close()
+
+
+@pytest.mark.asyncio
+async def test_a_web_page_is_a_clear_error(respx_mock) -> None:
+    respx_mock.post(_CHAT_URL).mock(
+        return_value=httpx.Response(200, text="<html>proxy</html>")
+    )
+    engine = NIMEngine(host=_HOST)
+
+    with pytest.raises(EngineConnectionError, match="did not answer with JSON"):
+        engine.generate(_message(), model="nim-model")
+    for stream in (engine.stream, engine.stream_full):
+        with pytest.raises(EngineConnectionError, match="event stream"):
+            async for _ in stream(_message(), model="nim-model"):
+                pass
+    engine.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("knows_stream_options", [True, False])
+async def test_stream_usage_is_requested(respx_mock, knows_stream_options) -> None:
+    """The usage comes in a chunk without choices, if the server has the option."""
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        asked = "stream_options" in json.loads(request.content)
+        if asked and not knows_stream_options:
+            return httpx.Response(400, json={"detail": "stream_options: unknown"})
+        lines = ['data: {"choices":[{"delta":{"content":"hi"}}]}']
+        if asked:
+            lines.append('data: {"choices":[],"usage":{"total_tokens":9}}')
+        return httpx.Response(200, text="\n".join([*lines, "data: [DONE]"]))
+
+    route = respx_mock.post(_CHAT_URL).mock(side_effect=answer)
+    engine = NIMEngine(host=_HOST)
+    tools = [{"type": "function", "function": {"name": "lookup"}}]
+
+    chunks = [
+        chunk
+        async for chunk in engine.stream_full(
+            _message(), model="nim-model", tools=tools
+        )
+    ]
+
+    assert chunks[0].content == "hi"
+    usage = [chunk.usage for chunk in chunks if chunk.usage]
+    assert usage == ([{"total_tokens": 9}] if knows_stream_options else [])
+    last = json.loads(route.calls[-1].request.content)
+    assert last["tools"] == tools
+    engine.close()
+
+
 def test_generate_maps_connection_errors(respx_mock) -> None:
     respx_mock.post(_CHAT_URL).mock(side_effect=httpx.ConnectError("offline"))
     engine = NIMEngine(host=_HOST)
@@ -178,6 +240,46 @@ def test_health_falls_back_to_models(respx_mock) -> None:
     assert engine.health() is True
     assert models.called
     engine.close()
+
+
+class TestHostedNimWithoutAKey:
+    """Regression: NVIDIA lists its models without a key, so the hosted NIM
+    looked healthy on every machine and got the prompts when the local engine
+    was down."""
+
+    @pytest.fixture
+    def hosted(self, monkeypatch):
+        monkeypatch.delenv("NIM_HOST", raising=False)
+        monkeypatch.delenv("NIM_API_KEY", raising=False)
+        with respx.mock(assert_all_called=False) as nvidia:
+            nvidia.get(path="/v1/models").respond(json={"data": [{"id": "m"}]})
+            nvidia.route().respond(401)
+            yield NIMEngine()
+            assert not nvidia.calls, "a request went to NVIDIA"
+
+    def test_it_is_not_available(self, hosted) -> None:
+        assert hosted.health() is False
+        assert hosted.list_models() == []
+
+    @pytest.mark.asyncio
+    async def test_it_sends_no_prompt(self, hosted) -> None:
+        with pytest.raises(EngineConnectionError, match="NIM_API_KEY"):
+            hosted.generate(_message(), model="m")
+        for method in (hosted.stream, hosted.stream_full):
+            with pytest.raises(EngineConnectionError, match="NIM_API_KEY"):
+                async for _ in method(_message(), model="m"):
+                    pass
+
+    def test_a_key_makes_it_available(self, monkeypatch, respx_mock) -> None:
+        monkeypatch.delenv("NIM_HOST", raising=False)
+        monkeypatch.setenv("NIM_API_KEY", "secret-token")
+        host = "https://integrate.api.nvidia.com/v1"
+        respx_mock.get(f"{host}/health/ready").mock(return_value=httpx.Response(404))
+        models = respx_mock.get(f"{host}/models").mock(
+            return_value=httpx.Response(200, json={"data": [{"id": "m"}]})
+        )
+        assert NIMEngine().health() is True
+        assert models.calls[0].request.headers["Authorization"] == "Bearer secret-token"
 
 
 class TestCloudReporting:

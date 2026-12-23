@@ -34,7 +34,7 @@ The root is resolved in priority order:
 
 ```bash
 # Relocate the whole install + runtime tree at install time:
-ALP_HOME=~/apps/alp curl -fsSL https://devsolux.github.io/alp/install.sh | bash
+curl -fsSL https://devsolux.github.io/alp/install.sh | ALP_HOME=~/apps/alp bash
 
 # Or for a single run / your shell profile:
 export ALP_HOME=~/apps/alp
@@ -54,6 +54,19 @@ alp config path
 
 `$ALP_CONFIG` points at an explicit `config.toml` file
 independently of the root, if you need to override just the config file path.
+
+## Changing One Setting
+
+`alp config set KEY VALUE` changes one key and keeps the rest of the file, comments
+included. A list takes a TOML array or comma-separated values:
+
+```bash
+alp config set engine.default ollama
+alp config set digest.sections messages,calendar
+alp config set security.allowed_dirs '["~/Documents", "~/Projects"]'
+```
+
+An unknown key, or a value that doesn't fit the key's type, is an error and changes nothing.
 
 ## Generating Configuration
 
@@ -182,7 +195,7 @@ temperature = 0.7
 max_tokens = 1024
 # top_p = 0.9
 # top_k = 40
-# repetition_penalty = 1.0
+# repetition_penalty = 1.1
 # stop_sequences = ""
 ```
 
@@ -204,10 +217,12 @@ max_tokens = 1024
 |-------|------|---------|-------------|
 | `temperature` | float | `0.7` | Sampling temperature. Lower values produce more deterministic output. |
 | `max_tokens` | int | `1024` | Maximum number of tokens to generate per call. |
-| `top_p` | float | `0.9` | Nucleus sampling probability mass. |
-| `top_k` | int | `40` | Top-k sampling: only consider the top-k tokens at each step. |
-| `repetition_penalty` | float | `1.0` | Penalize repeated tokens. Values > 1 reduce repetition. |
+| `top_p` | float | unset | Nucleus sampling probability mass. |
+| `top_k` | int | unset | Top-k sampling: only consider the top-k tokens at each step. |
+| `repetition_penalty` | float | unset | Penalize repeated tokens. Values > 1 reduce repetition. |
 | `stop_sequences` | string | `""` | Comma-separated stop strings. Generation halts when any stop string is produced. |
+
+`top_p`, `top_k`, `repetition_penalty` and `stop_sequences` are sent only when you set them; otherwise the model's own defaults apply. Each engine sends the ones its provider supports and leaves out the rest: Anthropic, for example, gets only `stop_sequences`, and OpenAI gets `top_p` and `stop_sequences`.
 
 When both `default_model` and `fallback_model` are empty, ALP uses the configured router policy (see `[learning]`) to select a model from those available on the active engine.
 
@@ -258,8 +273,8 @@ context_from_memory = true
 | `max_turns` | int | `10` | Maximum number of tool-calling turns for the orchestrator agent before it must produce a final answer. |
 | `tools` | string | `""` | Comma-separated list of tools to enable by default (e.g., `"calculator,think"`). |
 | `objective` | string | `""` | Concise purpose string for routing, learning, and documentation. |
-| `system_prompt` | string | `""` | Inline system prompt. Takes precedence over `system_prompt_path` when set. |
-| `system_prompt_path` | string | `""` | Path to a system prompt file (`.txt` or `.md`). |
+| `system_prompt` | string | `""` | Inline system prompt for the agents that `alp ask` and the Python SDK run. Takes precedence over `system_prompt_path` when set. A managed agent has its own. |
+| `system_prompt_path` | string | `""` | Path to a system prompt file (`.txt` or `.md`), relative to the config file's directory. `~` is expanded. A file that cannot be read is reported in the log and skipped. |
 | `context_from_memory` | bool | `true` | Whether to automatically inject relevant memory context into queries. |
 
 !!! note "Generation parameters"
@@ -328,8 +343,8 @@ policy = "heuristic"
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `policy` | string | `"heuristic"` | Router policy for model selection. Available: `heuristic`, `learned` (trace-driven), `sft` (supervised fine-tuning), `grpo` (RL stub). |
-| `min_samples` | int | `5` | Minimum number of traces required before trusting a learned routing decision. |
+| `policy` | string | `"heuristic"` | Router policy for model selection. Available: `heuristic`, `learned` (trace-driven). |
+| `min_samples` | int | `5` | Number of recent traces a model needs before the `learned` policy considers it. |
 
 **`[learning.intelligence]` — Intelligence learning policy:**
 
@@ -341,9 +356,7 @@ policy = "heuristic"
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `policy` | string | `"none"` | Agent learning policy. Available: `none`, `agent_advisor`, `icl_updater`. |
-| `max_icl_examples` | int | `20` | Maximum number of in-context examples to maintain in the ICL example library. |
-| `advisor_confidence_threshold` | float | `0.7` | Minimum confidence score for the advisor to recommend a strategy change. |
+| `policy` | string | `"none"` | Agent learning policy. Available: `none`, `dspy`, `gepa`, `ace`. |
 
 **`[learning.metrics]` — Reward / optimization metric weights:**
 
@@ -359,16 +372,15 @@ policy = "heuristic"
 | Policy | Description |
 |--------|-------------|
 | `heuristic` | Rule-based selection using 6 priority rules. Considers model availability, parameter count, context length, and query characteristics. Default. |
-| `learned` | Trace-driven policy that learns from past interaction outcomes stored in the trace system. |
-| `sft` | Supervised fine-tuning policy that learns routing from labeled trace data. |
-| `grpo` | Group Relative Policy Optimization stub for future RL-based routing. |
+| `learned` | Trace-driven policy. Each `alp ask` learns from the newest 100 traces in `[traces] db_path`, and uses the default model while there are too few. |
 
 **Agent policies:**
 
 | Policy | Description |
 |--------|-------------|
-| `agent_advisor` | Advises on agent strategy (tool sets, turn limits) based on trace patterns. |
-| `icl_updater` | In-context learning updater — discovers reusable ICL examples and multi-tool skill sequences from traces. |
+| `dspy` | Bootstraps few-shot examples from traces. Settings: `[learning.agent.dspy]`. |
+| `gepa` | Evolves prompts and settings from traces. Settings: `[learning.agent.gepa]`. |
+| `ace` | Writes a playbook of strategies from traces. Settings: `[learning.agent.ace]` ([ACE](../learning/ace.md)). |
 
 You can also override the router policy per-query via the CLI:
 
@@ -437,7 +449,7 @@ facts_path = "~/.alp/memory_facts.jsonl"
 | `sqlite` | None | SQLite with FTS5 full-text search. Zero dependencies. Default. |
 | `faiss` | `memory-faiss` | Facebook AI Similarity Search with sentence-transformer embeddings. |
 | `colbert` | `memory-colbert` | ColBERTv2 late-interaction retrieval. Requires PyTorch. |
-| `bm25` | `memory-bm25` | BM25 sparse retrieval via `rank-bm25`. |
+| `bm25` | None | BM25 sparse retrieval, kept in memory. |
 | `hybrid` | Depends on sub-backends | Reciprocal Rank Fusion combining multiple backends. |
 
 Settings → Embeddings and Settings → Memory in the app change `embedding_model` and the
@@ -838,7 +850,7 @@ Controls the security scanning pipeline for input/output content.
 ```toml
 [security]
 enabled = true
-mode = "warn"
+mode = "redact"
 scan_input = true
 scan_output = true
 secret_scanner = true
@@ -852,7 +864,7 @@ trusted_read_tools = []
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `enabled` | bool | `true` | Whether to enable security guardrails. |
-| `mode` | string | `"warn"` | Action on findings: `"warn"` (log only), `"redact"` (replace sensitive content), or `"block"` (raise error). |
+| `mode` | string | `"redact"` | Action on findings: `"warn"` (log only), `"redact"` (replace sensitive content), or `"block"` (raise error). |
 | `scan_input` | bool | `true` | Whether to scan user input messages. |
 | `scan_output` | bool | `true` | Whether to scan model output. |
 | `secret_scanner` | bool | `true` | Enable secret detection (API keys, tokens, passwords). |
@@ -863,9 +875,10 @@ trusted_read_tools = []
 | `trusted_read_tools` | list of strings | `[]` | MCP tools you trust to only read, as `"mcp:<server>/<tool>"`: a managed server's ID, or `config:<name>` for a `[tools.mcp] servers` entry. They run without asking. Every other MCP tool counts as a write and asks first; a server's own read-only annotation is not trusted. |
 
 !!! tip "Choosing a security mode"
-    Use `"warn"` during development to see what would be flagged without disrupting output.
-    Use `"redact"` in production to automatically sanitize sensitive content.
-    Use `"block"` for strict environments where any sensitive data should halt generation.
+    The default, `"redact"`, replaces sensitive content before a model sees it.
+    Use `"warn"` during development to see what would be flagged without changing any text.
+    Use `"block"` for strict environments where any sensitive data should halt generation; the
+    API server then answers `400`.
 
 ---
 
@@ -1133,8 +1146,7 @@ min_samples = 10
 policy = "sft"
 
 [learning.agent]
-policy = "agent_advisor"
-advisor_confidence_threshold = 0.8
+policy = "dspy"
 
 [learning.metrics]
 accuracy_weight = 0.6
@@ -1218,9 +1230,11 @@ ALP respects the following environment variables:
 | `GOOGLE_API_KEY` | API key for Google Gemini inference. Required for the `google` engine. |
 | `MINIMAX_API_KEY` | API key for MiniMax cloud inference. Required for the `cloud` engine with MiniMax models (MiniMax-M4, MiniMax-M3.1-Flash, MiniMax-M3). |
 | `DEEPSEEK_API_KEY` | API key for DeepSeek cloud inference. Required for the `cloud` engine with DeepSeek models (`deepseek-flash`, `deepseek-v4-pro`). |
-| `OPENROUTER_API_KEY` | API key for OpenRouter. Required for the `cloud` engine with `openrouter/`-prefixed models (e.g. `openrouter/anthropic/claude-sonnet-5.5`). |
+| `OPENROUTER_API_KEY` | API key for OpenRouter. Required for the `cloud` engine with `openrouter/`-prefixed models (e.g. `openrouter/anthropic/claude-sonnet-5.6`). |
 | `ATLASCLOUD_API_KEY` | API key for [Atlas Cloud](https://www.atlascloud.ai) inference. Required for the `cloud` engine with `atlascloud/`-prefixed models (e.g. `atlascloud/openai/gpt-5.4-mini`, `atlascloud/deepseek-ai/deepseek-v4-pro`). Atlas Cloud is an OpenAI-compatible aggregator — `GET https://api.atlascloud.ai/v1/models` lists every routable ID. |
 | `TAVILY_API_KEY` | API key for the Tavily web search engine. Optional — when set, `auto` engine selection prefers Tavily. |
+| `NIM_API_KEY` | API key for NVIDIA's hosted NIM (`nim` engine). Without it ALP sends NVIDIA nothing. |
+| `NIM_HOST` | Address of your own NIM, which needs no key. Default: NVIDIA's hosted NIM. |
 | `YOUDOTCOM_API_KEY` | API key for the You.com web search engine. Optional — raises the keyless free-tier limits and enables You.com Contents extraction for URL queries. |
 | `SERPLY_API_KEY` | API key for the Serply web search engine, which proxies Google. Optional. When set and no other search key is, `auto` engine selection prefers Serply over the keyless tier. Keys: [serply.io](https://serply.io). |
 | `SERPLY_PROXY_LOCATION` | Two-letter country code asking Serply for that country's Google result set, for example `DE`. Optional. Unset means the API answers from its own default region. See [serply.io/docs](https://serply.io/docs). |
@@ -1265,48 +1279,30 @@ LLM-guided spec search uses a frontier model to automatically improve your local
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `enabled` | bool | `true` | Gate the entire spec-search subsystem |
-| `autonomy_mode` | string | `"tiered"` | `auto`, `tiered`, or `manual` |
+| `enabled` | bool | `false` | Whether spec search is on |
 | `teacher_model` | string | `"claude-opus-4-6"` | Frontier model for diagnosis and planning |
+| `teacher_engine` | string | `"cloud"` | Engine that runs the teacher model |
+| `autonomy_mode` | string | `"tiered"` | `auto`, `tiered`, or `manual` |
+| `min_traces` | int | `20` | Minimum traces before a session starts |
 | `max_tokens_per_session` | int | `1000000` | Teacher tokens (prompt + completion) per session |
-| `max_total_tokens` | int | `10000000` | Teacher tokens across all sessions |
 | `max_tool_calls_per_diagnosis` | int | `30` | Max teacher tool calls in diagnosis phase |
-
-### `[learning.spec_search.triggers]`
-
-| Key | Type | Default | Description |
-|-----|------|---------|-------------|
-| `scheduled_enabled` | bool | `true` | Enable daily scheduled sessions |
-| `scheduled_cron` | string | `"0 3 * * *"` | Cron expression for scheduled trigger |
-| `scheduled_min_new_traces` | int | `20` | Minimum new traces to trigger |
-| `cluster_enabled` | bool | `true` | Enable failure cluster trigger |
-| `cluster_check_interval_minutes` | int | `60` | How often to check for clusters |
-| `cluster_min_size` | int | `5` | Minimum traces in a cluster |
-| `cluster_failure_threshold` | float | `0.3` | Feedback <= this counts as failure |
-
-### `[learning.spec_search.gate]`
-
-| Key | Type | Default | Description |
-|-----|------|---------|-------------|
-| `min_improvement` | float | `0.0` | Minimum overall score improvement to accept |
-| `max_regression` | float | `0.05` | Maximum per-cluster score drop before rejecting |
+| `stagnation_k` | int | `5` | Stop after this many sessions in a row without progress |
+| `stagnation_eps` | float | `0.001` | A gate-score change below this is no progress |
+| `max_total_tokens` | int | `10000000` | Teacher tokens across all sessions |
+| `min_improvement` | float | `0.0` | Minimum overall score improvement to accept an edit |
+| `max_regression` | float | `0.01` | Maximum per-cluster score drop before an edit is rejected |
 | `benchmark_subsample_size` | int | `50` | Tasks per gate run |
-| `full_benchmark` | bool | `false` | Disable subsampling (slower, more accurate) |
+| `benchmark_version` | string | `"personal_v1"` | Benchmark the gate scores against |
 
-### `[learning.spec_search.benchmark]`
+The risk tier of an edit is fixed per operation and has no setting.
+
+### `[learning.spec_search.composite_reward]`
+
+Reward weights for the training that an edit to the Intelligence primitive triggers.
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `synthesis_feedback_threshold` | float | `0.7` | Min feedback for benchmark traces |
-| `max_benchmark_size` | int | `200` | Max tasks in the benchmark |
-| `auto_refresh` | bool | `true` | Auto-mine new high-feedback traces |
-
-### `[learning.spec_search.tier_overrides]`
-
-Override the default risk tier for any operation. Keys are operation names, values are tier strings (`auto`, `review`, `manual`).
-
-```toml
-[learning.spec_search.tier_overrides]
-# patch_system_prompt = "auto"     # promote to auto after trust
-# replace_system_prompt = "auto"
-```
+| `alpha` | float | `0.5` | Weight for accuracy |
+| `beta` | float | `0.1` | Penalty for energy |
+| `gamma` | float | `0.1` | Penalty for latency |
+| `delta` | float | `0.3` | Penalty for tokens |

@@ -81,13 +81,21 @@ The primary endpoint for generating chat completions. Accepts the same request f
 | `max_tokens`  | `integer`         | `1024`  | Maximum number of tokens to generate.                        |
 | `stream`      | `boolean`         | `false` | Whether to stream the response via SSE.                      |
 | `tools`       | `array` or `null` | `null`  | Tool definitions in OpenAI function-calling format.          |
+| `top_p`, `top_k`, `min_p`, `repetition_penalty`, `frequency_penalty`, `presence_penalty` | `number` or `null` | `null` | Sampling options. |
+| `stop`        | `string`, `array` or `null` | `null` | Strings that end the answer.                        |
+
+A sampling option or `stop` that the request leaves out takes its value from
+[`[intelligence]`](../getting-started/configuration.md), and then from the model's own
+default. Each provider gets the options it supports, and `temperature` only for models that
+accept one: Claude and OpenAI's o1 and o3 models do not. The sampling options do not apply to
+answers from an agent.
 
 Each message object:
 
 | Field          | Type              | Description                                           |
 |----------------|-------------------|-------------------------------------------------------|
 | `role`         | `string`          | One of `system`, `user`, `assistant`, or `tool`.      |
-| `content`      | `string`          | The message content.                                  |
+| `content`      | `string` or `null`| The message content. `null` only in an assistant message, as OpenAI clients send it with `tool_calls`. |
 | `name`         | `string` or `null`| Optional name for the message author.                 |
 | `tool_calls`   | `array` or `null` | Tool calls made by the assistant (in assistant messages). |
 | `tool_call_id` | `string` or `null`| ID of the tool call this message responds to (in tool messages). |
@@ -118,6 +126,19 @@ Each message object:
   }
 }
 ```
+
+`finish_reason` says why the answer ended, in streamed answers too:
+
+| Value            | Meaning                                                                  |
+|------------------|--------------------------------------------------------------------------|
+| `stop`           | The answer is complete, or it failed and `content` holds what there is.  |
+| `length`         | The answer reached `max_tokens` or the model's limit and is cut off.     |
+| `tool_calls`     | The model asks the client to run tools.                                  |
+| `content_filter` | The provider withheld the answer or part of it.                          |
+
+With `[security] mode = "block"`, a message that contains a secret or personal data answers
+`400` with the reason in `detail`, and no model receives it
+([Security](../user-guide/security.md#the-api-server)).
 
 When an agent is configured on the server, non-streaming requests are routed through the agent, which can perform multi-turn reasoning with tool calls before returning a final response. When no agent is configured, requests go directly to the inference engine.
 
@@ -208,7 +229,7 @@ with a key in Settings → Models → Cloud Providers, and the desktop overlay u
       "name": "Anthropic",
       "key_configured": true,
       "source": "live",
-      "models": ["claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5", "claude-fable-5-2"]
+      "models": ["claude-sonnet-5-6", "claude-opus-5-6", "claude-haiku-5-5", "claude-fable-5-2"]
     },
     {
       "id": "deepseek",
@@ -255,13 +276,14 @@ The server finds the engine that serves the model, the same way a chat request d
   cloud provider, has nothing to load. The response is `{"status": "skipped", "model": "..."}`,
   and the server makes no network call.
 
-Errors: `400` without a `model`, `502` when Ollama is unreachable, `504` when loading takes
+Errors: `400` without a `model`, `422` for a body that is not such a JSON object, `502` when Ollama is unreachable, `504` when loading takes
 longer than 120 seconds, and Ollama's own status (such as `404` for a model it doesn't have)
 with its message in `detail`.
 
 ### `GET /health`
 
-Health check endpoint that verifies the inference engine is responsive.
+Health check endpoint that verifies the inference engine is responsive. The answer is reused
+for 2 seconds, so frequent probes don't each contact the engine.
 
 #### Response (Healthy)
 
@@ -278,6 +300,12 @@ HTTP 503:
 ```json
 {"detail": "Engine unhealthy"}
 ```
+
+### `GET /v1/sessions`
+
+Lists the active chat sessions, newest activity first, at most `?limit=` of them (20 by
+default). `GET /v1/sessions/{id}` returns one session with its `messages`, or `404`. Both read
+the database in `[sessions] db_path`.
 
 ### `GET /v1/usage`
 
@@ -357,17 +385,19 @@ Changes that alter what an agent can run need an operator session in the `X-ALP-
 header besides the API key (see [`/v1/operator/session`](#v1operatorsession-and-v1approvals)):
 adding, editing, activating or deactivating, updating and deleting a catalog server, and
 granting, changing or revoking an agent's servers. An edit reaches every agent the server is
-granted to, so a `PUT` that rewrites the command or URL is as strong as a new grant. Without
+granted to, so a `PUT` that rewrites the command or URL is as strong as a new grant. Two
+connection tests need it too: a draft `stdio` server, because the test runs its command, and a
+draft that names a saved server, because the test may use its saved secrets. Without
 a session these answer `401`, and on a server that offers no operator sessions `403`;
-nothing is changed. Reads, connection tests, refreshes and the update check need only the
-API key: they save no settings.
+nothing is changed. Reads, other connection tests, refreshes and the update check need only
+the API key: they save no settings.
 
 | Request | What it does | Needs an operator session |
 |---|---|---|
 | `GET /v1/mcp/policy` | The management mode (`local`, `restricted` or `off`), whether stdio servers are allowed, `allowed_hosts` and the supported auth methods. | No |
 | `GET /v1/mcp/servers` | Managed servers, then the read-only servers from `config.toml`, each with transport, `active`, health (`status`) and the agents using it. | No |
 | `POST /v1/mcp/servers` | Creates a server. Body: `{"transport": "stdio", "name", "command", "args", "cwd", "env": [{"name", "value"}]}` or `{"transport": "streamable_http", "name", "url", "auth": "none" \| "bearer", "token": {"action": "replace", "value"}}`, plus optional `include_tools`, `exclude_tools` and `active`. `201`; `409 name_taken`; `403` when the policy forbids it; `422` names the `field`. | Yes |
-| `POST /v1/mcp/servers/test` | Tests unsaved values (`{"server": {...}, "server_id"?}`): `server/discover` and tool list, no tool call, nothing saved. | No |
+| `POST /v1/mcp/servers/test` | Tests unsaved values (`{"server": {...}, "server_id"?}`): `server/discover` and tool list, no tool call, nothing saved. | For a `stdio` draft and with a `server_id` |
 | `PUT /v1/mcp/servers/{id}` | Replaces a server's settings (`{"server": {...}, "expected_revision"?}`). A token uses `keep`, `replace` or `clear`; an `env` entry without `value` keeps the saved value, and so does a URL query value sent back as `***`. `409 revision_conflict` when it changed meanwhile. | Yes |
 | `PATCH /v1/mcp/servers/{id}` | Renames, activates or deactivates (`{"name"?, "active"?}`). | Yes |
 | `DELETE /v1/mcp/servers/{id}` | Deletes the server, every agent's grant of it and every skill slot bound to it; each affected agent gets a new revision. Returns the `detached_agents`. | Yes |
@@ -411,8 +441,8 @@ messages, tasks, pause, resume and recover need only the API key.
 | `POST /v1/managed-agents/{id}/grants` | Grants, updates or revokes several things at once: `{"grants": {...}, "expected_revision"?, "dry_run"?}`. Returns the `agent`, its `grants` and the `plan`. | Yes, except a `dry_run` |
 | `DELETE /v1/managed-agents/{id}` | Archives the agent (`?expected_revision=&dry_run=`): its schedule stops and its grants stop giving access. An archived agent can't be changed. | Yes, except a `dry_run` |
 | `GET /v1/managed-agents/access/ungranted` | The live agents with no grant at all. | No |
-| `GET /v1/managed-agents/{id}/channels` | The agent's messaging channel bindings. | No |
-| `POST /v1/managed-agents/{id}/channels` | Connects a messaging channel (Slack, iMessage, SendBlue and so on) to the agent: `{"channel_type", "config"?, "routing_mode"?}`. Messages on that channel reach the agent, and its replies go out there. | Yes |
+| `GET /v1/managed-agents/{id}/channels` | The agent's messaging channel bindings. Secrets are left out of `config`; `secrets_set` names the saved ones. | No |
+| `POST /v1/managed-agents/{id}/channels` | Connects a messaging channel (Slack, iMessage, SendBlue and so on) to the agent: `{"channel_type", "config"?, "routing_mode"?}`. Messages on that channel reach the agent, and its replies go out there. For SendBlue, leaving out `api_secret_key` connects the saved binding again. | Yes |
 | `DELETE /v1/managed-agents/{id}/channels/{binding_id}` | Disconnects the channel. | Yes |
 
 `grants` holds up to four lists, each entry with an `id`:
@@ -560,7 +590,10 @@ Show connection status for all configured channels.
 
 ### WebSocket endpoints
 
-- `WS /v1/chat/stream` streams interactive chat messages.
+- `WS /v1/chat/stream` streams interactive chat messages. Send
+  `{"message": "...", "model"?: "..."}` as JSON text; the server answers with `chunk` frames,
+  then a `done` frame with the whole text. A request it can't use gets an `error` frame and
+  the socket stays open.
 - `WS /v1/agents/events` streams agent lifecycle events and accepts an optional
   `agent_id` query parameter as a filter.
 
@@ -641,7 +674,7 @@ The stream follows this sequence:
 
 1. **Role chunk** -- first chunk contains `"delta": {"role": "assistant"}` with no content.
 2. **Content chunks** -- subsequent chunks each contain a `"delta": {"content": "..."}` with one or more tokens.
-3. **Finish chunk** -- a chunk with an empty `delta` and `"finish_reason": "stop"`.
+3. **Finish chunk** -- a chunk with an empty `delta` and the `finish_reason`, such as `"stop"` or `"length"`.
 4. **Done signal** -- the literal string `data: [DONE]` indicates the stream is complete.
 
 Response headers include `Cache-Control: no-cache` and `Connection: keep-alive` for proper SSE behavior.

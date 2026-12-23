@@ -67,6 +67,17 @@ class FileReadTool(BaseTool):
                 content="No path provided.",
                 success=False,
             )
+        # Models often send a number as text.
+        max_lines = params.get("max_lines")
+        if max_lines is not None:
+            try:
+                max_lines = int(max_lines)
+            except (TypeError, ValueError, OverflowError):
+                return ToolResult(
+                    tool_name="file_read",
+                    content=f"max_lines must be an integer, got {max_lines!r}.",
+                    success=False,
+                )
         path = Path(file_path)
         if not path.is_absolute() and self._allowed_dirs:
             # A relative name means "inside the sandbox", not the process cwd.
@@ -129,7 +140,6 @@ class FileReadTool(BaseTool):
                 content=f"Read error: {exc}",
                 success=False,
             )
-        max_lines = params.get("max_lines")
         if max_lines is not None and max_lines > 0:
             lines = text.splitlines(keepends=True)
             text = "".join(lines[:max_lines])

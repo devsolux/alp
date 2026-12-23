@@ -1,9 +1,11 @@
-"""Delete what a disconnected connector indexed.
+"""Delete what a disconnected or repointed connector indexed.
 
 ``POST /v1/connectors/{id}/disconnect`` and ``alp connect --disconnect`` both
 call :func:`purge_connector_data` after the connector's own ``disconnect()``
 has deleted its credentials, so the two remove the same things: the chunks the
-connector wrote to the KnowledgeStore and its sync checkpoint.
+connector wrote to the KnowledgeStore and its sync checkpoint. Connecting a
+folder or mailbox connector to another folder or mailbox calls it too, before
+the new source is synced.
 """
 
 from __future__ import annotations
@@ -73,7 +75,8 @@ def purge_connector_data(
 ) -> set[str]:
     """Delete *connector_id*'s sync checkpoint and the chunks it indexed.
 
-    Call it after ``connector.disconnect()``. Sources that another connected
+    Call it after ``connector.disconnect()``, or once the connector reads
+    another folder or mailbox. Sources that another connected
     connector also writes are kept (:func:`sources_to_purge`). When deleting the
     chunks fails, the checkpoint is put back and the error is raised, so the
     next sync does not skip what is still indexed and a later disconnect can

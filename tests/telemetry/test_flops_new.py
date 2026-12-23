@@ -93,6 +93,12 @@ class TestComputeMfu:
         mfu = compute_mfu(100e12, 1.0, "NVIDIA H100 80GB")
         assert mfu > 0.0
 
+    @pytest.mark.parametrize("name", GPU_PEAK_TFLOPS_BF16)
+    def test_full_device_name_finds_its_own_gpu(self, name):
+        # "NVIDIA L40S" found the L4 entry, because "L4" is part of its name.
+        expected = compute_mfu(1e12, 1.0, name)
+        assert compute_mfu(1e12, 1.0, f"NVIDIA {name} 48GB") == expected
+
     def test_tables_nonempty(self):
         assert len(GPU_PEAK_TFLOPS_BF16) > 0
         assert len(MODEL_PARAMS_B) > 0

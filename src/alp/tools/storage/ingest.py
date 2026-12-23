@@ -70,6 +70,36 @@ _CODE_EXTS = frozenset(
     }
 )
 
+_BINARY_EXTS = frozenset(
+    {
+        ".png",
+        ".jpg",
+        ".jpeg",
+        ".gif",
+        ".bmp",
+        ".ico",
+        ".mp3",
+        ".mp4",
+        ".wav",
+        ".avi",
+        ".mov",
+        ".zip",
+        ".tar",
+        ".gz",
+        ".bz2",
+        ".7z",
+        ".exe",
+        ".dll",
+        ".so",
+        ".dylib",
+        ".o",
+        ".pyc",
+        ".pyo",
+        ".class",
+        ".wasm",
+    }
+)
+
 
 @dataclass(slots=True)
 class DocumentMeta:
@@ -203,6 +233,17 @@ def _looks_binary(path: Path) -> bool:
         return True
 
 
+def _is_binary(path: Path) -> bool:
+    """Return True for a file without a reader that would index as garbage.
+
+    The contents are checked too, for files the extension list does not know
+    about (.xlsx, .pptx, .doc, databases, fonts).
+    """
+    if path.suffix.lower() in _BINARY_EXTS:
+        return True
+    return detect_file_type(path) not in {"pdf", "docx"} and _looks_binary(path)
+
+
 def _read_pdf(path: Path) -> str:
     """Extract text from a PDF via pdfplumber."""
     import pdfplumber
@@ -234,7 +275,7 @@ def ingest_path(
 ) -> list[Chunk]:
     """Ingest a file or directory into chunks.
 
-    If *path* is a file, reads and chunks it.
+    If *path* is a file, reads and chunks it. A binary file has no chunks.
     If *path* is a directory, recursively walks it (skipping hidden and
     common non-content directories) and chunks each file.
     """
@@ -242,6 +283,8 @@ def ingest_path(
         raise FileNotFoundError(f"Path not found: {path}")
 
     if path.is_file():
+        if _is_binary(path):
+            return []
         text, _meta = read_document(path)
         return chunk_text(text, source=str(path), config=config)
 
@@ -272,41 +315,7 @@ def ingest_path(
         if is_sensitive_file(child):
             continue
 
-        # Skip binary-looking files
-        if child.suffix.lower() in {
-            ".png",
-            ".jpg",
-            ".jpeg",
-            ".gif",
-            ".bmp",
-            ".ico",
-            ".mp3",
-            ".mp4",
-            ".wav",
-            ".avi",
-            ".mov",
-            ".zip",
-            ".tar",
-            ".gz",
-            ".bz2",
-            ".7z",
-            ".exe",
-            ".dll",
-            ".so",
-            ".dylib",
-            ".o",
-            ".pyc",
-            ".pyo",
-            ".class",
-            ".wasm",
-        }:
-            continue
-
-        # ...and binary files the extension list does not know about
-        # (.xlsx, .pptx, .doc, databases, fonts): formats with a reader
-        # are handled by read_document, anything else would be indexed as
-        # garbage.
-        if detect_file_type(child) not in {"pdf", "docx"} and _looks_binary(child):
+        if _is_binary(child):
             continue
 
         try:

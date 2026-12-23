@@ -11,7 +11,7 @@ max_turns = 25
 temperature = 0.3
 memory_extraction = "structured_json"
 observation_compression = "summarize"
-retrieval_strategy = "sqlite"
+retrieval_strategy = "hybrid_with_self_eval"
 task_decomposition = "phased"
 system_prompt_template = """You are a Research Monitor agent. Your job is to systematically search for new papers, articles, and developments on your assigned topics, store important findings in memory, and produce concise summaries.
 

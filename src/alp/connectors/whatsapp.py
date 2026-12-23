@@ -31,6 +31,7 @@ reading the export's times as this computer's local time.
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import re
 from collections.abc import Iterator, Mapping
@@ -236,6 +237,15 @@ def _parse_messages(raw: str) -> list[_Message]:
     return messages
 
 
+def _read_exports(cursor: str | None) -> dict[str, Any]:
+    """The exports *cursor* lists as read: file name to ``[size, mtime_ns]``."""
+    try:
+        data = json.loads(cursor) if cursor else {}
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
 def _message_json(message: _Message) -> dict[str, str]:
     """A message for a tool result, with the time the export shows."""
     return {
@@ -335,18 +345,22 @@ class WhatsAppConnector(BaseConnector):
         self,
         *,
         since: datetime | None = None,
-        cursor: str | None = None,  # noqa: ARG002
+        cursor: str | None = None,
     ) -> Iterator[Document]:
         """Parse WhatsApp export files and yield one Document per chat file.
 
         Parameters
         ----------
         since:
-            If provided, skip files (chats) whose most recent message is
-            before this datetime.  A file is included if *any* of its
-            messages are on or after *since*.
+            If provided without a *cursor*, skip files (chats) whose most
+            recent message is before this datetime.  A file is included if
+            *any* of its messages are on or after *since*.
         cursor:
-            Not used (included for API compatibility).
+            The exports an earlier sync read, as :meth:`sync_status` reports
+            them.  Every export that is new or changed since then is read,
+            however old its messages are: a chat can be exported, or copied
+            here with its old file date, long after its last message.
+            Unchanged exports are not opened.
 
         Yields
         ------
@@ -355,6 +369,8 @@ class WhatsAppConnector(BaseConnector):
             full parsed text of the chat with timestamp and sender prefixes.
             Participants are extracted from the set of senders found.
         """
+        read = _read_exports(cursor)
+        self._last_cursor = json.dumps(read)
         if self._export_path is None or not self._export_path.is_dir():
             return
 
@@ -363,13 +379,23 @@ class WhatsAppConnector(BaseConnector):
         synced = 0
 
         # A naive ``since`` (the digest's) is local time, like the exports.
-        since_utc = to_utc(since) if since is not None else None
+        since_utc = to_utc(since) if since is not None and cursor is None else None
 
         for txt_file in txt_files:
+            try:
+                stat = txt_file.stat()
+            except OSError:
+                logger.warning("Could not read WhatsApp export file: %s", txt_file)
+                continue
+            version = [stat.st_size, stat.st_mtime_ns]
+            if read.get(txt_file.name) == version:
+                continue
             doc = self._parse_export_file(txt_file, since=since_utc)
             if doc is not None:
                 synced += 1
                 yield doc
+                read[txt_file.name] = version
+                self._last_cursor = json.dumps(read)
 
         self._items_synced = synced
         self._last_sync = datetime.now(tz=UTC)
@@ -381,6 +407,7 @@ class WhatsAppConnector(BaseConnector):
             items_synced=self._items_synced,
             items_total=self._items_total,
             last_sync=self._last_sync,
+            cursor=self._last_cursor,
         )
 
     # ------------------------------------------------------------------

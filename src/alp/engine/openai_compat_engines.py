@@ -18,12 +18,18 @@ _ENGINES = {
     "lemonade": ("LemonadeEngine", "http://localhost:13305", "/v1"),
 }
 
+# These servers take llama.cpp's name for the repetition penalty.
+_REPEAT_PENALTY_ENGINES = frozenset({"llamacpp", "lmstudio", "lemonade"})
+
 for _key, (_cls_name, _default_host, _api_prefix) in _ENGINES.items():
-    _cls = type(
-        _cls_name,
-        (_OpenAICompatibleEngine,),
-        {"engine_id": _key, "_default_host": _default_host, "_api_prefix": _api_prefix},
-    )
+    _attributes = {
+        "engine_id": _key,
+        "_default_host": _default_host,
+        "_api_prefix": _api_prefix,
+    }
+    if _key in _REPEAT_PENALTY_ENGINES:
+        _attributes["_repetition_penalty_key"] = "repeat_penalty"
+    _cls = type(_cls_name, (_OpenAICompatibleEngine,), _attributes)
     EngineRegistry.register(_key)(_cls)
     globals()[_cls_name] = _cls
 

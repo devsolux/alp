@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 import textwrap
 import time
@@ -570,6 +571,104 @@ class TestStdioTransport:
         assert proc.poll() is None  # still running
         transport.close()
         assert transport._process is None
+
+    def test_deadline_covers_a_write_the_server_does_not_read(self, tmp_path):
+        """Regression: a full pipe blocked the request, and then close()."""
+        script = tmp_path / "deaf_server.py"
+        script.write_text("import time; time.sleep(15)")
+        transport = StdioTransport([sys.executable, str(script)])
+        proc = transport._process
+        assert proc is not None
+        started = time.monotonic()
+        with pytest.raises(RuntimeError, match="Timed out waiting"):
+            transport.send(_req("x", {"text": "x" * 1_000_000}), timeout=0.25)
+        assert time.monotonic() - started < 3
+        started = time.monotonic()
+        transport.close()
+        assert time.monotonic() - started < 5
+        assert proc.poll() is not None
+        assert proc.stdin is not None and proc.stdin.closed
+
+    def test_a_request_that_timed_out_before_its_turn_is_never_sent(self, tmp_path):
+        go = tmp_path / "go"
+        script = tmp_path / "late_server.py"
+        script.write_text(
+            textwrap.dedent(f"""\
+            import json, os, sys, time
+            end = time.monotonic() + 10
+            while not os.path.exists({str(go)!r}) and time.monotonic() < end:
+                time.sleep(0.02)
+            seen = []
+            for line in sys.stdin:
+                message = json.loads(line)
+                seen.append([message.get("id"), message["method"]])
+                if message.get("id") == 3:
+                    reply = {{"jsonrpc": "2.0", "id": 3, "result": seen}}
+                    print(json.dumps(reply), flush=True)
+        """)
+        )
+        transport = StdioTransport([sys.executable, str(script)])
+        try:
+            for request in (
+                _req("tools/call", {"text": "x" * 1_000_000}, id=1),
+                _req("tools/call", id=2),
+            ):
+                with pytest.raises(RuntimeError, match="Timed out waiting"):
+                    transport.send(request, timeout=0.25)
+            go.touch()
+            response = transport.send(_req("tools/call", id=3), timeout=10)
+        finally:
+            transport.close()
+        # The first request was already being written, so it is cancelled.
+        assert response.result == [
+            [1, "tools/call"],
+            [None, "notifications/cancelled"],
+            [3, "tools/call"],
+        ]
+
+    def test_a_server_that_closed_its_input_fails_the_request_at_once(self, tmp_path):
+        script = tmp_path / "closed_input.py"
+        script.write_text(
+            "import os, time; os.close(0); print('{}', flush=True); time.sleep(15)"
+        )
+        transport = StdioTransport([sys.executable, str(script)])
+        try:
+            transport._stdout_queue.get(timeout=10)  # the server's input is closed
+            started = time.monotonic()
+            with pytest.raises(RuntimeError, match="stopped responding"):
+                transport.send(_req("x"), timeout=10)
+            assert time.monotonic() - started < 5
+        finally:
+            transport.close()
+
+    def test_close_kills_only_a_process_that_ignores_terminate(
+        self, tmp_path, monkeypatch
+    ):
+        script = tmp_path / "sleep_server.py"
+        script.write_text("import time; time.sleep(300)")
+        transport = StdioTransport([sys.executable, str(script)])
+        proc = transport._process
+        assert proc is not None
+        calls: list[str] = []
+        kill, wait = proc.kill, proc.wait
+
+        def fake_wait(timeout=None):
+            assert timeout is not None
+            calls.append("wait")
+            if "kill" not in calls:
+                raise subprocess.TimeoutExpired("server", timeout)
+            return wait(timeout)
+
+        def fake_kill():
+            calls.append("kill")
+            kill()
+
+        monkeypatch.setattr(proc, "terminate", lambda: calls.append("terminate"))
+        monkeypatch.setattr(proc, "wait", fake_wait)
+        monkeypatch.setattr(proc, "kill", fake_kill)
+        transport.close()
+        assert calls == ["terminate", "wait", "kill", "wait"]
+        assert proc.returncode is not None
 
     def test_close_idempotent(self, tmp_path):
         script = tmp_path / "sleep_server.py"

@@ -10,8 +10,8 @@ arguments_template = '{"path": "{project_path}/pyproject.toml"}'
 output_key = "project_config"
 
 [[skill.steps]]
-tool_name = "think"
-arguments_template = '{"thought": "Extract all dependencies and their version constraints from the project config: {project_config}"}'
+tool_name = "llm"
+arguments_template = '{"prompt": "List the packages this Python project depends on: names only, separated by spaces, with no other text. Project config: {project_config}"}'
 output_key = "dependencies"
 
 [[skill.steps]]

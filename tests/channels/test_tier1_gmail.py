@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import os
+import sys
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -250,5 +251,79 @@ class TestInbound:
         assert cm.sender == "Friend@Example.com"
         assert cm.message_id == "t1"
         assert cm.metadata == {"gmail_message_id": "m1"}
+        # Nobody answered it, so it stays unread in the owner's mailbox.
+        ch._service.users.return_value.messages.return_value.modify.assert_not_called()
+
+    def test_only_an_answered_message_is_marked_as_read(self):
+        """Regression: every unread message in the mailbox was marked as read."""
+        ch = GmailChannel()
+        ch._service = self._service(
+            {
+                "m1": self._message("stranger@evil.example", "hi", "t1", ["UNREAD"]),
+                "m2": self._message("friend@example.com", "hi", "t2", ["UNREAD"]),
+            }
+        )
+        received = []
+
+        def handler(cm) -> None:
+            received.append(cm.sender)
+            if cm.sender == "friend@example.com":
+                ch.send(cm.conversation_id, "answer", conversation_id=cm.message_id)
+
+        ch.on_message(handler)
+        polls = iter([False, True])
+        ch._stop_event.wait = lambda *_: next(polls) and ch._stop_event.set()  # type: ignore[method-assign]
+        ch._poll_loop()
+
+        # Two polls: the message left unread is not handled a second time.
+        assert received == ["stranger@evil.example", "friend@example.com"]
         modify = ch._service.users.return_value.messages.return_value.modify
-        assert [c.kwargs["id"] for c in modify.call_args_list] == ["m1", "m2"]
+        assert {c.kwargs["id"] for c in modify.call_args_list} == {"m2"}
+
+
+class TestSavedToken:
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX permissions")
+    @pytest.mark.parametrize("existing_mode", [None, 0o644])
+    def test_the_token_is_readable_by_its_owner_only(self, tmp_path, existing_mode):
+        """Regression: the refresh token was saved world-readable."""
+        from alp.channels.gmail import _save_token
+
+        tmp_path.chmod(0o755)
+        path = tmp_path / "token.json"
+        if existing_mode is not None:
+            path.write_text("a much longer old token")
+            path.chmod(existing_mode)
+
+        _save_token(str(path), '{"refresh_token": "r"}')
+
+        assert path.read_text() == '{"refresh_token": "r"}'
+        assert path.stat().st_mode & 0o777 == 0o600
+        # The user's own directory is left as it is.
+        assert tmp_path.stat().st_mode & 0o777 == 0o755
+
+    def test_signing_in_saves_the_token(self, tmp_path):
+        credentials = tmp_path / "credentials.json"
+        credentials.write_text("{}")
+        token = tmp_path / "token.json"
+        flow = MagicMock()
+        installed = flow.InstalledAppFlow.from_client_secrets_file.return_value
+        installed.run_local_server.return_value.to_json.return_value = '{"t": 1}'
+        ch = GmailChannel(str(credentials), token_path=str(token))
+        ch._poll_loop = lambda: None  # type: ignore[method-assign]
+        with patch.dict(
+            sys.modules,
+            {
+                "google": MagicMock(),
+                "google.oauth2": MagicMock(),
+                "google.oauth2.credentials": MagicMock(),
+                "google_auth_oauthlib": MagicMock(),
+                "google_auth_oauthlib.flow": flow,
+                "googleapiclient": MagicMock(),
+                "googleapiclient.discovery": MagicMock(),
+            },
+        ):
+            ch.connect()
+        ch.disconnect()
+        assert token.read_text() == '{"t": 1}'
+        if os.name != "nt":
+            assert token.stat().st_mode & 0o777 == 0o600

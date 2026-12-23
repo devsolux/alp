@@ -1,8 +1,11 @@
-"""Image generation tool — generate images via OpenAI DALL-E."""
+"""Image generation tool — generate images via OpenAI GPT Image."""
 
 from __future__ import annotations
 
+import base64
 import os
+import tempfile
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -11,20 +14,22 @@ from alp.core.types import ToolResult
 from alp.tools._paths import resolve_allowed_dirs, write_path_error
 from alp.tools._stubs import BaseTool, ToolSpec
 
-_VALID_SIZES = {"256x256", "512x512", "1024x1024"}
+_MODEL = "gpt-image-2.6-flare"
+_VALID_SIZES = {"1024x1024", "1536x1024", "1024x1536"}
+
+# Seconds to wait for the image; a detailed prompt can take minutes.
+_TIMEOUT = 300.0
 
 
 @ToolRegistry.register("image_generate")
 class ImageGenerateTool(BaseTool):
-    """Generate images from text descriptions via OpenAI DALL-E."""
+    """Generate images from text descriptions via OpenAI GPT Image."""
 
     tool_id = "image_generate"
     is_local = False
 
     def __init__(self, allowed_dirs: list[str] | None = None) -> None:
-        # ``output_path`` follows the same write policy as ``file_write``.
-        # The allow-list is read when a save is asked for, so generating an
-        # image without saving it needs no config.
+        # The image file follows the same write policy as ``file_write``.
         self._allowed_dirs_param = allowed_dirs
 
     @property
@@ -32,7 +37,8 @@ class ImageGenerateTool(BaseTool):
         return ToolSpec(
             name="image_generate",
             description=(
-                "Generate an image from a text description. Returns the image URL."
+                "Generate an image from a text description. Saves it as a PNG"
+                " file and returns the file path."
             ),
             parameters={
                 "type": "object",
@@ -44,13 +50,15 @@ class ImageGenerateTool(BaseTool):
                     "size": {
                         "type": "string",
                         "description": (
-                            "Image size: '256x256', '512x512', or '1024x1024'."
-                            " Default '1024x1024'."
+                            "Image size: '1024x1024', '1536x1024' (landscape)"
+                            " or '1024x1536' (portrait). Default '1024x1024'."
                         ),
                     },
                     "output_path": {
                         "type": "string",
-                        "description": "Optional file path to save the image to.",
+                        "description": (
+                            "File path to save the image to. Default: a new file."
+                        ),
                     },
                     "provider": {
                         "type": "string",
@@ -60,6 +68,9 @@ class ImageGenerateTool(BaseTool):
                 "required": ["prompt"],
             },
             category="media",
+            # Longer than the request may take, so that its own timeout comes
+            # first.
+            timeout_seconds=_TIMEOUT + 10.0,
             required_capabilities=["network:fetch"],
         )
 
@@ -84,19 +95,6 @@ class ImageGenerateTool(BaseTool):
             )
 
         provider = params.get("provider", "openai")
-        output_path = params.get("output_path")
-        save_path: Path | None = None
-        if output_path:
-            # Check the destination before paying for an image.
-            try:
-                save_path, denied = self._save_path(str(output_path))
-            except ValueError as exc:
-                denied = f"Access denied: {exc}"
-            if denied:
-                return ToolResult(
-                    tool_name="image_generate", content=denied, success=False
-                )
-
         if provider != "openai":
             return ToolResult(
                 tool_name="image_generate",
@@ -125,15 +123,26 @@ class ImageGenerateTool(BaseTool):
                 success=False,
             )
 
+        # Check the destination before paying for an image.
         try:
-            client = openai.OpenAI()
+            save_path, denied = self._save_path(str(params.get("output_path") or ""))
+        except ValueError as exc:
+            denied = f"Access denied: {exc}"
+        if denied:
+            return ToolResult(tool_name="image_generate", content=denied, success=False)
+
+        try:
+            save_path.parent.mkdir(parents=True, exist_ok=True)
+            # No retries: each one could pay for another image.
+            client = openai.OpenAI(timeout=_TIMEOUT, max_retries=0)
             response = client.images.generate(
-                model="dall-e-3",
+                model=_MODEL,
                 prompt=prompt,
                 size=size,
                 n=1,
             )
-            url = response.data[0].url
+            # GPT Image models return the image itself, never a URL.
+            image = base64.b64decode(response.data[0].b64_json)
         except Exception as exc:
             return ToolResult(
                 tool_name="image_generate",
@@ -141,40 +150,49 @@ class ImageGenerateTool(BaseTool):
                 success=False,
             )
 
-        # Optionally save to file
-        if save_path is not None:
-            try:
-                import httpx
-
-                resp = httpx.get(url, follow_redirects=True, timeout=60.0)
-                resp.raise_for_status()
-                save_path.write_bytes(resp.content)
-            except Exception as exc:
-                return ToolResult(
-                    tool_name="image_generate",
-                    content=(f"Image generated but failed to save: {exc}. URL: {url}"),
-                    success=False,
-                    metadata={"url": url, "size": size, "provider": provider},
-                )
+        try:
+            save_path.write_bytes(image)
+        except OSError as exc:
+            return ToolResult(
+                tool_name="image_generate",
+                content=f"Image generated but failed to save: {exc}",
+                success=False,
+            )
 
         return ToolResult(
             tool_name="image_generate",
-            content=url,
+            content=f"Image saved to {save_path}",
             success=True,
-            metadata={"url": url, "size": size, "provider": provider},
+            metadata={
+                "path": str(save_path),
+                "size": size,
+                "provider": provider,
+                "model": _MODEL,
+            },
         )
 
     def _save_path(self, output_path: str) -> tuple[Path, str | None]:
-        """Resolve *output_path* and say why it may not be written, if so."""
+        """Resolve *output_path* and say why it may not be written, if so.
+
+        Without one, the image gets a new name in the first allowed directory,
+        or in a temporary directory when every path is allowed.
+        """
         allowed_dirs = [
             Path(d).expanduser().resolve()
             for d in resolve_allowed_dirs(self._allowed_dirs_param)
         ]
+        if not output_path:
+            output_path = f"image-{uuid.uuid4().hex[:8]}.png"
+            if not allowed_dirs:
+                return Path(tempfile.mkdtemp(prefix="alp-image-")) / output_path, None
         path = Path(output_path).expanduser()
         if not path.is_absolute() and allowed_dirs:
             # A relative name means "inside the sandbox", not the process cwd.
             path = allowed_dirs[0] / path
-        return path, write_path_error(path, output_path, allowed_dirs)
+        denied = write_path_error(path, output_path, allowed_dirs)
+        if denied is None and path.is_dir():
+            denied = f"{output_path} is a directory."
+        return path, denied
 
 
 __all__ = ["ImageGenerateTool"]

@@ -122,7 +122,7 @@ The `shell_exec` and `code_interpreter` tools execute real commands on your mach
 - **shell_exec** runs commands in your current user context. It can read, write, and delete files. Avoid running the agent on directories containing sensitive data without reviewing tool calls.
 - **code_interpreter** executes Python code. It has access to your Python environment and installed packages.
 - The agent asks for confirmation before executing potentially destructive commands when running in interactive mode (`alp chat`).
-- For stronger isolation, use the sandboxed agent: `alp ask --agent sandboxed --tools code_interpreter "..."`, which runs inside a Docker/Podman container.
+- For stronger isolation, use `code_interpreter_docker` instead of `code_interpreter`. It runs the code in a Docker container.
 
 ## Troubleshooting
 

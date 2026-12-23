@@ -43,6 +43,9 @@ class TestSafeEval:
 
     def test_log(self):
         assert abs(safe_eval("ln(e)") - 1.0) < 1e-10
+        assert safe_eval("log(100)") == pytest.approx(2)
+        assert safe_eval("log10(1000)") == pytest.approx(3)
+        assert safe_eval("log2(8)") == pytest.approx(3)
 
     def test_pi_constant(self):
         assert abs(safe_eval("pi") - math.pi) < 1e-10

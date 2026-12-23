@@ -17,6 +17,8 @@ from alp.engine._base import (
     messages_to_dicts,
 )
 from alp.engine._discovery import discover_engines, discover_models, get_engine
+from alp.engine._sampling import configured_sampling
+from alp.engine._stubs import ModelListUnavailable
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +44,8 @@ __all__ = [
     "EngineConnectionError",
     "EngineContextLengthError",
     "InferenceEngine",
+    "ModelListUnavailable",
+    "configured_sampling",
     "discover_engines",
     "discover_models",
     "get_engine",

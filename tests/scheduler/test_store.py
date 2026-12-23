@@ -162,3 +162,49 @@ class TestRunLogs:
     def test_get_run_logs_empty(self, store):
         logs = store.get_run_logs("nonexistent")
         assert logs == []
+
+
+# -- Claims and runs ---------------------------------------------------------
+
+
+class TestClaimAndSettle:
+    DUE = "2026-01-01T00:00:00+00:00"
+    NEXT = "2026-01-01T01:00:00+00:00"
+
+    def test_only_the_first_claim_wins(self, store):
+        store.save_task(_make_task())
+        assert store.claim_task("t1", self.DUE, self.NEXT) is True
+        assert store.claim_task("t1", self.DUE, self.NEXT) is False
+        assert store.get_task("t1")["next_run"] == self.NEXT
+
+    @pytest.mark.parametrize("status", ["paused", "cancelled", "completed", "failed"])
+    def test_only_an_active_task_can_be_claimed(self, store, status):
+        store.save_task(_make_task(status=status))
+        assert store.claim_task("t1", self.DUE, self.NEXT) is False
+
+    def test_settle_keeps_what_the_run_did_not_change(self, store):
+        store.save_task(_make_task(status="paused", prompt="edited"))
+        store.settle_task("t1", self.DUE, self.NEXT, None)
+        task = store.get_task("t1")
+        assert (task["status"], task["prompt"]) == ("paused", "edited")
+        assert (task["last_run"], task["next_run"]) == (self.DUE, self.NEXT)
+
+    def test_settle_does_not_revive_a_cancelled_task(self, store):
+        store.save_task(_make_task(status="cancelled", next_run=None))
+        store.settle_task("t1", self.DUE, self.NEXT, "completed")
+        task = store.get_task("t1")
+        assert (task["status"], task["next_run"]) == ("cancelled", None)
+
+    def test_a_run_is_open_until_it_is_finished_or_interrupted(self, store):
+        store.save_task(_make_task())
+        first = store.start_run("t1", self.DUE)
+        store.finish_run(first, self.NEXT, True, "done", "")
+        store.start_run("t1", self.NEXT)
+        assert store.get_run_logs("t1")[0]["finished_at"] is None
+
+        assert store.interrupt_runs("t1", self.NEXT, "stopped") == 1
+        assert store.interrupt_runs("t1", self.NEXT, "stopped") == 0
+
+        second, done = store.get_run_logs("t1")
+        assert (second["success"], second["error"]) == (0, "stopped")
+        assert (done["success"], done["result"], done["error"]) == (1, "done", "")

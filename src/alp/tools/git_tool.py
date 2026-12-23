@@ -21,8 +21,10 @@ _MAX_OUTPUT_BYTES = 50 * 1024
 
 def _truncate(text: str) -> str:
     """Truncate output to _MAX_OUTPUT_BYTES."""
-    if len(text.encode("utf-8", errors="replace")) > _MAX_OUTPUT_BYTES:
-        text = text[:_MAX_OUTPUT_BYTES] + "\n... (output truncated)"
+    data = text.encode("utf-8", errors="replace")
+    if len(data) > _MAX_OUTPUT_BYTES:
+        kept = data[:_MAX_OUTPUT_BYTES].decode("utf-8", errors="ignore")
+        text = kept + "\n... (output truncated)"
     return text
 
 
@@ -141,7 +143,8 @@ def _run_git(
         config = subprocess.run(
             _git_command(["config", "--list", "--show-scope", "--includes", "-z"]),
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             cwd=cwd,
             env=env,
             timeout=30,
@@ -170,7 +173,9 @@ def _run_git(
         result = subprocess.run(
             _git_command(args),
             capture_output=True,
-            text=True,
+            # A diff quotes files in whatever encoding they have.
+            encoding="utf-8",
+            errors="replace",
             cwd=cwd,
             env=env,
             timeout=30,
@@ -249,7 +254,7 @@ class GitStatusTool(BaseTool):
             output = _rust.GitStatusTool().execute(repo_path)
             return ToolResult(
                 tool_name="git_status",
-                content=output or "(no output)",
+                content=_truncate(output) or "(no output)",
                 success=True,
                 metadata={"returncode": 0},
             )
@@ -327,7 +332,7 @@ class GitDiffTool(BaseTool):
                 output = _rust.GitDiffTool().execute(repo_path)
                 return ToolResult(
                     tool_name="git_diff",
-                    content=output or "(no output)",
+                    content=_truncate(output) or "(no output)",
                     success=True,
                     metadata={"returncode": 0},
                 )
@@ -503,7 +508,7 @@ class GitLogTool(BaseTool):
             output = _rust.GitLogTool().execute(repo_path, count)
             return ToolResult(
                 tool_name="git_log",
-                content=output or "(no output)",
+                content=_truncate(output) or "(no output)",
                 success=True,
                 metadata={"returncode": 0},
             )

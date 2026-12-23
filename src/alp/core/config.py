@@ -15,6 +15,7 @@ import shutil
 import subprocess
 from dataclasses import dataclass, field, is_dataclass
 from pathlib import Path
+from types import NoneType, UnionType
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -505,9 +506,10 @@ class IntelligenceConfig:
     # Generation defaults (overridable per-call)
     temperature: float = 0.7
     max_tokens: int = 1024
-    top_p: float = 0.9
-    top_k: int = 40
-    repetition_penalty: float = 1.0
+    # Not sent unless set: the model's own defaults fit it better.
+    top_p: float | None = None
+    top_k: int | None = None
+    repetition_penalty: float | None = None
     stop_sequences: str = ""  # Comma-separated stop strings
 
 
@@ -624,9 +626,7 @@ class ACEOptimizerConfig:
     inference time.
 
     See https://github.com/ace-agent/ace for the upstream reference.
-    Install via ``uv sync --extra learning-ace`` once the
-    optional dep is available (ACE is not on PyPI as of v1.0.1; the
-    extra installs from the upstream git repo).
+    ACE is not on PyPI: docs/learning/ace.md says how to install it.
     """
 
     # Models for ACE's three roles. Empty string = inherit from the
@@ -1827,7 +1827,10 @@ def validate_config_key(dotted_key: str) -> type:
                     f"Config key {dotted_key!r} names a section, not a settable value"
                     f"{suggestions}"
                 )
-            # Leaf — return the primitive/container type
+            # Leaf — return the primitive/container type, without the ``None``
+            # of a setting that can be unset
+            if get_origin(fld_type) is UnionType:
+                (fld_type,) = (t for t in get_args(fld_type) if t is not NoneType)
             return fld_type
         else:
             # Must be a nested dataclass
@@ -2251,10 +2254,10 @@ fallback_model = ""
 # provider = ""                # local, openai, anthropic, google
 temperature = 0.7
 max_tokens = 1024
-# top_p = 0.9
+# top_p = 0.9                  # unset: the model's own default, also for the next two
 # top_k = 40
-# repetition_penalty = 1.0
-# stop_sequences = ""
+# repetition_penalty = 1.1
+# stop_sequences = ""          # comma-separated
 
 # [deep_research]
 # engine = ""                  # empty = use [engine].default
@@ -2342,7 +2345,7 @@ policy = "heuristic"
 # policy = "none"              # "sft" to learn from traces
 
 # [learning.agent]
-# policy = "none"              # "agent_advisor" | "icl_updater"
+# policy = "none"              # "dspy" | "gepa" | "ace"
 
 # [learning.metrics]
 # accuracy_weight = 0.6
@@ -2463,7 +2466,7 @@ default_agent = "simple"
 
 [security]
 enabled = true
-mode = "warn"
+mode = "redact"             # "warn" | "redact" | "block"
 scan_input = true
 scan_output = true
 secret_scanner = true

@@ -53,6 +53,7 @@ from typing import Any
 from alp.agents._stubs import AgentContext, AgentResult, BaseAgent
 from alp.agents.hybrid._model_quirks import (
     is_openai_reasoning_model,
+    supports_forced_tool_choice,
     supports_temperature,
 )
 from alp.agents.hybrid._openai_retry import patch_openai_globally
@@ -537,6 +538,8 @@ class LocalCloudAgent(BaseAgent):
             kwargs["temperature"] = temperature
         if tools:
             kwargs["tools"] = tools
+        if tool_choice and not supports_forced_tool_choice(model):
+            tool_choice = {"type": "auto"}
         if tool_choice:
             kwargs["tool_choice"] = tool_choice
         if output_config:

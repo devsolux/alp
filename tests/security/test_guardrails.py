@@ -13,9 +13,10 @@ import pytest
 from alp.core.events import EventBus, EventType
 from alp.core.types import Message, Role, ToolCall
 from alp.engine._stubs import StreamChunk
-from alp.security.guardrails import GuardrailsEngine, SecurityBlockError
+from alp.security.guardrails import GuardrailsEngine, SecurityBlockError, find_guard
 from alp.security.scanner import SecretScanner
 from alp.security.types import RedactionMode
+from alp.telemetry.instrumented_engine import InstrumentedEngine
 
 
 def _make_mock_engine(response_content: str = "Hello!") -> MagicMock:
@@ -509,3 +510,65 @@ class TestGuardrailsEngineStream:
 
         alerts = [e for e in bus.history if e.event_type == EventType.SECURITY_ALERT]
         assert len(alerts) == 0
+
+
+class TestGuardStream:
+    """The policy around a stream that does not come from the wrapped engine."""
+
+    SECRET = "sk-abc123def456ghi789jkl012"
+
+    async def _run(self, guard: GuardrailsEngine, prompt: str, answer: str):
+        seen: list[str] = []
+
+        async def source(messages):
+            seen.extend(m.content for m in messages)
+            yield StreamChunk(content=answer)
+            yield StreamChunk(finish_reason="stop")
+
+        messages = [Message(role=Role.USER, content=prompt)]
+        chunks = [chunk async for chunk in guard.guard_stream(messages, source)]
+        return seen, chunks
+
+    @pytest.mark.asyncio
+    async def test_the_source_gets_the_redacted_prompt(self) -> None:
+        guard = GuardrailsEngine(_make_mock_engine(), mode=RedactionMode.REDACT)
+
+        seen, chunks = await self._run(guard, f"key {self.SECRET}", "ok")
+
+        assert len(seen) == 1
+        assert self.SECRET not in seen[0]
+        assert chunks == [StreamChunk(content="ok"), StreamChunk(finish_reason="stop")]
+
+    @pytest.mark.asyncio
+    async def test_a_blocked_prompt_never_reaches_the_source(self) -> None:
+        guard = GuardrailsEngine(_make_mock_engine(), mode=RedactionMode.BLOCK)
+        called = MagicMock()
+
+        with pytest.raises(SecurityBlockError):
+            async for _ in guard.guard_stream(
+                [Message(role=Role.USER, content=f"key {self.SECRET}")], called
+            ):
+                pass
+
+        called.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_secret_in_the_answer_raises_an_alert(self) -> None:
+        bus = EventBus(record_history=True)
+        guard = GuardrailsEngine(_make_mock_engine(), mode=RedactionMode.WARN, bus=bus)
+
+        await self._run(guard, "hello", f"key {self.SECRET}")
+
+        alerts = [e for e in bus.history if e.event_type == EventType.SECURITY_ALERT]
+        assert len(alerts) == 1
+
+
+def test_find_guard_looks_through_telemetry_but_not_into_a_multi_engine() -> None:
+    from alp.engine.multi import MultiEngine
+
+    guard = GuardrailsEngine(_make_mock_engine())
+
+    assert find_guard(guard) is guard
+    assert find_guard(InstrumentedEngine(guard, EventBus())) is guard
+    assert find_guard(MultiEngine([("a", guard)])) is None
+    assert find_guard(_make_mock_engine()) is None

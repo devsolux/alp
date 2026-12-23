@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import time
 from typing import Any
 
@@ -14,7 +15,11 @@ from alp.server.session_store import SessionStore
 logger = logging.getLogger(__name__)
 
 _DEFAULT_MAX_LENGTH = 4000
-_SMS_MAX_LENGTH = 1600
+# Twilio refuses more than 1600 characters; a trial account adds its own prefix.
+SMS_MAX_LENGTH = 1500
+# Channels that show text as it is, without Markdown.
+_PLAIN_TEXT_CHANNELS = frozenset({"twilio", "sendblue"})
+_MORE_NOTICE = "\n\n... (reply /more for the rest)"
 _UNAVAILABLE = "Sorry, I couldn't process that right now. Try again in a moment."
 
 _HELP_TEXT = """\
@@ -37,6 +42,53 @@ _NOTIFICATION_EVENTS = [
     EventType.AGENT_BUDGET_EXCEEDED,
     EventType.SCHEDULER_TASK_END,
 ]
+
+
+_CODE = re.compile(
+    r"```[^\n`]*\n(.*?)```|(?<!`)(`+)(?!`)([^\n]+?)(?<!`)\2(?!`)", re.DOTALL
+)
+# Longest marker first. Emphasis touches its text and no other word, so
+# "2 * 3 * 4", "2*3*4" and MAX_RETRY_COUNT are left alone.
+_EMPHASIS = [
+    re.compile(
+        rf"(?<![\w{c}]){re.escape(c * n)}(?=[^\s{c}])(.+?)(?<=[^\s{c}])"
+        rf"{re.escape(c * n)}(?![\w{c}])",
+        re.ASCII,
+    )
+    for c in "*_"
+    for n in (3, 2, 1)
+]
+# "$x^2$", but not the text between two prices: "$5 a month, $20 a year".
+_INLINE_MATH = re.compile(r"\$(?=[^\s\d$])([^$\n]*[^\s$])\$(?!\d)")
+
+
+def format_for_sms(text: str) -> str:
+    """*text* without Markdown/LaTeX markers, for clean iMessage/SMS display."""
+    # Code is set aside, so nothing inside it is taken for a marker.
+    code: list[str] = []
+
+    def set_aside(match: re.Match[str]) -> str:
+        code.append((match[1] or match[3] or "").strip("\n"))
+        return f"\0{len(code) - 1}\0"
+
+    text = _CODE.sub(set_aside, text.replace("\0", ""))
+    # Remove markdown headers (## Header -> Header)
+    text = re.sub(r"^#{1,6}\s+", "", text, flags=re.MULTILINE)
+    # Remove bold/italic markers
+    for emphasis in _EMPHASIS:
+        text = emphasis.sub(r"\1", text)
+    # Remove LaTeX
+    text = re.sub(r"\$\$[\s\S]*?\$\$", "", text)
+    text = _INLINE_MATH.sub("", text)
+    # Remove image syntax ![alt](url)
+    text = re.sub(r"!\[[^\]]*\]\([^)]+\)", "", text)
+    # Remove markdown links [text](url) -> text
+    text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
+    # Convert markdown bullet lists to plain bullets
+    text = re.sub(r"^[\s]*[-*]\s+", "- ", text, flags=re.MULTILINE)
+    # Collapse excessive blank lines
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    return re.sub(r"\0(\d+)\0", lambda match: code[int(match[1])], text).strip()
 
 
 class ChannelBridge:
@@ -96,6 +148,10 @@ class ChannelBridge:
     def add_channel(self, channel_type: str, channel: BaseChannel) -> None:
         """Add or replace the adapter for *channel_type*."""
         self._channels[channel_type] = channel
+
+    def remove_channel(self, channel_type: str) -> None:
+        """Stop using the adapter for *channel_type*, if there is one."""
+        self._channels.pop(channel_type, None)
 
     def reply(self, channel_type: str, recipient: str, content: str) -> bool:
         """Send *content* to *recipient* through the *channel_type* adapter."""
@@ -186,7 +242,7 @@ class ChannelBridge:
         if stripped.startswith("/"):
             result = self._handle_command(sender_id, stripped, channel_type)
             if result is not None:
-                return result
+                return self._first_part(sender_id, channel_type, result, max_length)
 
         # Regular chat
         return self._handle_chat(sender_id, stripped, channel_type, max_length)
@@ -277,8 +333,11 @@ class ChannelBridge:
                 return f"Agent '{agent_id}': {exc.message}"
             return f"Agent '{agent_id}' {action_lower}d."
         # Treat as a message to the agent
-        result = self._agent_manager.send_message(agent_id, action)
-        return str(result) if result else f"Message sent to agent '{agent_id}'."
+        agent = self._agent_manager.get_agent(agent_id)
+        if agent is None:
+            return f"Agent '{agent_id}' not found."
+        self._agent_manager.send_message(agent_id, action)
+        return f"Message sent to agent '{agent.get('name', agent_id)}'."
 
     # --------------------------------------------------------------
     # Chat handling
@@ -352,14 +411,26 @@ class ChannelBridge:
         response: str,
         max_length: int,
     ) -> str:
-        if len(response) <= max_length:
-            return response
-        # Truncate and store full response for /more retrieval
-        truncation_notice = "\n\n... (reply /more for full response)"
-        cut_at = max_length - len(truncation_notice)
-        truncated = response[:cut_at] + truncation_notice
-        self._session_store.set_pending_response(sender_id, channel_type, response)
-        return truncated
+        if channel_type in _PLAIN_TEXT_CHANNELS:
+            response = format_for_sms(response)
+        return self._first_part(sender_id, channel_type, response, max_length)
+
+    def _first_part(
+        self, sender_id: str, channel_type: str, text: str, max_length: int
+    ) -> str:
+        """As much of *text* as fits; ``/more`` sends the rest, part by part."""
+        text = text.strip()
+        if len(text) <= max_length:
+            return text
+        cut_at = max_length - len(_MORE_NOTICE)
+        # Between words, unless that would leave the part half empty.
+        gap = max(text.rfind(" ", 0, cut_at + 1), text.rfind("\n", 0, cut_at + 1))
+        if gap > cut_at // 2:
+            cut_at = gap
+        self._session_store.set_pending_response(
+            sender_id, channel_type, text[cut_at:].lstrip()
+        )
+        return text[:cut_at].rstrip() + _MORE_NOTICE
 
     # --------------------------------------------------------------
     # Notifications
@@ -377,11 +448,11 @@ class ChannelBridge:
         last = self._notification_timestamps.get(event_key, 0)
         if now - last < 300:
             return
-        self._notification_timestamps[event_key] = now
 
         message = self._format_notification(event)
         if not message:
             return
+        self._notification_timestamps[event_key] = now
 
         targets = self._session_store.get_notification_targets()
         for target in targets:
@@ -395,16 +466,24 @@ class ChannelBridge:
             pref_channel = target["preferred_notification_channel"]
             self._send_notification(pref_channel, sender_id, message)
 
+    def _event_name(self, data: dict[str, Any]) -> str:
+        """The agent or task an event is about, by name where it has one."""
+        agent_id = data.get("agent_id", "")
+        if agent_id and self._agent_manager is not None:
+            agent = self._agent_manager.get_agent(agent_id)
+            if agent is not None:
+                return agent.get("name") or agent_id
+        return agent_id or data.get("task_id") or "unknown"
+
     def _format_notification(  # noqa: ANN201
         self,
         event,  # noqa: ANN001
     ) -> str | None:
         data = event.data or {}
-        name = data.get("agent_name", data.get("name", "unknown"))
+        name = self._event_name(data)
 
         if event.event_type == EventType.AGENT_TICK_END:
-            summary = data.get("summary", data.get("result", ""))
-            return f"Agent '{name}' finished: {summary}" if summary else None
+            return f"Agent '{name}' finished."
         if event.event_type == EventType.AGENT_TICK_ERROR:
             error = data.get("error", "unknown error")
             return f"Agent '{name}' error: {error}"

@@ -112,7 +112,7 @@ def show(registry_name: str, verbose: bool) -> None:
             console.print(
                 "[dim]Run 'alp registry list' to see available registries.[/dim]"
             )
-            return
+            raise SystemExit(1)
 
         keys = registry_cls.keys()
         if not keys:
@@ -141,6 +141,7 @@ def show(registry_name: str, verbose: bool) -> None:
 
     except Exception as exc:
         console.print(f"[red]Error: {exc}[/red]")
+        raise SystemExit(1)
 
 
 __all__ = ["registry"]

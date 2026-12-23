@@ -2,6 +2,7 @@
 //!
 //! SGLang exposes an OpenAI-compatible API at `http://host:port/v1/`.
 
+use crate::http::{base_url, openai_event, token_stream};
 use crate::traits::{InferenceEngine, TokenStream};
 use alp_core::error::{ALPError, EngineError};
 use alp_core::{GenerateResult, Message, ToolCall, Usage};
@@ -15,19 +16,9 @@ pub struct SGLangEngine {
 }
 
 impl SGLangEngine {
+    /// `port` applies when `host` names none.
     pub fn new(host: &str, port: u16, timeout_secs: f64) -> Self {
-        let host = format!(
-            "{}:{}",
-            host.trim_end_matches('/')
-                .trim_end_matches(|c: char| c == ':' || c.is_ascii_digit()),
-            port
-        );
-        let host = if host.starts_with("http") {
-            host
-        } else {
-            format!("http://{host}")
-        };
-        let host = host.trim_end_matches('/').to_string();
+        let host = base_url(host, port);
         let timeout = std::time::Duration::from_secs_f64(timeout_secs);
         let client = reqwest::blocking::Client::builder()
             .timeout(timeout)
@@ -214,36 +205,7 @@ impl InferenceEngine for SGLangEngine {
             ))));
         }
 
-        use futures::StreamExt;
-        let byte_stream = resp.bytes_stream();
-
-        let token_stream = byte_stream.filter_map(|chunk_result| async {
-            match chunk_result {
-                Ok(bytes) => {
-                    let text = String::from_utf8_lossy(&bytes);
-                    for line in text.lines() {
-                        let line = line.trim();
-                        if line.is_empty() || line == "data: [DONE]" {
-                            continue;
-                        }
-                        let json_str = line.trim_prefix("data: ");
-                        if let Ok(chunk) = serde_json::from_str::<Value>(json_str) {
-                            let content = chunk["choices"][0]["delta"]["content"]
-                                .as_str()
-                                .unwrap_or("")
-                                .to_string();
-                            if !content.is_empty() {
-                                return Some(Ok(content));
-                            }
-                        }
-                    }
-                    None
-                }
-                Err(e) => Some(Err(ALPError::Engine(EngineError::Streaming(e.to_string())))),
-            }
-        });
-
-        Ok(Box::pin(token_stream))
+        Ok(token_stream(resp, openai_event))
     }
 
     fn list_models(&self) -> Result<Vec<String>, ALPError> {

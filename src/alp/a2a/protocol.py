@@ -5,17 +5,24 @@ from __future__ import annotations
 import json
 import uuid
 from dataclasses import dataclass, field
-from enum import Enum
+from enum import StrEnum
 from typing import Any
 
 
-class TaskState(str, Enum):
+class A2AError(RuntimeError):
+    """The remote agent answered with an error or with something invalid."""
+
+
+class TaskState(StrEnum):
     SUBMITTED = "submitted"
     WORKING = "working"
     INPUT_REQUIRED = "input-required"
     COMPLETED = "completed"
     CANCELED = "canceled"
     FAILED = "failed"
+    REJECTED = "rejected"
+    AUTH_REQUIRED = "auth-required"
+    UNKNOWN = "unknown"
 
 
 @dataclass(slots=True)
@@ -113,4 +120,11 @@ class A2AResponse:
         )
 
 
-__all__ = ["A2ARequest", "A2AResponse", "A2ATask", "AgentCard", "TaskState"]
+__all__ = [
+    "A2AError",
+    "A2ARequest",
+    "A2AResponse",
+    "A2ATask",
+    "AgentCard",
+    "TaskState",
+]

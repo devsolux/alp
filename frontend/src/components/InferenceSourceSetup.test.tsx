@@ -414,7 +414,7 @@ describe('first-run inference source persistence', () => {
     const source: InferenceSourceSubmission = {
       kind: 'cloud',
       provider: 'anthropic',
-      model: 'claude-sonnet-5-5',
+      model: 'claude-sonnet-5-6',
       apiKey: 'sk-ant-test',
     };
 

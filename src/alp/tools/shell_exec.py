@@ -161,7 +161,9 @@ class ShellExecTool(BaseTool):
             },
             category="system",
             requires_confirmation=True,
-            timeout_seconds=60.0,
+            # Longer than any command may run: this tool stops its command, while
+            # the executor would report a timeout and leave it running.
+            timeout_seconds=_MAX_TIMEOUT + 10.0,
             required_capabilities=["code:execute"],
         )
 

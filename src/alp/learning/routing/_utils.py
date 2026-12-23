@@ -1,7 +1,7 @@
 """Shared query classification utilities for routing policies.
 
-Extracted from ``trace_policy.py`` so multiple modules can use
-``classify_query()`` without depending on the full policy.
+Kept apart from the policies, so that other modules can use
+``classify_query()`` without them.
 """
 
 from __future__ import annotations

@@ -1,4 +1,4 @@
-import { apiFetch, isTauri, openExternalUrl } from './api';
+import { apiFetch, currentOperatorToken, isTauri, openExternalUrl, operatorError, readApiError } from './api';
 import type { ConnectorInfo, ConnectorTool, SyncStatus, ConnectRequest, ConnectResponse, TriggerSyncResponse } from '../types/connectors';
 
 // ---------------------------------------------------------------------------
@@ -30,7 +30,12 @@ export async function getConnectorTools(id: string): Promise<ConnectorTool[]> {
   return info.tools ?? [];
 }
 
+/** Connect a connector. Choosing a folder (Obsidian, WhatsApp) or reading a
+ *  private local source (iMessage, the Apple apps, iCloud Drive) needs the
+ *  operator session: without it this fails with `operator_required` (see
+ *  `operatorError`). */
 export async function connectSource(id: string, req: ConnectRequest): Promise<ConnectResponse> {
+  const sent = currentOperatorToken();
   const res = await apiFetch(`/v1/connectors/${encodeURIComponent(id)}/connect`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -39,8 +44,7 @@ export async function connectSource(id: string, req: ConnectRequest): Promise<Co
   if (!res.ok) {
     // Surface the backend's actionable detail (e.g. malformed Client ID /
     // Secret) instead of a bare status code so the UI can render it.
-    const err = await res.json().catch(() => ({ detail: res.statusText }));
-    throw new Error(err.detail || `Failed to connect ${id}: ${res.status}`);
+    throw operatorError(await readApiError(res, `Failed to connect ${id}: ${res.status}`), sent);
   }
   return res.json();
 }

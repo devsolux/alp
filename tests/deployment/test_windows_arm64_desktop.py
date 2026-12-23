@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -25,6 +27,16 @@ def pe_executable(machine: int) -> bytes:
     return bytes(header)
 
 
+def pin_checksums(script, archive):
+    """Make the copied script expect *archive* for every release asset."""
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    text, count = re.subn(
+        r'ASSET_SHA256="[0-9a-f]{64}"', f'ASSET_SHA256="{digest}"', script.read_text()
+    )
+    assert count == 5
+    script.write_text(text)
+
+
 @pytest.fixture
 def sidecar_download(tmp_path):
     """Use a real ZIP with a stubbed network, preserving extraction behavior."""
@@ -39,6 +51,7 @@ def sidecar_download(tmp_path):
         bundle.writestr("LICENSE", b"license notice")
         bundle.writestr("lib/ollama/llama-server.exe", pe_executable(0xAA64))
         bundle.writestr("lib/ollama/ggml-cpu.dll", b"CPU runtime")
+    pin_checksums(script, archive)
     stubs = tmp_path / "stubs"
     stubs.mkdir()
     curl = stubs / "curl"
@@ -92,10 +105,28 @@ def test_rejects_arm64_archive_without_inference_runtime(sidecar_download):
     script, archive, env = sidecar_download
     with zipfile.ZipFile(archive, "w") as bundle:
         bundle.writestr("ollama.exe", pe_executable(0xAA64))
+    pin_checksums(script, archive)
     result = download(script, env, ARM_TARGET)
     assert result.returncode != 0
     assert "missing its lib/ollama" in result.stdout
     assert not (script.parent.parent / "binaries" / f"ollama-{ARM_TARGET}.exe").exists()
+
+
+def test_rejects_an_archive_with_another_checksum(sidecar_download):
+    script, archive, env = sidecar_download
+    with zipfile.ZipFile(archive, "a") as bundle:
+        bundle.writestr("extra.dll", b"not in the release")
+    result = download(script, env, ARM_TARGET)
+    assert result.returncode != 0
+    assert "Checksum mismatch" in result.stderr
+    assert not (script.parent.parent / "binaries" / f"ollama-{ARM_TARGET}.exe").exists()
+
+
+def test_downloads_a_pinned_release(sidecar_download):
+    script, _, env = sidecar_download
+    assert download(script, env, ARM_TARGET).returncode == 0
+    url = Path(env["TEST_URL"]).read_text()
+    assert re.search(r"/releases/download/v\d+\.\d+\.\d+/", url), url
 
 
 def test_old_binary_only_cache_is_restaged(sidecar_download):

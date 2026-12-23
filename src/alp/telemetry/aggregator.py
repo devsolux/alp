@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -152,11 +153,29 @@ class TelemetryAggregator:
 
     def __init__(self, db_path: str | Path) -> None:
         self._db_path = str(db_path)
-        self._conn = sqlite3.connect(self._db_path, check_same_thread=False)
+        # Connecting to a missing file would create it, so read an empty
+        # in-memory database instead until telemetry has been recorded.
+        target = self._db_path if Path(self._db_path).exists() else ":memory:"
+        self._conn = sqlite3.connect(target, check_same_thread=False)
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA synchronous=NORMAL")
         self._conn.execute("PRAGMA busy_timeout=5000")
         self._conn.row_factory = sqlite3.Row
+
+    def _fetch(self, sql: str, params: Sequence[Any] = ()) -> list[sqlite3.Row]:
+        """Run *sql* on the telemetry table; no table yet means no rows."""
+        if not self._has_table():
+            return []
+        return self._conn.execute(sql, params).fetchall()
+
+    def _has_table(self) -> bool:
+        return (
+            self._conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table'"
+                " AND name = 'telemetry'"
+            ).fetchone()
+            is not None
+        )
 
     def _time_filter(
         self,
@@ -194,7 +213,7 @@ class TelemetryAggregator:
             f" FROM telemetry{where}"
             " GROUP BY model_id ORDER BY call_count DESC"
         )
-        rows = self._conn.execute(sql, params).fetchall()
+        rows = self._fetch(sql, params)
         return [
             ModelStats(
                 model_id=r["model_id"],
@@ -221,7 +240,7 @@ class TelemetryAggregator:
             f" FROM telemetry{where}"
             " GROUP BY engine ORDER BY call_count DESC"
         )
-        rows = self._conn.execute(sql, params).fetchall()
+        rows = self._fetch(sql, params)
         return [EngineStats(engine=r["engine"], **_shared_fields(r)) for r in rows]
 
     def top_models(
@@ -310,7 +329,7 @@ class TelemetryAggregator:
             f" FROM telemetry{where}"
             " GROUP BY batch_id ORDER BY total_requests DESC"
         )
-        rows = self._conn.execute(sql, params).fetchall()
+        rows = self._fetch(sql, params)
         results: list[dict[str, Any]] = []
         for r in rows:
             total_tokens = r["total_tokens"] or 0
@@ -336,17 +355,18 @@ class TelemetryAggregator:
     ) -> list[dict[str, Any]]:
         where, params = self._time_filter(since, until)
         sql = f"SELECT * FROM telemetry{where} ORDER BY timestamp"
-        rows = self._conn.execute(sql, params).fetchall()
+        rows = self._fetch(sql, params)
         return [dict(r) for r in rows]
 
     def record_count(self) -> int:
-        row = self._conn.execute("SELECT COUNT(*) FROM telemetry").fetchone()
-        return row[0] if row else 0
+        rows = self._fetch("SELECT COUNT(*) FROM telemetry")
+        return rows[0][0] if rows else 0
 
     def clear(self) -> int:
         count = self.record_count()
-        self._conn.execute("DELETE FROM telemetry")
-        self._conn.commit()
+        if count:
+            self._conn.execute("DELETE FROM telemetry")
+            self._conn.commit()
         return count
 
     def close(self) -> None:

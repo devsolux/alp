@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import subprocess
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -52,6 +53,30 @@ def test_usable_cache_survives_refresh_failure(resolver):
     assert found[0].path == folder
     assert found[0].commit == "cached-commit"
     assert "may be stale" in resolver.refresh_warning
+
+
+def hanging_git(command, *, timeout=None, **kwargs):
+    """A clone or pull that runs until its time limit."""
+    if "rev-parse" in command:
+        return subprocess.CompletedProcess(command, 0, stdout="cached-commit\n")
+    assert timeout, "this git would never end"
+    if "clone" in command:
+        (Path(command[-1]) / ".git").mkdir(parents=True)
+    raise subprocess.TimeoutExpired(command, timeout)
+
+
+def test_a_hanging_pull_uses_the_cache(resolver):
+    cached_skill(resolver)
+    with patch("subprocess.run", side_effect=hanging_git):
+        resolver.sync()
+    assert "may be stale" in resolver.refresh_warning
+
+
+def test_a_hanging_clone_fails_and_leaves_no_cache(resolver):
+    with patch("subprocess.run", side_effect=hanging_git):
+        with pytest.raises(subprocess.TimeoutExpired):
+            resolver.sync()
+    assert not resolver.cache_dir().exists()
 
 
 def test_initial_clone_failure_is_fatal(resolver):

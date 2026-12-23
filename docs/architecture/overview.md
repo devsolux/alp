@@ -41,9 +41,9 @@ The memory pipeline includes document ingestion, chunking, embedding generation,
 
 ### Learning & Traces
 
-The Learning system is the fifth primitive, connecting the other four through **trace-driven feedback**. Every agent interaction can produce a `Trace` capturing the full sequence of steps — routing decisions, memory retrieval, inference calls, tool invocations, and final responses. The `TraceAnalyzer` computes statistics from accumulated traces, and the `TraceDrivenPolicy` uses these statistics to learn which model/agent/tool combinations produce the best outcomes for different query types.
+The Learning system is the fifth primitive, connecting the other four through **trace-driven feedback**. Every agent interaction can produce a `Trace` capturing the full sequence of steps — routing decisions, memory retrieval, inference calls, tool invocations, and final responses. The `TraceAnalyzer` computes statistics from accumulated traces, and the `LearnedRouterPolicy` learns from the traces which model gives the best outcomes for each type of query.
 
-The learning system is configured through nested sub-sections in `config.toml`: `[learning.routing]` controls the router policy (heuristic, learned, sft, grpo), `[learning.intelligence]` controls the model-level learning policy, `[learning.agent]` controls agent advisor and ICL updater policies, and `[learning.metrics]` sets the composite reward function weights. The pillar also includes LLM-guided spec search, a frontier-driven loop that improves the local harness — see [Learning architecture: LLM-guided spec search](learning.md#llm-guided-spec-search-frontier-driven-harness-learning).
+The learning system is configured through nested sub-sections in `config.toml`: `[learning.routing]` controls the router policy (heuristic, learned), `[learning.intelligence]` controls the model-level learning policy, `[learning.agent]` controls the agent optimizer (dspy, gepa, ace), and `[learning.metrics]` sets the composite reward function weights. The pillar also includes LLM-guided spec search, a frontier-driven loop that improves the local harness — see [Learning architecture: LLM-guided spec search](learning.md#llm-guided-spec-search-frontier-driven-harness-learning).
 
 ---
 
@@ -143,11 +143,13 @@ src/alp/
 
     learning/           Learning system -- router policies & rewards
         _stubs.py           RouterPolicy ABC, QueryAnalyzer ABC, RewardFunction ABC
-        router.py           HeuristicRouter, DefaultQueryAnalyzer, build_routing_context()
-        heuristic_policy.py Wires HeuristicRouter into RouterPolicyRegistry
-        trace_policy.py     TraceDrivenPolicy (learns from trace outcomes)
-        grpo_policy.py      GRPORouterPolicy (stub for future RL)
-        heuristic_reward.py HeuristicRewardFunction (latency/tokens/efficiency)
+        routing/            Model selection
+            router.py           HeuristicRouter, DefaultQueryAnalyzer, build_routing_context()
+            heuristic_policy.py Wires HeuristicRouter into RouterPolicyRegistry
+            learned_router.py   LearnedRouterPolicy (learns from trace outcomes)
+            heuristic_reward.py HeuristicRewardFunction (latency/tokens/efficiency)
+        agents/             DSPy, GEPA and ACE optimizers, agent config evolver, skill discovery
+        intelligence/       SFT and GRPO trainers
 
     traces/             Trace system -- interaction recording
         store.py            TraceStore (SQLite persistence)

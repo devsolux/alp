@@ -103,8 +103,8 @@ describe('model lists', () => {
 
   it('uses a provider’s own list when it has one, else the built-in list', () => {
     const anthropic = cloudProviderOption('anthropic')!;
-    expect(cloudModelChoices(anthropic, ['claude-new-6', 'claude-sonnet-5-5'])).toEqual({
-      models: ['claude-sonnet-5-5', 'claude-new-6'],
+    expect(cloudModelChoices(anthropic, ['claude-new-6', 'claude-sonnet-5-6'])).toEqual({
+      models: ['claude-sonnet-5-6', 'claude-new-6'],
       source: 'live',
     });
     for (const live of [null, undefined, []]) {
@@ -167,7 +167,7 @@ describe('agreement with the desktop shell and the cloud engine', () => {
 
   // The overlay asks the server for live cloud models rather than embedding a fixed list.
   it('lets the overlay ask the server for live cloud models', () => {
-    expect(overlay).toContain("fetch('/v1/cloud/models')");
+    expect(overlay).toContain("getJson('/v1/cloud/models')");
     expect(overlay).not.toContain('__CLOUD_MODELS__');
     expect(desktopShell).not.toContain('__CLOUD_MODELS__');
   });

@@ -5,7 +5,7 @@ from __future__ import annotations
 import sqlite3
 import threading
 from collections.abc import Iterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -610,3 +610,161 @@ def test_reset_sync_cursor_clears_the_cursor_sync_status_reports(
     connector.reset_sync_cursor()
 
     assert connector.sync_status().cursor is None
+
+
+# ---------------------------------------------------------------------------
+# A resumed run leaves the pages before its cursor to the next sync
+# ---------------------------------------------------------------------------
+
+
+class NewestFirstConnector(BaseConnector):
+    """A mailbox listed newest first, whose page tokens anchor to an item.
+
+    Gmail and Drive work this way: a token names the item the next page starts
+    after, so an item that arrives later is on a page the token never reaches.
+    """
+
+    connector_id = "newest"
+    display_name = "Newest first"
+    auth_type = "filesystem"
+
+    def __init__(self, items: dict[str, datetime]) -> None:
+        self.items = items
+        self.fail_after_pages: int | None = None
+        self.reject_cursor = False
+        self.calls: list[tuple[datetime | None, str | None]] = []
+
+    def is_connected(self) -> bool:
+        return True
+
+    def disconnect(self) -> None:
+        pass
+
+    def sync(
+        self, *, since: datetime | None = None, cursor: str | None = None
+    ) -> Iterator[Document]:
+        self.calls.append((since, cursor))
+        if cursor is not None and self.reject_cursor:
+            raise RuntimeError("page token expired")
+        listed = sorted(self.items.items(), key=lambda item: item[1], reverse=True)
+        if since is not None:
+            listed = [item for item in listed if item[1] >= since]
+        if cursor is not None:
+            anchor = datetime.fromisoformat(cursor)
+            listed = [item for item in listed if item[1] < anchor]
+        for number, start in enumerate(range(0, len(listed), 2)):
+            if number == self.fail_after_pages:
+                raise RuntimeError("network down")
+            page = listed[start : start + 2]
+            for doc_id, _when in page[:-1]:
+                yield _make_doc(doc_id, source="newest", content=f"Body {doc_id}")
+            more = start + 2 < len(listed)
+            self._last_cursor = page[-1][1].isoformat() if more else None
+            yield _make_doc(page[-1][0], source="newest", content=f"Body {page[-1][0]}")
+
+    def sync_status(self) -> SyncStatus:
+        return SyncStatus(state="idle", cursor=self._last_cursor)
+
+
+def _stored(store: KnowledgeStore) -> set[str]:
+    rows = store._conn.execute("SELECT DISTINCT doc_id FROM knowledge_chunks")
+    return {row[0] for row in rows}
+
+
+@pytest.fixture()
+def newest(monkeypatch: pytest.MonkeyPatch) -> NewestFirstConnector:
+    monkeypatch.setattr("alp.connectors.sync_engine._BATCH_SIZE", 2)
+    old = datetime.now(UTC) - timedelta(days=1)
+    return NewestFirstConnector(
+        {f"old-{i}": old - timedelta(minutes=i) for i in range(8)}
+    )
+
+
+def test_item_created_between_a_failed_run_and_its_retry_is_not_lost(
+    engine: SyncEngine, store: KnowledgeStore, newest: NewestFirstConnector
+) -> None:
+    """Regression: the resumed run saved its own start time as ``last_sync``.
+    It never re-read the pages before the cursor, so an item that appeared
+    there since the failed run was older than every later ``since``."""
+    newest.fail_after_pages = 1
+    with pytest.raises(RuntimeError, match="network down"):
+        engine.sync(newest)
+    started = engine.get_checkpoint("newest")["run_started_at"]
+    assert started is not None
+
+    newest.items["between-runs"] = datetime.now(UTC)
+    newest.fail_after_pages = None
+    engine.sync(newest)  # resumes below the new item
+    checkpoint = engine.get_checkpoint("newest")
+    assert checkpoint["last_sync"] == started
+    assert checkpoint["run_started_at"] is None
+    assert "between-runs" not in _stored(store)
+
+    engine.sync(newest)
+
+    assert _stored(store) == set(newest.items)
+    # The resumed run used the query its cursor belongs to.
+    assert [since for since, _ in newest.calls] == [
+        None,
+        None,
+        datetime.fromisoformat(started),
+    ]
+
+
+def test_several_interruptions_keep_the_earliest_start(
+    engine: SyncEngine, store: KnowledgeStore, newest: NewestFirstConnector
+) -> None:
+    newest.fail_after_pages = 1
+    with pytest.raises(RuntimeError):
+        engine.sync(newest)
+    started = engine.get_checkpoint("newest")["run_started_at"]
+    newest.items["after-run-1"] = datetime.now(UTC)
+    with pytest.raises(RuntimeError):
+        engine.sync(newest)
+    assert engine.get_checkpoint("newest")["run_started_at"] == started
+    newest.items["after-run-2"] = datetime.now(UTC)
+
+    newest.fail_after_pages = None
+    engine.sync(newest)
+    assert engine.get_checkpoint("newest")["last_sync"] == started
+    engine.sync(newest)
+
+    assert _stored(store) == set(newest.items)
+
+
+def test_dropping_an_expired_cursor_forgets_the_interrupted_start(
+    engine: SyncEngine, store: KnowledgeStore, newest: NewestFirstConnector
+) -> None:
+    """Without a cursor the next run lists everything again, so its own start
+    time is the right watermark."""
+    newest.fail_after_pages = 1
+    with pytest.raises(RuntimeError):
+        engine.sync(newest)
+    started = engine.get_checkpoint("newest")["run_started_at"]
+    newest.fail_after_pages = None
+    newest.reject_cursor = True
+    with pytest.raises(RuntimeError, match="expired"):
+        engine.sync(newest)
+    checkpoint = engine.get_checkpoint("newest")
+    assert (checkpoint["cursor"], checkpoint["run_started_at"]) == (None, None)
+
+    newest.items["later"] = datetime.now(UTC)
+    engine.sync(newest)
+
+    assert newest.calls[-1] == (None, None)
+    assert _stored(store) == set(newest.items)
+    assert engine.get_checkpoint("newest")["last_sync"] > started
+
+
+def test_restore_checkpoint_keeps_the_interrupted_start(
+    engine: SyncEngine, newest: NewestFirstConnector
+) -> None:
+    newest.fail_after_pages = 1
+    with pytest.raises(RuntimeError):
+        engine.sync(newest)
+    saved = engine.get_checkpoint("newest")
+
+    engine.reset_checkpoint("newest")
+    engine.restore_checkpoint("newest", saved)
+
+    assert engine.get_checkpoint("newest") == saved

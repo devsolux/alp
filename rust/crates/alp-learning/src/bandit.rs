@@ -123,6 +123,15 @@ fn beta_sample(rng: &mut ThreadRng, alpha: f64, beta: f64) -> f64 {
     x / (x + y)
 }
 
+/// A draw from the standard normal distribution (Box-Muller).
+fn normal_sample(rng: &mut ThreadRng) -> f64 {
+    // `random` can return 0 but not 1, so `1 - u` keeps the logarithm finite.
+    let radius = (-2.0 * (1.0 - rng.random::<f64>()).ln()).sqrt();
+    let angle = std::f64::consts::TAU * rng.random::<f64>();
+    radius * angle.cos()
+}
+
+/// A draw from Gamma(`shape`, 1) (Marsaglia and Tsang).
 fn gamma_sample(rng: &mut ThreadRng, shape: f64) -> f64 {
     if shape <= 0.0 {
         return 0.0;
@@ -134,7 +143,7 @@ fn gamma_sample(rng: &mut ThreadRng, shape: f64) -> f64 {
     let d = shape - 1.0 / 3.0;
     let c = 1.0 / (9.0 * d).sqrt();
     loop {
-        let x: f64 = rng.random::<f64>() * 2.0 - 1.0;
+        let x = normal_sample(rng);
         let v = (1.0 + c * x).powi(3);
         if v <= 0.0 {
             continue;
@@ -181,5 +190,38 @@ mod tests {
         let ctx = RoutingContext::default();
         let selected = policy.select_model(&ctx);
         assert!(!selected.is_empty());
+    }
+
+    /// Mean and variance of `n` draws.
+    fn moments(n: usize, mut draw: impl FnMut() -> f64) -> (f64, f64) {
+        let samples: Vec<f64> = (0..n).map(|_| draw()).collect();
+        let mean = samples.iter().sum::<f64>() / n as f64;
+        let variance = samples.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / n as f64;
+        (mean, variance)
+    }
+
+    #[test]
+    fn test_gamma_and_beta_samples_have_the_right_spread() {
+        // Uniform draws in place of normal ones gave Gamma(k, 1) about a third
+        // of its variance, so Thompson sampling explored too little.
+        let mut rng = rand::rng();
+        for shape in [1.0, 5.0, 40.0] {
+            let (mean, variance) = moments(200_000, || gamma_sample(&mut rng, shape));
+            assert!((mean / shape - 1.0).abs() < 0.05, "{shape}: mean {mean}");
+            assert!(
+                (variance / shape - 1.0).abs() < 0.1,
+                "{shape}: variance {variance}"
+            );
+        }
+
+        // Beta(a, b): mean a / (a + b), variance ab / ((a + b)^2 (a + b + 1)).
+        let (a, b) = (11.0, 4.0);
+        let (mean, variance) = moments(200_000, || beta_sample(&mut rng, a, b));
+        let expected = a * b / ((a + b) * (a + b) * (a + b + 1.0));
+        assert!((mean - a / (a + b)).abs() < 0.01, "mean {mean}");
+        assert!(
+            (variance / expected - 1.0).abs() < 0.1,
+            "variance {variance}"
+        );
     }
 }

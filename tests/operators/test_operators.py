@@ -38,44 +38,11 @@ class FakeEngine:
         return True
 
 
-class FakeSessionStore:
-    """Minimal session store stub."""
-
-    def __init__(self) -> None:
-        self._sessions: dict[str, Any] = {}
-        self._messages: dict[str, list[dict]] = {}
-
-    def get_or_create(self, session_id: str):
-        if session_id not in self._sessions:
-            self._sessions[session_id] = MagicMock(messages=[])
-        return self._sessions[session_id]
-
-    def save_message(self, session_id: str, message: dict) -> None:
-        self._messages.setdefault(session_id, []).append(message)
-
-
-class FakeMemoryBackend:
-    """Minimal memory backend stub."""
-
-    def __init__(self) -> None:
-        self._store: dict[str, str] = {}
-
-    def store(self, key: str, value: str, **kwargs) -> None:
-        self._store[key] = value
-
-    def retrieve(self, key: str, **kwargs) -> str:
-        return self._store.get(key, "")
-
-    def search(self, query: str, **kwargs):
-        return []
-
-
 class FakeSchedulerStore:
     """Minimal scheduler store stub."""
 
     def __init__(self) -> None:
         self._tasks: dict[str, dict] = {}
-        self._runs: list[dict] = []
 
     def save_task(self, task_dict: dict) -> None:
         self._tasks[task_dict["id"]] = task_dict
@@ -94,12 +61,6 @@ class FakeSchedulerStore:
 
     def get_due_tasks(self, now: str) -> list[dict]:
         return []
-
-    def log_run(self, **kwargs) -> None:
-        self._runs.append(kwargs)
-
-    def get_runs(self, task_id: str, limit: int = 10) -> list[dict]:
-        return [r for r in self._runs if r.get("task_id") == task_id][:limit]
 
 
 def _make_system(
@@ -328,6 +289,9 @@ name = "Discovered"
         task_dict = store.get_task("operator:test_op")
         assert task_dict is not None
         assert task_dict["agent"] == "operative"
+        # The scheduler's own task under a random ID was left active too, so
+        # every tick ran twice and went on after deactivate().
+        assert [t["id"] for t in store.list_tasks()] == ["operator:test_op"]
 
     def test_activate_uses_operative_agent(self):
         from alp.operators.manager import OperatorManager
@@ -407,6 +371,34 @@ name = "Discovered"
         task_dict = store.get_task("operator:pr_test")
         assert task_dict["status"] == "active"
 
+    @pytest.mark.parametrize("action", ["activate", "deactivate", "pause", "resume"])
+    def test_other_tasks_of_the_operator_are_cancelled(self, action):
+        from alp.operators.manager import OperatorManager
+        from alp.scheduler.scheduler import TaskScheduler
+
+        store = FakeSchedulerStore()
+        scheduler = TaskScheduler(store)
+        mgr = OperatorManager(_make_system(scheduler=scheduler))
+        mgr.register(OperatorManifest(id="watch", name="Watch"))
+        mgr.activate("watch")
+        for task_id, operator_id in (("leftover", "watch"), ("other", "news")):
+            scheduler.create_task(
+                "tick",
+                "interval",
+                "60",
+                task_id=task_id,
+                metadata={"operator_id": operator_id},
+            )
+
+        getattr(mgr, action)("watch")
+
+        expected = {"deactivate": "cancelled", "pause": "paused"}
+        assert {t["id"]: t["status"] for t in store.list_tasks()} == {
+            "operator:watch": expected.get(action, "active"),
+            "leftover": "cancelled",
+            "other": "active",
+        }
+
     def test_status(self):
         from alp.operators.manager import OperatorManager
 
@@ -481,6 +473,8 @@ name = "Discovered"
 
 
 class TestOperativeAgent:
+    """The agent loop; tests/agents/test_operator_state.py covers what it keeps."""
+
     def test_init_defaults(self):
         from alp.agents.operative import OperativeAgent
 
@@ -518,69 +512,6 @@ class TestOperativeAgent:
         assert any(
             m.role.value == "system" and "test operator" in m.content for m in messages
         )
-
-    def test_run_loads_session(self):
-        from alp.agents.operative import OperativeAgent
-
-        session_store = FakeSessionStore()
-        # Pre-populate session with history
-        session = session_store.get_or_create("operator:test_op")
-        session.messages = [
-            {"role": "user", "content": "Previous tick"},
-            {"role": "assistant", "content": "Previous response"},
-        ]
-
-        engine = FakeEngine([{"content": "New tick done."}])
-        agent = OperativeAgent(
-            engine,
-            "test-model",
-            operator_id="test_op",
-            session_store=session_store,
-        )
-        result = agent.run("Execute tick")
-        assert result.content == "New tick done."
-
-    def test_run_saves_session(self):
-        from alp.agents.operative import OperativeAgent
-
-        session_store = FakeSessionStore()
-
-        engine = FakeEngine([{"content": "Tick response."}])
-        agent = OperativeAgent(
-            engine,
-            "test-model",
-            operator_id="save_test",
-            session_store=session_store,
-        )
-        agent.run("Execute tick")
-
-        saved = session_store._messages.get("operator:save_test", [])
-        assert len(saved) == 2
-        assert saved[0]["role"] == "user"
-        assert saved[1]["role"] == "assistant"
-        assert saved[1]["content"] == "Tick response."
-
-    def test_run_recalls_state(self):
-        from alp.agents.operative import OperativeAgent
-
-        memory = FakeMemoryBackend()
-        memory.store("operator:recall_test:state", '{"last_run": "2024-01-01"}')
-
-        engine = FakeEngine([{"content": "State recalled."}])
-        agent = OperativeAgent(
-            engine,
-            "test-model",
-            operator_id="recall_test",
-            memory_backend=memory,
-        )
-        result = agent.run("Execute tick")
-        assert result.content == "State recalled."
-
-        # Verify state was injected into system prompt
-        call = engine.calls[0]
-        messages = call["messages"]
-        sys_msgs = [m for m in messages if m.role.value == "system"]
-        assert any("Previous State" in m.content for m in sys_msgs)
 
     def test_run_tool_loop(self):
         from alp.agents.operative import OperativeAgent
@@ -629,41 +560,6 @@ class TestOperativeAgent:
         agent = OperativeAgent(engine, "test-model")
         result = agent.run("Simple query")
         assert result.content == "No persistence needed."
-
-    def test_run_auto_persists_state(self):
-        from alp.agents.operative import OperativeAgent
-
-        memory = FakeMemoryBackend()
-
-        engine = FakeEngine([{"content": "Tick complete."}])
-        agent = OperativeAgent(
-            engine,
-            "test-model",
-            operator_id="persist_test",
-            memory_backend=memory,
-        )
-        agent.run("Execute tick")
-
-        # State should be auto-persisted
-        state = memory.retrieve("operator:persist_test:state")
-        assert "Tick complete." in state
-
-    def test_blank_result_preserves_previous_state(self):
-        from alp.agents.operative import OperativeAgent
-
-        memory = FakeMemoryBackend()
-        state_key = "operator:persist_test:state"
-        memory.store(state_key, "waiting for a reply")
-        agent = OperativeAgent(
-            FakeEngine(),
-            "test-model",
-            operator_id="persist_test",
-            memory_backend=memory,
-        )
-
-        agent._auto_persist_state(" \n\t")
-
-        assert memory.retrieve(state_key) == "waiting for a reply"
 
     def test_max_turns_exceeded(self):
         from alp.agents.operative import OperativeAgent
@@ -793,13 +689,14 @@ class TestSystemAskPassthrough:
 
 
 class TestSchedulerOperatorExecution:
-    def test_execute_task_with_operator_metadata(self):
+    def test_execute_task_with_operator_metadata(self, tmp_path):
         """Scheduler passes operator metadata through to system.ask()."""
         from alp.scheduler.scheduler import ScheduledTask, TaskScheduler
+        from alp.scheduler.store import SchedulerStore
 
-        store = FakeSchedulerStore()
+        store = SchedulerStore(tmp_path / "scheduler.db")
         mock_system = MagicMock()
-        mock_system.ask = MagicMock(return_value="Tick result")
+        mock_system.ask = MagicMock(return_value={"content": "Tick result"})
 
         scheduler = TaskScheduler(store, system=mock_system)
 
@@ -820,14 +717,15 @@ class TestSchedulerOperatorExecution:
 
         scheduler._execute_task(task)
 
-        # Verify system.ask was called
-        mock_system.ask.assert_called_once()
-        call_kwargs = mock_system.ask.call_args
-        # The scheduler passes agent and tools
-        assert (
-            call_kwargs.kwargs.get("agent") == "operative"
-            or call_kwargs[1].get("agent") == "operative"
+        mock_system.ask.assert_called_once_with(
+            "[OPERATOR TICK] Execute.",
+            agent="operative",
+            tools=["think", "web_search"],
+            system_prompt="You are a test operator.",
+            operator_id="test_op",
         )
+        assert store.get_run_logs(task.id)[0]["result"] == "Tick result"
+        store.close()
 
 
 # ---------------------------------------------------------------------------

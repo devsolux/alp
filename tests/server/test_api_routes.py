@@ -2,6 +2,7 @@
 
 import inspect
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -176,6 +177,30 @@ class TestMemoryIndexBoundary:
             )
             assert resp.status_code == 403, path
 
+    def test_another_spelling_of_the_data_directory_is_refused(
+        self, monkeypatch, tmp_path
+    ):
+        """``~/.ALP`` is ``~/.alp`` on a case-insensitive disk."""
+        home = tmp_path / "alp-home"
+        home.mkdir()
+        (home / "notes.txt").write_text("a secret that must not be indexed")
+        other = tmp_path / "ALP-HOME"
+        if not other.exists():
+            pytest.skip("needs a case-insensitive disk")
+        monkeypatch.setenv("ALP_HOME", str(home))
+        client = self._client(monkeypatch)
+        backend = MagicMock()
+        client.app.state.memory_backend = backend
+        headers = self._operator(client)
+
+        for path in (other, other / "notes.txt", other / "missing.txt"):
+            resp = client.post(
+                "/v1/memory/index", json={"path": str(path)}, headers=headers
+            )
+            assert resp.status_code == 403, path
+            assert "own data directory" in resp.json()["detail"]
+        backend.store.assert_not_called()
+
     def test_workspace_roots_admit_paths_inside_and_refuse_outside(
         self, monkeypatch, tmp_path
     ):
@@ -192,6 +217,41 @@ class TestMemoryIndexBoundary:
 
         assert allowed.status_code in TestMemoryRoutes._BACKEND_OPTIONAL
         assert refused.status_code == 403
+
+
+def test_indexing_a_folder_again_replaces_its_content(monkeypatch, tmp_path):
+    """Regression: every run stored the same chunks once more."""
+    pytest.importorskip("alp_rust")
+    from alp.tools.storage.sqlite import SQLiteMemory
+
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    note, other = docs / "note.md", docs / "other.md"
+    note.write_text("the first draft about penguins")
+    other.write_text("a second file about giraffes")
+    monkeypatch.setenv("ALP_WORKSPACE", str(docs))
+    app = _make_app()
+    app.state.memory_backend = SQLiteMemory(db_path=str(tmp_path / "memory.db"))
+    client = TestClient(app)
+
+    def index(path) -> int:
+        resp = client.post("/v1/memory/index", json={"path": str(path)})
+        assert resp.status_code == 200
+        return resp.json()["chunks_indexed"]
+
+    def search(query: str) -> list[dict]:
+        resp = client.post("/v1/memory/search", json={"query": query})
+        return resp.json()["results"]
+
+    assert index(docs) == 2
+    note.write_text("the final version about walruses")
+    assert index(docs) == 2
+
+    assert client.get("/v1/memory/stats").json()["entries"] == 2
+    assert search("penguins") == []
+    (found,) = search("walruses")
+    assert found["metadata"]["source"] == str(note.resolve())
+    assert len(search("giraffes")) == 1
 
 
 class TestBudgetRoutes:
@@ -324,10 +384,67 @@ class TestSkillRoutes:
 
 
 class TestSessionRoutes:
-    def test_list_sessions(self):
-        client = TestClient(_make_app())
-        resp = client.get("/v1/sessions")
-        assert resp.status_code == 200
+    @pytest.fixture
+    def app(self, tmp_path):
+        app = _make_app()
+        app.state.config = SimpleNamespace(
+            sessions=SimpleNamespace(
+                db_path=str(tmp_path / "custom" / "sessions.db"), max_age_hours=24.0
+            )
+        )
+        return app
+
+    def test_without_a_database_the_list_is_empty(self, app, tmp_path):
+        client = TestClient(app)
+        assert client.get("/v1/sessions").json() == {"sessions": []}
+        assert client.get("/v1/sessions/none").status_code == 404
+        assert not (tmp_path / "custom").exists()
+
+    def test_reads_the_configured_session_store(self, app):
+        from alp.sessions import SessionStore
+
+        store = SessionStore(app.state.config.sessions.db_path)
+        first = store.get_or_create("u1", display_name="Alice")
+        second = store.get_or_create("u2", channel="slack", channel_user_id="s2")
+        store.save_message(second.session_id, "user", "hello", channel="slack")
+        store.close()
+        client = TestClient(app)
+
+        listed = client.get("/v1/sessions").json()
+        assert "error" not in listed
+        assert [s["session_id"] for s in listed["sessions"]] == [
+            second.session_id,
+            first.session_id,
+        ]
+        assert "messages" not in listed["sessions"][0]
+        assert len(client.get("/v1/sessions?limit=1").json()["sessions"]) == 1
+
+        session = client.get(f"/v1/sessions/{second.session_id}").json()
+        assert session["identity"]["channel_ids"] == {"slack": "s2"}
+        assert [(m["role"], m["content"]) for m in session["messages"]] == [
+            ("user", "hello")
+        ]
+        assert client.get("/v1/sessions/none").status_code == 404
+
+
+def test_feedback_reaches_the_configured_trace_store(tmp_path):
+    from alp.core.types import Trace
+    from alp.traces.store import TraceStore
+
+    db_path = tmp_path / "custom-traces.db"
+    store = TraceStore(db_path)
+    trace = Trace(query="q", result="r")
+    store.save(trace)
+    app = _make_app()
+    app.state.config = SimpleNamespace(traces=SimpleNamespace(db_path=str(db_path)))
+
+    resp = TestClient(app).post(
+        "/v1/feedback", json={"trace_id": trace.trace_id, "score": 1.0}
+    )
+
+    assert resp.status_code == 200
+    assert store.get(trace.trace_id).feedback == 1.0
+    store.close()
 
 
 class TestTraceRoutes:

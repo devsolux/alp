@@ -1,6 +1,6 @@
 //! PyO3 bindings for task scheduler.
 
-use alp_scheduler::SchedulerStore;
+use alp_scheduler::{CreateTaskError, SchedulerStore};
 use parking_lot::Mutex;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
@@ -59,7 +59,12 @@ impl PySchedulerStore {
                 "invalid schedule_type '{schedule_type}', expected cron/interval/once"
             ))
         })?;
-        let task = self.with_store(py, |s| s.create_task(name, st, schedule_value))?;
+        let task = py
+            .detach(|| self.inner.lock().create_task(name, st, schedule_value))
+            .map_err(|e| match e {
+                CreateTaskError::InvalidSchedule { .. } => PyValueError::new_err(e.to_string()),
+                CreateTaskError::Sqlite(e) => sqlite_err(e),
+            })?;
         to_json(&task)
     }
 

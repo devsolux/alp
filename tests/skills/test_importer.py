@@ -70,15 +70,14 @@ class TestImportSkill:
             target_root=target_root,
         )
         resolved = _make_resolved(
-            tmp_path, body="First use the Bash tool, then Read the file."
+            tmp_path, body="Use the Bash tool, then the Read tool. Read the file."
         )
         result = importer.import_skill(resolved)
 
         installed = target_root / "hermes" / "my-skill" / "SKILL.md"
         body = installed.read_text()
-        assert "shell_exec" in body
-        assert "file_read" in body
-        assert "Bash" not in body
+        assert "Use the shell_exec tool, then the file_read tool." in body
+        assert "Read the file." in body
         assert "Bash->shell_exec" in str(result.translated_tools)
 
     def test_scripts_skipped_by_default(self, tmp_path: Path):
@@ -251,6 +250,38 @@ class TestImportSkill:
 
         installed = target_root / "hermes" / "my-skill" / "SKILL.md"
         assert "Original" in installed.read_text()
+
+    def test_a_yaml_error_is_reported(self, tmp_path: Path):
+        """Regression: it was reported as a missing name."""
+        resolved = _make_resolved(tmp_path)
+        (resolved.path / "SKILL.md").write_text(
+            "---\nname: my-skill\ndescription: Use when: asked\n---\nBody"
+        )
+        importer = SkillImporter(
+            parser=SkillParser(),
+            tool_translator=ToolTranslator(),
+            target_root=tmp_path / "skills",
+        )
+        result = importer.import_skill(resolved)
+        assert not result.success
+        assert "not valid YAML" in " ".join(result.warnings)
+
+    def test_finder_files_are_not_copied(self, tmp_path: Path):
+        resolved = _make_resolved(tmp_path)
+        for folder in ("scripts", "references/deep"):
+            path = resolved.path / folder
+            path.mkdir(parents=True)
+            (path / ".DS_Store").write_text("not part of the skill")
+            (path / "kept.txt").write_text("kept")
+        importer = SkillImporter(
+            parser=SkillParser(),
+            tool_translator=ToolTranslator(),
+            target_root=tmp_path / "skills",
+        )
+        assert importer.import_skill(resolved, with_scripts=True).success
+        installed = tmp_path / "skills" / "hermes" / "my-skill"
+        assert not list(installed.rglob(".DS_Store"))
+        assert len(list(installed.rglob("kept.txt"))) == 2
 
 
 class TestDangerousCapabilityGate:

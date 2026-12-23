@@ -783,7 +783,7 @@ export function SkillEditorDialog({
   const canSave = canChange && ready && busy === null && (dangerous.length === 0 || confirmDangerous) && !error?.stale;
 
   return (
-    <Dialog open={open} onOpenChange={(next) => !next && busy !== 'save' && onClose()}>
+    <Dialog open={open} disablePointerDismissal onOpenChange={(next) => !next && busy !== 'save' && onClose()}>
       <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
         <div className="pe-8">
           <DialogTitle>{creating ? t('New Skill') : t('Edit {1}', { 1: form.name || skillId || '' })}</DialogTitle>

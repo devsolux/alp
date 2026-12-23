@@ -147,16 +147,18 @@ operator session, on top of the API key:
 | `/v1/mcp/directory/search` | Searching the MCP server directory |
 | `/v1/tools/{tool}/credentials` | Saving and removing a tool's key, such as a web search provider's ([API server](../deployment/api-server.md#v1tools-tools-and-their-keys)) |
 | `/v1/memory/index` | Indexing a file or folder into memory, unless `ALP_WORKSPACE` names the folders clients may index (separated by `:`, or `;` on Windows) and the path is inside one of them. ALP's own data directory is never indexed. |
+| `/v1/connectors/{id}/connect` | Choosing the folder of a connector that reads one (Obsidian, WhatsApp), with the same exception for `ALP_WORKSPACE` and the same refusal of ALP's own data directory. Connecting a source that reads private data of the server's computer without a credential: iMessage, the Apple apps, Apple Health and iCloud Drive. Any other source, such as Hacker News, RSS or an account you connect with its own credential, needs only the API key. |
 | `/v1/cloud/reload` | Replacing the server's cloud API keys (the desktop app does this when you save a key) |
 
 Without a session these requests answer `401` (`This action needs an operator session.`),
 and on a server that offers no operator sessions `403`. Nothing is changed. Reads, a
 `dry_run` (a preview that writes nothing), runs, messages and tasks need only the API key.
 The web UI's **Skills**, **Agents**, **Teams** and **MCP Server** pages say so and link to
-**Settings → Operator** to sign in; a refused channel connection or tool key shows the same
-link where you made the change. On the server itself, `alp skill`, `alp agents` and
-`alp team` change the same things without a session, and MCP servers can be listed in
-`config.toml` ([`alp add`](mcp-external-servers.md#alp-add-and-config-servers)).
+**Settings → Operator** to sign in; a refused channel connection, connector or tool key shows
+the same link where you made the change. On the server itself, `alp skill`,
+`alp agents`, `alp team` and `alp connect` change the same things without a session, and MCP
+servers can be listed in `config.toml`
+([`alp add`](mcp-external-servers.md#alp-add-and-config-servers)).
 
 ## Approval cards
 

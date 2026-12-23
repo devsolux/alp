@@ -12,6 +12,8 @@ import re
 import tomllib
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parent.parent.parent
 DOCKER_DIR = ROOT / "deploy" / "docker"
 SYSTEMD_DIR = ROOT / "deploy" / "systemd"
@@ -214,6 +216,72 @@ class TestNonRootUser:
             last_from = content.rfind("\nFROM ")
             user_idx = content.rfind("\nUSER ")
             assert user_idx > last_from, f"{name}: USER not in final runtime stage"
+
+
+class TestStateAndExposure:
+    """State survives a container, and nothing unauthenticated is published."""
+
+    IMAGES = ["Dockerfile", "Dockerfile.gpu", "Dockerfile.gpu.rocm"]
+
+    def _compose(self) -> dict:
+        yaml = pytest.importorskip("yaml")
+        return yaml.safe_load((DOCKER_DIR / "docker-compose.yml").read_text())
+
+    def test_alp_state_is_a_volume_at_the_image_users_home(self):
+        compose = self._compose()
+        assert "alp-data:/home/alp/.alp" in compose["services"]["alp"]["volumes"]
+        assert "alp-data" in compose["volumes"]
+
+    def test_images_create_the_state_directory_for_the_image_user(self):
+        # A new named volume takes the ownership of the directory in the image;
+        # without it Docker creates the mount point as root.
+        for name in self.IMAGES:
+            content = (DOCKER_DIR / name).read_text()
+            create = "install -d -o alp -g alp -m 700 /home/alp/.alp"
+            assert create in content, f"{name}: no state directory"
+            assert content.index(create) < content.rindex("USER alp"), name
+
+    def test_ollama_is_published_on_loopback_only(self):
+        for port in self._compose()["services"]["ollama"]["ports"]:
+            assert str(port).startswith("127.0.0.1:"), port
+
+    def test_no_dockerfile_copies_the_whole_checkout(self):
+        for path in _dockerfiles():
+            for ln in path.read_text().splitlines():
+                assert not re.match(r"\s*(COPY|ADD)\s+\.\s", ln), (
+                    f"{path.name}: {ln!r} can bake .env and .git into an image"
+                )
+
+    def test_build_context_leaves_out_secrets_and_history(self):
+        ignored = (ROOT / ".dockerignore").read_text().splitlines()
+        for pattern in (".git", "**/.env", "**/.env.*", "CLAUDE.local.md"):
+            assert pattern in ignored, f"{pattern} is not in .dockerignore"
+
+
+class TestDocumentedEnvironment:
+    def test_docs_and_compose_name_only_variables_that_are_read(self):
+        # ALP_ENGINE_DEFAULT and ALP_OLLAMA_HOST were documented but read by
+        # nothing, so the settings had no effect.
+        documented = set()
+        for path in [*_compose_files(), *(ROOT / "docs" / "deployment").glob("*.md")]:
+            documented |= set(
+                re.findall(r"\bALP_[A-Z_]*(?:ENGINE|OLLAMA)[A-Z_]*", path.read_text())
+            )
+        sources = "\n".join(
+            path.read_text(encoding="utf-8")
+            for path in (ROOT / "src" / "alp").rglob("*.py")
+        )
+        assert [name for name in sorted(documented) if name not in sources] == []
+
+
+class TestWindowsScripts:
+    def test_powershell_scripts_are_ascii(self):
+        # Windows PowerShell 5.1 reads a script without a BOM in the ANSI code
+        # page, where a UTF-8 em dash ends in a curly quote that closes strings.
+        scripts = sorted((ROOT / "deploy" / "windows").glob("*.ps1"))
+        assert scripts
+        for path in scripts:
+            assert path.read_bytes().isascii(), f"{path.name} is not ASCII"
 
 
 class TestSandboxNodeSecurity:

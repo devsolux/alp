@@ -162,7 +162,7 @@ class TestUsageRoute:
 
         from alp.server.routes import router
 
-        monkeypatch.setattr("alp.core.config.DEFAULT_CONFIG_DIR", tmp_path)
+        monkeypatch.setenv("ALP_HOME", str(tmp_path))
         app = FastAPI()
         app.include_router(router)
         return TestClient(app)
@@ -208,6 +208,34 @@ class TestUsageRoute:
         assert data["total_completion_tokens"] == 340
         assert data["total_tokens"] == 1_540
         assert all(p["flops"] > 0 for p in data["per_provider"])
+
+    def test_usage_and_reset_follow_the_configured_path(self, client, tmp_path) -> None:
+        import time
+        from types import SimpleNamespace
+
+        from alp.core.types import TelemetryRecord
+        from alp.telemetry.store import TelemetryStore
+
+        db_path = tmp_path / "custom" / "telemetry.sqlite"
+        db_path.parent.mkdir()
+        store = TelemetryStore(db_path)
+        store.record(
+            TelemetryRecord(
+                timestamp=time.time(),
+                model_id="qwen3.5:9b",
+                prompt_tokens=4,
+                completion_tokens=3,
+                total_tokens=7,
+            )
+        )
+        store.close()
+        client.app.state.config = SimpleNamespace(
+            telemetry=SimpleNamespace(db_path=str(db_path))
+        )
+
+        assert client.get("/v1/usage").json()["total_tokens"] == 7
+        assert client.post("/v1/telemetry/reset").json()["records_cleared"] == 1
+        assert client.get("/v1/usage").json()["total_tokens"] == 0
 
 
 class TestUsageDashboardPage:

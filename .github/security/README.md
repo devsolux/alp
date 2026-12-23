@@ -23,7 +23,7 @@ Cargo Deny checks both Rust dependency graphs with the lockfiles unchanged. It
 rejects vulnerabilities, unsoundness, yanked releases, and unknown registry/Git
 sources. Existing upstream maintenance-only notices are listed as exact,
 expiring exceptions too; a new maintenance advisory is not automatically
-allowed. The reviewed cargo-deny version is 0.21.0; `make audit` warns when
+allowed. The reviewed cargo-deny version is 0.22.3; `make audit` warns when
 the local version differs.
 
 Semgrep runs in a container image pinned by version and digest. In a git
@@ -38,14 +38,23 @@ within 90 days. Expired, stale, duplicate, wildcard, and malformed exceptions
 fail the audit. A new advisory on an excepted package is still rejected. Remove
 an exception when its package is patched; do not renew it without reviewing the
 remaining risk. `make trivy` derives its ignore list from the same file, scoped
-to the same package versions and expiry dates.
+to the same package versions and expiry dates. Trivy names a finding by its CVE
+when it has one, while OSV answers with GHSA and PYSEC IDs, so an exception that
+Trivy also reports lists the CVE in the optional `cves` field. The OSV and
+cargo-deny audits match `advisories` only.
 
-The runtime-related exceptions currently cover the Linux GTK3 GLib iterator
-issue, Setuptools build/legacy-installer paths constrained by upstream GPU
-packaging, and DiskCache. The ALP DSPy optimizer disables disk caching
-before use; its waiver is invalid if another package starts using DiskCache or
-the validated DSPy version changes. Five other entries are upstream
-maintenance-only notices. None is a blanket exception for future advisories.
+The exceptions currently cover:
+
+- **Setuptools and Transformers**, held by the vLLM cap that the `inference-vllm`
+  comment in `pyproject.toml` explains. ALP uses neither the source-distribution
+  builder and legacy wheel installer nor `transformers serve`.
+- **orjson and Pillow**, which have no fixed release yet. orjson comes only with
+  the optional `inference-vllm` and `openhands` extras, and its waiver is invalid
+  if another package starts using it. ALP does not use Pillow's `ImageMath`.
+- **`zvariant`, `zbus_names` and `zvariant_derive`**, maintenance-only notices:
+  the crates moved into zbus 6, and Tauri's plugins and keyring still use zbus 5.
+
+None is a blanket exception for future advisories.
 
 ## Merge enforcement
 

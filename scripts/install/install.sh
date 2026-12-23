@@ -202,7 +202,7 @@ need curl
 # databases, caches, logs) under a single root so it never clutters $HOME
 # beyond one directory. Relocate it by exporting ALP_HOME before
 # running the installer, e.g.:
-#     ALP_HOME=~/apps/alp curl ... | bash
+#     curl ... | ALP_HOME=~/apps/alp bash
 # The Python runtime honors the same override (and, when ALP_HOME is
 # unset, $XDG_DATA_HOME/alp if XDG_DATA_HOME is set). With nothing set
 # the root is ~/.alp, so existing installs are untouched.
@@ -215,6 +215,12 @@ SCRIPTS_DIR="$ALP_HOME/.scripts"
 STATE_FILE="$STATE_DIR/install-state.json"
 
 mkdir -p "$ALP_HOME" "$STATE_DIR" "$SCRIPTS_DIR"
+
+# uv installs into ~/.local/bin, which a rerun in the same shell may not have on
+# PATH yet: the "Install uv" step is then skipped, so look there from the start.
+# ensure_path still has to see the PATH the user's own shell has.
+USER_PATH="$PATH"
+export PATH="$PATH:$HOME/.local/bin:$HOME/.cargo/bin"
 
 # ---- WSL detection ----
 WSL=0
@@ -292,14 +298,14 @@ install_uv() {
         return 0
     fi
     curl -LsSf https://astral.sh/uv/install.sh | sh
-    if ! command -v uv >/dev/null 2>&1; then
-        export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
-    fi
 }
 
 clone_repo() {
-    if [[ "$FORCE" -ne 1 ]] && [[ -d "$SRC_DIR/.git" ]]; then
+    if [[ -d "$SRC_DIR/.git" ]]; then
         echo "    repo already at $SRC_DIR"
+        if [[ "$FORCE" -eq 1 ]]; then
+            git -C "$SRC_DIR" pull --ff-only
+        fi
         return 0
     fi
     # Keep commit/tag history for hatch-vcs. Local sources may themselves be
@@ -377,10 +383,11 @@ create_venv() {
     echo "    Target Python: $py_version (from pyproject.toml requires-python)"
 
     local err_log="$STATE_DIR/venv-create.err"
-    if ! uv venv --python "$py_version" "$VENV_DIR" 2>"$err_log"; then
+    # --clear: with --force, or after an interrupted run, the directory exists.
+    if ! uv venv --python "$py_version" --clear "$VENV_DIR" 2>"$err_log"; then
         echo "    No system Python $py_version — uv will download a managed one..."
         uv python install "$py_version"
-        if ! uv venv --python "$py_version" "$VENV_DIR"; then
+        if ! uv venv --python "$py_version" --clear "$VENV_DIR"; then
             echo "    venv creation failed. First attempt's stderr:"
             sed 's/^/      /' "$err_log" >&2
             return 1
@@ -472,7 +479,7 @@ install_symlinks() {
 PATH_MODIFIED=0
 
 ensure_path() {
-    case ":$PATH:" in
+    case ":$USER_PATH:" in
         *":$HOME/.local/bin:"*) return 0 ;;
     esac
     local rc=""

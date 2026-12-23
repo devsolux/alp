@@ -79,30 +79,33 @@ def _toml_allowed_tools(skill_data: dict) -> list[str]:
     return _allowed_tools(raw)
 
 
-def _read_skill_markdown(path: Path) -> tuple[dict, str]:
-    """Split a SKILL.md file into (YAML frontmatter dict, markdown body)."""
+def split_skill_markdown(path: Path) -> tuple[str, str]:
+    """Split a SKILL.md file into (YAML frontmatter text, markdown body)."""
     raw = path.read_text(encoding="utf-8")
-
-    frontmatter: dict = {}
-    markdown_content = raw
-
     if raw.startswith("---"):
-        rest = raw[3:]
-        if rest.startswith("\n"):
-            rest = rest[1:]
+        rest = raw[3:].removeprefix("\n")
         end_idx = rest.find("\n---")
         if end_idx != -1:
-            yaml_block = rest[:end_idx]
-            try:
-                frontmatter = yaml.safe_load(yaml_block) or {}
-            except yaml.YAMLError:
-                frontmatter = {}
-            after = rest[end_idx + 4 :]
-            if after.startswith("\n"):
-                after = after[1:]
-            markdown_content = after
+            return rest[:end_idx], rest[end_idx + 4 :].removeprefix("\n")
+    return "", raw
 
-    return frontmatter, markdown_content
+
+def parse_frontmatter_yaml(text: str) -> dict:
+    """The frontmatter mapping in *text*. Raises :class:`SkillParseError`."""
+    from alp.skills.parser import SkillParseError
+
+    try:
+        frontmatter = yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        mark = getattr(exc, "problem_mark", None)
+        # The frontmatter starts on the second line of the file.
+        detail = f"{exc.problem} (line {mark.line + 2})" if mark else str(exc)
+        raise SkillParseError(f"The frontmatter is not valid YAML: {detail}") from exc
+    if frontmatter is None:
+        return {}
+    if not isinstance(frontmatter, dict):
+        raise SkillParseError("The frontmatter must be a YAML mapping")
+    return frontmatter
 
 
 def load_skill_markdown(path: str | Path) -> SkillManifest:
@@ -118,9 +121,9 @@ def load_skill_markdown(path: str | Path) -> SkillManifest:
     """
     from alp.skills.parser import SkillParser
 
-    frontmatter, markdown_content = _read_skill_markdown(Path(path))
+    frontmatter, markdown_content = split_skill_markdown(Path(path))
     return SkillParser().parse_frontmatter(
-        frontmatter, markdown_content=markdown_content
+        parse_frontmatter_yaml(frontmatter), markdown_content=markdown_content
     )
 
 
@@ -150,7 +153,7 @@ def load_skill_directory(path: str | Path) -> SkillManifest:
         if has_md:
             # skill.toml is authoritative for every structured field, so only
             # the markdown body is taken from SKILL.md.
-            _, markdown_content = _read_skill_markdown(md_path)
+            _, markdown_content = split_skill_markdown(md_path)
             manifest = dataclasses.replace(manifest, markdown_content=markdown_content)
     else:
         # Only markdown present

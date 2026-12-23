@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import AsyncIterator, Sequence
+from contextlib import aclosing
 from typing import Any
 
 import httpx
@@ -15,13 +16,16 @@ from alp.engine._base import (
     EngineContextLengthError,
     InferenceEngine,
     estimate_prompt_tokens,
+    json_object_or_raise,
+    looks_like_context_length_error,
     messages_to_dicts,
+    normalize_finish_reason,
 )
 from alp.engine._http_async import (
     STREAM_TRANSPORT_ERRORS,
     AsyncHTTPEngineMixin,
 )
-from alp.engine._stubs import StreamChunk
+from alp.engine._stubs import ModelListUnavailable, StreamChunk
 from alp.intelligence.model_catalog import resolve_model_id_for_engine
 
 logger = logging.getLogger(__name__)
@@ -37,6 +41,8 @@ class _OpenAICompatibleEngine(AsyncHTTPEngineMixin, InferenceEngine):
     engine_id: str = ""
     _default_host: str = "http://localhost:8000"
     _api_prefix: str = "/v1"
+    # The server's own name for the ``repetition_penalty`` option.
+    _repetition_penalty_key: str = "repetition_penalty"
 
     def __init__(
         self,
@@ -79,6 +85,33 @@ class _OpenAICompatibleEngine(AsyncHTTPEngineMixin, InferenceEngine):
     def _resolve_model_id(self, model: str) -> str:
         return resolve_model_id_for_engine(model, self.engine_id)
 
+    def _payload(
+        self,
+        messages: Sequence[Message],
+        *,
+        model: str,
+        temperature: float,
+        max_tokens: int,
+        stream: bool,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        """The chat completion request, with options that have a value."""
+        payload: dict[str, Any] = {
+            "model": self._resolve_model_id(model),
+            "messages": messages_to_dicts(messages),
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+            "stream": stream,
+            **{key: value for key, value in kwargs.items() if value is not None},
+        }
+        if "repetition_penalty" in payload:
+            penalty = payload.pop("repetition_penalty")
+            payload[self._repetition_penalty_key] = penalty
+        # Default to tool_choice=auto when tools are provided
+        if "tools" in payload and "tool_choice" not in payload:
+            payload["tool_choice"] = "auto"
+        return payload
+
     def generate(
         self,
         messages: Sequence[Message],
@@ -88,17 +121,14 @@ class _OpenAICompatibleEngine(AsyncHTTPEngineMixin, InferenceEngine):
         max_tokens: int = 1024,
         **kwargs: Any,
     ) -> dict[str, Any]:
-        payload: dict[str, Any] = {
-            "model": self._resolve_model_id(model),
-            "messages": messages_to_dicts(messages),
-            "temperature": temperature,
-            "max_tokens": max_tokens,
-            "stream": False,
+        payload = self._payload(
+            messages,
+            model=model,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            stream=False,
             **kwargs,
-        }
-        # Default to tool_choice=auto when tools are provided
-        if "tools" in payload and "tool_choice" not in payload:
-            payload["tool_choice"] = "auto"
+        )
         try:
             url = f"{self._api_prefix}/chat/completions"
             resp = self._client.post(url, json=payload)
@@ -128,27 +158,29 @@ class _OpenAICompatibleEngine(AsyncHTTPEngineMixin, InferenceEngine):
                 f"{self.engine_id} engine at {self._host} returned HTTP "
                 f"{exc.response.status_code}{detail_suffix}"
             ) from exc
-        data = resp.json()
-        choices = data.get("choices", [])
+        data = json_object_or_raise(resp, f"{self.engine_id} engine at {self._host}")
+        # Some servers send ``null`` for the parts they leave empty.
+        usage = data.get("usage") or {}
+        choices = data.get("choices") or []
         if not choices:
             return {
                 "content": "",
-                "usage": data.get("usage", {}),
+                "usage": usage,
                 "model": data.get("model", model),
                 "finish_reason": "error",
             }
         choice = choices[0]
-        usage = data.get("usage", {})
+        message = choice.get("message") or {}
         # Ensure prompt_tokens reflects the full prompt size (including
         # system prompt and all conversation history).
         # OpenAI-compat APIs (vLLM, SGLang) report full counts — KV
         # caching is transparent, so evaluated == full.
-        reported_prompt = usage.get("prompt_tokens", 0)
+        reported_prompt = usage.get("prompt_tokens") or 0
         estimated_prompt = estimate_prompt_tokens(messages)
         prompt_tokens = max(reported_prompt, estimated_prompt)
-        completion_tokens = usage.get("completion_tokens", 0)
+        completion_tokens = usage.get("completion_tokens") or 0
         result: dict[str, Any] = {
-            "content": choice["message"].get("content") or "",
+            "content": message.get("content") or "",
             "usage": {
                 "prompt_tokens": prompt_tokens,
                 "prompt_tokens_evaluated": reported_prompt or prompt_tokens,
@@ -156,10 +188,10 @@ class _OpenAICompatibleEngine(AsyncHTTPEngineMixin, InferenceEngine):
                 "total_tokens": prompt_tokens + completion_tokens,
             },
             "model": data.get("model", model),
-            "finish_reason": choice.get("finish_reason", "stop"),
+            "finish_reason": normalize_finish_reason(choice.get("finish_reason")),
         }
         # Extract tool calls if present
-        raw_tool_calls = choice["message"].get("tool_calls", [])
+        raw_tool_calls = message.get("tool_calls")
         if raw_tool_calls:
             result["tool_calls"] = [
                 {
@@ -171,26 +203,10 @@ class _OpenAICompatibleEngine(AsyncHTTPEngineMixin, InferenceEngine):
             ]
         return result
 
-    async def stream(
-        self,
-        messages: Sequence[Message],
-        *,
-        model: str,
-        temperature: float = 0.7,
-        max_tokens: int = 1024,
-        **kwargs: Any,
-    ) -> AsyncIterator[str]:
-        payload: dict[str, Any] = {
-            "model": self._resolve_model_id(model),
-            "messages": messages_to_dicts(messages),
-            "temperature": temperature,
-            "max_tokens": max_tokens,
-            "stream": True,
-            **kwargs,
-        }
-        # Default to tool_choice=auto when tools are provided
-        if "tools" in payload and "tool_choice" not in payload:
-            payload["tool_choice"] = "auto"
+    async def _stream_chunks(
+        self, payload: dict[str, Any]
+    ) -> AsyncIterator[dict[str, Any]]:
+        """Send *payload* and yield the decoded chunks of the answer."""
         url = f"{self._api_prefix}/chat/completions"
         try:
             # ASYNC streaming: ``httpx.AsyncClient`` + ``aiter_lines`` never
@@ -200,33 +216,39 @@ class _OpenAICompatibleEngine(AsyncHTTPEngineMixin, InferenceEngine):
             # concurrent chats and letting one wedged read freeze the whole API).
             # The shared client keeps pooled connections across turns.
             client = self._get_async_client()
-            async with client.stream("POST", url, json=payload) as resp:
-                # ``not is_success`` covers 3xx as well as 4xx/5xx. With
-                # ``follow_redirects`` off (the default) an unexpected redirect
-                # would otherwise fall through to ``aiter_lines`` and surface as
-                # a silent EMPTY stream instead of a clean engine error.
-                if not resp.is_success:
-                    # Load the (short) error body before touching ``.text``:
-                    # a streaming response is otherwise unread.
-                    await resp.aread()
-                    self._raise_stream_http_error(resp.status_code, resp.text)
-                async for line in resp.aiter_lines():
-                    if not line.startswith("data:"):
-                        continue
-                    data_str = line[len("data:") :].strip()
-                    if data_str == "[DONE]":
-                        break
-                    try:
-                        chunk = json.loads(data_str)
-                    except json.JSONDecodeError:
-                        continue
-                    # The final chunk may carry ``"choices": []`` (usage-only
-                    # chunk, as sent by OpenAI-style gateways).
-                    choice = (chunk.get("choices") or [{}])[0]
-                    delta = choice.get("delta") or {}
-                    content = delta.get("content")
-                    if content:
-                        yield content
+            answered = False
+            while not answered:
+                async with client.stream("POST", url, json=payload) as resp:
+                    # ``not is_success`` covers 3xx as well as 4xx/5xx. With
+                    # ``follow_redirects`` off (the default) an unexpected redirect
+                    # would otherwise fall through to ``aiter_lines`` and surface
+                    # as a silent EMPTY stream instead of a clean engine error.
+                    if not resp.is_success:
+                        # Load the (short) error body before touching ``.text``:
+                        # a streaming response is otherwise unread.
+                        await resp.aread()
+                        if self._drop_unsupported(payload, resp):
+                            continue
+                        self._raise_stream_http_error(resp.status_code, resp.text)
+                    async for line in resp.aiter_lines():
+                        if not line.startswith("data:"):
+                            continue
+                        answered = True
+                        data_str = line[len("data:") :].strip()
+                        if data_str == "[DONE]":
+                            break
+                        try:
+                            chunk = json.loads(data_str)
+                        except json.JSONDecodeError:
+                            continue
+                        yield chunk
+                    if not answered:
+                        # A web page, say, would also be a silent EMPTY stream.
+                        raise EngineConnectionError(
+                            f"{self.engine_id} engine at {self._host} did not answer "
+                            "with an event stream. Make sure the address belongs to "
+                            "the model server."
+                        )
         except STREAM_TRANSPORT_ERRORS as exc:
             # A wedged upstream read trips ``timeout`` (ReadTimeout) and is mapped
             # here, so the request fails cleanly at the configured bound instead
@@ -235,6 +257,53 @@ class _OpenAICompatibleEngine(AsyncHTTPEngineMixin, InferenceEngine):
             raise EngineConnectionError(
                 f"{self.engine_id} engine not reachable at {self._host}"
             ) from exc
+
+    @staticmethod
+    def _drop_unsupported(payload: dict[str, Any], resp: httpx.Response) -> bool:
+        """Remove what the server refused from *payload*, if anything can go.
+
+        Servers without tool support refuse the tools, as in ``generate``, and
+        older ones refuse ``stream_options``. The usage goes first, unless the
+        error is about tools: an answer needs them more.
+        """
+        if resp.status_code not in (400, 422) or looks_like_context_length_error(
+            resp.text
+        ):
+            return False
+        about_tools = "tools" in payload and "tool" in resp.text.lower()
+        if not about_tools and payload.pop("stream_options", None) is not None:
+            return True
+        if resp.status_code == 400 and "tools" in payload:
+            payload.pop("tools")
+            payload.pop("tool_choice", None)
+            return True
+        return payload.pop("stream_options", None) is not None
+
+    async def stream(
+        self,
+        messages: Sequence[Message],
+        *,
+        model: str,
+        temperature: float = 0.7,
+        max_tokens: int = 1024,
+        **kwargs: Any,
+    ) -> AsyncIterator[str]:
+        payload = self._payload(
+            messages,
+            model=model,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            stream=True,
+            **kwargs,
+        )
+        async with aclosing(self._stream_chunks(payload)) as chunks:
+            async for chunk in chunks:
+                # The final chunk may carry ``"choices": []`` (usage-only
+                # chunk, as sent by OpenAI-style gateways).
+                choice = (chunk.get("choices") or [{}])[0]
+                content = (choice.get("delta") or {}).get("content")
+                if content:
+                    yield content
 
     async def stream_full(
         self,
@@ -246,82 +315,53 @@ class _OpenAICompatibleEngine(AsyncHTTPEngineMixin, InferenceEngine):
         **kwargs: Any,
     ) -> AsyncIterator[StreamChunk]:
         """Yield StreamChunks with content, tool_calls, and finish_reason."""
-        msg_dicts = messages_to_dicts(messages)
-        payload: dict[str, Any] = {
-            "model": self._resolve_model_id(model),
-            "messages": msg_dicts,
-            "temperature": temperature,
-            "max_tokens": max_tokens,
-            "stream": True,
+        payload = self._payload(
+            messages,
+            model=model,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            stream=True,
             **kwargs,
-        }
-        if "tools" in payload and "tool_choice" not in payload:
-            payload["tool_choice"] = "auto"
-        url = f"{self._api_prefix}/chat/completions"
-        try:
-            # ASYNC streaming (see ``stream``): non-blocking shared client so
-            # rich streaming never stalls the event loop and honours ``timeout``.
-            client = self._get_async_client()
-            async with client.stream("POST", url, json=payload) as resp:
-                # ``not is_success`` covers 3xx as well as 4xx/5xx. With
-                # ``follow_redirects`` off (the default) an unexpected redirect
-                # would otherwise fall through to ``aiter_lines`` and surface as
-                # a silent EMPTY stream instead of a clean engine error.
-                if not resp.is_success:
-                    await resp.aread()
-                    self._raise_stream_http_error(resp.status_code, resp.text)
-                async for line in resp.aiter_lines():
-                    if not line.startswith("data:"):
-                        continue
-                    data_str = line[len("data:") :].strip()
-                    if data_str == "[DONE]":
-                        break
-                    try:
-                        chunk = json.loads(data_str)
-                    except json.JSONDecodeError:
-                        continue
-                    # The final chunk may carry ``"choices": []`` with only
-                    # ``usage``; keep the usage instead of raising IndexError.
-                    choice = (chunk.get("choices") or [{}])[0]
-                    delta = choice.get("delta") or {}
-                    finish = choice.get("finish_reason")
-                    content = delta.get("content")
-                    tool_calls = delta.get("tool_calls")
-                    usage = chunk.get("usage")
+        )
+        # Servers report the token usage of a stream only when asked.
+        payload.setdefault("stream_options", {"include_usage": True})
+        async with aclosing(self._stream_chunks(payload)) as chunks:
+            async for chunk in chunks:
+                # The final chunk may carry ``"choices": []`` with only
+                # ``usage``; keep the usage instead of raising IndexError.
+                choice = (chunk.get("choices") or [{}])[0]
+                delta = choice.get("delta") or {}
+                finish = choice.get("finish_reason")
+                content = delta.get("content")
+                tool_calls = delta.get("tool_calls")
+                usage = chunk.get("usage")
 
-                    if content or tool_calls or finish or usage:
-                        yield StreamChunk(
-                            content=content,
-                            tool_calls=tool_calls,
-                            finish_reason=finish,
-                            usage=usage,
-                        )
-        except STREAM_TRANSPORT_ERRORS as exc:
-            # See ``stream``: transport failures (incl. a mid-stream server
-            # disconnect) map to a clean error; the set is kept narrow so
-            # cancellation still propagates.
-            raise EngineConnectionError(
-                f"{self.engine_id} engine not reachable at {self._host}"
-            ) from exc
+                if content or tool_calls or finish or usage:
+                    yield StreamChunk(
+                        content=content,
+                        tool_calls=tool_calls,
+                        finish_reason=normalize_finish_reason(finish)
+                        if finish
+                        else None,
+                        usage=usage,
+                    )
 
     def list_models(self) -> list[str]:
         try:
             resp = self._client.get(f"{self._api_prefix}/models")
             resp.raise_for_status()
-        except (
-            httpx.ConnectError,
-            httpx.TimeoutException,
-            httpx.HTTPStatusError,
-        ) as exc:
+            data = json_object_or_raise(
+                resp, f"{self.engine_id} engine at {self._host}"
+            )
+        except (httpx.HTTPError, EngineConnectionError) as exc:
             logger.warning(
                 "Failed to list models from %s at %s: %s",
                 self.engine_id,
                 self._host,
                 exc,
             )
-            return []
-        data = resp.json()
-        return [m["id"] for m in data.get("data", [])]
+            return ModelListUnavailable()
+        return [m["id"] for m in data.get("data") or []]
 
     def health(self) -> bool:
         try:

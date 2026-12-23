@@ -197,12 +197,18 @@ class OperatorAuthority:
             logger.warning("Could not write the operator token file", exc_info=True)
 
     def remove_token_file(self) -> None:
+        """Delete the token file, unless another server wrote it since."""
         path = self._token_path
         if path is None:
             return
         try:
-            path.unlink(missing_ok=True)
-        except OSError:
+            if _digest(path.read_text(encoding="utf-8").strip()) == (
+                self._bootstrap_digest
+            ):
+                path.unlink()
+        except FileNotFoundError:
+            pass
+        except (OSError, UnicodeDecodeError):
             logger.debug("Could not remove the operator token file", exc_info=True)
 
     # ── Launcher ownership proof ─────────────────────────────────

@@ -159,6 +159,7 @@ export const CONFIG_FIELD_LABELS: Readonly<Record<AgentConfigField, string>> = {
   repetition_penalty: 'Repetition penalty',
   frequency_penalty: 'Frequency penalty',
   presence_penalty: 'Presence penalty',
+  stop: 'Texts that end an answer',
   max_tokens: 'Maximum answer length',
   max_turns: 'Maximum steps per run',
   timeout_seconds: 'Time limit per run',

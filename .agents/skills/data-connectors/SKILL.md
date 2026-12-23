@@ -140,7 +140,9 @@ new dependency version.
    - Extend `tests/connectors/test_store_migrations.py` with
      `tests/core/sqlite_migration_checks.py`: a fresh file, an upgrade from every version and
      an idempotent rerun.
-   - `sync_state.db`, `attachments.db` and the ColBERT index use unversioned
+   - `sync_state.db` has its own history in `sync_engine.MIGRATIONS`, tested in
+     `tests/connectors/test_sync_state_migrations.py`.
+   - `attachments.db` and the ColBERT index use unversioned
      `CREATE TABLE IF NOT EXISTS`. Ask before you change their schema.
 7. **Dependencies.** Connectors use only the stdlib and `httpx` (a core dependency). Adding
    an SDK or changing a version floor needs maintainer approval: load the

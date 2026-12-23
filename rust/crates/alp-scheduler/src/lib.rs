@@ -101,52 +101,190 @@ pub struct ScheduledTask {
 // Cron expression parser (minute hour dom month dow)
 // ---------------------------------------------------------------------------
 
+/// The values one cron field allows.
 #[derive(Debug, Clone, Copy)]
-enum CronField {
-    Any,
-    Specific(u32),
+struct CronField {
+    /// Bit `n` is set when the field allows the value `n`.
+    allowed: u64,
+    /// Whether the field contains `*`, which restricts nothing.
+    any: bool,
 }
 
-/// A parsed 5-field cron expression stored as a fixed-size array.
+impl CronField {
+    fn allows(self, value: impl Into<i64>) -> bool {
+        (self.allowed >> value.into()) & 1 == 1
+    }
+}
+
+/// What one of the five fields may contain.
+struct FieldSyntax {
+    min: u32,
+    /// How many values the field has, counted from `min`.
+    count: u32,
+    /// The highest number accepted. Weekdays have seven values, 0 to 6, and
+    /// also accept 7 for Sunday.
+    highest: u32,
+    /// Names for the values, counted from `min`.
+    names: &'static [&'static str],
+}
+
+const MINUTE: FieldSyntax = FieldSyntax {
+    min: 0,
+    count: 60,
+    highest: 59,
+    names: &[],
+};
+const HOUR: FieldSyntax = FieldSyntax {
+    min: 0,
+    count: 24,
+    highest: 23,
+    names: &[],
+};
+const DAY_OF_MONTH: FieldSyntax = FieldSyntax {
+    min: 1,
+    count: 31,
+    highest: 31,
+    names: &[],
+};
+const MONTH: FieldSyntax = FieldSyntax {
+    min: 1,
+    count: 12,
+    highest: 12,
+    names: &[
+        "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+    ],
+};
+const DAY_OF_WEEK: FieldSyntax = FieldSyntax {
+    min: 0,
+    count: 7,
+    highest: 7,
+    names: &["sun", "mon", "tue", "wed", "thu", "fri", "sat"],
+};
+
+/// `text` as a number. Unlike `str::parse`, this refuses a leading `+`.
+fn parse_digits(text: &str) -> Option<u32> {
+    if text.bytes().all(|byte| byte.is_ascii_digit()) {
+        text.parse().ok()
+    } else {
+        None
+    }
+}
+
+impl FieldSyntax {
+    /// A number within the field's bounds, or a name in any case.
+    fn parse_value(&self, text: &str) -> Option<u32> {
+        let named = (self.min..)
+            .zip(self.names)
+            .find(|(_, name)| name.eq_ignore_ascii_case(text));
+        if let Some((value, _)) = named {
+            return Some(value);
+        }
+        parse_digits(text).filter(|value| (self.min..=self.highest).contains(value))
+    }
+
+    /// Parse a comma-separated list of `*`, `a`, `a-b`, `*/n`, `a-b/n` and
+    /// `a/n`, which runs from `a` to the end of the field.
+    fn parse(&self, text: &str) -> Option<CronField> {
+        let last = self.min + self.count - 1;
+        let mut field = CronField {
+            allowed: 0,
+            any: false,
+        };
+        for item in text.split(',') {
+            let (range, step) = match item.split_once('/') {
+                Some((range, step)) => {
+                    let step = parse_digits(step).filter(|step| *step > 0)?;
+                    (range, Some(step))
+                }
+                None => (item, None),
+            };
+            let (low, high) = if range == "*" {
+                (self.min, last)
+            } else if let Some((low, high)) = range.split_once('-') {
+                (self.parse_value(low)?, self.parse_value(high)?)
+            } else {
+                let value = self.parse_value(range)?;
+                (value, if step.is_some() { last } else { value })
+            };
+            field.any |= item == "*";
+            // A range whose end comes before its start continues at the
+            // beginning of the field: `22-2`, `fri-mon`.
+            let length = if low <= high {
+                high - low
+            } else {
+                high + self.count - low
+            };
+            for offset in (0..=length).step_by(step.unwrap_or(1) as usize) {
+                let value = self.min + (low - self.min + offset) % self.count;
+                field.allowed |= 1 << value;
+            }
+        }
+        Some(field)
+    }
+}
+
+/// A parsed five-field cron expression.
 #[derive(Debug, Clone, Copy)]
 struct CronExpr {
-    fields: [CronField; 5],
+    minute: CronField,
+    hour: CronField,
+    day_of_month: CronField,
+    month: CronField,
+    day_of_week: CronField,
 }
 
-fn parse_cron_field(s: &str) -> Option<CronField> {
-    if s == "*" {
-        Some(CronField::Any)
-    } else {
-        s.parse::<u32>().ok().map(CronField::Specific)
+impl CronExpr {
+    fn parse(expr: &str) -> Option<Self> {
+        let fields: Vec<&str> = expr.split_whitespace().collect();
+        let [minute, hour, day_of_month, month, day_of_week] = fields[..] else {
+            return None;
+        };
+        Some(Self {
+            minute: MINUTE.parse(minute)?,
+            hour: HOUR.parse(hour)?,
+            day_of_month: DAY_OF_MONTH.parse(day_of_month)?,
+            month: MONTH.parse(month)?,
+            day_of_week: DAY_OF_WEEK.parse(day_of_week)?,
+        })
+    }
+
+    fn runs_on(&self, date: UtcDateTime) -> bool {
+        let day_of_month = self.day_of_month.allows(date.day());
+        let day_of_week = self
+            .day_of_week
+            .allows(date.weekday().number_days_from_sunday());
+        // When both day fields are restricted, cron runs on a day that
+        // matches either of them.
+        let day = if self.day_of_month.any || self.day_of_week.any {
+            day_of_month && day_of_week
+        } else {
+            day_of_month || day_of_week
+        };
+        day && self.month.allows(u8::from(date.month()))
+    }
+
+    /// The first minute of the day, from `from` on, that the expression names.
+    fn first_minute(&self, from: i64) -> Option<i64> {
+        (from..MINUTES_PER_DAY)
+            .find(|minute| self.hour.allows(minute / 60) && self.minute.allows(minute % 60))
     }
 }
 
-fn cron_field_matches(field: CronField, value: u32) -> bool {
-    match field {
-        CronField::Any => true,
-        CronField::Specific(v) => v == value,
-    }
-}
+const MINUTES_PER_DAY: i64 = 24 * 60;
 
-/// Parse a basic cron expression (`"min hour dom month dow"`) and return the
-/// next occurrence after `after` (unix timestamp). Supports specific numbers
-/// and `*` (any). Scans up to ~1 year of minutes.
+/// How many days ahead to look for the next run. The longest gap between two
+/// runs is the eight years between leap days around a year such as 2100.
+const SEARCH_DAYS: i64 = 8 * 366;
+
+/// Parse a five-field cron expression (`"min hour dom month dow"`) and return
+/// the next occurrence after `after` (Unix timestamp), in UTC.
+///
+/// Every field takes `*`, numbers, ranges, lists and steps; months and
+/// weekdays also take English three-letter names. Sunday is 0 or 7. Returns
+/// `None` for an invalid expression and for one that matches no date, such as
+/// 31 February.
 pub fn parse_cron_next(expr: &str, after: f64) -> Option<f64> {
-    let parts: Vec<&str> = expr.split_whitespace().collect();
-    if parts.len() != 5 {
-        return None;
-    }
-
-    let cron = CronExpr {
-        fields: [
-            parse_cron_field(parts[0])?,
-            parse_cron_field(parts[1])?,
-            parse_cron_field(parts[2])?,
-            parse_cron_field(parts[3])?,
-            parse_cron_field(parts[4])?,
-        ],
-    };
-
+    let cron = CronExpr::parse(expr)?;
     if !after.is_finite() {
         return None;
     }
@@ -154,25 +292,16 @@ pub fn parse_cron_next(expr: &str, after: f64) -> Option<f64> {
     // toward zero) keeps negative timestamps correct; `as` saturates and the
     // checked arithmetic turns timestamps near i64::MAX into "no next run"
     // instead of an overflow panic.
-    let start_ts = ((after / 60.0).floor() as i64)
-        .checked_add(1)?
-        .checked_mul(60)?;
+    let start = ((after / 60.0).floor() as i64).checked_add(1)?;
+    let first_day = start.div_euclid(MINUTES_PER_DAY);
 
-    for i in 0..525_960i64 {
-        let ts = start_ts.checked_add(i * 60)?;
-        let dt = UtcDateTime::from_unix_timestamp(ts).ok()?;
-
-        let matches = cron_field_matches(cron.fields[0], u32::from(dt.minute()))
-            && cron_field_matches(cron.fields[1], u32::from(dt.hour()))
-            && cron_field_matches(cron.fields[2], u32::from(dt.day()))
-            && cron_field_matches(cron.fields[3], u32::from(u8::from(dt.month())))
-            && cron_field_matches(
-                cron.fields[4],
-                u32::from(dt.weekday().number_days_from_sunday()),
-            );
-
-        if matches {
-            return Some(ts as f64);
+    for day in first_day..=first_day.checked_add(SEARCH_DAYS)? {
+        let midnight = day.checked_mul(MINUTES_PER_DAY)?;
+        let date = UtcDateTime::from_unix_timestamp(midnight.checked_mul(60)?).ok()?;
+        if cron.runs_on(date)
+            && let Some(minute) = cron.first_minute((start - midnight).max(0))
+        {
+            return Some(((midnight + minute) * 60) as f64);
         }
     }
 
@@ -182,6 +311,57 @@ pub fn parse_cron_next(expr: &str, after: f64) -> Option<f64> {
 // ---------------------------------------------------------------------------
 // SQLite-backed scheduler store
 // ---------------------------------------------------------------------------
+
+/// Why [`SchedulerStore::create_task`] failed.
+#[derive(Debug)]
+pub enum CreateTaskError {
+    /// The schedule is invalid or never comes due, so the task could not run.
+    InvalidSchedule {
+        schedule_type: ScheduleType,
+        value: String,
+    },
+    /// SQLite could not store the task.
+    Sqlite(rusqlite::Error),
+}
+
+impl std::fmt::Display for CreateTaskError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidSchedule {
+                schedule_type,
+                value,
+            } => {
+                let expected = match schedule_type {
+                    ScheduleType::Cron => {
+                        "five cron fields (minute hour day month weekday) that match a date"
+                    }
+                    ScheduleType::Interval => "a positive number of seconds",
+                    ScheduleType::Once => "a Unix timestamp in seconds",
+                };
+                write!(
+                    f,
+                    "invalid {schedule_type} schedule '{value}', expected {expected}"
+                )
+            }
+            Self::Sqlite(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for CreateTaskError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::InvalidSchedule { .. } => None,
+            Self::Sqlite(e) => Some(e),
+        }
+    }
+}
+
+impl From<rusqlite::Error> for CreateTaskError {
+    fn from(e: rusqlite::Error) -> Self {
+        Self::Sqlite(e)
+    }
+}
 
 fn now_timestamp() -> f64 {
     std::time::SystemTime::now()
@@ -216,20 +396,28 @@ impl SchedulerStore {
         Ok(Self { conn })
     }
 
+    /// Store an active task. `schedule_value` is a cron expression (see
+    /// [`parse_cron_next`]), an interval in seconds or, for
+    /// [`ScheduleType::Once`], a Unix timestamp.
     pub fn create_task(
         &self,
         name: &str,
         schedule_type: ScheduleType,
         schedule_value: &str,
-    ) -> rusqlite::Result<ScheduledTask> {
+    ) -> Result<ScheduledTask, CreateTaskError> {
         let now = now_timestamp();
         let id = uuid::Uuid::new_v4().to_string();
 
+        let number = schedule_value.parse().ok().filter(|n: &f64| n.is_finite());
         let next_run = match schedule_type {
             ScheduleType::Cron => parse_cron_next(schedule_value, now),
-            ScheduleType::Interval => schedule_value.parse::<f64>().ok().map(|secs| now + secs),
-            ScheduleType::Once => schedule_value.parse::<f64>().ok(),
-        };
+            ScheduleType::Interval => number.filter(|secs| *secs > 0.0).map(|secs| now + secs),
+            ScheduleType::Once => number,
+        }
+        .ok_or_else(|| CreateTaskError::InvalidSchedule {
+            schedule_type,
+            value: schedule_value.to_owned(),
+        })?;
 
         self.conn.execute(
             "INSERT INTO scheduled_tasks
@@ -253,7 +441,7 @@ impl SchedulerStore {
             schedule_value: schedule_value.into(),
             status: TaskStatus::Active,
             last_run: None,
-            next_run,
+            next_run: Some(next_run),
             created_at: now,
             metadata: Value::Object(serde_json::Map::new()),
         })
@@ -517,5 +705,115 @@ mod tests {
         assert!(store.record_run(&task.id, 0.0).is_err());
         assert!(store.delete_task(&task.id).is_err());
         assert!(store.tasks_matching(|_| true).is_err());
+    }
+
+    /// Monday 2025-12-22 20:00 UTC.
+    const MONDAY: f64 = 1_766_433_600.0;
+
+    #[test]
+    fn test_cron_ranges_lists_steps_and_names() {
+        // Expected times come from croniter 8, which the Python scheduler uses.
+        for (expr, expected) in [
+            ("*/5 * * * *", 1_766_433_900.0),       // Mon 20:05
+            ("0 9 * * 1-5", 1_766_480_400.0),       // Tue 09:00
+            ("0,30 * * * *", 1_766_435_400.0),      // Mon 20:30
+            ("10/20 * * * *", 1_766_434_200.0),     // Mon 20:10
+            ("*/90 * * * *", 1_766_437_200.0),      // Mon 21:00
+            ("0 23-3/2 * * *", 1_766_444_400.0),    // Mon 23:00
+            ("0 22-2 * * *", 1_766_440_800.0),      // Mon 22:00
+            ("0 0 * * 0", 1_766_880_000.0),         // Sun
+            ("0 0 * * 7", 1_766_880_000.0),         // Sun
+            ("0 0 * * SUN", 1_766_880_000.0),       // Sun
+            ("0 0 * * 5-7", 1_766_707_200.0),       // Fri
+            ("0 0 * * fri-mon", 1_766_707_200.0),   // Fri
+            ("0 0 * Jan mon-fri", 1_767_225_600.0), // Thu 2026-01-01
+            ("0 0 * jan/3 *", 1_767_225_600.0),     // Thu 2026-01-01
+            ("0 0 29 2 *", 1_835_395_200.0),        // 2028-02-29
+        ] {
+            assert_eq!(parse_cron_next(expr, MONDAY), Some(expected), "{expr}");
+        }
+    }
+
+    #[test]
+    fn test_cron_day_of_month_and_day_of_week() {
+        for (expr, expected) in [
+            // Both restricted: either one matches.
+            ("0 9 1 * 1", 1_766_998_800.0), // Mon 2025-12-29, before the 1st
+            ("0 0 31 2 1", 1_769_990_400.0), // Mondays of February
+            ("0 0 */2 * 1", 1_766_448_000.0), // Tue the 23rd
+            // One of them `*`: the other decides.
+            ("0 0 1 * *", 1_767_225_600.0),
+            ("0 0 * * 1", 1_766_966_400.0),
+            ("0 0 *,5 * 1", 1_766_966_400.0),
+        ] {
+            assert_eq!(parse_cron_next(expr, MONDAY), Some(expected), "{expr}");
+        }
+    }
+
+    #[test]
+    fn test_cron_leap_day_across_a_century() {
+        // 2100 is not a leap year, so the next one after 2096 is 2104.
+        // 2096-02-29 00:00 UTC -> 2104-02-29 00:00 UTC.
+        assert_eq!(
+            parse_cron_next("0 0 29 2 *", 3_981_312_000.0),
+            Some(4_233_686_400.0)
+        );
+    }
+
+    #[test]
+    fn test_cron_rejects_what_it_cannot_run() {
+        for expr in [
+            "60 * * * *",
+            "* 24 * * *",
+            "0 0 0 * *",
+            "0 0 32 * *",
+            "0 0 * 13 *",
+            "0 0 * * 8",
+            "*/0 * * * *",
+            "1,,2 * * * *",
+            "1, * * * *",
+            "+5 * * * *",
+            "-5 * * * *",
+            "5- * * * *",
+            "5/ * * * *",
+            "1-2-3 * * * *",
+            "5/5/5 * * * *",
+            "0 0 * mon *",
+            "0 0 * * jan",
+            "99999999999 * * * *",
+            "* * * * * *",
+            "",
+            // Valid fields, but there is no 31 February.
+            "0 0 31 2 *",
+        ] {
+            assert_eq!(parse_cron_next(expr, MONDAY), None, "{expr}");
+        }
+    }
+
+    #[test]
+    fn test_create_task_refuses_a_schedule_without_a_next_run() {
+        // Such a task used to be stored as active and never ran.
+        let store = temp_store();
+        for (schedule_type, value) in [
+            (ScheduleType::Cron, "bad"),
+            (ScheduleType::Cron, "61 * * * *"),
+            (ScheduleType::Cron, "0 0 31 2 *"),
+            (ScheduleType::Interval, "abc"),
+            (ScheduleType::Interval, "nan"),
+            (ScheduleType::Interval, "inf"),
+            (ScheduleType::Interval, "0"),
+            (ScheduleType::Interval, "-5"),
+            (ScheduleType::Once, "2026-12-25T09:00:00"),
+            (ScheduleType::Once, "nan"),
+        ] {
+            let error = store.create_task("t", schedule_type, value).unwrap_err();
+            assert!(error.to_string().contains(value), "{error}");
+        }
+        assert!(store.list_tasks().unwrap().is_empty());
+
+        let task = store
+            .create_task("t", ScheduleType::Cron, "*/5 9-17 * * mon-fri")
+            .unwrap();
+        assert!(task.next_run.unwrap() > task.created_at);
     }
 }

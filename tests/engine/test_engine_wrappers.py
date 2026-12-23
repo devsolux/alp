@@ -39,6 +39,23 @@ def test_multi_engine_honors_healthy_model_removal(monkeypatch):
     assert multi.engine_key_for("private/model") is None
 
 
+def test_multi_engine_replaces_and_drops_one_entry(monkeypatch):
+    def engine_with(model: str) -> _FakeStreamFullEngine:
+        engine = _FakeStreamFullEngine([])
+        monkeypatch.setattr(engine, "list_models", lambda: [model])
+        return engine
+
+    local, old, new = (engine_with(m) for m in ("local-m", "old-m", "new-m"))
+    multi = MultiEngine([("local", local), ("cloud", old)])
+
+    assert multi.replace_engine("cloud", new) == [old]
+    assert multi.engine_key_for("new-m") == "cloud"
+    assert multi.engine_key_for("old-m") is None
+
+    assert multi.replace_engine("cloud", None) == [new]
+    assert multi.list_models() == ["local-m"]
+
+
 # ---------------------------------------------------------------------------
 # Fake engine that yields predetermined StreamChunks via stream_full
 # ---------------------------------------------------------------------------

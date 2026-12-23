@@ -31,12 +31,17 @@ TOOL_TRANSLATION: dict[str, str] = {
     "WebSearch": "web_search",
 }
 
+# Tool names that are also English verbs. "Read the file first" is an
+# instruction, so in prose they count as tools only where the text says so.
+_ENGLISH_WORDS = frozenset({"Read", "Write", "Edit"})
+
 
 class ToolTranslator:
     """Rewrite tool references in markdown bodies and allowed-tools fields.
 
-    Uses a word-boundary regex so partial matches like 'Reader' or
-    'Reading' are not rewritten.
+    Only whole words count, so 'Reader' stays as it is. 'Read', 'Write' and
+    'Edit' are rewritten in code (`Read`, Read(...)), before "tool" and after
+    "use" or "using".
     """
 
     def __init__(
@@ -44,14 +49,20 @@ class ToolTranslator:
         translation_table: dict[str, str] | None = None,
     ) -> None:
         self._table = dict(translation_table or TOOL_TRANSLATION)
-        # Word-boundary pattern matching any external name
-        names = sorted(self._table.keys(), key=len, reverse=True)
-        if names:
-            self._pattern = re.compile(
-                r"\b(" + "|".join(re.escape(n) for n in names) + r")\b"
-            )
-        else:
-            self._pattern = None
+        # Longest first, so that "MultiEdit" wins over a shorter name.
+        names = sorted(self._table, key=len, reverse=True)
+        words = "|".join(re.escape(n) for n in names if n in _ENGLISH_WORDS)
+        others = "|".join(re.escape(n) for n in names if n not in _ENGLISH_WORDS)
+        patterns = []
+        if others:
+            patterns.append(rf"\b(?:{others})\b")
+        if words:
+            patterns += [
+                rf"(?<=`)(?:{words})(?=[`(])",
+                rf"\b(?:{words})(?=\(|\s+tools?\b)",
+                rf"(?:(?<=\b[Uu]se )|(?<=\b[Uu]sing ))(?:{words})\b",
+            ]
+        self._pattern = re.compile("|".join(patterns)) if patterns else None
 
     def translate_markdown(self, body: str) -> tuple[str, list[str]]:
         """Translate tool references in a markdown body.
@@ -65,7 +76,7 @@ class ToolTranslator:
             return body, []
 
         def _sub(match: re.Match) -> str:
-            return self._table.get(match.group(1), match.group(1))
+            return self._table[match.group()]
 
         new_body = self._pattern.sub(_sub, body)
 

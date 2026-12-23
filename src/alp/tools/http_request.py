@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import time
+from collections.abc import Iterator
 from typing import Any
 
 import httpx
@@ -25,6 +26,10 @@ _MAX_RESPONSE_BYTES = 1_048_576
 
 _ALLOWED_METHODS = frozenset({"GET", "POST", "PUT", "DELETE", "PATCH", "HEAD"})
 
+# Default and largest value of the ``timeout`` parameter (seconds)
+_DEFAULT_TIMEOUT = 30
+_MAX_TIMEOUT = 300
+
 # Cap redirect chains so a malicious server cannot loop us indefinitely.
 _MAX_REDIRECTS = 5
 
@@ -39,6 +44,39 @@ def _origin(url: httpx.URL) -> tuple[str, str, int | None]:
 
 class _SSRFRedirectError(Exception):
     """Raised when a redirect target fails the SSRF check."""
+
+
+class _DeadlineStream(httpx.SyncByteStream):
+    """A response body that must arrive before the request's deadline.
+
+    httpx limits each read, so a server that sends a byte now and then could
+    otherwise hold the request open for as long as it likes.
+    """
+
+    def __init__(self, stream: httpx.SyncByteStream, deadline: float) -> None:
+        self._stream = stream
+        self._deadline = deadline
+
+    def __iter__(self) -> Iterator[bytes]:
+        for chunk in self._stream:
+            if time.monotonic() > self._deadline:
+                raise httpx.ReadTimeout("the response was still arriving")
+            yield chunk
+
+    def close(self) -> None:
+        self._stream.close()
+
+
+def _response_text(method: str, response: httpx.Response, body: bytes) -> str:
+    """What the model reads: the status line, a blank line and the body."""
+    status = response.status_code
+    lines = [f"HTTP {status} {httpx.codes.get_reason_phrase(status)}".rstrip()]
+    if method == "HEAD":
+        # The headers are the whole answer.
+        lines += [f"{name}: {value}" for name, value in response.headers.items()]
+        return "\n".join(lines)
+    text = body.decode(response.encoding or "utf-8", "replace")
+    return "\n".join([*lines, "", text or "(empty body)"])
 
 
 def _header_value(value: Any) -> str:
@@ -62,6 +100,8 @@ class HttpRequestTool(BaseTool):
                 " Supports GET, POST, PUT, DELETE, PATCH,"
                 " and HEAD methods. Includes SSRF protection"
                 " against private IPs and cloud metadata."
+                " The result starts with the HTTP status line; the body"
+                " (for HEAD, the headers) follows."
             ),
             parameters={
                 "type": "object",
@@ -87,12 +127,18 @@ class HttpRequestTool(BaseTool):
                     },
                     "timeout": {
                         "type": "integer",
-                        "description": "Request timeout in seconds. Defaults to 30.",
+                        "description": (
+                            "Timeout in seconds for the whole request"
+                            " (default 30, max 300)."
+                        ),
                     },
                 },
                 "required": ["url"],
             },
             category="network",
+            # Longer than any request may take, so that this tool's own timeout
+            # comes first and closes the connection.
+            timeout_seconds=_MAX_TIMEOUT + 10.0,
             required_capabilities=["network:fetch"],
         )
 
@@ -143,21 +189,32 @@ class HttpRequestTool(BaseTool):
             for name, value in (params.get("headers") or {}).items()
         }
         body = params.get("body")
-        timeout = params.get("timeout", 30)
+        try:
+            timeout = float(params.get("timeout", _DEFAULT_TIMEOUT))
+        except (TypeError, ValueError):
+            timeout = _DEFAULT_TIMEOUT
+        timeout = max(1, min(timeout, _MAX_TIMEOUT))
 
         # No Rust fast path: the request is checked and sent as httpx reads
         # it, and the Rust tool returns no headers or status metadata.
         try:
             t0 = time.time()
+            deadline = time.monotonic() + timeout
             # The guarded client connects only to addresses it checked itself
             # and ignores proxy variables; see ``alp.security.ssrf``.
-            with guarded_client(timeout=float(timeout)) as client:
+            with guarded_client(timeout=timeout) as client:
                 # Follow redirects manually so each hop is re-checked for SSRF:
                 # an allowed public URL must not be able to 30x-redirect us to
                 # an internal/metadata address.
                 response = self._request_following_redirects(
-                    client, method, url, headers=headers, content=body
+                    client,
+                    method,
+                    url,
+                    headers=headers,
+                    content=body,
+                    deadline=deadline,
                 )
+                response.stream = _DeadlineStream(response.stream, deadline)
                 try:
                     raw_body = read_capped(response, _MAX_RESPONSE_BYTES)
                 except ResponseTooLargeError as exc:
@@ -176,9 +233,11 @@ class HttpRequestTool(BaseTool):
                     response.close()
             elapsed_ms = (time.time() - t0) * 1000
 
+            # An error status is still an answer: a failed result would skip
+            # the scan of untrusted content for injected instructions.
             return ToolResult(
                 tool_name="http_request",
-                content=raw_body.decode(response.encoding or "utf-8", "replace"),
+                content=_response_text(method, response, raw_body),
                 success=True,
                 metadata={
                     "status_code": response.status_code,
@@ -196,7 +255,7 @@ class HttpRequestTool(BaseTool):
         except httpx.TimeoutException as exc:
             return ToolResult(
                 tool_name="http_request",
-                content=f"Request timed out after {timeout}s: {exc}",
+                content=f"Request timed out after {timeout:g}s: {exc}",
                 success=False,
             )
         except _SSRFRedirectError as exc:
@@ -226,6 +285,7 @@ class HttpRequestTool(BaseTool):
         *,
         headers: dict,
         content: Any,
+        deadline: float,
     ) -> httpx.Response:
         """Issue the request, re-checking SSRF on every redirect hop.
 
@@ -239,7 +299,11 @@ class HttpRequestTool(BaseTool):
         body = content
         for _ in range(_MAX_REDIRECTS + 1):
             request = client.build_request(
-                current_method, current_url, headers=headers, content=body
+                current_method,
+                current_url,
+                headers=headers,
+                content=body,
+                timeout=max(0.001, deadline - time.monotonic()),
             )
             response = client.send(request, stream=True)
             if response.status_code not in (301, 302, 303, 307, 308):

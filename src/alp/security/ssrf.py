@@ -459,14 +459,16 @@ def read_capped(response: httpx.Response, limit: int) -> bytes:
 
     Raises :class:`ResponseTooLargeError` as soon as the body is known to be
     larger: from ``Content-Length`` when the body is not compressed, else
-    once the decoded chunks pass the limit. Open the response with
+    once the decoded chunks pass the limit. The length in a HEAD response is
+    that of the body GET would send, so it does not count. Open the response with
     ``client.send(request, stream=True)`` or ``client.stream(...)``: a
     response read whole has already spent the memory this protects.
     """
     coding = response.headers.get("content-encoding", "").strip().lower()
     declared = response.headers.get("content-length", "").strip()
     if coding in ("", "identity") and declared.isdigit() and int(declared) > limit:
-        raise ResponseTooLargeError(limit)
+        if response.request.method != "HEAD":
+            raise ResponseTooLargeError(limit)
     chunks: list[bytes] = []
     size = 0
     for chunk in response.iter_bytes():

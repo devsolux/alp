@@ -189,6 +189,45 @@ class TestALPAsk:
             assert "SDK_PERSONA_SENTINEL" in messages[0].content
             j.close()
 
+    @pytest.mark.parametrize("agent", ["simple", "orchestrator", "native_react"])
+    def test_agent_gets_the_configured_prompt_and_reports_usage(
+        self, agent, builtin_agent_types
+    ):
+        cfg = ALPConfig()
+        cfg.agent.context_from_memory = False
+        cfg.agent.system_prompt = "MY RULES"
+
+        engine = _make_engine()
+        with patch("alp.sdk.get_engine", return_value=("mock", engine)):
+            j = ALP(config=cfg, model="test-model")
+            result = j.ask_full("Hello", agent=agent)
+            j.close()
+
+        messages = engine.generate.call_args.args[0]
+        assert "\n".join(m.content for m in messages).count("MY RULES") == 1
+        assert result["usage"] == {
+            "prompt_tokens": 5,
+            "completion_tokens": 3,
+            "total_tokens": 8,
+        }
+
+    @pytest.mark.parametrize("agent", [None, "simple"])
+    def test_configured_sampling_reaches_the_engine(self, agent, builtin_agent_types):
+        cfg = ALPConfig()
+        cfg.agent.context_from_memory = False
+        cfg.intelligence.top_p = 0.22
+        cfg.intelligence.stop_sequences = "END"
+
+        engine = _make_engine()
+        with patch("alp.sdk.get_engine", return_value=("mock", engine)):
+            j = ALP(config=cfg, model="test-model")
+            j.ask("Hello", agent=agent)
+            j.close()
+
+        options = engine.generate.call_args.kwargs
+        assert (options["top_p"], options["stop"]) == (0.22, ["END"])
+        assert not {"top_k", "repetition_penalty"} & options.keys()
+
     def test_ask_no_engine_raises(self):
         with patch("alp.sdk.get_engine", return_value=None):
             j = ALP(config=ALPConfig())
@@ -263,6 +302,27 @@ class TestMemoryHandle:
         result = handle.index(str(test_file))
         assert result["chunks"] > 0
         assert "doc_ids" in result
+        handle.close()
+
+    def test_indexing_again_replaces_the_file(self, tmp_path):
+        from alp.tools.storage.sqlite import SQLiteMemory
+
+        page, other = tmp_path / "docs" / "page.md", tmp_path / "docs" / "other.md"
+        page.parent.mkdir()
+        page.write_text("The office opens at nine.")
+        other.write_text("The canteen closes at two.")
+        handle = MemoryHandle(ALPConfig())
+        handle._backend = SQLiteMemory(tmp_path / "memory.db")
+
+        first = handle.index(str(page.parent))
+        page.write_text("The office opens at ten.")
+        again = handle.index(str(page.parent))
+
+        assert first["chunks"] == again["chunks"] == handle.stats()["count"] == 2
+        assert len(set(again["doc_ids"])) == 2
+        assert not set(first["doc_ids"]) & set(again["doc_ids"])
+        (hit,) = handle.search("office")
+        assert hit["content"] == "The office opens at ten."
         handle.close()
 
     def test_search_returns_results(self):
@@ -377,6 +437,28 @@ class TestALPStreaming:
             assert tokens == ["ok"]
             assert call_log[0]["model"] == "custom-model"
             j.close()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("method", ["ask_stream", "ask_full_stream"])
+    async def test_configured_sampling_reaches_the_stream(self, method):
+        engine = _make_engine()
+        calls: list[dict] = []
+
+        async def mock_stream(*args, **kwargs):
+            calls.append(kwargs)
+            yield "ok"
+
+        engine.stream = mock_stream
+        cfg = ALPConfig()
+        cfg.intelligence.top_k = 3
+
+        with patch("alp.sdk.get_engine", return_value=("mock", engine)):
+            j = ALP(config=cfg, model="test-model")
+            async for _ in getattr(j, method)("Hi"):
+                pass
+            j.close()
+        assert calls[0]["top_k"] == 3
+        assert "top_p" not in calls[0]
 
 
 class TestALPLifecycle:

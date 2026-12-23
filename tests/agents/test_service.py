@@ -93,6 +93,8 @@ def test_every_sampler_setting_the_stream_reads_can_be_set() -> None:
     assert set(_SAMPLER_PARAM_KEYS) <= CONFIG_FIELDS.keys()
     merged = merge_config({}, {"top_p": 0.9, "top_k": 40, "presence_penalty": -0.5})
     assert merged == {"top_p": 0.9, "top_k": 40, "presence_penalty": -0.5}
+    assert merge_config({}, {"stop": ["END", "\n\n"]}) == {"stop": ["END", "\n\n"]}
+    assert merge_config({"stop": ["END"]}, {"stop": None}) == {}
     with pytest.raises(AgentServiceError) as exc:
         merge_config({}, {"top_p": 1.5})
     assert _code(exc) == "invalid_config"
@@ -117,6 +119,37 @@ def test_the_web_ui_names_the_same_config_fields() -> None:
     assert set(re.findall(r"'([a-z_]+)'", block.group(1))) == set(CONFIG_FIELDS)
 
 
+@pytest.mark.parametrize(
+    ("setting", "field"),
+    [
+        ("memory_extraction", "memoryExtraction"),
+        ("observation_compression", "observationCompression"),
+        ("retrieval_strategy", "retrievalStrategy"),
+        ("task_decomposition", "taskDecomposition"),
+    ],
+)
+def test_the_wizard_offers_only_strategies_the_agent_knows(setting, field) -> None:
+    """Regression: it saved ``sqlite``, which the agent ignored with a warning."""
+    import re
+    from pathlib import Path
+
+    from alp.agents.monitor_operative import MonitorOperativeAgent
+
+    frontend = Path(__file__).parents[2] / "frontend"
+    page = frontend / "src" / "pages" / "AgentsPage.tsx"
+    if not page.is_file():
+        pytest.skip("no frontend checkout")
+    source = page.read_text(encoding="utf-8")
+    select = re.search(
+        rf"<select [^\n]*value={{wizard\.{field}}}.*?</select>", source, re.DOTALL
+    )
+    default = re.search(rf"{field}: '(\w+)'", source)
+    assert select is not None and default is not None
+    offered = set(re.findall(r'<option value="(\w+)"', select.group()))
+    assert offered == MonitorOperativeAgent.strategy_choices[setting]
+    assert default.group(1) in offered
+
+
 def test_merge_null_clears_only_clearable_fields() -> None:
     assert merge_config({"model": "m", "x": 1}, {"model": None}) == {"x": 1}
     with pytest.raises(AgentServiceError):
@@ -127,6 +160,9 @@ def test_merge_null_clears_only_clearable_fields() -> None:
     ("patch", "code"),
     [
         ({"temperature": 3}, "invalid_config"),
+        ({"stop": "END"}, "invalid_config"),
+        ({"stop": [""]}, "invalid_config"),
+        ({"stop": ["x"] * 17}, "invalid_config"),
         ({"max_turns": True}, "invalid_config"),
         ({"schedule_type": "hourly"}, "invalid_config"),
         ({"tools": "web_search"}, "invalid_config"),

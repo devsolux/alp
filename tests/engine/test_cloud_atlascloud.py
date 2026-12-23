@@ -2,9 +2,8 @@
 
 Atlas Cloud is an OpenAI-compatible aggregator, so the interesting surface is
 not the HTTP call (that is the shared OpenAI SDK) but the *routing*: its model
-IDs are already ``vendor/model``, which collides with three existing rules —
-the ``"claude" in model`` / ``"gemini" in model`` substring predicates and the
-``"/" in model means OpenRouter`` fallback in the server-side cloud router.
+IDs are already ``vendor/model``, which collides with the ``"/" in model means
+OpenRouter`` fallback in the server-side cloud router.
 These tests pin that an ``atlascloud/``-prefixed ID always reaches the Atlas
 client and never leaks into another provider's.
 """
@@ -30,6 +29,13 @@ from alp.engine.cloud import (
 )
 from alp.intelligence.model_catalog import BUILTIN_MODELS
 from alp.server import cloud_router
+from tests.engine.cloud_fakes import (
+    async_chat_client,
+    async_stream,
+    chat_chunk,
+    usage_chunk,
+    use_async_client,
+)
 from tests.engine.conftest import CLOUD_KEY_ENV_VARS
 
 _ALL_CLOUD_KEYS = CLOUD_KEY_ENV_VARS
@@ -349,11 +355,10 @@ class TestAtlasCloudStream:
     ) -> None:
         engine = _make_cloud_engine(monkeypatch)
         client = mock.MagicMock()
-        client.chat.completions.create.return_value = [
-            SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=c))])
-            for c in ("Hel", "lo")
-        ] + [SimpleNamespace(choices=[])]
-        engine._atlascloud_client = client
+        client.chat.completions.create = async_stream(
+            [chat_chunk("Hel"), chat_chunk("lo"), usage_chunk(1, 2)]
+        )
+        use_async_client(engine, "atlascloud", client)
 
         tokens = [
             t
@@ -372,7 +377,6 @@ class TestAtlasCloudStream:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         engine = _make_cloud_engine(monkeypatch)
-        client = mock.MagicMock()
         calls: list[dict] = []
 
         def create(**kwargs):
@@ -382,14 +386,9 @@ class TestAtlasCloudStream:
                     "Error code: 400 - Unsupported value: 'temperature' "
                     "does not support 0.7"
                 )
-            return [
-                SimpleNamespace(
-                    choices=[SimpleNamespace(delta=SimpleNamespace(content="ok"))]
-                )
-            ]
+            return [chat_chunk("ok")]
 
-        client.chat.completions.create.side_effect = create
-        engine._atlascloud_client = client
+        use_async_client(engine, "atlascloud", async_chat_client(create))
 
         tokens = [
             token
@@ -424,21 +423,12 @@ class TestAtlasCloudStream:
     ) -> None:
         engine = _make_cloud_engine(monkeypatch)
         client = mock.MagicMock()
-        client.chat.completions.create.return_value = [
-            SimpleNamespace(
-                choices=[
-                    SimpleNamespace(
-                        delta=SimpleNamespace(content="hi", tool_calls=None),
-                        finish_reason=None,
-                    )
-                ]
-            )
-        ]
-        engine._atlascloud_client = client
+        client.chat.completions.create = async_stream([chat_chunk("hi")])
+        use_async_client(engine, "atlascloud", client)
 
         chunks = [
             c
-            async for c in engine._stream_full_openai(
+            async for c in engine._stream_full_chat(
                 [Message(role=Role.USER, content="Hi")],
                 model="atlascloud/zai-org/GLM-4.6",
                 temperature=0.7,

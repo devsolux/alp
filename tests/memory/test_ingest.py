@@ -80,6 +80,22 @@ def test_ingest_single_file(tmp_path: Path):
     assert chunks[0].source == str(p)
 
 
+@pytest.mark.parametrize(
+    "name, content",
+    [
+        ("photo.png", b"\x89PNG\r\n\x1a\n" + bytes(range(256))),
+        ("logo.gif", b"GIF89a plain"),
+        ("budget.xlsx", b"PK\x03\x04\x00\x00sheet"),
+    ],
+)
+def test_ingest_binary_file_named_directly_has_no_chunks(
+    tmp_path: Path, name: str, content: bytes
+):
+    p = tmp_path / name
+    p.write_bytes(content)
+    assert ingest_path(p) == []
+
+
 def test_ingest_directory_recursive(tmp_path: Path):
     sub = tmp_path / "docs"
     sub.mkdir()

@@ -2,11 +2,33 @@
 
 from __future__ import annotations
 
+import base64
 import builtins
 import sys
+import tempfile
+from pathlib import Path
 from unittest.mock import MagicMock
 
 from alp.tools.image_tool import ImageGenerateTool
+
+PNG = b"\x89PNG\r\n\x1a\nfake-image-data"
+
+
+def _b64(data: bytes) -> str:
+    return base64.b64encode(data).decode("ascii")
+
+
+def _mock_openai(monkeypatch):
+    """Replace the SDK module. respx cannot: the SDK does not use httpx."""
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    image = MagicMock()
+    image.b64_json = _b64(PNG)
+    client = MagicMock()
+    client.images.generate.return_value.data = [image]
+    openai = MagicMock()
+    openai.OpenAI.return_value = client
+    monkeypatch.setitem(sys.modules, "openai", openai)
+    return client
 
 
 class TestImageGenerateTool:
@@ -39,6 +61,8 @@ class TestImageGenerateTool:
         result = tool.execute(prompt="a cat", size="999x999")
         assert result.success is False
         assert "Invalid size" in result.content
+        # A DALL-E size that GPT Image refuses.
+        assert "Invalid size" in tool.execute(prompt="a cat", size="512x512").content
 
     def test_unsupported_provider(self):
         tool = ImageGenerateTool()
@@ -68,68 +92,71 @@ class TestImageGenerateTool:
         mock_openai = MagicMock()
         monkeypatch.setitem(sys.modules, "openai", mock_openai)
 
-        tool = ImageGenerateTool()
+        make_dir = MagicMock()
+        monkeypatch.setattr(tempfile, "mkdtemp", make_dir)
+
+        tool = ImageGenerateTool(allowed_dirs=[])
         result = tool.execute(prompt="a cat")
         assert result.success is False
         assert "No API key" in result.content
+        make_dir.assert_not_called()
 
-    def test_successful_generation(self, monkeypatch):
-        monkeypatch.setenv("OPENAI_API_KEY", "test-key")
-        mock_image_data = MagicMock()
-        mock_image_data.url = "https://example.com/image.png"
-
-        mock_response = MagicMock()
-        mock_response.data = [mock_image_data]
-
-        mock_client = MagicMock()
-        mock_client.images.generate.return_value = mock_response
-
-        mock_openai = MagicMock()
-        mock_openai.OpenAI.return_value = mock_client
-        monkeypatch.setitem(sys.modules, "openai", mock_openai)
-
-        tool = ImageGenerateTool()
-        result = tool.execute(prompt="a cat on a mat")
-        assert result.success is True
-        assert result.content == "https://example.com/image.png"
-        assert result.metadata["url"] == "https://example.com/image.png"
-        assert result.metadata["size"] == "1024x1024"
-        assert result.metadata["provider"] == "openai"
-
-    def test_save_to_file(self, monkeypatch, tmp_path):
-        monkeypatch.setenv("OPENAI_API_KEY", "test-key")
-        mock_image_data = MagicMock()
-        mock_image_data.url = "https://example.com/image.png"
-
-        mock_response = MagicMock()
-        mock_response.data = [mock_image_data]
-
-        mock_client = MagicMock()
-        mock_client.images.generate.return_value = mock_response
-
-        mock_openai = MagicMock()
-        mock_openai.OpenAI.return_value = mock_client
-        monkeypatch.setitem(sys.modules, "openai", mock_openai)
-
-        # Mock httpx for downloading
-        import httpx
-
-        mock_http_resp = MagicMock()
-        mock_http_resp.content = b"\x89PNG\r\n\x1a\nfake-image-data"
-        mock_http_resp.raise_for_status = MagicMock()
-        monkeypatch.setattr(httpx, "get", MagicMock(return_value=mock_http_resp))
-
-        output_file = tmp_path / "output.png"
-        tool = ImageGenerateTool()
-        result = tool.execute(
-            prompt="a cat",
-            output_path=str(output_file),
+    def test_asks_a_current_model_and_saves_the_image(self, monkeypatch, tmp_path):
+        """dall-e-3 is retired; GPT Image answers in base64 (regression)."""
+        client = _mock_openai(monkeypatch)
+        output_file = tmp_path / "new" / "output.png"
+        result = ImageGenerateTool(allowed_dirs=[]).execute(
+            prompt="a cat", size="1536x1024", output_path=str(output_file)
         )
-        assert result.success is True
-        assert output_file.exists()
-        assert output_file.read_bytes() == b"\x89PNG\r\n\x1a\nfake-image-data"
+        assert result.success is True, result.content
+        assert output_file.read_bytes() == PNG
+        assert result.content == f"Image saved to {output_file}"
+        assert result.metadata["path"] == str(output_file)
+        client.images.generate.assert_called_once_with(
+            model="gpt-image-2.6-flare", prompt="a cat", size="1536x1024", n=1
+        )
 
-    def test_api_error(self, monkeypatch):
+    def test_without_output_path_the_image_goes_to_a_new_file(
+        self, monkeypatch, tmp_path
+    ):
+        _mock_openai(monkeypatch)
+        monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "tmp"))
+        (tmp_path / "tmp").mkdir()
+        box = tmp_path / "box"
+        for allowed, parent in (([], tmp_path / "tmp"), ([str(box)], box.resolve())):
+            tool = ImageGenerateTool(allowed_dirs=allowed)
+            paths = [
+                Path(tool.execute(prompt="a cat").metadata["path"]) for _ in range(2)
+            ]
+            assert paths[0] != paths[1]
+            for path in paths:
+                assert path.is_relative_to(parent)
+                assert path.read_bytes() == PNG
+
+    def test_failed_save_is_an_error(self, monkeypatch, tmp_path):
+        client = _mock_openai(monkeypatch)
+        tool = ImageGenerateTool(allowed_dirs=[])
+        # Known before the image is paid for.
+        (tmp_path / "file").write_text("", encoding="utf-8")
+        for path in (tmp_path, tmp_path / "file" / "cat.png"):
+            result = tool.execute(prompt="a cat", output_path=str(path))
+            assert result.success is False
+        client.images.generate.assert_not_called()
+
+        monkeypatch.setattr(Path, "write_bytes", MagicMock(side_effect=OSError("full")))
+        result = tool.execute(prompt="a cat", output_path=str(tmp_path / "cat.png"))
+        assert result.success is False
+        assert "failed to save: full" in result.content
+
+    def test_executor_waits_longer_than_the_request(self, monkeypatch, tmp_path):
+        _mock_openai(monkeypatch)
+        tool = ImageGenerateTool(allowed_dirs=[str(tmp_path)])
+        tool.execute(prompt="a cat")
+        options = sys.modules["openai"].OpenAI.call_args.kwargs
+        assert options["max_retries"] == 0
+        assert 120 <= options["timeout"] < tool.spec.timeout_seconds
+
+    def test_api_error(self, monkeypatch, tmp_path):
         monkeypatch.setenv("OPENAI_API_KEY", "test-key")
         mock_client = MagicMock()
         mock_client.images.generate.side_effect = RuntimeError("Rate limit exceeded")
@@ -138,7 +165,7 @@ class TestImageGenerateTool:
         mock_openai.OpenAI.return_value = mock_client
         monkeypatch.setitem(sys.modules, "openai", mock_openai)
 
-        tool = ImageGenerateTool()
+        tool = ImageGenerateTool(allowed_dirs=[str(tmp_path)])
         result = tool.execute(prompt="a cat")
         assert result.success is False
         assert "Image generation error" in result.content
@@ -153,27 +180,10 @@ class TestImageGenerateTool:
 class TestImageOutputPathPolicy:
     """``output_path`` follows the ``file_write`` policy (security regression)."""
 
-    @staticmethod
-    def _mock_openai(monkeypatch):
-        import httpx
-
-        monkeypatch.setenv("OPENAI_API_KEY", "test-key")
-        image = MagicMock()
-        image.url = "https://example.com/image.png"
-        client = MagicMock()
-        client.images.generate.return_value.data = [image]
-        openai = MagicMock()
-        openai.OpenAI.return_value = client
-        monkeypatch.setitem(sys.modules, "openai", openai)
-        download = MagicMock()
-        download.content = b"PNG"
-        monkeypatch.setattr(httpx, "get", MagicMock(return_value=download))
-        return client
-
     def test_sensitive_output_path_is_refused_before_generating(
         self, monkeypatch, tmp_path
     ):
-        client = self._mock_openai(monkeypatch)
+        client = _mock_openai(monkeypatch)
         tool = ImageGenerateTool(allowed_dirs=[])
         for name in (".env", "id_rsa", "server.pem"):
             result = tool.execute(prompt="a cat", output_path=str(tmp_path / name))
@@ -183,7 +193,7 @@ class TestImageOutputPathPolicy:
         client.images.generate.assert_not_called()
 
     def test_output_path_inside_git_directory_is_refused(self, monkeypatch, tmp_path):
-        client = self._mock_openai(monkeypatch)
+        client = _mock_openai(monkeypatch)
         (tmp_path / ".git" / "hooks").mkdir(parents=True)
         tool = ImageGenerateTool(allowed_dirs=[str(tmp_path)])
         for relative in (".git/hooks/pre-commit", ".GIT/config"):
@@ -194,7 +204,7 @@ class TestImageOutputPathPolicy:
         client.images.generate.assert_not_called()
 
     def test_output_path_outside_allowed_dirs_is_refused(self, monkeypatch, tmp_path):
-        client = self._mock_openai(monkeypatch)
+        client = _mock_openai(monkeypatch)
         box = tmp_path / "box"
         box.mkdir()
         outside = tmp_path / "outside.png"
@@ -207,11 +217,11 @@ class TestImageOutputPathPolicy:
         client.images.generate.assert_not_called()
 
     def test_relative_output_path_lands_in_the_allowed_dir(self, monkeypatch, tmp_path):
-        self._mock_openai(monkeypatch)
+        _mock_openai(monkeypatch)
         tool = ImageGenerateTool(allowed_dirs=[str(tmp_path)])
         result = tool.execute(prompt="a cat", output_path="cat.png")
         assert result.success is True, result.content
-        assert (tmp_path / "cat.png").read_bytes() == b"PNG"
+        assert (tmp_path / "cat.png").read_bytes() == PNG
 
     def test_registry_passes_the_configured_allow_list(self, tmp_path):
         from alp.core.config import ALPConfig

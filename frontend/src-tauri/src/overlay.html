@@ -168,7 +168,7 @@ const input=document.getElementById('input');
 const sendBtn=document.getElementById('send-btn');
 const messagesEl=document.getElementById('messages');
 let streaming=false,abort=null,model='qwen3.5:4b';
-let convId='', convTitle='Overlay chat', convCreated=Date.now();
+let convId='', convTitle='Overlay chat', convCreated=Date.now(), savedModel='';
 let messages=[];
 
 function genId(){return Date.now().toString(36)+Math.random().toString(36).slice(2,8)}
@@ -190,6 +190,7 @@ try{
     convId=saved.id;
     if(typeof saved.title==='string'&&saved.title)convTitle=saved.title;
     if(typeof saved.createdAt==='number')convCreated=saved.createdAt;
+    if(typeof saved.model==='string')savedModel=saved.model;
     if(Array.isArray(saved.messages))messages=saved.messages.filter(m=>
       m&&typeof m.content==='string'&&(m.role==='user'||m.role==='assistant'));
   }
@@ -207,18 +208,31 @@ function addGroup(label,ids){
   ids.forEach(id=>{const o=document.createElement('option');o.value=id;o.textContent=id;g.appendChild(o)});
   modelSelect.appendChild(g);
 }
-Promise.all([
-  fetch('/v1/models').then(r=>r.json()).then(listIds).catch(()=>[]),
-  fetch('/v1/cloud/models').then(r=>r.json()).then(d=>(d.providers||[]).filter(p=>p.key_configured)).catch(()=>[]),
-]).then(([local,cloud])=>{
-  setChildren(modelSelect);
-  addGroup('Local',local);
-  cloud.forEach(p=>addGroup(p.name,(p.models||[]).filter(id=>typeof id==='string'&&!local.includes(id))));
-  // Restore saved model or pick first available
-  const saved=messages.length&&messages[0].model;
-  if(saved&&modelSelect.querySelector('option[value="'+CSS.escape(saved)+'"]')){modelSelect.value=saved}
-  model=modelSelect.value||model;
-});
+const getJson=url=>fetch(url).then(r=>{if(!r.ok)throw new Error(r.status);return r.json()});
+const hasOption=id=>!!id&&!!modelSelect.querySelector('option[value="'+CSS.escape(id)+'"]');
+// The shell creates this page before the server runs, so the first request can
+// fail: try again until the server answers. Showing the panel lists them anew.
+const MODELS_RETRY_MS=2000;
+let modelsLoaded=false,modelsRequest=null,modelsRetry=0;
+function loadModels(){
+  clearTimeout(modelsRetry);
+  return modelsRequest??=Promise.all([
+    getJson('/v1/models').then(listIds),
+    getJson('/v1/cloud/models').then(d=>(d.providers||[]).filter(p=>p.key_configured)).catch(()=>[]),
+  ]).then(([local,cloud])=>{
+    const chosen=modelsLoaded?model:savedModel;
+    setChildren(modelSelect);
+    addGroup('Local',local);
+    cloud.forEach(p=>addGroup(p.name,(p.models||[]).filter(id=>typeof id==='string'&&!local.includes(id))));
+    // Keep the chosen or saved model, or pick the first available.
+    if(hasOption(chosen)) modelSelect.value=chosen;
+    model=modelSelect.value||model;
+    modelsLoaded=true;
+  }).catch(()=>{
+    if(!modelsLoaded) modelsRetry=setTimeout(loadModels,MODELS_RETRY_MS);
+  }).finally(()=>{modelsRequest=null});
+}
+loadModels();
 modelSelect.addEventListener('change',()=>{model=modelSelect.value});
 
 function renderAll(){
@@ -360,6 +374,7 @@ document.addEventListener('keydown',e=>{
 });
 sendBtn.addEventListener('click',()=>{if(streaming){abort&&abort.abort()}else send()});
 document.getElementById('new-btn').addEventListener('click',()=>{
+  abort&&abort.abort();
   convId=genId();convTitle='Overlay chat';convCreated=Date.now();
   messages=[];
   setChildren(messagesEl);
@@ -369,6 +384,7 @@ document.getElementById('new-btn').addEventListener('click',()=>{
 async function send(){
   const text=input.value.trim();
   if(!text||streaming)return;
+  const conversation=convId;
   input.value='';sendBtn.disabled=true;
 
   messages.push({role:'user',content:text,timestamp:Date.now()});
@@ -382,21 +398,24 @@ async function send(){
   setChildren(b,thinking());
   scroll();
 
-  let acc='',usage=null,complexity=null,ttft=0;
+  let acc='',usage=null,complexity=null,ttft=0,failed=false;
   const t0=Date.now();
   // Throttle markdown re-renders to ~30fps so tight streams don't
   // rebuild the DOM on every single token.
-  let pending=false;
+  let pending=false,finished=false;
   const render=()=>{
     if(pending)return;
     pending=true;
     requestAnimationFrame(()=>{
       pending=false;
+      if(finished)return; // the final render below already ran
       setChildren(b,md(acc),caret());
       scroll();
     });
   };
   try{
+    // Asking before the list arrived would name a model that may not be installed.
+    if(!modelsLoaded) await loadModels();
     const r=await fetch('/v1/chat/completions',{
       method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({model,messages,stream:true}),
@@ -423,19 +442,22 @@ async function send(){
       }
     }
   }catch(e){
-    if(e.name!=='AbortError'){
-      acc='Could not get a response. Is the backend running?';
-      b.textContent=acc;
-    }
+    failed=e.name!=='AbortError';
   }finally{
-    streaming=false;abort=null;
+    streaming=false;abort=null;finished=true;
     setChildren(sendBtn,icon('icon-send'));sendBtn.disabled=!input.value.trim();
     input.focus();
     // Final render without the caret.
     if(acc) setChildren(b,md(acc));
     else if(b.querySelector('.thinking')) b.textContent='';
+    // Shown only: saved as an answer, it would be sent back to the model as context.
+    if(failed){
+      const note=el('p');note.textContent='Could not get a response. Is the backend running?';
+      b.appendChild(note);
+    }
   }
-  if(acc){
+  // "New conversation" ended this one: its answer belongs to no open chat.
+  if(acc&&convId===conversation){
     const totalMs=Date.now()-t0;
     const engine=CLOUD_PFX.some(p=>model.startsWith(p))?'cloud':'ollama';
     const telem={engine,model_id:model,total_ms:totalMs,ttft_ms:ttft||undefined,
@@ -450,7 +472,7 @@ async function send(){
 // After every declaration above: md() reads the regexes declared with const.
 if(messages.length) renderAll();
 
-window.addEventListener('focus',()=>input.focus());
+window.addEventListener('focus',()=>{input.focus();if(!streaming)loadModels()});
 
 // --- Drag-to-move: click anywhere to drag, with threshold so
 //     clicks on inputs/buttons still work normally ---

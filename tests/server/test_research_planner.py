@@ -3,13 +3,19 @@
 from __future__ import annotations
 
 import asyncio
+import sqlite3
+from contextlib import closing
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from alp.agents.research_loop import DEFAULT_PLANNER_MODEL
 from alp.core.config import ALPConfig
+from alp.core.events import EventBus
+from alp.core.types import Message, Role
 from alp.server import research_router
+from alp.telemetry.instrumented_engine import InstrumentedEngine
 
 
 class _DummyEngine:
@@ -249,6 +255,7 @@ def test_research_route_passes_live_engine_and_selected_model(
         "active_engine_key": "lmstudio",
         "active_model": "server-model",
         "request_model": "selected-model",
+        "bus": None,
     }
 
 
@@ -283,3 +290,120 @@ def test_build_planner_engine_rejects_unavailable_engine(
 
     with pytest.raises(RuntimeError, match="local-model"):
         research_router._build_planner_engine(cfg)
+
+
+class _FakeResearchAgent:
+    """Answers at once and reports its token usage."""
+
+    def __init__(self, *, engine, on_event, **_kwargs) -> None:
+        self.engine = engine
+        self.on_event = on_event
+
+    def run(self, query: str) -> SimpleNamespace:
+        self.engine.generate([Message(role=Role.USER, content=query)], model="m")
+        self.on_event({"type": "final_answer", "text": "A"})
+        return SimpleNamespace(
+            usage={"prompt_tokens": 5, "completion_tokens": 7, "total_tokens": 12}
+        )
+
+
+class _PlannerEngine(_DummyEngine):
+    engine_id = "ollama"
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.prompts: list[str] = []
+
+    def generate(self, messages, *, model, **kwargs):
+        self.prompts.extend(m.content for m in messages)
+        return {"content": "A", "usage": {}}
+
+
+@pytest.fixture
+def run_research(tmp_path, monkeypatch):
+    """Run one research request; return the recorded (agent, tokens) rows."""
+    cfg = ALPConfig()
+    cfg.telemetry.db_path = str(tmp_path / "custom" / "telemetry.db")
+    (tmp_path / "custom").mkdir()
+    default_dir = tmp_path / "default"
+    default_dir.mkdir()
+    monkeypatch.setenv("ALP_HOME", str(default_dir))
+    monkeypatch.setattr("alp.core.config.DEFAULT_CONFIG_DIR", default_dir)
+    monkeypatch.setattr(research_router, "load_config", lambda: cfg)
+    monkeypatch.setattr(research_router, "ResearchAgent", _FakeResearchAgent)
+    monkeypatch.setattr(research_router, "KnowledgeStore", lambda: None)
+    monkeypatch.setattr(research_router, "HybridSearch", lambda *args: None)
+    monkeypatch.setattr(research_router, "available_embedder", lambda config: None)
+
+    def run(engine, query: str = "q") -> list[tuple[str, int]]:
+        async def drain() -> str:
+            stream = research_router._stream_research(query, active_engine=engine)
+            return "".join([frame async for frame in stream])
+
+        assert '"type": "error"' not in asyncio.run(drain())
+        assert not (default_dir / "telemetry.db").exists()
+        path = Path(cfg.telemetry.db_path)
+        if not path.exists():
+            return []
+        with closing(sqlite3.connect(path)) as conn:
+            return conn.execute("SELECT agent, total_tokens FROM telemetry").fetchall()
+
+    run.config = cfg
+    return run
+
+
+@pytest.fixture
+def opened_stores(monkeypatch) -> list[Path]:
+    """Every telemetry database the research route tries to write to."""
+    opened: list[Path] = []
+
+    def open_store(path):
+        opened.append(Path(path))
+        raise OSError("this test only watches")
+
+    monkeypatch.setattr(research_router, "TelemetryStore", open_store)
+    return opened
+
+
+def test_research_records_nothing_while_telemetry_is_off(
+    run_research, opened_stores
+) -> None:
+    run_research.config.telemetry.enabled = False
+
+    run_research(_PlannerEngine())
+
+    assert opened_stores == []
+
+
+def test_research_records_to_the_configured_database(run_research) -> None:
+    run_research.config.telemetry.enabled = True
+
+    assert run_research(_PlannerEngine()) == [("research", 12)]
+
+
+def test_research_does_not_count_an_instrumented_engine_twice(
+    run_research, opened_stores
+) -> None:
+    """The server's engine records every planner call itself."""
+    run_research.config.telemetry.enabled = True
+
+    run_research(InstrumentedEngine(_PlannerEngine(), EventBus()))
+
+    assert opened_stores == []
+
+
+def test_a_dedicated_planner_engine_gets_the_redacted_query(
+    run_research, monkeypatch
+) -> None:
+    cfg = run_research.config
+    cfg.deep_research.engine = "vllm"
+    planner = _PlannerEngine()
+    monkeypatch.setattr(
+        research_router, "get_engine", lambda *args, **kwargs: ("vllm", planner)
+    )
+    secret = "AKIA" + "IOSFODNN7" + "EXAMPLE"
+
+    run_research(_PlannerEngine(), f"look up {secret}")
+
+    assert "look up" in planner.prompts[0]
+    assert secret not in planner.prompts[0]

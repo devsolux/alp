@@ -180,18 +180,43 @@ temperature = 0.7
         # Default behavior should show loaded config
         assert "ollama" in result.output
 
-    def test_config_show_no_config_file(self, tmp_path: Path) -> None:
-        """Test that config show handles missing config file gracefully."""
+    @pytest.mark.parametrize(
+        "command", [[], ["loaded"], ["json"], ["toml"]], ids=lambda c: "-".join(c)
+    )
+    def test_config_show_missing_path_exits_1(
+        self, tmp_path: Path, command: list[str]
+    ) -> None:
         # Create a path for a non-existent config file
         config_file = tmp_path / "nonexistent_config.toml"
 
         result = CliRunner().invoke(
-            cli, ["config", "show", "toml", "--path", str(config_file)]
+            cli, ["config", "show", *command, "--path", str(config_file)]
         )
 
-        # Should exit 0 and show a message about missing config
+        assert result.exit_code == 1
+        assert "Config file not found" in result.output
+
+    def test_config_show_without_a_config_shows_the_template(self) -> None:
+        """A fresh install has no config yet, which is not an error."""
+        result = CliRunner().invoke(cli, ["config", "show", "toml"])
         assert result.exit_code == 0
-        assert "not found" in result.output.lower() or "config" in result.output.lower()
+        assert "Default Configuration Template" in result.output
+
+    @pytest.mark.parametrize(
+        "command", [[], ["loaded"], ["json"]], ids=lambda c: "-".join(c)
+    )
+    def test_config_show_malformed_toml_exits_1(
+        self, tmp_path: Path, command: list[str]
+    ) -> None:
+        config_file = tmp_path / "config.toml"
+        config_file.write_text("[engine\nbroken")
+
+        result = CliRunner().invoke(
+            cli, ["config", "show", *command, "--path", str(config_file)]
+        )
+
+        assert result.exit_code == 1
+        assert "Error:" in result.output
 
     def test_config_show_path_option(self, tmp_path: Path) -> None:
         """Test that the --path option works for all subcommands."""

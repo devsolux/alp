@@ -35,8 +35,8 @@ _MATH_FUNCS = {
     "min": min,
     "max": max,
     "sqrt": math.sqrt,
-    "log": math.log,
-    "ln": math.log,  # alias: ln(x) == log(x)
+    "log": math.log10,  # like the Rust calculator
+    "ln": math.log,
     "log10": math.log10,
     "log2": math.log2,
     "sin": math.sin,
@@ -123,8 +123,8 @@ class CalculatorTool(BaseTool):
             name="calculator",
             description=(
                 "Evaluate a mathematical expression safely."
-                " Supports arithmetic, math functions"
-                " (sqrt, log, sin, cos), and constants."
+                " Supports arithmetic, math functions (sqrt, log"
+                " to base 10, ln, log2, sin, cos), and constants."
             ),
             parameters={
                 "type": "object",

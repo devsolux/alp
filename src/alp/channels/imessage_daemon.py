@@ -3,6 +3,12 @@
 Monitors a designated iMessage conversation for new messages, routes
 them to the agent, and sends responses back via AppleScript.
 
+The daemon runs in one of two ways: as its own process
+(``alp channels imessage-start``), recorded in a PID file and stopped with
+SIGTERM, or as a thread of the API server (an iMessage binding made in the web
+UI), stopped with an event. The PID file only ever names a daemon process,
+never the server.
+
 Requires macOS with Full Disk Access for chat.db reading and
 Accessibility permission for AppleScript Messages control.
 """
@@ -11,10 +17,14 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import signal
 import sqlite3
 import subprocess
-import time
+import threading
+from collections.abc import Callable
+from contextlib import closing
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +35,23 @@ logger = logging.getLogger(__name__)
 _DEFAULT_DB_PATH = str(Path.home() / "Library" / "Messages" / "chat.db")
 _POLL_INTERVAL = 5
 _PID_FILE = str(get_config_dir() / "imessage-agent.pid")
+
+# The recipient and the text are arguments, never part of the script source:
+# quoted into it, a crafted recipient ran its own AppleScript.
+_SEND_SCRIPT = """\
+on run argv
+  set recipient to item 1 of argv
+  set messageText to item 2 of argv
+  tell application "Messages"
+    set targetService to 1st account whose service type = iMessage
+    set targetBuddy to participant recipient of targetService
+    send messageText to targetBuddy
+  end tell
+end run"""
+
+_PHONE_FORMATTING = re.compile(r"[\s().-]")
+_PHONE_NUMBER = re.compile(r"\+?[0-9]{3,15}")
+_EMAIL_ADDRESS = re.compile(r"[A-Za-z0-9_+][A-Za-z0-9._%+'-]*@[A-Za-z0-9.-]+")
 
 
 def poll_new_messages(
@@ -59,8 +86,21 @@ def poll_new_messages(
         conn.close()
 
 
+def imessage_recipient(value: str) -> str:
+    """*value* as a phone number or an email address, or ``""`` when it is neither.
+
+    Formatting is dropped from a phone number. Group chats (``chat123...``)
+    are refused: Messages looks the recipient up as one participant.
+    """
+    handle = value.strip()
+    if _EMAIL_ADDRESS.fullmatch(handle):
+        return handle
+    number = _PHONE_FORMATTING.sub("", handle)
+    return number if _PHONE_NUMBER.fullmatch(number) else ""
+
+
 def send_imessage(chat_identifier: str, message: str) -> bool:
-    """Send an iMessage via AppleScript.
+    """Send an iMessage via AppleScript. Returns True when Messages took it.
 
     ``chat_identifier`` is the recipient handle:
       - phone number in E.164 format (e.g. ``+15551234567``)
@@ -72,23 +112,22 @@ def send_imessage(chat_identifier: str, message: str) -> bool:
     and silently failed on raw phone numbers, returning success while
     no message was actually sent.
     """
-    escaped = message.replace("\\", "\\\\").replace('"', '\\"')
-    script = (
-        'tell application "Messages"\n'
-        "  set targetService to 1st account whose service type = iMessage\n"
-        f'  set targetBuddy to participant "{chat_identifier}" of targetService\n'
-        f'  send "{escaped}" to targetBuddy\n'
-        "end tell"
-    )
+    recipient = imessage_recipient(chat_identifier)
+    if not recipient:
+        logger.error(
+            "iMessage not sent: the recipient is not a phone number or email address"
+        )
+        return False
     try:
         result = subprocess.run(
-            ["osascript", "-e", script],
+            ["osascript", "-e", _SEND_SCRIPT, recipient, message],
             capture_output=True,
             text=True,
             timeout=30,
             check=False,
         )
-    except (subprocess.TimeoutExpired, FileNotFoundError):
+    except (subprocess.TimeoutExpired, OSError, ValueError):
+        # ValueError: the text contains a NUL, which no argument can carry.
         logger.error("Failed to invoke osascript for iMessage send")
         return False
 
@@ -102,44 +141,42 @@ def send_imessage(chat_identifier: str, message: str) -> bool:
     return True
 
 
-def run_daemon(
+def _poll_loop(
     *,
     chat_identifier: str,
-    db_path: str = _DEFAULT_DB_PATH,
-    handler: Any = None,
-    poll_interval: float = _POLL_INTERVAL,
-    max_iterations: int = 0,
+    db_path: str,
+    last_rowid: int,
+    handler: Any,
+    poll_interval: float,
+    max_iterations: int,
+    stop: threading.Event,
 ) -> None:
-    """Run the iMessage polling daemon."""
-    pid_path = Path(_PID_FILE)
-    pid_path.parent.mkdir(parents=True, exist_ok=True)
-    pid_path.write_text(str(os.getpid()))
+    """Answer messages after *last_rowid* until *stop* is set.
 
-    last_rowid = _get_max_rowid(db_path)
+    A *max_iterations* above 0 ends it after that many polls.
+    """
     logger.info(
         "iMessage daemon started — monitoring %s from ROWID %d",
         chat_identifier,
         last_rowid,
     )
 
-    running = True
-
-    def _stop(signum: int, frame: Any) -> None:
-        nonlocal running
-        running = False
-
-    signal.signal(signal.SIGTERM, _stop)
-    signal.signal(signal.SIGINT, _stop)
-
     iterations = 0
-    while running:
-        messages = poll_new_messages(
-            db_path=db_path,
-            last_rowid=last_rowid,
-            chat_identifier=chat_identifier,
-        )
+    while not stop.is_set():
+        try:
+            messages = poll_new_messages(
+                db_path=db_path,
+                last_rowid=last_rowid,
+                chat_identifier=chat_identifier,
+            )
+        except sqlite3.Error as exc:
+            # Messages writes to this database: it can be locked for a moment.
+            logger.warning("Could not read new iMessages: %s", exc)
+            messages = []
 
         for msg in messages:
+            if stop.is_set():
+                break
             last_rowid = msg["rowid"]
             text = msg["text"]
             logger.info("iMessage received (%d chars)", len(text))
@@ -147,7 +184,9 @@ def run_daemon(
             if handler is not None:
                 try:
                     response = handler(text)
-                    if response:
+                    # An answer that was still being written when the daemon
+                    # was stopped is not sent.
+                    if response and not stop.is_set():
                         send_imessage(chat_identifier, response)
                 except Exception:
                     logger.exception(
@@ -158,48 +197,166 @@ def run_daemon(
         iterations += 1
         if max_iterations and iterations >= max_iterations:
             break
-        time.sleep(poll_interval)
+        stop.wait(poll_interval)
 
-    if pid_path.exists():
-        pid_path.unlink()
     logger.info("iMessage daemon stopped")
 
 
-def _get_max_rowid(db_path: str) -> int:
-    """Get the current max ROWID from chat.db."""
+def run_daemon(
+    *,
+    chat_identifier: str,
+    db_path: str = _DEFAULT_DB_PATH,
+    handler: Any = None,
+    poll_interval: float = _POLL_INTERVAL,
+    max_iterations: int = 0,
+) -> None:
+    """Run the iMessage polling daemon as this process (blocking).
+
+    Records this process in the PID file, so call it only from a process that
+    :func:`stop_daemon` may end. The API server uses :func:`start_in_process`.
+    Raises RuntimeError when the Messages database cannot be read.
+    """
+    last_rowid = _get_max_rowid(db_path)
+    stop = threading.Event()
+    pid_path = Path(_PID_FILE)
+    pid_path.parent.mkdir(parents=True, exist_ok=True)
+    pid_path.write_text(str(os.getpid()))
+
+    previous: dict[int, Any] = {}
+    # Python allows signal handlers only on the main thread.
+    if threading.current_thread() is threading.main_thread():
+        for signum in (signal.SIGTERM, signal.SIGINT):
+            previous[signum] = signal.signal(signum, lambda *_: stop.set())
     try:
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-        row = conn.execute("SELECT MAX(ROWID) FROM message").fetchone()
-        conn.close()
-        return row[0] or 0
-    except sqlite3.OperationalError:
-        return 0
+        _poll_loop(
+            chat_identifier=chat_identifier,
+            db_path=db_path,
+            last_rowid=last_rowid,
+            handler=handler,
+            poll_interval=poll_interval,
+            max_iterations=max_iterations,
+            stop=stop,
+        )
+    finally:
+        for signum, old in previous.items():
+            signal.signal(signum, old)
+        # A daemon started since this one was stopped owns the file by now.
+        if _read_pid() == os.getpid():
+            pid_path.unlink(missing_ok=True)
+
+
+@dataclass(frozen=True, slots=True)
+class _InProcessDaemon:
+    chat_identifier: str
+    thread: threading.Thread
+    stop: threading.Event
+
+
+_in_process: _InProcessDaemon | None = None
+_in_process_lock = threading.Lock()
+
+
+def _in_process_running() -> bool:
+    daemon = _in_process
+    return daemon is not None and daemon.thread.is_alive() and not daemon.stop.is_set()
+
+
+def start_in_process(*, chat_identifier: str, handler: Callable[[str], str]) -> bool:
+    """Run the daemon in a thread of this process (the API server).
+
+    Returns False when a daemon is already running. Stop it with
+    :func:`stop_daemon`; no PID file is written and no signal is involved.
+    Raises RuntimeError when the Messages database cannot be read.
+    """
+    global _in_process
+    with _in_process_lock:
+        if is_running():
+            return False
+        stop = threading.Event()
+        thread = threading.Thread(
+            target=_poll_loop,
+            kwargs={
+                "chat_identifier": chat_identifier,
+                "db_path": _DEFAULT_DB_PATH,
+                "last_rowid": _get_max_rowid(_DEFAULT_DB_PATH),
+                "handler": handler,
+                "poll_interval": _POLL_INTERVAL,
+                "max_iterations": 0,
+                "stop": stop,
+            },
+            name="imessage-daemon",
+            daemon=True,
+        )
+        thread.start()
+        _in_process = _InProcessDaemon(chat_identifier, thread, stop)
+        return True
+
+
+def _get_max_rowid(db_path: str) -> int:
+    """Get the current max ROWID from chat.db.
+
+    Raises RuntimeError when the database cannot be read: polling on from 0
+    would answer the whole history as soon as access is granted.
+    """
+    try:
+        with closing(sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)) as conn:
+            row = conn.execute("SELECT MAX(ROWID) FROM message").fetchone()
+    except sqlite3.Error as exc:
+        raise RuntimeError(
+            f"Cannot read the Messages database {db_path} ({exc}). Give the app "
+            "that runs ALP Full Disk Access in System Settings, then try again."
+        ) from exc
+    return row[0] or 0
+
+
+def _read_pid() -> int | None:
+    """The process ID in the PID file, or None without a usable one."""
+    try:
+        return int(Path(_PID_FILE).read_text().strip())
+    except (OSError, ValueError):
+        return None
+
+
+def _daemon_pid() -> int | None:
+    """The daemon process in the PID file, or None (a stale file is removed).
+
+    This process is never the daemon to signal: the server would stop itself.
+    """
+    pid = _read_pid()
+    if pid is not None and pid > 0 and pid != os.getpid():
+        try:
+            os.kill(pid, 0)
+            return pid
+        except OSError:
+            pass
+    Path(_PID_FILE).unlink(missing_ok=True)
+    return None
 
 
 def is_running() -> bool:
-    """Check if the daemon is currently running."""
-    pid_path = Path(_PID_FILE)
-    if not pid_path.exists():
-        return False
-    try:
-        pid = int(pid_path.read_text().strip())
-        os.kill(pid, 0)
+    """Check if a daemon is running, as a process or in this one."""
+    return _in_process_running() or _daemon_pid() is not None
+
+
+def stop_daemon(chat_identifier: str = "") -> bool:
+    """Stop the running daemon. Returns True if one was stopped.
+
+    With *chat_identifier*, a daemon in this process that monitors another
+    chat keeps running.
+    """
+    daemon = _in_process
+    if daemon is not None and _in_process_running():
+        if chat_identifier and daemon.chat_identifier != chat_identifier:
+            return False
+        daemon.stop.set()
         return True
-    except (ValueError, ProcessLookupError, PermissionError):
-        pid_path.unlink(missing_ok=True)
-        return False
-
-
-def stop_daemon() -> bool:
-    """Stop the running daemon. Returns True if stopped."""
-    pid_path = Path(_PID_FILE)
-    if not pid_path.exists():
+    pid = _daemon_pid()
+    if pid is None:
         return False
     try:
-        pid = int(pid_path.read_text().strip())
         os.kill(pid, signal.SIGTERM)
-        pid_path.unlink(missing_ok=True)
-        return True
-    except (ValueError, ProcessLookupError, PermissionError):
-        pid_path.unlink(missing_ok=True)
+    except OSError:
         return False
+    finally:
+        Path(_PID_FILE).unlink(missing_ok=True)
+    return True

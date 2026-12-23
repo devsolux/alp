@@ -100,6 +100,7 @@ class HackerNewsConnector(BaseConnector):
     connector_id = "hackernews"
     display_name = "Hacker News"
     auth_type = "local"
+    public_source = True
 
     def __init__(self) -> None:
         self._status = SyncStatus()

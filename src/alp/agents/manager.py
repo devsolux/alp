@@ -466,9 +466,16 @@ class AgentManager:
     # tick stays well under this window.
     _STALE_TICK_SECONDS = 600
 
+    # What a tick reports when it fails. None of these lifts an operator's
+    # pause: the scheduler retries an agent in ``error``, but not a paused one.
+    _FAILURE_STATUSES = frozenset({"error", "needs_attention", "budget_exceeded"})
+
     def __init__(self, db_path: str, *, clear_stale_running: bool = False) -> None:
         self._db_path = str(db_path)
         self._db_lock = threading.RLock()
+        # Agents that were paused when their current tick started (a message
+        # still runs a paused agent); end_tick() puts the pause back.
+        self._paused_before_tick: set[str] = set()
         self._conn = sqlite3.connect(self._db_path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA journal_mode=WAL")
@@ -676,9 +683,14 @@ class AgentManager:
         vals: list[Any] = []
         if "status" in kwargs:
             # Runtime updates never bring an archived agent back (a tick that
-            # ends after the agent was archived must not reactivate it).
-            sets.append("status = CASE WHEN status = 'archived' THEN status ELSE ? END")
-            vals.append(kwargs["status"])
+            # ends after the agent was archived must not reactivate it), and a
+            # failed tick leaves a paused agent paused.
+            status = kwargs["status"]
+            sets.append(
+                "status = CASE WHEN status = 'archived' OR (status = 'paused' AND ?)"
+                " THEN status ELSE ? END"
+            )
+            vals.extend([status in self._FAILURE_STATUSES, status])
         if "current_activity" in kwargs:
             sets.append("current_activity = ?")
             vals.append(kwargs["current_activity"])
@@ -768,6 +780,9 @@ class AgentManager:
     def start_tick(self, agent_id: str) -> None:
         """Mark agent as running. Raises ValueError if already running.
 
+        An archived agent never runs: ``StoreConflict``. A paused one may
+        (someone wrote to it), and :meth:`end_tick` pauses it again.
+
         A row that has been ``running`` longer than ``_STALE_TICK_SECONDS``
         without any update is treated as a zombie left by a dead worker and
         overtaken rather than refused — otherwise a crash with no server
@@ -777,7 +792,9 @@ class AgentManager:
         read-before-write approach is racy when two workers start together:
         both can observe ``idle`` and then mark the row ``running``.  The
         conditional update lets SQLite choose exactly one winner, including
-        when workers use separate connections or processes.
+        when workers use separate connections or processes.  It also requires
+        the status that was read, so an agent that is archived or paused in
+        between is looked at again instead of being overwritten.
         """
         while True:
             now = time.time()
@@ -785,6 +802,8 @@ class AgentManager:
             agent = self.get_agent(agent_id)
             if agent is None:
                 return
+            if agent["status"] == "archived":
+                self._refuse_missing_or_archived(agent_id)
 
             was_stale = (
                 agent["status"] == "running"
@@ -792,12 +811,17 @@ class AgentManager:
             )
             cursor = self._conn.execute(
                 "UPDATE managed_agents SET status = 'running', "
-                "updated_at = ? WHERE id = ? AND "
+                "updated_at = ?, last_activity_at = ? "
+                "WHERE id = ? AND status = ? AND "
                 "(status != 'running' OR updated_at <= ?)",
-                (now, agent_id, stale_before),
+                (now, now, agent_id, agent["status"], stale_before),
             )
             self._conn.commit()
             if cursor.rowcount:
+                if agent["status"] == "paused":
+                    self._paused_before_tick.add(agent_id)
+                elif not was_stale:
+                    self._paused_before_tick.discard(agent_id)
                 if was_stale:
                     age = time.time() - (agent.get("updated_at") or 0)
                     logger.warning(
@@ -822,11 +846,13 @@ class AgentManager:
 
     @_db_locked
     def end_tick(self, agent_id: str) -> None:
+        """Release the tick: back to ``idle``, or to ``paused`` if it was paused."""
+        status = "paused" if agent_id in self._paused_before_tick else "idle"
         self._conn.execute(
-            "UPDATE managed_agents SET status = 'idle', "
+            "UPDATE managed_agents SET status = ?, "
             "current_activity = '', updated_at = ? "
             "WHERE id = ? AND status = 'running'",
-            (time.time(), agent_id),
+            (status, time.time(), agent_id),
         )
         self._conn.commit()
 

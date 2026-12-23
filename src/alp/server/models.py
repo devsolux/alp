@@ -6,7 +6,7 @@ import time
 import uuid
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 # ---------------------------------------------------------------------------
 # Request models
@@ -15,10 +15,23 @@ from pydantic import BaseModel, Field
 
 class ChatMessage(BaseModel):
     role: str
-    content: str = ""
+    # Clients send null with an assistant message that only calls tools.
+    content: str | None = ""
     name: str | None = None
     tool_calls: list[dict[str, Any]] | None = None
     tool_call_id: str | None = None
+
+    @model_validator(mode="after")
+    def _only_an_assistant_may_omit_content(self) -> ChatMessage:
+        if self.content is None and self.role != "assistant":
+            raise ValueError(f"content must be a string for role {self.role!r}")
+        return self
+
+
+class ModelRequest(BaseModel):
+    """Body of the routes that act on one model (pull, load)."""
+
+    model: str = ""
 
 
 class ChatCompletionRequest(BaseModel):
@@ -28,6 +41,15 @@ class ChatCompletionRequest(BaseModel):
     max_tokens: int = 1024
     stream: bool = False
     tools: list[dict[str, Any]] | None = None
+    # Sampling options (``alp.engine._sampling.SAMPLING_OPTIONS``). One that is
+    # not set falls back to ``[intelligence]``, then to the model's default.
+    top_p: float | None = None
+    top_k: int | None = None
+    min_p: float | None = None
+    repetition_penalty: float | None = None
+    frequency_penalty: float | None = None
+    presence_penalty: float | None = None
+    stop: str | list[str] | None = None
 
 
 # ---------------------------------------------------------------------------

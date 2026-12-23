@@ -18,6 +18,9 @@ from alp.core.registry import ChannelRegistry
 
 logger = logging.getLogger(__name__)
 
+# How many handled messages are remembered, to recognize a redelivery.
+_MAX_SEEN = 1000
+
 
 @ChannelRegistry.register("slack")
 class SlackChannel(BaseChannel):
@@ -50,6 +53,9 @@ class SlackChannel(BaseChannel):
         self._status = ChannelStatus.DISCONNECTED
         self._listener_thread: threading.Thread | None = None
         self._stop_event = threading.Event()
+        # (channel, ts) of the latest messages, oldest first.
+        self._seen: dict[tuple[str, str], None] = {}
+        self._seen_lock = threading.Lock()
 
     # -- connection lifecycle ---------------------------------------------------
 
@@ -156,6 +162,21 @@ class SlackChannel(BaseChannel):
 
     # -- internal helpers -------------------------------------------------------
 
+    def _first_delivery(self, event: dict[str, Any]) -> bool:
+        """Whether this message is new.
+
+        Slack delivers an event again when it did not get the acknowledgement,
+        and the client runs listeners on several threads.
+        """
+        key = (event.get("channel", ""), event.get("ts", ""))
+        with self._seen_lock:
+            if key in self._seen:
+                return False
+            self._seen[key] = None
+            if len(self._seen) > _MAX_SEEN:
+                del self._seen[next(iter(self._seen))]
+        return True
+
     def _socket_mode_loop(self) -> None:
         """Run Slack Socket Mode client in a background thread."""
         try:
@@ -171,6 +192,11 @@ class SlackChannel(BaseChannel):
 
             def _handle_event(client_obj, req: SocketModeRequest):
                 if req.type == "events_api":
+                    # First of all: Slack waits three seconds, an agent takes
+                    # longer, and then the same message would come again.
+                    client_obj.send_socket_mode_response(
+                        SocketModeResponse(envelope_id=req.envelope_id),
+                    )
                     event = req.payload.get("event", {})
                     # Messages from bots, ALP's own replies included, are
                     # never answered: with allowed_senders = ["*"] that loops.
@@ -178,6 +204,7 @@ class SlackChannel(BaseChannel):
                         event.get("type") == "message"
                         and "subtype" not in event
                         and not event.get("bot_id")
+                        and self._first_delivery(event)
                     ):
                         cm = ChannelMessage(
                             channel="slack",
@@ -201,9 +228,6 @@ class SlackChannel(BaseChannel):
                                     "message_id": cm.message_id,
                                 },
                             )
-                    client_obj.send_socket_mode_response(
-                        SocketModeResponse(envelope_id=req.envelope_id),
-                    )
 
             client.socket_mode_request_listeners.append(_handle_event)
             client.connect()

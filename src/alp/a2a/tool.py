@@ -6,6 +6,7 @@ import logging
 from typing import Any
 
 from alp.a2a.client import A2AClient
+from alp.a2a.protocol import TaskState
 from alp.core.types import ToolResult
 from alp.tools._stubs import BaseTool, ToolSpec
 
@@ -65,10 +66,17 @@ class A2AAgentTool(BaseTool):
             )
         try:
             task = self._client.send_task(input_text)
+            completed = task.state == TaskState.COMPLETED
+            content = task.output_text or ""
+            if not completed:
+                content = (
+                    f"The remote task {task.task_id} is not completed "
+                    f"(state: {task.state}). {content}"
+                ).rstrip()
             return ToolResult(
                 tool_name=self._name,
-                content=task.output_text,
-                success=task.state in ("completed", "working"),
+                content=content,
+                success=completed,
                 metadata={"task_id": task.task_id, "state": str(task.state)},
             )
         except Exception as exc:

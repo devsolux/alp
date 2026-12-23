@@ -7,22 +7,19 @@ automatic state management between ticks.
 
 from __future__ import annotations
 
-import json
-import logging
 from typing import Any
 
 from alp.agents._stubs import AgentContext, AgentResult, ToolUsingAgent
+from alp.agents.operator_state import OperatorStateMixin
 from alp.core.events import EventBus
 from alp.core.registry import AgentRegistry
 from alp.core.types import Message, Role, ToolCall, ToolResult
 from alp.engine._stubs import InferenceEngine
 from alp.tools._stubs import BaseTool
 
-logger = logging.getLogger(__name__)
-
 
 @AgentRegistry.register("operative")
-class OperativeAgent(ToolUsingAgent):
+class OperativeAgent(OperatorStateMixin, ToolUsingAgent):
     """Persistent autonomous agent with built-in state management.
 
     The Operative agent extends the standard tool-calling loop with:
@@ -37,6 +34,7 @@ class OperativeAgent(ToolUsingAgent):
     """
 
     agent_id = "operative"
+    state_namespace = "operator"
     accepts_tools = True
     _default_temperature = 0.3
     _default_max_tokens = 2048
@@ -185,15 +183,11 @@ class OperativeAgent(ToolUsingAgent):
                 tool_result = self._executor.execute(tc)
                 all_tool_results.append(tool_result)
 
-                # Track if agent stored state via memory_store
-                if tc.name == "memory_store" and self._operator_id:
-                    try:
-                        args = json.loads(tc.arguments)
-                        state_key = f"operator:{self._operator_id}:state"
-                        if args.get("key", "") == state_key:
-                            state_stored_by_tool = True
-                    except (json.JSONDecodeError, TypeError):
-                        pass
+                # Keep a state the agent stored itself via memory_store
+                state = self._state_in_call(tc) if tool_result.success else None
+                if state:
+                    self._persist_state(state)
+                    state_stored_by_tool = True
 
                 messages.append(
                     Message(
@@ -229,96 +223,6 @@ class OperativeAgent(ToolUsingAgent):
             turns=turns,
             metadata=total_usage,
         )
-
-    def _build_operative_messages(
-        self,
-        input: str,
-        context: AgentContext | None,
-        *,
-        system_prompt: str | None = None,
-        session_messages: list[Message] | None = None,
-    ) -> list[Message]:
-        """Build message list with system prompt, session history, and input."""
-        messages: list[Message] = []
-        if system_prompt:
-            messages.append(Message(role=Role.SYSTEM, content=system_prompt))
-        # Inject session history (recent messages from previous ticks)
-        if session_messages:
-            messages.extend(session_messages)
-        # Context conversation (e.g. memory injection)
-        if context and context.conversation.messages:
-            messages.extend(context.conversation.messages)
-        messages.append(Message(role=Role.USER, content=input))
-        return messages
-
-    def _recall_state(self) -> str:
-        """Retrieve previous operator state from memory backend."""
-        if not self._memory_backend or not self._operator_id:
-            return ""
-        state_key = f"operator:{self._operator_id}:state"
-        try:
-            result = self._memory_backend.retrieve(state_key)
-            if result:
-                return result if isinstance(result, str) else str(result)
-        except Exception:
-            logger.debug("No previous state for operator %s", self._operator_id)
-        return ""
-
-    def _load_session(self) -> list[Message]:
-        """Load recent session history for this operator."""
-        if not self._session_store or not self._operator_id:
-            return []
-        session_id = f"operator:{self._operator_id}"
-        try:
-            session = self._session_store.get_or_create(session_id)
-            if hasattr(session, "messages") and session.messages:
-                # Return last 10 messages to avoid context overflow
-                recent = session.messages[-10:]
-                return [
-                    Message(
-                        role=Role(m.get("role", "user")),
-                        content=m.get("content", ""),
-                    )
-                    for m in recent
-                    if isinstance(m, dict)
-                ]
-        except Exception:
-            logger.debug("Could not load session for operator %s", self._operator_id)
-        return []
-
-    def _save_session(self, input_text: str, response: str) -> None:
-        """Save the tick's prompt and response to the session store."""
-        if not self._session_store or not self._operator_id:
-            return
-        session_id = f"operator:{self._operator_id}"
-        try:
-            self._session_store.save_message(
-                session_id,
-                {"role": "user", "content": input_text},
-            )
-            self._session_store.save_message(
-                session_id,
-                {"role": "assistant", "content": response},
-            )
-        except Exception:
-            logger.debug("Could not save session for operator %s", self._operator_id)
-
-    def _auto_persist_state(self, content: str) -> None:
-        """Auto-persist a state summary if the agent didn't store state explicitly."""
-        if not self._memory_backend or not self._operator_id:
-            return
-        if not content or not content.strip():
-            return
-        state_key = f"operator:{self._operator_id}:state"
-        try:
-            # Store a summary of the agent's response as state
-            summary = content[:1000]
-            self._memory_backend.store(state_key, summary)
-        except Exception:
-            logger.debug(
-                "Could not auto-persist state for operator %s",
-                self._operator_id,
-            )
 
 
 __all__ = ["OperativeAgent"]

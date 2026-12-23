@@ -5,12 +5,14 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import json
 import logging
 import os
 import threading
 import time
 import urllib.parse
 import uuid
+from pathlib import Path
 from typing import Any
 
 from alp.channels._stubs import (
@@ -20,7 +22,9 @@ from alp.channels._stubs import (
     ChannelStatus,
 )
 from alp.core.events import EventBus, EventType
+from alp.core.paths import get_config_dir
 from alp.core.registry import ChannelRegistry
+from alp.security.file_utils import secure_write_json
 
 logger = logging.getLogger(__name__)
 
@@ -158,6 +162,8 @@ class TwitterChannel(BaseChannel):
         self._status = ChannelStatus.DISCONNECTED
         self._listener_thread: threading.Thread | None = None
         self._stop_event = threading.Event()
+        # The newest mention handled so far; None until the first poll of a
+        # bot account that has no saved one.
         self._since_id: str | None = None
 
     # -- OAuth helper -------------------------------------------------------
@@ -260,6 +266,35 @@ class TwitterChannel(BaseChannel):
 
     # -- internal helpers ---------------------------------------------------
 
+    @staticmethod
+    def _state_path() -> Path:
+        """Where the newest handled mention of each bot account is kept."""
+        return get_config_dir() / "twitter_since_id.json"
+
+    def _saved_since_ids(self) -> dict[str, str]:
+        try:
+            saved = json.loads(self._state_path().read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return saved if isinstance(saved, dict) else {}
+
+    def _load_since_id(self) -> str | None:
+        since_id = self._saved_since_ids().get(self._bot_user_id)
+        return since_id if isinstance(since_id, str) and since_id.isdigit() else None
+
+    def _advance(self, tweet_id: str) -> None:
+        """Remember *tweet_id* as handled, also after a restart."""
+        if self._since_id is not None and int(tweet_id) <= int(self._since_id):
+            return
+        self._since_id = tweet_id
+        try:
+            secure_write_json(
+                self._state_path(),
+                {**self._saved_since_ids(), self._bot_user_id: tweet_id},
+            )
+        except OSError as exc:
+            logger.warning("Could not save the last handled mention: %s", exc)
+
     def _poll_mentions(self) -> None:
         """Poll ``GET /2/users/{id}/mentions`` on a fixed interval."""
         try:
@@ -271,13 +306,15 @@ class TwitterChannel(BaseChannel):
 
         headers = {"Authorization": f"Bearer {self._bearer}"}
         url = f"{_API_BASE}/users/{self._bot_user_id}/mentions"
+        if self._since_id is None:
+            self._since_id = self._load_since_id()
 
         while not self._stop_event.is_set():
             try:
                 params: dict[str, str] = {
                     "tweet.fields": "author_id,conversation_id,created_at",
                 }
-                if self._since_id:
+                if self._since_id and int(self._since_id) > 0:
                     params["since_id"] = self._since_id
 
                 resp = httpx.get(
@@ -288,7 +325,13 @@ class TwitterChannel(BaseChannel):
                 )
                 if resp.status_code < 300:
                     data = resp.json()
-                    tweets = data.get("data", [])
+                    # The API lists the newest first.
+                    tweets = sorted(data.get("data", []), key=lambda t: int(t["id"]))
+                    if self._since_id is None:
+                        # The first start: what was said before is not for ALP.
+                        # "0" when there was nothing, so the next one counts.
+                        self._advance(tweets[-1]["id"] if tweets else "0")
+                        tweets = []
                     for tweet in tweets:
                         tweet_id = tweet["id"]
                         cm = ChannelMessage(
@@ -313,9 +356,7 @@ class TwitterChannel(BaseChannel):
                                     "message_id": cm.message_id,
                                 },
                             )
-                        # Track highest ID to avoid reprocessing
-                        if self._since_id is None or tweet_id > self._since_id:
-                            self._since_id = tweet_id
+                        self._advance(tweet_id)
                 else:
                     logger.warning(
                         "Twitter mentions API returned %d: %s",

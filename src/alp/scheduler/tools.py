@@ -3,19 +3,40 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 from alp.core.registry import ToolRegistry
 from alp.core.types import ToolResult
+from alp.scheduler.scheduler import TaskScheduler
+from alp.scheduler.store import open_configured_store
 from alp.tools._stubs import BaseTool, ToolSpec
 
 
+class _SchedulerTool(BaseTool):
+    """A tool that manages the tasks ``alp scheduler`` shows and runs."""
+
+    # The scheduler to use instead of one on the configured task database.
+    _scheduler: Any | None = None
+
+    @contextmanager
+    def _open_scheduler(self) -> Iterator[Any]:
+        if self._scheduler is not None:
+            yield self._scheduler
+            return
+        store = open_configured_store()
+        try:
+            yield TaskScheduler(store)
+        finally:
+            store.close()
+
+
 @ToolRegistry.register("schedule_task")
-class ScheduleTaskTool(BaseTool):
+class ScheduleTaskTool(_SchedulerTool):
     """Schedule a new task for future or recurring execution."""
 
     tool_id = "schedule_task"
-    _scheduler: Any | None = None
 
     @property
     def spec(self) -> ToolSpec:
@@ -24,7 +45,9 @@ class ScheduleTaskTool(BaseTool):
             description=(
                 "Schedule a task for future or recurring execution. "
                 "Supports cron expressions, interval (seconds), or "
-                "one-time ISO datetime scheduling."
+                "one-time ISO datetime scheduling. Tasks run while "
+                "'alp scheduler start' runs, and nobody can approve a tool "
+                "call then."
             ),
             parameters={
                 "type": "object",
@@ -65,12 +88,6 @@ class ScheduleTaskTool(BaseTool):
         )
 
     def execute(self, **params: Any) -> ToolResult:
-        if self._scheduler is None:
-            return ToolResult(
-                tool_name="schedule_task",
-                content="Scheduler not available. Cannot schedule tasks.",
-                success=False,
-            )
         prompt = params.get("prompt", "")
         schedule_type = params.get("schedule_type", "")
         schedule_value = params.get("schedule_value", "")
@@ -84,13 +101,14 @@ class ScheduleTaskTool(BaseTool):
                 success=False,
             )
         try:
-            task = self._scheduler.create_task(
-                prompt=prompt,
-                schedule_type=schedule_type,
-                schedule_value=schedule_value,
-                agent=params.get("agent", "simple"),
-                tools=params.get("tools", ""),
-            )
+            with self._open_scheduler() as scheduler:
+                task = scheduler.create_task(
+                    prompt=prompt,
+                    schedule_type=schedule_type,
+                    schedule_value=schedule_value,
+                    agent=params.get("agent", "simple"),
+                    tools=params.get("tools", ""),
+                )
             return ToolResult(
                 tool_name="schedule_task",
                 content=json.dumps(
@@ -111,11 +129,10 @@ class ScheduleTaskTool(BaseTool):
 
 
 @ToolRegistry.register("list_scheduled_tasks")
-class ListScheduledTasksTool(BaseTool):
+class ListScheduledTasksTool(_SchedulerTool):
     """List all scheduled tasks."""
 
     tool_id = "list_scheduled_tasks"
-    _scheduler: Any | None = None
 
     @property
     def spec(self) -> ToolSpec:
@@ -129,7 +146,7 @@ class ListScheduledTasksTool(BaseTool):
                         "type": "string",
                         "description": (
                             "Filter by status: 'active', 'paused', "
-                            "'completed', 'cancelled'."
+                            "'completed', 'cancelled' or 'failed'."
                         ),
                     },
                 },
@@ -138,16 +155,10 @@ class ListScheduledTasksTool(BaseTool):
         )
 
     def execute(self, **params: Any) -> ToolResult:
-        if self._scheduler is None:
-            return ToolResult(
-                tool_name="list_scheduled_tasks",
-                content="Scheduler not available.",
-                success=False,
-            )
         try:
             status = params.get("status")
-            tasks = self._scheduler.list_tasks(status=status)
-            items = [t.to_dict() for t in tasks]
+            with self._open_scheduler() as scheduler:
+                items = [t.to_dict() for t in scheduler.list_tasks(status=status)]
             return ToolResult(
                 tool_name="list_scheduled_tasks",
                 content=json.dumps(items, default=str),
@@ -162,11 +173,10 @@ class ListScheduledTasksTool(BaseTool):
 
 
 @ToolRegistry.register("pause_scheduled_task")
-class PauseScheduledTaskTool(BaseTool):
+class PauseScheduledTaskTool(_SchedulerTool):
     """Pause a scheduled task."""
 
     tool_id = "pause_scheduled_task"
-    _scheduler: Any | None = None
 
     @property
     def spec(self) -> ToolSpec:
@@ -187,12 +197,6 @@ class PauseScheduledTaskTool(BaseTool):
         )
 
     def execute(self, **params: Any) -> ToolResult:
-        if self._scheduler is None:
-            return ToolResult(
-                tool_name="pause_scheduled_task",
-                content="Scheduler not available.",
-                success=False,
-            )
         task_id = params.get("task_id", "")
         if not task_id:
             return ToolResult(
@@ -201,7 +205,8 @@ class PauseScheduledTaskTool(BaseTool):
                 success=False,
             )
         try:
-            self._scheduler.pause_task(task_id)
+            with self._open_scheduler() as scheduler:
+                scheduler.pause_task(task_id)
             return ToolResult(
                 tool_name="pause_scheduled_task",
                 content=f"Task {task_id} paused.",
@@ -222,11 +227,10 @@ class PauseScheduledTaskTool(BaseTool):
 
 
 @ToolRegistry.register("resume_scheduled_task")
-class ResumeScheduledTaskTool(BaseTool):
+class ResumeScheduledTaskTool(_SchedulerTool):
     """Resume a paused scheduled task."""
 
     tool_id = "resume_scheduled_task"
-    _scheduler: Any | None = None
 
     @property
     def spec(self) -> ToolSpec:
@@ -247,12 +251,6 @@ class ResumeScheduledTaskTool(BaseTool):
         )
 
     def execute(self, **params: Any) -> ToolResult:
-        if self._scheduler is None:
-            return ToolResult(
-                tool_name="resume_scheduled_task",
-                content="Scheduler not available.",
-                success=False,
-            )
         task_id = params.get("task_id", "")
         if not task_id:
             return ToolResult(
@@ -261,7 +259,8 @@ class ResumeScheduledTaskTool(BaseTool):
                 success=False,
             )
         try:
-            self._scheduler.resume_task(task_id)
+            with self._open_scheduler() as scheduler:
+                scheduler.resume_task(task_id)
             return ToolResult(
                 tool_name="resume_scheduled_task",
                 content=f"Task {task_id} resumed.",
@@ -282,11 +281,10 @@ class ResumeScheduledTaskTool(BaseTool):
 
 
 @ToolRegistry.register("cancel_scheduled_task")
-class CancelScheduledTaskTool(BaseTool):
+class CancelScheduledTaskTool(_SchedulerTool):
     """Cancel a scheduled task."""
 
     tool_id = "cancel_scheduled_task"
-    _scheduler: Any | None = None
 
     @property
     def spec(self) -> ToolSpec:
@@ -307,12 +305,6 @@ class CancelScheduledTaskTool(BaseTool):
         )
 
     def execute(self, **params: Any) -> ToolResult:
-        if self._scheduler is None:
-            return ToolResult(
-                tool_name="cancel_scheduled_task",
-                content="Scheduler not available.",
-                success=False,
-            )
         task_id = params.get("task_id", "")
         if not task_id:
             return ToolResult(
@@ -321,7 +313,8 @@ class CancelScheduledTaskTool(BaseTool):
                 success=False,
             )
         try:
-            self._scheduler.cancel_task(task_id)
+            with self._open_scheduler() as scheduler:
+                scheduler.cancel_task(task_id)
             return ToolResult(
                 tool_name="cancel_scheduled_task",
                 content=f"Task {task_id} cancelled.",

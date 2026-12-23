@@ -90,6 +90,14 @@ class TestGpuHardwareSpec:
 
         assert lookup_gpu_spec("SOME-UNKNOWN-GPU-9999") is None
 
+    def test_a_model_number_is_matched_whole(self):
+        from alp.telemetry.gpu_monitor import GPU_SPECS, lookup_gpu_spec
+
+        # It was taken for an A10, which it is not.
+        assert lookup_gpu_spec("NVIDIA A100 80GB PCIe") is None
+        assert lookup_gpu_spec("NVIDIA A10G") == GPU_SPECS["A10"]
+        assert lookup_gpu_spec("NVIDIA A100-SXM4-80GB") == GPU_SPECS["A100-SXM"]
+
     def test_all_specs_present(self):
         from alp.telemetry.gpu_monitor import GPU_SPECS
 

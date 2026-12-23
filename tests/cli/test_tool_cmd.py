@@ -41,7 +41,7 @@ class TestToolCmd:
     def test_tool_inspect_unknown_tool(self) -> None:
         """Test that inspecting an unknown tool shows an error."""
         result = CliRunner().invoke(cli, ["tool", "inspect", "nonexistent_tool_xyz"])
-        assert result.exit_code == 0  # CLI still exits 0, just shows error message
+        assert result.exit_code == 1
         assert "not found" in result.output.lower() or "error" in result.output.lower()
 
     def test_tool_inspect_known_tool(self) -> None:
@@ -144,7 +144,7 @@ class TestToolCmd:
             ToolRegistry, "contains", side_effect=Exception("Registry error")
         ):
             result = CliRunner().invoke(cli, ["tool", "inspect", "mock_tool"])
-            assert result.exit_code == 0
+            assert result.exit_code == 1
             # Should catch exception and display error message
             assert "error" in result.output.lower()
 

@@ -11,7 +11,6 @@ This tutorial walks through `examples/scheduled_ops/` — three scripts that run
     - Python 3.13 or later
     - ALP installed: `uv sync --extra dev` from the repository root
     - An inference engine running (Ollama with `qwen3.5:9b` pulled, or a cloud API key)
-    - For full cron expression support, install `croniter`: `uv add croniter`
 
 ## The Three Scripts
 
@@ -96,7 +95,7 @@ alp scheduler list
 ```
 
 !!! note "Cron expression syntax"
-    ALP uses standard five-field cron syntax: `minute hour day-of-month month day-of-week`. Install `croniter` (`uv add croniter`) for full expression support including ranges and step values. Without it, basic `hour:minute` patterns still work.
+    ALP uses standard five-field cron syntax: `minute hour day-of-month month day-of-week`, with ranges, lists and step values. Times are UTC.
 
 ## Configure Schedules with TOML
 
@@ -136,10 +135,12 @@ uv run python examples/scheduled_ops/gym_scheduler.py \
 The equivalent Python code:
 
 ```python title="Programmatic task registration"
+from pathlib import Path
+
 from alp.scheduler import TaskScheduler
 from alp.scheduler.store import SchedulerStore
 
-store = SchedulerStore()
+store = SchedulerStore(Path.home() / ".alp" / "scheduler.db")
 scheduler = TaskScheduler(store)
 
 task = scheduler.create_task(  # (1)!

@@ -85,13 +85,13 @@ The `gym_scheduler.py` script includes a `--register` flag that demonstrates pro
 uv run python examples/scheduled_ops/gym_scheduler.py --register --gym "Planet Fitness"
 ```
 
-This uses `TaskScheduler` and `SchedulerStore` directly:
+This uses `TaskScheduler` on the task database of your configuration:
 
 ```python
 from alp.scheduler import TaskScheduler
-from alp.scheduler.store import SchedulerStore
+from alp.scheduler.store import open_configured_store
 
-store = SchedulerStore()
+store = open_configured_store()
 scheduler = TaskScheduler(store)
 task = scheduler.create_task(
     prompt="Check gym schedule for 'Planet Fitness'",
@@ -126,4 +126,4 @@ See `alp channel list` for all available channels.
 - **Different agents**: Swap `orchestrator` for `native_react` (or vice versa) in the scripts to compare agent behavior.
 - **Add tools**: Extend the `tools` list in any script (e.g., add `"calculator"` or `"file_write"` for saving reports to disk).
 - **Model selection**: Use `--model` to target a specific model, or let ALP auto-select from what is available.
-- **Cron expressions**: Standard five-field cron syntax is supported. Install `croniter` for full expression parsing; without it, basic hour/minute patterns still work.
+- **Cron expressions**: Standard five-field cron syntax is supported, in UTC.

@@ -81,6 +81,29 @@ export function MarkdownLink({ node: _node, href, children, ...props }: any) {
   );
 }
 
+// A base no page is served from: only a relative `src` keeps its origin.
+const RELATIVE_BASE = 'http://relative.invalid';
+
+/**
+ * Images in model output. Loading a remote image is a request nobody clicked,
+ * and a prompt-injected answer can put chat text in its URL. Only images ALP
+ * serves itself load; any other shows as its text, with the address on hover.
+ */
+export function MarkdownImage({ src, alt }: { src?: unknown; alt?: string }) {
+  if (typeof src !== 'string' || src === '') return null;
+  let own = false;
+  try {
+    own = new URL(src, RELATIVE_BASE).origin === RELATIVE_BASE;
+  } catch {
+    // Not a URL: show the text.
+  }
+  if (own) return <img src={src} alt={alt ?? ''} />;
+  return <span className="text-fg-2" title={src}>[{alt || src}]</span>;
+}
+
+/** How every view renders the links and images of model output. */
+export const untrustedMarkdownComponents = { a: MarkdownLink, img: MarkdownImage };
+
 /** Copy text and confirm in place. Fails visibly instead of silently. */
 function useCopy(): [boolean, (text: string) => void] {
   const t = useTranslation();
@@ -219,7 +242,7 @@ export function MessageBubble({ message, isLive = false }: Props) {
             rehypePlugins={rehypePlugins}
             components={{
               ...autoDirComponents,
-              a: MarkdownLink,
+              ...untrustedMarkdownComponents,
               pre: CodeBlockPre,
             }}
           >

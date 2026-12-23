@@ -17,8 +17,8 @@ from alp.channels._stubs import (
     ChannelHandler,
     ChannelStatus,
 )
-from alp.core.events import EventBus
-from alp.server.channel_bridge import ChannelBridge
+from alp.core.events import EventBus, EventType
+from alp.server.channel_bridge import ChannelBridge, format_for_sms
 from alp.server.session_store import SessionStore
 
 
@@ -278,3 +278,161 @@ class TestSenderCheck:
 
         fake = bridge._channels["fake"]
         assert [m["channel"] for m in fake.sent] == ["user1"]
+
+
+class TestMore:
+    """A long answer arrives once, in parts that each fit the limit."""
+
+    ANSWER = " ".join(f"[{i:04d}]" for i in range(700))
+
+    def _parts(self, bridge, max_length: int) -> list[str]:
+        parts = [bridge.handle_incoming("user1", "q", "fake", max_length=max_length)]
+        while "/more" in parts[-1]:
+            parts.append(
+                bridge.handle_incoming("user1", "/more", "fake", max_length=max_length)
+            )
+        return parts
+
+    def test_more_sends_only_what_was_not_sent_yet(self, bridge, mock_system):
+        """Regression: /more sent the whole answer, first part included."""
+        mock_system.answer_channel_message.return_value = self.ANSWER
+
+        parts = self._parts(bridge, 1500)
+
+        assert len(parts) == 4
+        assert all(len(part) <= 1500 for part in parts)
+        received = [part.split("\n\n...")[0] for part in parts]
+        assert " ".join(received) == self.ANSWER
+        assert bridge.handle_incoming("user1", "/more", "fake") == (
+            "No pending response."
+        )
+
+    def test_text_without_spaces_is_split_too(self, bridge, mock_system):
+        mock_system.answer_channel_message.return_value = "x" * 5000
+        parts = self._parts(bridge, 1500)
+        assert sum(part.count("x") for part in parts) == 5000
+
+    def test_a_long_command_reply_is_split(self, bridge):
+        bridge._agent_manager = MagicMock()
+        bridge._agent_manager.list_agents.return_value = [
+            {"name": f"agent-{i}", "status": "idle"} for i in range(100)
+        ]
+        reply = bridge.handle_incoming("user1", "/agents", "fake", max_length=1500)
+        assert len(reply) <= 1500
+        rest = bridge.handle_incoming("user1", "/more", "fake")
+        assert rest.endswith("agent-99 — idle")
+
+
+class TestAgentCommands:
+    @pytest.fixture
+    def manager(self, tmp_path, bridge):
+        from alp.agents.manager import AgentManager
+
+        manager = AgentManager(db_path=str(tmp_path / "agents.db"))
+        bridge._agent_manager = manager
+        yield manager
+        manager.close()
+
+    def test_a_message_is_confirmed_in_a_sentence(self, bridge, manager):
+        """Regression: the reply was the stored message as a Python dict."""
+        agent_id = manager.create_agent(name="Ann", agent_type="simple")["id"]
+
+        reply = bridge.handle_incoming("user1", f"/agent {agent_id} buy milk", "fake")
+
+        assert reply == "Message sent to agent 'Ann'."
+        assert [m["content"] for m in manager.list_messages(agent_id)] == ["buy milk"]
+
+    def test_an_unknown_agent_is_reported(self, bridge, manager):
+        """Regression: an IntegrityError, so the sender got no reply."""
+        assert bridge.handle_incoming("user1", "/agent nope buy milk", "fake") == (
+            "Agent 'nope' not found."
+        )
+
+    @pytest.mark.parametrize(
+        ("event_type", "data", "expected"),
+        [
+            # The payloads AgentExecutor and TaskScheduler publish.
+            (
+                EventType.AGENT_TICK_END,
+                {"duration": 1.0, "status": "ok"},
+                "Agent 'Ann' finished.",
+            ),
+            (
+                EventType.AGENT_TICK_ERROR,
+                {"error": "engine down", "error_type": "fatal", "duration": 1.0},
+                "Agent 'Ann' error: engine down",
+            ),
+            (
+                EventType.AGENT_BUDGET_EXCEEDED,
+                {},
+                "Agent 'Ann' used up its token budget.",
+            ),
+        ],
+    )
+    def test_notifications_name_the_agent(
+        self, bridge, bus, store, manager, event_type, data, expected
+    ):
+        agent_id = manager.create_agent(name="Ann", agent_type="simple")["id"]
+        bridge.handle_incoming("user1", "/notify fake", "fake")
+
+        bus.publish(event_type, {"agent_id": agent_id, **data})
+
+        assert bridge._channels["fake"].sent == [
+            {"channel": "user1", "content": expected}
+        ]
+
+    def test_a_task_notification_names_the_task(self, bridge, bus, store):
+        bridge.handle_incoming("user1", "/notify fake", "fake")
+        bus.publish(
+            EventType.SCHEDULER_TASK_END,
+            {"task_id": "t-1", "success": True, "result": "ok", "error": ""},
+        )
+        (message,) = bridge._channels["fake"].sent
+        assert message["content"] == "Scheduled task 't-1' completed."
+
+
+class TestFormatForSms:
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "It costs $5 a month and the pro plan costs $20 a month.",
+            "Between $5-$20, or $5/$10",
+            "Set MAX_RETRY_COUNT in my_config_file.py",
+            "2 * 3 * 4 = 24, 2*3*4, 2**3**4",
+        ],
+    )
+    def test_plain_text_is_unchanged(self, text):
+        assert format_for_sms(text) == text
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            ("## Plan\n**Bold**, *it*, _it_ and `code`", "Plan\nBold, it, it and code"),
+            ("a **b *c* d** e", "a b c d e"),
+            ("这是**重点**内容", "这是重点内容"),
+            ("see [the docs](https://x.test) ![logo](l.png)", "see the docs"),
+            ("* one\n* two", "- one\n- two"),
+            ("so $x^2$ is it", "so  is it"),
+            (
+                "```python\ndef a_b(*args, **kw): ...\n```\nand `__init__`",
+                "def a_b(*args, **kw): ...\nand __init__",
+            ),
+        ],
+    )
+    def test_markdown_is_removed(self, text, expected):
+        assert format_for_sms(text) == expected
+
+    def test_only_sms_channels_are_formatted(self, store, bus, mock_system):
+        mock_system.answer_channel_message.return_value = "**hi** snake_case_name"
+        bridge = ChannelBridge(
+            channels={},
+            session_store=store,
+            bus=bus,
+            channel_config=SimpleNamespace(
+                twilio=SimpleNamespace(allowed_senders=["*"]),
+                fake=SimpleNamespace(allowed_senders=["*"]),
+            ),
+            system=mock_system,
+        )
+        assert bridge.handle_incoming("u", "q", "twilio") == "hi snake_case_name"
+        assert bridge.handle_incoming("u", "q", "fake") == "**hi** snake_case_name"

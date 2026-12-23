@@ -125,8 +125,7 @@ Add multiple `Environment` directives or use `EnvironmentFile` for complex confi
 ```ini
 [Service]
 Environment=HOME=/opt/alp
-Environment=ALP_ENGINE_DEFAULT=vllm
-Environment=ALP_OLLAMA_HOST=http://localhost:11434
+Environment=OLLAMA_HOST=http://localhost:11434
 ```
 
 Or load from a file:

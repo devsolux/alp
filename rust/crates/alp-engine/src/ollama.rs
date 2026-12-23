@@ -1,5 +1,6 @@
 //! Ollama inference engine backend.
 
+use crate::http::{StreamEvent, text_of, token_stream};
 use crate::traits::{InferenceEngine, TokenStream};
 use alp_core::error::{ALPError, EngineError};
 use alp_core::{GenerateResult, Message, ToolCall, Usage};
@@ -181,37 +182,10 @@ impl InferenceEngine for OllamaEngine {
             ))));
         }
 
-        let byte_stream = resp.bytes_stream();
-        use futures::StreamExt;
-
-        let token_stream = byte_stream.filter_map(|chunk_result| async {
-            match chunk_result {
-                Ok(bytes) => {
-                    let text = String::from_utf8_lossy(&bytes);
-                    for line in text.lines() {
-                        if line.trim().is_empty() {
-                            continue;
-                        }
-                        if let Ok(chunk) = serde_json::from_str::<Value>(line) {
-                            let content = chunk["message"]["content"]
-                                .as_str()
-                                .unwrap_or("")
-                                .to_string();
-                            if !content.is_empty() {
-                                return Some(Ok(content));
-                            }
-                            if chunk["done"].as_bool().unwrap_or(false) {
-                                return None;
-                            }
-                        }
-                    }
-                    None
-                }
-                Err(e) => Some(Err(ALPError::Engine(EngineError::Streaming(e.to_string())))),
-            }
-        });
-
-        Ok(Box::pin(token_stream))
+        Ok(token_stream(resp, |event| StreamEvent {
+            text: text_of(&event["message"]["content"]),
+            done: event["done"].as_bool().unwrap_or(false),
+        }))
     }
 
     fn list_models(&self) -> Result<Vec<String>, ALPError> {

@@ -33,6 +33,8 @@ def _isolate_traces_db(tmp_path, monkeypatch):
         cfg.traces.db_path = db_path
         return cfg
 
+    # Routes that save a setting clear the cache.
+    _patched_load_config.cache_clear = real_load_config.cache_clear
     monkeypatch.setattr(_config, "load_config", _patched_load_config)
     return db_path
 

@@ -3,6 +3,7 @@
 //! llama.cpp server exposes `/completion` (not `/v1/chat/completions`)
 //! with a different request/response format.
 
+use crate::http::{StreamEvent, base_url, text_of, token_stream};
 use crate::traits::{InferenceEngine, TokenStream};
 use alp_core::error::{ALPError, EngineError};
 use alp_core::{GenerateResult, Message, Usage};
@@ -19,19 +20,9 @@ pub struct LlamaCppEngine {
 }
 
 impl LlamaCppEngine {
+    /// `port` applies when `host` names none.
     pub fn new(host: &str, port: u16, timeout_secs: f64) -> Self {
-        let host = format!(
-            "{}:{}",
-            host.trim_end_matches('/')
-                .trim_end_matches(|c: char| c == ':' || c.is_ascii_digit()),
-            port
-        );
-        let host = if host.starts_with("http") {
-            host
-        } else {
-            format!("http://{host}")
-        };
-        let host = host.trim_end_matches('/').to_string();
+        let host = base_url(host, port);
         let timeout = std::time::Duration::from_secs_f64(timeout_secs);
         let client = reqwest::blocking::Client::builder()
             .timeout(timeout)
@@ -195,38 +186,11 @@ impl InferenceEngine for LlamaCppEngine {
             ))));
         }
 
-        use futures::StreamExt;
-        let byte_stream = resp.bytes_stream();
-
         // llama.cpp streams SSE lines: `data: {"content": "token", ...}`
-        let token_stream = byte_stream.filter_map(|chunk_result| async {
-            match chunk_result {
-                Ok(bytes) => {
-                    let text = String::from_utf8_lossy(&bytes);
-                    for line in text.lines() {
-                        let line = line.trim();
-                        if line.is_empty() {
-                            continue;
-                        }
-                        let json_str = line.trim_prefix("data: ");
-                        if let Ok(chunk) = serde_json::from_str::<Value>(json_str) {
-                            // Check if this is the final chunk
-                            if chunk["stop"].as_bool().unwrap_or(false) {
-                                return None;
-                            }
-                            let content = chunk["content"].as_str().unwrap_or("").to_string();
-                            if !content.is_empty() {
-                                return Some(Ok(content));
-                            }
-                        }
-                    }
-                    None
-                }
-                Err(e) => Some(Err(ALPError::Engine(EngineError::Streaming(e.to_string())))),
-            }
-        });
-
-        Ok(Box::pin(token_stream))
+        Ok(token_stream(resp, |event| StreamEvent {
+            text: text_of(&event["content"]),
+            done: event["stop"].as_bool().unwrap_or(false),
+        }))
     }
 
     fn list_models(&self) -> Result<Vec<String>, ALPError> {
@@ -313,5 +277,26 @@ mod tests {
         assert!(prompt.contains("<|user|>"));
         assert!(prompt.contains("Hello"));
         assert!(prompt.ends_with("<|assistant|>\n"));
+    }
+
+    #[test]
+    fn test_new_completes_the_host() {
+        for (host, expected) in [
+            ("http://localhost", "http://localhost:8080"),
+            ("http://localhost/", "http://localhost:8080"),
+            ("localhost", "http://localhost:8080"),
+            ("http://127.0.0.1", "http://127.0.0.1:8080"),
+            ("10.0.0.12", "http://10.0.0.12:8080"),
+            ("https://gpu2", "https://gpu2:8080"),
+            ("httpd", "http://httpd:8080"),
+            ("http://[::1]", "http://[::1]:8080"),
+            ("https://gpu2/llama/", "https://gpu2:8080/llama"),
+            // A port in the host is the one to use.
+            ("http://gpu2:9000", "http://gpu2:9000"),
+            ("127.0.0.1:80", "http://127.0.0.1:80"),
+            ("http://[::1]:9000/", "http://[::1]:9000"),
+        ] {
+            assert_eq!(LlamaCppEngine::new(host, 8080, 5.0).host, expected);
+        }
     }
 }

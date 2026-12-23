@@ -170,7 +170,6 @@ class DeepResearchAgent(ToolUsingAgent):
         max_turns: int | None = None,
         temperature: float | None = None,
         max_tokens: int | None = None,
-        system_prompt: str | None = None,
         **kwargs: Any,
     ) -> None:
         super().__init__(

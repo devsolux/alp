@@ -2,17 +2,19 @@
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 from typing import Any
 
 from alp.core.types import ToolResult
-from alp.skills.executor import SkillExecutor
+from alp.skills.executor import PLACEHOLDER_RE, SkillExecutor
 from alp.skills.types import SkillManifest
 from alp.tools._stubs import BaseTool, ToolSpec
 
-_PLACEHOLDER_RE = re.compile(r"\{(\w+)\}")
 _SKILL_DEFINITION_FILES = frozenset({"SKILL.md", "skill.md", "skill.toml"})
+# Bounds for one skill call. The upper one is the longest limit a built-in tool
+# has (``team_control``), so a skill always outlasts any one of its steps.
+_MIN_SECONDS = 30.0
+_MAX_SECONDS = 900.0
 
 
 class SkillTool(BaseTool):
@@ -44,6 +46,7 @@ class SkillTool(BaseTool):
         self._skill_manager = skill_manager
         self.tool_id = f"skill_{manifest.name}"
         self._parameters = self._build_parameters()
+        self._timeout = min(_MAX_SECONDS, max(_MIN_SECONDS, self._steps_seconds()))
 
     # ------------------------------------------------------------------
     # Parameter extraction
@@ -78,7 +81,7 @@ class SkillTool(BaseTool):
 
         for step in self._manifest.steps:
             # Find all {placeholder} tokens in this step's template
-            placeholders = _PLACEHOLDER_RE.findall(step.arguments_template)
+            placeholders = PLACEHOLDER_RE.findall(step.arguments_template)
             for ph in placeholders:
                 if ph not in produced and ph not in seen:
                     input_params.append(ph)
@@ -100,6 +103,17 @@ class SkillTool(BaseTool):
             "type": "object",
             "properties": properties,
         }
+
+    def _steps_seconds(self) -> float:
+        """How long the steps may take together, by the limits of their tools."""
+        if not self._manifest.steps:
+            return 0.0
+        limits = self._executor.tool_limits()
+        # A nested skill, or a control tool listed only inside an operator's
+        # run, has no limit known here.
+        return sum(
+            limits.get(step.tool_name, _MAX_SECONDS) for step in self._manifest.steps
+        )
 
     # ------------------------------------------------------------------
     # Result metadata
@@ -158,6 +172,7 @@ class SkillTool(BaseTool):
             description=self._manifest.description or f"Skill: {self._manifest.name}",
             parameters=self._parameters,
             category="skill",
+            timeout_seconds=self._timeout,
             required_capabilities=self._manifest.required_capabilities,
         )
 

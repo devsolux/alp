@@ -263,3 +263,21 @@ class TestDataclassDefaults:
         assert a.total_calls == 0
         assert a.per_model == []
         assert a.per_engine == []
+
+
+@pytest.mark.parametrize("empty_file", [False, True])
+def test_nothing_recorded_reads_as_empty(tmp_path: Path, empty_file: bool) -> None:
+    """A missing file or table is an empty result, and reading creates neither."""
+    db = tmp_path / "telemetry.db"
+    if empty_file:
+        db.touch()
+
+    agg = TelemetryAggregator(db)
+    assert agg.summary() == AggregatedStats()
+    assert agg.per_batch_stats() == []
+    assert agg.export_records() == []
+    assert agg.record_count() == 0
+    assert agg.clear() == 0
+    agg.close()
+
+    assert db.exists() is empty_file

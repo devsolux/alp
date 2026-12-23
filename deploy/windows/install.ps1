@@ -454,7 +454,7 @@ for ($i = 0; $i -lt 60; $i++) {
     Start-Sleep -Seconds 1
 }
 if (-not $ollamaReady) {
-    Write-Warn2 "Ollama daemon didn't become ready in 60s. Continuing - bg-orchestrator will retry later."
+    Write-Warn2 "Ollama daemon didn't become ready in 60s. Continuing without the starter model."
 }
 
 # ---------------------------------------------------------------------------
@@ -469,7 +469,7 @@ if ($ollamaReady) {
         $modelPullOk = $true
         Write-Ok "Starter model ready"
     } else {
-        Write-Warn2 "ollama pull failed; the bg-orchestrator will retry once Ollama is reachable."
+        Write-Warn2 "ollama pull failed. Run 'ollama pull qwen3.5:2b' once Ollama is reachable."
     }
 } else {
     Write-Warn2 "Skipping model pull - daemon wasn't ready."
@@ -610,8 +610,8 @@ if ($pathNeedsRefresh) {
 if (-not $modelPullOk) {
     Write-Host ""
     Write-Host "  NOTE: the qwen3.5:2b model didn't finish downloading." -ForegroundColor Yellow
-    Write-Host "        Chat will fail until the bg-orchestrator finishes the retry."
-    Write-Host "        'alp doctor' shows progress."
+    Write-Host "        Chat will fail until you download it:"
+    Write-Host "            ollama pull qwen3.5:2b"
 }
 
 if ($shouldInstallService) {

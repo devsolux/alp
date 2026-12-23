@@ -190,8 +190,8 @@ def _seed_memory_files() -> None:
 # setup; each one is in the cloud engine's model list for its provider.
 # OpenRouter IDs carry the "openrouter/" prefix the cloud engine routes on.
 _CLOUD_PROVIDER_DEFAULT_MODELS: dict[str, str] = {
-    "openrouter": "openrouter/anthropic/claude-sonnet-5.5",
-    "anthropic": "claude-sonnet-5-5",
+    "openrouter": "openrouter/anthropic/claude-sonnet-5.6",
+    "anthropic": "claude-sonnet-5-6",
     "openai": "gpt-6.2-sol",
     "google": "gemini-4-hydrogen",
     "deepseek": "deepseek-flash",

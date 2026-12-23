@@ -564,3 +564,79 @@ class TestSchemaAndThreading:
 
         updated = manager.get_agent(agent["id"])
         assert updated["total_tokens"] == workers * updates_per_worker
+
+
+class TestTickAndOperatorStatus:
+    """A tick never overrides what the operator decided about the agent."""
+
+    def test_start_tick_refuses_an_archived_agent(self, manager):
+        from alp.agents.grants import StoreConflict
+
+        agent_id = manager.create_agent(name="old", agent_type="simple")["id"]
+        manager.delete_agent(agent_id)
+
+        with pytest.raises(StoreConflict) as caught:
+            manager.start_tick(agent_id)
+
+        assert caught.value.code == "agent_archived"
+        assert manager.get_agent(agent_id)["status"] == "archived"
+
+    def test_start_tick_sees_an_archive_that_lands_after_its_read(
+        self, manager, monkeypatch
+    ):
+        """The loop reads again instead of overwriting the archive or spinning."""
+        from alp.agents.grants import StoreConflict
+
+        agent_id = manager.create_agent(name="old", agent_type="simple")["id"]
+        real_get = manager.get_agent
+        reads: list[str] = []
+
+        def archive_after_the_first_read(wanted: str):
+            agent = real_get(wanted)
+            reads.append(agent["status"])
+            if len(reads) == 1:
+                manager.delete_agent(wanted)
+            return agent
+
+        monkeypatch.setattr(manager, "get_agent", archive_after_the_first_read)
+
+        with pytest.raises(StoreConflict):
+            manager.start_tick(agent_id)
+
+        assert real_get(agent_id)["status"] == "archived"
+
+    def test_end_tick_restores_a_pause(self, manager):
+        agent_id = manager.create_agent(name="p", agent_type="simple")["id"]
+        manager.pause_agent(agent_id)
+
+        manager.start_tick(agent_id)
+        assert manager.get_agent(agent_id)["status"] == "running"
+        manager.end_tick(agent_id)
+        assert manager.get_agent(agent_id)["status"] == "paused"
+
+    def test_a_resumed_agent_is_idle_after_its_next_tick(self, manager):
+        agent_id = manager.create_agent(name="p", agent_type="simple")["id"]
+        manager.pause_agent(agent_id)
+        manager.start_tick(agent_id)
+        manager.resume_agent(agent_id)  # while the tick still runs
+        manager.end_tick(agent_id)
+        assert manager.get_agent(agent_id)["status"] == "idle"
+
+        manager.start_tick(agent_id)
+        manager.end_tick(agent_id)
+        assert manager.get_agent(agent_id)["status"] == "idle"
+
+    @pytest.mark.parametrize("status", ["error", "needs_attention", "budget_exceeded"])
+    def test_a_failed_tick_does_not_lift_a_pause(self, manager, status):
+        """The scheduler retries agents in ``error``, so the pause must win."""
+        agent_id = manager.create_agent(name="p", agent_type="simple")["id"]
+        manager.pause_agent(agent_id)
+        manager.start_tick(agent_id)
+        manager.end_tick(agent_id)
+
+        manager.update_agent(agent_id, status=status)
+
+        assert manager.get_agent(agent_id)["status"] == "paused"
+        manager.resume_agent(agent_id)
+        manager.update_agent(agent_id, status=status)
+        assert manager.get_agent(agent_id)["status"] == status

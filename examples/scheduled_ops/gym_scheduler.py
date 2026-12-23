@@ -110,9 +110,9 @@ def _register_task(gym: str) -> None:
     """Register this script as a recurring scheduled task."""
     try:
         from alp.scheduler import TaskScheduler
-        from alp.scheduler.store import SchedulerStore
+        from alp.scheduler.store import open_configured_store
 
-        store = SchedulerStore()
+        store = open_configured_store()
         scheduler = TaskScheduler(store)
         task = scheduler.create_task(
             prompt=f"Check gym schedule for '{gym}'",

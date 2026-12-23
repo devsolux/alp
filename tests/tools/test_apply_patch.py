@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
+from pathlib import Path
+
 import pytest
 
 from alp.tools.apply_patch import ApplyPatchTool
@@ -324,8 +328,6 @@ class TestApplyPatchTool:
     def test_creation_preserves_file_created_by_another_writer(
         self, tmp_path, monkeypatch
     ):
-        from pathlib import Path
-
         target = tmp_path / "raced.txt"
         original_mkdir = Path.mkdir
 
@@ -446,3 +448,239 @@ class TestGitMetadataIsNotPatchable:
         assert result.success is False
         assert ".git directory" in result.content
         assert not (tmp_path / ".git" / "hooks" / "post-checkout").exists()
+
+
+def _patch_tool(tmp_path):
+    return ApplyPatchTool(allowed_dirs=[str(tmp_path)])
+
+
+def _git(cwd, *args):
+    """Run git without the developer's own config and return its output."""
+    env = {
+        **os.environ,
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
+    }
+    return subprocess.run(
+        ["git", *args], cwd=cwd, env=env, check=True, capture_output=True
+    ).stdout
+
+
+class TestMultiFilePatch:
+    EDIT_BOTH = (
+        "--- a/a.txt\n+++ b/a.txt\n@@ -1,2 +1,2 @@\n 1\n-2\n+two\n"
+        "--- a/b.txt\n+++ b/b.txt\n@@ -1,2 +1,2 @@\n-1\n+one\n 2\n"
+    )
+
+    @pytest.fixture
+    def two_files(self, tmp_path):
+        (tmp_path / "a.txt").write_bytes(b"1\n2\n")
+        (tmp_path / "b.txt").write_bytes(b"1\n2\n")
+        return tmp_path
+
+    def test_each_file_gets_its_own_hunks(self, two_files):
+        result = _patch_tool(two_files).execute(patch=self.EDIT_BOTH)
+
+        assert result.success is True, result.content
+        assert (two_files / "a.txt").read_bytes() == b"1\ntwo\n"
+        assert (two_files / "b.txt").read_bytes() == b"one\n2\n"
+        assert (two_files / "a.txt.bak").read_bytes() == b"1\n2\n"
+        assert (two_files / "b.txt.bak").read_bytes() == b"1\n2\n"
+        assert "2 files" in result.content
+        assert result.metadata["hunks_applied"] == 2
+        assert [Path(f["path"]).name for f in result.metadata["files"]] == [
+            "a.txt",
+            "b.txt",
+        ]
+
+    def test_two_new_files(self, tmp_path):
+        patch = (
+            "--- /dev/null\n+++ b/a.txt\n@@ -0,0 +1 @@\n+alpha\n"
+            "--- /dev/null\n+++ b/sub/b.txt\n@@ -0,0 +1 @@\n+beta\n"
+        )
+        result = _patch_tool(tmp_path).execute(patch=patch)
+        assert result.success is True, result.content
+        assert (tmp_path / "a.txt").read_bytes() == b"alpha\n"
+        assert (tmp_path / "sub" / "b.txt").read_bytes() == b"beta\n"
+
+    @pytest.mark.parametrize(
+        "second, message",
+        [
+            ("--- a/b.txt\n+++ b/b.txt\n@@ -1 +1 @@\n-wrong\n+x\n", "mismatch"),
+            ("--- a/no.txt\n+++ b/no.txt\n@@ -1 +1 @@\n-1\n+x\n", "not found"),
+            ("--- /dev/null\n+++ b/b.txt\n@@ -0,0 +1 @@\n+x\n", "already exists"),
+            ("--- /dev/null\n+++ b/.env\n@@ -0,0 +1 @@\n+K=1\n", "sensitive"),
+            ("--- /dev/null\n+++ b/.git/x\n@@ -0,0 +1 @@\n+x\n", ".git directory"),
+            ("--- /dev/null\n+++ b/../x\n@@ -0,0 +1 @@\n+x\n", "outside allowed"),
+            ("--- a/.env\n+++ /dev/null\n@@ -1 +0,0 @@\n-K=1\n", "sensitive"),
+            ("--- a/a.txt\n+++ b/a.txt\n@@ -2 +2 @@\n-2\n+x\n", "more than one"),
+            ("--- a/b.txt\n+++ b/b.txt\n", "no hunks"),
+            ("diff --git a/b.txt b/c.txt\nrename from b.txt\n", "no hunks"),
+        ],
+    )
+    def test_a_bad_second_file_changes_nothing(self, two_files, second, message):
+        first = "--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-1\n+one\n"
+        result = _patch_tool(two_files).execute(patch=first + second)
+
+        assert result.success is False
+        assert message in result.content.lower()
+        assert sorted(f.name for f in two_files.iterdir()) == ["a.txt", "b.txt"]
+        assert (two_files / "a.txt").read_bytes() == b"1\n2\n"
+        assert (two_files / "b.txt").read_bytes() == b"1\n2\n"
+
+    def test_a_failed_write_restores_the_files_before_it(self, two_files, monkeypatch):
+        import builtins
+
+        new = two_files / "new.txt"
+        patch = (
+            self.EDIT_BOTH.partition("--- a/b.txt")[0]
+            + "--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1 @@\n+x\n"
+            + "--- a/b.txt"
+            + self.EDIT_BOTH.partition("--- a/b.txt")[2]
+        )
+        real_open = builtins.open
+
+        def failing_open(file, mode="r", *args, **kwargs):
+            if Path(file).name == "b.txt" and "w" in mode:
+                assert new.exists()
+                raise PermissionError("read-only")
+            return real_open(file, mode, *args, **kwargs)
+
+        monkeypatch.setattr(builtins, "open", failing_open)
+        result = _patch_tool(two_files).execute(patch=patch, backup=False)
+
+        assert result.success is False
+        assert "Write failed" in result.content
+        assert (two_files / "a.txt").read_bytes() == b"1\n2\n"
+        assert (two_files / "b.txt").read_bytes() == b"1\n2\n"
+        assert not new.exists()
+
+    def test_explicit_path_with_several_files_is_refused(self, two_files):
+        result = _patch_tool(two_files).execute(patch=self.EDIT_BOTH, path="a.txt")
+        assert result.success is False
+        assert "changes 2 files" in result.content
+        assert (two_files / "a.txt").read_bytes() == b"1\n2\n"
+
+    def test_applies_git_diff_output(self, tmp_path):
+        """What ``git diff`` writes for edits, a creation and a deletion."""
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        before = {
+            "query.sql": b"SELECT 1;\n-- old note\nSELECT 2;\n",
+            "crlf.txt": b"one\r\ntwo\r\n",
+            "gone.txt": b"bye\nbye",
+            "tail.txt": b"a\nb",
+        }
+        after = {
+            "query.sql": b"SELECT 1;\n++ counter;\nSELECT 2;\n",
+            "crlf.txt": b"one\r\nthree\r\nfour",
+            "tail.txt": b"a\nb\nc\n",
+            "new.txt": "caf\u00e9\x0c\u2028\n\n".encode(),
+        }
+        _git(repo, "init", "-q")
+        for name, data in before.items():
+            (repo / name).write_bytes(data)
+        _git(repo, "add", ".")
+        (repo / "gone.txt").unlink()
+        for name, data in after.items():
+            (repo / name).write_bytes(data)
+        _git(repo, "add", "-N", "new.txt")
+        diff = _git(repo, "diff").decode()
+
+        target = tmp_path / "target"
+        target.mkdir()
+        for name, data in before.items():
+            (target / name).write_bytes(data)
+        result = _patch_tool(target).execute(patch=diff, backup=False)
+
+        assert result.success is True, result.content
+        assert {f.name: f.read_bytes() for f in target.iterdir()} == after
+
+
+class TestHunkParsing:
+    def _apply(self, tmp_path, before, hunk, name="a.txt"):
+        target = tmp_path / name
+        target.write_bytes(before)
+        result = _patch_tool(tmp_path).execute(
+            patch=f"--- a/{name}\n+++ b/{name}\n{hunk}", backup=False
+        )
+        return result, target.read_bytes()
+
+    @pytest.mark.parametrize(
+        "before, hunk, after",
+        [
+            # Body lines that look like file headers
+            (b"-- note\nx\n", "@@ -1,2 +1 @@\n--- note\n x\n", b"x\n"),
+            (b"x\n-- note\n", "@@ -1,2 +1 @@\n x\n--- note\n", b"x\n"),
+            (b"x\n", "@@ -1 +1,2 @@\n x\n+++ y;\n", b"x\n++ y;\n"),
+            # The final newline
+            (b"last", "@@ -1 +1,2 @@\n last\n+new\n", b"last\nnew\n"),
+            (b"a\r\nlast", "@@ -2 +2,2 @@\n last\n+new\n", b"a\r\nlast\r\nnew\r\n"),
+            (b"a\n", "@@ -1 +1 @@\n-a\n+b\n\\ No newline at end of file\n", b"b"),
+            (b"a", "@@ -1 +1 @@\n-a\n\\ No newline at end of file\n+b\n", b"b\n"),
+            (b"a\nb", "@@ -1 +1 @@\n-a\n+c\n", b"c\nb"),
+            # Blank lines after the hunk are not context
+            (b"a\nc\n", "@@ -1 +1 @@\n-a\n+b\n\n", b"b\nc\n"),
+            # ... but an empty line the counts cover is
+            (b"a\n\nc\n", "@@ -1,3 +1,3 @@\n-a\n+b\n\n c\n", b"b\n\nc\n"),
+            # Only "\n" separates lines
+            (b"a\n", "@@ -1 +1 @@\n-a\n+b\x0cc\u2028d\n", "b\x0cc\u2028d\n".encode()),
+            (b"a\x0cb\nc\n", "@@ -1,2 +1,2 @@\n a\x0cb\n-c\n+d\n", b"a\x0cb\nd\n"),
+            # The signature of ``git format-patch``
+            (b"a\n", "@@ -1 +1 @@\n-a\n+b\n-- \n2.51.0\n\n", b"b\n"),
+        ],
+    )
+    def test_result_is_exact(self, tmp_path, before, hunk, after):
+        result, content = self._apply(tmp_path, before, hunk)
+        assert result.success is True, result.content
+        assert content == after
+
+    @pytest.mark.parametrize(
+        "hunk",
+        [
+            "@@ -1,2 +1,2 @@\n-a\n+b\n",  # a line short
+            "@@ -1 +1 @@\n-a\n+b\n+c\n",  # a line over
+            "@@ -1 +1 @@\n-a\n+b\n\n+c\n",
+            "@@ -1 +1 @@\n-a\n+b\n--- c\n",
+            "@@ -1 +1 @@\n-a\n+b\n@@\n-c\n+d\n",  # no line numbers
+            "@@ -0 +1 @@\n-a\n+b\n",  # line 0
+            "@@ -9,0 +10 @@\n+b\n",  # beyond the end
+            "@@ -2 +2 @@\n-c\n+d\n@@ -1 +1 @@\n-a\n+b\n",  # out of order
+        ],
+    )
+    def test_hunk_that_does_not_fit_is_refused(self, tmp_path, hunk):
+        result, content = self._apply(tmp_path, b"a\nc\n", hunk)
+        assert result.success is False
+        assert content == b"a\nc\n"
+
+    def test_unencodable_text_does_not_empty_the_file(self, tmp_path):
+        result, content = self._apply(tmp_path, b"a\n", "@@ -1 +1 @@\n-a\n+\ud800\n")
+        assert result.success is False
+        assert content == b"a\n"
+
+
+class TestDeletePatch:
+    PATCH = "--- a/a.txt\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-one\n-two\n"
+
+    @pytest.mark.parametrize("path", [None, "a.txt"])
+    def test_removes_the_file_and_keeps_a_backup(self, tmp_path, path):
+        target = tmp_path / "a.txt"
+        target.write_bytes(b"one\ntwo\n")
+        result = _patch_tool(tmp_path).execute(patch=self.PATCH, path=path)
+        assert result.success is True, result.content
+        assert "deleted" in result.content
+        assert not target.exists()
+        assert (tmp_path / "a.txt.bak").read_bytes() == b"one\ntwo\n"
+
+    def test_refused_when_lines_would_be_left(self, tmp_path):
+        target = tmp_path / "a.txt"
+        target.write_bytes(b"one\ntwo\nthree\n")
+        result = _patch_tool(tmp_path).execute(patch=self.PATCH)
+        assert result.success is False
+        assert "does not remove all" in result.content
+        assert target.read_bytes() == b"one\ntwo\nthree\n"
+
+    def test_missing_file_is_an_error(self, tmp_path):
+        result = _patch_tool(tmp_path).execute(patch=self.PATCH)
+        assert result.success is False
+        assert "not found" in result.content.lower()

@@ -115,6 +115,15 @@ output_key = "summary"
 
 Steps can call tools (`tool_name`) or other skills (`skill_name`). Template placeholders like `{query}` become the skill's input parameters. Output keys chain between steps.
 
+`arguments_template` is a JSON object with placeholders:
+
+- Inside quotes, as in `"{query}"`, the value is inserted as text. Quotes, backslashes and line breaks in it need no care.
+- Outside quotes, as in `{"max_results": {count}}`, the value becomes one JSON value: a number, a list, an object, or a string when it is none of these. The step fails if there is no value for it.
+
+JSON quoting does not protect a shell command or code. A step that puts a value into the `command` of `shell_exec` or the `code` of `code_interpreter` runs whatever that value contains, so do not insert another step's output there.
+
+When an agent calls a skill, the whole pipeline may take as long as the time limits of its tools added up, with at least 30 seconds and at most 15 minutes. A step that calls another skill counts as 15 minutes.
+
 ### SKILL.md (Instructional Content)
 
 Instructional skills provide Markdown guidance that agents follow using their other tools:
@@ -255,7 +264,9 @@ files, the trust tier and which tool names were translated. ALP writes this
 record itself; a `.source` file or `metadata.alp.source` inside the upstream
 package is ignored. If an installed package's files change afterwards, or the
 record is missing, the package is listed with a problem and is not used until
-you reinstall it.
+you reinstall it. The `.DS_Store` files that Finder writes are not part of a
+package: an install does not copy them, and one that appears later changes
+nothing.
 
 ### Sync a Whole Source
 
@@ -481,7 +492,7 @@ never import scripts.
 
 ## Skill Composition
 
-Skills can invoke other skills as sub-steps:
+Skills can invoke other skills as sub-steps. Such a step returns the result of the other skill's last step, or the error of the step that failed. The other skill needs steps of its own: a skill with only instructions cannot be a sub-step.
 
 ```toml
 [[skill.steps]]

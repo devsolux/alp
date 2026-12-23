@@ -52,6 +52,19 @@ class TestLoadSkillMarkdown:
         with pytest.raises(SkillParseError):
             load_skill_markdown(md)
 
+    def test_a_yaml_error_is_reported_with_its_line(self, tmp_path: Path):
+        """Regression: it was reported as a missing name."""
+        md = tmp_path / "SKILL.md"
+        md.write_text("---\nname: notes\ndescription: Use when: asked\n---\nBody")
+        with pytest.raises(SkillParseError, match=r"not valid YAML: .+ \(line 3\)"):
+            load_skill_markdown(md)
+
+    def test_frontmatter_that_is_no_mapping_is_reported(self, tmp_path: Path):
+        md = tmp_path / "SKILL.md"
+        md.write_text("---\n- notes\n---\nBody")
+        with pytest.raises(SkillParseError, match="must be a YAML mapping"):
+            load_skill_markdown(md)
+
 
 class TestLoadSkillDirectory:
     def test_directory_with_toml_only(self, tmp_path: Path):

@@ -237,6 +237,26 @@ describe('connecting a local connector', () => {
     );
     const { connectSource } = await freshConnectorsApi();
 
-    await expect(connectSource('apple_notes', {})).rejects.toThrow(new Error(detail));
+    await expect(connectSource('apple_notes', {})).rejects.toHaveProperty('message', detail);
+  });
+});
+
+// Choosing a folder needs the operator session on top of the API key.
+describe('connecting a folder', () => {
+  it.each([
+    [401, 'This action needs an operator session. Sign in as the operator in Settings.', 'signed-out'],
+    [403, 'Operator sessions are not available on this server.', 'unavailable'],
+    [403, 'Path is outside the allowed workspace directories.', null],
+  ])('codes a %i "%s"', async (status, detail, refusal) => {
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ detail }), { status, headers: { 'Content-Type': 'application/json' } }),
+    );
+    const { connectSource } = await freshConnectorsApi();
+    const { operatorRefusal } = await import('./operator-access');
+
+    const error = await connectSource('obsidian', { path: '/vault' }).catch((err: unknown) => err);
+
+    expect(error).toHaveProperty('message', detail);
+    expect(operatorRefusal(error)).toBe(refusal);
   });
 });

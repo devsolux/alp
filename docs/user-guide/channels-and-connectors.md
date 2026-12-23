@@ -44,6 +44,9 @@ offers no operator sessions, connect channels on the server itself.
 - Agent replies "Message received! Working on it now..." instantly
 - Agent researches your data (15-60s) → sends the response as iMessage or SMS
 - iMessage (blue bubbles) for Apple devices, SMS (green) for Android — automatic
+- A long answer arrives in parts. The first part ends with a note; text `/more` for the next one
+- Removing the channel in the Messaging tab stops the agent from answering that number
+- The server keeps the API Secret Key and never sends it back to the web UI. **Reconnect** and the test message use the saved key
 
 ### Troubleshooting
 
@@ -422,6 +425,10 @@ and they connect only when you click **Connect** on their card (or run
 `alp connect <id>`): until then ALP reads nothing from the app and agents get none of its
 tools. If ALP can't read the app, **Connect** says why, for example that it needs Full Disk
 Access.
+
+They read private data without asking for a password, so only the operator can connect them:
+in a browser, sign in under **Settings → Operator** before you click **Connect**
+([why](approvals.md#what-needs-the-operator-session)). `alp connect` needs no sign-in.
 
 | Connector | Full Disk Access | Automation (System Settings → Privacy & Security → Automation) |
 |---|---|---|
@@ -879,7 +886,8 @@ skipped.
 1. Find your Obsidian vault folder (the folder containing the `.obsidian` directory). In
    Finder, Control-click the folder, hold down Option and choose **Copy … as Pathname**.
 2. **Connect in ALP:**
-   - Desktop/Browser: Connectors → Obsidian → paste the vault path
+   - Desktop/Browser: Connectors → Obsidian → paste the vault path. In a browser, sign in under
+     **Settings → Operator** first ([why](approvals.md#what-needs-the-operator-session))
    - CLI: `uv run alp connect obsidian --path /path/to/vault`
 
 ALP saves the folder in `~/.alp/connectors/obsidian.json` (owner-only), so it is still
@@ -920,7 +928,8 @@ all read-only. They read only the exports in the connected folder.
 2. Unzip the export if your phone zipped it, and put the `.txt` files directly in one folder
    on this computer (subfolders are not read).
 3. **Connect in ALP:**
-   - Desktop/Browser: Connectors → WhatsApp → paste the folder path
+   - Desktop/Browser: Connectors → WhatsApp → paste the folder path. In a browser, sign in
+     under **Settings → Operator** first ([why](approvals.md#what-needs-the-operator-session))
    - CLI: `uv run alp connect whatsapp --path ~/WhatsApp-exports`
 
 ALP saves the folder in `~/.alp/connectors/whatsapp.json` (owner-only). Export a chat again

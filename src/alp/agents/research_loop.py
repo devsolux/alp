@@ -463,8 +463,9 @@ class ResearchAgent:
         Planner model tag (default ``gemma4:31b``).
     max_iterations:
         Hard ceiling on tool calls before the loop is forced into synthesis.
-    temperature, max_tokens, num_ctx:
-        Generation parameters passed through to ``engine.generate``.
+    temperature, max_tokens:
+        Generation parameters passed through to ``engine.generate``. The
+        context window is the engine's setting (Ollama: ``ALP_NUM_CTX``).
     on_event:
         Optional callback fired at loop milestones so callers (e.g. the SSE
         research router) can stream progress without rewriting the loop.
@@ -486,7 +487,6 @@ class ResearchAgent:
         max_iterations: int = 5,
         temperature: float = 0.3,
         max_tokens: int = 1500,
-        num_ctx: int = 16384,
         clarify_handler: Callable[[str], str] | None = None,
         on_event: Callable[[dict[str, Any]], None] | None = None,
         available_sources: list[str] | None = None,
@@ -497,7 +497,6 @@ class ResearchAgent:
         self._max_iterations = int(max_iterations)
         self._temperature = float(temperature)
         self._max_tokens = int(max_tokens)
-        self._num_ctx = int(num_ctx)
         self._clarify_handler = clarify_handler or _default_clarify_handler
         self._on_event = on_event
         # Explicit list wins; otherwise we'll discover sources from the
@@ -517,6 +516,16 @@ class ResearchAgent:
     # ------------------------------------------------------------------
     # Argument parsing
     # ------------------------------------------------------------------
+
+    @staticmethod
+    def _parse_arguments(raw: Any) -> dict[str, Any]:
+        """The arguments object of a tool call; ``{}`` for anything else."""
+        if isinstance(raw, str):
+            try:
+                raw = json.loads(raw)
+            except json.JSONDecodeError:
+                return {}
+        return raw if isinstance(raw, dict) else {}
 
     @staticmethod
     def _parse_time_range(raw: Any):
@@ -540,11 +549,18 @@ class ResearchAgent:
     def _execute_search(self, args: dict[str, Any]) -> ToolInvocation:
         query = str(args.get("query", "") or "")
         person = args.get("person") or None
+        if not isinstance(person, str):
+            person = None
         time_range = self._parse_time_range(args.get("time_range"))
         sources = args.get("sources") or None
         if sources and not isinstance(sources, list):
-            sources = [str(sources)]
-        limit = int(args.get("limit", 20) or 20)
+            sources = [sources]
+        if sources:
+            sources = [s for s in sources if isinstance(s, str)] or None
+        try:
+            limit = int(args.get("limit") or 20)
+        except (TypeError, ValueError, OverflowError):
+            limit = 20
         limit = max(1, min(limit, 20))
 
         hits = self._search.search(
@@ -662,7 +678,6 @@ class ResearchAgent:
                 model=self._model,
                 temperature=self._temperature,
                 max_tokens=self._max_tokens,
-                num_ctx=self._num_ctx,
                 tools=tools_arg,
             )
             for k in total_usage:
@@ -709,6 +724,9 @@ class ResearchAgent:
                     usage=total_usage,
                 )
 
+            calls_args = [
+                self._parse_arguments(tc.get("arguments")) for tc in tool_calls_raw
+            ]
             assistant_msg = Message(
                 role=Role.ASSISTANT,
                 content=content,
@@ -716,25 +734,18 @@ class ResearchAgent:
                     ToolCall(
                         id=tc.get("id", f"call_{i}"),
                         name=tc.get("name", "search"),
-                        arguments=tc.get("arguments", "{}") or "{}",
+                        # What was run, so that the next request is valid too.
+                        arguments=json.dumps(args, ensure_ascii=False),
                     )
-                    for i, tc in enumerate(tool_calls_raw)
+                    for i, (tc, args) in enumerate(
+                        zip(tool_calls_raw, calls_args, strict=True)
+                    )
                 ],
             )
             messages.append(assistant_msg)
 
-            for tc in tool_calls_raw:
+            for tc, args in zip(tool_calls_raw, calls_args, strict=True):
                 name = tc.get("name", "")
-                raw_args = tc.get("arguments", "{}") or "{}"
-                try:
-                    args = (
-                        json.loads(raw_args)
-                        if isinstance(raw_args, str)
-                        else dict(raw_args)
-                    )
-                except json.JSONDecodeError:
-                    args = {}
-
                 if name == "search":
                     # Guard against the planner pre-empting clarify before any
                     # search has run — silently accept; the rule lives in the
@@ -849,7 +860,6 @@ class ResearchAgent:
             model=self._model,
             temperature=self._temperature,
             max_tokens=self._max_tokens,
-            num_ctx=self._num_ctx,
             tools=None,
         )
         for k in total_usage:

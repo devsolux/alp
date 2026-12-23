@@ -17,7 +17,7 @@ describe('model picker descriptions', () => {
     expect(catalogue('qwen3.5:0.8b')).toBe('Qwen 3.5 0.8B — fast, lightweight');
     expect(catalogue('qwen3.5:122b')).toBe('Qwen 3.5 122B — largest');
     expect(catalogue('qwen4:35b-a3b')).toBe('Qwen 4 35B');
-    expect(cloudModelNote(t, 'Anthropic', 'claude-opus-5-5')).toBe('Claude Opus 5.5 — most capable');
+    expect(cloudModelNote(t, 'Anthropic', 'claude-opus-5-6')).toBe('Claude Opus 5.6 — most capable');
     expect(cloudModelNote(t, 'OpenRouter', 'openrouter/auto')).toBe('Auto — best model for the task');
     expect(cloudModelNote(t, 'Atlas Cloud', 'atlascloud/deepseek-ai/deepseek-v4-pro')).toBe('deepseek-ai/deepseek-v4-pro via Atlas Cloud');
     // A model the provider listed live, with nothing more to say about it.

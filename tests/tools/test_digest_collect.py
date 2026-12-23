@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import importlib
-from datetime import datetime
+import time
+from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock, patch
+
+import pytest
 
 from alp.connectors._stubs import Document
 from alp.core.registry import ConnectorRegistry, ToolRegistry
@@ -142,3 +145,75 @@ def test_weather_line_shows_the_readings():
     assert _format_doc("weather", doc) == (
         "[weather] Current: 61.2°F, light rain, humidity 80%"
     )
+
+
+@pytest.fixture(params=["Europe/Istanbul", "America/Los_Angeles", "UTC"])
+def local_zone(request, monkeypatch):
+    if not hasattr(time, "tzset"):
+        pytest.skip("this platform cannot change the time zone of a process")
+    monkeypatch.setenv("TZ", request.param)
+    time.tzset()
+    yield
+    monkeypatch.undo()
+    time.tzset()
+
+
+def test_age_does_not_depend_on_the_local_time_zone(local_zone):
+    # Regression: UTC times were compared with the local clock.
+    from alp.tools.digest_collect import _time_ago
+
+    now = datetime.now(UTC)
+    assert _time_ago(now - timedelta(minutes=10)) == "10m ago"
+    assert _time_ago(now - timedelta(hours=5)) == "5h ago"
+    # A naive time is local time.
+    assert _time_ago(datetime.now() - timedelta(minutes=10)) == "10m ago"
+
+
+class TestIMessageDigest:
+    """The connector yields the oldest message first (regression)."""
+
+    @staticmethod
+    def _collect(docs, **params):
+        from alp.tools.digest_collect import DigestCollectTool
+
+        connector = MagicMock()
+        connector.return_value.is_connected.return_value = True
+        connector.return_value.sync.return_value = iter(docs)
+        with (
+            patch.object(ConnectorRegistry, "contains", return_value=True),
+            patch.object(ConnectorRegistry, "get", return_value=connector),
+        ):
+            return DigestCollectTool().execute(sources=["imessage"], **params)
+
+    @staticmethod
+    def _message(number, age_minutes, *, chat="Family", author="+15550000000"):
+        return Document(
+            doc_id=f"imessage:{number}",
+            source="imessage",
+            doc_type="message",
+            content=f"msg{number}.",
+            title=chat,
+            author=author,
+            timestamp=datetime.now(UTC) - timedelta(minutes=age_minutes),
+        )
+
+    def test_shows_the_newest_messages_in_order(self):
+        docs = [self._message(n, 20 * (40 - n)) for n in range(40)]
+        result = self._collect(docs)
+        lines = [line for line in result.content.splitlines() if "[imessage]" in line]
+        assert [line.rpartition(": ")[2] for line in lines] == [
+            f"msg{n}." for n in range(25, 40)
+        ]
+
+    def test_unanswered_threads_come_from_the_whole_window(self):
+        docs = [
+            self._message(0, 900, chat="Ada", author="Ada"),
+            self._message(1, 800, chat="Bob", author="Bob"),
+            *(self._message(n, 700 - n) for n in range(2, 30)),
+            self._message(30, 10, chat="Bob", author="me"),
+        ]
+        result = self._collect(docs, unacted_only=True)
+        assert "msg0." in result.content  # Ada still waits for an answer
+        assert "msg29." in result.content  # only the last message of a thread
+        assert "Bob" not in result.content  # answered
+        assert result.metadata["total_items"] == 2

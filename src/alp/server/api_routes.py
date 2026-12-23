@@ -6,8 +6,8 @@ import asyncio
 import inspect
 import json
 import logging
-from pathlib import Path
-from typing import Any
+from dataclasses import asdict
+from typing import TYPE_CHECKING, Any
 
 from fastapi import (
     APIRouter,
@@ -18,6 +18,16 @@ from fastapi import (
     WebSocketDisconnect,
 )
 from pydantic import BaseModel
+
+from alp.core.types import Message, Role
+from alp.server.storage_paths import (
+    sessions_db_path,
+    telemetry_db_path,
+    traces_db_path,
+)
+
+if TYPE_CHECKING:
+    from alp.sessions.session import SessionStore
 
 logger = logging.getLogger(__name__)
 
@@ -153,40 +163,13 @@ def memory_stats(request: Request):
 def memory_index(req: MemoryIndexRequest, request: Request):
     """Index files from a path into memory."""
     try:
-        import os
-        from pathlib import Path
-
-        from alp.core.paths import get_config_dir
         from alp.security.file_policy import is_sensitive_file
-        from alp.server.operator import require_operator
+        from alp.server.path_access import require_path_access
         from alp.tools.storage.ingest import ingest_path
-
-        target = Path(req.path).expanduser().resolve()
 
         # This endpoint must not become an arbitrary-filesystem read primitive
         # over the API: indexed text is readable through /v1/memory/search.
-        # With workspace roots configured via ALP_WORKSPACE (os.pathsep-
-        # separated), any client may index inside them. Without them, only the
-        # operator may choose a path.
-        workspace = os.environ.get("ALP_WORKSPACE", "").strip()
-        roots = [
-            Path(d).expanduser().resolve()
-            for d in workspace.split(os.pathsep)
-            if d.strip()
-        ]
-        if not roots:
-            require_operator(request)
-        elif not any(target == root or root in target.parents for root in roots):
-            raise HTTPException(
-                status_code=403,
-                detail="Path is outside the allowed workspace directories.",
-            )
-        # ALP's own directory holds OAuth tokens, MCP secrets and the vault key.
-        config_dir = get_config_dir().resolve()
-        if target == config_dir or config_dir in target.parents:
-            raise HTTPException(
-                status_code=403, detail="ALP's own data directory cannot be indexed."
-            )
+        target = require_path_access(request, req.path)
         if not target.exists():
             raise HTTPException(status_code=404, detail=f"Path not found: {req.path}")
         # Never ingest sensitive files (.env, private keys, credentials, ...).
@@ -200,16 +183,27 @@ def memory_index(req: MemoryIndexRequest, request: Request):
             raise HTTPException(status_code=503, detail="Memory is not configured")
 
         chunks = ingest_path(target)
-        stored = 0
+        by_source: dict[str, list[tuple[str, dict[str, Any] | None]]] = {}
         for chunk in chunks:
-            metadata = {"source": getattr(chunk, "source", str(target))}
-            if hasattr(chunk, "metadata") and chunk.metadata:
-                metadata.update(chunk.metadata)
-            backend.store(chunk.content, metadata=metadata)
-            stored += 1
+            # The search results show ``metadata.source``.
+            metadata = {
+                "source": chunk.source,
+                "offset": chunk.offset,
+                "index": chunk.index,
+                **chunk.metadata,
+            }
+            by_source.setdefault(chunk.source, []).append((chunk.content, metadata))
+        # Indexing a file again replaces what it had stored before.
+        replace_source = getattr(backend, "replace_source", None)
+        for source, documents in by_source.items():
+            if callable(replace_source):
+                replace_source(source, documents)
+                continue
+            for content, metadata in documents:
+                backend.store(content, source=source, metadata=metadata)
 
-        result = {"status": "indexed", "chunks_indexed": stored}
-        if stored == 0:
+        result = {"status": "indexed", "chunks_indexed": len(chunks)}
+        if not chunks:
             # "indexed" must never silently mean "stored nothing". Surface why
             # so a folder of short notes doesn't look like a successful no-op
             # (#502 follow-up).
@@ -232,7 +226,6 @@ traces_router = APIRouter(prefix="/v1/traces", tags=["traces"])
 def _serialise_trace(trace) -> dict:
     """Convert a Trace dataclass to a frontend-friendly dict."""
     import datetime
-    from dataclasses import asdict
 
     d = asdict(trace)
     d["id"] = d.pop("trace_id", "")
@@ -295,34 +288,13 @@ async def get_trace(trace_id: str, request: Request):
 telemetry_router = APIRouter(prefix="/v1/telemetry", tags=["telemetry"])
 
 
-def _telemetry_db_path(request: Request) -> Path:
-    """Resolve telemetry storage from the active app configuration.
-
-    ``DEFAULT_CONFIG_DIR`` is fixed when :mod:`alp.core.config` is
-    imported, so it cannot honor a later ``ALP_HOME`` override.  The
-    running app's config is authoritative; lightweight apps that include these
-    routes directly fall back to the env-aware path resolver.
-    """
-    config = getattr(request.app.state, "config", None)
-    telemetry = getattr(config, "telemetry", None)
-    configured_path = getattr(telemetry, "db_path", None)
-    if configured_path:
-        return Path(configured_path).expanduser()
-
-    from alp.core.paths import get_config_dir
-
-    return get_config_dir() / "telemetry.db"
-
-
 @telemetry_router.get("/stats")
 async def telemetry_stats(request: Request):
     """Get aggregated telemetry statistics."""
     try:
-        from dataclasses import asdict
-
         from alp.telemetry.aggregator import TelemetryAggregator
 
-        db_path = _telemetry_db_path(request)
+        db_path = telemetry_db_path(getattr(request.app.state, "config", None))
         if not db_path.exists():
             return {"total_requests": 0, "total_tokens": 0}
 
@@ -347,7 +319,7 @@ async def telemetry_energy(request: Request):
     try:
         from alp.telemetry.aggregator import TelemetryAggregator
 
-        db_path = _telemetry_db_path(request)
+        db_path = telemetry_db_path(getattr(request.app.state, "config", None))
         if not db_path.exists():
             return {
                 "total_energy_j": 0,
@@ -386,35 +358,46 @@ async def telemetry_energy(request: Request):
 sessions_router = APIRouter(prefix="/v1/sessions", tags=["sessions"])
 
 
-@sessions_router.get("")
-async def list_sessions(request: Request, limit: int = 20):
-    """List active sessions."""
-    try:
-        from alp.sessions.store import SessionStore
+def _open_session_store(request: Request) -> SessionStore | None:
+    """Open the configured session database; ``None`` before the first session."""
+    from alp.sessions.session import SessionStore
 
-        store = SessionStore()
-        sessions = store.recent(limit=limit)
-        items = [s.to_dict() if hasattr(s, "to_dict") else str(s) for s in sessions]
-        return {"sessions": items}
-    except Exception as exc:
-        return {"sessions": [], "error": str(exc)}
+    config = getattr(request.app.state, "config", None)
+    db_path = sessions_db_path(config)
+    if not db_path.exists():
+        return None
+    sessions = getattr(config, "sessions", None)
+    return SessionStore(db_path, max_age_hours=getattr(sessions, "max_age_hours", 24.0))
+
+
+@sessions_router.get("")
+def list_sessions(request: Request, limit: int = 20):
+    """List active sessions, newest first, without their messages."""
+    store = _open_session_store(request)
+    if store is None:
+        return {"sessions": []}
+    try:
+        items = [asdict(session) for session in store.list_sessions(limit=limit)]
+    finally:
+        store.close()
+    for item in items:
+        del item["messages"]
+    return {"sessions": items}
 
 
 @sessions_router.get("/{session_id}")
-async def get_session(session_id: str, request: Request):
-    """Get a specific session."""
-    try:
-        from alp.sessions.store import SessionStore
-
-        store = SessionStore()
-        session = store.get(session_id)
-        if session is None:
-            raise HTTPException(status_code=404, detail="Session not found")
-        return session.to_dict() if hasattr(session, "to_dict") else {"id": session_id}
-    except HTTPException:
-        raise
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc))
+def get_session(session_id: str, request: Request):
+    """Get a specific session with its messages."""
+    store = _open_session_store(request)
+    session = None
+    if store is not None:
+        try:
+            session = store.get(session_id)
+        finally:
+            store.close()
+    if session is None:
+        raise HTTPException(status_code=404, detail="Session not found")
+    return asdict(session)
 
 
 # ---- Budget routes ----
@@ -458,7 +441,7 @@ async def prometheus_metrics(request: Request):
     try:
         from alp.telemetry.aggregator import TelemetryAggregator
 
-        db_path = _telemetry_db_path(request)
+        db_path = telemetry_db_path(getattr(request.app.state, "config", None))
         if not db_path.exists():
             from starlette.responses import PlainTextResponse
 
@@ -594,8 +577,14 @@ async def websocket_chat_stream(websocket: WebSocket):
                 )
                 continue
 
+            if not isinstance(data, dict):
+                await websocket.send_json(
+                    {"type": "error", "detail": "Expected a JSON object"},
+                )
+                continue
+
             message = data.get("message")
-            if not message:
+            if not message or not isinstance(message, str):
                 await websocket.send_json(
                     {"type": "error", "detail": "Missing 'message' field"},
                 )
@@ -613,7 +602,7 @@ async def websocket_chat_stream(websocket: WebSocket):
                 )
                 continue
 
-            messages = [{"role": "user", "content": message}]
+            messages = [Message(role=Role.USER, content=message)]
 
             # This WS path streams straight from the engine (no agent /
             # TraceCollector), so record the interaction directly once it
@@ -1033,10 +1022,9 @@ feedback_router = APIRouter(prefix="/v1/feedback", tags=["feedback"])
 async def submit_feedback(req: FeedbackScoreRequest, request: Request):
     """Submit feedback for a trace."""
     try:
-        from alp.core.config import DEFAULT_CONFIG_DIR
         from alp.traces.store import TraceStore
 
-        db_path = DEFAULT_CONFIG_DIR / "traces.db"
+        db_path = traces_db_path(getattr(request.app.state, "config", None))
         if not db_path.exists():
             raise HTTPException(status_code=404, detail="No trace database")
 

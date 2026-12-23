@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import os
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -215,3 +217,96 @@ class TestDisconnect:
         ch._status = ChannelStatus.CONNECTED
         ch.disconnect()
         assert ch.status() == ChannelStatus.DISCONNECTED
+
+
+class TestMentionsAcrossRestarts:
+    """Each mention is answered once, also when ALP restarts."""
+
+    @pytest.fixture
+    def api(self, monkeypatch, tmp_path):
+        """The mentions endpoint: newest first, filtered by since_id."""
+        monkeypatch.setenv("ALP_HOME", str(tmp_path / "alp-home"))
+        mentions: list[int] = []
+        requests: list[dict] = []
+
+        def get(_url, *, params, **_kwargs):
+            requests.append(params)
+            since = int(params.get("since_id", 0))
+            response = MagicMock(status_code=200)
+            response.json.return_value = {
+                "data": [
+                    {"id": str(i), "text": f"t{i}", "author_id": "u"}
+                    for i in sorted(mentions, reverse=True)
+                    if i > since
+                ]
+            }
+            return response
+
+        monkeypatch.setattr("httpx.get", get)
+        return SimpleNamespace(mentions=mentions, requests=requests)
+
+    @staticmethod
+    def _start(polls: int = 1, bot: str = "42", between=lambda: None) -> list[str]:
+        """Run a new channel for some polls; the IDs it handed to its handler."""
+        ch = TwitterChannel(bearer_token="b", bot_user_id=bot)
+        handled: list[str] = []
+        ch.on_message(lambda cm: handled.append(cm.message_id))
+        count = 0
+
+        def wait(_seconds) -> None:
+            nonlocal count
+            count += 1
+            between()
+            if count == polls:
+                ch._stop_event.set()
+
+        ch._stop_event.wait = wait  # type: ignore[method-assign]
+        ch._poll_mentions()
+        return handled
+
+    def test_the_first_start_answers_no_old_mentions(self, api):
+        api.mentions += [100, 101]
+        assert self._start() == []
+        api.mentions += [102]
+        assert self._start() == ["102"]
+
+    def test_a_restart_repeats_nothing(self, api):
+        """Regression: the last ID was in memory only."""
+        self._start()
+        api.mentions += [100, 101]
+        assert self._start() == ["100", "101"]
+        assert self._start() == []
+        assert api.requests[-1]["since_id"] == "101"
+
+    def test_ids_are_compared_as_numbers(self, api):
+        """Regression: "1000" sorts before "999"."""
+        api.mentions += [998]
+        self._start()
+        api.mentions += [999, 1000]
+        assert self._start(polls=2) == ["999", "1000"]
+        assert self._start() == []
+
+    def test_a_first_mention_ever_is_answered(self, api):
+        arrivals = iter([[7], []])
+        handled = self._start(
+            polls=2, between=lambda: api.mentions.extend(next(arrivals))
+        )
+        assert handled == ["7"]
+        # The API is not asked for mentions since a made-up ID.
+        assert all("since_id" not in request for request in api.requests)
+
+    def test_each_bot_account_has_its_own_position(self, api):
+        api.mentions += [100]
+        self._start(bot="42")
+        self._start(bot="43")
+        api.mentions += [101]
+        assert self._start(bot="42") == ["101"]
+        assert self._start(bot="43") == ["101"]
+
+    def test_a_damaged_file_counts_as_a_first_start(self, api, tmp_path):
+        path = TwitterChannel._state_path()
+        path.parent.mkdir(parents=True)
+        path.write_text("{oops")
+        api.mentions += [100]
+        assert self._start() == []
+        assert json.loads(path.read_text()) == {"42": "100"}

@@ -168,6 +168,8 @@ alp digest --schedule off   # Disable schedule
 alp digest --schedule       # Show current schedule
 ```
 
+`--schedule` rejects an invalid cron expression and leaves the config unchanged.
+
 ## Saying "Good morning"
 
 When chatting with ALP (via CLI, desktop, or browser), saying "Good morning" or "morning digest" automatically triggers the digest — no need to use the `digest` command explicitly.

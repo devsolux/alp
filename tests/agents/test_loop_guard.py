@@ -270,3 +270,92 @@ class TestLoopGuard:
             guard.check_call("x", '{"a": 1}')
         # Guard is still created but check_call still works
         # (the enabled flag is checked at the ToolUsingAgent level)
+
+
+class TestContextCompressionKeepsTheConversationValid:
+    """The window keeps the question and never splits a call from its result."""
+
+    @staticmethod
+    def _guard(limit: int = 100):
+        from alp.agents.loop_guard import LoopGuard, LoopGuardConfig
+
+        return LoopGuard(LoopGuardConfig(max_context_messages=limit))
+
+    @staticmethod
+    def _exchange(number: int, results: int = 1):
+        from alp.core.types import Message, Role, ToolCall
+
+        ids = [f"c{number}-{i}" for i in range(results)]
+        return [
+            Message(
+                role=Role.ASSISTANT,
+                content="",
+                tool_calls=[ToolCall(id=i, name="f", arguments="{}") for i in ids],
+            ),
+            *(Message(role=Role.TOOL, content="r", tool_call_id=i) for i in ids),
+        ]
+
+    @staticmethod
+    def _orphans(messages):
+        calls = {tc.id for m in messages for tc in (m.tool_calls or [])}
+        return [
+            m.tool_call_id
+            for m in messages
+            if m.role == "tool" and m.tool_call_id not in calls
+        ]
+
+    @pytest.mark.parametrize("results", [1, 3])
+    def test_question_and_call_pairs_survive(self, results):
+        from alp.core.types import Message, Role
+
+        messages = [
+            Message(role=Role.SYSTEM, content="sys"),
+            Message(role=Role.USER, content="an earlier question"),
+            Message(role=Role.ASSISTANT, content="an earlier answer"),
+            Message(role=Role.USER, content="THE QUESTION"),
+        ]
+        guard = self._guard()
+        for number in range(60):
+            messages = guard.compress_context(messages)
+            assert len(messages) <= 100
+            assert "THE QUESTION" in [m.content for m in messages]
+            assert self._orphans(messages) == []
+            messages += self._exchange(number, results)
+        assert messages[-1].tool_call_id == f"c59-{results - 1}"
+
+    def test_react_observations_are_not_taken_for_the_question(self):
+        from alp.core.types import Message, Role
+
+        messages = [Message(role=Role.USER, content="THE QUESTION")]
+        guard = self._guard(limit=10)
+        for number in range(20):
+            messages = guard.compress_context(messages)
+            messages += [
+                Message(role=Role.ASSISTANT, content=f"Action {number}"),
+                Message(role=Role.USER, content=f"Observation {number}"),
+            ]
+        compressed = guard.compress_context(messages)
+        assert [m.content for m in compressed[:2]] == ["THE QUESTION", "Action 16"]
+
+    def test_next_run_has_its_own_question(self):
+        from alp.core.types import Message, Role
+
+        guard = self._guard(limit=4)
+        guard.compress_context([Message(role=Role.USER, content="first run")])
+        guard.reset()
+        messages = [Message(role=Role.USER, content="second run")]
+        for number in range(5):
+            messages += self._exchange(number)
+        assert guard.compress_context(messages)[0].content == "second run"
+
+    def test_a_batch_larger_than_the_window_keeps_its_call(self):
+        from alp.core.types import Message, Role
+
+        messages = [
+            Message(role=Role.USER, content="THE QUESTION"),
+            *self._exchange(0, results=30),
+        ]
+        compressed = self._guard(limit=10).compress_context(messages)
+        assert compressed[0].content == "THE QUESTION"
+        assert self._orphans(compressed) == []
+        assert len(compressed) == 32

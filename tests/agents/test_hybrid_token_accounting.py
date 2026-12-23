@@ -115,6 +115,36 @@ def test_claude_models_take_no_temperature(model):
     assert not quirks.supports_temperature(model)
 
 
+@pytest.mark.parametrize(
+    ("model", "expected"),
+    [
+        ("claude-opus-5-6", "auto"),
+        ("claude-opus-5-5", "auto"),
+        ("claude-opus-5", "any"),
+    ],
+)
+def test_no_tool_is_forced_on_a_model_that_refuses_it(monkeypatch, model, expected):
+    """Regression: the web search of these agents failed with a 400."""
+    anthropic = pytest.importorskip("anthropic")
+    from unittest.mock import MagicMock
+
+    from alp.agents.hybrid._base import LocalCloudAgent
+
+    client = MagicMock()
+    client.messages.create.return_value = MagicMock(content=[])
+    monkeypatch.setattr(anthropic, "Anthropic", lambda **_: client)
+    client.messages.create.return_value.usage = MagicMock(
+        input_tokens=1, output_tokens=1, server_tool_use=None
+    )
+
+    LocalCloudAgent._call_anthropic(
+        model, user="q", tools=[{"name": "web_search"}], tool_choice={"type": "any"}
+    )
+
+    sent = client.messages.create.call_args.kwargs
+    assert sent["tool_choice"] == {"type": expected}
+
+
 @pytest.mark.parametrize("model", ["gpt-6.1-terra", "gemini-3.8-flash", "qwen3.5-9b"])
 def test_other_models_take_temperature(model):
     assert quirks.supports_temperature(model)

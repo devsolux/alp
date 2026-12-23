@@ -14,7 +14,8 @@ static SPEC: LazyLock<ToolSpec> = LazyLock::new(|| ToolSpec {
         "properties": {
             "expression": {
                 "type": "string",
-                "description": "Mathematical expression to evaluate"
+                "description": "Mathematical expression to evaluate, such as 'sqrt(16) + 2^3'. \
+                                log is base 10, ln is the natural logarithm."
             }
         },
         "required": ["expression"]
@@ -28,6 +29,19 @@ static SPEC: LazyLock<ToolSpec> = LazyLock::new(|| ToolSpec {
 });
 
 pub struct CalculatorTool;
+
+/// Evaluate `expression` with meval's functions plus the logarithms it lacks.
+fn evaluate(expression: &str) -> Result<f64, meval::Error> {
+    let mut context = meval::Context::new();
+    context
+        .func("log", f64::log10)
+        .func("log10", f64::log10)
+        .func("log2", f64::log2);
+    // `**` never occurs in an expression meval accepts, and its `^` has the
+    // precedence and associativity of Python's `**`. The space keeps the byte
+    // positions in meval's error messages.
+    meval::eval_str_with_context(expression.replace("**", " ^"), context)
+}
 
 impl BaseTool for CalculatorTool {
     fn tool_id(&self) -> &str {
@@ -47,7 +61,7 @@ impl BaseTool for CalculatorTool {
         // meval's tokenizer panics on some malformed input. A panic must not
         // cross into Python (PyO3 raises PanicException, a BaseException that
         // escapes the tool executor), so it becomes a failed result.
-        match std::panic::catch_unwind(|| meval::eval_str(expression)) {
+        match std::panic::catch_unwind(|| evaluate(expression)) {
             Ok(Ok(result)) => Ok(ToolResult::success("calculator", result.to_string())),
             Ok(Err(e)) => Ok(ToolResult::failure(
                 "calculator",
@@ -126,5 +140,47 @@ mod tests {
             .execute(&serde_json::json!({"expression": "invalid"}))
             .unwrap();
         assert!(!result.success);
+    }
+
+    #[test]
+    fn test_calculator_logarithms_and_double_star_power() {
+        for (expression, expected) in [
+            ("log(100)", 2.0),
+            ("log10(1000)", 3.0),
+            ("log2(8)", 3.0),
+            ("ln(e)", 1.0),
+            ("2**10", 1024.0),
+            ("2 ** 3 ** 2", 512.0),
+            ("-2**2", -4.0),
+            ("2**-1", 0.5),
+            ("2^10", 1024.0),
+        ] {
+            let result = CalculatorTool
+                .execute(&serde_json::json!({"expression": expression}))
+                .unwrap();
+            assert!(result.success, "{expression}: {}", result.content);
+            let value: f64 = result.content.parse().unwrap();
+            assert!((value - expected).abs() < 1e-9, "{expression} = {value}");
+        }
+    }
+
+    #[test]
+    fn test_calculator_rejects_malformed_powers() {
+        for expression in [
+            "2***3",
+            "2* *3",
+            "**2",
+            "2**",
+            "2****3",
+            "log()",
+            "log(1, 2)",
+        ] {
+            let result = CalculatorTool
+                .execute(&serde_json::json!({"expression": expression}))
+                .unwrap();
+            assert!(!result.success, "{expression}: {}", result.content);
+            // The message quotes what the caller wrote, not the translation.
+            assert!(result.content.contains(expression), "{}", result.content);
+        }
     }
 }

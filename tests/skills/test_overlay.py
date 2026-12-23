@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from alp.skills.overlay import (
     SkillOverlay,
     SkillOverlayLoader,
@@ -78,6 +80,29 @@ class TestWriteOverlay:
         assert loaded.description == "Better description"
         assert len(loaded.few_shot) == 2
         assert loaded.few_shot[0]["input"] == "q1"
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "\x1b[31mred\x1b[0m",
+            "".join(map(chr, range(32))) + "\x7f",
+            'quote " \'\'\' """ backslash \\ \\n end\\',
+            "a\r\nb\rc\n",
+            "",
+        ],
+    )
+    def test_any_text_survives_the_file(self, tmp_path: Path, text: str):
+        """Regression: terminal output in an example made the overlay unreadable."""
+        ov = SkillOverlay(
+            skill_name="s",
+            optimizer="dspy",
+            optimized_at="2026-04-08T14:30:00Z",
+            trace_count=1,
+            description=text,
+            few_shot=[{"input": text, "output": text}],
+        )
+        write_overlay(ov, tmp_path)
+        assert SkillOverlayLoader(tmp_path).load("s") == ov
 
 
 class TestSkillOverlayLoader:

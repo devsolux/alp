@@ -178,6 +178,25 @@ class TestTwilio:
 
         assert _wait_until(lambda: len(sms.sent) == 2)
 
+    def test_more_continues_a_long_answer(self, store):
+        """Regression: every /more text repeated the first 1500 characters."""
+        answer = " ".join(f"[{i:04d}]" for i in range(500))
+        system = SimpleNamespace(answer_channel_message=lambda _cm: answer)
+        sms = FakeAdapter("twilio")
+        bridge = _bridge(store, _channel_config(twilio=[OWNER]), sms, system=system)
+        client = _client({"bridge": bridge, "twilio_auth_token": "tok"})
+
+        texts: list[str] = []
+        for body in ("tell me", "/more", "/more"):
+            sms.sent.clear()
+            _twilio(client, OWNER, body)
+            assert _wait_until(lambda: len(sms.sent) == 2)
+            texts.append(sms.sent[1][1])
+
+        assert all(len(text) <= 1500 for text in texts)
+        assert ["/more" in text for text in texts] == [True, True, False]
+        assert " ".join(text.split("\n\n...")[0] for text in texts) == answer
+
     @pytest.fixture
     def research_agent(self):
         runs: list[str] = []

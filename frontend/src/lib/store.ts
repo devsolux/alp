@@ -42,6 +42,7 @@ export interface AgentEvent {
 // ── localStorage persistence ──────────────────────────────────────────
 
 const CONVERSATIONS_KEY = 'alp-conversations';
+const OVERLAY_IMPORT_KEY = 'alp-overlay-import';
 const SETTINGS_KEY = 'alp-settings';
 
 interface ConversationStore {
@@ -170,6 +171,29 @@ function saveConversations(store: ConversationStore): void {
   }
 }
 
+/**
+ * The quick-chat conversation taken over last and how many messages it had.
+ * The panel keeps its own copy, so without this a chat deleted here would come
+ * back with the next import.
+ */
+function overlayMessagesImported(id: string): number {
+  try {
+    const seen: unknown = JSON.parse(localStorage.getItem(OVERLAY_IMPORT_KEY) ?? 'null');
+    return isRecord(seen) && seen.id === id && typeof seen.count === 'number' ? seen.count : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function rememberOverlayImport(id: string, count: number): void {
+  // History that is not saved is gone after a restart, so it must be imported again then.
+  if (unsavedConversations !== null) return;
+  try {
+    localStorage.setItem(OVERLAY_IMPORT_KEY, JSON.stringify({ id, count }));
+  } catch {
+    // Storage is full: the chat may be imported again.
+  }
+}
 
 interface Settings {
   language: LanguagePreference;
@@ -447,11 +471,20 @@ export const useAppStore = create<AppState>((set, get) => {
         const overlay = JSON.parse(raw);
         if (typeof overlay?.id !== 'string' || !overlay.id) return;
         const messages = sanitizeMessages(overlay.messages, overlay.id);
-        if (messages.length === 0) return;
+        // Nothing new since the last import, which the user may have deleted.
+        if (messages.length <= overlayMessagesImported(overlay.id)) return;
+        // An answer streaming into this chat replaces its last message, so wait for it.
+        const { isStreaming, conversationId } = get().streamState;
+        if (isStreaming && conversationId === overlay.id) return;
         const store = loadConversations();
-        const existing = store.conversations[overlay.id];
-        // Only update if the overlay has newer/more messages
-        if (existing && existing.messages.length >= messages.length) return;
+        // Add what the panel added. The chat may have continued in this window too.
+        const existing = store.conversations[overlay.id]?.messages ?? [];
+        const known = new Set(existing.map((message) => message.id));
+        const added = messages.filter((message) => !known.has(message.id));
+        if (added.length === 0) {
+          rememberOverlayImport(overlay.id, messages.length);
+          return;
+        }
         // The title is saved, so it takes the language in use when the chat arrives.
         const t = translator(resolveLocale(get().settings.language));
         store.conversations[overlay.id] = {
@@ -460,13 +493,15 @@ export const useAppStore = create<AppState>((set, get) => {
           createdAt: typeof overlay.createdAt === 'number' ? overlay.createdAt : Date.now(),
           updatedAt: typeof overlay.updatedAt === 'number' ? overlay.updatedAt : Date.now(),
           model: typeof overlay.model === 'string' && overlay.model ? overlay.model : 'default',
-          messages,
+          messages: [...existing, ...added],
         };
         saveConversations(store);
+        rememberOverlayImport(overlay.id, messages.length);
         set({
           conversations: Object.values(store.conversations).sort(
             (a, b) => b.updatedAt - a.updatedAt,
           ),
+          ...(get().activeId === overlay.id && { messages: store.conversations[overlay.id].messages }),
         });
       } catch {
         // Overlay command unavailable (non-Tauri or no overlay data)

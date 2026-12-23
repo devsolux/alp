@@ -4,7 +4,7 @@
 //! Provides SQLite-backed session storage with identity consolidation,
 //! message decay, and cross-channel user linking.
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fmt;
@@ -120,6 +120,12 @@ pub struct Session {
 // ---------------------------------------------------------------------------
 // SessionStore
 // ---------------------------------------------------------------------------
+
+/// How many of the replaced messages a consolidation summary quotes.
+const SUMMARY_MESSAGES: usize = 10;
+
+/// How many characters of each one it quotes.
+const SUMMARY_MESSAGE_CHARS: usize = 100;
 
 pub struct SessionStore {
     conn: Connection,
@@ -265,46 +271,64 @@ impl SessionStore {
         Ok(())
     }
 
-    /// Collapse older messages into a single summary placeholder when
-    /// the message count exceeds `consolidation_threshold`.
+    /// Collapse older messages into a single summary when the message count
+    /// exceeds `consolidation_threshold`.
+    ///
+    /// The newest `consolidation_threshold / 2` messages stay. The summary
+    /// comes before them and quotes the start of the first ten messages it
+    /// replaces.
     pub fn consolidate(&self, session_id: &str) -> Result<(), SessionError> {
-        let count: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM session_messages WHERE session_id = ?1",
-            params![session_id],
-            |row| row.get(0),
-        )?;
+        // Take the write lock before reading, so that another connection
+        // cannot change the messages between the read and the delete.
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let messages: Vec<(i64, String, String, f64)> = tx
+            .prepare(
+                "SELECT id, role, content, timestamp FROM session_messages
+                 WHERE session_id = ?1
+                 ORDER BY timestamp ASC, id ASC",
+            )?
+            .query_map(params![session_id], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })?
+            .collect::<Result<_, _>>()?;
 
-        if (count as usize) <= self.consolidation_threshold {
+        // Replacing a single message with its own summary saves nothing.
+        if messages.len() <= self.consolidation_threshold || messages.len() < 2 {
             return Ok(());
         }
-
         let keep = self.consolidation_threshold / 2;
-        let remove_up_to = count as usize - keep;
+        let (old, kept) = messages.split_at(messages.len() - keep);
+        let Some(&(_, _, _, first_timestamp)) = old.first() else {
+            return Ok(());
+        };
 
-        let tx = self.conn.unchecked_transaction()?;
-        tx.execute(
-            "DELETE FROM session_messages
-             WHERE session_id = ?1
-               AND id IN (
-                   SELECT id FROM session_messages
-                   WHERE session_id = ?1
-                   ORDER BY timestamp ASC
-                   LIMIT ?2
-               )",
-            params![session_id, remove_up_to as i64],
-        )?;
+        for (id, ..) in old {
+            tx.execute("DELETE FROM session_messages WHERE id = ?1", params![id])?;
+        }
 
-        let summary = format!("[consolidated {remove_up_to} earlier messages]");
+        let mut summary = format!("[consolidated {} earlier messages]", old.len());
+        for (_, role, content, _) in old.iter().take(SUMMARY_MESSAGES) {
+            let start: String = content.chars().take(SUMMARY_MESSAGE_CHARS).collect();
+            summary.push_str(&format!("\n[{role}] {start}"));
+        }
+        // Messages are ordered by timestamp, and the first kept message can
+        // have the same one as the messages before it.
+        let timestamp = kept
+            .first()
+            .map_or(first_timestamp, |&(_, _, _, kept_timestamp)| {
+                first_timestamp.min(kept_timestamp.next_down())
+            });
         tx.execute(
             "INSERT INTO session_messages (session_id, role, content, channel, timestamp)
              VALUES (?1, 'system', ?2, '', ?3)",
-            params![session_id, summary, now_secs()],
+            params![session_id, summary, timestamp],
         )?;
         tx.commit()?;
         Ok(())
     }
 
-    /// Remove sessions (and their messages) older than `max_age_hours`.
+    /// Remove sessions older than `max_age_hours`, with their messages,
+    /// checkpoints and channel links.
     /// Returns the number of decayed sessions.
     pub fn decay(&self, max_age_hours: Option<f64>) -> Result<usize, SessionError> {
         let hours = max_age_hours.unwrap_or(self.max_age_hours);
@@ -320,6 +344,10 @@ impl SessionStore {
         for sid in &expired {
             tx.execute(
                 "DELETE FROM session_messages WHERE session_id = ?1",
+                params![sid],
+            )?;
+            tx.execute(
+                "DELETE FROM session_checkpoints WHERE session_id = ?1",
                 params![sid],
             )?;
             tx.execute(
@@ -562,7 +590,7 @@ impl SessionStore {
                 "SELECT role, content, channel, timestamp, metadata_json
                  FROM session_messages
                  WHERE session_id = ?1
-                 ORDER BY timestamp ASC",
+                 ORDER BY timestamp ASC, id ASC",
             )?
             .query_map(params![session_id], |row| {
                 let md_str: String = row.get(4)?;
@@ -897,5 +925,97 @@ mod tests {
     #[test]
     fn test_close() {
         mem_store().close().unwrap();
+    }
+
+    #[test]
+    fn test_decay_removes_an_expired_session_with_a_checkpoint() {
+        // The checkpoint's foreign key made the whole decay fail, so no
+        // expired session was removed.
+        let store = mem_store();
+        let old = store.get_or_create("u1", "slack", "S001", "Alice").unwrap();
+        store
+            .save_message(&old.session_id, "user", "hi", "slack")
+            .unwrap();
+        store.checkpoint(&old.session_id, "cp").unwrap();
+        let other = store.get_or_create("u2", "slack", "S002", "Bob").unwrap();
+        store
+            .conn
+            .execute("UPDATE sessions SET last_activity = 0.0", [])
+            .unwrap();
+        let fresh = store.get_or_create("u3", "slack", "S003", "Carol").unwrap();
+        store.checkpoint(&fresh.session_id, "kept").unwrap();
+
+        assert_eq!(store.decay(None).unwrap(), 2);
+
+        let left = store.list_sessions(false, 10).unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].session_id, fresh.session_id);
+        assert!(store.list_checkpoints(&old.session_id).unwrap().is_empty());
+        assert!(
+            store
+                .list_checkpoints(&other.session_id)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(store.list_checkpoints(&fresh.session_id).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn test_consolidate_puts_a_summary_before_the_kept_messages() {
+        let store = SessionStore::new(":memory:", 24.0, 4).unwrap();
+        let s = store.get_or_create("u", "irc", "I", "Dave").unwrap();
+        let long = "\u{e9}".repeat(150);
+        for (role, content) in [
+            ("user", "m0"),
+            ("assistant", long.as_str()),
+            ("user", "m2"),
+            ("assistant", "m3"),
+            ("user", "m4"),
+        ] {
+            store
+                .save_message(&s.session_id, role, content, "irc")
+                .unwrap();
+        }
+        // Equal timestamps must not let the summary slip behind the messages
+        // it precedes.
+        store
+            .conn
+            .execute("UPDATE session_messages SET timestamp = 1000.0", [])
+            .unwrap();
+
+        store.consolidate(&s.session_id).unwrap();
+
+        let messages = store.load_session(&s.session_id).unwrap().messages;
+        let contents: Vec<&str> = messages.iter().map(|m| m.content.as_str()).collect();
+        let summary = format!(
+            "[consolidated 3 earlier messages]\n[user] m0\n[assistant] {}\n[user] m2",
+            "\u{e9}".repeat(100)
+        );
+        assert_eq!(contents, [summary.as_str(), "m3", "m4"]);
+        assert_eq!(messages[0].role, "system");
+        assert!(messages[0].timestamp < messages[1].timestamp);
+    }
+
+    #[test]
+    fn test_consolidate_summarises_at_most_ten_messages() {
+        let store = SessionStore::new(":memory:", 24.0, 2).unwrap();
+        let s = store.get_or_create("u", "irc", "I", "Dave").unwrap();
+        for i in 0..14 {
+            store
+                .save_message(&s.session_id, "user", &format!("m{i}"), "irc")
+                .unwrap();
+        }
+
+        store.consolidate(&s.session_id).unwrap();
+
+        let messages = store.load_session(&s.session_id).unwrap().messages;
+        assert_eq!(messages.len(), 2);
+        assert!(
+            messages[0]
+                .content
+                .starts_with("[consolidated 13 earlier messages]\n[user] m0\n")
+        );
+        assert!(messages[0].content.ends_with("[user] m9"));
+        assert_eq!(messages[1].content, "m13");
     }
 }

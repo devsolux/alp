@@ -59,7 +59,7 @@ python -c "from alp.core.config import load_config; print(load_config().tools.en
 | `shell_exec` | Any command, as your user. 30s default timeout, 300s max, output capped at 100 KB per stream. |
 | `file_read` | Any readable path. 1 MB cap. |
 | `file_write` | Any writable path except a `.git` directory. 10 MB cap, can create parent directories. |
-| `apply_patch` | Applies unified diffs to any path except a `.git` directory. |
+| `apply_patch` | Applies unified diffs to one or more files, and creates or deletes files, at any path except a `.git` directory. If one hunk doesn't match, nothing is changed. |
 | `code_interpreter` | Python in a subprocess, behind a coarse pattern blocklist. |
 
 `file_read`, `file_write`, `apply_patch` and `image_generate` take an
@@ -205,17 +205,19 @@ works out where to click.
 Access widens and narrows through `tools.enabled`. Drop entries to take
 capabilities away. That list is the whole grant.
 
-Two stronger isolation options exist. Both are off by default:
+To run code and shell commands in a container, enable the tools that do so
+(`code_interpreter_docker`, `docker_shell_exec`) instead of `code_interpreter` and
+`shell_exec`. A capability policy is off by default:
 
 ```toml
-[sandbox]
-enabled = true          # run tools inside a container
-runtime = "docker"
-
 [security.capabilities]
 enabled = true          # RBAC over declared tool capabilities
 policy_path = "~/.alp/policy.yaml"
 ```
+
+!!! warning "`[sandbox] enabled` does not isolate tools"
+    The setting creates a container runner, but no tool uses it yet: tools keep running on
+    the host. Do not rely on it for isolation.
 
 !!! note "Capabilities are open by default even once enabled"
     `CapabilityPolicy` is built with `default_deny=False` and no config key

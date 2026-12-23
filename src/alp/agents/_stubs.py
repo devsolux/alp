@@ -42,6 +42,22 @@ class AgentResult:
     metadata: dict[str, Any] = field(default_factory=dict)
 
 
+def with_system_prompt(
+    messages: list[Message], system_prompt: str | None
+) -> list[Message]:
+    """*messages* with *system_prompt* and every system message in one, first.
+
+    Chat templates of the Qwen family reject a second system message, and some
+    engines keep only the last one.
+    """
+    parts = [system_prompt, *(m.text for m in messages if m.role == Role.SYSTEM)]
+    text = "\n\n".join(part for part in parts if part)
+    conversation = [m for m in messages if m.role != Role.SYSTEM]
+    if not text:
+        return conversation
+    return [Message(role=Role.SYSTEM, content=text), *conversation]
+
+
 class BaseAgent(ABC):
     """Base class for all agent implementations.
 
@@ -86,6 +102,8 @@ class BaseAgent(ABC):
         self._bus = bus
         self._prompt_builder = prompt_builder
         self._engine_options: dict[str, Any] = dict(engine_options or {})
+        # Sampling options for the engine, set by the code that builds the agent.
+        self._sampler_params: dict[str, Any] = {}
         self._capability_policy = capability_policy
         self._rate_limiter = rate_limiter
         self._runtime_agent_id = agent_id or getattr(self, "agent_id", "")
@@ -293,6 +311,7 @@ class BaseAgent(ABC):
             for key, value in self._engine_options.items()
             if key in _ALLOWED_ENGINE_OPTION_KEYS
         }
+        gen_kwargs.update(self._sampler_params)
         gen_kwargs.update(extra_kwargs)
         result = self._engine.generate(
             messages,
@@ -347,7 +366,8 @@ class BaseAgent(ABC):
         """Re-prompt on ``finish_reason == "length"`` to get complete output.
 
         Returns the concatenated content after up to *max_continuations*
-        follow-up generate calls.
+        follow-up generate calls. ``result["finish_reason"]`` is then the one
+        of the last call.
         """
         content = result.get("content", "")
         finish_reason = result.get("finish_reason", "")
@@ -370,6 +390,7 @@ class BaseAgent(ABC):
             content += continuation
             finish_reason = cont.get("finish_reason", "")
 
+        result["finish_reason"] = finish_reason
         return content
 
     @staticmethod
@@ -543,4 +564,10 @@ class ToolUsingAgent(BaseAgent):
             )
 
 
-__all__ = ["AgentContext", "AgentResult", "BaseAgent", "ToolUsingAgent"]
+__all__ = [
+    "AgentContext",
+    "AgentResult",
+    "BaseAgent",
+    "ToolUsingAgent",
+    "with_system_prompt",
+]

@@ -323,6 +323,9 @@ class ALPSystem:
 
     def close(self) -> None:
         """Release resources."""
+        # Ticks in progress still use the engine and the stores.
+        if self.agent_scheduler is not None:
+            self.agent_scheduler.stop()
         if self.scheduler and hasattr(self.scheduler, "stop"):
             self.scheduler.stop()
         for resource in (
@@ -341,8 +344,6 @@ class ALPSystem:
                 resource.close()
         if self.agent_manager is not None:
             self.agent_manager.close()
-        if self.agent_scheduler is not None:
-            self.agent_scheduler.stop()
         self._close_mcp_clients()
 
     def __enter__(self) -> ALPSystem:

@@ -2,7 +2,23 @@
 
 from __future__ import annotations
 
+import json
+
+import pytest
+
 from alp.tools.templates.loader import ToolTemplate, discover_templates
+
+BUILTIN = {template.spec.name: template for template in discover_templates()}
+
+# A call of each built-in template and its correct answer.
+BUILTIN_ANSWERS = [
+    ("json_transform", {"input": '{"a":[1]}'}, json.dumps({"a": [1]}, indent=2)),
+    ("text_length", {"input": "héllo"}, "5"),
+    ("text_lower", {"input": "Hello"}, "hello"),
+    ("text_reverse", {"input": "abc"}, "cba"),
+    ("text_upper", {"input": "Hello"}, "HELLO"),
+    ("unit_convert", {"value": 5, "from_unit": "ft", "to_unit": "in"}, "60.0"),
+]
 
 
 class TestToolTemplate:
@@ -134,12 +150,18 @@ class TestToolTemplate:
 
 
 class TestDiscoverTemplates:
-    def test_discover_builtin(self):
-        templates = discover_templates()
-        # Should find at least some builtin templates
-        if templates:
-            names = {t.spec.name for t in templates}
-            assert len(names) > 0
+    @pytest.mark.parametrize(
+        ("name", "params", "answer"),
+        BUILTIN_ANSWERS,
+        ids=[name for name, _, _ in BUILTIN_ANSWERS],
+    )
+    def test_builtin_gives_the_right_answer(self, name, params, answer):
+        result = BUILTIN[name].execute(**params)
+        assert (result.success, result.content) == (True, answer)
+
+    def test_every_builtin_has_a_checked_answer(self):
+        """Regression: five templates returned a wrong answer with success."""
+        assert BUILTIN.keys() == {name for name, _, _ in BUILTIN_ANSWERS}
 
     def test_discover_nonexistent_dir(self, tmp_path):
         templates = discover_templates(tmp_path / "nonexistent")
@@ -159,3 +181,47 @@ transform = "upper"
         templates = discover_templates(tmp_path)
         assert len(templates) == 1
         assert templates[0].spec.name == "custom"
+
+
+class TestUnitConvert:
+    @staticmethod
+    def _convert(value, from_unit, to_unit):
+        return BUILTIN["unit_convert"].execute(
+            value=value, from_unit=from_unit, to_unit=to_unit
+        )
+
+    @pytest.mark.parametrize(
+        ("value", "from_unit", "to_unit", "expected"),
+        [
+            (1, "km", "m", 1000),
+            (1, "mi", "km", 1.609344),
+            (1, "yd", "ft", 3),
+            (2.54, "cm", "in", 1),
+            (250, "mm", "m", 0.25),
+            (1, "lb", "kg", 0.45359237),
+            (16, "oz", "lb", 1),
+            (1500, "g", "kg", 1.5),
+            (212, "F", "C", 100),
+            (-40, "C", "F", -40),
+            (0, "K", "C", -273.15),
+            (20, "C", "K", 293.15),
+            (7, "m", "m", 7),
+        ],
+    )
+    def test_conversions(self, value, from_unit, to_unit, expected):
+        result = self._convert(value, from_unit, to_unit)
+        assert result.success
+        assert float(result.content) == pytest.approx(expected)
+
+    @pytest.mark.parametrize(
+        ("from_unit", "to_unit"), [("km", "kg"), ("kg", "C"), ("C", "m"), ("x", "m")]
+    )
+    def test_units_of_another_kind_fail(self, from_unit, to_unit):
+        assert not self._convert(1, from_unit, to_unit).success
+
+    def test_the_units_it_offers_all_work(self):
+        properties = BUILTIN["unit_convert"].spec.parameters["properties"]
+        assert properties["from_unit"]["enum"] == properties["to_unit"]["enum"]
+        for unit in properties["from_unit"]["enum"]:
+            result = self._convert(3, unit, unit)
+            assert result.success and float(result.content) == pytest.approx(3)

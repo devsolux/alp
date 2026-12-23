@@ -8,6 +8,7 @@ Rust ``git_tools.rs`` implementation uses.
 
 from __future__ import annotations
 
+import contextlib
 import subprocess
 import sys
 from unittest.mock import MagicMock, patch
@@ -736,3 +737,47 @@ class TestReadOnlyGitToolsNeedApproval:
         info = classify_effect(tool, {"repo_path": "."})
         assert info.effect is Effect.PRIVILEGED
         assert approval_reason(tool, info) == "privileged effect"
+
+
+class TestOutputEncodingAndSize:
+    """Both the Rust and the command-line path (regression)."""
+
+    @pytest.mark.parametrize("backend", ["rust", "cli"])
+    @pytest.mark.parametrize("params", [{}, {"path": "latin.txt"}, {"staged": True}])
+    def test_diff_of_a_file_that_is_not_utf8(self, tmp_path, backend, params):
+        _init_repo(tmp_path)
+        latin = tmp_path / "latin.txt"
+        latin.write_bytes(b"caf\xe9\n")
+        subprocess.run(["git", "add", "."], cwd=tmp_path, check=True)
+        if not params.get("staged"):
+            latin.write_bytes(b"caf\xe9 cr\xe8me\n")
+        if backend == "cli":
+            context = patch(
+                "alp.tools.git_tool.get_rust_module", side_effect=ImportError
+            )
+        else:
+            pytest.importorskip("alp_rust")
+            context = contextlib.nullcontext()
+        with context:
+            result = GitDiffTool().execute(repo_path=str(tmp_path), **params)
+        assert result.success is True, result.content
+        assert "+caf\ufffd" in result.content
+
+    @pytest.mark.parametrize("tool_class", [GitStatusTool, GitDiffTool, GitLogTool])
+    def test_rust_output_is_capped(self, tool_class):
+        rust = MagicMock()
+        execute = getattr(rust, tool_class.__name__).return_value.execute
+        execute.return_value = "\u00e9" * 100_000
+        with patch("alp.tools.git_tool.get_rust_module", return_value=rust):
+            result = tool_class().execute(repo_path=".")
+        kept, _, notice = result.content.rpartition("\n")
+        assert notice == "... (output truncated)"
+        assert len(kept.encode()) == 50 * 1024
+
+    def test_command_line_output_is_capped(self, tmp_path):
+        _init_repo(tmp_path)
+        (tmp_path / "README.md").write_text("\u00e9" * 100_000, encoding="utf-8")
+        result = GitDiffTool().execute(repo_path=str(tmp_path), path="README.md")
+        assert result.success is True
+        assert result.content.endswith("... (output truncated)")
+        assert len(result.content.encode()) < 51 * 1024

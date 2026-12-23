@@ -16,13 +16,16 @@ from alp.engine._base import (
     EngineConnectionError,
     InferenceEngine,
     estimate_prompt_tokens,
+    json_object_or_raise,
     messages_to_dicts,
+    normalize_finish_reason,
 )
 from alp.engine._http_async import (
     STREAM_TRANSPORT_ERRORS,
     AsyncHTTPEngineMixin,
 )
-from alp.engine._stubs import StreamChunk
+from alp.engine._sampling import take_sampling_options
+from alp.engine._stubs import ModelListUnavailable, StreamChunk
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +86,17 @@ def _default_num_ctx() -> int:
         return 16384
 
 
+_OLLAMA_SAMPLING = {
+    "top_p": "top_p",
+    "top_k": "top_k",
+    "min_p": "min_p",
+    "repetition_penalty": "repeat_penalty",
+    "frequency_penalty": "frequency_penalty",
+    "presence_penalty": "presence_penalty",
+    "stop": "stop",
+}
+
+
 def _ollama_request_options(
     *,
     temperature: float,
@@ -93,6 +107,7 @@ def _ollama_request_options(
     options: dict[str, Any] = {
         "temperature": temperature,
         "num_predict": max_tokens,
+        **take_sampling_options(dict(kwargs), _OLLAMA_SAMPLING),
     }
     if kwargs.get("num_ctx") is not None:
         options["num_ctx"] = int(kwargs["num_ctx"])
@@ -228,7 +243,7 @@ class OllamaEngine(AsyncHTTPEngineMixin, InferenceEngine):
                 "total_tokens": prompt_tokens + completion_tokens,
             },
             "model": data.get("model", model),
-            "finish_reason": "stop",
+            "finish_reason": normalize_finish_reason(data.get("done_reason")),
         }
         # Extract timing from Ollama response (nanoseconds → seconds)
         result["ttft"] = data.get("prompt_eval_duration", 0) / 1e9
@@ -272,6 +287,7 @@ class OllamaEngine(AsyncHTTPEngineMixin, InferenceEngine):
                 )
             if tool_calls:
                 result["tool_calls"] = tool_calls
+                result["finish_reason"] = "tool_calls"
         return result
 
     async def stream(
@@ -511,7 +527,9 @@ class OllamaEngine(AsyncHTTPEngineMixin, InferenceEngine):
                             "total_tokens": full_prompt + comp,
                         }
                         if finish_reason is None:
-                            finish_reason = chunk.get("done_reason") or "stop"
+                            finish_reason = normalize_finish_reason(
+                                chunk.get("done_reason")
+                            )
                         yield StreamChunk(
                             finish_reason=finish_reason,
                             usage=dict(self._last_stream_usage),
@@ -529,19 +547,15 @@ class OllamaEngine(AsyncHTTPEngineMixin, InferenceEngine):
         try:
             resp = self._client.get("/api/tags")
             resp.raise_for_status()
-        except (
-            httpx.ConnectError,
-            httpx.TimeoutException,
-            httpx.HTTPStatusError,
-        ) as exc:
+            data = json_object_or_raise(resp, f"Ollama at {self._host}")
+        except (httpx.HTTPError, EngineConnectionError) as exc:
             logger.warning(
                 "Failed to list models from Ollama at %s: %s",
                 self._host,
                 exc,
             )
-            return []
-        data = resp.json()
-        return [m["name"] for m in data.get("models", [])]
+            return ModelListUnavailable()
+        return [m["name"] for m in data.get("models") or []]
 
     def health(self) -> bool:
         try:

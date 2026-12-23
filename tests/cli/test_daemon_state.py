@@ -200,6 +200,50 @@ def test_other_launcher_cannot_replace_ready_server(state_dir, monkeypatch):
     assert daemon_cmd._read_state()["port"] == 8899
 
 
+def test_a_starting_server_claims_the_registration(state_dir, monkeypatch):
+    daemon_cmd.claim_server_state(4321, "127.0.0.1", 8899)
+    monkeypatch.setattr(daemon_cmd, "_pid_alive", lambda pid: True)
+
+    assert daemon_cmd._read_pid_file() == 4321
+    assert daemon_cmd._read_state()["ready"] is False
+    with pytest.raises(RuntimeError, match="already registered \\(PID 4321\\)"):
+        daemon_cmd.claim_server_state(9876, "127.0.0.1", 9000)
+
+    daemon_cmd.record_server_state(4321, "127.0.0.1", 8899)
+    assert daemon_cmd._read_state().get("ready", True)
+    with pytest.raises(RuntimeError, match="already registered"):
+        daemon_cmd.claim_server_state(9876, "127.0.0.1", 9000)
+    assert daemon_cmd._read_pid_file() == 4321
+
+
+def test_a_claim_takes_over_the_launchers_pending_entry(state_dir, monkeypatch):
+    """On Windows the launcher records its stub's PID, not the server's."""
+    monkeypatch.setenv(daemon_cmd._LAUNCH_TOKEN_ENV, "launch-a")
+    monkeypatch.setattr(daemon_cmd, "_pid_alive", lambda pid: True)
+    daemon_cmd._write_pid(4321, "127.0.0.1", 0, ready=False, launch_token="launch-a")
+
+    daemon_cmd.claim_server_state(9876, "127.0.0.1", 0)
+    assert daemon_cmd._read_pid_file() == 9876
+    assert daemon_cmd._read_state()["ready"] is False
+
+    daemon_cmd.record_server_state(9876, "127.0.0.1", 8899)
+    assert daemon_cmd._bound_address() == ("127.0.0.1", 8899)
+
+
+def test_a_claim_replaces_a_leftover_entry_with_its_own_pid(state_dir):
+    """A container's server gets the same PID on every start."""
+    daemon_cmd.record_server_state(7, "0.0.0.0", 8000)
+
+    daemon_cmd.claim_server_state(7, "127.0.0.1", 8899)
+
+    assert daemon_cmd._read_state() == {
+        "pid": 7,
+        "host": "127.0.0.1",
+        "port": 8899,
+        "ready": False,
+    }
+
+
 def test_pending_start_does_not_claim_an_address_is_listening(state_dir, monkeypatch):
     daemon_cmd._write_pid(999, "127.0.0.1", 0, ready=False)
     monkeypatch.setattr(daemon_cmd, "_pid_alive", lambda pid: True)

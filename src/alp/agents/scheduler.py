@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from datetime import datetime
+from datetime import UTC, datetime, timedelta, tzinfo
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
@@ -18,6 +18,26 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+class _HostZone(tzinfo):
+    """The host's time zone with its DST changes.
+
+    ``datetime.astimezone()`` gives only the offset in force at one moment.
+    """
+
+    def utcoffset(self, dt: datetime | None) -> timedelta | None:
+        return dt.replace(tzinfo=None).astimezone().utcoffset() if dt else None
+
+    def dst(self, dt: datetime | None) -> timedelta | None:
+        return None
+
+    def tzname(self, dt: datetime | None) -> str | None:
+        return dt.replace(tzinfo=None).astimezone().tzname() if dt else None
+
+    def fromutc(self, dt: datetime) -> datetime:
+        local = datetime.fromtimestamp(dt.replace(tzinfo=UTC).timestamp())
+        return local.replace(tzinfo=self)
+
+
 def _next_cron_fire(
     cron_expr: str,
     now: float | None = None,
@@ -28,6 +48,10 @@ def _next_cron_fire(
     ``timezone_name`` is an optional IANA timezone. Without one, preserve the
     historical host-local interpretation. Missing cron support is fatal: an
     hourly approximation would silently change the schedule's meaning.
+
+    When the clocks go back, an hour of local time happens twice. A schedule
+    that runs every hour (``*`` as the hour) keeps running through both; any
+    other one runs at its local time once, the first time.
     """
     try:
         from croniter import croniter
@@ -37,14 +61,13 @@ def _next_cron_fire(
         ) from exc
 
     base = time.time() if now is None else now
-    tz = ZoneInfo(timezone_name) if timezone_name else None
-    dt = (
-        datetime.fromtimestamp(base, tz=tz)
-        if tz is not None
-        else datetime.fromtimestamp(base).astimezone()
-    )
-    cron = croniter(cron_expr, dt)
+    tz = ZoneInfo(timezone_name) if timezone_name else _HostZone()
+    cron = croniter(cron_expr, datetime.fromtimestamp(base, tz=tz))
     next_dt = cron.get_next(datetime)
+    if cron.expanded[1] != ["*"]:
+        # ``fold`` marks the second pass through a repeated hour.
+        while next_dt.fold:
+            next_dt = cron.get_next(datetime)
     return next_dt.timestamp()
 
 
@@ -52,7 +75,8 @@ class AgentScheduler:
     """Schedules managed agent ticks based on cron/interval configs.
 
     Runs a background thread that checks for due agents and dispatches
-    ticks to the executor.
+    ticks to the executor. Each tick has its own thread, so a slow one delays
+    neither the other agents nor the stall check.
     """
 
     def __init__(
@@ -61,14 +85,20 @@ class AgentScheduler:
         executor: AgentExecutor | Any,
         tick_interval: float = 1.0,
         event_bus: Any = None,
+        max_concurrent_ticks: int = 4,
     ) -> None:
         self._manager = manager
         self._executor = executor
         self._tick_interval = tick_interval
+        self._max_concurrent_ticks = max_concurrent_ticks
         self._bus = event_bus
         # agent_id -> {schedule_type, schedule_value, next_fire}
         self._agents: dict[str, dict] = {}
         self._tick_counts: dict[str, int] = {}
+        # Every live tick thread, and the one that holds each agent. A stalled
+        # tick loses its agent, so that the agent can be retried.
+        self._tick_threads: set[threading.Thread] = set()
+        self._in_flight: dict[str, threading.Thread] = {}
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
         self._stop_event = threading.Event()
@@ -143,23 +173,34 @@ class AgentScheduler:
             self._bus.unsubscribe(EventType.AGENT_TICK_END, self._on_tick_event)
 
     def wait_stopped(self, timeout: float = 10.0) -> bool:
-        """Wait for an active tick to finish, retaining live thread state."""
+        """Wait for the active ticks to finish, retaining live thread state."""
 
+        deadline = time.monotonic() + timeout
         thread = self._thread
-        if thread is None:
-            return True
-        if thread is threading.current_thread():
+        # The loop first: it can still be starting a tick.
+        if thread is not None and not self._join(thread, deadline):
             return False
-        thread.join(timeout=timeout)
-        if thread.is_alive():
-            logger.warning("Agent scheduler did not stop within %.1fs", timeout)
+        with self._lock:
+            ticks = list(self._tick_threads)
+        if not all([self._join(tick, deadline) for tick in ticks]):
             return False
         if self._thread is thread:
             self._thread = None
         return True
 
+    @staticmethod
+    def _join(thread: threading.Thread, deadline: float) -> bool:
+        """Wait for *thread* until *deadline*; whether it has ended."""
+        if thread is threading.current_thread():
+            return False
+        thread.join(timeout=max(0.0, deadline - time.monotonic()))
+        if thread.is_alive():
+            logger.warning("%s did not stop in time", thread.name)
+            return False
+        return True
+
     def stop(self, timeout: float = 10.0) -> None:
-        """Stop dispatching and wait for the scheduler worker."""
+        """Stop dispatching and wait for the scheduler and its ticks."""
 
         self.request_stop()
         if self.wait_stopped(timeout=timeout):
@@ -181,19 +222,31 @@ class AgentScheduler:
             self._stop_event.wait(self._tick_interval)
 
     def _check_due_agents(self) -> None:
-        """Check all registered agents and fire those that are due."""
+        """Check all registered agents and fire those that are due.
+
+        The ticks run on their own threads, the longest due first. Agents
+        beyond the limit stay due and get the next free place.
+        """
         now = time.time()
 
         with self._lock:
-            due = [
-                (aid, info)
-                for aid, info in self._agents.items()
-                if info["next_fire"] <= now
-            ]
+            due = sorted(
+                (
+                    (aid, info)
+                    for aid, info in self._agents.items()
+                    if info["next_fire"] <= now
+                ),
+                key=lambda item: item[1]["next_fire"],
+            )
 
         for agent_id, info in due:
             if self._stop_event.is_set():
                 break
+            with self._lock:
+                if len(self._in_flight) >= self._max_concurrent_ticks:
+                    break
+                if agent_id in self._in_flight:
+                    continue
             agent = self._manager.get_agent(agent_id)
             if agent is None or agent["status"] in (
                 "paused",
@@ -204,26 +257,41 @@ class AgentScheduler:
             ):
                 continue
 
-            logger.info("Firing tick for agent %s", agent_id)
-            try:
-                self._executor.execute_tick(agent_id)
-            except Exception:
-                logger.exception("Error executing tick for agent %s", agent_id)
-
             # Update next fire time
+            next_fire = float("inf")  # Manual
+            if info["schedule_type"] == "cron":
+                next_fire = _next_cron_fire(
+                    str(info["schedule_value"]), now, info.get("timezone")
+                )
+            elif info["schedule_type"] == "interval":
+                next_fire = now + float(info["schedule_value"])
+
+            logger.info("Firing tick for agent %s", agent_id)
+            # A daemon, so that a tick that hangs cannot keep the process alive.
+            thread = threading.Thread(
+                target=self._run_tick,
+                args=(agent_id,),
+                daemon=True,
+                name=f"agent-tick-{agent_id}",
+            )
             with self._lock:
                 if agent_id in self._agents:
-                    if info["schedule_type"] == "cron":
-                        self._agents[agent_id]["next_fire"] = _next_cron_fire(
-                            str(info["schedule_value"]),
-                            now,
-                            info.get("timezone"),
-                        )
-                    elif info["schedule_type"] == "interval":
-                        self._agents[agent_id]["next_fire"] = now + float(
-                            info["schedule_value"]
-                        )
-                    # Manual: stays at inf
+                    self._agents[agent_id]["next_fire"] = next_fire
+                thread.start()
+                self._tick_threads.add(thread)
+                self._in_flight[agent_id] = thread
+
+    def _run_tick(self, agent_id: str) -> None:
+        """Run one tick on its own thread."""
+        try:
+            self._executor.execute_tick(agent_id)
+        except Exception:
+            logger.exception("Error executing tick for agent %s", agent_id)
+        finally:
+            with self._lock:
+                self._tick_threads.discard(threading.current_thread())
+                if self._in_flight.get(agent_id) is threading.current_thread():
+                    del self._in_flight[agent_id]
 
     def _reconcile(self) -> None:
         """Check running agents for stalls and handle retries."""
@@ -247,6 +315,8 @@ class AgentScheduler:
                 continue
 
             # Agent is stalled
+            with self._lock:
+                self._in_flight.pop(agent["id"], None)
             max_retries = config.get("max_stall_retries", 5)
             current_retries = agent.get("stall_retries", 0)
 

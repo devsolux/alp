@@ -98,7 +98,7 @@ describe('model lists', () => {
   it('names the aggregator under a routed model', () => {
     const t = translator('en');
     expect(cloudModelNote(t, 'OpenRouter', 'openrouter/qwen/qwen4-max')).toBe('qwen/qwen4-max via OpenRouter');
-    expect(cloudModelNote(t, 'Anthropic', 'claude-opus-5-5')).toBe('Claude Opus 5.5 — most capable');
+    expect(cloudModelNote(t, 'Anthropic', 'claude-opus-5-6')).toBe('Claude Opus 5.6 — most capable');
     expect(cloudModelNote(t, 'Anthropic', 'claude-x')).toBe('');
   });
 });
