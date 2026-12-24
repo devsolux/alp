@@ -27,6 +27,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking: a `vX.Y.Z` tag publishes the stable desktop app**, as the release of that tag.
+  `desktop-v*` tags start nothing any more, and `make github-release` replaces
+  `make github-release-desktop`. `vX.Y.Z.devN` tags and manual runs still build the pre-release
+  `desktop-edge`. **Upgrade:** in a script that verifies downloads with cosign, expect
+  `@refs/tags/vX.Y.Z` instead of `@refs/tags/desktop-vX.Y.Z`.
+- **Every desktop download has a Sigstore bundle**, also one that Apple or Microsoft signed, and
+  so has the new `SHA256SUMS`. The Mac app for SoluxHub is
+  `ALP-<version>-macos-universal.app.tar.gz`; `ALP_<version>_universal.app.tar.gz` is gone.
+- **The Apple certificate signs the Mac app without an Apple ID, too**: with the Developer ID, but
+  not notarized. Half a set of Apple secrets stops a release before it builds.
 - **New setups with an Anthropic or OpenRouter key start with Claude Sonnet 5.6** instead of
   5.5, at the same price. Configurations that name a model keep it.
 - **A prompt blocked by `[security] mode = "block"` answers 400** with the reason, also for
@@ -234,6 +244,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- **Breaking: the desktop app no longer updates itself.** On the Mac, SoluxHub installs the app
+  and its updates. The update banner, Settings → Updates and the check every 30 minutes are gone,
+  and the server the app starts no longer asks GitHub for new versions. **Upgrade:** an installed
+  1.0.0 finds no further update. Install the next version once by hand, or with SoluxHub on the
+  Mac. A fork can delete the secrets `TAURI_SIGNING_PRIVATE_KEY`,
+  `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` and `APPLE_SIGNING_IDENTITY`.
 - **Breaking: the tool templates `base64_encode`, `hash_compute`, `regex_extract` and
   `date_info`.** The first three returned their input as the result, and `date_info` always
   failed. **Upgrade:** use `code_interpreter` or a tool of your own for these.
@@ -570,14 +586,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   now refuses a link to one, too.
 - **Three docstrings render their return value** in the API reference instead of a parameter
   named `Returns`.
-- **Stable desktop releases reach the update channel.** tauri-action writes `latest.json`
-  while the release is a draft, with API asset addresses; the channel accepts only the
-  release's public download links, so desktop-v1.0.0 published but `desktop-latest` was never
-  created. After publishing, the workflow now points the manifest at the download links
-  (`frontend/src-tauri/scripts/point-updater-manifest.mjs`).
-- **Edge desktop builds no longer race to create `desktop-edge`.** The workflow creates the
-  release once before the platform builds; the Windows x64 build of v1.0.0 lost that race with
-  "Published releases must have a valid tag".
+- **Edge desktop builds no longer race to create `desktop-edge`.** One job now publishes the
+  files of all platforms; the Windows x64 build of v1.0.0 lost that race with "Published
+  releases must have a valid tag".
 - **Webhook chat under `alp serve` reaches the channel agent.** The bridge had no agent, so
   every text got "Sorry, I couldn't process that right now." It now goes through the same
   handler as `wire_channel`, with one session per sender. The BlueBubbles and WhatsApp
@@ -1336,7 +1347,7 @@ app. The Python package, the `alp-rust` wheel, every Rust crate and the desktop 
   a `TAURI_SIGNING_PRIVATE_KEY` from another key pair fails the build instead of publishing
   updates no installed app accepts. The run also warns when `APPLE_ID`, `APPLE_PASSWORD`
   or `APPLE_TEAM_ID` is set without `APPLE_CERTIFICATE`: Apple notarizes only apps signed
-  with a Developer ID certificate. See [Desktop auto-update](docs/desktop-auto-update.md).
+  with a Developer ID certificate. See [Desktop auto-update](https://github.com/devsolux/alp/blob/v1.0.0/docs/desktop-auto-update.md).
 - **`make github-secrets-check` checks the release secrets on GitHub.** It starts the manual
   `release-secrets.yml` workflow on the pushed `main`, which builds and publishes nothing:
   it signs a sample with `TAURI_SIGNING_PRIVATE_KEY` and verifies it against the app's
@@ -1986,7 +1997,7 @@ app. The Python package, the `alp-rust` wheel, every Rust crate and the desktop 
     than itself, never an edge or dev build, an older version or the same one. The rule is
     enforced in Rust whatever the update manifest says. The webview calls `check_for_update`
     and `install_update`, which take no endpoint, proxy, target or header. Only `desktop-v*`
-    builds are signed for the updater. See [Desktop Auto-Update](docs/desktop-auto-update.md).
+    builds are signed for the updater. See [Desktop Auto-Update](https://github.com/devsolux/alp/blob/v1.0.0/docs/desktop-auto-update.md).
 - Web UI: links in answers open in a new tab, or in the system browser in the desktop app. The
   desktop app opens only `https` links.
 - Desktop releases:

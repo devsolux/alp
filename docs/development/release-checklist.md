@@ -71,10 +71,10 @@ GitHub runs no checks before a release; these run on the release machine.
 See [Local Workflow & Releases](workflow.md#cutting-a-release).
 
 1. `make github-push GITHUB_COMMIT_MSG='chore: release <version>'`
-2. `make github-secrets-check`, and wait for it to pass. It confirms the updater key matches the
-   app's public key and that the Apple ID can log in to the notary service.
-3. `make github-release`: tags `v<version>`; the docs site and the desktop edge build.
-4. `make github-release-desktop`: tags `desktop-v<version>`. The workflow publishes the release
-   once every platform's signed update checks out, and points the `desktop-latest` channel at
-   it. Then confirm the update on one machine with the previous release installed (see
-   [Desktop auto-update](../desktop-auto-update.md#verifying-a-release)).
+2. `make github-secrets-check`, and wait for it to pass. It confirms that the Apple secrets are
+   complete and that the Apple ID can log in to the notary service.
+3. `make github-release`: tags `v<version>`, which deploys the docs site and publishes the desktop
+   app as the release of that tag.
+4. When the run has finished, confirm the release:
+   - It is marked **Latest**, and every file has a `.sigstore.json` bundle.
+   - On a Mac with the previous version, SoluxHub offers the new one and installs it.

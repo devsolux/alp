@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import plistlib
+import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent.parent
@@ -54,58 +55,31 @@ def test_macos_webview_allows_user_configured_http_servers() -> None:
     assert info["NSAppTransportSecurity"]["NSAllowsArbitraryLoadsInWebContent"] is True
 
 
-def test_local_build_does_not_require_updater_signing_key() -> None:
-    """Updater artifacts are a release concern, not a local-build default."""
+def test_the_desktop_app_has_no_updater() -> None:
+    """SoluxHub installs and updates the Mac app. On Windows and Linux people download
+    the next version. The app itself looks for none and ships no key or address."""
     config = json.loads(TAURI_CONFIG.read_text(encoding="utf-8"))
+    assert "updater" not in config["plugins"]
+    assert "createUpdaterArtifacts" not in config["bundle"]
 
-    assert config["bundle"]["createUpdaterArtifacts"] is False
+    manifest = tomllib.loads((TAURI_CONFIG.parent / "Cargo.toml").read_text("utf-8"))
+    assert "tauri-plugin-updater" not in manifest["dependencies"]
+    package = json.loads(FRONTEND_PACKAGE.read_text(encoding="utf-8"))
+    assert "@tauri-apps/plugin-updater" not in package["dependencies"]
 
-
-def test_release_workflow_passes_updater_config_to_tauri() -> None:
-    """The CLI and action must read the release override to sign updater artifacts.
-
-    Only stable builds create them (tests/deployment/test_desktop_release_publish.py).
-    """
-    workflow = DESKTOP_WORKFLOW.read_text(encoding="utf-8")
-
-    assert "createUpdaterArtifacts: process.env.STABLE === 'true'" in workflow
-    assert "externalBin: ['binaries/ollama']" in workflow
-    assert (
-        "args: ${{ matrix.args }} --config src-tauri/tauri.release.conf.json"
-        in workflow
-    )
-    assert "TAURI_CONFIG:" not in workflow
-
-
-def test_updater_polls_only_the_stable_channel() -> None:
-    """Installed apps read one manifest, which only stable releases ever reach."""
-    updater = json.loads(TAURI_CONFIG.read_text(encoding="utf-8"))["plugins"]["updater"]
-
-    assert updater["endpoints"] == [
-        "https://github.com/devsolux/alp/releases/download/desktop-latest/latest.json"
-    ]
-    assert updater["pubkey"].strip()
-    assert not updater.get("allowDowngrades", False)
-    assert "dangerousInsecureTransportProtocol" not in updater
-
-
-def test_webview_cannot_drive_the_updater() -> None:
-    """The webview checks and installs through narrow commands, never the plugin API.
-
-    With the plugin's permissions, a script in the webview could pass a proxy, a target
-    or headers, and steer the app to a manifest of its choosing.
-    """
     for capability in CAPABILITIES.glob("*.json"):
         permissions = json.loads(capability.read_text(encoding="utf-8"))["permissions"]
-        identifiers = [
-            p if isinstance(p, str) else p["identifier"] for p in permissions
-        ]
-        assert not [p for p in identifiers if p.startswith("updater:")], capability.name
+        names = [p if isinstance(p, str) else p["identifier"] for p in permissions]
+        assert not [name for name in names if "update" in name], capability.name
+
+    for workflow in DESKTOP_WORKFLOW.parent.glob("*.yml"):
+        text = workflow.read_text(encoding="utf-8")
+        for remnant in ("TAURI_SIGNING", "latest.json", "createUpdaterArtifacts"):
+            assert remnant not in text, f"{workflow.name}: {remnant}"
 
 
-def test_web_ui_has_no_updater_bindings() -> None:
-    """The web UI reaches the updater only through the check_for_update and
-    install_update commands, so it does not ship the plugin's JavaScript bindings."""
-    package = json.loads(FRONTEND_PACKAGE.read_text(encoding="utf-8"))
-    for section in ("dependencies", "devDependencies", "optionalDependencies"):
-        assert "@tauri-apps/plugin-updater" not in package.get(section, {}), section
+def test_the_desktop_server_looks_for_no_update() -> None:
+    """`alp serve` prints an update notice for a person at a terminal. The one the app
+    starts has none, so it must not ask GitHub either."""
+    shell = (TAURI_CONFIG.parent / "src" / "lib.rs").read_text(encoding="utf-8")
+    assert 'cmd.env("ALP_NO_UPDATE_CHECK", "1");' in shell

@@ -11,7 +11,6 @@ mod checkout_trust;
 mod overlay_policy;
 mod owned_server;
 mod save_file;
-mod updater;
 
 const OLLAMA_PORT: u16 = 11434;
 const ALP_PORT: u16 = 8000;
@@ -2011,6 +2010,9 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
     for (key, value) in cloud_keys_for_inference(&cfg) {
         cmd.env(&key, &value);
     }
+    // The app checks for no updates, and nobody would see the notice `alp serve`
+    // prints for a person at a terminal.
+    cmd.env("ALP_NO_UPDATE_CHECK", "1");
     // A fresh operator credential for this child only, in its environment
     // (never argv, which other users can list). With it set, `alp serve`
     // writes no token file.
@@ -4632,7 +4634,6 @@ pub fn run() {
     tauri::Builder::default()
         .manage(backend.clone())
         .manage(status.clone())
-        .manage(updater::PendingUpdate::default())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
@@ -4640,7 +4641,6 @@ pub fn run() {
             MacosLauncher::LaunchAgent,
             Some(vec!["--hidden"]),
         ))
-        .plugin(updater::plugin())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -4782,8 +4782,6 @@ pub fn run() {
             toggle_overlay,
             hide_overlay,
             get_overlay_conversation,
-            updater::check_for_update,
-            updater::install_update,
             save_file::save_text_file,
         ])
         .build(tauri::generate_context!())
@@ -6763,9 +6761,10 @@ mod ipc_boundary_tests {
         // A global shortcut fires while any app is frontmost, so a script with
         // `global-shortcut:allow-register` could read keystrokes system-wide.
         // The overlay's Cmd+Shift+Space is registered from Rust, autostart is
-        // never offered in the UI, and the UI only relaunches after an update.
+        // never offered in the UI, and the UI only relaunches the app to apply a
+        // changed inference source or cloud key.
         let ids = permission_ids();
-        for prefix in ["global-shortcut:", "autostart:", "updater:"] {
+        for prefix in ["global-shortcut:", "autostart:"] {
             let granted: Vec<&String> = ids.iter().filter(|id| id.starts_with(prefix)).collect();
             assert!(granted.is_empty(), "{prefix} permissions: {granted:?}");
         }

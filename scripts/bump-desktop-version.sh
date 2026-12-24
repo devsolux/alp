@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Bump the desktop app version across all 3 config files.
+# Bump the desktop app version across its 3 config files. The other manifests must name the
+# same version; `make versions` lists the ones that do not yet.
 # Usage: ./scripts/bump-desktop-version.sh <semver>
 # Example: ./scripts/bump-desktop-version.sh 1.0.1
 
@@ -50,7 +51,6 @@ echo ""
 echo "Version bumped to ${VERSION} in all 3 files."
 echo ""
 echo "Next steps:"
-echo "  git add frontend/package.json frontend/src-tauri/tauri.conf.json frontend/src-tauri/Cargo.toml"
-echo "  git commit -m \"chore(desktop): bump version to ${VERSION}\""
-echo "  git tag desktop-v${VERSION}"
-echo "  git push origin main --tags"
+echo "  make versions         # names the manifests that still need ${VERSION}"
+echo "  make github-push GITHUB_COMMIT_MSG='chore: raise the version to ${VERSION}'"
+echo "  make github-release   # tags v${VERSION}: docs site and stable desktop release"

@@ -9,7 +9,6 @@ import { Toaster } from './components/ui/sonner';
 import { useAppStore } from './lib/store';
 import { fetchServerInfo, fetchUsage, isTauri, loadAvailableModels, syncOperatorSession } from './lib/api';
 import { useOperatorSession } from './lib/operator-session';
-import { UpdateChecker } from './components/Desktop/UpdateChecker';
 import { useNewChat } from './hooks/useNewChat';
 import { hasModKey, shortcutKey } from './lib/platform';
 import { applyTextSize, applyTheme, watchSystemTheme } from './lib/theme';
@@ -171,7 +170,6 @@ export default function App() {
 
   return (
     <>
-      <UpdateChecker />
       <Routes>
         <Route element={<Layout />}>
           <Route index element={<ChatPage />} />

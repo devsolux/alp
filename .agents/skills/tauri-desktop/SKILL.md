@@ -4,7 +4,7 @@ description: >-
   Builds, reviews and hardens the ALP Tauri 2 desktop app in frontend/src-tauri.
   It covers #[tauri::command] design and validation, capabilities and permissions, CSP, the
   shell sidecar (Ollama), keychain storage, tray, global shortcut, overlay window, single
-  instance, updater, bundling, code signing and notarization. Use for any change to
+  instance, bundling, code signing and notarization. Use for any change to
   src-tauri/src/lib.rs, tauri.conf.json, capabilities/*.json, Entitlements.plist or the
   desktop release workflow, and for desktop security reviews.
 ---
@@ -12,7 +12,7 @@ description: >-
 # Tauri 2 desktop engineering for ALP
 
 The web is the UI and the OS is the API. Keep the privileged surface small, validate every
-crossing, and never ship an update path you have not tested.
+crossing, and never ship a package you have not tested.
 
 ## The app as it is
 
@@ -22,12 +22,12 @@ crossing, and never ship an update path you have not tested.
 | Commands | About 30 `#[tauri::command]` functions in `src/lib.rs`, registered in `invoke_handler`. They manage the backend lifecycle, inference source, Ollama models, cloud keys, speech, overlay, and data fetches from the ALP server |
 | Frontend calls | `invoke()` wrappers in `frontend/src/lib/api.ts`. Desktop-only code is gated by `isTauri()` |
 | Permissions | `capabilities/default.json` for window `main`. Generated schemas in `gen/` |
-| Plugins | notification, shell (sidecar `binaries/ollama`, fetched by `scripts/download-ollama.sh`), global-shortcut, autostart, updater, single-instance, process, dialog |
+| Plugins | notification, shell (sidecar `binaries/ollama`, fetched by `scripts/download-ollama.sh`), global-shortcut, autostart, single-instance, process, dialog |
 | Secrets | Cloud API keys in the OS credential store through `keyring` (`keyring = "4"`: the native store of each platform, Secret Service over zbus on Linux) |
 | CSP | `app.security.csp` in `tauri.conf.json` |
-| Updater | `plugins.updater`: minisign public key and the GitHub `desktop-latest/latest.json` endpoint. `src/updater.rs` sets a stable-only comparator and exposes `check_for_update` / `install_update`; the webview has no `updater:` permission. Only `desktop-v*` builds are signed for update (`docs/desktop-auto-update.md`) |
+| Updates | None in the app. SoluxHub installs and updates the Mac app from the release of a plain `vX.Y.Z` tag; on Windows and Linux people download the next version |
 | Bundle | All targets, `Entitlements.plist`, macOS minimum 10.15. Windows uses a SHA-256 digest with a timestamp URL |
-| Release | `.github/workflows/desktop.yml` on `v*` (edge) and `desktop-v*` (stable) tags. `make act` dry-runs it. Each platform signs natively when its secrets are set (Apple Developer ID + notarization, Windows Authenticode by `.pfx` thumbprint); the `cosign-fallback` job gives every other download, and Linux always, a keyless `.sigstore.json` bundle (`docs/development/workflow.md#desktop-signing`) |
+| Release | `.github/workflows/desktop.yml`: a `vX.Y.Z` tag publishes the stable release of that tag, a `vX.Y.Z.devN` tag or a manual run replaces the `desktop-edge` pre-release. `make act` dry-runs it. The Mac app is notarized, signed with the Developer ID alone, or signed without a name, whichever the secrets allow; Windows is Authenticode-signed when its `.pfx` is set. The `sign` job gives every file and `SHA256SUMS` a keyless `.sigstore.json` bundle (`docs/development/workflow.md#desktop-signing`) |
 
 ### Hotspots to check whenever you are nearby
 
@@ -42,13 +42,12 @@ Confirm each one before acting on it.
   and the `ipc_boundary_tests` in `lib.rs` pin it.
 - **Server-calling commands** accept only a local `http://` API URL (`localhost` or
   `127.0.0.1`) and follow redirects only while the target stays local. Keep new ones the same.
-- **Updater and signing:**
-  - The updater is active but `bundle.createUpdaterArtifacts` is `false`. The release
-    workflow turns it on for `desktop-v*` builds only; edge builds get no updater signature.
-  - macOS `signingIdentity` is `"-"` (ad hoc).
-  - Check how the release workflow overrides both before you change either.
-  - Never give the webview an `updater:` permission: the manifest is unsigned, so a check it
-    could proxy could offer an older signed build. `tests/deployment/` guards this.
+- **Signing:** macOS `signingIdentity` is `"-"` (ad hoc). Tauri refuses an imported certificate
+  whose name does not contain that value, so the release workflow overrides it when a certificate
+  is set. Check that step before you change either.
+- **No updater:** SoluxHub replaces the app from outside. Do not add `tauri-plugin-updater`, an
+  update check or a key; `tests/deployment/` guards this. The app must never write into its own
+  bundle.
 - **Size:** `lib.rs` is over 4,000 lines. When you touch an area, consider extracting it into
   a module, such as `commands/keys.rs` or `commands/ollama.rs`. Extract in a separate,
   behavior-preserving change.
@@ -78,11 +77,10 @@ Confirm each one before acting on it.
    - Never log key values, or persist them outside `keyring`.
 5. **Remote content never gets IPC.** Do not load remote URLs into a window that has
    capabilities. Open external links in the system browser (`shell` open, `https:` only).
-6. **The updater is the most critical code.**
-   - Update manifests are signed with the minisign key. Never rotate or replace `pubkey`
-     without a migration plan.
-   - Test update-from-previous-version before release.
-   - Know how to roll back: republish the previous `latest.json`.
+6. **The release is the update path.**
+   - SoluxHub installs `ALP-<version>-macos-universal.app.tar.gz`: one signed `ALP.app`, bundle
+     ID `com.devsolux.alp`, the version of the tag.
+   - A published release never changes. Fix a bad one with a higher version.
 7. **Signing is release-blocking.**
    - macOS distribution needs a Developer ID with hardened runtime and notarization.
    - Windows needs Authenticode with a timestamp.
@@ -140,7 +138,7 @@ Confirm each one before acting on it.
 - [ ] Is anything blocking on the main thread, or holding a lock across `.await`?
 - [ ] Do the macOS, Windows and Linux behaviours each make sense: shortcuts, tray,
       autostart, keychain backend?
-- [ ] Updater and signing settings: unchanged, or changed with a tested plan?
+- [ ] Signing settings and the release package: unchanged, or changed with a tested plan?
 - [ ] Are the versions in `tauri.conf.json`, `src-tauri/Cargo.toml` and
       `frontend/package.json` still aligned?
 

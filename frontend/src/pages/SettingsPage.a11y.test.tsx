@@ -51,7 +51,6 @@ describe('Settings accessibility', () => {
       'settings-speech-input',
       'settings-voice-output',
       'settings-voice-autoplay',
-      'settings-auto-update',
     ]);
     for (const [, id] of switches) {
       expect(html).toContain(`<label for="${id}"`);
@@ -84,9 +83,7 @@ describe('Settings accessibility', () => {
     const desktop = await renderSettings({ desktop: true });
     const browser = await renderSettings({ desktop: false });
 
-    expect(desktop).toContain('id="settings-updates-heading"');
     expect(desktop).toContain('id="settings-source"');
-    expect(browser).not.toContain('id="settings-updates-heading"');
     expect(browser).not.toContain('id="settings-source"');
     expect(browser).toContain('cloud keys come from the ALP server');
   });

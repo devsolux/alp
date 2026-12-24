@@ -169,7 +169,6 @@ nav:
       - Quick Start: getting-started/quickstart.md
       - Code Snippets: getting-started/snippets.md
       - Configuration: getting-started/configuration.md
-      - Desktop Auto-Update: desktop-auto-update.md
   - Showcase:
       - Overview: showcase/index.md
       - Morning Brief: showcase/morning-brief.md

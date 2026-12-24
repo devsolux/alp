@@ -19,8 +19,7 @@ logger = logging.getLogger(__name__)
 
 _CACHE_PATH = get_config_dir() / "version-check.json"
 _CACHE_TTL = 86400  # 24 hours
-# Every tag under refs/tags/v in one answer (no paging); desktop-v* tags are the
-# desktop app's and never match.
+# Every tag under refs/tags/v in one answer (no paging).
 _TAGS_API = "https://api.github.com/repos/devsolux/alp/git/matching-refs/tags/v"
 _TAG_PREFIX = "refs/tags/v"
 

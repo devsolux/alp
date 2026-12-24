@@ -317,53 +317,7 @@ export async function resetInferenceSource(): Promise<void> {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Desktop updates
-// ---------------------------------------------------------------------------
-
-/** A stable release newer than the running desktop app. */
-export interface DesktopUpdate {
-  version: string;
-  currentVersion: string;
-  notes: string | null;
-}
-
-export type DesktopUpdateProgress =
-  | { event: 'started'; data: { contentLength: number | null } }
-  | { event: 'progress'; data: { chunkLength: number } }
-  | { event: 'finished' };
-
-/**
- * Checks the desktop app's stable update channel. Resolves to `null` when the app is up to
- * date, and outside the desktop app. The shell decides what counts as an update: a stable
- * release newer than the running version, never an edge build or a downgrade.
- */
-export async function checkForDesktopUpdate(): Promise<DesktopUpdate | null> {
-  if (!isTauri()) return null;
-  try {
-    const { invoke } = await import('@tauri-apps/api/core');
-    return await invoke<DesktopUpdate | null>('check_for_update');
-  } catch (e: any) {
-    throw new Error(e?.message ?? e ?? 'Could not check for updates');
-  }
-}
-
-/** Downloads, verifies and installs the update the last check found. */
-export async function installDesktopUpdate(
-  onProgress?: (progress: DesktopUpdateProgress) => void,
-): Promise<void> {
-  if (!isTauri()) throw new Error('Updates are installed by the desktop app only.');
-  try {
-    const { Channel, invoke } = await import('@tauri-apps/api/core');
-    const onEvent = new Channel<DesktopUpdateProgress>();
-    if (onProgress) onEvent.onmessage = onProgress;
-    await invoke<void>('install_update', { onEvent });
-  } catch (e: any) {
-    throw new Error(e?.message ?? e ?? 'Could not install the update');
-  }
-}
-
-/** Restarts the desktop app, which finishes an installed update. */
+/** Restarts the desktop app, which applies a changed inference source or cloud key. */
 export async function relaunchDesktopApp(): Promise<void> {
   if (!isTauri()) return;
   const { relaunch } = await import('@tauri-apps/plugin-process');

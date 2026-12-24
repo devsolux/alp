@@ -92,9 +92,9 @@ exports it, but bare `pytest` runs do not.
 
 ## CI/CD policy (local-first)
 
-- GitHub Actions only runs release workflows: `v*` and `desktop-v*` tags, or a manual dispatch.
-  `make workflows` rejects push, pull-request and schedule triggers. Do not add them back, and
-  do not add Dependabot or bot workflows.
+- GitHub Actions only runs release workflows: `v*` tags, or a manual dispatch. `make workflows`
+  rejects push, pull-request and schedule triggers. Do not add them back, and do not add
+  Dependabot or bot workflows.
 - Checks run locally:
   - `make ci` runs as the pre-push hook. `make lint` and gitleaks run as the pre-commit hook.
     Install the hooks with `make hooks`.
@@ -123,11 +123,11 @@ exports it, but bare `pytest` runs do not.
 - New repository: `make github-bootstrap` (public; `GITHUB_VISIBILITY=private` for private).
   It refuses when `devsolux/alp` already exists on GitHub; `make github-public` publishes an
   existing repository only when it holds nothing but this checkout's history.
-- The desktop app updates only to stable `desktop-vX.Y.Z` releases. Edge builds are never
-  signed for the updater, and the webview reaches the updater only through the
-  `check_for_update` and `install_update` commands (`docs/desktop-auto-update.md`).
-- Releases: `make github-release` tags `v<version>`, `make github-release-desktop` tags
-  `desktop-v<version>`. Both tag only a clean, pushed `main`, and a tag is never moved.
+- The desktop app has no updater, and none comes back. SoluxHub installs and updates the Mac app
+  from the GitHub release of a plain `vX.Y.Z` tag; elsewhere people download the next version.
+  An edge build must never look like such a release.
+- Releases: `make github-release` tags `v<version>`: the docs site and the stable desktop release.
+  It tags only a clean, pushed `main`, and a tag is never moved.
 - Agents commit, push or tag only when the user asks. See
   [`docs/development/workflow.md`](docs/development/workflow.md).
 

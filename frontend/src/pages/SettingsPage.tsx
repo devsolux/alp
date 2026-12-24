@@ -31,7 +31,6 @@ import {
   type MemoryStats,
   type ServerHost,
 } from '../lib/api';
-import { isAutoUpdateDisabled, setAutoUpdateDisabled, useDesktopUpdate } from '../lib/desktop-update';
 import { cn } from '@/lib/utils';
 import {
   CLOUD_PROVIDER_OPTIONS,
@@ -206,16 +205,6 @@ export function MemoryStatusRow({
   );
 }
 
-type UpdateCheckState = 'idle' | 'checking' | 'available' | 'latest' | 'failed';
-
-const UPDATE_CHECK_MESSAGES: Record<UpdateCheckState, string> = {
-  idle: '',
-  checking: 'Checking…',
-  available: 'An update is available. Install it from the banner at the top of the window.',
-  latest: 'ALP is up to date.',
-  failed: "Couldn't check for updates. Check your internet connection and try again.",
-};
-
 /** What the last save did. `message` is the shell's own error text, shown as it is. */
 type SourceStatus = { kind: 'saved' } | { kind: 'error'; message?: string } | null;
 
@@ -231,27 +220,6 @@ export function SettingsPage() {
   const desktop = isTauri();
   const [healthy, setHealthy] = useState<boolean | null>(null);
   const [saved, setSaved] = useState(false);
-
-  const [autoUpdateEnabled, setAutoUpdateEnabled] = useState(() => !isAutoUpdateDisabled());
-  const [updateCheckState, setUpdateCheckState] = useState<UpdateCheckState>('idle');
-
-  const handleAutoUpdateToggle = useCallback((enabled: boolean) => {
-    setAutoUpdateEnabled(enabled);
-    setAutoUpdateDisabled(!enabled);
-  }, []);
-
-  const handleCheckNow = useCallback(async () => {
-    if (!isTauri()) return;
-    setUpdateCheckState('checking');
-    try {
-      // The shared store shows what it finds in the update banner.
-      const update = await useDesktopUpdate.getState().check();
-      setUpdateCheckState(update ? 'available' : 'latest');
-    } catch {
-      setUpdateCheckState('failed');
-    }
-    setTimeout(() => setUpdateCheckState('idle'), 4000);
-  }, []);
 
   const [memoryStatus, setMemoryStatus] = useState<MemoryStatus>({ kind: 'loading' });
   const memoryRequestId = useRef(0);
@@ -969,44 +937,6 @@ export function SettingsPage() {
               </Button>
             </SettingRow>
           </Section>
-
-          {desktop && (
-            <Section id="settings-updates" title={t('Updates')}>
-              <SettingRow
-                label={t('Check automatically')}
-                description={t('Look for new stable releases every 30 minutes.')}
-                controlId="settings-auto-update"
-              >
-                <Switch
-                  id="settings-auto-update"
-                  describedBy="settings-auto-update-description"
-                  checked={autoUpdateEnabled}
-                  onCheckedChange={handleAutoUpdateToggle}
-                />
-              </SettingRow>
-              <SettingRow
-                label={t('Check for updates')}
-                description={
-                  <>{t('Look for a new stable release now.')}{' '}
-                    <span role="status">{t(UPDATE_CHECK_MESSAGES[updateCheckState])}</span>
-                  </>
-                }
-              >
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={handleCheckNow}
-                  disabled={updateCheckState === 'checking'}
-                >
-                  <RefreshCw
-                    aria-hidden="true"
-                    className={updateCheckState === 'checking' ? 'animate-spin' : ''}
-                  />
-                  {updateCheckState === 'checking' ? t('Checking…') : t('Check Now')}
-                </Button>
-              </SettingRow>
-            </Section>
-          )}
         </div>
       </div>
 

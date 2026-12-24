@@ -3,24 +3,25 @@ name: Desktop Build & Release
 # Release-only workflow: version tags and manual dispatch. PR validation runs
 # locally (`make desktop-check`); never add branch, PR or schedule triggers.
 #
-# Signing: each platform signs natively when its secrets are set (Apple
-# Developer ID + notarization, Windows Authenticode). A platform without them,
-# and Linux always, is signed with a keyless Sigstore cosign bundle instead
-# (`<asset>.sigstore.json`), so every download can be verified.
+# - A pushed `vX.Y.Z` tag builds the stable desktop release and publishes it as
+#   the release of that tag. SoluxHub installs and updates the Mac app from it.
+# - A `vX.Y.Z.devN` tag, or a manual run, builds an edge build and replaces the
+#   files of the pre-release `desktop-edge`.
 #
-# A manual dispatch builds the ref it runs on (`gh workflow run desktop.yml
-# --ref <tag>`); a branch builds as an edge build.
+# Signing: Apple Developer ID with notarization, Apple Developer ID alone, or no
+# name at all, whichever the secrets allow ("Choose the signing method"), and
+# Authenticode on Windows when its certificate is set. Sigstore's cosign signs
+# every published file in every run, whatever the platform did.
 on:
   push:
     tags:
       - 'v*'
-      - 'desktop-v*'
   workflow_dispatch:
 
 concurrency:
-  # All rolling builds publish to the same desktop-edge release. Serialize
-  # them even when their v* tags (or dispatch inputs) differ.
-  group: desktop-${{ startsWith(github.ref, 'refs/tags/desktop-v') && github.ref || 'edge' }}
+  # All edge builds replace the files of one release, so they share a group even
+  # when their tags differ. Each stable tag has its own.
+  group: desktop-${{ github.event_name == 'push' && !contains(github.ref_name, '.dev') && github.ref_name || 'edge' }}
   cancel-in-progress: true
 
 permissions:
@@ -33,68 +34,122 @@ jobs:
     permissions:
       contents: read
     outputs:
+      stable: ${{ steps.release.outputs.stable }}
+      version: ${{ steps.release.outputs.version }}
       macos_signing: ${{ steps.signing.outputs.macos }}
       windows_signing: ${{ steps.signing.outputs.windows }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # Full history and tags: a manual run on a branch counts its version
+          # from the newest release tag.
+          fetch-depth: 0
           persist-credentials: false
 
-      # Installed apps update only to desktop-vX.Y.Z releases. The tag must be a plain release
-      # version (an app treats anything with a pre-release or build part as no update) and
-      # name the version the manifests carry (`make versions`).
-      - name: Check the stable release version
-        if: startsWith(github.ref, 'refs/tags/desktop-v')
+      - name: Choose the release and its version
+        id: release
         env:
-          STABLE_TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          if [[ ! "$STABLE_TAG" =~ ^desktop-v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
-            echo "::error::$STABLE_TAG is not desktop-vX.Y.Z; installed apps update only to stable releases"
-            exit 1
+          if [[ "$GITHUB_REF" =~ ^refs/tags/v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+            stable=true
+            version="${BASH_REMATCH[1]}"
+            # An edge build started here would carry the Sigstore identity of
+            # the stable release, and SoluxHub trusts that identity.
+            if [[ "$GITHUB_EVENT_NAME" != push ]]; then
+              echo "::error::A manual run makes an edge build, never one of the release tag $GITHUB_REF_NAME. To repeat the release, rerun the run its tag started (gh run rerun <id>)."
+              exit 1
+            fi
+            manifest=$(python3 scripts/ci/check-versions.py --print)
+            if [[ "$version" != "$manifest" ]]; then
+              echo "::error::$GITHUB_REF_NAME does not match the manifests ($manifest). Raise every manifest first (make versions)."
+              exit 1
+            fi
+            draft=$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null || true)
+            if [[ "$draft" == false ]]; then
+              echo "::error::The release $GITHUB_REF_NAME is already published, and a published release never changes. Raise the version."
+              exit 1
+            fi
+          else
+            stable=false
+            if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+              dev="${GITHUB_REF_NAME#v}"
+            else
+              # The version `make dev-tag` and autotag.yml would tag: the next
+              # patch above the newest plain release tag, plus the commit count.
+              latest=$(git tag --list 'v[0-9]*' --merged HEAD \
+                | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1 || true)
+              if [[ -z "$latest" ]]; then
+                echo "::error::No release tag (vX.Y.Z) reachable from HEAD"
+                exit 1
+              fi
+              IFS=. read -r major minor patch <<< "${latest#v}"
+              dev="$major.$minor.$((patch + 1)).dev$(git rev-list --count HEAD)"
+            fi
+            # Tauri wants SemVer, and MSI a single number up to 65535 after the
+            # dash. That number also marks the files and the app as an edge build.
+            if [[ ! "$dev" =~ ^([0-9]+\.[0-9]+\.[0-9]+)\.dev([0-9]{1,5})$ ]] || (( 10#${BASH_REMATCH[2]} > 65535 )); then
+              echo "::error::$GITHUB_REF_NAME is neither vX.Y.Z nor vX.Y.Z.devN with N up to 65535 (version $dev)"
+              exit 1
+            fi
+            version="${BASH_REMATCH[1]}-$((10#${BASH_REMATCH[2]}))"
           fi
-          version="${BASH_REMATCH[1]}"
-          manifest=$(jq -er .version frontend/src-tauri/tauri.conf.json)
-          if [[ "$version" != "$manifest" ]]; then
-            echo "::error::$STABLE_TAG does not match tauri.conf.json ($manifest). Raise every manifest first (make versions)."
-            exit 1
-          fi
+          echo "Version $version, stable: $stable"
+          {
+            echo "stable=$stable"
+            echo "version=$version"
+          } >> "$GITHUB_OUTPUT"
 
       # Decide once how each platform is signed. Only whether a secret is set
-      # reaches this step, never its value. The build legs import the
-      # credentials themselves; the cosign job signs what is left.
+      # reaches this step, never its value.
+      # 1. notarized: Apple ID and certificate. Developer ID, notarized.
+      # 2. certificate: certificate alone. Developer ID, not notarized.
+      # 3. cosign: no certificate. Signed without a name.
       - name: Choose the signing method
         id: signing
         env:
-          STABLE: ${{ startsWith(github.ref, 'refs/tags/desktop-v') }}
-          HAS_UPDATER_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
-          HAS_APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE != '' }}
-          HAS_APPLE_NOTARY_LOGIN: ${{ secrets.APPLE_ID != '' || secrets.APPLE_PASSWORD != '' || secrets.APPLE_TEAM_ID != '' }}
-          HAS_WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE != '' }}
+          HAS_APPLE_ID: ${{ secrets.APPLE_ID != '' && 1 || 0 }}
+          HAS_APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD != '' && 1 || 0 }}
+          HAS_APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID != '' && 1 || 0 }}
+          HAS_APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE != '' && 1 || 0 }}
+          HAS_APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD != '' && 1 || 0 }}
+          HAS_WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE != '' && 1 || 0 }}
         run: |
           set -euo pipefail
-          # The updater key has no fallback: installed apps verify every
-          # update against the minisign public key built into them.
-          if [[ "$STABLE" == true && "$HAS_UPDATER_KEY" != true ]]; then
-            echo "::error::TAURI_SIGNING_PRIVATE_KEY is required for desktop-v* releases; installed apps verify updates with it"
+          login=$(( HAS_APPLE_ID + HAS_APPLE_PASSWORD + HAS_APPLE_TEAM_ID ))
+          if (( login != 0 && login != 3 )); then
+            missing=()
+            (( HAS_APPLE_ID )) || missing+=(APPLE_ID)
+            (( HAS_APPLE_PASSWORD )) || missing+=(APPLE_PASSWORD)
+            (( HAS_APPLE_TEAM_ID )) || missing+=(APPLE_TEAM_ID)
+            echo "::error::Set all of APPLE_ID, APPLE_PASSWORD and APPLE_TEAM_ID, or none of them; missing: ${missing[*]}"
             exit 1
           fi
-          if [[ "$HAS_APPLE_CERTIFICATE" == true ]]; then
+          if (( HAS_APPLE_CERTIFICATE != HAS_APPLE_CERTIFICATE_PASSWORD )); then
+            half=APPLE_CERTIFICATE
+            if (( HAS_APPLE_CERTIFICATE )); then half=APPLE_CERTIFICATE_PASSWORD; fi
+            echo "::error::Set both APPLE_CERTIFICATE and APPLE_CERTIFICATE_PASSWORD, or none of them; missing: $half"
+            exit 1
+          fi
+          if (( login == 3 && HAS_APPLE_CERTIFICATE )); then
             macos=notarized
+          elif (( HAS_APPLE_CERTIFICATE )); then
+            macos=certificate
+            echo "::warning::APPLE_ID, APPLE_PASSWORD and APPLE_TEAM_ID are not set: the Mac app is signed with the certificate, but not notarized"
           else
             macos=cosign
-            echo "::warning::APPLE_CERTIFICATE is not set: the macOS app is ad-hoc signed, not notarized, and gets a cosign bundle instead"
-            # The Apple ID only submits a signed app to the notary service.
-            if [[ "$HAS_APPLE_NOTARY_LOGIN" == true ]]; then
-              echo "::warning::APPLE_ID, APPLE_PASSWORD and APPLE_TEAM_ID go unused: Apple notarizes only apps signed with a Developer ID Application certificate, which APPLE_CERTIFICATE provides"
+            echo "::warning::APPLE_CERTIFICATE is not set: the Mac app is signed without a name, and its Sigstore bundle is the only proof of origin"
+            if (( login == 3 )); then
+              echo "::warning::APPLE_ID, APPLE_PASSWORD and APPLE_TEAM_ID go unused: Apple notarizes only apps signed with the Developer ID certificate in APPLE_CERTIFICATE"
             fi
           fi
-          if [[ "$HAS_WINDOWS_CERTIFICATE" == true ]]; then
+          if (( HAS_WINDOWS_CERTIFICATE )); then
             windows=authenticode
           else
             windows=cosign
-            echo "::warning::WINDOWS_CERTIFICATE is not set: the Windows installers are not Authenticode-signed and get a cosign bundle instead"
+            echo "::warning::WINDOWS_CERTIFICATE is not set: the Windows installers are not Authenticode-signed, and their Sigstore bundles are the only proof of origin"
           fi
           {
             echo "macos=$macos"
@@ -108,6 +163,8 @@ jobs:
             echo "| macOS | $macos |"
             echo "| Windows | $windows |"
             echo "| Linux | cosign |"
+            echo
+            echo "cosign signs every published file as well."
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Install system dependencies
@@ -157,163 +214,52 @@ jobs:
         working-directory: frontend/src-tauri
         run: cargo test
 
-  # Remove stale artifacts from the desktop-edge rolling pre-release so that
-  # only the current build's files are available for download. (The stable
-  # `desktop-latest` channel the installed app polls is never cleaned here.)
-  clean-release:
+  # Builds and signs, publishes nothing: the files travel to the next jobs as
+  # workflow artifacts.
+  build:
     needs: [validate]
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: write # create the stable draft, prepare and empty the edge release
-    outputs:
-      stable_release_id: ${{ steps.stable-draft.outputs.id }}
-      edge_release_id: ${{ steps.edge-release.outputs.id }}
-    steps:
-      - name: Prepare a shared draft for stable builds
-        id: stable-draft
-        if: startsWith(github.ref, 'refs/tags/desktop-v')
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          STABLE_TAG: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          if ! gh release view "$STABLE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release create "$STABLE_TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
-              --title "Desktop $STABLE_TAG" --notes "Desktop application built from $GITHUB_SHA"
-          fi
-          release_id=$(gh release view "$STABLE_TAG" --repo "$GITHUB_REPOSITORY" \
-            --json databaseId,isDraft --jq 'select(.isDraft) | .databaseId')
-          test -n "$release_id" || { echo "::error::Expected a draft for $STABLE_TAG"; exit 1; }
-          echo "id=$release_id" >> "$GITHUB_OUTPUT"
-
-      - name: Delete old assets from desktop-edge
-        if: "!startsWith(github.ref, 'refs/tags/desktop-v')"
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          response="$RUNNER_TEMP/desktop-edge-release.json"
-          if ! status=$(curl -sSL -o "$response" -w '%{http_code}' \
-            -H "Authorization: Bearer $GH_TOKEN" \
-            -H 'Accept: application/vnd.github+json' \
-            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases/tags/desktop-edge"); then
-            echo "::error::Could not list desktop-edge release assets"
-            exit 1
-          fi
-          if [[ "$status" == 404 ]]; then
-            echo "desktop-edge release does not exist yet"
-            exit 0
-          fi
-          if [[ "$status" != 200 ]]; then
-            echo "::error::Listing desktop-edge release assets returned HTTP $status"
-            exit 1
-          fi
-          release_id=$(jq -er '.id' "$response")
-          assets="$RUNNER_TEMP/desktop-edge-assets.json"
-          gh api "repos/$GITHUB_REPOSITORY/releases/$release_id/assets?per_page=100" \
-            --paginate --slurp > "$assets"
-          jq -e 'type == "array" and all(.[]; type == "array")' "$assets" > /dev/null
-          for id in $(jq -r '.[].[] | .id' "$assets"); do
-            echo "Deleting asset $id"
-            gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$id"
-          done
-          # tauri-action writes the body only when it creates the release, so
-          # an existing edge release would keep naming its first commit.
-          gh release edit desktop-edge --repo "$GITHUB_REPOSITORY" \
-            --notes "Desktop application built from $GITHUB_SHA"
-
-      # Every platform build uploads to this one release. Left to tauri-action, each build
-      # would create desktop-edge when it is missing, and the builds that lose the race fail
-      # with "Published releases must have a valid tag".
-      - name: Prepare the desktop-edge release
-        id: edge-release
-        if: "!startsWith(github.ref, 'refs/tags/desktop-v')"
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          if ! gh release view desktop-edge --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release create desktop-edge --repo "$GITHUB_REPOSITORY" --prerelease \
-              --target "$GITHUB_SHA" --title "Desktop (Edge Build)" \
-              --notes "Desktop application built from $GITHUB_SHA"
-          fi
-          release_id=$(gh release view desktop-edge --repo "$GITHUB_REPOSITORY" \
-            --json databaseId --jq .databaseId)
-          test -n "$release_id" || { echo "::error::desktop-edge has no release"; exit 1; }
-          echo "id=$release_id" >> "$GITHUB_OUTPUT"
-
-  build-and-release:
-    needs: [validate, clean-release]
     timeout-minutes: 180
     permissions:
-      contents: write # tauri-action uploads the bundles to the release
-    outputs:
-      tag: ${{ steps.release-info.outputs.tag }}
-      tauri_version: ${{ steps.release-info.outputs.tauri_version }}
+      contents: read
 
     strategy:
       fail-fast: false
       matrix:
         include:
-          # The oldest supported Ubuntu runner sets the glibc floor of the
-          # .deb, .rpm and AppImage (2.39), so it is not `ubuntu-latest`.
+          # The Ubuntu version sets the glibc floor of the .deb, .rpm and
+          # AppImage (2.39).
           - platform: ubuntu-24.04
             args: ''
+            bundles: frontend/src-tauri/target/release/bundle
           - platform: macos-26
             args: '--target universal-apple-darwin'
-          - platform: windows-latest
+            bundles: frontend/src-tauri/target/universal-apple-darwin/release/bundle
+          - platform: windows-2025
             args: ''
             target: x86_64-pc-windows-msvc
-            updater-platform: windows-x86_64
+            bundles: frontend/src-tauri/target/release/bundle
           - platform: windows-11-arm
             args: '--target aarch64-pc-windows-msvc --bundles nsis'
             target: aarch64-pc-windows-msvc
-            updater-platform: windows-aarch64
+            bundles: frontend/src-tauri/target/aarch64-pc-windows-msvc/release/bundle
 
     runs-on: ${{ matrix.platform }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Full history + tags so the workflow_dispatch fallback in
-          # "Determine release info" can derive the dev version from the
-          # latest release tag (#526).
-          fetch-depth: 0
           persist-credentials: false
 
-      # Validate Apple credentials BEFORE the expensive work. Notarization is
-      # the very last thing `tauri-action` does, so a bad credential or a
-      # lapsed account agreement previously surfaced ~10 minutes in — after the
-      # Rust toolchain, npm install, two Ollama sidecar downloads and a
-      # universal cargo build — as a single opaque line:
-      #
-      #   failed to bundle project: failed codesign application: failed to
-      #   notarize app: Error: HTTP status code: 403. ...
-      #
-      # `notarytool history` is a read-only call (it submits nothing) that
-      # exercises the identical auth path, so every credential/account failure
-      # mode reaches us here first, in seconds, with the specific cause named.
-      # `xcrun` is preinstalled on macOS runners, hence placement before the
-      # toolchain steps rather than next to "Configure Apple signing".
-      - name: Preflight Apple notarization credentials
-        if: runner.os == 'macOS'
+      # Notarization is the very last thing the build does, so a wrong password
+      # or a lapsed agreement would show only after the whole universal build,
+      # as one opaque HTTP 403. This asks Apple the same question in seconds.
+      - name: Check the Apple notary login
+        if: runner.os == 'macOS' && needs.validate.outputs.macos_signing == 'notarized'
         env:
-          CERT: ${{ secrets.APPLE_CERTIFICATE }}
           A_ID: ${{ secrets.APPLE_ID }}
           A_PASS: ${{ secrets.APPLE_PASSWORD }}
           A_TEAM: ${{ secrets.APPLE_TEAM_ID }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          # Mirror the skip logic in "Configure Apple signing": without a
-          # certificate the app is ad-hoc signed and never notarizes, so there
-          # is nothing to preflight. The cosign job signs it instead.
-          if [ -z "$CERT" ]; then
-            echo "No Apple certificate configured; skipping notarization preflight (cosign fallback)."
-            exit 0
-          fi
-          bash scripts/ci/apple-notary-preflight.sh
+        run: bash scripts/ci/apple-notary-preflight.sh
 
       - name: Install system dependencies (Linux)
         if: runner.os == 'Linux'
@@ -383,91 +329,11 @@ jobs:
             ./download-ollama.sh "$OLLAMA_TARGET"
           fi
 
-      - name: Determine release info
-        id: release-info
-        shell: bash
-        run: |
-          if [[ "$GITHUB_REF" == refs/tags/desktop-v* ]]; then
-            # Explicit stable desktop release tag
-            VERSION="$GITHUB_REF_NAME"
-            VERSION="${VERSION#desktop-v}"
-            {
-              echo "tag=$GITHUB_REF_NAME"
-              echo "name=Desktop $GITHUB_REF_NAME"
-              echo "prerelease=false"
-            } >> "$GITHUB_OUTPUT"
-          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            # Auto-tagged rolling build from autotag.yml — use the same
-            # version as the v* release so all surfaces stay in sync.
-            # Rolling/dev builds go to the `desktop-edge` channel, NOT the
-            # `desktop-latest` channel the installed app polls — so users on
-            # stable are never auto-updated onto an unvetted dev build.
-            VERSION="$GITHUB_REF_NAME"
-            VERSION="${VERSION#v}"
-            {
-              echo "tag=desktop-edge"
-              echo "name=Desktop (Edge Build)"
-              echo "prerelease=true"
-            } >> "$GITHUB_OUTPUT"
-          else
-            # workflow_dispatch fallback (manual UI dispatch without --ref).
-            # Derive a PEP 440 dev version aligned with autotag.yml so we
-            # don't burn the X.Y.Z release-version namespace.
-            # pyproject.toml no longer carries a static version (#526), so the
-            # base comes from the latest plain release tag (vX.Y.Z), matching
-            # autotag.yml. .dev/.rc/desktop-* tags are excluded.
-            LATEST_RELEASE=$(git tag --list 'v[0-9]*' --merged HEAD \
-              | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
-            if [[ -z "$LATEST_RELEASE" ]]; then
-              echo "::error::No release tag (vX.Y.Z) reachable from HEAD"
-              exit 1
-            fi
-            BASE="${LATEST_RELEASE#v}"
-            MAJOR=$(echo "$BASE" | cut -d. -f1)
-            MINOR=$(echo "$BASE" | cut -d. -f2)
-            PATCH=$(echo "$BASE" | cut -d. -f3 | sed -E 's/[^0-9].*$//')
-            NEXT_PATCH=$((PATCH + 1))
-            BUILD=$(git rev-list --count HEAD)
-            VERSION="${MAJOR}.${MINOR}.${NEXT_PATCH}.dev${BUILD}"
-            # Manual dispatches are also dev builds -> the edge channel.
-            {
-              echo "tag=desktop-edge"
-              echo "name=Desktop (Edge Build)"
-              echo "prerelease=true"
-            } >> "$GITHUB_OUTPUT"
-          fi
-          # Tauri requires SemVer; MSI also requires a single numeric prerelease
-          # identifier no greater than 65535.
-          if [[ "$VERSION" == *.dev* ]]; then
-            if [[ ! "$VERSION" =~ ^([0-9]+\.[0-9]+\.[0-9]+)\.dev([0-9]+)$ ]]; then
-              echo "::error::Unsupported desktop dev version: $VERSION"
-              exit 1
-            fi
-            BASE_VERSION="${BASH_REMATCH[1]}"
-            DEV_NUMBER="${BASH_REMATCH[2]}"
-            if (( ${#DEV_NUMBER} > 5 )); then
-              echo "::error::Desktop dev number exceeds MSI's 65535 limit: $DEV_NUMBER"
-              exit 1
-            fi
-            DEV_NUMBER=$((10#$DEV_NUMBER))
-            if (( DEV_NUMBER > 65535 )); then
-              echo "::error::Desktop dev number exceeds MSI's 65535 limit: $DEV_NUMBER"
-              exit 1
-            fi
-            TAURI_VERSION="${BASE_VERSION}-${DEV_NUMBER}"
-          else
-            TAURI_VERSION="$VERSION"
-          fi
-          {
-            echo "version=${VERSION}"
-            echo "tauri_version=${TAURI_VERSION}"
-          } >> "$GITHUB_OUTPUT"
-
       # Authenticode signing, when WINDOWS_CERTIFICATE (a base64 .pfx) is set.
       # The certificate goes into the user store; Tauri signs the executables
       # and installers by its thumbprint (bundle.windows.certificateThumbprint,
       # with the SHA-256 digest and timestamp URL from tauri.conf.json).
-      # Without it the installers stay unsigned and the cosign job signs them.
+      # Without it only the Sigstore bundles vouch for the installers.
       - name: Import Windows signing certificate
         id: windows-signing
         if: runner.os == 'Windows'
@@ -478,7 +344,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           if ([string]::IsNullOrWhiteSpace($env:WINDOWS_CERTIFICATE)) {
-            Write-Output 'No Windows certificate configured; the cosign job signs the installers instead.'
+            Write-Output 'No Windows certificate configured; only the Sigstore bundles vouch for the installers.'
             exit 0
           }
           $pfx = Join-Path $env:RUNNER_TEMP 'windows-signing.pfx'
@@ -518,30 +384,28 @@ jobs:
       - name: Write Tauri release config
         shell: bash
         env:
-          TAURI_VERSION: ${{ steps.release-info.outputs.tauri_version }}
+          VERSION: ${{ needs.validate.outputs.version }}
+          MACOS_SIGNING: ${{ needs.validate.outputs.macos_signing }}
           OLLAMA_TARGET: ${{ matrix.target }}
-          STABLE: ${{ startsWith(github.ref, 'refs/tags/desktop-v') }}
           WINDOWS_CERTIFICATE_THUMBPRINT: ${{ steps.windows-signing.outputs.thumbprint }}
         run: |
-          # The CLI and tauri-action both read --config. An environment-only
-          # TAURI_CONFIG override leaves the action's version at tauri.conf.json.
-          # Only stable builds get signed updater artifacts: an edge build has
-          # nothing an installed app could accept as an update.
           node <<'NODE'
           const assert = require('node:assert/strict');
           const { writeFileSync } = require('node:fs');
-          assert.match(process.env.TAURI_VERSION,
-            /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/,
+          assert.match(process.env.VERSION, /^\d+\.\d+\.\d+(?:-\d+)?$/,
             'Tauri release version must be SemVer');
           const config = {
-            version: process.env.TAURI_VERSION,
-            bundle: {
-              createUpdaterArtifacts: process.env.STABLE === 'true',
-              externalBin: ['binaries/ollama'],
-            },
+            version: process.env.VERSION,
+            bundle: { externalBin: ['binaries/ollama'] },
           };
           if (process.env.OLLAMA_TARGET === 'aarch64-pc-windows-msvc') {
             config.bundle.resources = { 'binaries/ollama-runtime-aarch64-pc-windows-msvc/': './' };
+          }
+          // Tauri compares the identity with the name of the certificate it
+          // imports. The "-" in tauri.conf.json (sign without a name) would
+          // refuse the certificate; this accepts only a Developer ID.
+          if (process.env.MACOS_SIGNING !== 'cosign') {
+            config.bundle.macOS = { signingIdentity: 'Developer ID Application' };
           }
           // --config is merged into tauri.conf.json, which keeps the digest
           // algorithm and timestamp URL next to this thumbprint.
@@ -553,143 +417,129 @@ jobs:
           writeFileSync('frontend/src-tauri/tauri.release.conf.json', JSON.stringify(config));
           NODE
 
-      # Tauri signs with a Developer ID and notarizes when these variables
-      # exist, so they are exported only when a certificate is set: an empty
-      # APPLE_CERTIFICATE would fail the import. Without one the app keeps the
-      # ad-hoc identity ("-") from tauri.conf.json and the cosign job signs it.
-      - name: Configure Apple signing
+      - name: Build the installers
+        if: runner.os != 'macOS'
+        shell: bash
+        timeout-minutes: 120
+        working-directory: frontend
+        run: npx tauri build ${{ matrix.args }} --config src-tauri/tauri.release.conf.json
+
+      # The Mac app is compiled before the Apple secrets are in reach of any
+      # npm or Cargo build script.
+      - name: Compile the Mac app
         if: runner.os == 'macOS'
+        timeout-minutes: 120
+        working-directory: frontend
+        run: npx tauri build --no-bundle ${{ matrix.args }} --config src-tauri/tauri.release.conf.json
+
+      # Tauri signs with a Developer ID when APPLE_CERTIFICATE exists and
+      # notarizes when APPLE_ID exists, even when they are empty, so each is
+      # exported only in the case that uses it.
+      - name: Bundle and sign the Mac app
+        if: runner.os == 'macOS'
+        timeout-minutes: 60
+        working-directory: frontend
         env:
+          MACOS_SIGNING: ${{ needs.validate.outputs.macos_signing }}
           CERT: ${{ secrets.APPLE_CERTIFICATE }}
           CERT_PASS: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          SIGN_ID: ${{ secrets.APPLE_SIGNING_IDENTITY }}
           A_ID: ${{ secrets.APPLE_ID }}
           A_PASS: ${{ secrets.APPLE_PASSWORD }}
           A_TEAM: ${{ secrets.APPLE_TEAM_ID }}
-        shell: bash
+          # Lay out the .dmg window although this is CI.
+          TAURI_BUNDLER_DMG_IGNORE_CI: 'true'
         run: |
           set -euo pipefail
-          if [[ -z "$CERT" ]]; then
-            echo "No Apple certificate configured; the app is ad-hoc signed and the cosign job signs it instead."
-            exit 0
+          if [[ "$MACOS_SIGNING" != cosign ]]; then
+            export APPLE_CERTIFICATE="$CERT" APPLE_CERTIFICATE_PASSWORD="$CERT_PASS"
           fi
-          # Heredoc syntax with a random delimiter: a base64 certificate
-          # wrapped over several lines would otherwise corrupt GITHUB_ENV.
-          put_env() {
-            local delimiter
-            delimiter="ALP_EOF_$(uuidgen)"
-            if [[ "$2" == *"$delimiter"* ]]; then
-              echo "::error::$1 contains the GITHUB_ENV delimiter"
+          if [[ "$MACOS_SIGNING" == notarized ]]; then
+            export APPLE_ID="$A_ID" APPLE_PASSWORD="$A_PASS" APPLE_TEAM_ID="$A_TEAM"
+          fi
+          npx tauri bundle ${{ matrix.args }} --config src-tauri/tauri.release.conf.json
+
+      # Tauri reports neither a failed staple nor a missing timestamp.
+      - name: Verify the Mac app
+        if: runner.os == 'macOS'
+        env:
+          APP: ${{ matrix.bundles }}/macos/ALP.app
+          VERSION: ${{ needs.validate.outputs.version }}
+          MACOS_SIGNING: ${{ needs.validate.outputs.macos_signing }}
+          TEAM: BJN7MCFNM8
+        run: |
+          set -euo pipefail
+          need() {
+            if ! grep -Eq "$1" <<< "$details"; then
+              echo "::error::The signature of ALP.app is wrong: $2"
               exit 1
             fi
-            printf '%s<<%s\n%s\n%s\n' "$1" "$delimiter" "$2" "$delimiter" >> "$GITHUB_ENV"
           }
-          put_env APPLE_CERTIFICATE "$CERT"
-          put_env APPLE_CERTIFICATE_PASSWORD "$CERT_PASS"
-          put_env APPLE_SIGNING_IDENTITY "$SIGN_ID"
-          put_env APPLE_ID "$A_ID"
-          put_env APPLE_PASSWORD "$A_PASS"
-          put_env APPLE_TEAM_ID "$A_TEAM"
-          echo "Apple signing and notarization configured"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          details=$(codesign --display --verbose=2 "$APP" 2>&1)
+          echo "$details"
+          need '^Identifier=com\.devsolux\.alp$' 'the bundle ID is not com.devsolux.alp'
+          if [[ "$MACOS_SIGNING" == cosign ]]; then
+            need '^Signature=adhoc$' 'it must have no name, because no certificate is set'
+          else
+            need '^Authority=Developer ID Application: ' 'it is not from a Developer ID certificate'
+            need "^TeamIdentifier=$TEAM\$" "it is not from team $TEAM"
+            need '^CodeDirectory .*flags=0x[0-9a-f]+\([^)]*runtime' 'the hardened runtime is off'
+            need '^Timestamp=' 'it has no timestamp, so it expires with the certificate'
+          fi
+          if [[ "$MACOS_SIGNING" == notarized ]]; then
+            xcrun stapler validate "$APP"
+            spctl --assess --type execute --verbose=4 "$APP"
+          fi
+          built=$(plutil -extract CFBundleShortVersionString raw "$APP/Contents/Info.plist")
+          if [[ "$built" != "$VERSION" ]]; then
+            echo "::error::ALP.app has the version $built instead of $VERSION"
+            exit 1
+          fi
 
-      - name: Build and release
-        id: tauri-build
-        timeout-minutes: 120
-        uses: tauri-apps/tauri-action@2bdb93444bec41549fade7826d20ae1631b599eb # v1.0.1
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # The updater signing key reaches stable builds only.
-          TAURI_SIGNING_PRIVATE_KEY: ${{ startsWith(github.ref, 'refs/tags/desktop-v') && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ startsWith(github.ref, 'refs/tags/desktop-v') && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
-        with:
-          projectPath: frontend
-          tauriScript: npx tauri
-          releaseId: ${{ needs.clean-release.outputs.stable_release_id || needs.clean-release.outputs.edge_release_id }}
-          tagName: ${{ steps.release-info.outputs.tag }}
-          releaseName: ${{ steps.release-info.outputs.name }}
-          releaseBody: 'Desktop application built from ${{ github.sha }}'
-          # Publish stable builds only after every platform and updater
-          # manifest has passed verification.
-          releaseDraft: ${{ startsWith(github.ref, 'refs/tags/desktop-v') }}
-          prerelease: ${{ steps.release-info.outputs.prerelease }}
-          # The update manifest (latest.json) is published for stable releases only.
-          uploadUpdaterJson: ${{ startsWith(github.ref, 'refs/tags/desktop-v') }}
-          args: ${{ matrix.args }} --config src-tauri/tauri.release.conf.json
-
-      - name: Verify release metadata and updater signature
+      - name: Verify native ARM64 release executables
+        if: matrix.platform == 'windows-11-arm'
         shell: bash
-        env:
-          EXPECTED_VERSION: ${{ steps.release-info.outputs.tauri_version }}
-          BUILT_VERSION: ${{ steps.tauri-build.outputs.appVersion }}
-          ARTIFACT_PATHS: ${{ steps.tauri-build.outputs.artifactPaths }}
-          EXPECTED_UPDATER_PLATFORM: ${{ matrix.updater-platform }}
-          STABLE: ${{ startsWith(github.ref, 'refs/tags/desktop-v') }}
         run: |
-          node <<'NODE'
-          const assert = require('node:assert/strict');
-          const { spawnSync } = require('node:child_process');
-          const { existsSync, readFileSync, statSync } = require('node:fs');
-          const { basename } = require('node:path');
+          node frontend/src-tauri/scripts/verify-arm64-pe.mjs \
+            frontend/src-tauri/target/aarch64-pc-windows-msvc/release/alp-desktop.exe \
+            frontend/src-tauri/binaries/ollama-aarch64-pc-windows-msvc.exe \
+            frontend/src-tauri/binaries/ollama-runtime-aarch64-pc-windows-msvc/lib/ollama/llama-server.exe
 
-          const expected = process.env.EXPECTED_VERSION;
-          assert.equal(process.env.BUILT_VERSION, expected, 'tauri-action version');
-
-          const artifacts = JSON.parse(process.env.ARTIFACT_PATHS);
-          assert.ok(artifacts.some(path => basename(path).includes(expected)),
-            `No versioned bundle for ${expected}`);
-          const signatures = artifacts.filter(path => path.endsWith('.sig'));
-          if (process.env.STABLE !== 'true') {
-            // An edge build must not be installable as an update.
-            assert.equal(signatures.length, 0, `Edge build has updater signatures: ${signatures}`);
-            process.exit(0);
-          }
-          assert.ok(signatures.some(path => statSync(path).size > 0),
-            'No updater signature artifact');
-
-          assert.ok(existsSync('latest.json'), 'tauri-action did not generate latest.json');
-          const latest = JSON.parse(readFileSync('latest.json', 'utf8'));
-          assert.equal(latest.version, expected, 'latest.json version');
-          const prefix = process.env.EXPECTED_UPDATER_PLATFORM ||
-            { Linux: 'linux-', macOS: 'darwin-' }[process.env.RUNNER_OS];
-          assert.ok(Object.entries(latest.platforms || {}).some(([platform, entry]) =>
-            platform.startsWith(prefix) && entry.signature?.trim() && entry.url),
-            `No signed ${process.env.RUNNER_OS} updater in latest.json`);
-
-          // Installed apps accept an update only when it verifies against the public key
-          // they were built with; a TAURI_SIGNING_PRIVATE_KEY from another pair still
-          // writes well-formed signatures.
-          const check = spawnSync(process.execPath, [
-            'frontend/src-tauri/scripts/verify-updater-signature.mjs',
-            'frontend/src-tauri/tauri.conf.json',
-            ...signatures,
-          ], { stdio: 'inherit' });
-          if (check.status !== 0) process.exit(1);
-          NODE
-
-      # A platform that is signed natively gets no cosign bundle, so its
-      # signature must hold before anything is published.
-      - name: Verify the macOS signature and notarization
-        if: runner.os == 'macOS' && needs.validate.outputs.macos_signing == 'notarized'
+      # SoluxHub installs the Mac app from the .app.tar.gz, people from the .dmg.
+      # Without COPYFILE_DISABLE tar adds hidden ._ files, which break the seal.
+      - name: Collect the release files
         shell: bash
         env:
-          ARTIFACT_PATHS: ${{ steps.tauri-build.outputs.artifactPaths }}
+          BUNDLES: ${{ matrix.bundles }}
+          VERSION: ${{ needs.validate.outputs.version }}
         run: |
           set -euo pipefail
-          app=$(jq -er 'map(select(endswith(".app"))) | first' <<< "$ARTIFACT_PATHS")
-          codesign --verify --deep --strict --verbose=2 "$app"
-          xcrun stapler validate "$app"
-          spctl --assess --type execute --verbose=4 "$app"
+          mkdir release
+          case "$RUNNER_OS" in
+            Linux)
+              cp "$BUNDLES"/deb/*.deb "$BUNDLES"/rpm/*.rpm "$BUNDLES"/appimage/*.AppImage release/
+              ;;
+            macOS)
+              cp "$BUNDLES"/dmg/*.dmg release/
+              COPYFILE_DISABLE=1 tar -czf "release/ALP-$VERSION-macos-universal.app.tar.gz" -C "$BUNDLES/macos" ALP.app
+              ;;
+            Windows)
+              cp "$BUNDLES"/nsis/*-setup.exe release/
+              if [[ -d "$BUNDLES/msi" ]]; then
+                cp "$BUNDLES"/msi/*.msi release/
+              fi
+              ;;
+          esac
+          ls -l release
 
       - name: Verify the Authenticode signatures
         if: runner.os == 'Windows' && needs.validate.outputs.windows_signing == 'authenticode'
         shell: pwsh
-        env:
-          ARTIFACT_PATHS: ${{ steps.tauri-build.outputs.artifactPaths }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $installers = @($env:ARTIFACT_PATHS | ConvertFrom-Json | Where-Object { $_ -match '\.(exe|msi)$' })
+          $installers = @(Get-ChildItem -Path release -File | Select-Object -ExpandProperty FullName)
           if ($installers.Count -eq 0) {
-            Write-Output '::error::tauri-action reported no Windows installer'
+            Write-Output '::error::The build left no Windows installer'
             exit 1
           }
           foreach ($file in $installers) {
@@ -705,286 +555,172 @@ jobs:
             Write-Output "${file}: signed by $($signature.SignerCertificate.Subject)"
           }
 
-      - name: Verify native ARM64 release executables
-        if: matrix.platform == 'windows-11-arm'
-        shell: bash
-        run: |
-          node frontend/src-tauri/scripts/verify-arm64-pe.mjs \
-            frontend/src-tauri/target/aarch64-pc-windows-msvc/release/alp-desktop.exe \
-            frontend/src-tauri/binaries/ollama-aarch64-pc-windows-msvc.exe \
-            frontend/src-tauri/binaries/ollama-runtime-aarch64-pc-windows-msvc/lib/ollama/llama-server.exe
+      - name: Upload the release files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-${{ matrix.platform }}
+          path: release/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
 
-  # Keyless Sigstore signatures for every download without a native signature:
-  # Linux always, macOS without APPLE_CERTIFICATE, Windows without
-  # WINDOWS_CERTIFICATE. Each `<asset>.sigstore.json` bundle binds the file to
-  # this workflow and ref; docs/downloads.md shows how to verify one. One Linux
-  # job signs for every platform (cosign has no Windows ARM64 build).
-  cosign-fallback:
-    needs: [validate, build-and-release]
+  # Sigstore signs every published file in every run, also one that Apple or
+  # Microsoft already vouches for: `<file>.sigstore.json` binds it to this
+  # workflow and ref. docs/downloads.md shows how to check one. The job that may
+  # ask for that identity runs no code of the repository.
+  sign:
+    needs: [validate, build]
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 45
     permissions:
-      contents: write # read a draft release and upload the bundles
       id-token: write # Sigstore keyless signing with the workflow's OIDC identity
     steps:
       - name: Install cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
-          cosign-release: v3.1.6
+          cosign-release: v3.1.7
 
-      - name: Sign the downloads that have no native signature
+      - name: Download the release files
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: desktop-*
+          path: release
+          merge-multiple: true
+
+      - name: Complete the file list
+        working-directory: release
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ needs.build-and-release.outputs.tag }}
-          MACOS_SIGNING: ${{ needs.validate.outputs.macos_signing }}
-          WINDOWS_SIGNING: ${{ needs.validate.outputs.windows_signing }}
+          STABLE: ${{ needs.validate.outputs.stable }}
+          VERSION: ${{ needs.validate.outputs.version }}
         run: |
           set -euo pipefail
-          # Each platform's installers must be in the release; the updater
-          # bundles (.app.tar.gz, .msi) are signed when they are there.
-          required=('*.deb' '*.rpm' '*.AppImage')
-          download=()
-          if [[ "$MACOS_SIGNING" == cosign ]]; then
-            required+=('*.dmg')
-            download+=(--pattern '*.app.tar.gz')
+          expected=(
+            "ALP-$VERSION-1.x86_64.rpm"
+            "ALP-$VERSION-macos-universal.app.tar.gz"
+            "ALP_${VERSION}_amd64.AppImage"
+            "ALP_${VERSION}_amd64.deb"
+            "ALP_${VERSION}_arm64-setup.exe"
+            "ALP_${VERSION}_universal.dmg"
+            "ALP_${VERSION}_x64-setup.exe"
+            "ALP_${VERSION}_x64_en-US.msi"
+          )
+          if ! diff <(printf '%s\n' "${expected[@]}" | sort) <(printf '%s\n' * | sort); then
+            echo "::error::The builds must deliver exactly the expected files (< is missing, > is unexpected)"
+            exit 1
           fi
-          if [[ "$WINDOWS_SIGNING" == cosign ]]; then
-            required+=('*-setup.exe')
-            download+=(--pattern '*.msi')
+          # Names without a version, so that links to releases/latest/download
+          # keep working. An edge build is never the latest release.
+          if [[ "$STABLE" == true ]]; then
+            cp "ALP_${VERSION}_universal.dmg" ALP_universal.dmg
+            cp "ALP_${VERSION}_x64-setup.exe" ALP_x64-setup.exe
+            cp "ALP_${VERSION}_arm64-setup.exe" ALP_arm64-setup.exe
+            cp "ALP_${VERSION}_amd64.deb" ALP_amd64.deb
+            cp "ALP-$VERSION-1.x86_64.rpm" ALP_x86_64.rpm
+            cp "ALP_${VERSION}_amd64.AppImage" ALP_amd64.AppImage
           fi
-          for pattern in "${required[@]}"; do
-            download+=(--pattern "$pattern")
-          done
+          sha256sum -- * > "$RUNNER_TEMP/SHA256SUMS"
+          mv "$RUNNER_TEMP/SHA256SUMS" SHA256SUMS
 
-          work="$RUNNER_TEMP/cosign"
-          mkdir -p "$work"
-          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
-            --dir "$work" --clobber "${download[@]}"
-
-          for pattern in "${required[@]}"; do
-            if ! compgen -G "$work/$pattern" > /dev/null; then
-              echo "::error::$RELEASE_TAG has no $pattern asset to sign"
-              exit 1
-            fi
-          done
-
+      - name: Sign every file
+        working-directory: release
+        run: |
+          set -euo pipefail
           identity="$GITHUB_SERVER_URL/$GITHUB_WORKFLOW_REF"
-          issuer=https://token.actions.githubusercontent.com
-          bundles=()
-          for file in "$work"/*; do
-            [[ "$file" == *.sigstore.json ]] && continue
-            cosign sign-blob --yes --bundle "$file.sigstore.json" "$file"
+          files=(*)
+          for file in "${files[@]}"; do
+            # Sigstore's public service is sometimes away for a moment.
+            for pause in 15 30 60 0; do
+              if cosign sign-blob --yes --bundle "$file.sigstore.json" "$file"; then
+                break
+              fi
+              if (( pause == 0 )); then
+                echo "::error::cosign could not sign $file"
+                exit 1
+              fi
+              echo "Signing $file failed; next try in $pause seconds"
+              sleep "$pause"
+            done
             cosign verify-blob --bundle "$file.sigstore.json" \
-              --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" "$file"
-            bundles+=("$file.sigstore.json")
+              --certificate-identity "$identity" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com "$file"
           done
-          gh release upload "$RELEASE_TAG" "${bundles[@]}" --repo "$GITHUB_REPOSITORY" --clobber
-
           {
-            echo "### cosign bundles in \`$RELEASE_TAG\`"
+            echo "### Signed files"
             echo
             echo "Identity: \`$identity\`"
             echo
-            for bundle in "${bundles[@]}"; do
-              echo "- \`$(basename "$bundle")\`"
-            done
+            for file in "${files[@]}"; do echo "- \`$file\`"; done
           } >> "$GITHUB_STEP_SUMMARY"
 
-  # Stable releases only: edge builds carry no update manifest.
-  verify-release:
-    needs: [build-and-release, cosign-fallback]
-    if: startsWith(github.ref, 'refs/tags/desktop-v')
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: write # read the draft release and its assets
-    steps:
-      - name: Verify release updater manifest
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ needs.build-and-release.outputs.tag }}
-          EXPECTED_VERSION: ${{ needs.build-and-release.outputs.tauri_version }}
-        run: |
-          mkdir -p "$RUNNER_TEMP/desktop-release-check"
-          for attempt in 1 2 3 4 5; do
-            if gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
-              --pattern latest.json --dir "$RUNNER_TEMP/desktop-release-check" --clobber; then
-              break
-            fi
-            echo "latest.json unavailable (attempt $attempt); retrying"
-            sleep 3
-          done
-          test -s "$RUNNER_TEMP/desktop-release-check/latest.json"
-          # The REST lookup by tag only finds published releases. gh release
-          # view also resolves a draft by its pending tag.
-          release_id=$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
-            --json databaseId --jq .databaseId)
-          gh api "repos/$GITHUB_REPOSITORY/releases/$release_id/assets?per_page=100" \
-            --paginate --slurp > "$RUNNER_TEMP/desktop-release-check/assets.json"
-          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
-            --pattern '*.sig' --dir "$RUNNER_TEMP/desktop-release-check" --clobber
-          node <<'NODE'
-          const assert = require('node:assert/strict');
-          const { readFileSync } = require('node:fs');
-          const { basename, join } = require('node:path');
-          const checkDir = join(process.env.RUNNER_TEMP, 'desktop-release-check');
-          const latest = JSON.parse(readFileSync(join(checkDir, 'latest.json'), 'utf8'));
-          const assets = JSON.parse(readFileSync(join(checkDir, 'assets.json'), 'utf8')).flat();
-          const assetsByUrl = new Map(assets.map(asset => [asset.url, asset]));
-          const assetsByName = new Map(assets.map(asset => [asset.name, asset]));
-          assert.equal(latest.version, process.env.EXPECTED_VERSION);
-          for (const platform of ['darwin-aarch64', 'darwin-x86_64', 'linux-x86_64', 'windows-x86_64', 'windows-aarch64']) {
-            const entry = latest.platforms?.[platform];
-            assert.ok(entry?.signature?.trim() && entry?.url, `Missing signed updater for ${platform}`);
-            const asset = assetsByUrl.get(entry.url);
-            assert.ok(asset, `Updater URL for ${platform} is not an asset in this release`);
-            const filename = basename(decodeURIComponent(new URL(asset.browser_download_url).pathname));
-            assert.equal(filename, asset.name, `Unexpected updater asset name for ${platform}`);
-            assert.ok(filename.includes(process.env.EXPECTED_VERSION),
-              `Updater asset for ${platform} has an old version: ${filename}`);
-            const signatureName = `${asset.name}.sig`;
-            assert.ok(assetsByName.has(signatureName), `Missing uploaded ${signatureName}`);
-            assert.equal(readFileSync(join(checkDir, signatureName), 'utf8').trim(),
-              entry.signature.trim(), `Signature mismatch for ${platform}`);
-          }
-          NODE
-
-  publish-stable-release:
-    needs: [verify-release]
-    if: startsWith(github.ref, 'refs/tags/desktop-v')
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    permissions:
-      contents: write # upload the download aliases, publish the draft, point its manifest
-    steps:
-      - name: Add stable download aliases
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          STABLE_TAG: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          VERSION="${STABLE_TAG#desktop-v}"
-          DOWNLOAD_DIR="$RUNNER_TEMP/stable-downloads"
-          mkdir -p "$DOWNLOAD_DIR"
-          # A cosign bundle covers the file's digest, not its name, so an
-          # alias carries the bundle of the file it copies.
-          bundles=$(gh release view "$STABLE_TAG" --repo "$GITHUB_REPOSITORY" \
-            --json assets --jq '.assets[].name | select(endswith(".sigstore.json"))')
-          while read -r source alias; do
-            for suffix in '' .sigstore.json; do
-              if [[ -n "$suffix" ]] && ! grep -qxF "$source$suffix" <<< "$bundles"; then
-                continue
-              fi
-              gh release download "$STABLE_TAG" --repo "$GITHUB_REPOSITORY" \
-                --pattern "$source$suffix" --dir "$DOWNLOAD_DIR" --clobber
-              mv "$DOWNLOAD_DIR/$source$suffix" "$DOWNLOAD_DIR/$alias$suffix"
-              gh release upload "$STABLE_TAG" "$DOWNLOAD_DIR/$alias$suffix" \
-                --repo "$GITHUB_REPOSITORY" --clobber
-            done
-          done <<EOF
-          ALP_${VERSION}_universal.dmg ALP_universal.dmg
-          ALP_${VERSION}_x64-setup.exe ALP_x64-setup.exe
-          ALP_${VERSION}_arm64-setup.exe ALP_arm64-setup.exe
-          ALP_${VERSION}_amd64.deb ALP_amd64.deb
-          ALP-${VERSION}-1.x86_64.rpm ALP_x86_64.rpm
-          ALP_${VERSION}_amd64.AppImage ALP_amd64.AppImage
-          EOF
-
-      - name: Publish verified stable release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          STABLE_TAG: ${{ github.ref_name }}
-        run: gh release edit "$STABLE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
-
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Upload the signed release
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          persist-credentials: false
+          name: signed-release
+          path: release/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
 
-      # tauri-action wrote latest.json while the release was a draft, so its links are API
-      # asset addresses. Now that the release is published, each asset has a public download
-      # link under this tag, the only kind refresh-stable-channel offers to installed apps.
-      - name: Point the update manifest at the published downloads
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          STABLE_TAG: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          work="$RUNNER_TEMP/stable-manifest"
-          mkdir -p "$work"
-          gh release download "$STABLE_TAG" --repo "$GITHUB_REPOSITORY" \
-            --pattern latest.json --dir "$work" --clobber
-          release_id=$(gh release view "$STABLE_TAG" --repo "$GITHUB_REPOSITORY" \
-            --json databaseId --jq .databaseId)
-          gh api "repos/$GITHUB_REPOSITORY/releases/$release_id/assets?per_page=100" \
-            --paginate --slurp > "$work/assets.json"
-          node frontend/src-tauri/scripts/point-updater-manifest.mjs \
-            "$work/latest.json" "$work/assets.json" "$GITHUB_REPOSITORY" "$STABLE_TAG"
-          gh release upload "$STABLE_TAG" "$work/latest.json" --repo "$GITHUB_REPOSITORY" --clobber
-
-  # Points the `desktop-latest` channel, the only endpoint installed apps poll,
-  # at the stable release just published. Its `latest.json` is copied verbatim,
-  # so the channel offers only this release's verified, signed assets. The
-  # channel never moves back to an older version, and edge builds never reach
-  # it. To stop offering a bad release, see docs/desktop-auto-update.md.
-  refresh-stable-channel:
-    needs: [publish-stable-release]
-    if: startsWith(github.ref, 'refs/tags/desktop-v')
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    # One channel: two stable releases never repoint it at the same time.
-    concurrency:
-      group: desktop-latest-channel
-      cancel-in-progress: false
+  publish:
+    needs: [validate, sign]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
     permissions:
-      contents: write # create and update the desktop-latest release
+      contents: write # create the release, replace its files and publish it
     steps:
-      - name: Point desktop-latest at this stable release
+      - name: Download the signed release
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signed-release
+          path: release
+
+      # The release stays a draft until every file and its bundle are in it.
+      - name: Publish the stable release
+        if: needs.validate.outputs.stable == 'true'
+        working-directory: release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          STABLE_TAG: ${{ github.ref_name }}
+          TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          version="${STABLE_TAG#desktop-v}"
-          work="$RUNNER_TEMP/desktop-channel"
-          mkdir -p "$work/new" "$work/current"
-          for attempt in 1 2 3 4 5; do
-            if gh release download "$STABLE_TAG" --repo "$GITHUB_REPOSITORY" \
-              --pattern latest.json --dir "$work/new" --clobber; then
-              break
-            fi
-            echo "latest.json not available yet (attempt $attempt); retrying in 15s"
-            sleep 15
+          draft=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null || true)
+          if [[ "$draft" == false ]]; then
+            echo "::error::The release $TAG is already published, and a published release never changes. Raise the version."
+            exit 1
+          fi
+          if [[ -z "$draft" ]]; then
+            repo="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+            printf '%s\n\n' \
+              "Changes: [CHANGELOG.md]($repo/blob/$TAG/CHANGELOG.md). Built from $GITHUB_SHA." \
+              "On the Mac, SoluxHub installs the desktop app and its updates. On Windows and Linux, download each new version here." \
+              "[Which file to download, and how to verify it](https://devsolux.github.io/alp/downloads/)" \
+              > "$RUNNER_TEMP/notes.md"
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
+              --title "ALP ${TAG#v}" --notes-file "$RUNNER_TEMP/notes.md"
+          fi
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber -- *
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease=false --latest
+
+      # One pre-release holds the newest edge build. Its tag stays where it is,
+      # because `git fetch --tags` refuses a tag that moved.
+      - name: Replace the edge build
+        if: needs.validate.outputs.stable != 'true'
+        working-directory: release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          set -euo pipefail
+          notes="Edge build $VERSION of $GITHUB_REF_NAME ($GITHUB_SHA), for trying changes early. It is not a release: SoluxHub never offers it. Stable version: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/latest"
+          if ! gh release view desktop-edge --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release create desktop-edge --repo "$GITHUB_REPOSITORY" --prerelease \
+              --target "$GITHUB_SHA" --title "Desktop (Edge Build)" --notes "$notes"
+          fi
+          release=$(gh release view desktop-edge --repo "$GITHUB_REPOSITORY" --json databaseId --jq .databaseId)
+          assets=$(gh api "repos/$GITHUB_REPOSITORY/releases/$release/assets?per_page=100" --paginate --jq '.[].id')
+          for asset in $assets; do
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$asset"
           done
-          test -s "$work/new/latest.json" || { echo "::error::$STABLE_TAG has no latest.json"; exit 1; }
-
-          new=$(jq -er .version "$work/new/latest.json")
-          if [[ "$new" != "$version" || ! "$new" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::$STABLE_TAG/latest.json announces '$new', expected the stable version $version"
-            exit 1
-          fi
-          if ! jq -e --arg tag "$STABLE_TAG" \
-            '(.platforms | length) > 0 and all(.platforms[]; .url | contains("/releases/download/" + $tag + "/"))' \
-            "$work/new/latest.json" > /dev/null; then
-            echo "::error::$STABLE_TAG/latest.json points at assets outside $STABLE_TAG"
-            exit 1
-          fi
-
-          if gh release view desktop-latest --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            if gh release download desktop-latest --repo "$GITHUB_REPOSITORY" \
-              --pattern latest.json --dir "$work/current" --clobber 2>/dev/null; then
-              current=$(jq -er .version "$work/current/latest.json")
-              highest=$(printf '%s\n%s\n' "$current" "$new" | sort -V | tail -n 1)
-              if [[ "$current" != "$new" && "$highest" == "$current" ]]; then
-                echo "::warning::desktop-latest offers $current, newer than $new. The channel never moves back; installed apps keep $current."
-                exit 0
-              fi
-            fi
-          else
-            # A pre-release, so it never takes the "Latest" badge from a stable release.
-            gh release create desktop-latest --repo "$GITHUB_REPOSITORY" \
-              --prerelease \
-              --title "Desktop Auto-Update Channel" \
-              --notes "The update channel of the desktop app: it mirrors the newest stable \`desktop-v*\` release, and installed apps poll its \`latest.json\`. Download the app from the latest stable release, not here."
-          fi
-          gh release upload desktop-latest "$work/new/latest.json" --repo "$GITHUB_REPOSITORY" --clobber
-          echo "desktop-latest now offers $new ($STABLE_TAG)"
+          gh release edit desktop-edge --repo "$GITHUB_REPOSITORY" --prerelease \
+            --title "Desktop (Edge Build)" --notes "$notes"
+          gh release upload desktop-edge --repo "$GITHUB_REPOSITORY" --clobber -- *

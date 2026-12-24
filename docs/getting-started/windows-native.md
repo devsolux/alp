@@ -8,8 +8,7 @@ avoid a Linux VM; WSL2 remains the smoother experience for most users.
 ## Windows ARM64 desktop
 
 The Tauri/React desktop app is built for Windows 11 on ARM. Each desktop
-release has an `arm64-setup.exe` NSIS installer, and the updater manifest has a
-`windows-aarch64` entry alongside the x64 build.
+release has an `arm64-setup.exe` NSIS installer alongside the x64 build.
 
 This uses the same UI, backend, and Ollama integration as the other desktop
 builds. The desktop executable and bundled Ollama are ARM64. The current

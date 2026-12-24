@@ -31,31 +31,48 @@ After installing it, open the app and follow
 
 The Linux packages are built on Ubuntu 24.04, so they need glibc 2.39 or newer.
 
+### Updates
+
+The app does not look for updates itself.
+
+- **macOS:** SoluxHub installs the app and its updates. It offers stable releases only and
+  checks the Sigstore bundle of each one before it installs it.
+- **Windows and Linux:** download the new version from the
+  [latest release](https://github.com/devsolux/alp/releases/latest) and install it over the old one.
+
+Your settings, chats and models stay. The server the app starts runs from
+[an ALP checkout](user-guide/app.md#which-alp-checkout-the-desktop-app-runs) on your computer. To
+update that one, run `uv run alp self-update` in its folder.
+
+The pre-release [`desktop-edge`](https://github.com/devsolux/alp/releases/tag/desktop-edge) holds
+the newest development build, for trying changes early. Its files carry a version such as
+`1.0.1-45`, and SoluxHub never offers it.
+
 ### Verify a download
 
-Every download is signed. Where the release has the signing secrets, macOS builds are signed
-with a Developer ID and notarized by Apple, and Windows installers carry an Authenticode
-signature; the operating system checks those itself. Every other download (the Linux packages
-always, and macOS or Windows builds made without those secrets) comes with a
-[Sigstore](https://www.sigstore.dev) bundle next to it in the release: `<file>.sigstore.json`.
-
-Check a file against its bundle with [cosign](https://docs.sigstore.dev/cosign/system_config/installation/):
+Every file of a release comes with a [Sigstore](https://www.sigstore.dev) bundle next to it,
+`<file>.sigstore.json`, and so does `SHA256SUMS`, the list of all checksums. Check a file with
+[cosign](https://docs.sigstore.dev/cosign/system_config/installation/):
 
 ```bash
 cosign verify-blob ALP_amd64.deb \
   --bundle ALP_amd64.deb.sigstore.json \
-  --certificate-identity-regexp '^https://github\.com/devsolux/alp/\.github/workflows/desktop\.yml@refs/tags/desktop-v' \
+  --certificate-identity-regexp '^https://github\.com/devsolux/alp/\.github/workflows/desktop\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
 `Verified OK` means the file is the one the `desktop.yml` release workflow built for a stable
-`desktop-v*` tag of `devsolux/alp`. Edge builds are signed from their `v*` tags; match
-`@refs/tags/v` instead to check one.
+`vX.Y.Z` tag of `devsolux/alp`. An edge build fails this check on purpose: its bundle names the
+branch or the `vX.Y.Z.devN` tag it was built from.
+
+Where the release has the signing certificates, the operating system checks the origin as well:
+macOS builds are signed with an Apple Developer ID and notarized, and Windows installers carry an
+Authenticode signature.
 
 ### macOS: "app is damaged" fix
 
 macOS Gatekeeper quarantines apps downloaded from the internet that aren't notarized
-by Apple. A release built without the Apple signing secrets is not notarized. If you see
+by Apple. A release built without an Apple certificate is not notarized. If you see
 **"ALP is damaged and can't be opened"**, verify the download (above), then run this in
 Terminal to clear the quarantine flag:
 

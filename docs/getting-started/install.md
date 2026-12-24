@@ -114,6 +114,11 @@ install or upgrade ALP with `pip install alp`. An install that is neither the in
 checkout nor a uv tool is updated by running the installer again; `alp self-update` prints
 that command.
 
+After some commands, `alp` shows a one-line notice when the repository has a newer **stable**
+release tag (`vX.Y.Z`). It asks GitHub at most once a day and never offers a pre-release.
+`ALP_NO_UPDATE_CHECK=1`, `CI=true` or `[updates] auto_update = false` in `config.toml` turns the
+check off. `alp self-update` does not touch the [desktop app](../downloads.md#updates).
+
 ## Troubleshooting
 
 ### "command not found: alp"

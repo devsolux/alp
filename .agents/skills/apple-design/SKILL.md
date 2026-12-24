@@ -35,7 +35,7 @@ Translate Apple's vocabulary to React, CSS and Tauri, and never water the princi
   - One `main` window: 1280×800, minimum 900×600, native decorations.
   - A tray icon and its menu.
   - A global-shortcut overlay window (`src/overlay.html`).
-  - Notifications, autostart and the updater.
+  - Notifications and autostart.
   - Window and menu code lives in `src/lib.rs`.
 - **Product.** An AI assistant: chat with streaming answers, agents, tool approvals
   (`ApprovalBell`), dashboards and charts, memory and connectors, and first-run setup

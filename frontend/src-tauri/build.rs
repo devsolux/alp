@@ -33,8 +33,6 @@ const APP_COMMANDS: &[&str] = &[
     "toggle_overlay",
     "hide_overlay",
     "get_overlay_conversation",
-    "check_for_update",
-    "install_update",
     "save_text_file",
 ];
 

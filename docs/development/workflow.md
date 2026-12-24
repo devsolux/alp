@@ -192,9 +192,8 @@ these manifests carry it by hand and must agree:
 
 | Tag | Workflows | Result |
 |---|---|---|
-| `v1.0.0` | `docs.yml`, `desktop.yml` | The docs and `install.sh` on GitHub Pages, desktop installers in the `desktop-edge` pre-release |
-| `desktop-v1.0.0` | `desktop.yml` | The stable desktop release. Built as a draft, published once every platform's signed update checks out, then offered to installed apps through the `desktop-latest` channel |
-| `v1.0.1.devN` | the same as `v*` | A dev build: the docs site and `desktop-edge` (`make dev-tag`, `PUSH=1` to push) |
+| `v1.0.0` | `docs.yml`, `desktop.yml` | The docs and `install.sh` on GitHub Pages, and the stable desktop app as the GitHub release `v1.0.0` |
+| `v1.0.1.devN` | the same | A dev build: the docs site, and the desktop app in the `desktop-edge` pre-release (`make dev-tag`, `PUSH=1` to push) |
 
 The docs site deploys only from these tags, so it describes the release. To publish a docs fix
 before the next release, run the workflow on the pushed `main` (the `github-pages` environment
@@ -207,9 +206,16 @@ gh workflow run docs.yml --repo devsolux/alp --ref main
 ALP is not published to PyPI: the `alp` name there belongs to another project. The installer
 clones the repository, so a `v*` tag is the release.
 
-Installed apps update only to stable `desktop-v*` releases. Edge builds are for testers: they
-carry no updater signature and no update manifest, so no installed app can take one as an
-update. See [Desktop auto-update](../desktop-auto-update.md).
+The desktop app looks for no updates itself. SoluxHub installs and updates the Mac app from the
+release of a plain `vX.Y.Z` tag, out of `ALP-<version>-macos-universal.app.tar.gz`. It accepts the
+package only with a Sigstore bundle from that very tag. On Windows and Linux people download the
+next version.
+
+Edge builds are for testers and cannot pass for a release: they sit in a pre-release, carry a
+version such as `1.0.1-45`, get none of the version-less download names, and their Sigstore
+bundles name the dev tag or branch. Running `desktop.yml` by hand always makes an edge build, so
+it refuses a `vX.Y.Z` tag. To repeat a failed release, rerun the run its tag started:
+`gh run rerun <id> --failed`.
 
 ### Cutting a release
 
@@ -217,61 +223,57 @@ update. See [Desktop auto-update](../desktop-auto-update.md).
 2. Check the release secrets: `make github-secrets-check` starts `release-secrets.yml`. See
    [Checking the secrets](#checking-the-secrets).
 3. Work through the [release checklist](release-checklist.md).
-4. `make github-release` tags the pushed `main` as `v1.0.0` and pushes the tag.
-5. `make github-release-desktop` tags it as `desktop-v1.0.0`. The workflow checks that the tag
-   matches `tauri.conf.json`, builds and verifies every platform, publishes the release and
-   points the `desktop-latest` update channel at it. A stable release needs the updater key
-   (`TAURI_SIGNING_PRIVATE_KEY`); see [Desktop signing](#desktop-signing).
+4. `make github-release` tags the pushed `main` as `v1.0.0` and pushes the tag. `desktop.yml`
+   checks that the tag matches every manifest, builds and verifies each platform, signs every
+   file and only then publishes the release. A published release is never changed.
 
-Both release targets refuse unless the worktree is clean and `main` equals `origin/main`, and
-neither moves or replaces an existing tag. The next release raises the version in every manifest
-first; `make versions` confirms they agree.
+The target refuses unless the worktree is clean and `main` equals `origin/main`, and it neither
+moves nor replaces an existing tag. The next release raises the version in every manifest first;
+`make versions` confirms they agree.
 
 ### Desktop signing
 
-`desktop.yml` signs each platform with its own tooling when that platform's secrets are set as
-repository secrets. A platform without them is not left unsigned: the `cosign-fallback` job
-signs its downloads keylessly with [Sigstore cosign](https://docs.sigstore.dev), using the
-workflow's GitHub OIDC identity, and uploads a `<file>.sigstore.json` bundle next to each one.
-Linux has no native signing here, so its packages always get a bundle. The run's summary lists
-the method each platform used.
+The repository secrets decide how `desktop.yml` signs the Mac app. It takes the first line that
+applies, and the run's summary names it:
+
+| Secrets that are set | The Mac app |
+|---|---|
+| Apple ID and certificate | Signed with the Developer ID, notarized by Apple and stapled |
+| Certificate alone | Signed with the Developer ID, not notarized |
+| No certificate | Signed without a name (ad hoc). An Apple ID alone signs nothing, so the run warns that it goes unused |
+
+Whatever the case, the `sign` job signs every published file and `SHA256SUMS` with
+[Sigstore cosign](https://docs.sigstore.dev), using the workflow's GitHub OIDC identity, and puts a
+`<file>.sigstore.json` bundle next to each one.
 
 | Secret | Used for |
 |---|---|
-| `APPLE_CERTIFICATE` | Base64 `.p12` of the Developer ID Application certificate. Without it the app is ad-hoc signed, not notarized, and cosign signs the `.dmg` |
-| `APPLE_CERTIFICATE_PASSWORD` | The `.p12` password |
-| `APPLE_SIGNING_IDENTITY` | The identity in the certificate, `Developer ID Application: Name (TEAMID)` |
-| `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID` | Notarization: the Apple ID, an app-specific password for it, and the team. Required once `APPLE_CERTIFICATE` is set. Apple notarizes only apps signed with a Developer ID certificate, so without `APPLE_CERTIFICATE` these go unused, and the run warns about it |
-| `WINDOWS_CERTIFICATE` | Base64 `.pfx` of an Authenticode code-signing certificate. Without it cosign signs the `.exe` and `.msi` installers |
+| `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID` | Notarization: the Apple ID, an app-specific password for it, and the team. All three or none |
+| `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD` | Base64 `.p12` of the Developer ID Application certificate, and its password. Both or none |
+| `WINDOWS_CERTIFICATE` | Base64 `.pfx` of an Authenticode code-signing certificate for the `.exe` and `.msi` installers |
 | `WINDOWS_CERTIFICATE_PASSWORD` | The `.pfx` password |
-| `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | The updater's minisign key. Required for `desktop-v*` releases; cosign cannot replace it, because installed apps verify updates against the public key built into them |
 
-Before the build, the workflow checks the Apple credentials with a read-only `notarytool`
-call, and it refuses an expired Windows certificate or one without code-signing usage. After
-the build it verifies what it signed: `codesign`, `stapler` and `spctl` on macOS,
+Half a set of Apple secrets stops the run before it builds anything, and so does a wrong Apple
+login (a read-only `notarytool` call). A certificate that does not work fails the build; the app
+never falls back to a signature without a name. After the build the workflow verifies what it
+signed: `codesign`, the team, the hardened runtime, the timestamp, `stapler` and `spctl` on macOS,
 `Get-AuthenticodeSignature` (with a timestamp) on Windows, and `cosign verify-blob` on every
-bundle. On a stable build it also checks every update signature against the public key in
-`tauri.conf.json` (`frontend/src-tauri/scripts/verify-updater-signature.mjs`), so an updater
-key from another key pair fails the build before anything is published.
-[Downloads](../downloads.md#verify-a-download) shows how users check a bundle.
+bundle. [Downloads](../downloads.md#verify-a-download) shows how users check a bundle.
 
 ### Checking the secrets
 
-Repository secrets cannot be read back, and edge builds never use the updater key, so a wrong
-secret would otherwise first show up in a stable release. After changing one, check it:
+Repository secrets cannot be read back. After changing one, check it:
 
 ```bash
 make github-secrets-check
 ```
 
-It starts `release-secrets.yml` on the pushed `main`, which builds and publishes nothing:
+It starts `release-secrets.yml` on the pushed `main`, which builds and publishes nothing. It
+fails on half a set of Apple secrets, and when `APPLE_ID`, `APPLE_PASSWORD` and `APPLE_TEAM_ID`
+cannot log in to Apple's notary service (a read-only `notarytool history` call). It says so when a
+whole set is missing. It cannot tell whether the certificate itself works; only a build shows that.
 
-| Job | Passes when |
-|---|---|
-| Updater signing key | `TAURI_SIGNING_PRIVATE_KEY` and its password sign a sample, and the signature verifies against `plugins.updater.pubkey` |
-| Apple notarization login | `APPLE_ID`, `APPLE_PASSWORD` and `APPLE_TEAM_ID` log in to Apple's notary service with a read-only `notarytool history` call. With none of them set it only reports that; with the Apple ID but no `APPLE_CERTIFICATE` it warns that releases still skip notarization |
-
-Follow it with `gh run watch --repo devsolux/alp`. The Apple job runs the same
+Follow it with `gh run watch --repo devsolux/alp`. It runs the same
 `scripts/ci/apple-notary-preflight.sh` that `desktop.yml` runs before a notarized build, so its
 errors name the cause the same way: a regular password instead of an app-specific one, a team
 the Apple ID does not belong to, or an agreement the account holder has not accepted.

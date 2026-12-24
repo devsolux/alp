@@ -73,7 +73,7 @@ ALP is local-first. It has no usage analytics: nothing about how you use it is s
 |---|---|---|---|
 | Local telemetry: latency, tokens, energy per inference | **Off** | `alp config set telemetry.enabled true` | `~/.alp/telemetry.db`, on this machine only |
 | Cloud models, connectors, channels | **Off** | Configure a key, connector or channel | The service you configured |
-| Update checks (CLI notice, desktop app) | On | `ALP_NO_UPDATE_CHECK=1`; Settings → Updates in the app | GitHub release tags and the desktop update channel, with no identifier |
+| Update check of the command line | On | `ALP_NO_UPDATE_CHECK=1` | GitHub release tags, with no identifier |
 
 Restart `alp serve` (or the app) after you change a setting. The details are in
 [Telemetry & Traces](https://devsolux.github.io/alp/user-guide/telemetry/) and
@@ -254,8 +254,8 @@ make github-verify                                       # remotes and branches;
 of at most 72 characters. It refuses to commit `.env` files and keys, and integrates a rejected
 push with a fast-forward or a merge before it checks and pushes again.
 
-The repository is public: GitHub Pages (the docs and `install.sh`), the release downloads and
-the desktop app's update channel only work in a public one. `make github-bootstrap` refuses when
+The repository is public: GitHub Pages (the docs and `install.sh`) and the release downloads only
+work in a public one. `make github-bootstrap` refuses when
 `devsolux/alp` already exists on GitHub, and `make github-public` makes an existing repository
 public only when it holds nothing but this checkout's history.
 
@@ -271,9 +271,9 @@ make github-release           # tag the pushed main as v1.0.0 and push the tag
 
 ALP ships from GitHub, not PyPI: the installer clones a release, and the `alp` name on PyPI
 belongs to another project. The `v1.0.0` tag starts the release workflows: the docs site with
-`install.sh`, and an edge build of the desktop app. `make github-release-desktop` tags `desktop-v1.0.0`, the stable desktop release;
-installed apps update only to these, never to an edge build. A tag is never moved; a new release
-raises the version in every manifest first.
+`install.sh`, and the stable desktop app, published as the release of that tag. On the Mac,
+SoluxHub installs the app and its updates from there. A tag is never moved; a new release raises
+the version in every manifest first.
 
 ## Repository layout
 

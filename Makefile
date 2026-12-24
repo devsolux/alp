@@ -2,8 +2,8 @@
 # test one thing) are in ./dev.sh; AGENTS.md lists both.
 #
 # Local-first CI: everything a push or a pull request used to start on GitHub runs here.
-# GitHub Actions only builds and publishes releases (v* and desktop-v* tags, or a manual
-# dispatch). The pre-push hook runs `make ci` (.pre-commit-config.yaml).
+# GitHub Actions only builds and publishes releases (v* tags, or a manual dispatch). The
+# pre-push hook runs `make ci` (.pre-commit-config.yaml).
 #
 #   make ci         lint + tests + Rust + frontend + installer bats + docs build
 #   make security   secrets (gitleaks), filesystem vulns (trivy), SAST (bandit, semgrep)
@@ -13,8 +13,7 @@
 #
 #   make github-bootstrap                               new machine or new repository
 #   make github-push GITHUB_COMMIT_MSG='feat: <what>'   check, commit and push main
-#   make github-release                                 tag v<version>: docs, desktop edge
-#   make github-release-desktop                         tag desktop-v<version>: stable desktop
+#   make github-release                                 tag v<version>: docs, desktop app
 #
 # `main` is the only branch, here and on GitHub. These targets never force push, never rewrite
 # history and never skip a hook. Written for the GNU Make 3.81 that ships with macOS (no
@@ -56,8 +55,8 @@ PLATFORM ?=
 GITHUB_ORG  ?= devsolux
 GITHUB_REPO ?= alp
 GITHUB_FULL ?= $(GITHUB_ORG)/$(GITHUB_REPO)
-# Public: GitHub Pages (the docs and install.sh), the release downloads the installers use and
-# the desktop app's update channel are only reachable in a public repository.
+# Public: GitHub Pages (the docs and install.sh) and the release downloads are only reachable in a
+# public repository.
 GITHUB_VISIBILITY ?= public
 # Used by github-remote-ssh, when origin is added by hand instead of by `gh repo create`.
 GIT_REMOTE_SSH ?= git@github.com:$(GITHUB_FULL).git
@@ -93,7 +92,7 @@ GUARD_STAGED_SECRETS = \
         git-check github-check github-auth git-init git-main require-repo require-main \
         require-origin require-clean github-initial-commit github-repo-create github-remote-ssh \
         github-public github-verify github-pull github-push github-bootstrap \
-        github-secrets-check github-release github-release-desktop
+        github-secrets-check github-release
 
 help: ## List targets
 	@grep -hE '^[a-zA-Z0-9_-]+:.*## ' $(MAKEFILE_LIST) | \
@@ -268,7 +267,7 @@ ACT_FLAGS ?= --dryrun
 ACT_IMAGE ?= catthehacker/ubuntu:act-latest
 act: ## Simulate a release workflow with act (dry run unless ACT_FLAGS=)
 	act $(EVENT) -W $(WORKFLOW) --container-architecture linux/amd64 \
-	  -P ubuntu-latest=$(ACT_IMAGE) -P ubuntu-24.04=$(ACT_IMAGE) $(ACT_FLAGS)
+	  -P ubuntu-24.04=$(ACT_IMAGE) $(ACT_FLAGS)
 
 dev-tag: ## Create the next vX.Y.Z.devN tag at HEAD (PUSH=1 pushes it and starts releases)
 	PUSH=$(PUSH) scripts/ci/dev-tag.sh
@@ -509,25 +508,27 @@ github-bootstrap: ## New machine or new repository: init, hooks, first commit, c
 	@$(MAKE) --no-print-directory github-repo-create
 	@$(MAKE) --no-print-directory github-verify
 
-# Repository secrets cannot be read back. release-secrets.yml signs a sample with the updater key
-# and checks it against the app's public key, and logs in to Apple's notary service, so a changed
-# secret is confirmed before a release tag. It builds and publishes nothing.
-github-secrets-check: github-check require-main require-origin ## Check the release secrets on GitHub (updater key, Apple ID) without building
+# Repository secrets cannot be read back. release-secrets.yml looks for half a set of Apple secrets
+# and logs in to Apple's notary service, so a changed secret is confirmed before a release tag. It
+# builds and publishes nothing.
+github-secrets-check: github-check require-main require-origin ## Check the Apple release secrets on GitHub without building
 	@$(STRICT); \
 	git fetch --quiet origin main; \
 	if [ "$$(git rev-parse HEAD)" != "$$(git rev-parse refs/remotes/origin/main)" ]; then \
-		echo "error: main and origin/main differ; the check would run another commit's public key. Run: make github-push"; \
+		echo "error: main and origin/main differ; the check would run another commit. Run: make github-push"; \
 		exit 1; \
 	fi; \
 	gh workflow run release-secrets.yml --repo "$(GITHUB_FULL)" --ref main; \
 	echo "Started the release secrets check. Watch it with: gh run watch --repo $(GITHUB_FULL)"
 
-# Tags the pushed main with <prefix><version>, the version from the manifests (make versions),
-# and pushes the tag. Refuses unless main is clean and equal to origin/main, and never moves or
-# replaces an existing tag. $(call push_release_tag,<prefix>,<label>)
-push_release_tag = \
+# Tags the pushed main with v<version>, the version from the manifests (make versions), and
+# pushes the tag. Refuses unless main is clean and equal to origin/main, and never moves or
+# replaces an existing tag. The tag deploys the docs site (and install.sh) to GitHub Pages and
+# publishes the desktop app as the release of that tag. ALP is not published to PyPI.
+github-release: github-check require-main require-origin require-clean ## Tag the pushed main as v<version>: docs site, stable desktop release
+	@$(STRICT); \
 	VERSION="$$($(PY_TOOL) scripts/ci/check-versions.py --print)"; \
-	TAG="$(1)$$VERSION"; \
+	TAG="v$$VERSION"; \
 	git fetch --quiet --tags origin main 2>/dev/null || { echo "error: origin has no main yet. Run: make github-push"; exit 1; }; \
 	if [ "$$(git rev-parse HEAD)" != "$$(git rev-parse refs/remotes/origin/main)" ]; then \
 		echo "error: main and origin/main differ; the release must be the pushed commit. Run: make github-push"; \
@@ -537,17 +538,6 @@ push_release_tag = \
 		echo "error: $$TAG already exists; a release tag is never moved. Raise the version in every manifest first (make versions)."; \
 		exit 1; \
 	fi; \
-	git tag -a "$$TAG" -m "$(2) $$VERSION"; \
+	git tag -a "$$TAG" -m "ALP $$VERSION"; \
 	git push origin "refs/tags/$$TAG"; \
 	echo "Pushed $$TAG. Follow the release workflows with: gh run list --repo $(GITHUB_FULL) --limit 5"
-
-# v<version>: deploys the docs site (and install.sh) to GitHub Pages and builds the desktop
-# installers into the desktop-edge pre-release. ALP is not published to PyPI.
-github-release: github-check require-main require-origin require-clean ## Tag the pushed main as v<version>: docs site, desktop edge build
-	@$(STRICT); $(call push_release_tag,v,ALP)
-
-# desktop-v<version>: the stable desktop release, the only kind installed apps update to. The
-# workflow builds it as a draft, verifies every platform's signed update, publishes it and points
-# the desktop-latest update channel at it.
-github-release-desktop: github-check require-main require-origin require-clean ## Tag the pushed main as desktop-v<version>: the stable release installed apps update to
-	@$(STRICT); $(call push_release_tag,desktop-v,ALP Desktop)
