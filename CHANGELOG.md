@@ -618,6 +618,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unknown `engine_key` raises `ValueError`.
 - **The Rust audit logger's `query` returns each event's stored type** instead of labelling
   every event `SecretDetected`.
+- **`make semgrep` scans uncommitted and untracked files.** It compared commits only, so
+  the `make security` run of `make github-push`, which comes before the commit, scanned
+  nothing and passed. The scanner also no longer gets the checkout: it resets a clean one
+  to the baseline while it scans.
 
 ### Security
 

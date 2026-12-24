@@ -27,9 +27,11 @@ allowed. The reviewed cargo-deny version is 0.22.3; `make audit` warns when
 the local version differs.
 
 Semgrep runs in a container image pinned by version and digest. In a git
-checkout it rejects findings that are new relative to `origin/main`;
-`SEMGREP_FULL=1 make semgrep` (or a non-git copy) scans everything. Scanner
-and configuration failures are blocking.
+checkout it rejects findings that are new relative to `origin/main`, in
+committed, uncommitted and untracked files alike. It scans a throwaway
+repository that holds what `git add -A` would commit, and it never gets the
+checkout itself. `SEMGREP_FULL=1 make semgrep` (or a non-git copy) scans
+everything. Scanner and configuration failures are blocking.
 
 `advisory-exceptions.json` is a reviewed policy, not an automatically generated
 baseline. Every exception identifies a lockfile, package, exact version, exact

@@ -212,7 +212,7 @@ trivy-image: $(REPORTS) ## trivy image scan of IMAGE (default: the docker-valida
 bandit: ## Bandit: reject HIGH severity + HIGH confidence findings
 	uvx --python 3.13 bandit==$(BANDIT_VERSION) -r src/alp -lll -iii -f screen
 
-semgrep: $(REPORTS) ## Semgrep (pinned image); new findings vs origin/main, or full scan
+semgrep: $(REPORTS) ## Semgrep (pinned image); findings new vs origin/main, committed or not, or full scan
 	scripts/ci/semgrep.sh $(REPORTS)/semgrep.json
 
 # ---------------------------------------------------------------- audit ----

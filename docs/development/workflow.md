@@ -60,7 +60,7 @@ missing.
 | `make docs` | The MkDocs build in strict mode: a warning, a broken link or anchor, or a page missing from the nav fails it. The Pages deploy builds the same way |
 | `make docs-wiki` | Export `docs/`, the README and the changelog for GitHub Wiki. See [publishing the wiki](contributing.md#github-wiki). |
 | `make ci` | All of the above |
-| `make security` | gitleaks over the history, trivy, Bandit, Semgrep |
+| `make security` | gitleaks over the history, trivy, Bandit, and Semgrep on everything new since `origin/main`, committed or not |
 | `make audit` | Advisories for `uv.lock`, both `Cargo.lock` files and `package-lock.json` |
 | `make check` | `make ci`, then `make security` |
 | `make ci-full` | `make ci` plus the desktop crate, Python 3.14, the Docker image and the installer matrix |
