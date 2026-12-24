@@ -7,7 +7,6 @@
 # Usage:
 #   ./download-ollama.sh                  # auto-detect current platform
 #   ./download-ollama.sh aarch64-apple-darwin
-#   ./download-ollama.sh universal-apple-darwin
 #   ./download-ollama.sh x86_64-unknown-linux-gnu
 #   ./download-ollama.sh aarch64-pc-windows-msvc
 #
@@ -166,13 +165,12 @@ if [ -z "$OLLAMA_BIN" ]; then
     exit 1
 fi
 
-# Tauri's universal macOS bundle needs both architectures in a single sidecar.
-if [ "$TARGET" = "universal-apple-darwin" ]; then
-    if ! lipo "$OLLAMA_BIN" -verify_arch arm64 x86_64; then
-        echo "Ollama's darwin archive does not contain a universal arm64+x86_64 binary"
-        exit 1
-    fi
-fi
+# Ollama's darwin binary holds both architectures. The app is built for one, and so is
+# everything inside it.
+case "$TARGET" in
+    aarch64-apple-darwin) lipo "$OLLAMA_BIN" -thin arm64 -output "$OLLAMA_BIN" ;;
+    x86_64-apple-darwin) lipo "$OLLAMA_BIN" -thin x86_64 -output "$OLLAMA_BIN" ;;
+esac
 
 if [ "$TARGET" = "aarch64-pc-windows-msvc" ]; then
     if [ ! -d "$OLLAMA_TMP_DIR/lib/ollama" ]; then

@@ -1,63 +1,107 @@
-name: Deploy Documentation
+name: Documentation
 
-# Deployment-only workflow. The docs build check that used to run on pushes
-# and pull requests now runs locally with `make docs`.
+# Deploys the documentation and install.sh to GitHub Pages.
+#
+# - The release workflow calls this one after it has published a release.
+# - A manual start deploys a version that is already released, for example to go back to it.
+#   The summary of each run names the version that was live before.
 on:
-  push:
-    tags:
-      - "v*"
+  workflow_call:
+    inputs:
+      version:
+        description: Version the site describes, without v
+        type: string
+        required: true
+      mode:
+        description: deploy, or build to publish nothing
+        type: string
+        required: true
   workflow_dispatch:
+    inputs:
+      version:
+        description: Released version to deploy, for example 1.2.3
+        type: string
+        required: true
 
 permissions:
   contents: read
 
-concurrency:
-  group: pages
-  cancel-in-progress: false
+defaults:
+  run:
+    shell: bash
 
 jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    permissions:
-      contents: read
+    env:
+      VERSION: ${{ inputs.version }}
     steps:
+      # Only a manual start has no mode.
+      - name: Check that the version is released
+        if: ${{ !inputs.mode }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ ! "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::'$VERSION' is not a version such as 1.2.3"
+            exit 1
+          fi
+          stable="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/v$VERSION" --jq '(.draft or .prerelease) | not' || true)"
+          if [[ "$stable" != true ]]; then
+            echo "::error::v$VERSION is not a published stable release"
+            exit 1
+          fi
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.mode && github.sha || format('refs/tags/v{0}', inputs.version) }}
           persist-credentials: false
 
-      # uv provides the interpreter (UV_PYTHON), so no separate setup-python.
-      - name: Install uv and Python
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      # A run on the default branch fills the cache; every other run only reads it.
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          python-version: "3.13"
-          # No shared caches in release jobs (cache-poisoning hardening).
-          enable-cache: false
+          version: '0.14.0'
+          python-version: '3.13.17'
+          enable-cache: true
+          save-cache: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
 
-      - name: Install dependencies
+      - name: Install the packages
         run: uv sync --locked --extra docs
 
-      # --strict, as in `make docs`: a broken link, a missing anchor or a page left out of
-      # the nav fails the deploy instead of going live.
-      - name: Build documentation
-        run: uv run --locked mkdocs build --strict
+      # As in `make docs`: a broken link or a page left out of the navigation fails.
+      - name: Build the site
+        run: |
+          uv run --locked mkdocs build --strict
+          echo "$VERSION" > site/version.txt
 
-      - name: Upload artifact
-        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
           path: site/
+          retention-days: 5
 
   deploy:
     needs: build
+    if: inputs.mode != 'build'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    concurrency:
+      group: pages
+      cancel-in-progress: false
     permissions:
       pages: write # deploy the site
-      id-token: write # prove the deployment's origin to GitHub Pages (OIDC)
+      id-token: write # prove the deployment's origin to GitHub Pages
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - name: Deploy to GitHub Pages
-        id: deployment
+      - name: Name the version that is live now
+        env:
+          VERSION: ${{ inputs.version }}
+          SITE: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}
+        run: |
+          before="$(curl --fail --silent --show-error --max-time 20 "$SITE/version.txt" || echo unknown)"
+          echo "Deploying $VERSION. Live before: ${before:0:40}" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

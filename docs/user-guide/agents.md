@@ -676,7 +676,17 @@ See also the [`ContainerRunner`](#containerrunner) reference below, which manage
 1. Builds a JSON payload with the prompt, wrapped agent ID, and model.
 2. Invokes `ContainerRunner.run()`, which starts a container with `--network none` and `--rm`, writes the payload to stdin, and waits for JSON output on stdout.
 3. Mount paths are validated against a configurable allowlist before the container is started.
-4. Parses the sentinel-delimited output and returns an `AgentResult`.
+4. In the container, `alp.sandbox.entrypoint` runs the agent without tools and writes the result to stdout. What the agent prints goes to stderr.
+5. Parses the sentinel-delimited output and returns an `AgentResult`. A request that fails in the container has `error` and `error_type` in its `metadata`.
+
+Build the image once from a checkout:
+
+```bash
+docker build -f deploy/docker/Dockerfile.sandbox -t alp-sandbox:latest .
+```
+
+!!! warning "The model must run inside the container"
+    The container has no network, so it cannot use Ollama or another server on your machine, and the image contains no model. For answers from a model, build your own image on top of this one with an in-process engine such as `gemma_cpp`. Without an engine, the result is an error that says so.
 
 **Constructor parameters:**
 
@@ -688,7 +698,7 @@ See also the [`ContainerRunner`](#containerrunner) reference below, which manage
 | `model`                | `str`             | `""`         | Override model (defaults to wrapped agent's)      |
 | `workspace`            | `str`             | `""`         | Working directory inside the container            |
 | `mounts`               | `list[str]`       | `[]`         | Host paths to bind-mount (read-only)              |
-| `secrets`              | `dict[str, str]`  | `{}`         | Injected into payload (not environment variables) |
+| `secrets`              | `dict[str, str]`  | `{}`         | Sent in the payload, not as `docker run -e`; the agent's process gets them as environment variables |
 | `bus`                  | `EventBus`        | `None`       | Event bus for telemetry                           |
 
 ```python

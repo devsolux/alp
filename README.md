@@ -88,7 +88,7 @@ starter model, in about three minutes on broadband.
 |---|---|
 | macOS, Linux, WSL2 | `curl -fsSL https://devsolux.github.io/alp/install.sh \| bash` |
 | Windows | `irm https://devsolux.github.io/alp/install.ps1 \| iex` |
-| Desktop app | `.dmg`, `.exe`, `.deb`, `.rpm` or `.AppImage` from the [latest release](https://github.com/devsolux/alp/releases/latest) |
+| Desktop app | SoluxHub installs and updates it. Or download the `.dmg`, `.exe` or `.AppImage` from the [latest release](https://github.com/devsolux/alp/releases/latest) |
 
 `alp` starts a chat. The Rust extension and larger models keep downloading in the background;
 `alp doctor` shows their progress. Platform notes and a manual install are in the
@@ -188,8 +188,8 @@ that need no capability. Details, HTTP variants and troubleshooting:
 | [uv](https://docs.astral.sh/uv/) | current | Python 3.13 (default) or 3.14 and the virtualenv |
 | [rustup](https://rustup.rs) | current | Installs Rust 1.100.1, pinned by `rust-toolchain.toml` |
 | Node.js and npm | 24+ and npm 11.21.3 | Web UI and desktop app |
-| Docker | running | Installer tests and Semgrep in `make ci` and `make security` |
-| gitleaks, trivy, actionlint, zizmor | current | The git hooks and `make ci` |
+| gitleaks, ShellCheck, actionlint, zizmor | current | The commit hook and `make lint` |
+| Docker, Trivy, cargo-deny | [versions](docs/development/workflow.md#tools) | The full checks before a release |
 | [gh](https://cli.github.com) | current | The `make github-*` targets |
 
 Use rustup's `cargo`: Homebrew's standalone `cargo` ignores the toolchain pin. `make` and
@@ -217,25 +217,23 @@ cd alp
 | `./dev.sh build` | Rebuild `alp_rust` after a Rust change |
 | `./dev.sh test tests/core/test_config.py -q` | One Python test file (no arguments: the full suite) |
 | `./dev.sh test-rust` / `./dev.sh test-web` | Rust workspace tests / web UI tests |
-| `./dev.sh check` | What a commit needs: lint, format check, workflow policy, versions, staged secrets |
+| `./dev.sh check` | Lint, format check, versions, staged secrets |
 | `./dev.sh docs` | Live documentation preview on port 8001 |
 | `./dev.sh clean` / `./dev.sh clean-all` | Remove build output / also remove everything installed |
 
-### Local CI
+### Checks
 
-GitHub Actions only builds and publishes releases. Every other check runs on your machine:
+GitHub Actions only builds, signs and publishes releases. Every other check runs on your machine:
 
-| Command | What it runs |
+| When | What runs |
 |---|---|
-| `make ci` | Ruff, the Python suite with a 60% coverage gate, Clippy and Rust tests, the web UI tests and build, the installer tests, the docs build |
-| `make security` | gitleaks, trivy, Bandit, Semgrep |
-| `make audit` | Advisories for `uv.lock`, both `Cargo.lock` files and `package-lock.json` |
-| `make check` | `make ci`, then `make security` |
-| `make ci-full` | `make ci` plus the desktop crate, Python 3.14, the Docker image and the installer matrix |
+| While you work | Formatter, linter and tests of the part you changed |
+| Commit | The pre-commit hook: format, lint and a secret scan of the changed files, in seconds |
+| Push | Nothing |
+| Release | `make release-check`: `make ci`, `make security` and `make audit`, once |
 
-The pre-commit hook runs Ruff, a staged-secret scan and the workflow policy. The pre-push hook
-runs `make ci` and trivy, and skips `make ci` when the pushed tree has just passed it. `make ci`
-takes several minutes.
+[Local Workflow](docs/development/workflow.md) lists every command, what it runs and the tools it
+needs.
 
 ### Git and GitHub
 
@@ -245,14 +243,14 @@ branch. The Makefile targets never force-push, never rewrite history and never s
 ```bash
 make github-auth                                         # once per machine
 make github-bootstrap                                    # git init, hooks, first commit, create devsolux/alp (public), push
-make github-push GITHUB_COMMIT_MSG='feat: add X'         # make check, commit everything, push main
+make github-push GITHUB_COMMIT_MSG='feat: add X'         # commit everything, push main
 make github-pull                                         # bring origin/main in (fast-forward, else a merge)
 make github-verify                                       # remotes and branches; fails if a branch besides main exists
 ```
 
 `make github-push` wants a [Conventional Commits](https://www.conventionalcommits.org/) subject
 of at most 72 characters. It refuses to commit `.env` files and keys, and integrates a rejected
-push with a fast-forward or a merge before it checks and pushes again.
+push with a fast-forward or a merge before it pushes again.
 
 The repository is public: GitHub Pages (the docs and `install.sh`) and the release downloads only
 work in a public one. `make github-bootstrap` refuses when
@@ -261,19 +259,15 @@ public only when it holds nothing but this checkout's history.
 
 ### Releases
 
-The version is **1.0.0**. It comes from git tags (hatch-vcs). The Rust workspace, the desktop
-crate, `frontend/package.json` and `tauri.conf.json` carry the same number, and `make versions`
-(part of `make lint`) fails when they drift apart.
+A pushed tag `vX.Y.Z` publishes the desktop app for macOS, Linux and Windows, and then the
+documentation with `install.sh`. SoluxHub installs the app and its updates from that release; the
+app itself has no updater. A manual start of the release workflow is a dry run that publishes
+nothing. A tag is never moved, and a published release never changes.
 
-```bash
-make github-release           # tag the pushed main as v1.0.0 and push the tag
-```
+[Releases](docs/development/release.md) describes each step, the signatures and the files.
 
-ALP ships from GitHub, not PyPI: the installer clones a release, and the `alp` name on PyPI
-belongs to another project. The `v1.0.0` tag starts the release workflows: the docs site with
-`install.sh`, and the stable desktop app, published as the release of that tag. On the Mac,
-SoluxHub installs the app and its updates from there. A tag is never moved; a new release raises
-the version in every manifest first.
+ALP ships from GitHub, not PyPI: the installer clones the repository, and the `alp` name on PyPI
+belongs to another project.
 
 ## Repository layout
 
@@ -286,7 +280,7 @@ the version in every manifest first.
 | `tests/` | The pytest suite, mirroring `src/alp/` |
 | `docs/`, `mkdocs.yml` | The documentation site |
 | `configs/`, `deploy/` | Presets, Docker, systemd, launchd and Windows service files |
-| `scripts/` | Installers and the scripts behind the local CI |
+| `scripts/` | Installers, the scripts behind the checks (`ci/`) and those of a release (`release/`) |
 
 `AGENTS.md` holds the engineering rules for people and AI coding agents. `CLAUDE.md` adds what is
 specific to Claude Code.
@@ -294,7 +288,7 @@ specific to Claude Code.
 ## Contributing
 
 Read [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md). In short: open an issue for
-anything beyond a small fix, add tests, run `make ci` and `make security`, and record
+anything beyond a small fix, add tests, run the tests of the part you changed, and record
 user-visible changes in [CHANGELOG.md](CHANGELOG.md).
 
 Report security problems privately through

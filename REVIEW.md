@@ -28,7 +28,7 @@ Check for: hardcoded API keys or secrets, missing input validation at system bou
 
 ## Do NOT Comment On
 
-- Formatting or style — Ruff handles this automatically in CI
+- Formatting or style — the pre-commit hook handles this
 - Code in unchanged files outside the PR diff
 - Subjective naming preferences
 - Adding docstrings or comments to code the PR did not modify

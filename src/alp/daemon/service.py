@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+
+# nosemgrep: use-defused-xml -- escapes text, parses no XML
 from xml.sax.saxutils import escape
 
 LAUNCHD_LABEL = "com.devsolux.alp.gateway"

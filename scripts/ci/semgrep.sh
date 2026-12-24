@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Semgrep SAST in the pinned scanner image (multi-arch; native on arm64).
-# In a git checkout only findings new relative to origin/main fail, in committed and
-# uncommitted work alike; SEMGREP_FULL=1, or no git checkout, scans everything.
+# Scans everything, uncommitted work included. SEMGREP_BASELINE=<commit> reports only what is
+# new since that commit, for a quick look while you work.
 #   semgrep.sh <json-report-path>
 set -euo pipefail
 # shellcheck source=scripts/ci/lib.sh
@@ -32,17 +32,16 @@ if ! in_git; then
     "$IMAGE" semgrep scan "${args[@]}" "${TARGETS[@]}"
 fi
 
-baseline="${SEMGREP_BASELINE:-}"
-if [[ -z "${SEMGREP_FULL:-}" && -z "$baseline" ]] \
-   && git rev-parse -q --verify origin/main >/dev/null; then
-  baseline=$(git merge-base HEAD origin/main)
+baseline=""
+if [[ -n "${SEMGREP_BASELINE:-}" ]]; then
+  baseline="$(git rev-parse --verify "$SEMGREP_BASELINE^{commit}")"
 fi
 
 # Semgrep reads the changed files from the index, so it sees neither unstaged edits nor
 # untracked files, and it resets a clean checkout to the baseline while it scans. It
 # therefore never gets the checkout. It gets a throwaway repository instead: one commit
-# with the scanned paths as `git add -A` would commit them, on top of one with the
-# baseline's. The repository borrows the checkout's objects and travels as a git bundle.
+# with the scanned paths as `git add -A` would commit them, if there is a baseline on top of
+# one with the baseline's. The repository borrows the checkout's objects and travels as a git bundle.
 work="$(mktemp -d "${TMPDIR:-/tmp}/alp-semgrep.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 scan=(git --git-dir="$work/scan.git")
@@ -66,7 +65,7 @@ snapshot() {
   "${scan[@]}" commit-tree "$tree" ${3:+-p $3} -m "$2"
 }
 
-current="$(scripts/ci/tree-mark.sh tree)"
+current="$(worktree_hash)"
 if [[ -n "$baseline" ]]; then
   echo "semgrep: reporting findings new since $baseline, uncommitted changes included"
   base="$(snapshot "$baseline" "baseline $baseline")"

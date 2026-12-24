@@ -6,7 +6,6 @@ import {
   Terminal,
   Globe,
   Monitor,
-  Apple,
   ChevronDown,
   ChevronRight,
   Copy,
@@ -23,49 +22,8 @@ import { AboutHero } from '@/components/AboutHero';
 import { KeyboardShortcutList } from '@/components/KeyboardShortcutList';
 import { useActiveModels } from '@/hooks/useActiveModels';
 
-const GITHUB_BASE =
-  'https://github.com/devsolux/alp/releases/latest/download';
-
-interface Platform {
-  id: string;
-  /** The English source of the platform's name, translated where it is shown. */
-  label: string;
-  file: string;
-  icon: typeof Apple;
-}
-
-const PLATFORMS: Platform[] = [
-  {
-    id: 'mac-arm',
-    label: 'macOS (Apple Silicon)',
-    file: 'ALP_universal.dmg',
-    icon: Apple,
-  },
-  {
-    id: 'mac-intel',
-    label: 'macOS (Intel)',
-    file: 'ALP_universal.dmg',
-    icon: Apple,
-  },
-  {
-    id: 'windows',
-    label: 'Windows (64-bit)',
-    file: 'ALP_x64-setup.exe',
-    icon: Monitor,
-  },
-  {
-    id: 'linux-deb',
-    label: 'Linux (DEB)',
-    file: 'ALP_amd64.deb',
-    icon: Terminal,
-  },
-  {
-    id: 'linux-rpm',
-    label: 'Linux (RPM)',
-    file: 'ALP_x86_64.rpm',
-    icon: Terminal,
-  },
-];
+/** The names of the files contain the version, so the link goes to the page that lists them. */
+const RELEASE_PAGE = 'https://github.com/devsolux/alp/releases/latest';
 
 type DeployContext = 'hosted' | 'desktop' | 'selfhosted';
 
@@ -78,28 +36,12 @@ function detectContext(): DeployContext {
   return 'hosted';
 }
 
-function detectPlatform(): string {
-  const ua = navigator.userAgent.toLowerCase();
-  const platform = navigator.platform?.toLowerCase() || '';
-
-  if (platform.includes('mac') || ua.includes('macintosh')) {
-    try {
-      const canvas = document.createElement('canvas');
-      const gl = canvas.getContext('webgl');
-      if (gl) {
-        const ext = gl.getExtension('WEBGL_debug_renderer_info');
-        if (ext) {
-          const renderer = gl.getParameter(ext.UNMASKED_RENDERER_WEBGL);
-          if (renderer && /apple m/i.test(renderer)) return 'mac-arm';
-        }
-      }
-    } catch {}
-    return 'mac-arm';
-  }
-  if (platform.includes('win') || ua.includes('windows')) return 'windows';
-  if (ua.includes('ubuntu') || ua.includes('debian')) return 'linux-deb';
-  if (ua.includes('linux')) return 'linux-deb';
-  return 'mac-arm';
+/** The visitor's system. Its name is the same in every language. */
+function detectSystem(): 'macOS' | 'Windows' | 'Linux' {
+  const system = `${navigator.platform ?? ''} ${navigator.userAgent}`.toLowerCase();
+  if (system.includes('win')) return 'Windows';
+  if (system.includes('linux')) return 'Linux';
+  return 'macOS';
 }
 
 /** The primary call to action on this page. */
@@ -279,9 +221,7 @@ function DesktopView() {
 // ---------------------------------------------------------------------------
 function SelfHostedView() {
   const t = useTranslation();
-  const detectedId = useMemo(() => detectPlatform(), []);
-  const primary = PLATFORMS.find((p) => p.id === detectedId) || PLATFORMS[0];
-  const others = PLATFORMS.filter((p) => p.id !== primary.id);
+  const system = useMemo(detectSystem, []);
 
   return (
     <>
@@ -296,23 +236,10 @@ function SelfHostedView() {
           </div>
           <p className="mb-6 text-xs text-fg-2">{t('One-click install. Bundles Ollama and the server — no setup required.')}</p>
 
-          <a href={`${GITHUB_BASE}/${primary.file}`} className={PRIMARY_ACTION_CLASS}>
+          <a href={RELEASE_PAGE} className={PRIMARY_ACTION_CLASS}>
             <Download size={18} aria-hidden="true" />
-            {t('Download for {1}', { 1: t(primary.label) })}
+            {t('Download for {1}', { 1: system })}
           </a>
-
-          <div className="mt-4 flex flex-wrap items-center justify-center gap-x-4 gap-y-1">
-            <span className="text-xs text-fg-2">{t('Or')}</span>
-            {others.map((p) => (
-              <a
-                key={p.id}
-                href={`${GITHUB_BASE}/${p.file}`}
-                className="text-xs text-fg-2 underline underline-offset-2 transition-colors hover:text-tint motion-reduce:transition-none"
-              >
-                {t(p.label)}
-              </a>
-            ))}
-          </div>
         </div>
       </section>
 

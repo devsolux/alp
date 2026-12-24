@@ -33,9 +33,9 @@ How you work:
    - the TypeScript wrapper with a vitest test
    - docs or CHANGELOG entries for user-visible changes
 4. **Verify:**
-   - `make desktop-check`
-   - `cd frontend/src-tauri && cargo clippy --all-targets -- -D warnings`
-   - `make frontend` when you changed the web UI
+   - `make desktop-check` (Clippy and the tests of the crate)
+   - `npx vitest run <file>` and `npx tsc --noEmit` in `frontend/` when you changed the web UI
+   - `make release-test` when you changed the bundle configuration or `scripts/release/`
 
    Say plainly what you could not verify: signed builds, notarization, Windows and Linux
    behaviour.

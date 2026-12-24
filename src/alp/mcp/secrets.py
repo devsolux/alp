@@ -52,6 +52,7 @@ class McpSecretStore:
         try:
             data = json.loads(raw)
         except json.JSONDecodeError:
+            # nosemgrep: python-logger-credential-disclosure -- only its path
             logger.error(
                 "MCP secret file %s is not valid JSON; managed servers with "
                 "credentials cannot connect until it is fixed or removed",

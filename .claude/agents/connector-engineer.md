@@ -69,9 +69,8 @@ How you work:
    cd frontend && npx vitest run src/pages/ConnectorsPage.i18n.test.tsx src/lib/i18n.test.tsx
    ```
 
-   Then run `make lint test`, plus `make frontend` if `frontend/` changed and `make docs` if
-   `docs/` changed. Skip these gates when the brief also asks you to push: the push runs
-   `make ci`. Live (`cloud`, `live`) checks need real credentials. Run them only when the
+   Then run Ruff on the changed files, and `make docs` if `docs/` changed. Do not run the full
+   checks (`make ci` and the others in `AGENTS.md`). Live (`cloud`, `live`) checks need real credentials. Run them only when the
    brief provides them, and never commit credentials.
 
 Hard limits:

@@ -15,81 +15,65 @@ The desktop app runs the ALP chat UI in a native window and can start the local 
 After installing it, open the app and follow
 [first-run setup](user-guide/app.md#first-run-setup-in-the-desktop-app) to choose a model source.
 
-### Download
+### Install and update
 
-| Platform | Download | Notes |
-|----------|----------|-------|
-| macOS (Universal) | [:material-download: **ALP.dmg**](https://github.com/devsolux/alp/releases/latest/download/alp_universal.dmg) | Apple Silicon + Intel |
-| Windows (x64) | [:material-download: **ALP-setup.exe**](https://github.com/devsolux/alp/releases/latest/download/alp_x64-setup.exe) | Windows 10+ |
-| Windows (ARM64) | [:material-download: **ALP-arm64-setup.exe**](https://github.com/devsolux/alp/releases/latest/download/alp_arm64-setup.exe) | Windows 11 on ARM |
-| Linux (DEB) | [:material-download: **ALP.deb**](https://github.com/devsolux/alp/releases/latest/download/alp_amd64.deb) | Ubuntu 24.04+, Debian 13+ |
-| Linux (RPM) | [:material-download: **ALP.rpm**](https://github.com/devsolux/alp/releases/latest/download/alp_x86_64.rpm) | Fedora 40+, RHEL 10+ |
-| Linux (AppImage) | [:material-download: **ALP.AppImage**](https://github.com/devsolux/alp/releases/latest/download/alp_amd64.AppImage) | Any distro with glibc 2.39+ |
+**SoluxHub** installs ALP on macOS, Linux and Windows and keeps it up to date. It offers stable
+releases only and checks the Sigstore bundle of each one before it installs it.
 
-!!! tip "All releases"
-    Browse all versions on the [GitHub Releases](https://github.com/devsolux/alp/releases) page.
+Without SoluxHub, download the file for your system from the
+[latest release](https://github.com/devsolux/alp/releases/latest). To update, download the new
+version and install it over the old one. The app itself does not look for updates.
 
-The Linux packages are built on Ubuntu 24.04, so they need glibc 2.39 or newer.
+| System | File |
+|----------|-------|
+| macOS, Apple Silicon | `ALP-<version>-macos-aarch64.dmg` |
+| macOS, Intel | `ALP-<version>-macos-x86_64.dmg` |
+| Windows 10 and newer, x64 | `ALP-<version>-windows-x64.exe` |
+| Windows 11 on Arm | `ALP-<version>-windows-arm64.exe` |
+| Linux, x86_64 | `ALP-<version>-linux-x86_64.AppImage` |
+| Linux, aarch64 | `ALP-<version>-linux-aarch64.AppImage` |
 
-### Updates
+- **macOS:** the app opens on macOS 10.15 and newer. The Ollama inside it needs macOS 14; on an
+  older system choose another model source. The `.app.tar.gz` files are for SoluxHub.
+- **Windows:** the installer needs no administrator rights and installs for your user account. If
+  you installed version 1.0.0 with the `.msi` file or for all users, uninstall it first.
+- **Linux:** the AppImage needs **glibc 2.39 or newer**: Ubuntu 24.04, Debian 13, Fedora 40,
+  RHEL 10 and everything after them. It contains its other libraries and needs no `libfuse2`.
+  Make it executable, then start it:
 
-The app does not look for updates itself.
-
-- **macOS:** SoluxHub installs the app and its updates. It offers stable releases only and
-  checks the Sigstore bundle of each one before it installs it.
-- **Windows and Linux:** download the new version from the
-  [latest release](https://github.com/devsolux/alp/releases/latest) and install it over the old one.
+    ```bash
+    chmod +x ALP-*-linux-*.AppImage
+    ```
 
 Your settings, chats and models stay. The server the app starts runs from
 [an ALP checkout](user-guide/app.md#which-alp-checkout-the-desktop-app-runs) on your computer. To
 update that one, run `uv run alp self-update` in its folder.
 
-The pre-release [`desktop-edge`](https://github.com/devsolux/alp/releases/tag/desktop-edge) holds
-the newest development build, for trying changes early. Its files carry a version such as
-`1.0.1-45`, and SoluxHub never offers it.
-
 ### Verify a download
 
 Every file of a release comes with a [Sigstore](https://www.sigstore.dev) bundle next to it,
 `<file>.sigstore.json`, and so does `SHA256SUMS`, the list of all checksums. Check a file with
-[cosign](https://docs.sigstore.dev/cosign/system_config/installation/):
+[cosign](https://docs.sigstore.dev/cosign/system_config/installation/), here for version 1.2.3:
 
 ```bash
-cosign verify-blob ALP_amd64.deb \
-  --bundle ALP_amd64.deb.sigstore.json \
-  --certificate-identity-regexp '^https://github\.com/devsolux/alp/\.github/workflows/desktop\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$' \
+cosign verify-blob ALP-1.2.3-linux-x86_64.AppImage \
+  --bundle ALP-1.2.3-linux-x86_64.AppImage.sigstore.json \
+  --certificate-identity https://github.com/devsolux/alp/.github/workflows/release.yml@refs/tags/v1.2.3 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
-`Verified OK` means the file is the one the `desktop.yml` release workflow built for a stable
-`vX.Y.Z` tag of `devsolux/alp`. An edge build fails this check on purpose: its bundle names the
-branch or the `vX.Y.Z.devN` tag it was built from.
+`Verified OK` means that the release workflow of `devsolux/alp` made the file in its run for
+exactly this tag. The notes of each release contain the command for its version, and say how the
+Mac and Windows files are signed in addition.
 
-Where the release has the signing certificates, the operating system checks the origin as well:
-macOS builds are signed with an Apple Developer ID and notarized, and Windows installers carry an
-Authenticode signature.
+### Open a downloaded copy for the first time
 
-### macOS: "app is damaged" fix
+This concerns releases whose notes say that Apple did not notarize the app, or that the Windows
+files have no Authenticode signature. Verify the download first.
 
-macOS Gatekeeper quarantines apps downloaded from the internet that aren't notarized
-by Apple. A release built without an Apple certificate is not notarized. If you see
-**"ALP is damaged and can't be opened"**, verify the download (above), then run this in
-Terminal to clear the quarantine flag:
-
-```bash
-xattr -cr /Applications/alp.app
-```
-
-Then open the app normally. If you installed from the DMG but haven't moved it to
-`/Applications` yet, point the command at wherever the `.app` bundle is:
-
-```bash
-xattr -cr ~/Downloads/alp.app
-```
-
-!!! note
-    This is standard for open-source macOS apps distributed outside the App Store.
-    The command removes the quarantine extended attribute — it does not modify the app.
+- **macOS** says that it could not check the app. Open it once, then choose **Open Anyway** in
+  System Settings > Privacy & Security.
+- **Windows** may say that it protected your PC. Choose **More info**, then **Run anyway**.
 
 ### What's included
 
@@ -111,7 +95,8 @@ npm install
 npm run tauri build
 ```
 
-The built installer will be in `frontend/src-tauri/target/release/bundle/`.
+The result is in `frontend/src-tauri/target/release/bundle/`: the app on macOS, the installer on
+Windows, the AppImage on Linux. It contains no Ollama; the app then uses the one on your computer.
 
 ---
 

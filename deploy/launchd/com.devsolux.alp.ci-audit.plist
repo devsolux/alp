@@ -3,8 +3,8 @@
 <plist version="1.0">
 <dict>
     <!-- Template: `make launchd-install` fills in __REPO__ and __HOME__ and
-         loads it into ~/Library/LaunchAgents. Replaces GitHub Actions cron
-         jobs and Dependabot: runs `make audit security clone-stats` weekly. -->
+         loads it into ~/Library/LaunchAgents. Runs `make audit clone-stats`
+         weekly and shows a notification when it finds a problem. -->
     <key>Label</key>
     <string>com.devsolux.alp.ci-audit</string>
     <key>ProgramArguments</key>

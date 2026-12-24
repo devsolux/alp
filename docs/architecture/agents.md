@@ -422,7 +422,8 @@ graph LR
 
 - Validates mount paths against a `MountAllowlist` before container start (raises `ValueError` for blocked or out-of-root paths)
 - Constructs `docker run --rm --network none -i <image>` with validated read-only bind mounts
-- Sends a JSON payload to container stdin (prompt, agent ID, model, and optional secrets)
+- Sends a JSON payload to container stdin (prompt, agent ID, model, and optional secrets and workspace)
+- In the container, `sandbox/entrypoint.py` runs that agent with an engine it finds inside the container and writes the result to stdout; the agent's own output goes to stderr
 - Reads stdout and parses sentinel-delimited JSON output
 - On timeout, force-kills the container via `docker rm -f`
 - `cleanup_orphans()` removes any stale containers labelled `alp-sandbox=true`

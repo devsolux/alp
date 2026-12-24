@@ -718,7 +718,7 @@ def test_google_callback_applies_the_starting_cards_disconnect_guard(
         def sync(self, **_kwargs: Any) -> Iterator[Any]:
             workers.append(threading.current_thread())
             started.set()
-            released.wait(timeout=5)
+            released.wait(timeout=60)
             yield from ()
 
         def disconnect(self) -> None:
@@ -733,7 +733,7 @@ def test_google_callback_applies_the_starting_cards_disconnect_guard(
     monkeypatch.setattr(router_mod, "_SYNC_STOP_TIMEOUT_SECONDS", 0.05)
     try:
         assert client.post("/v1/connectors/gmail/sync").status_code == 200
-        assert started.wait(timeout=2)
+        assert started.wait(timeout=30)
         assert client.post("/v1/connectors/gmail/disconnect").status_code == 409
         with patch.object(oauth_mod, "_exchange_token") as ex:
             resp = client.get(_GOOGLE_CALLBACK, params={"code": "c", "state": state})

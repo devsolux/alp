@@ -9,9 +9,9 @@ afterEach(() => {
 });
 
 describe('Get Started on a self-hosted server', () => {
-  function render() {
+  function render(platform = 'Linux x86_64') {
     vi.stubGlobal('window', { location: { hostname: 'localhost' } });
-    vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 (X11; Linux x86_64)', platform: 'Linux x86_64' });
+    vi.stubGlobal('navigator', { userAgent: `Mozilla/5.0 (${platform})`, platform });
     return renderToStaticMarkup(<GetStartedPage />);
   }
 
@@ -29,13 +29,17 @@ describe('Get Started on a self-hosted server', () => {
     expect(html).toContain('https://github.com/devsolux/alp/blob/main/CHANGELOG.md');
   });
 
-  it('offers the detected platform first and links the others by name', () => {
-    const html = render();
+  it.each([
+    ['Linux x86_64', 'Linux'],
+    ['MacIntel', 'macOS'],
+    ['Win32', 'Windows'],
+  ])('links %s to the release page, because the file names contain the version', (platform, system) => {
+    const html = render(platform);
 
-    expect(html).toContain('Download for Linux (DEB)');
-    for (const label of ['macOS (Apple Silicon)', 'macOS (Intel)', 'Windows (64-bit)', 'Linux (RPM)']) {
-      expect(html).toMatch(new RegExp(`<a href="[^"]+"[^>]*>${label.replace(/[()]/g, '\\$&')}</a>`));
-    }
+    expect(html).toMatch(
+      new RegExp(`<a href="https://github.com/devsolux/alp/releases/latest"[^>]*>.*?Download for ${system}</a>`),
+    );
+    expect(html).not.toContain('latest/download');
   });
 });
 

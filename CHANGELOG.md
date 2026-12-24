@@ -27,16 +27,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **Breaking: a `vX.Y.Z` tag publishes the stable desktop app**, as the release of that tag.
-  `desktop-v*` tags start nothing any more, and `make github-release` replaces
-  `make github-release-desktop`. `vX.Y.Z.devN` tags and manual runs still build the pre-release
-  `desktop-edge`. **Upgrade:** in a script that verifies downloads with cosign, expect
-  `@refs/tags/vX.Y.Z` instead of `@refs/tags/desktop-vX.Y.Z`.
-- **Every desktop download has a Sigstore bundle**, also one that Apple or Microsoft signed, and
-  so has the new `SHA256SUMS`. The Mac app for SoluxHub is
-  `ALP-<version>-macos-universal.app.tar.gz`; `ALP_<version>_universal.app.tar.gz` is gone.
-- **The Apple certificate signs the Mac app without an Apple ID, too**: with the Developer ID, but
-  not notarized. Half a set of Apple secrets stops a release before it builds.
+- **Breaking: the desktop app has new files.** Each system and processor has its own native build,
+  named `ALP-<version>-<system>-<processor>`: `.dmg` and `.app.tar.gz` for macOS, `.exe` for
+  Windows, `.AppImage` for Linux, now also for aarch64. The universal Mac app, the `.msi`, `.deb`
+  and `.rpm` packages and the downloads without a version in their name are gone. **Upgrade:** take
+  the file for your system from the
+  [latest release](https://github.com/devsolux/alp/releases/latest). Remove a `.deb` or `.rpm`
+  package with your package manager first, and uninstall the Windows app first if it was installed
+  with the `.msi` or for all users.
+- **Breaking: SoluxHub installs and updates the desktop app on macOS, Linux and Windows.** The app
+  has no updater of its own. Without SoluxHub, download the new version and install it over the
+  old one.
+- **Breaking: a `vX.Y.Z` tag publishes everything in one release**, or nothing. `desktop-v*` tags
+  start nothing any more, and there are no more pre-releases such as `desktop-edge`. **Upgrade:** in
+  a script that verifies downloads with cosign, expect the identity
+  `https://github.com/devsolux/alp/.github/workflows/release.yml@refs/tags/vX.Y.Z`.
+- **Every file of a release has a Sigstore bundle**, also one that Apple or Microsoft signed, and
+  so has the new `SHA256SUMS`.
+- **The Windows installer needs no administrator rights.** It installs for your user account, into
+  `%LOCALAPPDATA%\ALP`.
+- **The AppImage needs no `libfuse2`** and contains the libraries it used to expect from the
+  system. It still needs glibc 2.39 or newer.
+- **Breaking for contributors: checks no longer run for a push.** The pre-commit hook formats, lints
+  and looks for secrets in seconds; the full set runs once, with `make release-check`, before a
+  release. `make ci` now includes the desktop crate, Python 3.14, the installer matrix and all
+  container images. `make check`, `make ci-full`, `make dev-tag`, `make docker-validate`,
+  `make github-secrets-check`, `make github-release` and `./dev.sh all` are gone. **Upgrade:** remove
+  the old hook with `uv run --extra dev pre-commit uninstall --hook-type pre-push`. See
+  [Local Workflow](docs/development/workflow.md) and [Releases](docs/development/release.md).
 - **New setups with an Anthropic or OpenRouter key start with Claude Sonnet 5.6** instead of
   5.5, at the same price. Configurations that name a model keep it.
 - **A prompt blocked by `[security] mode = "block"` answers 400** with the reason, also for
@@ -267,6 +285,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The sandbox image answers requests.** Its entry point named a module that did not exist, so
+  every `SandboxedAgent` run ended with an error. The container still has no network: a model answers
+  only when the image has an engine that runs inside it. Without one, the result says so.
+  **Upgrade:** rebuild `alp-sandbox`. See
+  [SandboxedAgent](docs/user-guide/agents.md#sandboxedagent).
 - **The `toolorchestra` and `minions` agents can search the web with Claude 5.5 and later.**
   They forced a tool call, which these models refuse.
 - **`WS /v1/chat/stream` works with real engines.** Every message failed before. A JSON
@@ -570,6 +593,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stays deleted until you continue it in the panel. **New conversation** also stops the
   answer that is still running, a failed answer is shown but not saved, and the panel finds
   its models when it opens before the server is ready.
+- **Dictation can use the microphone in the Mac app.** The app did not declare it, so the
+  microphone button only said "Microphone not supported in this browser". macOS now asks before
+  the first recording.
+- **Recordings keep their real format.** The Mac app and Safari record MP4 and Firefox records
+  Ogg, but every recording was sent to the speech engine as WebM.
 - **Opening ALP again shows a minimized or hidden window** of the running desktop app.
 - **A click next to a skill or MCP server dialog no longer discards what you typed.**
 - **A setting changed just before you leave its page is saved,** two quick clicks on the
@@ -586,9 +614,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   now refuses a link to one, too.
 - **Three docstrings render their return value** in the API reference instead of a parameter
   named `Returns`.
-- **Edge desktop builds no longer race to create `desktop-edge`.** One job now publishes the
-  files of all platforms; the Windows x64 build of v1.0.0 lost that race with "Published
-  releases must have a valid tag".
+- **Quitting the Windows app also ends what its server started.** Only the first process ended, so
+  the Python server stayed, kept its port and blocked an update of its files.
+- **The Python server starts from the Linux AppImage.** It inherited a `PYTHONHOME` that points
+  into the AppImage, and Python ended because it found no standard library there.
+- **The desktop window belongs to its menu entry on Linux.** It reports the application ID
+  `com.devsolux.alp`, on Wayland and on X11. The program inside the AppImage has this name.
+- **The AppImage starts on a system without a MIME database or `libGLESv2`.** GTK could not
+  recognise its own icons there, WebKit missed the library, and the app ended. The AppImage now
+  contains both for this case.
 - **Webhook chat under `alp serve` reaches the channel agent.** The bridge had no agent, so
   every text got "Sorry, I couldn't process that right now." It now goes through the same
   handler as `wire_channel`, with one session per sender. The BlueBubbles and WhatsApp
@@ -629,13 +663,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unknown `engine_key` raises `ValueError`.
 - **The Rust audit logger's `query` returns each event's stored type** instead of labelling
   every event `SecretDetected`.
-- **`make semgrep` scans uncommitted and untracked files.** It compared commits only, so
-  the `make security` run of `make github-push`, which comes before the commit, scanned
-  nothing and passed. The scanner also no longer gets the checkout: it resets a clean one
-  to the baseline while it scans.
+- **`make semgrep` scans the whole Python source, uncommitted and untracked files included.** It
+  compared commits with `origin/main`, so a run after a push scanned nothing and passed.
+  `SEMGREP_BASELINE=<commit>` limits it to what is new. The scanner also no longer gets the
+  checkout: it resets a clean one to the baseline while it scans.
 
 ### Security
 
+- **The Mac app has one entitlement, `com.apple.security.device.audio-input`,** because macOS
+  refuses the microphone to an app with the hardened runtime without it. Only the main program has
+  it, not the bundled Ollama. ALP records only while you dictate, and macOS asks you first.
+- **The CPU container image no longer contains `pip`.** The server never uses it, and the libraries
+  inside it (`urllib3`, `msgpack`, `setuptools`) had known vulnerabilities. **Upgrade:** an image
+  that installs packages on top of this one needs `python -m ensurepip` first, or `uv`.
 - **Nothing goes to NVIDIA without a `NIM_API_KEY`.** NVIDIA lists its hosted models without
   a key, so ALP took its cloud for a ready engine: it asked it on every engine search, and
   sent it your prompts when the local engine was down. **Upgrade:** set `NIM_API_KEY` if you
@@ -698,6 +738,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   needs, and a `.dockerignore` keeps secrets and local state out of every build.
   **Upgrade:** rebuild `alp-sandbox`, and rotate any key that was in a `.env` when you
   pushed or shared an older image.
+- **The sandbox image runs as an unprivileged user.** **Upgrade:** rebuild `alp-sandbox`; a mounted
+  folder must be readable for other users.
 - **The desktop build pins its bundled Ollama** to 0.40.25 and checks the SHA-256 of the
   download. It used to take the latest release unchecked.
 - **`make audit` and `make trivy` pass again with reviewed exceptions.** Every exception had
@@ -1354,7 +1396,7 @@ app. The Python package, the `alp-rust` wheel, every Rust crate and the desktop 
   public key, and logs in to Apple's notary service with `APPLE_ID`, `APPLE_PASSWORD` and
   `APPLE_TEAM_ID`. The Apple check is now `scripts/ci/apple-notary-preflight.sh`, shared
   with the preflight `desktop.yml` runs before a notarized build. See
-  [Checking the secrets](docs/development/workflow.md#checking-the-secrets).
+  [Checking the secrets](docs/development/release.md#signatures).
 
 ### Changed
 

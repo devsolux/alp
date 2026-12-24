@@ -6,6 +6,7 @@ These run the real OpenAI and Anthropic SDKs against a server on loopback.
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
 import threading
 import time
@@ -154,28 +155,25 @@ def engine(provider: _Provider, monkeypatch: pytest.MonkeyPatch) -> CloudEngine:
 @pytest.mark.asyncio
 async def test_other_work_goes_on_between_tokens(provider, engine, model, method):
     provider.pause = 0.3
-    longest_stall = 0.0
+    beats = 0
 
     async def heartbeat() -> None:
-        nonlocal longest_stall
-        last = time.perf_counter()
+        nonlocal beats
         while True:
             await asyncio.sleep(0.01)
-            now = time.perf_counter()
-            longest_stall = max(longest_stall, now - last)
-            last = now
+            beats += 1
 
     beat = asyncio.create_task(heartbeat())
-    # The heart must beat before the stream starts and after it ends: a stream
-    # that never gives up the loop would otherwise go unnoticed.
-    await asyncio.sleep(0.05)
-    chunks = [chunk async for chunk in getattr(engine, method)(_PROMPT, model=model)]
-    await asyncio.sleep(0.05)
+    # Count the beats before each token, not the time: a busy machine is slow too.
+    texts, beats_before = [], [beats]
+    async for chunk in getattr(engine, method)(_PROMPT, model=model):
+        if text := chunk if method == "stream" else chunk.content:
+            texts.append(text)
+            beats_before.append(beats)
     beat.cancel()
 
-    texts = [chunk if method == "stream" else chunk.content for chunk in chunks]
-    assert "".join(text or "" for text in texts) == "tok tok tok "
-    assert longest_stall < provider.pause
+    assert texts == ["tok "] * 3
+    assert all(a < b for a, b in itertools.pairwise(beats_before)), beats_before
 
 
 @pytest.mark.parametrize("model", _MODELS)

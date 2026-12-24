@@ -124,6 +124,7 @@ class TeacherAgent:
             # tokens. To bound this further, lower `max_turns` (caps context
             # growth) or lower `max_tokens_per_session` in the config.
             if total_tokens >= self._token_budget:
+                # nosemgrep: python-logger-credential-disclosure -- LLM tokens
                 logger.warning(
                     "Teacher token budget exceeded before turn %d: %s >= %s",
                     turn,
@@ -239,6 +240,7 @@ class TeacherAgent:
 
             # Check the token budget
             if total_tokens >= self._token_budget:
+                # nosemgrep: python-logger-credential-disclosure -- LLM tokens
                 logger.warning(
                     "Teacher token budget exceeded: %s >= %s",
                     format_tokens(total_tokens),

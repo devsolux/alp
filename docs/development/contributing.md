@@ -16,8 +16,7 @@ the day-to-day commands, the git workflow and releases are in
 | [uv](https://docs.astral.sh/uv/) | current | Manages Python 3.13 (default) or 3.14 and the virtualenv |
 | [rustup](https://rustup.rs) | current | Installs Rust 1.100.1, pinned by `rust-toolchain.toml`, with rustfmt and clippy |
 | Node.js | 24 or newer | With npm 11.21.3 (`frontend/package.json` `packageManager`) |
-| Docker | running | The installer tests in `make ci` and Semgrep in `make security` |
-| gitleaks, trivy, actionlint, zizmor | current | The git hooks and `make ci` (`brew install gitleaks trivy actionlint zizmor`) |
+| gitleaks, ShellCheck, actionlint, zizmor | current | The commit hook and `make lint` (`brew install gitleaks shellcheck actionlint zizmor`) |
 | [gh](https://cli.github.com) | current | Only for the `make github-*` targets |
 
 Use rustup's `cargo`. Homebrew's standalone `cargo` ignores the toolchain pin; `make` and
@@ -33,7 +32,7 @@ cd alp
 ```
 
 `./dev.sh setup` runs `make setup` (the Python 3.13 venv with the `dev`, `server`,
-`inference-cloud` and `framework-comparison` extras, plus the hooks), `make build` (the
+`inference-cloud` and `framework-comparison` extras, plus the pre-commit hook), `make build` (the
 `alp_rust` extension) and `npm ci` for the web UI.
 
 !!! tip "Optional extras"
@@ -361,12 +360,14 @@ class BenchmarkResult:
 
 ### Before Submitting
 
-1. **Run the local CI.** GitHub runs no checks on pull requests:
+1. **Run the checks of the part you changed**, and list them in the pull request. GitHub runs none:
     ```bash
-    make ci          # lint, Python tests with the coverage gate, Rust, web UI, installer tests, docs
-    make security    # gitleaks, trivy, Bandit, Semgrep
-    make audit       # only when dependencies changed
+    make lint                                              # Ruff, rustfmt, ShellCheck, versions
+    LANGUAGE=en uv run pytest tests/engine -q              # the tests of the changed package
+    cd frontend && npx vitest run src/lib/sse.test.ts      # one web UI test
     ```
+   The full checks (`make release-check`) run once before a release. See
+   [Local Workflow](workflow.md#when-checks-run).
 2. **Add tests** for new behaviour, and a regression test for a fixed bug, in the matching
    `tests/` subdirectory (new engine tests go in `tests/engine/`).
 3. **Follow the registry pattern** for any new extensible component.

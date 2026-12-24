@@ -26,9 +26,8 @@ Usage: ./dev.sh <command> [arguments for the underlying command]
   desktop        The desktop app (tauri dev).
   build          Rebuild the alp_rust extension into the venv after a Rust change.
   build-web      Build the web UI into src/alp/server/static, which alp serve ships.
-  check          What a commit needs: ruff lint and format check, workflow policy,
-                 manifest versions, staged secrets.
-  format         Format the Python sources (ruff format).
+  check          Format and lint of everything (make lint), and staged secrets.
+  format         Format the Python and Rust sources.
   test [args]    Python tests. No arguments: the full suite with the coverage gate
                  (make test). With arguments: pytest with them, for example
                  ./dev.sh test tests/core/test_config.py -q
@@ -36,14 +35,14 @@ Usage: ./dev.sh <command> [arguments for the underlying command]
                  with them, for example ./dev.sh test-rust -p alp-core
   test-web       Web UI tests (vitest; arguments pass through).
   docs           Live preview of the documentation (mkdocs serve, http://127.0.0.1:8001).
-  all            Everything a push needs: make ci, then make security.
   clean          Remove caches, reports and build output. Keeps .venv, node_modules, target/.
   clean-all      clean, and everything installed or built: the virtualenvs, every
                  node_modules, every target/, frontend/dist and the bundled web UI.
                  ./dev.sh setup installs again.
   help           Show this text.
 
-Git and GitHub (init, commit, push, release) are Makefile targets: make help.
+Git and GitHub (init, commit, push), the full checks and the release are Makefile targets:
+make help. The full checks run once before a release, not for a commit or a push.
 EOF
 }
 
@@ -159,30 +158,32 @@ doctor() {
     bad "node 24 or newer (https://nodejs.org)"
   fi
 
-  # GitHub runs release workflows only: the hooks and make ci are the CI (AGENTS.md).
-  info "For a commit and a push (the git hooks, make ci)"
+  # GitHub runs release workflows only: every check runs here (AGENTS.md).
+  info "For a commit (the pre-commit hook)"
   if [ -x .venv/bin/pre-commit ] || have pre-commit; then ok "pre-commit"; else bad "pre-commit (./dev.sh setup installs it into .venv)"; fi
   if have gitleaks; then ok "gitleaks $(gitleaks version 2>/dev/null)"; else bad "gitleaks, the pre-commit hook scans staged changes (brew install gitleaks)"; fi
-  if have actionlint; then ok "actionlint"; else bad "actionlint, make lint checks the release workflows (brew install actionlint)"; fi
-  if have zizmor; then ok "zizmor"; else bad "zizmor, make lint checks the release workflows (brew install zizmor)"; fi
-  if have trivy; then ok "trivy $(trivy --version 2>/dev/null | sed -n 's/^Version: //p')"; else bad "trivy, the pre-push hook scans the lockfiles (brew install trivy)"; fi
+  if have shellcheck; then ok "shellcheck"; else bad "shellcheck, the hook and make lint check the shell scripts (brew install shellcheck)"; fi
+  if have actionlint; then ok "actionlint"; else bad "actionlint, for a changed workflow (brew install actionlint)"; fi
+  if have zizmor; then ok "zizmor"; else bad "zizmor, for a changed workflow (brew install zizmor)"; fi
+
+  info "For a release (make release-check: ci, security, audit)"
+  if have trivy; then ok "trivy $(trivy --version 2>/dev/null | sed -n 's/^Version: //p')"; else bad "trivy, for make security (brew install trivy)"; fi
   if [ "${BATS_MODE:-docker}" = local ]; then
     if have bats; then ok "bats (BATS_MODE=local)"; else bad "bats, for BATS_MODE=local (brew install bats-core)"; fi
   elif have docker && docker info >/dev/null 2>&1; then
     ok "docker is running"
   else
-    bad "docker is missing or not running: make ci runs the installer tests in a container (or set BATS_MODE=local with bats)"
+    bad "docker is missing or not running: make ci tests the installer, the images and the desktop crate for Linux in containers"
   fi
-  if have shellcheck; then ok "shellcheck"; else note "shellcheck is missing: actionlint checks workflow scripts with it when present"; fi
-
-  info "For some commands"
   want="$(sed -n 's/^CARGO_DENY_VERSION *:= *//p' Makefile)"
   if have cargo-deny; then
     got="$(cargo deny --version 2>/dev/null | awk '{ print $2 }')"
     if [ "$got" = "$want" ]; then ok "cargo-deny $got"; else note "cargo-deny $got; make audit is reviewed with $want"; fi
   else
-    note "cargo-deny is missing: needed for make audit (cargo install cargo-deny --version $want --locked)"
+    bad "cargo-deny, for make audit (cargo install cargo-deny --version $want --locked)"
   fi
+
+  info "For some commands"
   if have gh; then ok "gh"; else note "gh is missing: needed for the make github-* targets (brew install gh)"; fi
   if have act; then ok "act"; else note "act is missing: needed for make act (brew install act)"; fi
 
@@ -203,10 +204,13 @@ doctor() {
     else
       note "no origin remote (make github-repo-create, or make github-remote-ssh)"
     fi
-    if grep -q pre-commit "$(git rev-parse --git-path hooks/pre-push)" 2>/dev/null; then
-      ok "git hooks are installed"
+    if grep -q pre-commit "$(git rev-parse --git-path hooks/pre-commit)" 2>/dev/null; then
+      ok "the pre-commit hook is installed"
     else
-      bad "git hooks are not installed (make hooks)"
+      bad "the pre-commit hook is not installed (make hooks)"
+    fi
+    if grep -q pre-commit "$(git rev-parse --git-path hooks/pre-push)" 2>/dev/null; then
+      bad "an old pre-push hook is installed (uv run --extra dev pre-commit uninstall --hook-type pre-push)"
     fi
     tracked="$(git ls-files -- '.env' '.env.*' '**/.env' '**/.env.*' ':!:.env.example' ':!:**/.env.example')"
     if [ -n "$tracked" ]; then bad "env files are tracked by git and must never be committed: $tracked"; else ok "no env file is tracked"; fi
@@ -311,7 +315,6 @@ case "$COMMAND" in
     ;;
   test-web) ready_web && cd frontend && npx vitest run "$@" ;;
   docs) need uv "See https://docs.astral.sh/uv/." && uv run --extra docs mkdocs serve -a 127.0.0.1:8001 "$@" ;;
-  all) make --no-print-directory check ;;
   clean) clean ;;
   clean-all) clean_all ;;
   *)

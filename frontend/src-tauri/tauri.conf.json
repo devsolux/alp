@@ -10,6 +10,7 @@
     "beforeBuildCommand": "npm run build:tauri"
   },
   "app": {
+    "enableGTKAppId": true,
     "windows": [
       {
         "title": "ALP",
@@ -29,7 +30,7 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all",
+    "targets": ["app", "appimage", "nsis"],
     "license": "MIT",
     "licenseFile": "../../LICENSE",
     "icon": [
@@ -50,10 +51,16 @@
       "providerShortName": null,
       "signingIdentity": "-"
     },
+    "linux": {
+      "appimage": {
+        "bundleMediaFramework": true
+      }
+    },
     "windows": {
-      "certificateThumbprint": null,
-      "digestAlgorithm": "sha256",
-      "timestampUrl": "http://timestamp.digicert.com"
+      "nsis": {
+        "installMode": "currentUser",
+        "installerHooks": "windows/hooks.nsh"
+      }
     }
   },
   "plugins": {

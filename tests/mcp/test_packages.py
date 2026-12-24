@@ -339,7 +339,8 @@ def test_registry_failures_raise_registry_error(response, message):
 
 def test_deeply_nested_json_raises_registry_error():
     body = b"[" * 200_000 + b"]" * 200_000
-    with pytest.raises(RegistryError, match="invalid JSON"):
+    # Python 3.14 can read it when the stack has enough room left.
+    with pytest.raises(RegistryError, match="invalid JSON|unexpected answer"):
         fetch_releases(
             "npm",
             "p",

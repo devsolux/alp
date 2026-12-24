@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
 # End-to-end installer test in throwaway Linux containers, as a non-root user.
-# Ported from the former installer-integration.yml workflow (Linux matrix).
 # Env: INSTALLER_IMAGES (space-separated), PLATFORM (e.g. linux/amd64).
 set -euo pipefail
 # shellcheck source=scripts/ci/lib.sh

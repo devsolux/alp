@@ -1,6 +1,9 @@
 # Shared helpers for the local CI scripts. Source, don't execute.
 # shellcheck shell=bash
 
+# Other shells have no BASH_SOURCE. ROOT would then be a folder outside the repository, and
+# source_tar would pack that.
+: "${BASH_SOURCE[0]:?lib.sh needs bash}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 export ROOT
 
@@ -8,14 +11,25 @@ in_git() {
   git -C "$ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1
 }
 
-# Write a tar of the source tree to stdout. In a git checkout this is the
-# tracked tree including uncommitted edits to tracked files (what CI built
-# from `git archive`); outside git it is the working tree minus build outputs.
+# The hash of the working tree as `git add -A` would commit it. Stages everything into a
+# throwaway index (a copy of the real one, so unchanged files are not hashed again) and
+# writes it as a tree object. The real index is never touched.
+worktree_hash() {
+  local index real status=0
+  index="$(mktemp "${TMPDIR:-/tmp}/alp-index.XXXXXX")"
+  real="$(git rev-parse --git-path index)"
+  if [[ -f "$real" ]]; then cp "$real" "$index"; else rm -f "$index"; fi
+  GIT_INDEX_FILE="$index" git add -A >/dev/null 2>&1 && GIT_INDEX_FILE="$index" git write-tree || status=$?
+  rm -f "$index"
+  return "$status"
+}
+
+# Write a tar of the source tree to stdout. In a git checkout this is what
+# `git add -A` would commit, new files included; outside git it is the working
+# tree minus build outputs.
 source_tar() {
   if in_git; then
-    local rev
-    rev=$(git -C "$ROOT" stash create 2>/dev/null || true)
-    git -C "$ROOT" archive --format=tar "${rev:-HEAD}"
+    git -C "$ROOT" archive --format=tar "$(cd "$ROOT" && worktree_hash)"
   else
     COPYFILE_DISABLE=1 tar -C "$ROOT" \
       --exclude='./.venv*' \

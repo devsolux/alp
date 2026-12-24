@@ -1,7 +1,7 @@
 """``make semgrep`` scans what a commit would contain, not only what is committed.
 
 Semgrep reads the changed files from the git index: it sees neither unstaged edits nor
-untracked files, and ``make github-push`` runs it before the commit exists.
+untracked files.
 ``scripts/ci/semgrep.sh`` therefore hands it a throwaway repository, not the checkout.
 A fake ``docker`` keeps the bundle the script pipes to the container and the arguments.
 """
@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-SCRIPTS = ("semgrep.sh", "lib.sh", "tree-mark.sh")
+SCRIPTS = ("semgrep.sh", "lib.sh")
 FAKE_DOCKER = """#!/bin/bash
 cat >"$FAKE_DOCKER_OUT/scan.bundle"
 printf '%s\\n' "$@" >"$FAKE_DOCKER_OUT/args"
@@ -112,7 +112,7 @@ def _tree(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def checkout(tmp_path: Path) -> Path:
-    """A git checkout whose ``origin/main`` is its only commit."""
+    """A git checkout with one commit, which is pushed."""
     root = _tree(tmp_path)
     _git(root, "init", "-q", "-b", "main")
     _git(root, "add", "-A")
@@ -175,7 +175,7 @@ def _state(root: Path) -> tuple[str, ...]:
 def test_uncommitted_and_untracked_files_are_scanned(checkout, tmp_path):
     _uncommitted_work(checkout)
 
-    scan = _scan(checkout, tmp_path)
+    scan = _scan(checkout, tmp_path, SEMGREP_BASELINE="HEAD")
 
     assert scan.result.returncode == 0, scan.result.stderr
     assert scan.new_since_baseline() == {
@@ -212,10 +212,10 @@ def test_only_the_scanned_paths_and_the_ignore_file_leave_the_checkout(
     assert not any(arg.startswith(f"{checkout}:") for arg in scan.args)
 
 
-def test_the_baseline_holds_the_files_of_origin_main(checkout, tmp_path):
+def test_the_baseline_holds_the_files_of_its_commit(checkout, tmp_path):
     _uncommitted_work(checkout)
 
-    scan = _scan(checkout, tmp_path)
+    scan = _scan(checkout, tmp_path, SEMGREP_BASELINE="HEAD")
 
     names = _git(scan.clone, "ls-tree", "-r", "--name-only", scan.baseline).splitlines()
     assert names == [
@@ -231,20 +231,15 @@ def test_the_baseline_holds_the_files_of_origin_main(checkout, tmp_path):
     assert "reporting findings new since" in scan.result.stdout
 
 
-def test_committed_work_that_is_not_pushed_is_scanned(checkout, tmp_path):
-    (checkout / "src/alp/edited.py").write_text("EDITED = 2\n")
-    _git(checkout, "commit", "-q", "-am", "second")
-
-    scan = _scan(checkout, tmp_path)
-
-    assert scan.new_since_baseline() == {"src/alp/edited.py": "M"}
-
-
-def test_a_clean_pushed_tree_has_nothing_new(checkout, tmp_path):
+def test_a_clean_pushed_tree_is_scanned_completely(checkout, tmp_path):
+    """The check runs before a release, when most of the work is already pushed."""
     scan = _scan(checkout, tmp_path)
 
     assert scan.result.returncode == 0, scan.result.stderr
-    assert scan.new_since_baseline() == {}
+    assert "--baseline-commit" not in scan.args
+    assert "src/alp/kept.py" in scan.files()
+    assert "full scan" in scan.result.stdout
+    assert _git(scan.clone, "rev-list", "--count", "HEAD").strip() == "1"
 
 
 def test_the_checkout_is_left_as_it_was(checkout, tmp_path):
@@ -257,26 +252,19 @@ def test_the_checkout_is_left_as_it_was(checkout, tmp_path):
     assert (checkout / "reports").is_dir()
 
 
-@pytest.mark.parametrize("variable", ["SEMGREP_FULL", "SEMGREP_BASELINE"])
-def test_full_scan_and_explicit_baseline(checkout, tmp_path, variable):
+def test_committed_and_uncommitted_work_since_a_baseline(checkout, tmp_path):
     first = _git(checkout, "rev-parse", "HEAD").strip()
     (checkout / "src/alp/edited.py").write_text("EDITED = 2\n")
     _git(checkout, "commit", "-q", "-am", "second")
     _git(checkout, "update-ref", "refs/remotes/origin/main", "HEAD")
     (checkout / "src/alp/untracked.py").write_text("UNTRACKED = 1\n")
 
-    scan = _scan(checkout, tmp_path, **{variable: "1" if "FULL" in variable else first})
+    scan = _scan(checkout, tmp_path, SEMGREP_BASELINE=first)
 
-    assert "src/alp/untracked.py" in scan.files()
-    if variable == "SEMGREP_FULL":
-        assert "--baseline-commit" not in scan.args
-        assert "full scan" in scan.result.stdout
-        assert _git(scan.clone, "rev-list", "--count", "HEAD").strip() == "1"
-    else:
-        assert scan.new_since_baseline() == {
-            "src/alp/edited.py": "M",
-            "src/alp/untracked.py": "A",
-        }
+    assert scan.new_since_baseline() == {
+        "src/alp/edited.py": "M",
+        "src/alp/untracked.py": "A",
+    }
 
 
 @pytest.mark.parametrize("exit_code", [1, 2, 7])

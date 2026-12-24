@@ -68,6 +68,10 @@ COPY --from=builder /usr/local /usr/local
 COPY --from=builder /app /app
 WORKDIR /app
 
+# The server installs nothing at runtime, and pip brings its own copies of other libraries,
+# which get security fixes only with a new pip.
+RUN python -m pip uninstall --yes --root-user-action=ignore pip
+
 # Run as an unprivileged user — the server needs no root privileges, so dropping
 # them limits the blast radius of a compromise (#565). The app writes only to
 # $HOME (config/cache/state), which is owned by this user.

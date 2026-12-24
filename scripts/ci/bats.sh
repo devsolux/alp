@@ -16,7 +16,7 @@ source_tar | docker run -i --rm ${platform_args[@]+"${platform_args[@]}"} ubuntu
 set -euo pipefail
 mkdir -p /tmp/alp && tar -xf - -C /tmp/alp
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq >/dev/null && apt-get install -y -qq bats python3 git >/dev/null
+apt-get update -qq >/dev/null && apt-get install -y -qq --no-install-recommends bats python3 git >/dev/null
 useradd -m -s /bin/bash tester && chown -R tester:tester /tmp/alp
 su tester -c "cd /tmp/alp && ALP_TEST_PYTHON=/usr/bin/python3 bats tests/install/bash/"
 '

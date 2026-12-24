@@ -118,6 +118,7 @@ class SpecSearchLoop:
 
             if result.total_tokens >= self._budget:
                 result.stop_reason = "budget"
+                # nosemgrep: python-logger-credential-disclosure -- LLM tokens
                 logger.info(
                     "spec-search loop stopping: %s teacher tokens >= budget %s",
                     format_tokens(result.total_tokens),

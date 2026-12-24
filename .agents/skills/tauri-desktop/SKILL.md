@@ -25,9 +25,9 @@ crossing, and never ship a package you have not tested.
 | Plugins | notification, shell (sidecar `binaries/ollama`, fetched by `scripts/download-ollama.sh`), global-shortcut, autostart, single-instance, process, dialog |
 | Secrets | Cloud API keys in the OS credential store through `keyring` (`keyring = "4"`: the native store of each platform, Secret Service over zbus on Linux) |
 | CSP | `app.security.csp` in `tauri.conf.json` |
-| Updates | None in the app. SoluxHub installs and updates the Mac app from the release of a plain `vX.Y.Z` tag; on Windows and Linux people download the next version |
-| Bundle | All targets, `Entitlements.plist`, macOS minimum 10.15. Windows uses a SHA-256 digest with a timestamp URL |
-| Release | `.github/workflows/desktop.yml`: a `vX.Y.Z` tag publishes the stable release of that tag, a `vX.Y.Z.devN` tag or a manual run replaces the `desktop-edge` pre-release. `make act` dry-runs it. The Mac app is notarized, signed with the Developer ID alone, or signed without a name, whichever the secrets allow; Windows is Authenticode-signed when its `.pfx` is set. The `sign` job gives every file and `SHA256SUMS` a keyless `.sigstore.json` bundle (`docs/development/workflow.md#desktop-signing`) |
+| Updates | None in the app. SoluxHub installs and updates it on macOS, Linux and Windows from the release of a `vX.Y.Z` tag |
+| Bundle | `app`, `appimage` and `nsis`, nothing else. macOS minimum 10.15, one entitlement: the microphone, for dictation. The Windows installer needs no administrator rights and writes the registry key for SoluxHub (`windows/hooks.nsh`) |
+| Release | `.github/workflows/release.yml` with the scripts in `scripts/release/`: a pushed `vX.Y.Z` tag publishes, a manual start is a dry run. `docs/development/release.md` describes the jobs, the files and the signatures |
 
 ### Hotspots to check whenever you are nearby
 
@@ -42,9 +42,15 @@ Confirm each one before acting on it.
   and the `ipc_boundary_tests` in `lib.rs` pin it.
 - **Server-calling commands** accept only a local `http://` API URL (`localhost` or
   `127.0.0.1`) and follow redirects only while the target stays local. Keep new ones the same.
-- **Signing:** macOS `signingIdentity` is `"-"` (ad hoc). Tauri refuses an imported certificate
-  whose name does not contain that value, so the release workflow overrides it when a certificate
-  is set. Check that step before you change either.
+- **Signing:** macOS `signingIdentity` is `"-"` (ad hoc) for local builds. In a release
+  `scripts/release/macos.sh` signs, not Tauri, and `tauri_config.py` removes that value. Every
+  program inside the app gets its own identifier. `Entitlements.plist` holds only
+  `com.apple.security.device.audio-input`, and only the main program gets it: under the hardened
+  runtime macOS refuses the microphone without it. Add another only when a program is proven to
+  need it.
+- **AppImage:** `scripts/release/linux.sh` adds the libraries linuxdeploy leaves out and a MIME
+  database, both only for systems without them.
+  `start-linux.sh` proves the file in containers of three distributions.
 - **No updater:** SoluxHub replaces the app from outside. Do not add `tauri-plugin-updater`, an
   update check or a key; `tests/deployment/` guards this. The app must never write into its own
   bundle.
@@ -78,13 +84,17 @@ Confirm each one before acting on it.
 5. **Remote content never gets IPC.** Do not load remote URLs into a window that has
    capabilities. Open external links in the system browser (`shell` open, `https:` only).
 6. **The release is the update path.**
-   - SoluxHub installs `ALP-<version>-macos-universal.app.tar.gz`: one signed `ALP.app`, bundle
-     ID `com.devsolux.alp`, the version of the tag.
+   - SoluxHub finds the app by its ID `com.devsolux.alp`, the file names in
+     `scripts/release/files.py`, the name `ALP.app` and, on Windows, the registry key. None of them
+     ever changes.
+   - The app does not move, copy or install itself and writes nothing into its own folder.
    - A published release never changes. Fix a bad one with a higher version.
 7. **Signing is release-blocking.**
-   - macOS distribution needs a Developer ID with hardened runtime and notarization.
-   - Windows needs Authenticode with a timestamp.
-   - Credentials live in the release environment, never in the repo.
+   - Every file needs a Sigstore bundle made by the release workflow in a run for its tag.
+   - With an Apple certificate the Mac app gets the Developer ID, the hardened runtime and a
+     timestamp; with the Azure values the Windows files get Authenticode. A signature never gets
+     weaker than in the release before.
+   - Credentials live in the repository secrets, never in the repo.
 8. **Don't block the main thread.**
    - Use `async` commands.
    - Use `tauri::async_runtime::spawn_blocking` for blocking or keychain work.

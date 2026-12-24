@@ -163,7 +163,7 @@ def test_parallel_calls_keep_their_own_result(tmp_path):
                 name="wait",
                 arguments=f'{{"name": "{name}", "seconds": {seconds}}}',
             )
-            for name, seconds in (("slow", 0.3), ("fast", 0.0))
+            for name, seconds in (("slow", 2.0), ("fast", 0.0))
         ]
         with ThreadPoolExecutor(2) as pool:
             list(pool.map(tools.execute, calls))
@@ -178,7 +178,7 @@ def test_parallel_calls_keep_their_own_result(tmp_path):
         "slow": {"result": "slow", "success": True},
         "fast": {"result": "fast", "success": False},
     }
-    assert steps["slow"].duration_seconds >= 0.3
+    assert steps["slow"].duration_seconds >= 2.0
     assert 0 < steps["fast"].duration_seconds < steps["slow"].duration_seconds
     mgr.close()
     trace_store.close()

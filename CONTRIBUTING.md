@@ -69,7 +69,7 @@ To avoid wasted effort, note that PRs in these categories are unlikely to be mer
 | [uv](https://docs.astral.sh/uv/) | Latest | Manages Python 3.13 (default) or 3.14 |
 | [rustup](https://rustup.rs) | Latest | Installs Rust 1.100.1, pinned by `rust-toolchain.toml` |
 | Node.js | 24+ with npm 11.21.3 | Web UI, desktop app, ClaudeCodeAgent and the WhatsApp channel |
-| Docker | Running | Installer tests in `make ci`, Semgrep in `make security` |
+| gitleaks, ShellCheck, actionlint, zizmor | Latest | The commit hook and `make lint` |
 
 ### Setup
 
@@ -82,7 +82,7 @@ cd alp
 ```
 
 `./dev.sh help` lists the everyday commands. [Local Workflow & Releases](docs/development/workflow.md)
-covers them, the local CI, the git workflow and releases.
+covers them, the checks and the git workflow.
 
 Use `git worktree move` to move a linked worktree. If you moved it manually,
 run `git worktree repair <destination>` from the main checkout.
@@ -94,28 +94,19 @@ Run `uv run --no-sync alp --version` to check the installed CLI without
 changing those extras. If you use the `desktop-native` dependency group,
 also run `uv run --no-sync python -c "import alp_rust"`.
 
-### Local CI and Git Hooks
+### Checks and the Commit Hook
 
-CI runs on your machine, not on GitHub. GitHub Actions only publishes
-releases (version tags and manual dispatch), so pull requests get no hosted
-checks. Run the checks yourself before you push:
+Checks run on your machine, not on GitHub. GitHub Actions only publishes releases, so pull
+requests get no hosted checks.
 
-```bash
-make setup      # uv sync + install the pre-commit and pre-push hooks
-make ci         # lint, Python tests (coverage gate), Rust, frontend, installer bats, docs
-make security   # gitleaks, trivy fs, bandit, semgrep
-make audit      # advisories for uv.lock, both Cargo.lock files, and package-lock.json
-make check      # make ci, then make security
-make help       # every target, including ci-full (Docker image, installer matrix, Python 3.14)
-```
+- **While you work:** run the formatter, the linter and the tests of the part you changed. The
+  [workflow page](docs/development/workflow.md#local-checks) lists the commands.
+- **Commit:** the pre-commit hook formats and lints the changed files and looks for secrets, in
+  seconds. `./dev.sh setup` installs it. Never skip it with `--no-verify`.
+- **Push:** nothing runs. There is no pre-push hook.
+- **Release:** a maintainer runs the full set once, with `make release-check`.
 
-The hooks run [Ruff](https://docs.astral.sh/ruff/), a staged-secret scan and
-the workflow policy on every commit, and `make ci` plus `trivy` on every push.
-The pre-push hook skips `make ci` when the pushed tree has just passed it.
-Maintainers commit and push `main` with `make github-push GITHUB_COMMIT_MSG='<type>: <what>'`,
-which runs `make check` first.
-Tools: `uv`, `cargo`, `node`/`npm`, Docker, `gitleaks`, `trivy`, `actionlint`,
-`zizmor` and `pre-commit` (all available through Homebrew).
+Maintainers commit and push `main` with `make github-push GITHUB_COMMIT_MSG='<type>: <what>'`.
 
 For detailed development setup, code conventions, and project structure, see the [Development Guide](docs/development/contributing.md).
 
@@ -158,20 +149,10 @@ Use the appropriate [issue template](https://github.com/devsolux/alp/issues/new/
 
 ### Before Submitting
 
-1. Run the local CI (lint, format check, tests, Rust, frontend, docs):
-   ```bash
-   make ci
-   ```
-2. Run the security checks:
-   ```bash
-   make security
-   ```
-3. If you changed dependencies, run the advisory audit:
-   ```bash
-   make audit
-   ```
-4. Add tests for new functionality
-5. Follow the [registry pattern](docs/development/contributing.md#registry-pattern) for new components
+1. Run the formatter, the linter and the tests of the part you changed, and list them in the pull
+   request. The full checks run before a release, not for a pull request
+2. Add tests for new functionality
+3. Follow the [registry pattern](docs/development/contributing.md#registry-pattern) for new components
 
 ### Commit Messages
 

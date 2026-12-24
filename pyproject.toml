@@ -223,10 +223,8 @@ alp-eval = "alp.evals.cli:main"
 # rather than a stale static string. CI release builds override this with
 # SETUPTOOLS_SCM_PRETEND_VERSION so the published version equals the pushed tag.
 #
-# setuptools_scm cannot bump custom `.devN` tags (only `.dev0`), so the autotag
-# `vX.Y.Z.devN` tags are deliberately EXCLUDED from version derivation here; the
-# base is taken from the latest plain release tag (vX.Y.Z) and the dev distance
-# is computed from commit count since that release.
+# Only plain release tags (vX.Y.Z) count. A later commit gets the next patch version with
+# the number of commits since that release as `.devN`.
 [tool.hatch.version]
 source = "vcs"
 
@@ -308,6 +306,8 @@ ignore = ["UP042"]
 [tool.ruff.lint.per-file-ignores]
 "src/alp/evals/datasets/*.py" = ["E501"]
 "src/alp/evals/scorers/*.py" = ["E501"]
+# The Markdown of a GitHub release: a line break there would show up in the text.
+"scripts/release/notes.py" = ["E501"]
 # hybrid/ is research code with long prompt strings and paradigm-specific
 # config dicts — same relaxation as evals research code above. The ``**`` glob
 # also covers subpackages (e.g. hybrid/skillorchestra/), which the prior

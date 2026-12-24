@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Weekly local audit, run by launchd (deploy/launchd/com.devsolux.alp.ci-audit.plist).
-# Replaces the GitHub Actions cron jobs and Dependabot's weekly checks.
-# Override the targets with ALP_SCHEDULED_TARGETS="audit security".
+# Weekly local audit, run by launchd (deploy/launchd/com.devsolux.alp.ci-audit.plist) after
+# `make launchd-install`. It also fetches the clone statistics, which GitHub keeps for two
+# weeks. Override the targets with ALP_SCHEDULED_TARGETS="audit".
 set -uo pipefail
 # shellcheck source=scripts/ci/lib.sh
 source "$(dirname "$0")/lib.sh"
@@ -13,7 +13,7 @@ export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.cargo/bin:$HOME/.local/bin:
 log_dir="$HOME/Library/Logs/alp-ci"
 mkdir -p "$log_dir"
 log="$log_dir/$(date +%Y-%m-%d_%H%M%S).log"
-read -r -a targets <<< "${ALP_SCHEDULED_TARGETS:-audit security clone-stats}"
+read -r -a targets <<< "${ALP_SCHEDULED_TARGETS:-audit clone-stats}"
 
 {
   echo "=== $(date) scheduled local audit: ${targets[*]}"

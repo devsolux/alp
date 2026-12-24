@@ -242,7 +242,7 @@ nav:
       - Contributing: development/contributing.md
       - Local Workflow & Releases: development/workflow.md
       - Design System: development/design-system.md
-      - Release Checklist: development/release-checklist.md
+      - Releases: development/release.md
       - Agent QA Runbook: testing/agent-qa-runbook.md
       - Mining: development/mining.md
       - NVIDIA Mining Validation: development/mining-nvidia-validation.md

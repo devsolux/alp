@@ -31,7 +31,7 @@ out.
 
 ### Working habits
 
-- Start `make ci`, `make test` and the other gates that take minutes as background Bash
+- Start commands that take minutes, such as `make test` or `make rust`, as background Bash
   commands.
 - Put personal notes and machine-specific paths in `CLAUDE.local.md`. It is gitignored, as is
   `.claude/settings.local.json`.

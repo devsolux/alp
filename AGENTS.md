@@ -60,9 +60,8 @@ legacy code.
 
 ## Commands
 
-The local Makefile replaces hosted CI. `./dev.sh` wraps the day-to-day commands
-(`./dev.sh help`); `make help` lists the gates and the git targets. Use the narrowest
-command while iterating and the full target before you hand work back.
+`./dev.sh` wraps the day-to-day commands (`./dev.sh help`); `make help` lists the checks and
+the git targets. Use the narrowest command for the part you changed.
 
 | Task | Command |
 |---|---|
@@ -72,37 +71,44 @@ command while iterating and the full target before you hand work back.
 | Install Python deps and git hooks | `make setup` |
 | Rebuild `alp_rust` after Rust changes | `make build` |
 | One Python test file | `LANGUAGE=en uv run pytest tests/core/test_config.py -q` |
-| Python lint and format check | `make lint`; auto-format with `make format` |
+| Lint and format check (Ruff, rustfmt, ShellCheck, versions) | `make lint`; auto-format with `make format` |
 | Python suite with coverage gate (60%) | `make test` (skips `live`, `cloud`, `hub` markers) |
 | One Rust crate | `cd rust && cargo test -p alp-core` |
-| Rust gate | `make rust` (clippy `-D warnings` plus tests, workspace and example) |
-| Frontend gate | `make frontend` (`npm ci`, vitest, `tsc --noEmit`, build) |
+| Rust workspace | `make rust` (clippy `-D warnings` plus tests, workspace and example) |
+| Web UI: tests, types, build | `make frontend` (`npm ci`, vitest, `tsc --noEmit`, build) |
 | One frontend test | `cd frontend && npx vitest run src/lib/sse.test.ts` |
 | Web UI dev server | `cd frontend && npm run dev` (port 5173, proxies `/v1`, `/health`, `/api` to `:8000`) |
-| Desktop crate check | `make desktop-check`; run the app with `cd frontend && npm run tauri dev` |
+| Desktop crate: Clippy and tests | `make desktop-check`; run the app with `cd frontend && npm run tauri dev` |
 | Docs | `make docs`; live preview with `./dev.sh docs` (port 8001) |
 | Manifest versions agree | `make versions` (part of `make lint`) |
-| Everything before a push | `make ci` (lint, tests, Rust, frontend, bats, docs) |
-| Security and supply chain | `make security` (gitleaks, trivy, bandit, semgrep), `make audit` |
-| Release gate | `make check` (`make ci`, then `make security`) |
+| Release scripts and workflows | `make release-test`, `make workflows` |
+| The full checks, only when the owner asks for them | `make ci`, `make security`, `make audit`, `make release-check` |
 
-`make ci` takes several minutes, so run it in the background. `LANGUAGE=en` is
-required because some tests assert on git's English messages. The Makefile
+`LANGUAGE=en` is required because some tests assert on git's English messages. The Makefile
 exports it, but bare `pytest` runs do not.
 
-## CI/CD policy (local-first)
+## Checks and releases
 
-- GitHub Actions only runs release workflows: `v*` tags, or a manual dispatch. `make workflows`
-  rejects push, pull-request and schedule triggers. Do not add them back, and do not add
-  Dependabot or bot workflows.
-- Checks run locally:
-  - `make ci` runs as the pre-push hook. `make lint` and gitleaks run as the pre-commit hook.
-    Install the hooks with `make hooks`.
-  - `make security` and `make audit` are on demand, not a per-commit step. Run them when a
-    dependency, lockfile, Dockerfile or workflow changes, before a release, or when the user
-    asks. `make launchd-install` schedules them weekly.
-- Release workflows keep read-only default permissions, job-level write scopes, actions pinned
-  to a full SHA, and concurrency groups.
+- Do not run `make ci`, `make security`, `make audit` or `make release-check` for a commit, a push or at the end of a task. Run them only when the owner asks for a release or asks for one of them by name. The only exception: after you changed one of these commands, run it once.
+- While working, run only the formatter, linter and tests of the part you changed. Report exactly which ones ran.
+- The pre-commit hook checks format and secrets in seconds. Never skip it with `--no-verify`. There is no pre-push hook.
+- Release, only when the owner asks for it: set version and changelog, commit, `make release-check`, `make release-tag`, push the branch, push only this tag. Stop if a check fails.
+- GitHub Actions is only for releases and deployments. Never add a trigger for branches, pull requests or a schedule.
+
+More about both is in [`docs/development/workflow.md`](docs/development/workflow.md) and
+[`docs/development/release.md`](docs/development/release.md):
+
+- A check never gets skipped or silenced. If a tool is missing, the command stops and names it.
+  Ask before you install one.
+- An accepted finding needs a reason and a date in `.github/security/advisory-exceptions.json`.
+  A real secret is never accepted: report where it is, without its value.
+- Read code from someone else's pull request first. Run it only in a container without secrets,
+  home folder or network.
+- Workflows keep read-only default permissions, job-level write scopes, actions pinned to a full
+  SHA, one concurrency group per tag and a time limit for each job. `sign` and `publish` run no
+  code from the repository. A secret reaches only the step that uses it.
+- The scripts of a release are in `scripts/release/`, their tests in `tests/release/`. Change both
+  together.
 
 ## Git and GitHub
 
@@ -110,24 +116,14 @@ exports it, but bare `pytest` runs do not.
   targets refuse any other branch, never force-push, never rewrite history and never skip a
   hook.
 - Commit and push with `make github-push GITHUB_COMMIT_MSG='<type>: <what changed>'`: a
-  Conventional Commits subject of at most 72 characters. By default it runs `make check`
-  (`make ci`, then `make security`) before it commits. `make github-pull` integrates
-  `origin/main` by fast-forward or merge.
-- Agents push with `make github-push CHECKS='make ci' CHECKS_PASSED='make ci'
-  GITHUB_COMMIT_MSG='...'`. That runs `make ci` once and skips `make security`, and the
-  pre-push hook does not repeat a `make ci` that just passed on the same tree.
-  - Drop the two overrides, so `make security` runs too, only when the change touches
-    dependencies, lockfiles, Dockerfiles, workflows or a release, or when the user asks.
-  - Don't run `make ci`, `make test` or another full gate right before a push: the push runs
-    `make ci` anyway.
+  Conventional Commits subject of at most 72 characters. It starts none of the full checks.
+  `make github-pull` integrates `origin/main` by fast-forward or merge.
 - New repository: `make github-bootstrap` (public; `GITHUB_VISIBILITY=private` for private).
   It refuses when `devsolux/alp` already exists on GitHub; `make github-public` publishes an
   existing repository only when it holds nothing but this checkout's history.
-- The desktop app has no updater, and none comes back. SoluxHub installs and updates the Mac app
-  from the GitHub release of a plain `vX.Y.Z` tag; elsewhere people download the next version.
-  An edge build must never look like such a release.
-- Releases: `make github-release` tags `v<version>`: the docs site and the stable desktop release.
-  It tags only a clean, pushed `main`, and a tag is never moved.
+- The desktop app has no updater, and none comes back. SoluxHub installs and updates it on macOS,
+  Linux and Windows from the GitHub release of a `vX.Y.Z` tag. The app contains no code that talks
+  to SoluxHub. A tag is never moved, and a published release never changes.
 - Agents commit, push or tag only when the user asks. See
   [`docs/development/workflow.md`](docs/development/workflow.md).
 
@@ -142,11 +138,9 @@ exports it, but bare `pytest` runs do not.
   - One exception: once a release has shipped, the SQLite stores keep every migration step
     from that release on, because removing one loses user data. See **SQLite stores** under
     Python.
-- **Versions move together.** The release line is `1.0.0`. The Python version comes from git
-  tags (hatch-vcs, fallback `1.0.0`). These must match it, and `make versions` checks them:
-  - the Rust workspace and `frontend/src-tauri/Cargo.toml`
-  - `frontend/package.json`
-  - `tauri.conf.json`
+- **Versions move together.** The source is `frontend/src-tauri/tauri.conf.json`. The Python
+  version comes from git tags (hatch-vcs). `make versions` checks every file that repeats it, and
+  only `make set-version`, as part of a release, changes it.
 - **Lockfiles** (`uv.lock`, `rust/Cargo.lock`, `frontend/package-lock.json`,
   `frontend/src-tauri/Cargo.lock`) are generated, never edited by hand. Do not delete them.
   Dependency or MSRV changes need the maintainer's approval and follow the
@@ -240,7 +234,7 @@ In short:
   - `package.json`: `"^X.Y.Z"`.
   - `pyproject.toml`: floors follow the freshly resolved `uv.lock`.
   - Look versions and Docker digests up in the registries; never guess them.
-  - The project version stays `1.0.0`.
+  - The project version changes only in a release.
 - **Workflow:** purge build output and lockfiles, upgrade, read the changelog of every breaking
   bump and migrate the code, regenerate the lockfiles, then pass the gates under
   "Definition of done".
@@ -249,13 +243,8 @@ In short:
 
 ## Definition of done
 
-1. The narrow checks for what you touched pass, and the relevant `make` gate passes:
-   - `make lint test` for Python
-   - `make rust` for Rust
-   - `make frontend` for the web UI
-   - `make desktop-check` for the desktop app
-
-   When the request also asks you to push, skip these gates: the push's `make ci` runs them.
+1. The formatter, the linter and the tests of the part you changed pass, for example one pytest
+   file, `cargo test -p <crate>` or one vitest file. The full checks belong to a release.
 2. New behaviour has tests, and a fixed bug has a regression test.
 3. User-visible changes are in `CHANGELOG.md` and in the affected page under `docs/`.
 4. Your report says which checks you ran and which you could not run. Never claim a check

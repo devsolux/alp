@@ -1,10 +1,8 @@
-"""Fail if a GitHub Actions workflow can run outside a release.
+"""Fail if a GitHub Actions workflow can run for anything but a release or a deployment.
 
-Local-first CI policy: builds, tests, scans and scheduled checks run on the
-developer's machine (`make ci`, `make security`, `make audit`). Workflows may
-only trigger on version-tag pushes or manual dispatch (or be reusable
-workflows called by those). Dependabot is disabled; dependency checks run
-locally with `make audit`.
+The only triggers are a pushed tag (`tags: ['v*']`) and a manual start. A workflow that
+the release workflow calls may use `workflow_call`. Every other check runs on the
+developer's machine: `make ci`, `make security` and `make audit`. Dependabot is off.
 """
 
 from __future__ import annotations
@@ -17,7 +15,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = ROOT / ".github" / "workflows"
 ALLOWED_EVENTS = {"push", "workflow_dispatch", "workflow_call"}
-ALLOWED_PUSH_FILTERS = {"tags", "tags-ignore"}
+ALLOWED_PUSH = {"tags": ["v*"]}
 
 
 def triggers(doc: dict) -> dict:
@@ -36,9 +34,7 @@ def main() -> int:
     errors: list[str] = []
     for name in ("dependabot.yml", "dependabot.yaml"):
         if (ROOT / ".github" / name).exists():
-            errors.append(
-                f".github/{name}: Dependabot is disabled; run `make audit` locally"
-            )
+            errors.append(f".github/{name}: Dependabot is off; use `make audit`")
 
     paths = sorted([*WORKFLOWS.glob("*.yml"), *WORKFLOWS.glob("*.yaml")])
     for path in paths:
@@ -47,26 +43,17 @@ def main() -> int:
         events = triggers(doc)
         if not events:
             errors.append(f"{rel}: no `on:` triggers found")
-        for event, cfg in events.items():
+        for event, filters in events.items():
             if event not in ALLOWED_EVENTS:
-                errors.append(
-                    f"{rel}: trigger `{event}` is not allowed; workflows are "
-                    "release-only (tag push or workflow_dispatch)"
-                )
-            elif event == "push":
-                cfg = cfg or {}
-                extra = sorted(set(cfg) - ALLOWED_PUSH_FILTERS)
-                if not cfg.get("tags") or extra:
-                    errors.append(
-                        f"{rel}: `push` may only filter on tags "
-                        f"(found: {', '.join(sorted(cfg)) or 'no filters'})"
-                    )
+                errors.append(f"{rel}: the trigger `{event}` is not allowed")
+            elif event == "push" and filters != ALLOWED_PUSH:
+                errors.append(f"{rel}: `push` must be limited to `tags: ['v*']`")
 
     for error in errors:
         print(f"error: {error}", file=sys.stderr)
     if errors:
         return 1
-    print(f"workflow triggers: {len(paths)} workflow(s) are release-only")
+    print(f"workflow triggers: {len(paths)} workflow(s) run only for a tag or by hand")
     return 0
 
 

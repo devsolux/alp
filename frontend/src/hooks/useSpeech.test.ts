@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { releaseCapture, transcriptionErrorMessage } from '@/hooks/useSpeech';
+import { recordingFilename, releaseCapture, transcriptionErrorMessage } from '@/hooks/useSpeech';
 import { translations } from '@/locales/translations';
 
 function fakeStream() {
@@ -45,6 +45,18 @@ describe('releaseCapture', () => {
     releaseCapture(recorder, null);
 
     expect(recorder.stop).not.toHaveBeenCalled();
+  });
+});
+
+describe('recordingFilename', () => {
+  it.each([
+    // What the Mac app and Safari, Firefox, and Chromium record.
+    ['audio/mp4; codecs=mp4a.40.2', 'recording.m4a'],
+    ['audio/ogg; codecs=opus', 'recording.ogg'],
+    ['audio/webm;codecs=opus', 'recording.webm'],
+    ['', 'recording.webm'],
+  ])('names a recording of type %j %s', (mimeType, filename) => {
+    expect(recordingFilename(mimeType)).toBe(filename);
   });
 });
 

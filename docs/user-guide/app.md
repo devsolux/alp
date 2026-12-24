@@ -178,7 +178,8 @@ and apply from the next message, so there is nothing to restart unless Settings 
 - **Dictation** turns on the microphone button. Choose the speech engine (**Automatic** uses
   Whisper on this device, then a cloud engine that has a key), the Whisper model and the
   language you speak. Each engine shows what it still needs, such as a package on the server or
-  an API key.
+  an API key. In the Mac app, macOS asks once whether ALP may use the microphone. To change your
+  answer, open System Settings → Privacy & Security → Microphone.
 - **Spoken Replies** turns on the read-aloud button and automatic reading. Choose the voice
   engine, then a voice: voices are grouped by language, and **Preview** plays a short sample
   in the voice's language at the chosen **Speaking rate**. Kokoro runs on this device; OpenAI,

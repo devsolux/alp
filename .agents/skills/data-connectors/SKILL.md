@@ -243,6 +243,6 @@ cd frontend && npx vitest run src/pages/ConnectorsPage.i18n.test.tsx \
   src/pages/ConnectorsPage.lifecycle.test.tsx src/lib/connectors-api.auth.test.ts src/lib/i18n.test.tsx
 ```
 
-Gates: `make lint test` for Python, plus `make frontend` if `frontend/` changed and
-`make docs` if `docs/` changed. When the task includes a push, skip them: the push runs
-`make ci`. Report every check you ran and every one you could not run.
+Then run Ruff on the changed files, and `make docs` if `docs/` changed. The full checks belong to
+a release: do not run them for a commit, a push or at the end of a task. Report every check you ran
+and every one you could not run.

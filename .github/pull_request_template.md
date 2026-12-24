@@ -8,8 +8,7 @@
 
 ## Checklist
 
-- [ ] `make ci` passes locally (lint, format, tests, Rust, frontend, docs); PRs get no hosted CI
-- [ ] `make security` passes (and `make audit` if dependencies changed)
+- [ ] The formatter, the linter and the tests of the changed part pass, and they are listed above (GitHub runs none)
 - [ ] New/changed public API has docstrings
 - [ ] Follows registry pattern (if adding new component)
 - [ ] Documentation updated (if applicable)

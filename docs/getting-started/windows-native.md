@@ -7,8 +7,8 @@ avoid a Linux VM; WSL2 remains the smoother experience for most users.
 
 ## Windows ARM64 desktop
 
-The Tauri/React desktop app is built for Windows 11 on ARM. Each desktop
-release has an `arm64-setup.exe` NSIS installer alongside the x64 build.
+The Tauri/React desktop app is built for Windows 11 on ARM. Each release has the
+installer `ALP-<version>-windows-arm64.exe` alongside the x64 one.
 
 This uses the same UI, backend, and Ollama integration as the other desktop
 builds. The desktop executable and bundled Ollama are ARM64. The current
@@ -36,16 +36,15 @@ inference-source choice before starting local inference or downloading a model.
 
 ### Testing without a Windows ARM laptop
 
-The desktop workflow's `test-windows-arm64` PR job runs on GitHub's
-`windows-11-arm` runner. It checks backend imports and CLI startup under x64
-emulation, builds an unsigned NSIS installer, checks that the desktop and
-Ollama executable headers identify ARM64, and uploads the
-`windows-arm64-test-installer` artifact. Passing this job verifies the build
-and dependency path; it does not verify interactive chat or hardware acceleration.
+The release workflow installs, starts, updates and uninstalls the finished ARM64
+installer on GitHub's `windows-11-arm` runner, and checks that the desktop and Ollama
+executables are ARM64. A manual start of the workflow does the same without publishing
+anything and keeps the installer as the artifact `build-windows-arm64`. This does not
+cover the Python server, interactive chat or hardware acceleration.
 
 For an interactive test, use Windows 11 ARM in UTM, Parallels, or VMware Fusion
-on an Apple silicon Mac. Download the installer artifact from the PR's Actions
-run, then check:
+on an Apple silicon Mac. Install the file from a release or from that artifact, then
+check:
 
 1. Settings → System → About identifies an ARM-based processor.
 2. The installer completes and ALP launches.

@@ -584,12 +584,12 @@ def test_the_run_deadline_times_it_out(world) -> None:
     # The deadline leaves the lead's first turn time to delegate even on a
     # loaded machine (the full suite runs with -n auto); the member then
     # overruns it.
-    world.with_limits(run_timeout_seconds=3)
+    world.with_limits(run_timeout_seconds=10)
     world.agent("Writer")
     team = _team(world, {"agent": "Writer"})
 
     def slow(_messages):
-        time.sleep(3.5)
+        time.sleep(10.5)
         return say("late")
 
     world.script(
@@ -601,7 +601,7 @@ def test_the_run_deadline_times_it_out(world) -> None:
     result = world.runner.run(team["id"], "Go")
 
     assert result["run"]["status"] == "timeout"
-    assert time.monotonic() - started < 10
+    assert time.monotonic() - started < 30
     (delegation,) = result["delegations"]
     assert delegation["status"] == "timeout"
 

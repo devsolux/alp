@@ -10,5 +10,9 @@
     <key>NSAllowsArbitraryLoadsInWebContent</key>
     <true/>
   </dict>
+  <!-- Dictation. macOS shows this text when it asks for the microphone. Without
+       it WebKit removes navigator.mediaDevices from the page. -->
+  <key>NSMicrophoneUsageDescription</key>
+  <string>ALP listens only while you dictate a message, and turns it into text with the speech engine you chose in Settings.</string>
 </dict>
 </plist>

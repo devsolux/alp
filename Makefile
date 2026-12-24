@@ -1,19 +1,20 @@
 # ALP · the local pipeline and the git and GitHub helpers. Day-to-day commands (setup, run,
 # test one thing) are in ./dev.sh; AGENTS.md lists both.
 #
-# Local-first CI: everything a push or a pull request used to start on GitHub runs here.
-# GitHub Actions only builds and publishes releases (v* tags, or a manual dispatch). The
-# pre-push hook runs `make ci` (.pre-commit-config.yaml).
+# GitHub Actions only builds, signs and publishes releases. Every other check runs here:
 #
-#   make ci         lint + tests + Rust + frontend + installer bats + docs build
-#   make security   secrets (gitleaks), filesystem vulns (trivy), SAST (bandit, semgrep)
-#   make audit      lockfile advisories (OSV for uv.lock, cargo-deny, npm audit)
-#   make check      ci, then security: what github-push runs before it commits
-#   make ci-full    ci + desktop crate + Python 3.14 + Docker image + installer matrix
+#   make ci             format, lint, type checks, all tests, a build, the container images
+#   make security       secrets, vulnerabilities, misconfiguration, workflows, SAST
+#   make audit          known advisories in the lockfiles; outdated versions are only reported
+#   make release-check  all three, once, before a release
+#
+# Nothing here runs for a commit or a push. The pre-commit hook (.pre-commit-config.yaml)
+# formats and lints the changed files and looks for secrets; there is no pre-push hook.
 #
 #   make github-bootstrap                               new machine or new repository
-#   make github-push GITHUB_COMMIT_MSG='feat: <what>'   check, commit and push main
-#   make github-release                                 tag v<version>: docs, desktop app
+#   make github-push GITHUB_COMMIT_MSG='feat: <what>'   commit and push main
+#   make set-version VERSION=1.2.3                      write a new version into every file
+#   make release-check, then make release-tag           docs/development/release.md
 #
 # `main` is the only branch, here and on GitHub. These targets never force push, never rewrite
 # history and never skip a hook. Written for the GNU Make 3.81 that ships with macOS (no
@@ -43,12 +44,23 @@ COV_MIN     := 60
 # Interpreter for stdlib-only maintenance scripts (never the project venv).
 PY_TOOL     := uv run --no-project --python 3.13 python
 
+# Stops and names every missing tool; a check is never skipped. docs/development/workflow.md
+# says how to install them.
+define need
+@missing=""; for tool in $(1); do command -v "$$tool" >/dev/null 2>&1 || missing="$$missing $$tool"; done; \
+if [ -n "$$missing" ]; then echo "error: missing tools:$$missing (docs/development/workflow.md)"; exit 1; fi
+endef
+define need-docker
+$(call need,docker)
+@docker info >/dev/null 2>&1 || { echo "error: Docker is not running"; exit 1; }
+endef
+
 BANDIT_VERSION     := 1.9.4
 CARGO_DENY_VERSION := 0.22.3
 NPM_VERSION        := 11.21.3
 TRIVY_SKIP_DIRS    := .venv,.venv-py314,.pytest_cache,frontend/node_modules,rust/target,frontend/src-tauri/target,examples/cross_device_travel/target,site,.ci-reports,.claude/worktrees
 
-IMAGE    ?= alp-validation:local
+IMAGE    ?= alp-validation:cpu
 PLATFORM ?=
 
 # ── GitHub ───────────────────────────────────────────────────────────────────────────────────
@@ -68,11 +80,6 @@ export GITHUB_COMMIT_MSG
 COMMIT_TYPES   := feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert
 COMMIT_PATTERN := ^($(COMMIT_TYPES))(\([a-z0-9._/-]+\))?!?: [^ ]
 
-# What `check` and `github-push` run. Both must pass before anything is committed or pushed.
-CHECKS ?= $(MAKE) --no-print-directory ci && $(MAKE) --no-print-directory security
-CHECKS_PASSED ?= make ci, make security
-RUN_CHECKS = if ! ( $(CHECKS) ); then echo "error: the checks failed; nothing was committed or pushed"; exit 1; fi
-
 # Run after `git add -A`: unstages everything and stops when a file that holds secrets was
 # staged. .gitignore already keeps them out; this catches a forced add or a new name.
 GUARD_STAGED_SECRETS = \
@@ -84,15 +91,15 @@ GUARD_STAGED_SECRETS = \
 	fi
 
 .PHONY: help setup build format hooks \
-        check ci lint workflows versions test test-py314 rust frontend bash-test docs docs-wiki desktop-check \
-        security secrets trivy trivy-image bandit semgrep \
-        audit audit-python audit-rust audit-npm \
-        ci-full docker-validate docker-validate-gpu installer-matrix \
-        act dev-tag clone-stats launchd-install launchd-uninstall clean-reports \
+        ci ci-containers lint versions test test-py314 rust desktop-check frontend docs docs-wiki \
+        bash-test installer-matrix images desktop-linux \
+        security secrets trivy trivy-image workflows bandit semgrep \
+        audit audit-python audit-rust audit-npm outdated \
+        set-version release-check release-test release-tag act \
+        clone-stats launchd-install launchd-uninstall clean-reports \
         git-check github-check github-auth git-init git-main require-repo require-main \
-        require-origin require-clean github-initial-commit github-repo-create github-remote-ssh \
-        github-public github-verify github-pull github-push github-bootstrap \
-        github-secrets-check github-release
+        require-origin github-initial-commit github-repo-create github-remote-ssh \
+        github-public github-verify github-pull github-push github-bootstrap
 
 help: ## List targets
 	@grep -hE '^[a-zA-Z0-9_-]+:.*## ' $(MAKEFILE_LIST) | \
@@ -110,10 +117,11 @@ setup: ## Install Python deps (3.13 venv) and the git hooks
 build: ## Build the alp_rust PyO3 extension into the venv
 	uv run maturin develop --manifest-path rust/crates/alp-python/Cargo.toml
 
-format: ## Auto-format Python sources
-	uv run --extra dev ruff format src/ tests/
+format: ## Auto-format the Python and Rust sources
+	uv run --extra dev ruff format src/ tests/ scripts/
+	@$(STRICT); for manifest in $(CARGO_MANIFESTS); do cargo fmt --manifest-path "$$manifest" --all; done
 
-hooks: ## Install the pre-commit and pre-push git hooks (pre-commit from the dev extra)
+hooks: ## Install the pre-commit git hook (pre-commit from the dev extra)
 	@if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then \
 	  uv run --extra dev pre-commit install --install-hooks; \
 	else \
@@ -122,29 +130,35 @@ hooks: ## Install the pre-commit and pre-push git hooks (pre-commit from the dev
 
 # ------------------------------------------------------------------- ci ----
 
-check: ## Every check a commit needs: make ci, then make security
-	@$(STRICT); $(RUN_CHECKS)
+# Two lanes at the same time: what runs on this Mac, and what runs in containers. The second
+# one writes to a log, which is shown when it fails.
+CI_HOST       := lint test test-py314 rust desktop-check frontend docs
+CI_CONTAINERS := bash-test desktop-linux installer-matrix images
+CI_LOG        := $(REPORTS)/ci-containers.log
+ci: $(REPORTS) ## Everything: format, lint, type checks, all tests, a build, the container images
+	$(call need,uv cargo rustup node npm shellcheck git)
+	$(need-docker)
+	@$(STRICT); start=$$SECONDS; \
+	echo "make ci: $(CI_CONTAINERS) run in the background, see $(CI_LOG)"; \
+	$(MAKE) --no-print-directory ci-containers > $(CI_LOG) 2>&1 & containers=$$!; \
+	host=0; $(MAKE) --no-print-directory $(CI_HOST) || host=$$?; \
+	echo "make ci: waiting for the containers"; \
+	if ! wait $$containers; then tail -60 $(CI_LOG); echo "error: a container check failed: $(CI_LOG)"; exit 1; fi; \
+	[ $$host -eq 0 ] || exit $$host; \
+	echo "make ci: all checks passed in $$(( (SECONDS - start) / 60 )) minutes"
 
-# Records the tree that passed (scripts/ci/tree-mark.sh), so the pre-push hook skips a second
-# run for a commit of exactly that tree.
-ci: ## Full local CI (replaces PR/push checks)
-	@$(STRICT); \
-	tree="$$(scripts/ci/tree-mark.sh tree)"; \
-	$(MAKE) --no-print-directory lint test rust frontend bash-test docs; \
-	scripts/ci/tree-mark.sh mark "$$tree"; \
-	echo "make ci: all checks passed"
+ci-containers: $(CI_CONTAINERS)
 
-lint: workflows versions ## Ruff lint + format check, workflow policy, manifest versions
-	uv run --extra dev ruff check src/ tests/
-	uv run --extra dev ruff format --check src/ tests/
+CARGO_MANIFESTS := rust/Cargo.toml frontend/src-tauri/Cargo.toml examples/cross_device_travel/Cargo.toml
+lint: versions ## Format and lint: Python, Rust, shell scripts; every file names the same version
+	$(call need,uv cargo shellcheck git)
+	uv run --extra dev ruff check src/ tests/ scripts/
+	uv run --extra dev ruff format --check src/ tests/ scripts/
+	@$(STRICT); for manifest in $(CARGO_MANIFESTS); do cargo fmt --manifest-path "$$manifest" --all --check; done
+	@$(STRICT); scripts/ci/shell-files.sh | xargs -0 shellcheck -x -S warning; echo "shellcheck: OK"
 
-workflows: ## Release-only trigger policy, actionlint, zizmor
-	uv run --no-project --with 'pyyaml>=6,<7' python scripts/ci/check-workflow-triggers.py
-	actionlint -shellcheck="$$(command -v shellcheck || true)" .github/workflows/*.yml
-	zizmor --offline --persona=regular --no-progress .github/workflows/
-
-versions: ## Every hand-written version field (Python, Rust, desktop, web) names the same release
-	@$(PY_TOOL) scripts/ci/check-versions.py
+versions: ## Every file that repeats the version names the same one, lockfiles included
+	@$(PY_TOOL) scripts/release/version.py check
 
 test: $(REPORTS) ## Python test suite with coverage gate (Python 3.13)
 	uv sync $(PY_EXTRAS)
@@ -163,9 +177,14 @@ test-py314: ## Python test suite on 3.14 (newest supported) in .venv-py314
 rust: ## Clippy (-D warnings) and tests for the Rust workspace and example
 	cd rust && cargo clippy --workspace --all-targets -- -D warnings
 	cd rust && cargo test --workspace
-	cargo fmt --manifest-path examples/cross_device_travel/Cargo.toml --check
 	cargo clippy --locked --manifest-path examples/cross_device_travel/Cargo.toml --all-targets -- -D warnings
 	cargo test --locked --manifest-path examples/cross_device_travel/Cargo.toml
+
+# Tauri checks at compile time that the web UI exists. The page itself does not matter here.
+desktop-check: ## Tauri desktop crate on this Mac: clippy (-D warnings) and tests
+	@mkdir -p frontend/dist; [ -f frontend/dist/index.html ] || echo '<html><body></body></html>' > frontend/dist/index.html
+	cd frontend/src-tauri && cargo clippy --locked --all-targets -- -D warnings
+	cd frontend/src-tauri && cargo test --locked
 
 frontend: ## Frontend install, tests, type-check and build
 	@v=$$(npm --version); [ "$$v" = "$(NPM_VERSION)" ] || \
@@ -176,54 +195,83 @@ frontend: ## Frontend install, tests, type-check and build
 	cd frontend && npx tsc --noEmit
 	cd frontend && npm run build
 
-bash-test: ## Installer bats tests (in Docker by default; BATS_MODE=local to use host bats)
-	PLATFORM=$(PLATFORM) scripts/ci/bats.sh
-
 docs: ## Build the MkDocs site; any warning fails it, as in the Pages deploy
 	uv run --extra docs mkdocs build --strict
 
 docs-wiki: ## Export GitHub Wiki pages to dist/alp-wiki.zip
 	$(PY_TOOL) scripts/export_wiki.py dist/alp-wiki.zip
 
-desktop-check: ## Tauri desktop crate: type-check and cargo test (native macOS)
-	cd frontend && npm ci && npx tsc --noEmit
-	@mkdir -p frontend/dist; [ -f frontend/dist/index.html ] || echo '<html><body></body></html>' > frontend/dist/index.html
-	cd frontend/src-tauri && cargo test
+bash-test: ## Installer bats tests (in Docker by default; BATS_MODE=local to use host bats)
+	PLATFORM=$(PLATFORM) scripts/ci/bats.sh
+
+desktop-linux: ## Tauri desktop crate on Linux, in a container: clippy (-D warnings) and tests
+	scripts/ci/desktop-linux.sh
+
+installer-matrix: ## Run install.sh end-to-end in Ubuntu 22.04/24.04 and Fedora 40 containers
+	PLATFORM=$(PLATFORM) scripts/ci/installer-matrix.sh
+
+# The images are built where people run them, not published. ROCm exists only for x86_64, so
+# that one is emulated.
+images: ## Build every container image natively and start each one once
+	IMAGE=$(IMAGE) PLATFORM=$(PLATFORM) scripts/ci/docker-validate.sh deploy/docker/Dockerfile cpu
+	IMAGE=alp-validation:sandbox PLATFORM=$(PLATFORM) scripts/ci/docker-validate.sh deploy/docker/Dockerfile.sandbox sandbox
+	IMAGE=alp-validation:nvidia PLATFORM=$(PLATFORM) scripts/ci/docker-validate.sh deploy/docker/Dockerfile.gpu gpu
+	IMAGE=alp-validation:rocm PLATFORM=linux/amd64 scripts/ci/docker-validate.sh deploy/docker/Dockerfile.gpu.rocm gpu
 
 # ------------------------------------------------------------- security ----
 
-security: secrets trivy bandit semgrep ## Secrets, filesystem vulns and SAST
+security: secrets trivy workflows bandit semgrep trivy-image ## Secrets, vulnerabilities, misconfiguration, workflows, SAST
 	@echo "make security: all checks passed"
 
-secrets: ## gitleaks secret scan (git history, or working tree outside git)
+secrets: ## gitleaks over the whole git history (the working tree outside git)
+	$(call need,gitleaks)
 	scripts/ci/gitleaks.sh
 
-trivy: $(REPORTS) ## trivy fs: HIGH/CRITICAL fixable vulns and secrets
+# An accepted finding is in .github/security/advisory-exceptions.json, with its reason and the
+# day it ends.
+trivy: $(REPORTS) ## trivy: HIGH and CRITICAL vulnerabilities and misconfiguration in the source tree
+	$(call need,trivy uv)
 	$(PY_TOOL) scripts/ci/trivy-ignore.py > $(REPORTS)/trivyignore.yaml
-	trivy fs --quiet --scanners vuln,secret --severity HIGH,CRITICAL --ignore-unfixed \
+	trivy fs --quiet --scanners vuln,misconfig --severity HIGH,CRITICAL \
 	  --ignorefile $(REPORTS)/trivyignore.yaml --skip-dirs $(TRIVY_SKIP_DIRS) --exit-code 1 .
 
-trivy-image: $(REPORTS) ## trivy image scan of IMAGE (default: the docker-validate image)
+# No image is published, so this one stands for what people build from the Dockerfile. Only a
+# finding that a newer base image or package fixes can be acted on here.
+trivy-image: $(REPORTS) ## trivy: fixable HIGH and CRITICAL vulnerabilities in IMAGE (default: the CPU image)
+	$(call need,trivy uv)
+	$(need-docker)
+	@docker image inspect $(IMAGE) >/dev/null 2>&1 || \
+	  IMAGE=$(IMAGE) PLATFORM=$(PLATFORM) scripts/ci/docker-validate.sh deploy/docker/Dockerfile cpu
 	$(PY_TOOL) scripts/ci/trivy-ignore.py > $(REPORTS)/trivyignore.yaml
 	trivy image --quiet --severity HIGH,CRITICAL --ignore-unfixed \
 	  --ignorefile $(REPORTS)/trivyignore.yaml --exit-code 1 $(IMAGE)
 
+workflows: ## Release-only trigger policy, actionlint, zizmor
+	$(call need,uv actionlint shellcheck zizmor)
+	uv run --extra dev python scripts/ci/check-workflow-triggers.py
+	actionlint
+	zizmor --no-progress .github/workflows
+
 bandit: ## Bandit: reject HIGH severity + HIGH confidence findings
+	$(call need,uvx)
 	uvx --python 3.13 bandit==$(BANDIT_VERSION) -r src/alp -lll -iii -f screen
 
-semgrep: $(REPORTS) ## Semgrep (pinned image); findings new vs origin/main, committed or not, or full scan
+semgrep: $(REPORTS) ## Semgrep (pinned image) over the Python source, uncommitted work included
+	$(need-docker)
 	scripts/ci/semgrep.sh $(REPORTS)/semgrep.json
 
 # ---------------------------------------------------------------- audit ----
 
-audit: audit-python audit-rust audit-npm ## Lockfile advisory audits (fail closed)
+audit: audit-python audit-rust audit-npm outdated ## Known advisories in the lockfiles and actions fail; outdated versions are reported
 	@echo "make audit: all checks passed"
 
 audit-python: $(REPORTS) ## OSV advisories for every package in uv.lock
+	$(call need,uv)
 	$(PY_TOOL) scripts/security/audit_dependencies.py python \
 	  --lockfile uv.lock --output $(REPORTS)/python-lock-audit.json
 
 audit-rust: $(REPORTS) ## cargo-deny advisories + sources for both Cargo.lock files
+	$(call need,uv cargo cargo-deny)
 	@v=$$(cargo deny --version 2>/dev/null | awk '{print $$2}'); [ "$$v" = "$(CARGO_DENY_VERSION)" ] || \
 	  echo "warning: cargo-deny $${v:-missing} differs from the reviewed $(CARGO_DENY_VERSION) (cargo install cargo-deny --version $(CARGO_DENY_VERSION) --locked)"
 	@set -euo pipefail; \
@@ -239,38 +287,49 @@ audit-rust: $(REPORTS) ## cargo-deny advisories + sources for both Cargo.lock fi
 	done
 
 audit-npm: $(REPORTS) ## npm audit through the reviewed exception policy
+	$(call need,node npm)
 	@set -euo pipefail; status=0; \
 	(cd frontend && npm audit --json) > $(REPORTS)/npm-audit.json || status=$$?; \
 	if [ $$status -gt 1 ]; then echo "npm audit failed to run (exit $$status)"; exit $$status; fi; \
 	node frontend/scripts/check-audit.mjs $(REPORTS)/npm-audit.json
 
-# ------------------------------------------------------- heavier checks ----
-
-ci-full: ci desktop-check test-py314 docker-validate trivy-image installer-matrix ## Everything, incl. Docker and 3.14
-	@echo "make ci-full: all checks passed"
-
-docker-validate: ## Build the CPU image and smoke-test it (PLATFORM=linux/amd64 to emulate x86_64)
-	IMAGE=$(IMAGE) PLATFORM=$(PLATFORM) scripts/ci/docker-validate.sh deploy/docker/Dockerfile cpu
-
-docker-validate-gpu: ## Build both GPU images (no GPU needed; defaults to linux/amd64)
-	IMAGE=alp-validation:nvidia PLATFORM=$(or $(PLATFORM),linux/amd64) scripts/ci/docker-validate.sh deploy/docker/Dockerfile.gpu gpu
-	IMAGE=alp-validation:rocm PLATFORM=$(or $(PLATFORM),linux/amd64) scripts/ci/docker-validate.sh deploy/docker/Dockerfile.gpu.rocm gpu
-
-installer-matrix: ## Run install.sh end-to-end in Ubuntu 22.04/24.04 and Fedora 40 containers
-	PLATFORM=$(PLATFORM) scripts/ci/installer-matrix.sh
+outdated: ## Report outdated dependencies and actions; fail for an action with a known advisory or a wrong SHA
+	$(call need,uv cargo npm git)
+	@$(PY_TOOL) scripts/ci/outdated.py
 
 # -------------------------------------------------------------- release ----
+# In this order, on main, and only for a release: docs/development/release.md.
 
-WORKFLOW ?= .github/workflows/desktop.yml
-EVENT    ?= workflow_dispatch
+set-version: ## Write VERSION=X.Y.Z into every file that repeats it and refresh the lockfiles
+	$(call need,uv cargo npm)
+	@[ -n "$(VERSION)" ] || { echo "usage: make set-version VERSION=X.Y.Z"; exit 1; }
+	@$(PY_TOOL) scripts/release/version.py set "$(VERSION)"
+
+# One after the other, also with make -j. gate.sh remembers the commit that passed.
+release-check: ## Before a release, once: ci, security, audit, version, changelog, release scripts
+	@scripts/release/gate.sh begin
+	@$(MAKE) --no-print-directory ci
+	@$(MAKE) --no-print-directory security
+	@$(MAKE) --no-print-directory audit
+	@$(MAKE) --no-print-directory release-test
+	@scripts/release/gate.sh pass
+
+release-test: ## Tests of the release scripts and the release workflow
+	uv run --extra dev pytest tests/release -q -n auto
+
+release-tag: ## Create the tag of the commit that passed release-check; pushes nothing
+	@scripts/release/gate.sh tag
+
+# act runs Linux jobs only, without secrets. It never signs, publishes or deploys.
+JOB       ?= prepare
 ACT_FLAGS ?= --dryrun
-ACT_IMAGE ?= catthehacker/ubuntu:act-latest
-act: ## Simulate a release workflow with act (dry run unless ACT_FLAGS=)
-	act $(EVENT) -W $(WORKFLOW) --container-architecture linux/amd64 \
-	  -P ubuntu-24.04=$(ACT_IMAGE) $(ACT_FLAGS)
-
-dev-tag: ## Create the next vX.Y.Z.devN tag at HEAD (PUSH=1 pushes it and starts releases)
-	PUSH=$(PUSH) scripts/ci/dev-tag.sh
+ACT_IMAGE ?= catthehacker/ubuntu:act-24.04
+act: ## Try a Linux job of the release workflow with act: JOB=prepare|build|collect (ACT_FLAGS= to really run it)
+	$(call need,act)
+	$(need-docker)
+	@case "$(JOB)" in prepare|build|collect) ;; *) echo "error: act runs prepare, build or collect, not '$(JOB)'"; exit 1 ;; esac
+	act workflow_dispatch -W .github/workflows/release.yml -j $(JOB) \
+	  --matrix target:linux-x86_64 --container-architecture linux/amd64 -P ubuntu-24.04=$(ACT_IMAGE) $(ACT_FLAGS)
 
 # ------------------------------------------------------------ scheduled ----
 
@@ -279,7 +338,7 @@ clone-stats: ## Fetch GitHub clone traffic into .github/clone-stats/ (needs gh a
 
 LAUNCHD_LABEL := com.devsolux.alp.ci-audit
 LAUNCHD_PLIST := $(HOME)/Library/LaunchAgents/$(LAUNCHD_LABEL).plist
-launchd-install: ## Schedule a weekly local audit + security run (macOS launchd)
+launchd-install: ## Schedule a weekly make audit (macOS launchd)
 	@mkdir -p $(HOME)/Library/LaunchAgents $(HOME)/Library/Logs/alp-ci
 	sed -e 's|__REPO__|$(ROOT)|g' -e 's|__HOME__|$(HOME)|g' \
 	  deploy/launchd/$(LAUNCHD_LABEL).plist > $(LAUNCHD_PLIST)
@@ -321,9 +380,6 @@ require-main: require-repo
 
 require-origin: require-repo
 	@git remote get-url origin >/dev/null 2>&1 || { echo "error: no origin remote (run: make github-repo-create or make github-remote-ssh)"; exit 1; }
-
-require-clean: require-repo
-	@[ -z "$$(git status --porcelain)" ] || { echo "error: the worktree is not clean; commit first (make github-push)"; exit 1; }
 
 github-auth: github-check ## Sign the GitHub CLI in (interactive, once per machine)
 	gh auth login
@@ -447,17 +503,16 @@ github-pull: require-main require-origin ## Bring origin/main into main (fast-fo
 		echo "Fast-forwarded main to $$REMOTE."; \
 	else \
 		git merge --no-edit refs/remotes/origin/main; \
-		echo "Merged origin/main into main. Run the checks before pushing."; \
+		echo "Merged origin/main into main. Test what the merge touched before pushing."; \
 	fi
 
-# Runs every check, commits everything that changed, and pushes main.
+# Commits everything that changed, and pushes main.
 # - Refuses on any branch but main, and without a Conventional Commits subject when there is
 #   something to commit.
-# - The hooks run (ruff, staged secrets, workflow policy; make ci and trivy on push). The
-#   pre-push hook skips its make ci when this tree has just passed it (scripts/ci/tree-mark.sh).
-# - A rejected push is integrated with a fast-forward or a normal merge, checked again and
-#   pushed again. It is never forced.
-github-push: github-check require-main require-origin ## Check, commit and push main: GITHUB_COMMIT_MSG='<type>: <what changed>'
+# - Runs no checks of its own. The pre-commit hook formats, lints and looks for secrets.
+# - A rejected push is integrated with a fast-forward or a normal merge and pushed again. It
+#   is never forced.
+github-push: github-check require-main require-origin ## Commit and push main: GITHUB_COMMIT_MSG='<type>: <what changed>'
 	@if [ -n "$$(git status --porcelain)" ]; then \
 		SUBJECT=$$(printf '%s\n' "$$GITHUB_COMMIT_MSG" | head -n 1); \
 		if [ -z "$$SUBJECT" ]; then \
@@ -474,12 +529,11 @@ github-push: github-check require-main require-origin ## Check, commit and push 
 			exit 1; \
 		fi; \
 	fi
-	@$(STRICT); $(RUN_CHECKS)
 	@$(STRICT); \
 	if [ -n "$$(git status --porcelain)" ]; then \
 		git add -A; \
 		$(GUARD_STAGED_SECRETS); \
-		git commit -m "$$GITHUB_COMMIT_MSG" -m "Checks passed: $(CHECKS_PASSED)"; \
+		git commit -m "$$GITHUB_COMMIT_MSG"; \
 	else \
 		echo "Nothing to commit."; \
 	fi
@@ -494,7 +548,6 @@ github-push: github-check require-main require-origin ## Check, commit and push 
 	else \
 		git merge --no-edit refs/remotes/origin/main; \
 	fi; \
-	$(RUN_CHECKS); \
 	git push -u origin main
 
 # Sequential on purpose (safe with make -j): init, main, hooks, first commit, create on
@@ -507,37 +560,3 @@ github-bootstrap: ## New machine or new repository: init, hooks, first commit, c
 	@$(MAKE) --no-print-directory github-initial-commit
 	@$(MAKE) --no-print-directory github-repo-create
 	@$(MAKE) --no-print-directory github-verify
-
-# Repository secrets cannot be read back. release-secrets.yml looks for half a set of Apple secrets
-# and logs in to Apple's notary service, so a changed secret is confirmed before a release tag. It
-# builds and publishes nothing.
-github-secrets-check: github-check require-main require-origin ## Check the Apple release secrets on GitHub without building
-	@$(STRICT); \
-	git fetch --quiet origin main; \
-	if [ "$$(git rev-parse HEAD)" != "$$(git rev-parse refs/remotes/origin/main)" ]; then \
-		echo "error: main and origin/main differ; the check would run another commit. Run: make github-push"; \
-		exit 1; \
-	fi; \
-	gh workflow run release-secrets.yml --repo "$(GITHUB_FULL)" --ref main; \
-	echo "Started the release secrets check. Watch it with: gh run watch --repo $(GITHUB_FULL)"
-
-# Tags the pushed main with v<version>, the version from the manifests (make versions), and
-# pushes the tag. Refuses unless main is clean and equal to origin/main, and never moves or
-# replaces an existing tag. The tag deploys the docs site (and install.sh) to GitHub Pages and
-# publishes the desktop app as the release of that tag. ALP is not published to PyPI.
-github-release: github-check require-main require-origin require-clean ## Tag the pushed main as v<version>: docs site, stable desktop release
-	@$(STRICT); \
-	VERSION="$$($(PY_TOOL) scripts/ci/check-versions.py --print)"; \
-	TAG="v$$VERSION"; \
-	git fetch --quiet --tags origin main 2>/dev/null || { echo "error: origin has no main yet. Run: make github-push"; exit 1; }; \
-	if [ "$$(git rev-parse HEAD)" != "$$(git rev-parse refs/remotes/origin/main)" ]; then \
-		echo "error: main and origin/main differ; the release must be the pushed commit. Run: make github-push"; \
-		exit 1; \
-	fi; \
-	if git rev-parse --verify --quiet "refs/tags/$$TAG" >/dev/null; then \
-		echo "error: $$TAG already exists; a release tag is never moved. Raise the version in every manifest first (make versions)."; \
-		exit 1; \
-	fi; \
-	git tag -a "$$TAG" -m "ALP $$VERSION"; \
-	git push origin "refs/tags/$$TAG"; \
-	echo "Pushed $$TAG. Follow the release workflows with: gh run list --repo $(GITHUB_FULL) --limit 5"

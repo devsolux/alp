@@ -127,6 +127,7 @@ src/alp/
 
     sandbox/            Container sandbox for isolated agent execution
         runner.py           ContainerRunner (Docker/Podman lifecycle), SandboxedAgent wrapper
+        entrypoint.py       Runs one request inside the container (entry point of the sandbox image)
         mount_security.py   MountAllowlist, validate_mounts() (path security)
 
     memory/             Memory primitive -- persistent searchable storage

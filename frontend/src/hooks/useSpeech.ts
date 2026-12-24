@@ -20,6 +20,16 @@ export function releaseCapture(
 }
 
 /**
+ * The file name of a recording. The server and the cloud speech engines read the format
+ * from its extension: WebKit, also in the Mac app, records MP4, Firefox records Ogg.
+ */
+export function recordingFilename(mimeType: string): string {
+  if (mimeType.startsWith('audio/mp4')) return 'recording.m4a';
+  if (mimeType.startsWith('audio/ogg')) return 'recording.ogg';
+  return 'recording.webm';
+}
+
+/**
  * What to tell the user when transcription fails. `error` from the hook holds an
  * English message that the caller translates, so the API client's status-only
  * "Transcription failed: 503" becomes the translatable "Transcription failed". An
@@ -120,7 +130,7 @@ export function useSpeech() {
         chunksRef.current = [];
 
         try {
-          const result = await transcribeAudio(blob);
+          const result = await transcribeAudio(blob, recordingFilename(blob.type));
           setState('idle');
           resolve(result.text);
         } catch (err) {

@@ -340,14 +340,12 @@ def test_hackernews_has_no_setup_problem():
     assert HackerNewsConnector().local_setup_problem() is None
 
 
-def test_present_answers_false_where_stat_raises(tmp_path):
-    """Python 3.13's ``Path.exists`` raises for a folder the user can't enter."""
+def test_present_answers_false_in_a_folder_the_user_cannot_enter(tmp_path):
+    """Python 3.13's ``Path.exists`` raises there, 3.14's does not."""
     locked = tmp_path / "locked"
     locked.mkdir()
     locked.chmod(0)
     try:
-        with pytest.raises(PermissionError):
-            (locked / "chat.db").exists()
         assert _apple.present(locked / "chat.db") is False
     finally:
         locked.chmod(0o700)

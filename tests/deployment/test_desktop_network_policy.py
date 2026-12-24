@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parent.parent.parent
 TAURI_CONFIG = ROOT / "frontend" / "src-tauri" / "tauri.conf.json"
 CAPABILITIES = ROOT / "frontend" / "src-tauri" / "capabilities"
 MACOS_INFO_PLIST = ROOT / "frontend" / "src-tauri" / "Info.plist"
-DESKTOP_WORKFLOW = ROOT / ".github" / "workflows" / "desktop.yml"
+WORKFLOWS = ROOT / ".github" / "workflows"
 FRONTEND_PACKAGE = ROOT / "frontend" / "package.json"
 
 
@@ -55,9 +55,21 @@ def test_macos_webview_allows_user_configured_http_servers() -> None:
     assert info["NSAppTransportSecurity"]["NSAllowsArbitraryLoadsInWebContent"] is True
 
 
+def test_the_mac_app_may_ask_for_the_microphone() -> None:
+    """Dictation records in the webview. Without the text WebKit hides the microphone,
+    and without the entitlement a hardened app is refused before macOS asks the user."""
+    assert plistlib.loads(MACOS_INFO_PLIST.read_bytes())["NSMicrophoneUsageDescription"]
+    # Tauri signs a local build with this file, scripts/release/macos.sh a release.
+    macos = json.loads(TAURI_CONFIG.read_text(encoding="utf-8"))["bundle"]["macOS"]
+    entitlements = MACOS_INFO_PLIST.with_name(macos["entitlements"])
+    assert plistlib.loads(entitlements.read_bytes()) == {
+        "com.apple.security.device.audio-input": True
+    }
+
+
 def test_the_desktop_app_has_no_updater() -> None:
-    """SoluxHub installs and updates the Mac app. On Windows and Linux people download
-    the next version. The app itself looks for none and ships no key or address."""
+    """SoluxHub installs and updates the app on every system. The app itself looks for
+    no update and ships no key or address."""
     config = json.loads(TAURI_CONFIG.read_text(encoding="utf-8"))
     assert "updater" not in config["plugins"]
     assert "createUpdaterArtifacts" not in config["bundle"]
@@ -72,7 +84,7 @@ def test_the_desktop_app_has_no_updater() -> None:
         names = [p if isinstance(p, str) else p["identifier"] for p in permissions]
         assert not [name for name in names if "update" in name], capability.name
 
-    for workflow in DESKTOP_WORKFLOW.parent.glob("*.yml"):
+    for workflow in WORKFLOWS.glob("*.yml"):
         text = workflow.read_text(encoding="utf-8")
         for remnant in ("TAURI_SIGNING", "latest.json", "createUpdaterArtifacts"):
             assert remnant not in text, f"{workflow.name}: {remnant}"

@@ -7,16 +7,16 @@ description: Runtime baselines, dependency version formatting, and the upgrade/c
 
 The project is a greenfield `1.0.0` codebase. Keep it on current runtimes and
 current dependency releases with **no legacy shims, polyfills or
-backward-compatibility branches**. Never bump the project's own version
-(`1.0.0` in the workspace / package manifests) as part of an upgrade.
+backward-compatibility branches**. Never bump the project's own version as part of an
+upgrade; only `make set-version` changes it, for a release.
 
 ## Runtime baselines
 
 | Runtime | Baseline | Where it is pinned (update together) |
 |---|---|---|
-| Rust | **1.100.1**, `edition = "2024"`, `rust-version = "1.100"` | `rust/Cargo.toml` (`[workspace.package]`), `frontend/src-tauri/Cargo.toml`, `examples/cross_device_travel/Cargo.toml`, the root `rust-toolchain.toml` (one file; rustup finds it from every subdirectory, including `maturin develop` run at the root), `deploy/docker/Dockerfile*` (`rustup toolchain install`), `.github/workflows/desktop.yml` reads the toolchain file (`rustup toolchain install`), so it holds no copy of the pin |
-| Node.js | **>= 24.0.0**, npm `11.21.3` | `engines.node` in every `package.json`, `frontend/package.json` `packageManager` + `engines.npm`, `Makefile` `NPM_VERSION`, `npm install --global npm@…` and `node-version` in `.github/workflows/*.yml`, `node:` stages in `deploy/docker/Dockerfile*`, Node checks in `src/alp/cli/doctor_cmd.py`, `src/alp/agents/claude_code.py`, `src/alp/cli/gui_cmd.py`, `src/alp/channels/whatsapp_baileys.py` |
-| Python | **3.13–3.14**: `requires-python = ">=3.13,<3.15"` | `pyproject.toml` (+ classifiers, `[tool.ruff] target-version`), `rust/crates/alp-python/pyproject.toml`, `Makefile` (`UV_PYTHON`, `PY_TOOL`, bandit, `test-py314` lane), `dev.sh` (`UV_PYTHON` default), `scripts/quickstart.sh`, `deploy/windows/install.ps1`, `src/alp/cli/doctor_cmd.py`, `frontend/src-tauri/src/lib.rs` (Windows ARM64 `cpython-3.13-windows-x86_64-none` / `PYO3_CROSS_PYTHON_VERSION`), Docker `python:` images / `uv python install`, `.github/workflows/docs.yml`, docs |
+| Rust | **1.100.1**, `edition = "2024"`, `rust-version = "1.100"` | `rust/Cargo.toml` (`[workspace.package]`), `frontend/src-tauri/Cargo.toml`, `examples/cross_device_travel/Cargo.toml`, the root `rust-toolchain.toml` (one file; rustup finds it from every subdirectory, including `maturin develop` run at the root), `deploy/docker/Dockerfile*` (`rustup toolchain install`), `scripts/ci/desktop-linux.Dockerfile`. `.github/workflows/release.yml` reads the toolchain file (`rustup toolchain install`), so it holds no copy of the pin |
+| Node.js | **>= 24.0.0**, npm `11.21.3` | `engines.node` in every `package.json`, `frontend/package.json` `packageManager` + `engines.npm`, `Makefile` `NPM_VERSION`, `NODE_VERSION` in `.github/workflows/release.yml` (a Node.js release that ships this npm), `node:` stages in `deploy/docker/Dockerfile*`, Node checks in `src/alp/cli/doctor_cmd.py`, `src/alp/agents/claude_code.py`, `src/alp/cli/gui_cmd.py`, `src/alp/channels/whatsapp_baileys.py` |
+| Python | **3.13–3.14**: `requires-python = ">=3.13,<3.15"` | `pyproject.toml` (+ classifiers, `[tool.ruff] target-version`), `rust/crates/alp-python/pyproject.toml`, `Makefile` (`UV_PYTHON`, `PY_TOOL`, bandit, `test-py314` lane), `dev.sh` (`UV_PYTHON` default), `scripts/quickstart.sh`, `deploy/windows/install.ps1`, `src/alp/cli/doctor_cmd.py`, `frontend/src-tauri/src/lib.rs` (Windows ARM64 `cpython-3.13-windows-x86_64-none` / `PYO3_CROSS_PYTHON_VERSION`), Docker `python:` images / `uv python install`, `PYTHON_VERSION` in `.github/workflows/release.yml`, `python-version` in `.github/workflows/docs.yml`, docs |
 
 Keep an **upper bound** on `requires-python`: `scripts/install/install.sh`
 provisions the newest minor below it. `scripts/quickstart.sh` reads
@@ -116,7 +116,7 @@ its constraint until the comment's reason is resolved.
    - `cd frontend/src-tauri && cargo clippy --all-targets && cargo test` (needs `frontend/dist/index.html`)
    - `cargo clippy/test --locked --manifest-path examples/cross_device_travel/Cargo.toml`
    - `cd frontend && npm test && npx tsc --noEmit && npm run build`
-   - `uv run --extra dev ruff check src/ tests/ && uv run --extra dev ruff format --check src/ tests/`
+   - `make lint`
    - `uv run maturin develop --manifest-path rust/crates/alp-python/Cargo.toml` then the pytest command from `make test`
    - `make workflows` after touching `.github/workflows/`
    Use rustup's proxies (`/opt/homebrew/opt/rustup/bin` first on `PATH`, as the

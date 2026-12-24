@@ -81,31 +81,18 @@ The desktop app runs the ALP chat UI in a native window and can start the local 
 
 ### Setup
 
-Download the app for your platform:
-
-| Platform | Download |
-|----------|----------|
-| macOS (Universal) | [:material-download: **ALP.dmg**](https://github.com/devsolux/alp/releases/latest/download/alp_universal.dmg) |
-| Windows (x64) | [:material-download: **ALP-setup.exe**](https://github.com/devsolux/alp/releases/latest/download/alp_x64-setup.exe) |
-| Windows (ARM64) | [:material-download: **ALP-arm64-setup.exe**](https://github.com/devsolux/alp/releases/latest/download/alp_arm64-setup.exe) |
-| Linux (DEB) | [:material-download: **ALP.deb**](https://github.com/devsolux/alp/releases/latest/download/alp_amd64.deb) |
-| Linux (RPM) | [:material-download: **ALP.rpm**](https://github.com/devsolux/alp/releases/latest/download/alp_x86_64.rpm) |
-| Linux (AppImage) | [:material-download: **ALP.AppImage**](https://github.com/devsolux/alp/releases/latest/download/alp_amd64.AppImage) |
+SoluxHub installs the app and its updates on macOS, Linux and Windows. You can also download the
+`.dmg`, `.exe` or `.AppImage` for your system from the
+[latest release](https://github.com/devsolux/alp/releases/latest). [Downloads](../downloads.md)
+says which file belongs to which system and how to verify it.
 
 Open the app and follow [first-run setup](../user-guide/app.md#first-run-setup-in-the-desktop-app)
 to choose local Ollama, an OpenAI-compatible server, or a cloud provider.
 The app starts ALP after you confirm your choice. If a healthy ALP server is already
 running on its configured address, the app can connect to it.
 
-!!! warning "macOS: \"app is damaged\""
-    If macOS says the app is damaged, clear the Gatekeeper quarantine flag:
-    ```bash
-    xattr -cr /Applications/alp.app
-    ```
-    This is normal for open-source apps distributed outside the App Store.
-
-!!! tip "All releases"
-    Browse all versions on the [GitHub Releases](https://github.com/devsolux/alp/releases) page.
+!!! tip "The system does not want to open the app"
+    See [Open a downloaded copy for the first time](../downloads.md#open-a-downloaded-copy-for-the-first-time).
 
 ### Build from source
 

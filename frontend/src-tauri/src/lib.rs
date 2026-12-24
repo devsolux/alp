@@ -60,12 +60,11 @@ fn total_ram_gb() -> f64 {
     {
         if let Ok(contents) = std::fs::read_to_string("/proc/meminfo") {
             for line in contents.lines() {
-                if line.starts_with("MemTotal:") {
-                    if let Some(kb_str) = line.split_whitespace().nth(1) {
-                        if let Ok(kb) = kb_str.parse::<u64>() {
-                            return kb as f64 / (1024.0 * 1024.0);
-                        }
-                    }
+                if line.starts_with("MemTotal:")
+                    && let Some(kb_str) = line.split_whitespace().nth(1)
+                    && let Ok(kb) = kb_str.parse::<u64>()
+                {
+                    return kb as f64 / (1024.0 * 1024.0);
                 }
             }
         }
@@ -412,6 +411,10 @@ struct ChildHandle {
     child: tokio::process::Child,
 }
 
+/// `CREATE_NO_WINDOW`: a console program started by the app opens no window.
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
 /// How long a backend process group gets to exit after SIGTERM before SIGKILL.
 #[cfg(unix)]
 const CHILD_STOP_GRACE: Duration = Duration::from_secs(3);
@@ -423,7 +426,34 @@ impl ChildHandle {
     async fn kill(&mut self) {
         #[cfg(unix)]
         self.stop_process_group(CHILD_STOP_GRACE).await;
+        #[cfg(windows)]
+        self.stop_process_tree().await;
         let _ = self.child.kill().await;
+    }
+
+    /// Stop the child and every process it started.
+    ///
+    /// Windows ends only the process it is asked to end: without this, the
+    /// Python server under `uv run` would outlive the app, keep its port and
+    /// block an update of the files it uses. `taskkill /T` follows the parent
+    /// IDs down from the child, which is still unreaped here, so its PID cannot
+    /// belong to an unrelated process.
+    #[cfg(windows)]
+    async fn stop_process_tree(&mut self) {
+        let Some(pid) = self.child.id() else {
+            return; // Already reaped.
+        };
+        let system = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+        let mut cmd = tokio::process::Command::new(
+            std::path::PathBuf::from(system).join(r"System32\taskkill.exe"),
+        );
+        cmd.args(["/F", "/T", "/PID", &pid.to_string()])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .kill_on_drop(true);
+        let _ = cmd.status().await;
     }
 
     /// Stop the child and every process it started.
@@ -493,8 +523,9 @@ async fn signal_process_group(pgid: u32, signal: GroupSignal) {
 }
 
 /// Spawn a long-running backend process (Ollama, `alp serve`) that
-/// [`ChildHandle::kill`] can stop together with everything it starts: on Unix
-/// the child leads a new process group.
+/// [`ChildHandle::kill`] can stop together with everything it starts. On Unix
+/// the child leads a new process group; Windows finds the processes by their
+/// parents.
 fn spawn_backend_child(
     cmd: &mut tokio::process::Command,
 ) -> std::io::Result<tokio::process::Child> {
@@ -1144,8 +1175,11 @@ fn format_uv_sync_failure(root: &std::path::Path, exit_code: Option<i32>, stderr
 /// or libcrypto API, and python dies silently — before any startup log
 /// reaches us. The user sees "API Server — starting server..." forever.
 ///
+/// `AppRun` also sets `PYTHONHOME` to a folder in the AppImage. A Python that
+/// inherits it does not find its standard library and ends at once.
+///
 /// Fix: when we detect we're inside an AppImage (the AppImage runtime sets
-/// `$APPIMAGE` to the original image path), strip the leaked env vars before
+/// `$APPIMAGE` to the original image path), take back what it added before
 /// spawn. Conditional on `APPIMAGE` being set so regular Linux installs that
 /// legitimately use `LD_LIBRARY_PATH` are untouched. Linux-only — the
 /// `#[cfg]` makes this a no-op on macOS / Windows.
@@ -1154,14 +1188,50 @@ fn prepare_subprocess_for_appimage(cmd: &mut tokio::process::Command) {
     #[cfg(target_os = "linux")]
     {
         if std::env::var_os("APPIMAGE").is_some() {
-            cmd.env_remove("LD_LIBRARY_PATH");
-            cmd.env_remove("LD_PRELOAD");
-            cmd.env_remove("APPIMAGE");
-            cmd.env_remove("APPIMAGE_UUID");
-            cmd.env_remove("APPDIR");
-            cmd.env_remove("ARGV0");
+            let appdir = std::env::var("APPDIR").unwrap_or_default();
+            let vars = std::env::vars_os().filter_map(|(name, value)| {
+                Some((name.into_string().ok()?, value.into_string().ok()?))
+            });
+            for (name, value) in environment_outside_appimage(&appdir, vars) {
+                match value {
+                    Some(value) => cmd.env(name, value),
+                    None => cmd.env_remove(name),
+                };
+            }
         }
     }
+}
+
+/// Each variable to change for a program outside the AppImage mounted at `appdir`, with its
+/// value there; `None` removes it. A list such as `PATH` keeps the entries of the system.
+#[cfg(any(target_os = "linux", test))]
+fn environment_outside_appimage(
+    appdir: &str,
+    vars: impl Iterator<Item = (String, String)>,
+) -> Vec<(String, Option<String>)> {
+    const OF_THE_APPIMAGE: [&str; 7] = [
+        "APPDIR",
+        "APPIMAGE",
+        "APPIMAGE_UUID",
+        "ARGV0",
+        "LD_LIBRARY_PATH",
+        "LD_PRELOAD",
+        "PYTHONDONTWRITEBYTECODE",
+    ];
+    vars.filter_map(|(name, value)| {
+        if OF_THE_APPIMAGE.contains(&name.as_str()) {
+            return Some((name, None));
+        }
+        if appdir.is_empty() || !value.contains(appdir) {
+            return None;
+        }
+        let outside: Vec<&str> = value
+            .split(':')
+            .filter(|entry| !entry.is_empty() && !entry.starts_with(appdir))
+            .collect();
+        Some((name, (!outside.is_empty()).then(|| outside.join(":"))))
+    })
+    .collect()
 }
 
 /// Error message shown when `uv sync` can't even be spawned (#331) —
@@ -2525,7 +2595,11 @@ fn managed_cloud_key_names() -> Vec<String> {
     let mut names: Vec<String> = MANAGED_CLOUD_KEY_NAMES
         .iter()
         .map(|name| (*name).to_string())
-        .chain(CUSTOM_ENGINES.iter().map(|engine| engine_api_key_name(engine)))
+        .chain(
+            CUSTOM_ENGINES
+                .iter()
+                .map(|engine| engine_api_key_name(engine)),
+        )
         .collect();
     names.sort();
     names.dedup();
@@ -3002,11 +3076,7 @@ fn chat_model_ids(ids: impl IntoIterator<Item = String>) -> Vec<String> {
     models
 }
 
-fn classify_endpoint_response(
-    http_status: u16,
-    body: &[u8],
-    model: Option<&str>,
-) -> EndpointCheck {
+fn classify_endpoint_response(http_status: u16, body: &[u8], model: Option<&str>) -> EndpointCheck {
     match http_status {
         401 | 403 => EndpointCheck::Unauthorized,
         200..=299 => match parse_model_ids(body) {
@@ -3130,7 +3200,9 @@ fn parse_cloud_models(provider: &CloudProvider, body: &[u8]) -> Vec<String> {
         } else {
             format!("{}{}", provider.model_prefix, id)
         };
-        validate_cloud_model(provider, &model).is_ok().then_some(model)
+        validate_cloud_model(provider, &model)
+            .is_ok()
+            .then_some(model)
     });
     chat_model_ids(routed)
 }
@@ -3721,7 +3793,9 @@ fn set_engine_host_in_config(engine: &str, host: &str) -> Result<(), String> {
 /// The address config.toml sets for each OpenAI-compatible server type.
 #[tauri::command]
 async fn get_server_hosts() -> Result<Vec<ServerHost>, String> {
-    Ok(engine_hosts(&read_alp_config_toml(&alp_config_toml_path())?))
+    Ok(engine_hosts(
+        &read_alp_config_toml(&alp_config_toml_path())?,
+    ))
 }
 
 /// Set or clear the address of one OpenAI-compatible server type. `alp
@@ -3738,9 +3812,11 @@ async fn set_server_host(engine: String, host: Option<String>) -> Result<Option<
     let is_source = matches!(source.kind, SourceKind::Custom)
         && source.engine.as_deref().unwrap_or(CUSTOM_FALLBACK_ENGINE) == engine;
     if is_source && saved.is_none() {
-        return Err("This server is the startup source, so it needs an address. \
+        return Err(
+            "This server is the startup source, so it needs an address. \
                     Choose another startup source first."
-            .into());
+                .into(),
+        );
     }
     write_alp_config_toml(&path, &updated)?;
     if is_source && source.host != saved {
@@ -5743,7 +5819,11 @@ mod tests {
         assert_eq!(host("vllm"), None, "a non-string host reads as the default");
         assert_eq!(host("mlx"), None);
         assert_eq!(host("sglang"), None);
-        assert!(engine_hosts("not = [valid").iter().all(|entry| entry.host.is_none()));
+        assert!(
+            engine_hosts("not = [valid")
+                .iter()
+                .all(|entry| entry.host.is_none())
+        );
     }
 
     #[test]
@@ -5754,8 +5834,14 @@ mod tests {
             server_host_update(existing, "vllm", Some(" http://gpu-box:8001/v1/ ")).unwrap();
         assert_eq!(saved.as_deref(), Some("http://gpu-box:8001"));
         let doc: toml_edit::DocumentMut = text.parse().unwrap();
-        assert_eq!(doc["engine"]["vllm"]["host"].as_str(), Some("http://gpu-box:8001"));
-        assert_eq!(doc["engine"]["lmstudio"]["host"].as_str(), Some("http://old:1234"));
+        assert_eq!(
+            doc["engine"]["vllm"]["host"].as_str(),
+            Some("http://gpu-box:8001")
+        );
+        assert_eq!(
+            doc["engine"]["lmstudio"]["host"].as_str(),
+            Some("http://old:1234")
+        );
 
         let (text, saved) = server_host_update(existing, "lmstudio", Some("  ")).unwrap();
         assert_eq!(saved, None);
@@ -6265,7 +6351,10 @@ mod tests {
             {"id":"gpt-6-luna-realtime"},
             {"id":"gpt-6-luna"}
         ]}"#;
-        assert_eq!(parse_cloud_models(openai, body), vec!["gpt-6.2-sol", "gpt-6-luna"]);
+        assert_eq!(
+            parse_cloud_models(openai, body),
+            vec!["gpt-6.2-sol", "gpt-6-luna"]
+        );
 
         // Gemini names carry "models/"; only text generators count.
         let google = cloud_provider("google").unwrap();
@@ -6359,7 +6448,10 @@ mod tests {
         .iter()
         .map(|name| (*name).to_owned())
         .collect();
-        assert_eq!(ollama_chat_models(&names), vec!["qwen3.5:4b", "qwen3.8:27b"]);
+        assert_eq!(
+            ollama_chat_models(&names),
+            vec!["qwen3.5:4b", "qwen3.8:27b"]
+        );
         let json = serde_json::to_value(OllamaPresence {
             installed: true,
             running: true,
@@ -6649,6 +6741,41 @@ mod tests {
     #[cfg(not(target_os = "windows"))]
     const HARMLESS_BIN: &str = "/bin/true";
 
+    /// The variables are the ones that AppRun and its GTK hook really set.
+    #[test]
+    fn a_program_outside_the_appimage_gets_the_environment_of_the_system() {
+        let given = [
+            ("APPIMAGE", "/home/me/Applications/ALP/ALP.AppImage"),
+            ("APPDIR", "/tmp/.mount_ALPx"),
+            ("LD_LIBRARY_PATH", "/tmp/.mount_ALPx/usr/lib/:"),
+            ("PYTHONHOME", "/tmp/.mount_ALPx/usr/"),
+            ("PYTHONDONTWRITEBYTECODE", "1"),
+            ("PYTHONPATH", "/tmp/.mount_ALPx/usr/share/pyshared/:"),
+            (
+                "PATH",
+                "/tmp/.mount_ALPx/usr/bin/:/tmp/.mount_ALPx/bin/:/home/me/.local/bin:/usr/bin",
+            ),
+            (
+                "GDK_PIXBUF_MODULE_FILE",
+                "/tmp/.mount_ALPx/usr/lib/loaders.cache",
+            ),
+            ("HOME", "/home/me"),
+            ("ALP_NUM_CTX", "8192"),
+        ];
+        let vars = given.map(|(name, value)| (name.to_string(), value.to_string()));
+        let changed: std::collections::BTreeMap<_, _> =
+            super::environment_outside_appimage("/tmp/.mount_ALPx", vars.into_iter())
+                .into_iter()
+                .collect();
+        let kept: Vec<_> = changed
+            .iter()
+            .filter_map(|(name, value)| Some((name.as_str(), value.as_deref()?)))
+            .collect();
+        assert_eq!(kept, [("PATH", "/home/me/.local/bin:/usr/bin")]);
+        assert_eq!(changed.len(), given.len() - 2, "HOME and ALP_NUM_CTX stay");
+        assert_eq!(changed["PYTHONHOME"], None);
+    }
+
     #[test]
     fn prepare_subprocess_for_appimage_no_appimage_is_safe() {
         let _guard = APPIMAGE_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -6686,6 +6813,63 @@ mod tests {
                 std::env::remove_var("APPIMAGE");
             }
         }
+    }
+}
+
+/// What only Windows can prove. The release workflow runs this module in its Windows x64
+/// build job (`cargo test windows_tests`).
+#[cfg(all(test, windows))]
+mod windows_tests {
+    #[tokio::test]
+    async fn stopping_a_backend_child_stops_what_it_started() {
+        // PowerShell stands for `uv run`, the ping it starts for the Python server.
+        fn process_alive(pid: &str) -> bool {
+            let output = std::process::Command::new("tasklist")
+                .args(["/NH", "/FO", "CSV", "/FI", &format!("PID eq {pid}")])
+                .output()
+                .expect("tasklist runs");
+            String::from_utf8_lossy(&output.stdout).contains(&format!("\"{pid}\""))
+        }
+        let pid_file =
+            std::env::temp_dir().join(format!("alp-backend-tree-{}.pid", std::process::id()));
+        let _ = std::fs::remove_file(&pid_file);
+        let script = format!(
+            "$p = Start-Process ping -ArgumentList '-n', '120', '127.0.0.1' -PassThru \
+             -WindowStyle Hidden; Set-Content -LiteralPath '{}' -Value $p.Id; $p.WaitForExit()",
+            pid_file.display()
+        );
+        let mut cmd = tokio::process::Command::new("powershell");
+        cmd.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
+        let child = super::spawn_backend_child(&mut cmd).expect("PowerShell starts");
+        let mut grandchild = String::new();
+        for _ in 0..300 {
+            if let Ok(text) = std::fs::read_to_string(&pid_file)
+                && text.ends_with('\n')
+            {
+                grandchild = text.trim().to_owned();
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        assert!(
+            !grandchild.is_empty(),
+            "the child did not start its grandchild"
+        );
+        assert!(process_alive(&grandchild));
+
+        super::ChildHandle { child }.kill().await;
+
+        for _ in 0..50 {
+            if !process_alive(&grandchild) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        assert!(
+            !process_alive(&grandchild),
+            "process {grandchild} started by the backend child outlived it"
+        );
+        let _ = std::fs::remove_file(&pid_file);
     }
 }
 
