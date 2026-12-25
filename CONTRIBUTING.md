@@ -67,7 +67,7 @@ To avoid wasted effort, note that PRs in these categories are unlikely to be mer
 | Requirement | Version | Notes |
 |---|---|---|
 | [uv](https://docs.astral.sh/uv/) | Latest | Manages Python 3.13 (default) or 3.14 |
-| [rustup](https://rustup.rs) | Latest | Installs Rust 1.100.1, pinned by `rust-toolchain.toml` |
+| [rustup](https://rustup.rs) | Latest | Installs Rust 1.101.0, pinned by `rust-toolchain.toml` |
 | Node.js | 24+ with npm 11.21.3 | Web UI, desktop app, ClaudeCodeAgent and the WhatsApp channel |
 | gitleaks, ShellCheck, actionlint, zizmor | Latest | The commit hook and `make lint` |
 

@@ -221,6 +221,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a notification or a response. **Upgrade:** send 2026-07-28 requests with `_meta` (see
   `alp.mcp.protocol`), call `server/discover` instead of `initialize`, and handle a `None`
   reply.
+- **Breaking for contributors: building ALP needs Rust 1.101.** The pin in `rust-toolchain.toml` and
+  the `rust-version` of every crate move from 1.100 to 1.101. **Upgrade:** run
+  `rustup toolchain install` in the checkout.
 - **Dependencies refreshed to their current releases.** All three lockfiles (`uv.lock`, the
   Cargo lockfiles and `frontend/package-lock.json`) were regenerated. Python floors follow the
   new lock, including croniter 8, openai 3.76, anthropic 2.25, google-genai 3.12, uvicorn

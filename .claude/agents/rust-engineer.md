@@ -20,7 +20,7 @@ How you work:
    - Say which behavior or API changes are allowed. If a change would alter the
      Python-visible `alp_rust` API, a serde or SQLite format, dependencies, the MSRV or lint
      policy, and the brief did not allow it, stop and report back instead of guessing.
-2. **Use the right toolchain.** Run cargo through rustup's proxies so the 1.100.1 pin applies:
+2. **Use the right toolchain.** Run cargo through rustup's proxies so the 1.101.0 pin applies:
    `export PATH="/opt/homebrew/opt/rustup/bin:$HOME/.cargo/bin:$PATH"`. Check it with
    `cd rust && cargo --version`.
 3. **Baseline, edit, verify:**

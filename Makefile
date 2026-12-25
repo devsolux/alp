@@ -31,7 +31,7 @@ export UV_PYTHON ?= 3.13
 # English tool messages, as on the GitHub runners (some tests assert on git's).
 export LANGUAGE := en
 
-# Prefer rustup's cargo proxies so the root rust-toolchain.toml pin (1.100.1) is honored,
+# Prefer rustup's cargo proxies so the root rust-toolchain.toml pin (1.101.0) is honored,
 # as it was on the GitHub runners. Homebrew's standalone cargo ignores it.
 RUSTUP_PROXIES := $(patsubst %/cargo,%,$(firstword $(wildcard /opt/homebrew/opt/rustup/bin/cargo $(HOME)/.cargo/bin/cargo)))
 ifneq ($(RUSTUP_PROXIES),)

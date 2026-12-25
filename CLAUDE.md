@@ -18,7 +18,7 @@ when you add a skill.
 |---|---|
 | `apple-design` | Reviewing or improving the desktop app and web UI against Apple's Human Interface Guidelines, accessibility and design craft |
 | `tauri-desktop` | Tauri 2 work in `frontend/src-tauri`: commands, capabilities, CSP, sidecars, keychain, signing |
-| `rust-workspace` | Rust crates in `rust/` and the PyO3 `alp_rust` bridge: refactors, Clippy fixes, MSRV 1.100 |
+| `rust-workspace` | Rust crates in `rust/` and the PyO3 `alp_rust` bridge: refactors, Clippy fixes, MSRV 1.101 |
 | `dependency-and-runtime-standards` | Adding, upgrading or removing dependencies; editing manifests, toolchain pins, Dockerfiles, CI or installer version checks |
 | `frontend-react` | React 19, TypeScript, Vite, Tailwind 4 and vitest work in `frontend/src` |
 | `data-connectors` | Adding, updating or upgrading the connectors in `src/alp/connectors/` (auth, sync, API changes, tests) |

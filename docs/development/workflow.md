@@ -7,7 +7,7 @@ check runs on your machine. Two entry points cover the work:
 - **`make`** for the full checks, for git and GitHub, and for releases.
 
 `./dev.sh help` and `make help` list everything. Both put rustup's `cargo` first on `PATH`, so the
-`rust-toolchain.toml` pin (Rust 1.100.1) applies even when Homebrew's `cargo` is installed.
+`rust-toolchain.toml` pin (Rust 1.101.0) applies even when Homebrew's `cargo` is installed.
 
 ---
 
@@ -103,7 +103,7 @@ machine, with logs in `~/Library/Logs/alp-ci/`. Nothing is scheduled unless you 
 | Tool | Needed for | Install on macOS |
 |---|---|---|
 | uv | Everything in Python | `brew install uv` |
-| rustup with Rust 1.100.1 | `make lint`, `make rust`, `make desktop-check` | `brew install rustup`, then `rustup toolchain install` in the checkout |
+| rustup with Rust 1.101.0 | `make lint`, `make rust`, `make desktop-check` | `brew install rustup`, then `rustup toolchain install` in the checkout |
 | Node.js 24 or newer with npm 11.21.3 | `make frontend` | `brew install node` |
 | gitleaks | The commit hook, `make security` | `brew install gitleaks` |
 | ShellCheck | `make lint`, `make workflows` | `brew install shellcheck` |

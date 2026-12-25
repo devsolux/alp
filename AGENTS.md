@@ -47,10 +47,10 @@ legacy code.
 
 - **Python:** `uv`. The default is 3.13 (`UV_PYTHON`); 3.13 and 3.14 are supported
   (`requires-python = ">=3.13,<3.15"`).
-- **Rust:** pinned to **1.100.1** by the root `rust-toolchain.toml`. rustup reads it from every
+- **Rust:** pinned to **1.101.0** by the root `rust-toolchain.toml`. rustup reads it from every
   directory below the root, so it covers `rust/`, `frontend/src-tauri/`,
   `examples/cross_device_travel/` and `maturin develop` run from the root. All crates use
-  `edition = "2024"` and `rust-version = "1.100"`.
+  `edition = "2024"` and `rust-version = "1.101"`.
   - Use rustup's cargo proxies. Homebrew's standalone `cargo` ignores the pin. The Makefile
     prepends `/opt/homebrew/opt/rustup/bin` or `~/.cargo/bin` for you.
   - Resolver 3 keeps fresh lockfiles inside the MSRV.
@@ -226,7 +226,7 @@ Dockerfile, CI workflow, installer or version check, load and follow
 [`.agents/skills/dependency-and-runtime-standards/SKILL.md`](.agents/skills/dependency-and-runtime-standards/SKILL.md).
 In short:
 
-- **Baselines:** Rust 1.100.1 (`edition = "2024"`, `rust-version = "1.100"`), Node.js 24 or
+- **Baselines:** Rust 1.101.0 (`edition = "2024"`, `rust-version = "1.101"`), Node.js 24 or
   newer with npm 11.21.3, and Python 3.13 to 3.14 (`>=3.13,<3.15`). No shims, polyfills or
   fallbacks for anything below these floors.
 - **Version format:**

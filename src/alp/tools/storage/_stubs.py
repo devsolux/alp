@@ -18,7 +18,7 @@ RUST_MISSING_HINT = (
     "Memory backend unavailable: the native `alp_rust` extension is not "
     "installed in this environment. Build it into the venv that runs the server "
     "with `uv run maturin develop -m rust/crates/alp-python/Cargo.toml` "
-    "(the repo's rust-toolchain.toml selects Rust 1.100.1), then restart. Verify with "
+    "(the repo's rust-toolchain.toml selects Rust 1.101.0), then restart. Verify with "
     '`python -c "from alp._rust_bridge import RUST_AVAILABLE; '
     'print(RUST_AVAILABLE)"`.'
 )

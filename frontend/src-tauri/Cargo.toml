@@ -3,7 +3,7 @@ name = "alp-desktop"
 version = "1.0.0"
 description = "Desktop app for ALP, the local-first AI agent framework"
 edition = "2024"
-rust-version = "1.100"
+rust-version = "1.101"
 license = "MIT"
 
 [build-dependencies]

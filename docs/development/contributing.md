@@ -14,7 +14,7 @@ the day-to-day commands, the git workflow and releases are in
 | Tool | Version | Notes |
 |---|---|---|
 | [uv](https://docs.astral.sh/uv/) | current | Manages Python 3.13 (default) or 3.14 and the virtualenv |
-| [rustup](https://rustup.rs) | current | Installs Rust 1.100.1, pinned by `rust-toolchain.toml`, with rustfmt and clippy |
+| [rustup](https://rustup.rs) | current | Installs Rust 1.101.0, pinned by `rust-toolchain.toml`, with rustfmt and clippy |
 | Node.js | 24 or newer | With npm 11.21.3 (`frontend/package.json` `packageManager`) |
 | gitleaks, ShellCheck, actionlint, zizmor | current | The commit hook and `make lint` (`brew install gitleaks shellcheck actionlint zizmor`) |
 | [gh](https://cli.github.com) | current | Only for the `make github-*` targets |

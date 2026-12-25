@@ -14,7 +14,7 @@ latency and tokens next to accuracy, and a learning loop that improves from your
 
 ![Version 1.0.0](https://img.shields.io/badge/version-1.0.0-blue)
 ![Python 3.13 | 3.14](https://img.shields.io/badge/python-3.13%20%7C%203.14-blue)
-![Rust 1.100](https://img.shields.io/badge/rust-1.100-orange)
+![Rust 1.101](https://img.shields.io/badge/rust-1.101-orange)
 ![Node.js 24+](https://img.shields.io/badge/node.js-24%2B-green)
 [![License MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -186,7 +186,7 @@ that need no capability. Details, HTTP variants and troubleshooting:
 | Tool | Version | Why |
 |---|---|---|
 | [uv](https://docs.astral.sh/uv/) | current | Python 3.13 (default) or 3.14 and the virtualenv |
-| [rustup](https://rustup.rs) | current | Installs Rust 1.100.1, pinned by `rust-toolchain.toml` |
+| [rustup](https://rustup.rs) | current | Installs Rust 1.101.0, pinned by `rust-toolchain.toml` |
 | Node.js and npm | 24+ and npm 11.21.3 | Web UI and desktop app |
 | gitleaks, ShellCheck, actionlint, zizmor | current | The commit hook and `make lint` |
 | Docker, Trivy, cargo-deny | [versions](docs/development/workflow.md#tools) | The full checks before a release |

@@ -4,7 +4,7 @@ description: >-
   Rust engineering for the ALP Cargo workspace in rust/ (crates/alp-*) and the PyO3 extension
   alp_rust built from crates/alp-python. Covers feature work, repository-scale refactors and
   safe renames, Clippy and compiler fixes, panic hardening, ownership and async lock-scope
-  issues, and PyO3 boundary changes under the pinned 1.100.1 toolchain. Use whenever a change
+  issues, and PyO3 boundary changes under the pinned 1.101.0 toolchain. Use whenever a change
   touches .rs files or Cargo manifests under rust/, or when the Python side calls into
   alp_rust.
 ---
@@ -18,12 +18,12 @@ churn goes in.
 ## Workspace facts
 
 - **Workspace:** `rust/Cargo.toml` with `resolver = "3"`, edition 2024 and
-  `rust-version = "1.100"`. The version is 1.0.0, shared through `[workspace.package]`.
+  `rust-version = "1.101"`. The version is 1.0.0, shared through `[workspace.package]`.
 - **Toolchain:**
-  - The repo-root `rust-toolchain.toml` pins 1.100.1 with rustfmt and clippy.
+  - The repo-root `rust-toolchain.toml` pins 1.101.0 with rustfmt and clippy.
   - Use rustup's proxies: `export PATH="/opt/homebrew/opt/rustup/bin:$PATH"` on macOS with
     Homebrew. Homebrew's own `cargo` ignores the pin and resolves newer crates.
-  - Resolver 3 only picks dependency versions whose `rust-version` fits 1.100.
+  - Resolver 3 only picks dependency versions whose `rust-version` fits 1.101.
 - **Crates** (`rust/crates/`):
   - `alp-core`, `alp-engine`, `alp-agents`, `alp-tools`, `alp-learning`
   - `alp-telemetry`, `alp-traces`, `alp-security`, `alp-mcp`, `alp-sessions`
