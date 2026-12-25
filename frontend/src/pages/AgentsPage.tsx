@@ -65,6 +65,7 @@ import type {
 import { useActiveModels } from '@/hooks/useActiveModels';
 import { useAgentEvents } from '@/lib/useAgentEvents';
 import type { AgentEvent } from '@/lib/useAgentEvents';
+import { BackButton, EmptyState, Page } from '@/components/Page';
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
@@ -75,28 +76,24 @@ import {
   Pause,
   Play,
   ChevronLeft,
-  ListTodo,
   Brain,
   Zap,
   MoreHorizontal,
   AlertTriangle,
   Hash,
+  Info,
   Activity,
   MessageSquare,
   Settings,
-  FileText,
   X,
   ChevronRight,
   Send,
   RefreshCw,
-  Wifi,
   Database,
   Copy,
   Pencil,
   Loader2,
-  Plug,
   Square,
-  BookOpen,
   Archive,
 } from 'lucide-react';
 import { connectorIcon } from '@/lib/connector-icons';
@@ -1525,7 +1522,7 @@ export function AgentCard({
   return (
     // The name is a button whose ::after covers the card, so the whole card
     // opens the agent while the action buttons (z-10) stay separate controls.
-    <div className="relative h-full rounded-lg border border-line bg-fill-1 p-4 transition-colors hover:border-line-strong">
+    <div className="relative h-full rounded-xl border border-line bg-elevated p-4 transition-colors hover:bg-fill-1">
       {/* Row 1: Name + status */}
       <div className="mb-2 flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
@@ -1533,7 +1530,7 @@ export function AgentCard({
           <button
             type="button"
             onClick={onClick}
-            className="min-w-0 truncate text-start text-sm font-medium text-fg outline-none after:absolute after:inset-0 after:rounded-lg after:content-[''] focus-visible:after:ring-2 focus-visible:after:ring-ring"
+            className="min-w-0 truncate text-start text-sm font-medium text-fg outline-none after:absolute after:inset-0 after:rounded-xl after:content-[''] focus-visible:after:ring-2 focus-visible:after:ring-ring"
           >
             {agent.name}
           </button>
@@ -1692,7 +1689,7 @@ function AgentInstructionSection({ agent, onAgentUpdated }: { agent: ManagedAgen
   }
 
   return (
-    <section aria-labelledby={headingId} className="rounded-lg border border-line bg-fill-1 p-3">
+    <section aria-labelledby={headingId} className="rounded-xl border border-line bg-elevated p-4">
       <div className="mb-2 flex items-center gap-2">
         <h2 id={headingId} className="text-sm font-semibold text-fg">{t('Instruction')}</h2>
         {!editing && (
@@ -1846,11 +1843,11 @@ function AgentConfigGrid({ agent, onAgentUpdated }: { agent: ManagedAgent; onAge
 
   return (
     <>
-      <dl className="grid grid-cols-2 gap-x-6 gap-y-1.5">
+      <dl className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,18rem),1fr))] gap-x-6 gap-y-1.5">
         {rows.map(([label, value]) => (
-          <div key={label as string} className="flex items-center gap-2 text-sm">
+          <div key={label as string} className="flex min-h-6 min-w-0 items-center gap-2 text-sm">
             <dt className="min-w-[110px] font-medium text-fg-2">{t(String(label))}</dt>
-            <dd className="text-fg">{value}</dd>
+            <dd className="min-w-0 text-fg">{value}</dd>
           </div>
         ))}
       </dl>
@@ -2269,7 +2266,7 @@ function InteractTab({ agentId, agentStatus, onRunStateChange }: { agentId: stri
         role="region"
         aria-labelledby={traceHeadingId}
         tabIndex={0}
-        className="max-h-[calc(100vh-360px)] min-h-[200px] flex-1 space-y-3 overflow-y-auto rounded-lg border border-line bg-fill-1 p-3"
+        className="max-h-[calc(100vh-360px)] min-h-[200px] flex-1 space-y-3 overflow-y-auto rounded-xl border border-line bg-elevated p-4"
       >
         {question && (
           <div className="text-xs text-fg-3">
@@ -2468,7 +2465,7 @@ export function ConnectorToolsSwitch({
   const t = useTranslation();
   const base = `agent-connector-tools-${useId().replace(/:/g, '')}`;
   return (
-    <div className="flex items-start gap-3 rounded-lg border border-line bg-fill-1 p-3">
+    <div className="flex items-start gap-3 rounded-xl border border-line bg-elevated p-4">
       <div className="min-w-0 flex-1">
         <label htmlFor={base} className="text-sm font-medium text-fg">{t('Let this agent use connectors')}</label>
         <p id={`${base}-hint`} className="mt-0.5 text-xs text-fg-2">
@@ -3490,7 +3487,7 @@ function MessagingTab({ agentId }: { agentId: string }) {
         onRemove={(id) => { void handleRemove(id, 'iMessage / SMS'); }}
       />
 
-      <h3 className="mt-3.5 mb-2 text-footnote font-semibold tracking-wider text-fg-2 uppercase">
+      <h3 className="mt-3.5 mb-2 text-xs font-semibold text-fg-2">
         {t('Other Messaging Channels')}
       </h3>
 
@@ -3698,7 +3695,7 @@ function LearningTab({ agentId, learningEnabled }: { agentId: string; learningEn
       ) : (
         <ul className="space-y-2">
           {logs.map((entry) => (
-            <li key={entry.id} className="rounded-lg border border-line bg-fill-1 p-3 text-sm">
+            <li key={entry.id} className="rounded-xl border border-line bg-elevated p-4 text-sm">
               <div className="mb-1 flex items-center justify-between">
                 <span className="rounded bg-fill-2 px-2 py-0.5 text-xs text-fg-2">
                   {learningEventLabel(entry.event_type, t)}
@@ -3803,7 +3800,7 @@ function LogsTab({ agentId }: { agentId: string }) {
               return (
                 <li
                   key={`learn-${e.id}`}
-                  className="rounded-lg border border-line bg-fill-1 p-3 text-sm"
+                  className="rounded-xl border border-line bg-elevated p-4 text-sm"
                 >
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2">
@@ -3871,7 +3868,7 @@ function LogsTab({ agentId }: { agentId: string }) {
             return (
               <li
                 key={`trace-${trace.id}`}
-                className="rounded-lg border border-line bg-fill-1 text-sm"
+                className="rounded-xl border border-line bg-elevated text-sm"
               >
                 {expandable ? (
                   <button
@@ -3914,17 +3911,17 @@ function LogsTab({ agentId }: { agentId: string }) {
 export type DetailTab = 'overview' | 'interact' | 'skills' | 'mcp' | 'connectors' | 'messaging' | 'tasks' | 'memory' | 'learning' | 'logs';
 
 export const DETAIL_TABS = [
-  { id: 'interact', label: 'Interact', icon: MessageSquare },
-  { id: 'overview', label: 'Overview', icon: Activity },
-  { id: 'skills', label: 'Skills', icon: BookOpen },
-  { id: 'mcp', label: 'MCP Servers', icon: Plug },
-  { id: 'connectors', label: 'Connectors', icon: Database },
-  { id: 'messaging', label: 'Messaging Channels', icon: Wifi },
-  { id: 'tasks', label: 'Tasks', icon: ListTodo },
-  { id: 'memory', label: 'Memory', icon: Brain },
-  { id: 'learning', label: 'Learning', icon: Settings },
-  { id: 'logs', label: 'Logs', icon: FileText },
-] as const satisfies ReadonlyArray<{ id: DetailTab; label: string; icon: unknown }>;
+  { id: 'interact', label: 'Interact' },
+  { id: 'overview', label: 'Overview' },
+  { id: 'skills', label: 'Skills' },
+  { id: 'mcp', label: 'MCP Servers' },
+  { id: 'connectors', label: 'Connectors' },
+  { id: 'messaging', label: 'Messaging Channels' },
+  { id: 'tasks', label: 'Tasks' },
+  { id: 'memory', label: 'Memory' },
+  { id: 'learning', label: 'Learning' },
+  { id: 'logs', label: 'Logs' },
+] as const satisfies ReadonlyArray<{ id: DetailTab; label: string }>;
 
 const DETAIL_PANEL_ID = 'agent-detail-panel';
 
@@ -3990,7 +3987,7 @@ export function DetailTabList({
       onKeyDown={onKeyDown}
       className="mb-6 flex gap-1 overflow-x-auto rounded-lg bg-fill-1 p-1"
     >
-      {DETAIL_TABS.map(({ id, label, icon: Icon }) => {
+      {DETAIL_TABS.map(({ id, label }) => {
         const selected = id === active;
         return (
           <button
@@ -4002,13 +3999,12 @@ export function DetailTabList({
             aria-controls={DETAIL_PANEL_ID}
             tabIndex={selected ? 0 : -1}
             onClick={() => onChange(id)}
-            className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-3 py-2 text-xs transition-colors ${INSET_FOCUS} ${
+            className={`shrink-0 grow whitespace-nowrap rounded-md px-3 py-1.5 text-center text-callout transition-colors ${INSET_FOCUS} ${
               selected
-                ? 'bg-canvas font-medium text-fg shadow-sm'
+                ? 'bg-elevated font-medium text-fg shadow-sm'
                 : 'text-fg-2 hover:bg-fill-2 hover:text-fg'
             }`}
           >
-            <Icon size={13} aria-hidden="true" />
             {t(label)}
           </button>
         );
@@ -4064,9 +4060,9 @@ export function UngrantedAgentsNotice({
   return (
     <section
       aria-labelledby={headingId}
-      className="mb-4 flex items-start gap-3 rounded-lg border border-caution/25 bg-caution/10 px-4 py-3 text-sm"
+      className="mb-4 flex items-start gap-3 rounded-xl bg-fill-1 px-4 py-3 text-sm"
     >
-      <AlertTriangle size={16} aria-hidden="true" className="mt-0.5 shrink-0 text-caution" />
+      <Info size={16} aria-hidden="true" className="mt-0.5 shrink-0 text-fg-2" />
       <div className="min-w-0 flex-1 text-fg-2">
         <h2 id={headingId} className="font-medium text-fg">
           {t.plural(agents.length, '{1} agent has no skills, MCP servers or connectors', '{1} agents have no skills, MCP servers or connectors')}
@@ -4288,37 +4284,10 @@ export function AgentsPage() {
         : null;
 
     view = (
-      <div className="flex-1 overflow-y-auto px-6 py-10">
-        <div className="max-w-5xl mx-auto">
-        {/* Back button */}
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={() => setSelectedAgentId(null)}
-          aria-label={t('Back to Agents')}
-          className="mb-4 -ms-2 gap-1"
-        >
-          <ChevronLeft aria-hidden="true" className="size-4 rtl:-scale-x-100" />
-          {t('Agents')}
-        </Button>
-
-        {/* Header */}
-        <div className="mb-6 flex flex-wrap items-start justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <Bot size={24} aria-hidden="true" className="text-agent" />
-            <div>
-              <h1 className="text-xl font-semibold text-fg">
-                {selectedAgent.name}
-              </h1>
-              <div className="mt-1 flex items-center gap-2">
-                <StatusBadge status={selectedAgent.status} />
-                <span className="text-xs text-fg-3">
-                  {selectedAgent.agent_type}
-                </span>
-              </div>
-            </div>
-          </div>
-          {/* Header actions */}
+      <Page
+        title={<bdi>{selectedAgent.name}</bdi>}
+        leading={<BackButton label={t('Back to Agents')} onClick={() => setSelectedAgentId(null)} />}
+        actions={
           <div className="flex items-center gap-2">
             {detailTab === 'interact' ? (
               <span className="flex items-center gap-1.5 rounded-lg border border-positive/25 bg-positive/10 px-3 py-1.5 text-xs text-positive">
@@ -4360,6 +4329,11 @@ export function AgentsPage() {
               <Archive aria-hidden="true" />
             </Button>
           </div>
+        }
+      >
+        <div className="mb-4 flex items-center gap-2">
+          <StatusBadge status={selectedAgent.status} />
+          <span className="text-xs text-fg-2">{selectedAgent.agent_type}</span>
         </div>
 
         <DetailTabList active={detailTab} onChange={setDetailTab} />
@@ -4372,7 +4346,7 @@ export function AgentsPage() {
             <AgentInstructionSection agent={selectedAgent} onAgentUpdated={refresh} />
 
             {/* Configuration */}
-            <section className="rounded-lg border border-line bg-fill-1 p-3">
+            <section className="rounded-xl border border-line bg-elevated p-4">
               <h2 className="mb-2 text-sm font-semibold text-fg">{t('Configuration')}</h2>
               <AgentConfigGrid agent={selectedAgent} onAgentUpdated={refresh} />
               <div className="mt-2 border-t border-line pt-2">
@@ -4383,7 +4357,7 @@ export function AgentsPage() {
 
             {/* Hint for deep research agents */}
             {selectedAgent.agent_type === 'deep_research' && (
-              <div className="flex items-start gap-3 rounded-lg border border-line bg-fill-1 p-3 text-sm">
+              <div className="flex items-start gap-3 rounded-xl border border-line bg-elevated p-4 text-sm">
                 <Database size={16} aria-hidden="true" className="mt-0.5 shrink-0 text-fg-2" />
                 <div className="text-fg-2">
                   <strong className="text-fg">{t('Tip:')}</strong>{' '}
@@ -4413,11 +4387,11 @@ export function AgentsPage() {
                 ? t('{1} PFLOPs', { 1: (flops / 1e15).toLocaleString(localeTag(locale), oneDecimal) })
                 : t('{1} TFLOPs', { 1: (flops / 1e12).toLocaleString(localeTag(locale), oneDecimal) });
               const hasUsage = inTok + outTok > 0;
-              const sectionTitle = 'mb-2 text-footnote font-semibold tracking-wide text-fg-3 uppercase';
+              const sectionTitle = 'mb-2 text-xs font-semibold text-fg-2';
               const figure = 'text-xl font-bold leading-none';
               const caption = 'mt-1 text-xs text-fg-3';
               return (
-                <div className="rounded-xl border border-line bg-fill-1 p-4">
+                <div className="rounded-xl border border-line bg-elevated p-4">
                   <div className="flex flex-wrap items-stretch gap-0">
                     {/* Agent Statistics */}
                     <div className="pe-5">
@@ -4464,7 +4438,7 @@ export function AgentsPage() {
 
             {/* Channels summary */}
             {channels.length > 0 && (
-              <section className="rounded-lg border border-line bg-fill-1 p-4">
+              <section className="rounded-xl border border-line bg-elevated p-4">
                 <h2 className="mb-2 text-sm font-medium text-fg-2">{t('Messaging Channels')}</h2>
                 <ul>
                   {channels.map((b) => (
@@ -4504,7 +4478,7 @@ export function AgentsPage() {
           ) : (
             <ul className="space-y-2">
               {tasks.map((task) => (
-                <li key={task.id} className="rounded-lg border border-line bg-fill-1 p-3">
+                <li key={task.id} className="rounded-xl border border-line bg-elevated p-4">
                   <div className="flex items-start justify-between gap-3">
                     <span className="text-sm text-fg">
                       {task.description}
@@ -4521,7 +4495,7 @@ export function AgentsPage() {
 
         {/* Tab: Memory */}
         {detailTab === 'memory' && (
-          <section className="rounded-lg border border-line bg-fill-1 p-4">
+          <section className="rounded-xl border border-line bg-elevated p-4">
             <h2 className="mb-3 flex items-center gap-2 text-sm font-medium text-fg-2">
               <Brain size={14} aria-hidden="true" />
               {t('Summary Memory')}
@@ -4542,14 +4516,27 @@ export function AgentsPage() {
           <LogsTab agentId={selectedAgent.id} />
         )}
         </div>
-        </div>
-      </div>
+      </Page>
     );
   } else {
     // ── List View ─────────────────────────────────────────────────────────
     view = (
-      <div className="flex-1 overflow-y-auto px-6 py-10">
-        <div className="max-w-5xl mx-auto">
+      <Page
+        title={t('Agents')}
+        actions={
+          // With no agents yet, the empty state below carries the one primary action.
+          managedAgents.length > 0 && (
+            <Button
+              onClick={() => agentManagerAvailable && setShowWizard(true)}
+              disabled={createDisabled}
+            >
+              <Plus aria-hidden="true" />
+              {t('New Agent')}
+            </Button>
+          )
+        }
+        description={t('Long-running autonomous agents that can monitor sources, run tasks on a schedule, and message you through connected channels.')}
+      >
         {/* Launch wizard modal */}
         {showWizard && (
           <LaunchWizard
@@ -4561,26 +4548,6 @@ export function AgentsPage() {
             }}
           />
         )}
-
-        <header className="mb-6">
-          <div className="flex items-center justify-between">
-            <h1 className="text-lg font-semibold text-fg">{t('Agents')}</h1>
-            {/* With no agents yet, the empty state below carries the one primary action. */}
-            {managedAgents.length > 0 && (
-              <Button
-                onClick={() => agentManagerAvailable && setShowWizard(true)}
-                disabled={createDisabled}
-                className="gap-2"
-              >
-                <Plus aria-hidden="true" />
-                {t('New Agent')}
-              </Button>
-            )}
-          </div>
-          <p className="mt-2 max-w-2xl text-sm text-fg-2">
-            {t('Long-running autonomous agents that can monitor sources, run tasks on a schedule, and message you through connected channels.')}
-          </p>
-        </header>
 
         {newAgentDisabled && (
           <div
@@ -4641,25 +4608,22 @@ export function AgentsPage() {
         )}
 
         {managedAgents.length === 0 && (
-          <div className="py-16 text-center text-fg-3">
-            <Bot size={48} aria-hidden="true" className="mx-auto mb-4 text-fg-3" />
-            <h2 className="mb-2 font-medium text-fg-2">{t('No agents yet')}</h2>
-            <p className="mb-6 text-sm">
-              {t('Create an agent to run tasks on a schedule, watch your sources and message you with what it finds.')}
-            </p>
+          <EmptyState
+            icon={Bot}
+            title={t('No agents yet')}
+            description={t('Create an agent to run tasks on a schedule, watch your sources and message you with what it finds.')}
+          >
             <Button
               size="lg"
               onClick={() => agentManagerAvailable && setShowWizard(true)}
               disabled={createDisabled}
-              className="gap-2 px-4"
             >
               <Plus aria-hidden="true" />
               {t('Create Your First Agent')}
             </Button>
-          </div>
+          </EmptyState>
         )}
-        </div>
-      </div>
+      </Page>
     );
   }
 

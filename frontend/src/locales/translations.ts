@@ -431,7 +431,6 @@ export const translations: Readonly<Record<string, TranslationRow>> = {
   "Sidebar": ["Seitenleiste", "Kenar çubuğu", "Barra lateral", "Barre latérale", "الشريط الجانبي"],
   "Main": ["Hauptnavigation", "Ana gezinme", "Principal", "Navigation principale", "التنقل الرئيسي"],
   "App": ["App", "Uygulama", "Aplicación", "Application", "التطبيق"],
-  "New chat ({1})": ["Neuer Chat ({1})", "Yeni sohbet ({1})", "Nuevo chat ({1})", "Nouvelle discussion ({1})", "محادثة جديدة ({1})"],
   "Choose a model. Current: {1}{2}": [
     "Modell auswählen. Aktuell: {1}{2}",
     "Model seç. Geçerli model: {1}{2}",
@@ -440,7 +439,6 @@ export const translations: Readonly<Record<string, TranslationRow>> = {
     "اختر نموذجًا. النموذج الحالي: {1}{2}",
   ],
   "none": ["keines", "yok", "ninguno", "aucun", "لا يوجد"],
-  "No model selected": ["Kein Modell ausgewählt", "Model seçilmedi", "Ningún modelo seleccionado", "Aucun modèle sélectionné", "لم يُحدد نموذج"],
   "Loading model…": ["Modell wird geladen …", "Model yükleniyor…", "Cargando el modelo…", "Chargement du modèle…", "جارٍ تحميل النموذج…"],
   "Local": ["Lokal", "Yerel", "Local", "Local", "محلي"],
   "Cloud": ["Cloud", "Bulut", "Nube", "Cloud", "سحابي"],
@@ -506,26 +504,39 @@ export const translations: Readonly<Record<string, TranslationRow>> = {
     "اربط Gmail وiMessage وSlack وغيرها حتى يستند ALP إلى بياناتك في إجاباته.",
   ],
   "Dismiss": ["Ausblenden", "Kapat", "Descartar", "Ignorer", "إخفاء"],
-  "Ask anything. ALP answers with your own models and, when you connect them, your own data.": [
-    "Stell eine Frage. ALP antwortet mit deinen Modellen und bezieht die Daten ein, die du verbunden hast.",
-    "Dilediğini sor. ALP, senin modellerini ve bağladığın verileri kullanarak yanıt verir.",
-    "Pregunta lo que quieras. ALP responde con tus propios modelos y, si los conectas, con tus propios datos.",
-    "Posez n’importe quelle question. ALP répond avec vos modèles et utilise les données que vous avez connectées.",
-    "اسأل عمّا تريد. يجيب ALP باستخدام نماذجك، ويمكنه الاستعانة ببياناتك بعد ربطها.",
+  "Choose a model ({1})": ["Modell auswählen ({1})", "Model seç ({1})", "Elegir un modelo ({1})", "Choisir un modèle ({1})", "اختر نموذجًا ({1})"],
+  "Suggestions": ["Vorschläge", "Öneriler", "Sugerencias", "Suggestions", "اقتراحات"],
+  "Summarize a Text": ["Text zusammenfassen", "Metin özetle", "Resumir un texto", "Résumer un texte", "تلخيص نص"],
+  "Draft an Email": ["E-Mail entwerfen", "E-posta taslağı yaz", "Redactar un correo", "Rédiger un e-mail", "صياغة رسالة بريد"],
+  "Explain Code": ["Code erklären", "Kodu açıkla", "Explicar código", "Expliquer du code", "شرح شيفرة برمجية"],
+  "Compare Options": ["Optionen vergleichen", "Seçenekleri karşılaştır", "Comparar opciones", "Comparer des options", "مقارنة خيارات"],
+  "Summarize this text in five bullet points:": [
+    "Fasse diesen Text in fünf Stichpunkten zusammen:",
+    "Bu metni beş maddede özetle:",
+    "Resume este texto en cinco puntos:",
+    "Résumez ce texte en cinq points :",
+    "لخّص هذا النص في خمس نقاط:",
   ],
-  "Choose a model to start": [
-    "Wähle ein Modell, um zu starten",
-    "Başlamak için bir model seç",
-    "Elige un modelo para empezar",
-    "Choisissez un modèle pour commencer",
-    "اختر نموذجًا للبدء",
+  "Write a short, friendly email about": [
+    "Schreib eine kurze, freundliche E-Mail zum Thema",
+    "Şu konuda kısa ve samimi bir e-posta yaz:",
+    "Escribe un correo breve y cordial sobre",
+    "Rédigez un e-mail court et cordial au sujet de",
+    "اكتب رسالة بريد قصيرة وودّية عن",
   ],
-  "Set Up Messaging Channels": [
-    "Nachrichtenkanäle einrichten",
-    "Mesajlaşma kanallarını kur",
-    "Configurar canales de mensajería",
-    "Configurer les canaux de messagerie",
-    "إعداد قنوات المراسلة",
+  "Explain what this code does and point out problems:": [
+    "Erkläre, was dieser Code macht, und nenne Probleme:",
+    "Bu kodun ne yaptığını açıkla ve sorunları belirt:",
+    "Explica qué hace este código y señala los problemas:",
+    "Expliquez ce que fait ce code et signalez les problèmes :",
+    "اشرح ما تفعله هذه الشيفرة وأشر إلى المشكلات:",
+  ],
+  "Compare these options and recommend one:": [
+    "Vergleiche diese Optionen und empfiehl eine:",
+    "Bu seçenekleri karşılaştır ve birini öner:",
+    "Compara estas opciones y recomienda una:",
+    "Comparez ces options et recommandez-en une :",
+    "قارن بين هذه الخيارات وأوصِ بأحدها:",
   ],
   "Jump to Latest": ["Zur neuesten Nachricht", "Son mesaja git", "Ir a lo más reciente", "Aller au dernier message", "الانتقال إلى أحدث رسالة"],
   "Message ALP": ["Nachricht an ALP", "ALP’ye mesaj yaz", "Mensaje para ALP", "Écrivez à ALP", "راسل ALP"],
@@ -1107,8 +1118,7 @@ export const translations: Readonly<Record<string, TranslationRow>> = {
   ],
   "Output Tokens": ["Ausgabetoken", "Çıktı belirteçleri", "Tokens de salida", "Jetons de sortie", "رموز الإخراج"],
   "Energy": ["Energie", "Enerji", "Energía", "Énergie", "الطاقة"],
-  "System Overview": ["Systemübersicht", "Sistem özeti", "Resumen del sistema", "Vue d’ensemble du système", "نظرة عامة على النظام"],
-  "Live telemetry for the on-device inference engine — power draw, token throughput, and token counts.": [
+  "Live figures from the engine on this device: power draw, token throughput and token counts.": [
     "Live-Telemetrie der lokalen Inferenz-Engine mit Leistungsaufnahme, Tokendurchsatz und Tokenzahlen.",
     "Cihazdaki çıkarım motoru için canlı ölçümler: güç tüketimi, belirteç hızı ve belirteç sayıları.",
     "Telemetría en directo del motor de inferencia de tu dispositivo: consumo de potencia, velocidad de generación y recuento de tokens.",
@@ -1134,7 +1144,7 @@ export const translations: Readonly<Record<string, TranslationRow>> = {
   ],
   "Copy All": ["Alle kopieren", "Tümünü kopyala", "Copiar todo", "Tout copier", "نسخ الكل"],
   "Clear Logs": ["Protokolle leeren", "Günlükleri temizle", "Borrar registros", "Effacer les journaux", "مسح السجلات"],
-  "Recent activity — chat events, model switches, tool calls, and system messages from this session.": [
+  "Recent activity in this session: chat events, model switches, tool calls and system messages.": [
     "Letzte Aktivitäten dieser Sitzung: Chats, Modellwechsel, Werkzeugaufrufe und Systemmeldungen.",
     "Bu oturumdaki son etkinlikler: sohbet olayları, model değişiklikleri, araç çağrıları ve sistem mesajları.",
     "Actividad reciente de esta sesión: eventos de chat, cambios de modelo, llamadas a herramientas y mensajes del sistema.",
@@ -1166,7 +1176,7 @@ export const translations: Readonly<Record<string, TranslationRow>> = {
   ],
   "Start Chatting": ["Chat starten", "Sohbet başlat", "Empezar a chatear", "Démarrer une discussion", "بدء المحادثة"],
   "Desktop App": ["Desktop-App", "Masaüstü uygulaması", "Aplicación de escritorio", "Application de bureau", "تطبيق سطح المكتب"],
-  "One-click install. Bundles Ollama and the server — no setup required.": [
+  "One-click install. Ollama and the server are included, with nothing to set up.": [
     "Installation mit einem Klick. Ollama und der Server sind bereits enthalten.",
     "Tek tıkla kurulum. Ollama ve sunucu birlikte gelir, ek ayar gerekmez.",
     "Instalación con un clic. Incluye Ollama y el servidor, sin nada que configurar.",
@@ -4815,7 +4825,6 @@ export const translations: Readonly<Record<string, TranslationRow>> = {
     "Aucun moteur n’est prêt. Installez Whisper sur le serveur ALP ou ajoutez une clé pour un moteur cloud.",
     "لا يوجد محرك جاهز. ثبّت Whisper على خادم ALP أو أضف مفتاحًا لمحرك سحابي.",
   ],
-  "MCP Server": ["MCP-Server", "MCP Sunucusu", "Servidor MCP", "Serveur MCP", "خادم MCP"],
   "MCP Servers": ["MCP-Server", "MCP Sunucuları", "Servidores MCP", "Serveurs MCP", "خوادم MCP"],
   "Use at most {1} characters.": [
     "Verwende höchstens {1} Zeichen.",
@@ -5182,12 +5191,12 @@ export const translations: Readonly<Record<string, TranslationRow>> = {
     "شغّله ليتمكن هذا الوكيل من استخدام أدوات الخادم.",
   ],
   "Server inactive": ["Server inaktiv", "Sunucu etkin değil", "Servidor inactivo", "Serveur inactif", "الخادم غير نشط"],
-  "The server is off for all agents. Activate it on the MCP Server page.": [
+  "The server is off for all agents. Activate it on the MCP Servers page.": [
     "Der Server ist für alle Agenten aus. Aktiviere ihn auf der Seite „MCP-Server“.",
-    "Sunucu tüm ajanlar için kapalı. MCP Sunucusu sayfasında etkinleştir.",
-    "El servidor está desactivado para todos los agentes. Actívalo en la página «Servidor MCP».",
-    "Le serveur est désactivé pour tous les agents. Activez-le sur la page « Serveur MCP ».",
-    "الخادم متوقف لكل الوكلاء. فعّله من صفحة «خادم MCP».",
+    "Sunucu tüm ajanlar için kapalı. MCP Sunucuları sayfasında etkinleştir.",
+    "El servidor está desactivado para todos los agentes. Actívalo en la página «Servidores MCP».",
+    "Le serveur est désactivé pour tous les agents. Activez-le sur la page « Serveurs MCP ».",
+    "الخادم متوقف لكل الوكلاء. فعّله من صفحة «خوادم MCP».",
   ],
   "Blocked": ["Blockiert", "Engellendi", "Bloqueado", "Bloqué", "محظور"],
   "This ALP server’s policy doesn’t allow this server.": [
@@ -6021,13 +6030,6 @@ export const translations: Readonly<Record<string, TranslationRow>> = {
   ],
   "Connectors": ["Konnektoren", "Bağlayıcılar", "Conectores", "Connecteurs", "الموصّلات"],
   "Set Up Connectors": ["Konnektoren einrichten", "Bağlayıcıları kur", "Configurar conectores", "Configurer les connecteurs", "إعداد الموصّلات"],
-  "Connectors, Channels & Memory": [
-    "Konnektoren, Kanäle und Gedächtnis",
-    "Bağlayıcılar, kanallar ve bellek",
-    "Conectores, canales y memoria",
-    "Connecteurs, canaux et mémoire",
-    "الموصّلات والقنوات والذاكرة",
-  ],
   "Connectors, channels and memory": [
     "Konnektoren, Kanäle und Gedächtnis",
     "Bağlayıcılar, kanallar ve bellek",

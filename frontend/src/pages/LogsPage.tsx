@@ -4,6 +4,7 @@ import { useRef, useEffect, useState } from 'react';
 import { Copy, Trash2 } from 'lucide-react';
 import { useAppStore } from '../lib/store';
 import { Button } from '@/components/ui/button';
+import { Toolbar } from '@/components/Page';
 
 const LEVEL_CLASSES: Record<string, string> = {
   info: 'text-fg',
@@ -46,30 +47,27 @@ export function LogsPage() {
   };
 
   return (
-    <div className="flex flex-1 flex-col overflow-hidden px-6 py-10">
-      <div className="mx-auto flex w-full max-w-4xl flex-1 flex-col overflow-hidden">
-        <header className="mb-6 shrink-0">
-          <div className="flex items-center justify-between gap-3">
-            <h1 className="text-lg font-semibold text-fg">{t('Logs')}</h1>
-            <div className="flex items-center gap-2">
-              <span className="text-xs text-fg-2 tabular-nums">
-                {t.plural(logEntries.length, '{1} entry', '{1} entries')}
-              </span>
-              <Button variant="outline" size="sm" onClick={handleCopy} disabled={logEntries.length === 0}>
-                <Copy aria-hidden="true" />
-                {t('Copy All')}
-              </Button>
-              <Button variant="outline" size="sm" onClick={clearLogs} disabled={logEntries.length === 0}>
-                <Trash2 aria-hidden="true" />
-                {t('Clear Logs')}
-              </Button>
-            </div>
-          </div>
-          <p className="mt-2 max-w-2xl text-sm text-fg-2">
-            {t('Recent activity — chat events, model switches, tool calls, and system messages from this session.')}
+    <div className="flex flex-1 flex-col overflow-hidden">
+      <Toolbar title={t('Logs')}>
+        <span className="text-xs text-fg-2 tabular-nums max-sm:sr-only">
+          {t.plural(logEntries.length, '{1} entry', '{1} entries')}
+        </span>
+        <Button variant="outline" size="sm" onClick={handleCopy} disabled={logEntries.length === 0}>
+          <Copy aria-hidden="true" />
+          <span className="max-sm:sr-only">{t('Copy All')}</span>
+        </Button>
+        <Button variant="outline" size="sm" onClick={clearLogs} disabled={logEntries.length === 0}>
+          <Trash2 aria-hidden="true" />
+          <span className="max-sm:sr-only">{t('Clear Logs')}</span>
+        </Button>
+      </Toolbar>
+      <div className="mx-auto flex w-full max-w-5xl flex-1 flex-col overflow-hidden px-6 pt-1 pb-6">
+        <div className="mb-4 shrink-0">
+          <p className="max-w-2xl text-sm text-fg-2">
+            {t('Recent activity in this session: chat events, model switches, tool calls and system messages.')}
           </p>
-          <p role="status" className="mt-1 text-xs text-fg-2">{t(copyStatus)}</p>
-        </header>
+          <p role="status" className="mt-1 text-xs text-fg-2 empty:hidden">{t(copyStatus)}</p>
+        </div>
 
         {/* Log entries. Focusable so the keyboard can scroll it. */}
         <div

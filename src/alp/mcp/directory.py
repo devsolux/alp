@@ -1,6 +1,6 @@
 """Read-only search of the public MCP server directory at mcpservers.org.
 
-The operator (on the MCP Server page, or by approving a chat suggestion) can
+The operator (on the MCP Servers page, or by approving a chat suggestion) can
 look up servers to add. A search sends one HTTPS ``GET`` to
 ``https://mcpservers.org/search?query=<term>`` and nothing else: no cookies,
 no referrer, a generic ``User-Agent`` and only the search term. Nothing is

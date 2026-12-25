@@ -1,37 +1,35 @@
 import { useTranslation } from '@/lib/i18n';
 import { useRef, useEffect, useState, useCallback } from 'react';
-import { useNavigate } from 'react-router';
+import { Link } from 'react-router';
 import { MessageBubble } from './MessageBubble';
-import { InputArea } from './InputArea';
+import { InputArea, type ComposerStarter } from './InputArea';
 import { StreamingDots } from './StreamingDots';
 import { useAppStore } from '../../lib/store';
 import { useGreeting } from '../../hooks/useGreeting';
 import { shouldAutoplayFinishedReply, useTtsStore } from '../../lib/tts';
 import { stripThinkTags } from '../../lib/message-text';
-import { PanelRightOpen, PanelRightClose, Database, MessageSquare, X, ArrowDown, Cpu } from 'lucide-react';
+import { ArrowDown, Code, FileText, Mail, PanelRightClose, PanelRightOpen, Scale, type LucideIcon } from 'lucide-react';
 import { listConnectors } from '../../lib/connectors-api';
 import { shortcutLabel } from '../../lib/platform';
-import { hostOfModel } from '../../lib/model-location';
 import { cn } from '../../lib/utils';
-import { AppIcon } from '../AppIcon';
-import { Kbd } from '../ui/kbd';
+import { Toolbar } from '../Page';
 
-// The stored key keeps its original name, so a dismissed banner stays dismissed.
-const CONNECTORS_BANNER_KEY = 'alp-sources-banner-dismissed';
-
-function readBannerDismissed(): boolean {
-  try {
-    return localStorage.getItem(CONNECTORS_BANNER_KEY) === '1';
-  } catch {
-    return false;
-  }
-}
+/**
+ * What a new chat suggests. Each one puts the start of a request in the composer for the
+ * person to finish, so nothing is sent by the click. `gap` separates it from their own text.
+ */
+export const STARTERS: { icon: LucideIcon; label: string; prompt: string; gap: string }[] = [
+  { icon: FileText, label: 'Summarize a Text', prompt: 'Summarize this text in five bullet points:', gap: '\n\n' },
+  { icon: Mail, label: 'Draft an Email', prompt: 'Write a short, friendly email about', gap: ' ' },
+  { icon: Code, label: 'Explain Code', prompt: 'Explain what this code does and point out problems:', gap: '\n\n' },
+  { icon: Scale, label: 'Compare Options', prompt: 'Compare these options and recommend one:', gap: '\n\n' },
+];
 
 /** The empty chat's heading. Its own component, so the clock runs only while it shows. */
 function GreetingHeading() {
   const t = useTranslation();
   const greeting = useGreeting();
-  return <h2 className="mb-1.5 text-2xl font-semibold tracking-tight text-fg">{t(greeting)}</h2>;
+  return <h2 className="text-3xl font-semibold tracking-tight text-fg">{t(greeting)}</h2>;
 }
 
 export function ChatArea() {
@@ -41,13 +39,10 @@ export function ChatArea() {
   const streamState = useAppStore((s) => s.streamState);
   const systemPanelOpen = useAppStore((s) => s.systemPanelOpen);
   const toggleSystemPanel = useAppStore((s) => s.toggleSystemPanel);
-  const sidebarOpen = useAppStore((s) => s.sidebarOpen);
   const conversationTitle = useAppStore((s) => s.conversations.find((c) => c.id === s.activeId)?.title);
-  const selectedModel = useAppStore((s) => s.selectedModel);
-  const models = useAppStore((s) => s.models);
-  const setCommandPaletteOpen = useAppStore((s) => s.setCommandPaletteOpen);
-  const navigate = useNavigate();
+  const [starter, setStarter] = useState<ComposerStarter | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
   const shouldAutoScroll = useRef(true);
   const wasStreaming = useRef(false);
   const lastScrollTop = useRef(0);
@@ -113,15 +108,6 @@ export function ChatArea() {
 
   // Check if any connectors are connected
   const [hasConnectedConnectors, setHasConnectedConnectors] = useState<boolean | null>(null);
-  const [bannerDismissed, setBannerDismissed] = useState(readBannerDismissed);
-  const dismissBanner = () => {
-    setBannerDismissed(true);
-    try {
-      localStorage.setItem(CONNECTORS_BANNER_KEY, '1');
-    } catch {
-      // Storage unavailable: the banner stays hidden for this session.
-    }
-  };
 
   // "Jump to latest" appears once the reader has scrolled away from the end.
   const [showJump, setShowJump] = useState(false);
@@ -189,8 +175,27 @@ export function ChatArea() {
 
   const isEmpty = messages.length === 0 && !isCurrentChatStreaming;
 
+  // Code blocks, tables and a growing composer change the height after the
+  // messages render. While the reader is at the end, keep the end in view.
+  useEffect(() => {
+    const list = listRef.current;
+    const content = contentRef.current;
+    if (isEmpty || !list || !content || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      if (shouldAutoScroll.current) list.scrollTop = list.scrollHeight;
+    });
+    observer.observe(content);
+    return () => observer.disconnect();
+  }, [isEmpty]);
+
+  // Another chat opens at its end, wherever the last one was scrolled to.
+  useEffect(() => {
+    shouldAutoScroll.current = true;
+    setShowJump(false);
+    if (listRef.current) listRef.current.scrollTop = listRef.current.scrollHeight;
+  }, [activeId]);
+
   const PanelIcon = systemPanelOpen ? PanelRightClose : PanelRightOpen;
-  const host = selectedModel ? hostOfModel(models, selectedModel) : null;
 
   return (
     <div className="relative flex h-full flex-col">
@@ -198,150 +203,114 @@ export function ChatArea() {
         {t(announcement)}
       </div>
 
-      {/* Toolbar */}
-      <header
-        className={cn(
-          'flex h-12 shrink-0 items-center gap-2 border-b border-line-subtle px-3',
-          !sidebarOpen && 'ps-14',
-        )}
-      >
-        {/* The approvals bell floats at the window's top right; keep the title clear of it. */}
-        <h1 className={cn('min-w-0 flex-1 truncate text-sm font-semibold text-fg', !systemPanelOpen && 'pe-10')}>
-          {isEmpty ? t('New Chat') : conversationTitle ? <bdi>{conversationTitle}</bdi> : t('Chat')}
-        </h1>
-        <button
-          type="button"
-          onClick={toggleSystemPanel}
-          aria-label={systemPanelOpen ? t('Hide system panel') : t('Show system panel')}
-          aria-pressed={systemPanelOpen}
-          title={t(systemPanelOpen ? 'Hide system panel ({1})' : 'Show system panel ({1})', { 1: shortcutLabel('I') })}
-          className="inline-flex size-8 items-center justify-center rounded-md text-fg-2 transition-colors hover:bg-fill-1 hover:text-fg"
-        >
-          <PanelIcon size={17} aria-hidden="true" className="rtl:-scale-x-100" />
-        </button>
-      </header>
-
-      {/* Connectors banner */}
-      {hasConnectedConnectors === false && !bannerDismissed && !isEmpty && (
-        <div className="mx-auto mt-3 flex w-full max-w-[var(--chat-max-width)] shrink-0 px-4">
-          <div className="flex w-full items-center gap-3 rounded-lg border border-line bg-fill-1 px-3 py-2.5 text-sm">
-            <Database size={16} className="shrink-0 text-tint" aria-hidden="true" />
-            <span className="min-w-0 flex-1 text-fg-2">
-              {t('Connect Gmail, iMessage, Slack and more to get answers grounded in your own data.')}
-            </span>
-            <button
-              type="button"
-              onClick={() => navigate('/connectors')}
-              className="shrink-0 rounded-md bg-tint px-3 py-1 text-callout font-medium text-on-tint hover:bg-tint-hover"
-            >
-              {t('Connect')}
-            </button>
-            <button
-              type="button"
-              onClick={dismissBanner}
-              aria-label={t('Dismiss')}
-              className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-fg-3 hover:bg-fill-2 hover:text-fg"
-            >
-              <X size={14} aria-hidden="true" />
-            </button>
-          </div>
-        </div>
-      )}
-
+      {/* One scrolling surface: the messages pass beneath the toolbar and the
+          composer. The scroll padding keeps a focused control clear of both. */}
       <div
         ref={listRef}
         onScroll={handleScroll}
-        className="flex-1 overflow-y-auto"
+        className="flex flex-1 scroll-pt-16 scroll-pb-44 flex-col overflow-y-auto"
       >
-        {isEmpty ? (
-          <div className="flex h-full flex-col items-center justify-center px-6 pb-8 text-center">
-            <AppIcon size={56} className="mb-5 shadow-raised" />
-            <GreetingHeading />
-            <p className="mb-6 max-w-md text-sm text-fg-2">
-              {t('Ask anything. ALP answers with your own models and, when you connect them, your own data.')}
-            </p>
-
-            <button
-              type="button"
-              onClick={() => setCommandPaletteOpen(true)}
-              className="mb-6 inline-flex items-center gap-2 rounded-full border border-line bg-elevated py-1.5 pe-2 ps-3 text-callout text-fg-2 shadow-sm transition-colors hover:bg-fill-1"
-            >
-              <Cpu size={14} className="text-tint" aria-hidden="true" />
-              {selectedModel ? (
-                <>
-                  <span className="font-medium text-fg">{selectedModel}</span>
-                  {host && <span className="text-fg-3">· {t(host.label)}</span>}
-                </>
-              ) : (
-                <span className="font-medium text-fg">{t('Choose a model to start')}</span>
-              )}
-              <Kbd aria-hidden="true">{shortcutLabel('K')}</Kbd>
-            </button>
-
-            <div className="flex flex-wrap justify-center gap-2">
-              {hasConnectedConnectors !== true && (
-                <button
-                  type="button"
-                  onClick={() => navigate('/connectors')}
-                  className="inline-flex items-center gap-2 rounded-lg border border-line px-3.5 py-2 text-sm text-fg-2 transition-colors hover:bg-fill-1 hover:text-fg"
-                >
-                  <Database size={15} className="text-fg-3" aria-hidden="true" />
-                  {t('Set Up Connectors')}
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => { navigate('/connectors'); setTimeout(() => window.dispatchEvent(new CustomEvent('switch-tab', { detail: 'messaging' })), 100); }}
-                className="inline-flex items-center gap-2 rounded-lg border border-line px-3.5 py-2 text-sm text-fg-2 transition-colors hover:bg-fill-1 hover:text-fg"
-              >
-                <MessageSquare size={15} className="text-fg-3" aria-hidden="true" />
-                {t('Set Up Messaging Channels')}
-              </button>
-            </div>
-          </div>
-        ) : (
-          <div className="mx-auto max-w-[var(--chat-max-width)] px-4 py-6">
-            {messages.map((msg, i) => {
-              const isLastAssistant =
-                i === messages.length - 1 && msg.role === 'assistant';
-              return (
-                <MessageBubble
-                  key={msg.id}
-                  message={msg}
-                  isLive={isLastAssistant && isCurrentChatStreaming}
-                />
-              );
-            })}
-            {(() => {
-              if (!isCurrentChatStreaming || streamState.content !== '') return null;
-              // For research messages the ResearchTimeline handles its own
-              // pre-content loading state — suppress the generic dots.
-              const last = messages[messages.length - 1];
-              if (last?.role === 'assistant' && last.isResearch) return null;
-              return (
-                <div className="mb-4 flex justify-start">
-                  <StreamingDots phase={streamState.phase} />
-                </div>
-              );
-            })()}
-          </div>
-        )}
-      </div>
-
-      {showJump && !isEmpty && (
-        <div className="pointer-events-none absolute inset-x-0 bottom-36 z-10 flex justify-center">
+        <Toolbar
+          title={isEmpty ? t('New Chat') : conversationTitle ? <bdi>{conversationTitle}</bdi> : t('Chat')}
+          // The bell sits over the system panel while that is open.
+          className={cn('z-12', systemPanelOpen && 'md:pe-3')}
+        >
           <button
             type="button"
-            onClick={jumpToLatest}
-            className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-line bg-elevated px-3 py-1.5 text-callout font-medium text-fg shadow-raised transition-colors hover:bg-fill-1"
+            onClick={toggleSystemPanel}
+            aria-label={systemPanelOpen ? t('Hide system panel') : t('Show system panel')}
+            aria-pressed={systemPanelOpen}
+            title={t(systemPanelOpen ? 'Hide system panel ({1})' : 'Show system panel ({1})', { 1: shortcutLabel('I') })}
+            className="inline-flex size-8 shrink-0 items-center justify-center rounded-lg text-fg-2 transition-colors hover:bg-fill-2 hover:text-fg"
           >
-            <ArrowDown size={14} aria-hidden="true" />
-            {t('Jump to Latest')}
+            <PanelIcon size={17} aria-hidden="true" className="rtl:-scale-x-100" />
           </button>
-        </div>
-      )}
+        </Toolbar>
 
-      <InputArea />
+        <div ref={contentRef} className={cn('flex flex-col', isEmpty ? 'my-auto' : 'shrink-0 grow')}>
+          {isEmpty ? (
+            <div className="px-6 pb-6 text-center">
+              <GreetingHeading />
+            </div>
+          ) : (
+            <div className="mx-auto w-full max-w-[var(--chat-max-width)] flex-1 px-6 pt-4 pb-6">
+              {messages.map((msg, i) => {
+                const isLastAssistant =
+                  i === messages.length - 1 && msg.role === 'assistant';
+                return (
+                  <MessageBubble
+                    key={msg.id}
+                    message={msg}
+                    isLive={isLastAssistant && isCurrentChatStreaming}
+                  />
+                );
+              })}
+              {(() => {
+                if (!isCurrentChatStreaming || streamState.content !== '') return null;
+                // For research messages the ResearchTimeline handles its own
+                // pre-content loading state — suppress the generic dots.
+                const last = messages[messages.length - 1];
+                if (last?.role === 'assistant' && last.isResearch) return null;
+                return (
+                  <div className="mb-4 flex justify-start">
+                    <StreamingDots phase={streamState.phase} />
+                  </div>
+                );
+              })()}
+            </div>
+          )}
+
+          {/* The composer keeps its place in the tree, so sending the first
+              message moves it to the bottom without losing focus or text. */}
+          <div
+            className={cn(
+              'relative w-full',
+              !isEmpty && 'sticky bottom-0 z-11 bg-linear-to-t from-canvas from-70% to-transparent pt-6',
+            )}
+          >
+            {showJump && !isEmpty && (
+              <div className="pointer-events-none absolute inset-x-0 -top-5 flex justify-center">
+                <button
+                  type="button"
+                  onClick={jumpToLatest}
+                  className="pointer-events-auto inline-flex h-8 items-center gap-1.5 rounded-full border border-line bg-elevated px-3 text-callout font-medium text-fg shadow-raised transition-colors hover:bg-fill-1"
+                >
+                  <ArrowDown size={14} aria-hidden="true" />
+                  {t('Jump to Latest')}
+                </button>
+              </div>
+            )}
+            <InputArea starter={starter} />
+          </div>
+
+          {isEmpty && (
+            <div className="mx-auto flex w-full max-w-[var(--chat-max-width)] flex-col items-center gap-6 px-6 pt-3 pb-12">
+              <ul aria-label={t('Suggestions')} className="flex flex-wrap justify-center gap-2">
+                {STARTERS.map(({ icon: Icon, label, prompt, gap }) => (
+                  <li key={label}>
+                    <button
+                      type="button"
+                      onClick={() => setStarter({ text: t(prompt) + gap })}
+                      className="inline-flex h-8 items-center gap-2 rounded-full border border-line px-3.5 text-callout text-fg-2 transition-colors hover:bg-fill-1 hover:text-fg"
+                    >
+                      <Icon size={14} className="text-fg-3" aria-hidden="true" />
+                      {t(label)}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+              {hasConnectedConnectors === false && (
+                <p className="max-w-md text-center text-callout text-fg-2">
+                  {t('Connect Gmail, iMessage, Slack and more to get answers grounded in your own data.')}{' '}
+                  <Link to="/connectors" className="font-medium text-tint underline underline-offset-2 hover:text-tint-hover">
+                    {t('Set Up Connectors')}
+                  </Link>
+                </p>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
     </div>
   );
 }

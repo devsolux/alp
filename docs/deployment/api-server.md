@@ -381,7 +381,7 @@ Editable keys: `tools.storage.embedding_model`, `agent.context_from_memory`,
 
 ### `/v1/mcp` — external MCP servers
 
-Manage the servers on the MCP Server page and the managed agents' grants of them (see
+Manage the servers on the MCP Servers page and the managed agents' grants of them (see
 [External MCP Servers](../user-guide/mcp-external-servers.md)). Errors are
 `{"detail": {"code": ..., "message": ..., "field": ...}}`; secrets are never returned.
 

@@ -39,9 +39,12 @@ export function Layout() {
   const navigate = useNavigate();
 
   return (
-    <div className="relative flex h-full w-full flex-col overflow-hidden bg-canvas text-fg">
+    <div
+      // Toolbars read this to leave room for the button that shows the sidebar.
+      data-sidebar={sidebarOpen ? 'shown' : 'hidden'}
+      className="group/app relative flex h-full w-full flex-col overflow-hidden bg-canvas text-fg"
+    >
       <SystemPulse apiReachable={apiReachable} />
-      <ApprovalBell />
 
       {apiReachable === false && (
         <div
@@ -74,6 +77,7 @@ export function Layout() {
         <main id="main" className="relative flex h-full min-w-0 flex-1 flex-col overflow-hidden">
           <Outlet />
         </main>
+        <ApprovalBell />
       </div>
     </div>
   );

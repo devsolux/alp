@@ -500,7 +500,7 @@ Options of `create`, `grant` and `revoke`, each repeatable:
 | Option | Grants |
 |---|---|
 | `--connector ID` | A connector. It must be connected first. |
-| `--mcp SERVER_ID` | A managed MCP server (from the MCP Server page or `/v1/mcp/servers`). |
+| `--mcp SERVER_ID` | A managed MCP server (from the MCP Servers page or `/v1/mcp/servers`). |
 | `--config-mcp NAME` | A `[tools.mcp] servers` entry, by name. |
 | `--skill ID` | A skill package. |
 

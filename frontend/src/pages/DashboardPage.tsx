@@ -3,6 +3,7 @@ import { localeTag, type Locale } from '@/lib/locale';
 import { EnergyDashboard } from '../components/Dashboard/EnergyDashboard';
 import { TokenUsage } from '../components/Dashboard/TokenUsage';
 import { TraceDebugger } from '../components/Dashboard/TraceDebugger';
+import { Page } from '../components/Page';
 
 /** The page's timestamp in UTC, with the date, time and zone name in the interface language. */
 export function dashboardTimestamp(date: Date, locale: Locale): string {
@@ -24,27 +25,21 @@ export function DashboardPage() {
   const now = new Date();
 
   return (
-    <div className="flex-1 overflow-y-auto px-6 py-10">
-      <div className="mx-auto max-w-5xl">
-        <header className="mb-6">
-          <div className="flex items-center justify-between gap-3">
-            <h1 className="text-lg font-semibold text-fg">{t('System Overview')}</h1>
-            <time dateTime={now.toISOString()} className="text-xs text-fg-2 tabular-nums">
-              {dashboardTimestamp(now, locale)}
-            </time>
-          </div>
-          <p className="mt-2 max-w-2xl text-sm text-fg-2">
-            {t('Live telemetry for the on-device inference engine — power draw, token throughput, and token counts.')}
-          </p>
-        </header>
-
-        <div className="mb-4 grid grid-cols-1 gap-4 lg:grid-cols-2">
-          <EnergyDashboard />
-          <TokenUsage />
-        </div>
-
-        <TraceDebugger />
+    <Page
+      title={t('Dashboard')}
+      actions={
+        <time dateTime={now.toISOString()} className="text-xs text-fg-2 tabular-nums">
+          {dashboardTimestamp(now, locale)}
+        </time>
+      }
+      description={t('Live figures from the engine on this device: power draw, token throughput and token counts.')}
+    >
+      <div className="mb-4 grid grid-cols-1 gap-4 lg:grid-cols-2">
+        <EnergyDashboard />
+        <TokenUsage />
       </div>
-    </div>
+
+      <TraceDebugger />
+    </Page>
   );
 }

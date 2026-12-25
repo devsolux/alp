@@ -41,7 +41,7 @@ export function AboutHero({ version = __APP_VERSION__, children }: { version?: s
   return (
     <header className="mb-10 flex flex-col items-center text-center">
       <AppIcon size={88} className="shadow-overlay" />
-      <h1 className="mt-6 text-4xl font-semibold tracking-tight text-fg">ALP</h1>
+      <h2 className="mt-6 text-4xl font-semibold tracking-tight text-fg">ALP</h2>
       <p className="mt-2 rounded-full bg-fill-2 px-2.5 py-1 font-mono text-xs tabular-nums text-fg-2">
         {t('Version {1}', { 1: version })}
       </p>

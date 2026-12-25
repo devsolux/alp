@@ -2291,7 +2291,7 @@ max_facts = 1000              # cap on stored facts
 
 [tools.mcp]
 enabled = true
-# External MCP servers: add them on the MCP Server page, with `alp add`, or
+# External MCP servers: add them on the MCP Servers page, with `alp add`, or
 # list them here (inline JSON or a path to a JSON file).
 # servers = "mcp-servers.json"
 # Who may manage servers from the web UI: auto, local, restricted or off.

@@ -22,6 +22,7 @@ import {
   type SkillSource,
 } from '@/lib/api';
 import { useOperatorSession } from '@/lib/operator-session';
+import { Page } from '@/components/Page';
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { Input } from '@/components/ui/input';
@@ -71,7 +72,7 @@ export function OperatorNotice({ operator }: { operator: OperatorAccess }) {
   if (operator === 'signed-in' || operator === 'checking') return null;
   if (operator === 'unavailable') {
     return (
-      <Notice tone="neutral" title={t('Skills can’t be changed from here')}>
+      <Notice tone="neutral" icon={Lock} title={t('Skills can’t be changed from here')}>
         <p className="mt-0.5">
           {t('This server doesn’t offer operator sessions. You can browse and search skills; install, write and remove them with the alp skill commands on the server.')}
         </p>
@@ -79,7 +80,7 @@ export function OperatorNotice({ operator }: { operator: OperatorAccess }) {
     );
   }
   return (
-    <Notice tone="caution" title={t('Sign in as the operator to change skills')}>
+    <Notice tone="neutral" icon={Lock} title={t('Sign in as the operator to change skills')}>
       <p className="mt-0.5">
         {t('Skills change what agents can do, so installing, writing, editing and removing them needs the operator session. You can still browse and search.')}
       </p>
@@ -142,33 +143,27 @@ export function InstalledSkillCard({
   const t = useTranslation();
   const base = `skill-${useId().replace(/:/g, '')}`;
   return (
-    <li aria-labelledby={`${base}-name`} className="rounded-xl border border-line bg-elevated p-4">
+    <li aria-labelledby={`${base}-name`} className="px-4 py-3.5">
       <div className="flex flex-wrap items-start gap-3">
         <span aria-hidden="true" className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-fill-1 text-fg-2">
           <BookOpen size={16} />
         </span>
         <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <h3 id={`${base}-name`} className="text-sm font-semibold text-fg"><bdi>{pkg.name}</bdi></h3>
-            <span className="text-xs text-fg-2">{skillKindLabel(pkg.kind, t)}</span>
-            {pkg.version && <span className="text-xs text-fg-3">{t('Version {1}', { 1: pkg.version })}</span>}
-          </div>
-          <p dir="ltr" className="break-all text-start font-mono text-xs text-fg-3">{pkg.id}</p>
-          {pkg.description && <p dir="auto" className="mt-1 text-sm text-fg-2">{skillDescription(pkg, t)}</p>}
-          <div className="mt-2 flex flex-wrap items-center gap-1.5">
+          <h3 id={`${base}-name`} className="text-sm font-semibold text-fg"><bdi>{pkg.name}</bdi></h3>
+          {pkg.description && <p dir="auto" className="mt-0.5 text-sm text-fg-2">{skillDescription(pkg, t)}</p>}
+          <p className="mt-1 flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5 text-xs text-fg-3">
+            <span>{skillKindLabel(pkg.kind, t)}</span>
+            {pkg.version && <span>{t('Version {1}', { 1: pkg.version })}</span>}
+            <span dir="ltr" className="break-all font-mono">{pkg.id}</span>
+          </p>
+          <div className="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
             {pkg.eligible ? (
               <StatusPill tone="positive">{t('Ready to assign')}</StatusPill>
             ) : (
               <StatusPill tone="danger">{t('Can’t run')}</StatusPill>
             )}
             {pkg.has_scripts && <StatusPill tone="neutral">{t('Has scripts')}</StatusPill>}
-          </div>
-          {pkg.problems.length > 0 && (
-            <ul aria-label={t('Problems with this skill')} className="mt-2 list-disc space-y-0.5 ps-5 text-xs text-fg-2">
-              {pkg.problems.map((problem, index) => <li key={index} dir="auto">{problem}</li>)}
-            </ul>
-          )}
-          <div className="mt-2 text-xs text-fg-2">
+            <div className="text-xs text-fg-2">
             {agents === undefined ? (
               <span>{t('Checking which agents use it…')}</span>
             ) : agents === null ? null : agents.length === 0 ? (
@@ -179,7 +174,13 @@ export function InstalledSkillCard({
                 <AgentLinks agents={agents} onOpenAgent={onOpenAgent} />
               </span>
             )}
+            </div>
           </div>
+          {pkg.problems.length > 0 && (
+            <ul aria-label={t('Problems with this skill')} className="mt-2 list-disc space-y-0.5 ps-5 text-xs text-fg-2">
+              {pkg.problems.map((problem, index) => <li key={index} dir="auto">{problem}</li>)}
+            </ul>
+          )}
         </div>
         <div className="flex shrink-0 flex-wrap items-center gap-2">
           <Button variant="outline" size="sm" onClick={onView} aria-label={t('View {1}', { 1: pkg.name })}>{t('View')}</Button>
@@ -460,7 +461,7 @@ export function SkillsPageView({
         {skills.length === 0 ? (
           <p role="status" className="text-sm text-fg-2">{t('No installed skill matches “{1}”.', { 1: filter.trim() })}</p>
         ) : (
-          <ul className="space-y-3">
+          <ul className="inset-list">
             {skills.map((pkg) => (
               <InstalledSkillCard
                 key={pkg.id}
@@ -481,21 +482,17 @@ export function SkillsPageView({
   }
 
   return (
-    <div className="flex-1 overflow-y-auto px-6 py-10">
-      <div className="mx-auto max-w-5xl space-y-6">
-        <header>
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <h1 className="text-lg font-semibold text-fg">{t('Skills')}</h1>
-            <Button onClick={onCreate} disabled={!canChange} focusableWhenDisabled>
-              <Plus aria-hidden="true" />
-              {t('New Skill')}
-            </Button>
-          </div>
-          <p className="mt-2 max-w-2xl text-sm text-fg-2">
-            {t('A skill is a package of instructions and steps for a kind of task. Agents use only the skills you assign them on their Skills tab.')}
-          </p>
-        </header>
-
+    <Page
+      title={t('Skills')}
+      actions={
+        <Button onClick={onCreate} disabled={!canChange} focusableWhenDisabled>
+          <Plus aria-hidden="true" />
+          {t('New Skill')}
+        </Button>
+      }
+      description={t('A skill is a package of instructions and steps for a kind of task. Agents use only the skills you assign them on their Skills tab.')}
+    >
+      <div className="space-y-6">
         <OperatorNotice operator={operator} />
         {list && !list.enabled && (
           <Notice tone="caution" title={t('Skills are turned off')}>
@@ -510,7 +507,7 @@ export function SkillsPageView({
 
         <CatalogSection catalog={catalog} canChange={canChange} {...catalogHandlers} />
       </div>
-    </div>
+    </Page>
   );
 }
 

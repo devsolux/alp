@@ -2,7 +2,6 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, type Keyboard
 import { Link } from 'react-router';
 import {
   Archive,
-  ChevronLeft,
   Download,
   FileUp,
   History,
@@ -47,6 +46,7 @@ import {
   type TeamFormState,
 } from '@/lib/teams';
 import { excerpt } from '@/lib/team-run';
+import { BackButton, EmptyState, Page } from '@/components/Page';
 import { Button } from '@/components/ui/button';
 import { Notice } from '@/components/mcp/McpParts';
 import { Switch } from '@/components/settings/controls';
@@ -80,7 +80,7 @@ export function TeamCard({ team, onOpen }: { team: TeamListEntry; onOpen: (team:
       <button
         type="button"
         onClick={() => onOpen(team)}
-        className="flex h-full w-full flex-col gap-1.5 rounded-lg border border-line bg-fill-1 p-4 text-start transition-colors hover:border-line-strong hover:bg-fill-2"
+        className="flex h-full w-full flex-col gap-1.5 rounded-xl border border-line bg-elevated p-4 text-start transition-colors hover:bg-fill-1"
       >
         <span className="flex w-full items-center gap-2">
           <Users size={16} aria-hidden="true" className="shrink-0 text-agent" />
@@ -146,23 +146,17 @@ export function TeamsListView({
     </div>
   );
   return (
-    <div className="flex-1 overflow-y-auto px-6 py-10">
-      <div className="mx-auto max-w-5xl">
-        <header className="mb-6">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <h1 className="text-lg font-semibold text-fg">{t('Teams')}</h1>
-            {teams.length > 0 && actions}
+    <Page
+      title={t('Teams')}
+      actions={teams.length > 0 && actions}
+      description={t('A team is a lead agent and the agents it hands parts of a task to, each with only the tools you choose.')}
+    >
+        {!disabled && (
+          <div className="-mt-3 mb-6 flex items-center gap-2">
+            <Switch id={switchId} checked={showArchived} onCheckedChange={onShowArchived} />
+            <label htmlFor={switchId} className="text-callout text-fg-2">{t('Show archived teams')}</label>
           </div>
-          <p className="mt-2 max-w-2xl text-sm text-fg-2">
-            {t('A team is a lead agent and the agents it hands parts of a task to, each with only the tools you choose.')}
-          </p>
-          {!disabled && (
-            <div className="mt-3 flex items-center gap-2">
-              <Switch id={switchId} checked={showArchived} onCheckedChange={onShowArchived} />
-              <label htmlFor={switchId} className="text-callout text-fg-2">{t('Show archived teams')}</label>
-            </div>
-          )}
-        </header>
+        )}
 
         {!disabled && (
           <div className="mb-6">
@@ -206,23 +200,21 @@ export function TeamsListView({
         )}
 
         {load.kind === 'ready' && teams.length === 0 && (
-          <div className="py-16 text-center">
-            <Users size={48} aria-hidden="true" className="mx-auto mb-4 text-fg-3" />
-            <h2 className="mb-2 font-medium text-fg-2">{showArchived ? t('No teams') : t('No teams yet')}</h2>
-            <p className="mx-auto mb-6 max-w-md text-sm text-fg-3">
-              {t('Give a team one task, and its lead splits the work among agents that each use only the tools you allow.')}
-            </p>
-            <div className="flex justify-center">{actions}</div>
+          <EmptyState
+            icon={Users}
+            title={showArchived ? t('No teams') : t('No teams yet')}
+            description={t('Give a team one task, and its lead splits the work among agents that each use only the tools you allow.')}
+          >
+            {actions}
             {agentCount === 0 && (
-              <p className="mt-4 text-sm text-fg-3">
+              <p className="mt-4 text-sm text-fg-2">
                 {t('A team is made of agents, and there are none yet.')}{' '}
                 <Link to="/agents" className={LINK}>{t('Create an agent')}</Link>
               </p>
             )}
-          </div>
+          </EmptyState>
         )}
-      </div>
-    </div>
+    </Page>
   );
 }
 
@@ -298,7 +290,7 @@ export function TeamOverview({ detail }: { detail: TeamDetail }) {
       {team.description && <p dir="auto" className="text-sm text-fg-2">{team.description}</p>}
       <section aria-labelledby="team-settings-heading" className="space-y-2">
         <h2 id="team-settings-heading" className="text-sm font-semibold text-fg">{t('Settings')}</h2>
-        <dl className="grid grid-cols-[minmax(0,max-content)_minmax(0,1fr)] gap-x-4 gap-y-2 rounded-lg border border-line bg-fill-1 p-3 text-sm">
+        <dl className="grid grid-cols-[minmax(0,max-content)_minmax(0,1fr)] gap-x-4 gap-y-2 rounded-xl border border-line bg-elevated p-3 text-sm">
           <Fact term={t('Lead')}><bdi>{lead}</bdi></Fact>
           <Fact term={t('Schedule')}>
             <span dir="auto">{scheduleText(team.schedule, t)}</span>
@@ -320,7 +312,7 @@ export function TeamOverview({ detail }: { detail: TeamDetail }) {
       </section>
       <section aria-labelledby="team-limits-heading" className="space-y-2">
         <h2 id="team-limits-heading" className="text-sm font-semibold text-fg">{t('Limits for each run')}</h2>
-        <dl className="grid grid-cols-[minmax(0,max-content)_minmax(0,1fr)] gap-x-4 gap-y-2 rounded-lg border border-line bg-fill-1 p-3 text-sm">
+        <dl className="grid grid-cols-[minmax(0,max-content)_minmax(0,1fr)] gap-x-4 gap-y-2 rounded-xl border border-line bg-elevated p-3 text-sm">
           {TEAM_RUN_LIMITS.map((key) => (
             <Fact key={key} term={t(RUN_LIMIT_LABELS[key])}>
               <span className="tabular-nums">{number(detail.limits[key])}</span>
@@ -352,7 +344,7 @@ export function TeamChanges({ detail }: { detail: TeamDetail }) {
             {detail.revisions.map((revision) => {
               const when = new Date(revision.created_at * 1000);
               return (
-                <li key={revision.revision} className="rounded-lg border border-line bg-fill-1 p-3 text-sm">
+                <li key={revision.revision} className="rounded-xl border border-line bg-elevated p-3 text-sm">
                   <p className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                     <span className="font-medium text-fg">{t('Revision {1}', { 1: revision.revision })}</span>
                     <span className="text-footnote text-fg-2">{actorText(revision.actor, t)}</span>
@@ -452,17 +444,12 @@ function TeamDetailPanel({
   };
 
   const back = (
-    <Button variant="ghost" size="sm" onClick={onBack} aria-label={t('Back to Teams')} className="mb-4 -ms-2 gap-1">
-      <ChevronLeft aria-hidden="true" className="size-4 rtl:-scale-x-100" />
-      {t('Teams')}
-    </Button>
+    <BackButton label={t('Back to Teams')} onClick={onBack} />
   );
 
   if (!detail) {
     return (
-      <div className="flex-1 overflow-y-auto px-6 py-10">
-        <div className="mx-auto max-w-5xl">
-          {back}
+      <Page title={t('Teams')} leading={back}>
           {error ? (
             <p role="alert" className="text-sm text-danger">{error}</p>
           ) : (
@@ -471,28 +458,17 @@ function TeamDetailPanel({
               {t('Loading the team…')}
             </p>
           )}
-        </div>
-      </div>
+      </Page>
     );
   }
 
   const { team } = detail;
   const archived = team.status === 'archived';
   return (
-    <div className="flex-1 overflow-y-auto px-6 py-10">
-      <div className="mx-auto max-w-5xl">
-        {back}
-        <div className="mb-6 flex flex-wrap items-start justify-between gap-3">
-          <div className="min-w-0">
-            <h1 className="flex items-center gap-2 text-xl font-semibold text-fg">
-              <Users size={22} aria-hidden="true" className="shrink-0 text-agent" />
-              <bdi className="min-w-0 truncate">{team.name}</bdi>
-            </h1>
-            <div className="mt-1 flex flex-wrap items-center gap-2">
-              <TeamStatusPill status={team.status} />
-              <span className="text-footnote text-fg-3">{t.plural(team.members.length, '{1} agent', '{1} agents')}</span>
-            </div>
-          </div>
+    <Page
+      title={<bdi>{team.name}</bdi>}
+      leading={back}
+      actions={
           <div className="flex flex-wrap items-center gap-2">
             <Button variant="outline" size="sm" onClick={() => onEdit(team)} disabled={archived}>
               <Pencil aria-hidden="true" />
@@ -521,6 +497,11 @@ function TeamDetailPanel({
               </Button>
             )}
           </div>
+      }
+    >
+        <div className="mb-4 flex flex-wrap items-center gap-2">
+          <TeamStatusPill status={team.status} />
+          <span className="text-xs text-fg-2">{t.plural(team.members.length, '{1} agent', '{1} agents')}</span>
         </div>
 
         <TeamTabList base={base} active={tab} onChange={setTab} />
@@ -542,8 +523,7 @@ function TeamDetailPanel({
             {id === 'history' && tab === 'history' && <TeamChanges detail={detail} />}
           </div>
         ))}
-      </div>
-    </div>
+    </Page>
   );
 }
 

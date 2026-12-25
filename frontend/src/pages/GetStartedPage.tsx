@@ -1,6 +1,7 @@
 import { useTranslation } from '@/lib/i18n';
 import { useState, useMemo, useEffect, useId } from 'react';
 import { useNavigate } from 'react-router';
+import { Page } from '@/components/Page';
 import {
   Download,
   Terminal,
@@ -46,7 +47,7 @@ function detectSystem(): 'macOS' | 'Windows' | 'Linux' {
 
 /** The primary call to action on this page. */
 const PRIMARY_ACTION_CLASS =
-  'inline-flex cursor-pointer items-center gap-2.5 rounded-xl bg-tint px-6 py-3 text-sm font-medium text-on-tint transition-colors hover:bg-tint-hover motion-reduce:transition-none';
+  'inline-flex cursor-pointer items-center gap-2.5 rounded-full bg-tint px-6 py-2.5 text-sm font-medium text-on-tint transition-colors hover:bg-tint-hover motion-reduce:transition-none';
 
 function CodeBlock({ code, label }: { code: string; label: string }) {
   const t = useTranslation();
@@ -125,7 +126,7 @@ function Section({
 
 /** A secondary action beside the primary one. */
 const SECONDARY_ACTION_CLASS =
-  'inline-flex cursor-pointer items-center gap-2 rounded-xl border border-line bg-elevated px-5 py-3 text-sm font-medium text-fg transition-colors hover:bg-fill-1 motion-reduce:transition-none';
+  'inline-flex cursor-pointer items-center gap-2 rounded-full border border-line bg-elevated px-5 py-2.5 text-sm font-medium text-fg transition-colors hover:bg-fill-1 motion-reduce:transition-none';
 
 /**
  * Whether the ALP server answers and how many models are on, with the way
@@ -234,7 +235,7 @@ function SelfHostedView() {
             <Monitor size={18} aria-hidden="true" className="text-fg-2" />
             <h2 id="get-started-desktop" className="text-base font-semibold text-fg">{t('Desktop App')}</h2>
           </div>
-          <p className="mb-6 text-xs text-fg-2">{t('One-click install. Bundles Ollama and the server — no setup required.')}</p>
+          <p className="mb-6 text-xs text-fg-2">{t('One-click install. Ollama and the server are included, with nothing to set up.')}</p>
 
           <a href={RELEASE_PAGE} className={PRIMARY_ACTION_CLASS}>
             <Download size={18} aria-hidden="true" />
@@ -299,15 +300,16 @@ function SelfHostedView() {
 // ---------------------------------------------------------------------------
 
 export function GetStartedPage() {
+  const t = useTranslation();
   const context = useMemo(detectContext, []);
 
   return (
-    <div className="flex-1 overflow-y-auto">
-      <div className="mx-auto max-w-2xl px-6 py-16">
+    <Page title={t('Get Started')} width="narrow">
+      <div className="pt-6">
         {context === 'hosted' && <HostedView />}
         {context === 'desktop' && <DesktopView />}
         {context === 'selfhosted' && <SelfHostedView />}
       </div>
-    </div>
+    </Page>
   );
 }

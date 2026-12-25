@@ -237,11 +237,11 @@ export function modelAfterListing(current: string, models: readonly string[]): s
 
 /** The primary button on each setup step. */
 const PRIMARY_BUTTON_CLASS =
-  'flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-tint px-4 py-3 text-sm font-semibold text-on-tint transition-colors hover:bg-tint-hover disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-tint motion-reduce:transition-none';
+  'flex w-full cursor-pointer items-center justify-center gap-2 rounded-full bg-tint px-4 py-3 text-sm font-semibold text-on-tint transition-colors hover:bg-tint-hover disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-tint motion-reduce:transition-none';
 
 /** A secondary action next to a message. */
 const SECONDARY_BUTTON_CLASS =
-  'inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-line-strong bg-elevated px-3 py-1.5 text-xs font-medium text-fg transition-colors hover:bg-fill-2 disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:transition-none';
+  'inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-line-strong bg-elevated px-3.5 py-1.5 text-xs font-medium text-fg transition-colors hover:bg-fill-2 disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:transition-none';
 
 /** Form fields. Focus uses the global :focus-visible outline. */
 const FIELD_CLASS =
@@ -420,7 +420,7 @@ export function InferenceRecoveryButton({
       type="button"
       onClick={onChange}
       disabled={recovering}
-      className="mt-4 w-full cursor-pointer rounded-xl border border-line bg-elevated px-4 py-2.5 text-sm font-medium text-fg-2 transition-colors hover:bg-fill-1 hover:text-fg disabled:cursor-not-allowed disabled:opacity-60 motion-reduce:transition-none"
+      className="mt-4 w-full cursor-pointer rounded-full border border-line bg-elevated px-4 py-2.5 text-sm font-medium text-fg-2 transition-colors hover:bg-fill-1 hover:text-fg disabled:cursor-not-allowed disabled:opacity-60 motion-reduce:transition-none"
     >
       {recovering ? t('Stopping Setup…') : t('Change Inference Source')}
     </button>

@@ -3,7 +3,7 @@
 Servers added here are operator configuration: they are stored in the JSON
 file that ``[tools.mcp] servers`` points to (``mcp-servers.json`` in the ALP
 home directory unless config.toml names another file), and every tool-using
-agent can use them unless it sets ``mcp_tools = false``. The MCP Server page
+agent can use them unless it sets ``mcp_tools = false``. The MCP Servers page
 shows them read-only. Servers that only some agents may use are added on
 that page instead and attached per agent.
 

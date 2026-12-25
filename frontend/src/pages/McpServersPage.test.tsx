@@ -105,7 +105,7 @@ function button(html: string, name: string): { exists: boolean; disabled: boolea
   return { exists: !!tag, disabled: !!tag && /\sdisabled=""/.test(tag) };
 }
 
-describe('MCP Server page', () => {
+describe('MCP Servers page', () => {
   it('announces the first load', () => {
     expect(renderView({ load: 'loading' })).toMatch(/role="status"[^>]*>.*Loading MCP servers…/);
   });

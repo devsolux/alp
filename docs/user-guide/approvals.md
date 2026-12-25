@@ -143,7 +143,7 @@ operator session, on top of the API key:
 | `/v1/skills` | Refreshing catalogs, installing, syncing, writing, editing and removing skills ([Skills](skills.md#managing-skills-from-chat-and-the-web)) |
 | `/v1/managed-agents` | Creating an agent (also from a template), editing it, changing its grants, archiving it, granting or revoking its MCP servers under `/v1/managed-agents/{id}/mcp-servers`, and connecting or disconnecting a messaging channel under `/v1/managed-agents/{id}/channels` ([API server](../deployment/api-server.md#v1managed-agents-managed-agents-and-their-grants)) |
 | `/v1/teams` | Creating, importing, editing, pausing, resuming and archiving a team ([Teams](teams.md#http-api)) |
-| `/v1/mcp/servers` | Adding, editing, activating or deactivating, updating and removing a server in the catalog, because the change reaches every agent the server is granted to ([External MCP Servers](mcp-external-servers.md#the-mcp-server-page)). A connection test of a draft `stdio` server (it runs the command), or of a draft that names a saved server, needs the session too; a saved server's secrets are only reused for its own command or URL. Other tests, refreshes and the update check need only the API key. |
+| `/v1/mcp/servers` | Adding, editing, activating or deactivating, updating and removing a server in the catalog, because the change reaches every agent the server is granted to ([External MCP Servers](mcp-external-servers.md#the-mcp-servers-page)). A connection test of a draft `stdio` server (it runs the command), or of a draft that names a saved server, needs the session too; a saved server's secrets are only reused for its own command or URL. Other tests, refreshes and the update check need only the API key. |
 | `/v1/mcp/directory/search` | Searching the MCP server directory |
 | `/v1/tools/{tool}/credentials` | Saving and removing a tool's key, such as a web search provider's ([API server](../deployment/api-server.md#v1tools-tools-and-their-keys)) |
 | `/v1/memory/index` | Indexing a file or folder into memory, unless `ALP_WORKSPACE` names the folders clients may index (separated by `:`, or `;` on Windows) and the path is inside one of them. ALP's own data directory is never indexed. |
@@ -153,7 +153,7 @@ operator session, on top of the API key:
 Without a session these requests answer `401` (`This action needs an operator session.`),
 and on a server that offers no operator sessions `403`. Nothing is changed. Reads, a
 `dry_run` (a preview that writes nothing), runs, messages and tasks need only the API key.
-The web UI's **Skills**, **Agents**, **Teams** and **MCP Server** pages say so and link to
+The web UI's **Skills**, **Agents**, **Teams** and **MCP Servers** pages say so and link to
 **Settings → Operator** to sign in; a refused channel connection, connector or tool key shows
 the same link where you made the change. On the server itself, `alp skill`,
 `alp agents`, `alp team` and `alp connect` change the same things without a session, and MCP

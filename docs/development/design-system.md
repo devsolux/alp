@@ -11,6 +11,9 @@ ALP is a quiet, native-feeling workspace. One element carries the brand: the cya
 icon. Cyan means **primary action, selection or live activity**, and nothing else. Status uses
 its own colours, and everything else is neutral.
 
+The composer is the one raised surface of a chat: it holds the text, the model that will read
+it and the way to send it. Keep everything around it flat and quiet.
+
 Don't add glows, gradient text, background grids, drifting or blinking decoration, or a card
 grid with identical shadows. If a visual choice has no reason rooted in ALP, leave it out.
 
@@ -53,16 +56,39 @@ JavaScript.
 | Brand | `bg-tint`, `hover:bg-tint-hover`, `text-tint`, `bg-tint-soft`, `text-on-tint` |
 | Status | `text-danger`, `text-positive`, `text-caution`, `text-agent` and their `bg-*/10` tints |
 | Elevation | `shadow-raised`, `shadow-overlay` |
-| Type | `text-footnote` (11 px, the smallest size), `text-callout` (13 px), `text-sm` for body, `.prose` for answers |
+| Type | `text-footnote` (11 px, the smallest size), `text-callout` (13 px), `text-sm` for body, `text-title` (15 px) for toolbar titles, `.prose` for answers |
+| Groups | `.panel` (one card), `.inset-list` (rows or cells on one surface, with hairlines between them) |
+| Glass | `glass` (toolbars), `glass-chrome` (the sidebar and the system panel over a narrow window) |
 
-`cn()` in `src/lib/utils.ts` registers `footnote` and `callout` with tailwind-merge as font
+`cn()` in `src/lib/utils.ts` registers `footnote`, `callout` and `title` with tailwind-merge as font
 sizes, so `cn('text-footnote', 'text-fg-2')` keeps both classes. Add any new size there too.
+
+## Layout
+
+- **Toolbar.** Every view starts with the `Toolbar` from `src/components/Page.tsx`: one title,
+  which is the view's only `h1`, then its actions. Use `Page` for a view that scrolls as a
+  whole, with `width="narrow"` for forms and reading, and `BackButton` as `leading` in a detail
+  view. The title is the name the sidebar shows.
+- **Floating chrome.** The sidebar and the system panel are inset, rounded panels. The approvals
+  bell stays in the top corner, and `Toolbar` keeps both top corners free.
+- **Glass is for this layer only.** Content scrolls beneath a toolbar, so the toolbar is glass.
+  Messages, cards and lists are not. Both utilities turn opaque with
+  `prefers-reduced-transparency`, `prefers-contrast: more` and `forced-colors`.
+- **One current row.** The sidebar marks one row at a time: the section on screen, or the open
+  chat.
+- **Lists before cards.** Several items of one kind are an `.inset-list`, not a grid of cards.
+  Cards are for items with their own actions and state, such as agents.
+- **Empty views** use `EmptyState`: an icon, what belongs here and the action that starts it.
 
 ## Components
 
 `src/components/ui` wraps Base UI primitives in the tokens:
 
-- `Button`: `default` is the brand action. Use at most one or two per view.
+- `Button`: `default` is the brand action. Use at most one or two per view. Buttons with text
+  are capsules and fields are rounded rectangles, so the two never look alike. Icon buttons are
+  rounded squares.
+- A native `<select>` is drawn as a pop-up button by a base rule in `index.css`. Don't style its
+  arrow again.
 - `Dialog`, and `ConfirmDialog` for irreversible actions.
 - `Input`, `Select`, `Tooltip` (500 ms delay) and `Kbd`.
 
@@ -79,6 +105,8 @@ sizes, so `cn('text-footnote', 'text-fg-2')` keeps both classes. Add any new siz
   (`group-focus-within:opacity-100`) and on touch screens (`[@media(hover:none)]:opacity-100`).
   Collapsed regions get `inert` so they leave the tab order.
 - **Colour is never the only signal.** Pair it with a label, an icon or text.
+- **A warning is a warning.** `Notice` with `tone="caution"` is for something wrong or risky. A
+  normal state, such as not being signed in as the operator, is `neutral`.
 - **Destructive actions.**
   - An irreversible action, such as deleting a model or an agent, gets a `ConfirmDialog`.
     Focus starts on Cancel, and the confirm button names the action ("Delete Model").

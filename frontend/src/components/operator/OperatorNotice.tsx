@@ -99,13 +99,14 @@ export function OperatorChangesNotice({
   if (operator === 'signed-in' || operator === 'checking') return null;
   if (operator === 'unavailable') {
     return (
-      <Notice tone="neutral" title={unavailableTitle}>
+      <Notice tone="neutral" icon={Lock} title={unavailableTitle}>
         <p className="mt-0.5">{unavailableText}</p>
       </Notice>
     );
   }
   return (
-    <Notice tone="caution" title={signInTitle}>
+    // Being signed out is the normal state, not a problem.
+    <Notice tone="neutral" icon={Lock} title={signInTitle}>
       <p className="mt-0.5">{signInText}</p>
       <p className="mt-1">
         <SignInLink />

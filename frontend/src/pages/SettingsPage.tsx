@@ -49,6 +49,7 @@ import {
 import { ModelPicker } from '@/components/ModelPicker';
 import { KeyboardShortcutList } from '@/components/KeyboardShortcutList';
 import { LanguageDescription, LanguageSelect } from '@/components/LanguageSelect';
+import { Page } from '@/components/Page';
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { errorText } from '@/lib/error-text';
@@ -448,25 +449,22 @@ export function SettingsPage() {
   };
 
   return (
-    <div className="flex-1 overflow-y-auto px-6 py-10">
-      <div className="mx-auto max-w-2xl">
-        <header className="mb-8">
-          <div className="flex items-center justify-between gap-3">
-            <h1 className="text-lg font-semibold text-fg">{t('Settings')}</h1>
-            {/* Always mounted, so screen readers announce each "Saved". */}
-            <span role="status" className="flex min-h-6 items-center">
-              {saved && (
-                <span className="flex items-center gap-1 rounded-full bg-fill-1 px-2 py-1 text-xs text-fg-2">
-                  <Check size={12} aria-hidden="true" className="text-positive" />
-                  {t('Saved')}
-                </span>
-              )}
+    <Page
+      title={t('Settings')}
+      width="narrow"
+      actions={
+        // Always mounted, so screen readers announce each "Saved".
+        <span role="status" className="flex min-h-6 items-center">
+          {saved && (
+            <span className="flex items-center gap-1 rounded-full bg-fill-1 px-2 py-1 text-xs text-fg-2">
+              <Check size={12} aria-hidden="true" className="text-positive" />
+              {t('Saved')}
             </span>
-          </div>
-          <p className="mt-2 max-w-2xl text-sm text-fg-2">
-            {t('Appearance, models, tools, memory, voice, keyboard shortcuts and your data. Changes save as you make them.')}
-          </p>
-        </header>
+          )}
+        </span>
+      }
+      description={t('Appearance, models, tools, memory, voice, keyboard shortcuts and your data. Changes save as you make them.')}
+    >
 
         <div className="flex flex-col gap-8">
           <Section id="settings-appearance" title={t('Appearance')}>
@@ -940,7 +938,6 @@ export function SettingsPage() {
             </SettingRow>
           </Section>
         </div>
-      </div>
 
       <ConfirmDialog
         open={confirmClear}
@@ -965,6 +962,6 @@ export function SettingsPage() {
         destructive
         onConfirm={() => { if (pendingImport) applyImport(pendingImport); }}
       />
-    </div>
+    </Page>
   );
 }

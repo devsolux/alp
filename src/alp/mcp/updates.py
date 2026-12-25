@@ -2,7 +2,7 @@
 
 Two kinds of servers carry a package pin (see :mod:`alp.mcp.packages`):
 
-* **managed** servers in the catalog (the MCP Server page). An update is a
+* **managed** servers in the catalog (the MCP Servers page). An update is a
   catalog edit: it bumps the server's ``revision``, so the runtime reconnects
   on next use and a concurrent edit fails with a conflict instead of being
   overwritten.

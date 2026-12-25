@@ -16,6 +16,7 @@ import {
   resolveChatEngine,
 } from '../../lib/chat-telemetry';
 import { MicButton } from './MicButton';
+import { ModelButton } from './ModelButton';
 import { useSpeech } from '../../hooks/useSpeech';
 import { isMacPlatform, shortcutLabel } from '../../lib/platform';
 import { cn } from '../../lib/utils';
@@ -97,7 +98,20 @@ function parseJson(data: string): unknown {
   }
 }
 
-export function InputArea() {
+/** The start of a request to put in the composer. A new object each time it is chosen. */
+export interface ComposerStarter {
+  text: string;
+}
+
+/**
+ * The composer's text once a starter is chosen. The starter goes before what is
+ * already typed, which it is about, and replaces only the `previous` starter.
+ */
+export function withStarter(text: string, starter: string, previous: string): string {
+  return starter + (previous && text.startsWith(previous) ? text.slice(previous.length) : text);
+}
+
+export function InputArea({ starter = null }: { starter?: ComposerStarter | null }) {
   const t = useTranslation();
   const [input, setInput] = useState('');
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -179,6 +193,15 @@ export function InputArea() {
   useEffect(() => {
     textareaRef.current?.focus();
   }, [activeId, composerFocusRequest]);
+
+  const appliedStarter = useRef('');
+  useEffect(() => {
+    if (!starter) return;
+    const previous = appliedStarter.current;
+    appliedStarter.current = starter.text;
+    setInput((text) => withStarter(text, starter.text, previous));
+    textareaRef.current?.focus();
+  }, [starter]);
 
   // The stream may have been started by an InputArea that has since unmounted
   // (the user navigated away and back), so stop it through the store.
@@ -630,10 +653,11 @@ export function InputArea() {
   }, [input, placeholder]);
 
   return (
-    <div className="mx-auto w-full max-w-[var(--chat-max-width)] px-4 pt-2 pb-3">
+    <div className="mx-auto w-full max-w-[var(--chat-max-width)] px-4 pb-3">
+      {/* The one raised surface in the chat. Its corners are concentric with the round buttons in it. */}
       <div
         className={cn(
-          'rounded-2xl border bg-field shadow-sm transition-[border-color,box-shadow]',
+          'rounded-3xl border bg-field shadow-raised transition-[border-color,box-shadow]',
           'focus-within:border-tint focus-within:ring-3 focus-within:ring-ring/20',
           deepResearch ? 'border-tint/60' : 'border-line',
         )}
@@ -647,11 +671,12 @@ export function InputArea() {
           placeholder={placeholder}
           dir="auto"
           rows={1}
-          className="block max-h-[200px] w-full resize-none bg-transparent px-4 pt-3.5 pb-1 text-[0.9375rem] leading-relaxed text-fg outline-none placeholder:text-fg-3 disabled:cursor-not-allowed"
+          className="block max-h-[200px] w-full resize-none bg-transparent px-5 pt-4 pb-1 text-[0.9375rem] leading-relaxed text-fg outline-none placeholder:text-fg-3 disabled:cursor-not-allowed"
           // Typing stays possible while an answer streams; only sending waits.
           disabled={modelLoading}
         />
         <div className="flex items-center gap-1 px-2.5 pb-2.5">
+          <ModelButton />
           <button
             type="button"
             onClick={() => setDeepResearch(!deepResearch)}
@@ -659,14 +684,15 @@ export function InputArea() {
             aria-pressed={deepResearch}
             title={t('Search your connected data in several steps and cite the sources')}
             className={cn(
-              'inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-callout transition-colors disabled:cursor-not-allowed disabled:opacity-50',
+              'inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-3 text-callout transition-colors disabled:cursor-not-allowed disabled:opacity-50',
               deepResearch
                 ? 'border-tint/40 bg-tint-soft font-medium text-tint'
                 : 'border-transparent text-fg-2 hover:bg-fill-1 hover:text-fg',
             )}
           >
             <Telescope size={15} aria-hidden="true" />
-            {t('Deep Research')}
+            {/* On a phone the icon leaves the model's name room; the name stays for screen readers. */}
+            <span className="max-sm:sr-only">{t('Deep Research')}</span>
           </button>
           <div className="flex-1" />
           {!isCurrentChatStreaming && (

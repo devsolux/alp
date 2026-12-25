@@ -16,7 +16,7 @@ This page is about ALP using other servers' tools. To let another MCP client
 
 There are two ways to add a server, and they differ in who may use it:
 
-| | MCP Server page (web UI, desktop app) | `alp add` / `[tools.mcp] servers` |
+| | MCP Servers page (web UI, desktop app) | `alp add` / `[tools.mcp] servers` |
 |---|---|---|
 | Who uses it | Only managed agents you **grant** it to | The server's own chat agent, `alp ask` and `alp chat`; managed agents only when you grant it to them |
 | Tool choice | Per server (`include_tools` / `exclude_tools`), then per agent grant: all tools or a selection | Per server: `include_tools` / `exclude_tools`, then per agent grant |
@@ -28,9 +28,9 @@ Directories such as [mcpservers.org](https://mcpservers.org) and the
 Each entry tells you the command (`npx …`, `uvx …`, `docker run …`) or the URL
 to enter in ALP.
 
-## The MCP Server page
+## The MCP Servers page
 
-Open **MCP Server** in the sidebar (just above **Connectors**). The page lists
+Open **MCP Servers** in the sidebar (just above **Connectors**). The page lists
 every server with its transport, **Active** or **Inactive**, its health
 (unchecked, connecting, connected or error) and how many tools it offers.
 Servers from `config.toml` appear too, marked as read-only.
@@ -248,7 +248,7 @@ first one wins, and a built-in ALP tool always wins over an MCP tool. `alp ask`,
 
 Starting a program or connecting to a local address is what you want on your
 own computer, but not on a server that others can reach. ALP therefore
-decides what the MCP Server page may do:
+decides what the MCP Servers page may do:
 
 | `management` | Effect |
 |---|---|
@@ -359,12 +359,12 @@ The result for each server is one of:
 
 Where to update:
 
-- **UI-managed servers:** **Check for Updates** on the MCP Server page, then
+- **UI-managed servers:** **Check for Updates** on the MCP Servers page, then
   **Update to …** on the server. The update is an edit of the server, so it
   needs the operator session: it reconnects with the new version, and fails if
   someone changed the server in the meantime (check again, then retry).
 - **Config servers:** `alp add --update` (add `--major` for a major update;
-  the MCP Server page shows the command). It rewrites the servers file and
+  the MCP Servers page shows the command). It rewrites the servers file and
   keeps every other argument, and it skips a server whose arguments changed
   since the check. Restart `alp serve` to start the new version. Servers
   listed inline in `config.toml` are not rewritten.

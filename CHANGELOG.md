@@ -35,6 +35,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The app has a new look**, in the browser and on the desktop. Every page has the same toolbar
+  with its title and actions, the sidebar and the system panel float as rounded panels, buttons
+  are capsules, menus look like macOS pop-up buttons, and connectors and skills are compact
+  lists. See [Using the app](docs/user-guide/app.md).
+  - The model is now in the composer instead of the top of the sidebar. ⌘K still opens the picker.
+  - A new chat has the composer in the middle, with suggestions that start a request for you.
+  - The sidebar scrolls as one, and its **Workspace** sections fold away, so a small window shows
+    more than one chat. It marks only the page or the chat you are looking at.
+  - The system panel starts closed. ALP remembers whether you open it.
+  - Page names match the sidebar: **Dashboard** (was System Overview), **Connectors** and **MCP
+    Servers**.
+  - Notes about signing in as the operator no longer look like warnings.
 - **Automatic follows a language change right away**, without a restart, and Settings names the
   language in use. A language you chose yourself still wins.
 - **French addresses you with `vous`.**
@@ -301,6 +313,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A chat opens at its latest message.** Before, code blocks and notes that grew after opening
+  could leave the end of the last answer out of view.
+- **The controls of a narrow window no longer cover its messages**, such as the one that ALP can't
+  reach its server.
 - **Settings that can't be saved are no longer lost silently.** When the browser or the app refuses
   to store them, a message says so, and the change stays in effect until you close ALP.
 - **Arabic reads correctly next to other text.** Names, paths and numbers keep their own direction

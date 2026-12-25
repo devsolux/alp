@@ -1,5 +1,5 @@
 /**
- * Pure helpers for the MCP server UI on the MCP Server page and the agent's
+ * Pure helpers for the MCP server UI on the MCP Servers page and the agent's
  * MCP Server tab: the edit form's draft, validation, server error mapping and
  * the copy for health, effective states and test failures.
  */
@@ -499,7 +499,7 @@ export function effectiveStateCopy(
     case 'server_inactive':
       return {
         label: t('Server inactive'),
-        description: t('The server is off for all agents. Activate it on the MCP Server page.'),
+        description: t('The server is off for all agents. Activate it on the MCP Servers page.'),
         tone: 'neutral',
       };
     case 'blocked':

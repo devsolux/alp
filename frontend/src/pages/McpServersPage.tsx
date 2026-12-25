@@ -20,6 +20,7 @@ import {
   type McpTestReport,
   type McpUpdateCheck,
 } from '@/lib/api';
+import { EmptyState, Page } from '@/components/Page';
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { McpServerDialog } from '@/components/mcp/McpServerForm';
@@ -266,7 +267,7 @@ function ServerCard({
   );
 }
 
-/** The MCP Server page without its data loading: every state is a prop. */
+/** The MCP Servers page without its data loading: every state is a prop. */
 export function McpServersView({
   load,
   error,
@@ -343,23 +344,18 @@ export function McpServersView({
   );
 
   return (
-    <div className="flex-1 overflow-y-auto px-6 py-10">
-      <div className="mx-auto max-w-5xl">
-        <header className="mb-6">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <h1 className="text-lg font-semibold text-fg">{t('MCP Servers')}</h1>
-            {load === 'ready' && servers.length > 0 && (
-              <div className="flex flex-wrap items-center gap-2">
-                {checkButton}
-                {addButton}
-              </div>
-            )}
-          </div>
-          <p className="mt-2 max-w-2xl text-sm text-fg-2">
-            {t('Connect external MCP servers to give your agents more tools. An agent gets a server’s tools only when you grant the server on that agent’s MCP Servers tab.')}
-          </p>
-        </header>
-
+    <Page
+      title={t('MCP Servers')}
+      actions={
+        load === 'ready' && servers.length > 0 && (
+          <>
+            {checkButton}
+            {addButton}
+          </>
+        )
+      }
+      description={t('Connect external MCP servers to give your agents more tools. An agent gets a server’s tools only when you grant the server on that agent’s MCP Servers tab.')}
+    >
         <p role="status" className="sr-only">{announcement}</p>
 
         {load === 'loading' && (
@@ -391,14 +387,13 @@ export function McpServersView({
             <PolicyNotice policy={policy} />
             {updateCheck && servers.length > 0 && <UpdateSummary check={updateCheck} />}
             {servers.length === 0 ? (
-              <div className="py-16 text-center">
-                <Plug size={40} aria-hidden="true" className="mx-auto mb-4 text-fg-3" />
-                <h2 className="mb-2 font-medium text-fg-2">{t('No MCP servers yet')}</h2>
-                <p className="mx-auto mb-6 max-w-md text-sm text-fg-3">
-                  {t('Add a server by its command or URL. New servers are active; an agent gets their tools once you grant them on its MCP Servers tab.')}
-                </p>
+              <EmptyState
+                icon={Plug}
+                title={t('No MCP servers yet')}
+                description={t('Add a server by its command or URL. New servers are active; an agent gets their tools once you grant them on its MCP Servers tab.')}
+              >
                 {addButton}
-              </div>
+              </EmptyState>
             ) : (
               <ul aria-label={t('MCP Servers')} className="space-y-3">
                 {servers.map((server) => (
@@ -423,8 +418,7 @@ export function McpServersView({
             )}
           </div>
         )}
-      </div>
-    </div>
+    </Page>
   );
 }
 

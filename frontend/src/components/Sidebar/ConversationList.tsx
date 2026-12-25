@@ -1,7 +1,7 @@
 import { useLocale, useTranslation } from '@/lib/i18n';
 import { displayChatTitle, localeTag } from '@/lib/locale';
 import { Trash2 } from 'lucide-react';
-import { useNavigate } from 'react-router';
+import { useLocation, useNavigate } from 'react-router';
 import { toast } from 'sonner';
 import { useAppStore } from '../../lib/store';
 import { cn } from '../../lib/utils';
@@ -41,6 +41,7 @@ export function ConversationList({ searchQuery }: Props) {
   const t = useTranslation();
   const locale = useLocale();
   const navigate = useNavigate();
+  const { pathname } = useLocation();
   const conversations = useAppStore((s) => s.conversations);
   const activeId = useAppStore((s) => s.activeId);
   const streamingConversationId = useAppStore((s) =>
@@ -85,14 +86,15 @@ export function ConversationList({ searchQuery }: Props) {
           <h3 className="px-2.5 pb-1 text-footnote font-medium text-fg-3">{t(group.label)}</h3>
           <ul className="flex flex-col gap-px">
             {group.items.map((conv) => {
-              const isActive = conv.id === activeId;
+              // Selected only while the chat is on screen: one row of the sidebar is current at a time.
+              const isActive = conv.id === activeId && pathname === '/';
               const isStreaming = conv.id === streamingConversationId;
               return (
                 <li
                   key={conv.id}
                   className={cn(
-                    'group relative flex items-center rounded-md transition-colors',
-                    isActive ? 'bg-fill-2' : 'hover:bg-fill-1',
+                    'group relative flex items-center rounded-lg transition-colors',
+                    isActive ? 'bg-fill-2' : 'hover:bg-fill-2/60',
                   )}
                 >
                   <button
@@ -104,7 +106,7 @@ export function ConversationList({ searchQuery }: Props) {
                     }}
                     aria-current={isActive ? 'page' : undefined}
                     className={cn(
-                      'flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md pe-8 ps-2.5 text-start text-sm',
+                      'flex h-8 min-w-0 flex-1 items-center gap-2 rounded-lg pe-8 ps-2.5 text-start text-sm',
                       isActive ? 'font-medium text-fg' : 'text-fg-2',
                     )}
                   >

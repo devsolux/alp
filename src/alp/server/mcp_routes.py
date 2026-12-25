@@ -1,6 +1,6 @@
 """HTTP API for external MCP servers and their per-agent attachments.
 
-``/v1/mcp`` manages the server catalog (the MCP Server page) and lists the
+``/v1/mcp`` manages the server catalog (the MCP Servers page) and lists the
 read-only servers from ``[tools.mcp] servers``. ``/v1/managed-agents/{id}/
 mcp-servers`` manages one agent's attachments. Every route is behind the
 app's normal authentication (API key or the local request guard), and every

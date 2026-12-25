@@ -310,7 +310,7 @@ export function CommandPalette() {
                     <button
                       type="button"
                       onClick={openModelSettings}
-                      className="inline-flex h-8 items-center gap-1.5 rounded-md bg-tint px-3 text-xs font-medium text-on-tint transition-colors hover:bg-tint-hover"
+                      className="inline-flex h-8 items-center gap-1.5 rounded-full bg-tint px-3.5 text-xs font-medium text-on-tint transition-colors hover:bg-tint-hover"
                     >
                       <SlidersHorizontal size={12} aria-hidden="true" />
                       {t('Open Settings')}
@@ -429,7 +429,7 @@ export function CommandPalette() {
                     <button
                       type="button"
                       onClick={() => void handleCustomPull()} disabled={!customModel.trim() || !!pulling}
-                      className="inline-flex h-8 items-center gap-1.5 rounded-md bg-tint px-3 text-xs font-medium text-on-tint transition-colors hover:bg-tint-hover disabled:cursor-not-allowed disabled:opacity-50"
+                      className="inline-flex h-8 items-center gap-1.5 rounded-full bg-tint px-3.5 text-xs font-medium text-on-tint transition-colors hover:bg-tint-hover disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       <Download size={12} aria-hidden="true" />
                       {t('Download')}

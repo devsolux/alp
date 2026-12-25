@@ -68,6 +68,9 @@
     --shadow-md: 0 4px 12px -2px rgb(0 0 0 / 0.1), 0 1px 3px rgb(0 0 0 / 0.06);
     --shadow-lg: 0 16px 40px -8px rgb(0 0 0 / 0.18), 0 2px 6px rgb(0 0 0 / 0.06);
 
+    /* The up-down chevrons of a pop-up button, in --color-text-secondary. */
+    --select-chevrons: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%234b4b52' stroke-width='2.25' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m7 15 5 5 5-5M7 9l5-5 5 5'/%3E%3C/svg%3E");
+
     --radius-sm: 0.375rem;
     --radius-md: 0.5rem;
     --radius-lg: 0.75rem;
@@ -126,6 +129,8 @@
     --shadow-sm: 0 1px 2px 0 rgb(0 0 0 / 0.4);
     --shadow-md: 0 4px 14px -2px rgb(0 0 0 / 0.5);
     --shadow-lg: 0 18px 44px -10px rgb(0 0 0 / 0.65);
+
+    --select-chevrons: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23b8b8c0' stroke-width='2.25' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m7 15 5 5 5-5M7 9l5-5 5 5'/%3E%3C/svg%3E");
 
     color-scheme: dark;
   }
@@ -219,6 +224,23 @@
     background-clip: padding-box;
   }
 
+  /* A closed <select> looks like a macOS pop-up button in every browser. The
+     menu it opens stays the system's own. */
+  select:not([multiple]):not([size]) {
+    appearance: none;
+    background-image: var(--select-chevrons);
+    background-position: right 0.5rem center;
+    background-repeat: no-repeat;
+    background-size: 0.875rem;
+    /* Beats a field's own padding, so the text never runs under the chevrons. */
+    padding-inline-end: 1.75rem !important;
+    text-overflow: ellipsis;
+  }
+
+  [dir="rtl"] select:not([multiple]):not([size]) {
+    background-position: left 0.5rem center;
+  }
+
   /* Reduce Motion: stop decorative and repeating animation. Spinners keep
      turning slowly so a busy state never looks frozen. */
   @media (prefers-reduced-motion: reduce) {
@@ -237,6 +259,11 @@
   @media (forced-colors: active) {
     :focus-visible {
       outline-color: Highlight;
+    }
+    /* The chevrons are a picture in a fixed colour, so the system draws its own. */
+    select:not([multiple]):not([size]) {
+      appearance: auto;
+      background-image: none;
     }
   }
 }
@@ -286,13 +313,39 @@
 }
 
 /* Type scale beyond Tailwind's: footnote (11px) is the smallest text ALP
-   uses, callout (13px) sits between xs and sm. */
+   uses, callout (13px) sits between xs and sm, title (15px) is a toolbar's. */
 @theme {
+  --text-title: 0.9375rem;
+  --text-title--line-height: 1.25rem;
   --text-footnote: 0.6875rem;
   --text-footnote--line-height: 1rem;
   --text-callout: 0.8125rem;
   --text-callout--line-height: 1.25rem;
   --font-mono: "ALP Arabic", ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+}
+
+/* The functional layer: toolbars and the floating sidebar over the content that
+   scrolls beneath them. Never on content itself, such as messages or cards. */
+@utility glass {
+  background-color: color-mix(in srgb, var(--color-bg) 78%, transparent);
+  -webkit-backdrop-filter: blur(20px) saturate(1.6);
+  backdrop-filter: blur(20px) saturate(1.6);
+  @media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+    background-color: var(--color-bg);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+
+@utility glass-chrome {
+  background-color: color-mix(in srgb, var(--color-sidebar) 86%, transparent);
+  -webkit-backdrop-filter: blur(28px) saturate(1.6);
+  backdrop-filter: blur(28px) saturate(1.6);
+  @media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+    background-color: var(--color-sidebar);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
 }
 
 @layer components {
@@ -488,12 +541,28 @@
     100% { background-position: 200% 0; }
   }
 
+  /* An inset list: one rounded surface with hairlines between its rows and
+     columns. Each cell draws its hairlines in the grid's gaps, and the list
+     clips the outermost ones, so an uneven last row leaves no empty box. */
+  .inset-list {
+    display: grid;
+    gap: 1px;
+    overflow: hidden;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-xl);
+    background: var(--color-surface);
+  }
+
+  .inset-list > * {
+    box-shadow: 1px 0 0 var(--color-border-subtle), 0 1px 0 var(--color-border-subtle);
+  }
+
   /* A grouped content panel: dashboards, connectors. */
   .panel {
     position: relative;
     background: var(--color-surface);
     border: 1px solid var(--color-border);
-    border-radius: var(--radius-lg);
+    border-radius: var(--radius-xl);
     overflow: hidden;
   }
 

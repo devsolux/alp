@@ -44,6 +44,7 @@ export interface AgentEvent {
 const CONVERSATIONS_KEY = 'alp-conversations';
 const OVERLAY_IMPORT_KEY = 'alp-overlay-import';
 const SETTINGS_KEY = 'alp-settings';
+const LAYOUT_KEY = 'alp-layout';
 
 interface ConversationStore {
   version: 1;
@@ -257,6 +258,33 @@ function loadSettings(): Settings {
   }
 }
 
+/** Which parts of the window the person opened or folded away. */
+interface Layout {
+  systemPanelOpen: boolean;
+  workspaceNavOpen: boolean;
+}
+
+function loadLayout(): Layout {
+  try {
+    const stored: unknown = JSON.parse(localStorage.getItem(LAYOUT_KEY) ?? 'null');
+    if (isRecord(stored)) {
+      return { systemPanelOpen: stored.systemPanelOpen === true, workspaceNavOpen: stored.workspaceNavOpen !== false };
+    }
+  } catch {
+    // Unreadable storage: the layout ALP starts with.
+  }
+  return { systemPanelOpen: false, workspaceNavOpen: true };
+}
+
+/** Stores one choice and keeps the others, which a small window may be overriding. */
+function saveLayout(change: Partial<Layout>): void {
+  try {
+    localStorage.setItem(LAYOUT_KEY, JSON.stringify({ ...loadLayout(), ...change }));
+  } catch {
+    // Storage is full or turned off: the layout lasts until ALP closes.
+  }
+}
+
 /** Whether the settings were stored. Storage can be full or turned off. */
 function saveSettings(settings: Settings): boolean {
   try {
@@ -330,6 +358,9 @@ interface AppState {
   // Sidebar
   sidebarOpen: boolean;
 
+  /** Whether the sidebar shows every section, or only the current one. */
+  workspaceNavOpen: boolean;
+
   // System panel
   systemPanelOpen: boolean;
 
@@ -393,8 +424,8 @@ interface AppState {
   setCommandPaletteOpen: (open: boolean) => void;
   toggleSidebar: () => void;
   setSidebarOpen: (open: boolean) => void;
+  toggleWorkspaceNav: () => void;
   toggleSystemPanel: () => void;
-  setSystemPanelOpen: (open: boolean) => void;
   /** Bumped to ask the chat composer to take keyboard focus. */
   composerFocusRequest: number;
   requestComposerFocus: () => void;
@@ -430,6 +461,7 @@ interface AppState {
 
 export const useAppStore = create<AppState>((set, get) => {
   const initial = loadConversations();
+  const savedLayout = loadLayout();
   const convList = Object.values(initial.conversations).sort(
     (a, b) => b.updatedAt - a.updatedAt,
   );
@@ -455,8 +487,9 @@ export const useAppStore = create<AppState>((set, get) => {
     // A narrow window starts with the sidebar hidden so it does not cover
     // the conversation.
     sidebarOpen: typeof window === 'undefined' || window.innerWidth >= 768,
-    // The system panel opens by default only where the chat keeps room to read.
-    systemPanelOpen: typeof window === 'undefined' || window.innerWidth >= 1200,
+    workspaceNavOpen: savedLayout.workspaceNavOpen,
+    // The system panel comes back only where the chat keeps room to read.
+    systemPanelOpen: savedLayout.systemPanelOpen && typeof window !== 'undefined' && window.innerWidth >= 1024,
 
     // ── Conversations ───────────────────────────────────────────────
 
@@ -739,10 +772,18 @@ export const useAppStore = create<AppState>((set, get) => {
     setCommandPaletteOpen: (open: boolean) => set({ commandPaletteOpen: open }),
     toggleSidebar: () => set((s) => ({ sidebarOpen: !s.sidebarOpen })),
     setSidebarOpen: (open: boolean) => set({ sidebarOpen: open }),
-    toggleSystemPanel: () => set((s) => ({ systemPanelOpen: !s.systemPanelOpen })),
+    toggleWorkspaceNav: () => {
+      const workspaceNavOpen = !get().workspaceNavOpen;
+      set({ workspaceNavOpen });
+      saveLayout({ workspaceNavOpen });
+    },
+    toggleSystemPanel: () => {
+      const systemPanelOpen = !get().systemPanelOpen;
+      set({ systemPanelOpen });
+      saveLayout({ systemPanelOpen });
+    },
     composerFocusRequest: 0,
     requestComposerFocus: () => set((s) => ({ composerFocusRequest: s.composerFocusRequest + 1 })),
-    setSystemPanelOpen: (open: boolean) => set({ systemPanelOpen: open }),
 
     // ── Agents ─────────────────────────────────────────────────────
 

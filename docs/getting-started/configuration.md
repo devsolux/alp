@@ -508,7 +508,7 @@ sends the audio you dictate, or the reply text it reads, to its provider.
 
 Controls ALP's connections to external MCP servers. ALP speaks only MCP
 2026-07-28, over stdio and Streamable HTTP; a server that does not support it
-is reported as `unsupported_protocol`. Most servers are added on the **MCP Server** page or with
+is reported as `unsupported_protocol`. Most servers are added on the **MCP Servers** page or with
 `alp add`; see [External MCP servers](../user-guide/mcp-external-servers.md).
 
 ```toml

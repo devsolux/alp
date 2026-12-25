@@ -93,9 +93,9 @@ function StatCard({
   unit?: string;
 }) {
   return (
-    <div className="panel p-4">
+    <div className="p-4">
       <dt className="mb-2 flex items-center gap-2">
-        <Icon size={12} aria-hidden="true" className="text-fg-2" />
+        <Icon size={12} aria-hidden="true" className="shrink-0 text-fg-2" />
         <span className="panel-label">{label}</span>
       </dt>
       <dd className="truncate text-2xl font-semibold text-fg tabular-nums">
@@ -235,7 +235,7 @@ export function EnergyDashboard() {
     <section aria-labelledby="energy-heading" className="panel p-6">
       <PanelHeading />
 
-      <dl className="mb-4 grid grid-cols-2 gap-3">
+      <dl className="inset-list mb-4 grid-cols-2">
         <StatCard
           icon={Zap}
           label={t('Total Energy')}

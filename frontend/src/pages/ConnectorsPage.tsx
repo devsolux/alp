@@ -30,6 +30,7 @@ import {
 import type { LucideIcon } from 'lucide-react';
 import { connectorIcon } from '@/lib/connector-icons';
 import { ForwardArrow } from '@/components/ForwardArrow';
+import { Page } from '@/components/Page';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
@@ -1434,7 +1435,7 @@ function ConnectorsSection() {
     return (
       <li
         key={c.connector_id}
-        className={cn('panel flex items-start gap-3.5 px-4 py-3.5', hasError && 'border-danger/30')}
+        className={cn('flex items-start gap-3.5 px-4 py-3.5', hasError && 'bg-danger/5')}
       >
         <ConnectorIcon id={c.connector_id} />
         <div className="min-w-0 flex-1">
@@ -1502,7 +1503,7 @@ function ConnectorsSection() {
     return (
       <li
         key={c.connector_id}
-        className={cn('panel', isExpanded ? 'col-span-full' : 'border-dashed')}
+        className={cn(isExpanded && 'col-span-full')}
       >
         <button
           type="button"
@@ -1630,12 +1631,12 @@ function ConnectorsSection() {
             ) : (
               <>
                 {section.connected.length > 0 && (
-                  <ul className={cn('flex flex-col gap-2', section.available.length > 0 && 'mb-2')}>
+                  <ul className={cn('inset-list', section.available.length > 0 && 'mb-3')}>
                     {section.connected.map(connectedCard)}
                   </ul>
                 )}
                 {section.available.length > 0 && (
-                  <ul className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,max(17rem,calc(50%-0.25rem))),1fr))] gap-2">
+                  <ul className="inset-list grid-cols-[repeat(auto-fill,minmax(min(100%,max(17rem,calc(50%-1px))),1fr))]">
                     {section.available.map(availableCard)}
                   </ul>
                 )}
@@ -2663,15 +2664,10 @@ export function ConnectorsPage() {
   }, [activeTab, agentsLoaded, firstAgent, creatingAgent, agentError, ensureAgent]);
 
   return (
-    <div className="flex-1 overflow-y-auto px-6 py-10">
-      <div className="mx-auto max-w-5xl">
-      <header className="mb-6">
-        <h1 className="text-lg font-semibold text-fg">{t('Connectors, Channels & Memory')}</h1>
-        <p className="mt-2 max-w-2xl text-sm text-fg-2">
-          {t('Connect your accounts and apps so the assistant can search your data and agents can use their tools. Set up messaging channels to chat from your phone.')}
-        </p>
-      </header>
-
+    <Page
+      title={t('Connectors')}
+      description={t('Connect your accounts and apps so the assistant can search your data and agents can use their tools. Set up messaging channels to chat from your phone.')}
+    >
       <div
         role="tablist"
         aria-label={t('Connectors, channels and memory')}
@@ -2732,7 +2728,6 @@ export function ConnectorsPage() {
         )}
         {activeTab === 'memory' && <MemorySection />}
       </div>
-      </div>
-    </div>
+    </Page>
   );
 }

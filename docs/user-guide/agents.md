@@ -763,7 +763,7 @@ connecting a connector or adding an MCP server makes it available to grant, noth
 | Grant | What the agent gets | Where |
 |---|---|---|
 | Connector | The connector's tools, to read and change data in the service itself (create a reminder, draft an email, append to a note), and, with **Search its synced data**, what the connector synced through `connectors_search`. The connector must be connected first. | The agent's **Connectors** tab, or `--connector <id>` |
-| MCP server | The server's tools, named `mcp_<server id>_<tool>`. The server must exist on the **MCP Server** page. | The agent's **MCP Servers** tab, or `--mcp <server id>` |
+| MCP server | The server's tools, named `mcp_<server id>_<tool>`. The server must exist on the **MCP Servers** page. | The agent's **MCP Servers** tab, or `--mcp <server id>` |
 | `[tools.mcp]` server | The tools of a server from `config.toml` or `alp add`, by its name, with its own tool names. | The agent's **MCP Servers** tab, or `--config-mcp <name>` |
 | Skill | The skill, with the MCP server bound to each of its slots. | The agent's **Skills** tab, or `--skill <id>` ([Skills](skills.md)) |
 

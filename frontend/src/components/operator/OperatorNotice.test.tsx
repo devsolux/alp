@@ -76,6 +76,8 @@ describe('OperatorChangesNotice', () => {
     const html = render(<OperatorChangesNotice operator="signed-out" {...texts} />);
     expect(textOf(html)).toContain('Sign in title');
     expect(html).toContain('href="/settings#settings-operator"');
+    // Being signed out is normal, so it doesn't look like a warning.
+    expect(html).not.toContain('caution');
   });
 
   it('explains, without a link, a server without operator sessions', () => {

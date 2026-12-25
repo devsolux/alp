@@ -26,8 +26,9 @@ describe('AboutHero', () => {
   it('shows the name, the release version and a short description', () => {
     const html = renderToStaticMarkup(<AboutHero />);
 
-    expect(html).toMatch(/<h1 [^>]*>ALP<\/h1>/);
-    expect(html.match(/<h1\b/g)).toHaveLength(1);
+    // The page's toolbar carries the main heading.
+    expect(html).toMatch(/<h2 [^>]*>ALP<\/h2>/);
+    expect(html).not.toContain('<h1');
     expect(html).toContain(`>Version ${packageJson.version}</p>`);
     expect(html).toContain('Local-first AI agents.');
   });

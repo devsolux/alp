@@ -2,7 +2,7 @@
 
 This is the inbound direction (an MCP host such as an editor or a coding
 agent calls ALP's tools). Connecting ALP's own agents to external MCP
-servers is ``alp add`` and the MCP Server page; ``alp serve`` is the REST API
+servers is ``alp add`` and the MCP Servers page; ``alp serve`` is the REST API
 and web UI. The three are independent.
 """
 

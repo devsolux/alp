@@ -131,7 +131,7 @@ export function ApprovalBell() {
   const count = approvals.length;
 
   return (
-    <div ref={containerRef} className="fixed top-2 end-12 z-40">
+    <div ref={containerRef} className="absolute top-3 end-4 z-15">
       <button
         ref={triggerRef}
         type="button"
@@ -304,7 +304,7 @@ export function ApprovalBellItem({
           onClick={() => onDecide(false)}
           disabled={busy}
           aria-label={t('Deny {1}', { 1: entry.title })}
-          className="flex h-8 flex-1 items-center justify-center gap-1.5 rounded-md border border-line text-xs font-semibold text-fg transition-colors hover:bg-fill-1 disabled:opacity-50"
+          className="flex h-8 flex-1 items-center justify-center gap-1.5 rounded-full border border-line text-xs font-semibold text-fg transition-colors hover:bg-fill-1 disabled:opacity-50"
         >
           <X size={13} aria-hidden="true" />
           {t('Deny')}
@@ -314,7 +314,7 @@ export function ApprovalBellItem({
           onClick={() => onDecide(true)}
           disabled={busy}
           aria-label={t('Approve {1}', { 1: entry.title })}
-          className="flex h-8 flex-1 items-center justify-center gap-1.5 rounded-md bg-tint text-xs font-semibold text-on-tint transition-colors hover:bg-tint-hover disabled:opacity-50"
+          className="flex h-8 flex-1 items-center justify-center gap-1.5 rounded-full bg-tint text-xs font-semibold text-on-tint transition-colors hover:bg-tint-hover disabled:opacity-50"
         >
           <Check size={13} aria-hidden="true" />
           {t('Approve')}

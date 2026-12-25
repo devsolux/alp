@@ -397,7 +397,7 @@ export function SetupScreen({ onReady }: { onReady: () => void }) {
                     target="_blank"
                     rel="noopener noreferrer"
                     onClick={openAboutLink}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-tint px-3 py-1.5 text-xs font-semibold text-on-tint hover:bg-tint-hover"
+                    className="inline-flex items-center gap-1.5 rounded-full bg-tint px-3.5 py-1.5 text-xs font-semibold text-on-tint hover:bg-tint-hover"
                   >
                     {t('Download Ollama')}
                     <ArrowUpRight aria-hidden="true" className="size-3.5 rtl:-scale-x-100" />
@@ -409,7 +409,7 @@ export function SetupScreen({ onReady }: { onReady: () => void }) {
                     type="button"
                     onClick={() => void retrySetup()}
                     disabled={working}
-                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-line-strong bg-elevated px-3 py-1.5 text-xs font-medium text-fg hover:bg-fill-2 disabled:cursor-not-allowed disabled:opacity-50"
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-line-strong bg-elevated px-3.5 py-1.5 text-xs font-medium text-fg hover:bg-fill-2 disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     <RefreshCw size={13} aria-hidden="true" className={retrying ? 'animate-spin motion-reduce:animate-none' : ''} />
                     {retrying ? t('Trying Again…') : t('Try Again')}

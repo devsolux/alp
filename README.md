@@ -20,7 +20,7 @@ latency and tokens next to accuracy, and a learning loop that improves from your
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/chat-dark.png">
-  <img src="docs/assets/screenshots/chat-light.png" alt="The ALP app: the sidebar with the model in use and the main sections, a new chat that greets you, and the System panel with session tokens and device power">
+  <img src="docs/assets/screenshots/chat-light.png" alt="The ALP app: the sidebar with the workspace sections and your chats, and a new chat that greets you, with the model in the composer and suggestions below it">
 </picture>
 
 **The app speaks your language:** 🇬🇧 English · 🇩🇪 Deutsch · 🇹🇷 Türkçe ·
@@ -42,7 +42,7 @@ latency and tokens next to accuracy, and a learning loop that improves from your
 - **MCP, both ways, MCP 2026-07-28 only.**
   - *ALP uses MCP servers:* add any [Model Context Protocol](https://modelcontextprotocol.io/)
     server that supports 2026-07-28, a local program (stdio) or a URL (Streamable HTTP), on
-    the MCP Server page or with `alp add`, from tested templates or a directory search. Grant
+    the MCP Servers page or with `alp add`, from tested templates or a directory search. Grant
     each server to the agents that may use it, and keep its pinned package up to date. See
     [External MCP Servers](docs/user-guide/mcp-external-servers.md).
   - *Other clients use ALP:* `alp mcp serve` serves ALP's read-only tools to Claude Code,

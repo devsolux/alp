@@ -1,5 +1,5 @@
 /**
- * Package updates on the MCP Server page: what a check result offers for
+ * Package updates on the MCP Servers page: what a check result offers for
  * each server, the summary after a check, and the check and update flows.
  *
  * A check reaches the npm and PyPI registries, so it only ever runs from an

@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { AlertTriangle, CheckCircle2, Circle, CircleArrowUp, CircleSlash, Loader2, PackageSearch, X, XCircle } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Circle, CircleArrowUp, CircleSlash, Info, Loader2, PackageSearch, X, XCircle, type LucideIcon } from 'lucide-react';
 import { LocalizedText, useLocale, useTranslation } from '@/lib/i18n';
 import type { McpPackageUpdate, McpPolicy, McpServerStatus, McpTestReport, McpUpdateCheck } from '@/lib/api';
 import { Button } from '@/components/ui/button';
@@ -66,23 +66,28 @@ export function HealthPill({ status }: { status: Pick<McpServerStatus, 'state' |
 /** A note box. Static content: live updates go through a separate live region. */
 export function Notice({
   tone,
+  icon,
   title,
   children,
 }: {
+  /** `neutral` explains; `caution` and `danger` are for something that is wrong or risky. */
   tone: 'caution' | 'neutral' | 'danger';
+  /** Instead of the tone's own icon. */
+  icon?: LucideIcon;
   title?: string;
   children?: ReactNode;
 }) {
+  const Icon = icon ?? (tone === 'neutral' ? Info : AlertTriangle);
   const box =
     tone === 'caution'
       ? 'border-caution/25 bg-caution/10'
       : tone === 'danger'
         ? 'border-danger/25 bg-danger/8'
-        : 'border-line bg-fill-1';
-  const icon = tone === 'caution' ? 'text-caution' : tone === 'danger' ? 'text-danger' : 'text-fg-2';
+        : 'border-transparent bg-fill-1';
+  const iconColor = tone === 'caution' ? 'text-caution' : tone === 'danger' ? 'text-danger' : 'text-fg-2';
   return (
-    <div className={`flex items-start gap-3 rounded-lg border px-3.5 py-3 text-sm ${box}`}>
-      <AlertTriangle size={16} aria-hidden="true" className={`mt-0.5 shrink-0 ${icon}`} />
+    <div className={`flex items-start gap-3 rounded-xl border px-4 py-3 text-sm ${box}`}>
+      <Icon size={16} aria-hidden="true" className={`mt-0.5 shrink-0 ${iconColor}`} />
       <div className="min-w-0 flex-1 text-fg-2">
         {title && <p className="font-medium text-fg">{title}</p>}
         {children}

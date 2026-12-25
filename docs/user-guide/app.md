@@ -3,23 +3,29 @@
 The ALP app is the same interface in the desktop app and in the browser at the address `alp
 serve` prints. It has three areas:
 
-- **Sidebar** (left). It shows the model in use and where it runs, then the main sections
-  (Chat, Agents, Teams, MCP Server, Connectors, Skills, Dashboard, Logs). Below those are your chats grouped by date,
-  and at the bottom Get Started and Settings. Hide it with the panel button at its top. In a
-  narrow window it starts hidden and floats over the chat. Get Started opens with ALP's
-  version, what ALP is and links to the repository and the changelog, then whether the server
-  answers, how many models are on and **Start Chatting**.
+- **Sidebar** (left). It starts with **New Chat**, then **Workspace** with Agents, Teams, MCP
+  Servers, Connectors, Skills, Dashboard and Logs. Click the word Workspace to fold these away
+  and give your chats the room; ALP remembers it. Below are your chats grouped by date, and at
+  the bottom Settings and, as a rocket, Get Started. Hide the sidebar with the panel button at
+  its top. In a narrow window it starts hidden and floats over the chat. Get Started opens with
+  ALP's version, what ALP is and links to the repository and the changelog, then whether the
+  server answers, how many models are on and **Start Chatting**.
 - **Chat** (centre). A new chat greets you by the time of day: good morning from 5:00, good
-  afternoon from 12:00 and good evening from 18:00. Type in the composer at the bottom. When
-  chat can create teams (an operator session on a server with `[server] control_tools = true`),
-  the empty composer suggests one. Each answer ends with Copy, Read Aloud (when voice output is
+  afternoon from 12:00 and good evening from 18:00. Type in the composer, which moves to the
+  bottom with your first message. The model that will answer, and where it runs, is in the
+  composer's lower corner. The suggestions under an empty composer, such as **Summarize a
+  Text**, put the start of a request before what you typed, for you to finish; nothing is sent
+  until you send it. When chat can create teams (an operator session on a server with `[server]
+  control_tools = true`), the empty composer suggests one. Each answer ends with Copy, Read Aloud (when voice output is
   on) and a line showing the engine, model, time and tokens. Click that line for the full
   trace.
 - **System panel** (right). It shows the session's requests, input and output tokens, and
-  energy, with this device's power and temperatures. Toggle it with ⌘I.
+  energy, with this device's power and temperatures. It starts closed; show or hide it with ⌘I.
+  ALP remembers your choice, but opens the panel by itself only in a window at least 1024
+  pixels wide.
 
-![The ALP app: the sidebar, a new chat and the System panel](../assets/screenshots/chat-light.png#only-light)
-![The ALP app: the sidebar, a new chat and the System panel](../assets/screenshots/chat-dark.png#only-dark)
+![The ALP app: the sidebar and a new chat with suggestions](../assets/screenshots/chat-light.png#only-light)
+![The ALP app: the sidebar and a new chat with suggestions](../assets/screenshots/chat-dark.png#only-dark)
 
 ## First-run setup in the desktop app
 
@@ -191,7 +197,7 @@ comes from Settings → Models → Cloud Providers.
 
 ## Choosing a model
 
-Click the model at the top of the sidebar or press ⌘K. The picker has two tabs:
+Click the model in the composer or press ⌘K. The picker has two tabs:
 
 - **Models** lists the models that are on in Settings → Models and where each runs. The ALP
   server reports this for every model, and the app shows it as is:
@@ -237,12 +243,12 @@ stays deleted until you continue it in the panel.
 
 ## Chats
 
-- **New chat:** the pen button at the top of the sidebar, or ⇧⌘O. An empty chat is reused
+- **New chat:** **New Chat** at the top of the sidebar, or ⇧⌘O. An empty chat is reused
   rather than adding another "New chat" to the list.
 - **Search:** filter chats by title with the field above the list. Esc clears it.
 - **Delete:** hover over a chat (or move to it with Tab) and click the trash icon. The chat
   is removed at once, and **Undo** in the notification brings it back.
-- **Scrolling:** you can keep typing while an answer streams. If you scroll up to read, the
+- **Scrolling:** a chat opens at its latest message. You can keep typing while an answer streams. If you scroll up to read, the
   view stays put; **Jump to Latest** takes you back to the end.
 
 ## Approvals in chat
