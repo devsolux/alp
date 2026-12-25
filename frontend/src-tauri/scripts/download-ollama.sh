@@ -73,7 +73,7 @@ fi
 
 # Pinned release and the SHA-256 of each asset. Bump them together, with the
 # digests from the release's sha256sum.txt.
-OLLAMA_VERSION="0.40.25"
+OLLAMA_VERSION="0.40.26"
 RELEASE_URL="https://github.com/ollama/ollama/releases/download/v${OLLAMA_VERSION}"
 
 # Map target triple to Ollama release asset
@@ -81,27 +81,27 @@ RELEASE_URL="https://github.com/ollama/ollama/releases/download/v${OLLAMA_VERSIO
 case "$TARGET" in
     *apple-darwin)
         ASSET_URL="${RELEASE_URL}/ollama-darwin.tgz"
-        ASSET_SHA256="156f23311c9c6fe4c103f9f8dcbb9333856993d670991ab77205cfe23eadd988"
+        ASSET_SHA256="9398294c675959cbe0e01aa87682dc01efd36a38d307eaa7ce1ba4bae040ab3c"
         ARCHIVE_TYPE="tgz"
         ;;
     x86_64-unknown-linux-gnu)
         ASSET_URL="${RELEASE_URL}/ollama-linux-amd64.tar.zst"
-        ASSET_SHA256="48dae470e2cf4a5d42d36dcf8a9364facef4bd277bf2a7a5e7518a9991d4ef99"
+        ASSET_SHA256="af4d3fd9162092b20626fcf1c28903d45fffe4b32a58a10343121467122a802d"
         ARCHIVE_TYPE="zst"
         ;;
     aarch64-unknown-linux-gnu)
         ASSET_URL="${RELEASE_URL}/ollama-linux-arm64.tar.zst"
-        ASSET_SHA256="cdc2e8b70f6550fc42979eafc2dc1b8d1d2ed9343f430660696bb0a81027c373"
+        ASSET_SHA256="9be76f2e6c315b9d60b4a4bdcf6620e91bb742ab238f0daffb71a4c8e110aaaa"
         ARCHIVE_TYPE="zst"
         ;;
     x86_64-pc-windows-msvc)
         ASSET_URL="${RELEASE_URL}/ollama-windows-amd64.zip"
-        ASSET_SHA256="200af8fb0c11526e1f35fff6302edd18908e571da77d30a228eeed49a73b0ec1"
+        ASSET_SHA256="29af00634c3e9122d0c48bc4973b96b5a1fd62ce359b0a25043c36c522bfc891"
         ARCHIVE_TYPE="zip"
         ;;
     aarch64-pc-windows-msvc)
         ASSET_URL="${RELEASE_URL}/ollama-windows-arm64.zip"
-        ASSET_SHA256="52b7b14809a96b14f982600a73dac4d23b9d53bdda49ead6018ea0fdb8570d3a"
+        ASSET_SHA256="fe1fd4d173883f2f4cc2dee2b33df05412afdc7ca4635690a3048aaa67687984"
         ARCHIVE_TYPE="zip"
         ;;
     *)

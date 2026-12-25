@@ -127,3 +127,5 @@ its constraint until the comment's reason is resolved.
 
 - `meval 0.2` (2018, pulls `nom 1.2.4`, a future-incompat warning) backs the
   calculator tool; replacing it changes the expression grammar.
+- `deploy/docker/Dockerfile.gpu` stays on the CUDA 12.4 image. It accepts NVIDIA drivers from
+  470 on; the CUDA 12.9 image accepts only 535 and newer.

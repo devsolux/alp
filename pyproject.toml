@@ -35,7 +35,7 @@ dependencies = [
     "fsspec>=2026.9.0",
     "lxml>=6.2.1",
     "multidict>=7.3.0",
-    "openai>=3.74.1",
+    "openai>=3.76.1",
     "nvidia-ml-py>=13.620.70",
     # Process identity and descendant cleanup for the source-checkout GUI.
     "psutil>=7.2.2",
@@ -73,7 +73,7 @@ inference-mlx = ["mlx-lm>=0.32.2; sys_platform == 'darwin'"]
 # stays on 0.33 and litellm on 1.109 until python-telegram-bot lifts its cap.
 inference-vllm = ["vllm>=0.33.0"]
 inference-cloud = [
-    "openai>=3.74.1",
+    "openai>=3.76.1",
     "anthropic>=2.25.0",
 ]
 inference-google = [
@@ -173,7 +173,7 @@ channel-gmail = [
     "google-auth-httplib2>=0.4.4",
 ]
 browser = ["playwright>=1.66.1"]
-media = ["openai>=3.74.1"]
+media = ["openai>=3.76.1"]
 mining-pearl-vllm = ["docker>=7.2.0", "httpx>=0.28.1"]
 pdf = ["pdfplumber>=0.11.11"]
 security-signing = ["cryptography>=51.0.1"]

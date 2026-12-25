@@ -223,12 +223,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reply.
 - **Dependencies refreshed to their current releases.** All three lockfiles (`uv.lock`, the
   Cargo lockfiles and `frontend/package-lock.json`) were regenerated. Python floors follow the
-  new lock, including croniter 8, openai 3.74, anthropic 2.25, google-genai 3.12, uvicorn
+  new lock, including croniter 8, openai 3.76, anthropic 2.25, google-genai 3.12, uvicorn
   0.58 and python-multipart 0.0.37. The Rust workspace moves to rusqlite 0.44 (bundled SQLite
-  3.55) and tokio 1.55. The web UI moves to motion 15, TypeScript 7.1, vite 8.4.5, Base UI 1.10
-  and lucide-react 1.95. The WhatsApp bridge moves to Baileys 7.3.0, the Claude Code runner to
-  `@anthropic-ai/claude-agent-sdk` 0.3.355, and the Docker images to Node 24.24.0, uv 0.14.0,
-  ROCm 7.2.4 and, in Compose, Ollama 0.40.25, all on current base-image digests.
+  3.55) and tokio 1.55. The web UI moves to motion 15, TypeScript 7.1, vite 8.4.6, Base UI 1.10
+  and lucide-react 1.96. The WhatsApp bridge moves to Baileys 7.3.0, the Claude Code runner to
+  `@anthropic-ai/claude-agent-sdk` 0.3.358, and the Docker images to Node 24.24.0, uv 0.14.0,
+  ROCm 7.2.4 and, in Compose, Ollama 0.40.26, all on current base-image digests.
   python-telegram-bot holds httpx below 0.29, which holds openhands-sdk at 1.63, litellm at
   1.109.5 and vllm at 0.33. vllm 0.33 in turn holds fastapi below 0.137, torch at 2.14, numpy
   below 2.5 and transformers below 5.21.
@@ -760,7 +760,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pushed or shared an older image.
 - **The sandbox image runs as an unprivileged user.** **Upgrade:** rebuild `alp-sandbox`; a mounted
   folder must be readable for other users.
-- **The desktop build pins its bundled Ollama** to 0.40.25 and checks the SHA-256 of the
+- **The desktop build pins its bundled Ollama** to 0.40.26 and checks the SHA-256 of the
   download. It used to take the latest release unchecked.
 - **`make audit` and `make trivy` pass again with reviewed exceptions.** Every exception had
   expired on 2026-12-16. Obsolete ones are gone, and the rest name the affected version, the
