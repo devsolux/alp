@@ -97,8 +97,8 @@ describe('hourIntervalMessage', () => {
   it('follows the plural rules of the active language', () => {
     expect(hourIntervalMessage(1, 'en')).toBe('Every {input} hour');
     expect(hourIntervalMessage(2, 'en')).toBe('Every {input} hours');
-    expect(hourIntervalMessage(21, 'ru')).toBe('Every {input} hour');
-    expect(hourIntervalMessage(22, 'ru')).toBe('Every {input} hours');
+    expect(hourIntervalMessage(1, 'ar')).toBe('Every {input} hour');
+    expect(hourIntervalMessage(3, 'ar')).toBe('Every {input} hours');
     expect(hourIntervalMessage(0, 'fr')).toBe('Every {input} hour');
   });
 });

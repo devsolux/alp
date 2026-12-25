@@ -10,10 +10,11 @@ import {
   syncOperatorSession,
   type OperatorSessionStatus,
 } from '@/lib/api';
-import type { Locale, Translate } from '@/lib/locale';
+import { localeTag, type Locale, type Translate } from '@/lib/locale';
 import { useOperatorSession } from '@/lib/operator-session';
 import { Button } from '@/components/ui/button';
 import { FIELD_CLASS, SettingRow, StatusText } from './controls';
+import { errorText } from '@/lib/error-text';
 
 export type OperatorLoad =
   | { kind: 'loading' }
@@ -32,12 +33,12 @@ export function signInErrorMessage(error: unknown, t: Translate, desktopAuto = f
     case 'network':
       return t('Check that the ALP server is running, then try again.');
     default:
-      return error.message || t('Couldn’t sign in. Try again.');
+      return errorText(error, t, t('Couldn’t sign in. Try again.'));
   }
 }
 
 function formatExpiry(expiresAt: number, locale: Locale): string {
-  return new Date(expiresAt * 1000).toLocaleString(locale, { dateStyle: 'medium', timeStyle: 'short' });
+  return new Date(expiresAt * 1000).toLocaleString(localeTag(locale), { dateStyle: 'medium', timeStyle: 'short' });
 }
 
 /**
@@ -150,7 +151,7 @@ export function OperatorSessionRows({
     description = t('Checking whether this server offers operator sessions…');
     state = { tone: 'neutral', label: t('Checking…') };
   } else if (load.kind === 'error') {
-    description = t('Couldn’t check the operator session: {1}', { 1: load.message });
+    description = t('Couldn’t check the operator session: {1}', { 1: errorText(load.message, t) });
     state = { tone: 'danger', label: t('Unavailable') };
   } else if (!offered) {
     description = t('This server doesn’t offer operator sessions, so chat can’t ask you to approve actions.');

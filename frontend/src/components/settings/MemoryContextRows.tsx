@@ -2,6 +2,8 @@ import { useLocale, useTranslation } from '@/lib/i18n';
 import type { ServerSettingsControl, ServerSettingsLoad } from '@/hooks/useServerSettings';
 import { Button } from '@/components/ui/button';
 import { SettingRow, Slider, Switch } from './controls';
+import { localeTag } from '@/lib/locale';
+import { errorText } from '@/lib/error-text';
 
 /**
  * How much memory ALP adds to each message. The server saves each change to
@@ -22,7 +24,7 @@ export function MemoryContextRows({
     return (
       <SettingRow
         label={t('Memory context')}
-        description={load.kind === 'error' ? load.message : t('Checking…')}
+        description={load.kind === 'error' ? errorText(load.message, t) : t('Checking…')}
       >
         {load.kind === 'error' && (
           <Button variant="outline" size="xs" onClick={onRetry}>{t('Retry')}</Button>
@@ -32,7 +34,7 @@ export function MemoryContextRows({
   }
   const values = load.values;
   const enabled = values['agent.context_from_memory'];
-  const percent = new Intl.NumberFormat(locale, { style: 'percent' });
+  const percent = new Intl.NumberFormat(localeTag(locale), { style: 'percent' });
   return (
     <>
       <SettingRow

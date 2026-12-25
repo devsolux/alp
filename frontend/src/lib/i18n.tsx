@@ -1,9 +1,11 @@
 import { DirectionProvider } from '@base-ui/react/direction-provider';
-import { createContext, Fragment, useContext, useLayoutEffect, useMemo, useSyncExternalStore, type ReactNode } from 'react';
+import { createContext, Fragment, useContext, useEffect, useLayoutEffect, useMemo, useSyncExternalStore, type ReactNode } from 'react';
+import { fetchSystemLanguages, isTauri, setShellLanguage } from '@/lib/api';
 import {
   applyDocumentLocale,
   localeDirection,
   resolveLocale,
+  setSystemLanguages,
   translator,
   type Locale,
   type Translate,
@@ -15,9 +17,20 @@ const LocaleContext = createContext<{ locale: Locale; t: Translate }>({
   t: translator('en'),
 });
 
+/** Reads the operating system's language list. Call it once before the first render. */
+export async function loadSystemLanguages(): Promise<void> {
+  setSystemLanguages(await fetchSystemLanguages());
+}
+
 function subscribeToDeviceLanguage(update: () => void): () => void {
-  window.addEventListener('languagechange', update);
-  return () => window.removeEventListener('languagechange', update);
+  const refresh = () => { void loadSystemLanguages().then(update); };
+  window.addEventListener('languagechange', refresh);
+  // The system settings are another app, so coming back is when a change can show.
+  if (isTauri()) window.addEventListener('focus', refresh);
+  return () => {
+    window.removeEventListener('languagechange', refresh);
+    window.removeEventListener('focus', refresh);
+  };
 }
 
 function getDeviceLocale(): Locale {
@@ -32,6 +45,7 @@ export function LanguageProvider({ children }: { children: ReactNode }) {
   const localization = useMemo(() => ({ locale, t: translator(locale) }), [locale]);
 
   useLayoutEffect(() => applyDocumentLocale(document.documentElement, locale), [locale]);
+  useEffect(() => { void setShellLanguage(locale); }, [locale]);
 
   return (
     <LocaleContext.Provider value={localization}>

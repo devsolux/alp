@@ -32,7 +32,7 @@ import {
   type TeamPlan,
   type TeamStatus,
 } from '@/lib/api';
-import { localeDirection, relativeTime } from '@/lib/locale';
+import { localeDirection, localeTag, relativeTime } from '@/lib/locale';
 import { saveTextFile } from '@/lib/download';
 import {
   actorText,
@@ -291,7 +291,7 @@ export function TeamOverview({ detail }: { detail: TeamDetail }) {
   const t = useTranslation();
   const locale = useLocale();
   const { team } = detail;
-  const number = (value: number) => new Intl.NumberFormat(locale).format(value);
+  const number = (value: number) => new Intl.NumberFormat(localeTag(locale)).format(value);
   const lead = detail.agents[team.lead_agent_id] ?? team.lead_agent_id;
   return (
     <div className="space-y-6">
@@ -356,7 +356,7 @@ export function TeamChanges({ detail }: { detail: TeamDetail }) {
                   <p className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                     <span className="font-medium text-fg">{t('Revision {1}', { 1: revision.revision })}</span>
                     <span className="text-footnote text-fg-2">{actorText(revision.actor, t)}</span>
-                    <time dateTime={when.toISOString()} title={when.toLocaleString(locale)} className="ms-auto text-footnote text-fg-3">
+                    <time dateTime={when.toISOString()} title={when.toLocaleString(localeTag(locale))} className="ms-auto text-footnote text-fg-3">
                       {relativeTime(when.getTime(), locale)}
                     </time>
                   </p>

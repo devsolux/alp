@@ -28,6 +28,7 @@ import type {
   ToolApproval,
   ToolCallInfo,
 } from '../../types';
+import { errorText } from '@/lib/error-text';
 
 // While Deep Research is toggled on, poll connected sources for sync
 // progress so we can surface "Searching over N items — sync in progress"
@@ -509,7 +510,7 @@ export function InputArea() {
         // User cancelled or model switch — keep whatever was accumulated
         if (!accumulatedContent) accumulatedContent = t('(Generation stopped)');
       } else {
-        const errMsg = err?.message || String(err);
+        const errMsg = errorText(err, t);
         accumulatedContent =
           accumulatedContent || t('Error: {1}', { 1: errMsg });
         useAppStore.getState().addLogEntry({

@@ -277,6 +277,14 @@
   --shadow-overlay: var(--shadow-lg);
 }
 
+/* Menlo and Monaco draw Arabic monospaced, which is hard to read. So the
+   monospaced stack takes its Arabic letters from an ordinary system font. */
+@font-face {
+  font-family: "ALP Arabic";
+  src: local("GeezaPro"), local("Segoe UI"), local("NotoSansArabic-Regular"), local("NotoNaskhArabic-Regular");
+  unicode-range: U+0600-06FF, U+0750-077F, U+08A0-08FF, U+FB50-FDFF, U+FE70-FEFF;
+}
+
 /* Type scale beyond Tailwind's: footnote (11px) is the smallest text ALP
    uses, callout (13px) sits between xs and sm. */
 @theme {
@@ -284,7 +292,7 @@
   --text-footnote--line-height: 1rem;
   --text-callout: 0.8125rem;
   --text-callout--line-height: 1.25rem;
-  --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  --font-mono: "ALP Arabic", ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
 }
 
 @layer components {
@@ -626,4 +634,15 @@
   color: var(--color-on-accent);
   background: var(--color-accent);
   text-decoration: none;
+}
+
+/* Arabic letters join, so letter spacing would pull a word apart. */
+:lang(ar) {
+  letter-spacing: 0;
+}
+
+/* A field with dir="auto" follows what is typed in it. While it is empty, its hint
+   and the caret belong on the side the interface starts from. */
+[dir="rtl"] :is(input, textarea)[dir="auto"]:placeholder-shown {
+  direction: rtl;
 }

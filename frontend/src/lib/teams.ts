@@ -14,7 +14,8 @@ import {
   type TeamStatus,
   type TeamUpdate,
 } from '@/lib/api';
-import { logicalArrowKey, type Direction, type Locale, type Translate } from '@/lib/locale';
+import { localeTag, logicalArrowKey, type Direction, type Locale, type Translate } from '@/lib/locale';
+import { errorText } from '@/lib/error-text';
 
 // ---------------------------------------------------------------------------
 // Teams page: the form, the requests it sends, and the wording
@@ -200,7 +201,7 @@ export function teamFormProblems(
   limits: TeamLimits | null,
   locale: Locale = 'en',
 ): Partial<Record<TeamFormField, FormProblem>> {
-  const number = (value: number) => new Intl.NumberFormat(locale).format(value);
+  const number = (value: number) => new Intl.NumberFormat(localeTag(locale)).format(value);
   const problems: Partial<Record<TeamFormField, FormProblem>> = {};
   const name = form.name.trim();
   if (!name) problems.name = { source: 'Enter a name for the team.' };
@@ -477,7 +478,7 @@ export function triggerLabel(trigger: string): string {
 /** What to say when a teams request failed. Revision conflicts are handled by the review. */
 export function teamErrorMessage(error: unknown, t: Translate, locale: Locale = 'en'): string {
   if (!(error instanceof ApiError)) {
-    return error instanceof Error && error.message ? error.message : t('Something went wrong. Try again.');
+    return errorText(error, t);
   }
   switch (error.code) {
     case 'unreachable':
@@ -501,13 +502,13 @@ export function teamErrorMessage(error: unknown, t: Translate, locale: Locale = 
     case 'busy':
       return error.status === 429
         ? t('Too many team runs are running. Try again when one finishes.')
-        : error.message || t('Something went wrong. Try again.');
+        : errorText(error, t);
     case 'idempotency_conflict':
       return t('This request was already used to start a different run. Try again.');
     case 'task_required':
       return t('Enter a task for the team.');
     case 'task_too_long':
-      return t('A task has at most {1} characters.', { 1: new Intl.NumberFormat(locale).format(TEAM_TASK_MAX) });
+      return t('A task has at most {1} characters.', { 1: new Intl.NumberFormat(localeTag(locale)).format(TEAM_TASK_MAX) });
     case 'not_running':
       return t('The run has already ended.');
     case 'run_not_found':
@@ -517,7 +518,7 @@ export function teamErrorMessage(error: unknown, t: Translate, locale: Locale = 
     case 'invalid_template':
       return t('ALP can’t read this template: {1}', { 1: error.message });
     default:
-      return error.message || t('Something went wrong. Try again.');
+      return errorText(error, t);
   }
 }
 

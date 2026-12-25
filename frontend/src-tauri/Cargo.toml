@@ -43,8 +43,10 @@ sha2 = "0.11"
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = [
   "std",
+  "NSArray",
   "NSGeometry",
   "NSKeyValueCoding",
+  "NSLocale",
   "NSObject",
   "NSString",
   "NSURL",

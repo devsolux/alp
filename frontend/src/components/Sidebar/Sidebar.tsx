@@ -70,7 +70,7 @@ function NavItem({ path, icon: Icon, label, shortcut }: { path: string; icon: Lu
           <Icon size={16} aria-hidden="true" className={isActive ? 'text-tint' : 'text-fg-3 group-hover/nav:text-fg-2'} />
           <span className="flex-1 truncate">{t(label)}</span>
           {shortcut && (
-            <span className="text-footnote text-fg-3" aria-hidden="true">
+            <span dir="ltr" className="text-footnote text-fg-3" aria-hidden="true">
               {shortcutLabel(shortcut)}
             </span>
           )}

@@ -19,6 +19,7 @@ import { InferenceRecoveryButton, InferenceSourceSetup, type InferenceSetupStep 
 import { AppIcon } from '@/components/AppIcon';
 import { openAboutLink } from '@/components/AboutHero';
 import { SetupLanguageSelect } from '@/components/LanguageSelect';
+import { errorText } from '@/lib/error-text';
 
 const STEPS = [
   { key: 'ollama_ready', label: 'Inference Engine', icon: Cpu, detail: 'Starting Ollama…' },
@@ -427,7 +428,7 @@ export function SetupScreen({ onReady }: { onReady: () => void }) {
 
         {recoveryError && (
           <div role="alert" className="mt-3 rounded-xl px-4 py-3 text-sm text-danger select-text">
-            {recoveryError}
+            {errorText(recoveryError, t)}
           </div>
         )}
 

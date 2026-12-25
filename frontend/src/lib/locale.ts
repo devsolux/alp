@@ -1,13 +1,12 @@
 import { translations } from '@/locales/translations';
 
+/** Every interface language with its own name, in the order of the language picker. */
 export const LANGUAGES = {
   en: 'English',
-  tr: 'Türkçe',
   de: 'Deutsch',
+  tr: 'Türkçe',
+  es: 'Español (España)',
   fr: 'Français',
-  it: 'Italiano',
-  nl: 'Nederlands',
-  ru: 'Русский',
   ar: 'العربية',
 } as const;
 
@@ -21,31 +20,63 @@ export interface Translate {
   /**
    * Translate a count phrase. `one` and `other` are the English sources with the count as
    * `{1}`. The active language's plural rules choose between them, so French uses `one` for
-   * 0 and Russian for 21. Translations of `other` must read correctly for every other count.
+   * 0. Translations of `other` must read correctly for every other count, so Arabic, which
+   * has six forms, names the noun first ("number of agents: 3").
    */
   plural(count: number, one: string, other: string): string;
 }
 
-function supportedLocale(value: unknown): Locale | undefined {
-  if (typeof value !== 'string') return undefined;
-  const language = value.trim().toLowerCase().split(/[-_]/, 1)[0];
-  return Object.prototype.hasOwnProperty.call(LANGUAGES, language) ? language as Locale : undefined;
+function isLocale(value: unknown): value is Locale {
+  return typeof value === 'string' && Object.prototype.hasOwnProperty.call(LANGUAGES, value);
+}
+
+/** The saved choice, or Automatic (`system`) when there is none or it is not valid. */
+export function languagePreference(saved: unknown): LanguagePreference {
+  return isLocale(saved) ? saved : 'system';
+}
+
+/** The interface language of a locale tag: `de-AT` and `DE_ch` are German. */
+function supportedLocale(tag: unknown): Locale | undefined {
+  if (typeof tag !== 'string') return undefined;
+  try {
+    const { language } = new Intl.Locale(tag.trim().replace(/_/g, '-'));
+    return isLocale(language) ? language : undefined;
+  } catch {
+    return undefined; // not a locale tag
+  }
+}
+
+// The operating system's list, which the desktop shell reads. WebKit shows a page
+// only its first entry.
+let systemLanguages: readonly string[] = [];
+
+export function setSystemLanguages(languages: readonly string[]): void {
+  systemLanguages = languages;
 }
 
 function deviceLanguages(): readonly string[] {
+  if (systemLanguages.length > 0) return systemLanguages;
   if (typeof navigator === 'undefined') return [];
   return navigator.languages?.length ? navigator.languages : [navigator.language];
 }
 
-export function resolveLocale(preference: unknown, languages?: readonly string[]): Locale {
-  if (preference !== 'system' && preference !== undefined) {
-    return supportedLocale(preference) ?? 'en';
-  }
-  for (const language of languages ?? deviceLanguages()) {
+/**
+ * The language the interface uses: the saved choice, else the first supported one of the
+ * device's languages, else English. This is the only place that decides it.
+ */
+export function resolveLocale(preference: unknown, languages: readonly string[] = deviceLanguages()): Locale {
+  const choice = languagePreference(preference);
+  if (choice !== 'system') return choice;
+  for (const language of languages) {
     const locale = supportedLocale(language);
     if (locale) return locale;
   }
   return 'en';
+}
+
+/** The tag for `lang` attributes and for formatting numbers, dates and times. */
+export function localeTag(locale: Locale): string {
+  return locale === 'es' ? 'es-ES' : locale;
 }
 
 export function localeDirection(locale: Locale): Direction {
@@ -53,33 +84,50 @@ export function localeDirection(locale: Locale): Direction {
 }
 
 export function applyDocumentLocale(root: Pick<HTMLElement, 'lang' | 'dir'>, locale: Locale): void {
-  root.lang = locale;
+  root.lang = localeTag(locale);
   root.dir = localeDirection(locale);
 }
 
 const translationIndex = {
-  tr: 0,
-  de: 1,
-  fr: 2,
-  it: 3,
-  nl: 4,
-  ru: 5,
-  ar: 6,
+  de: 0,
+  tr: 1,
+  es: 2,
+  fr: 3,
+  ar: 4,
 } as const satisfies Record<Exclude<Locale, 'en'>, number>;
 
+/** Whether the catalog holds this English message. */
+export function isMessage(english: string): boolean {
+  return Object.prototype.hasOwnProperty.call(translations, english);
+}
+
+/**
+ * Keeps a name, path or address in its own direction inside an Arabic sentence. Without
+ * the invisible isolate marks (FSI and PDI), its punctuation jumps to the other side.
+ */
+function isolate(value: string): string {
+  return /^[\p{Script=Arabic}\s]*$/u.test(value) ? value : `\u2068${value}\u2069`;
+}
+
+/** Puts short details in one line, such as `ollama · qwen3:4b · 179ms`, each in its own direction. */
+export function joinDetails(details: readonly string[], locale: Locale): string {
+  return (localeDirection(locale) === 'rtl' ? details.map(isolate) : details).join(' · ');
+}
+
 export function translator(locale: Locale): Translate {
-  const numbers = new Intl.NumberFormat(locale);
-  const plurals = new Intl.PluralRules(locale);
+  const numbers = new Intl.NumberFormat(localeTag(locale));
+  const plurals = new Intl.PluralRules(localeTag(locale));
+  const rtl = localeDirection(locale) === 'rtl';
   const t = (english: string, values?: TranslationValues): string => {
-    const row = Object.prototype.hasOwnProperty.call(translations, english)
-      ? translations[english]
-      : undefined;
-    const message = (locale === 'en' ? undefined : row?.[translationIndex[locale]]) ?? english;
+    const row = isMessage(english) ? translations[english] : undefined;
+    // A message without a translation is shown in English; the rest stays as it is.
+    const message = (locale === 'en' ? undefined : row?.[translationIndex[locale]]) || english;
     if (!values) return message;
     return message.replace(/\{(\w+)\}/g, (placeholder, key: string) => {
       if (!Object.prototype.hasOwnProperty.call(values, key)) return placeholder;
       const value = values[key];
-      return typeof value === 'number' ? numbers.format(value) : value;
+      if (typeof value === 'number') return numbers.format(value);
+      return rtl ? isolate(value) : value;
     });
   };
   return Object.assign(t, {
@@ -107,7 +155,7 @@ export function displayChatTitle(title: string, isEmpty: boolean, t: Translate):
 export function relativeTime(timestamp: number, locale: Locale, now = Date.now()): string {
   if (!Number.isFinite(timestamp)) return '—';
   const minutes = Math.trunc((timestamp - now) / 60_000);
-  const formatter = new Intl.RelativeTimeFormat(locale, { numeric: 'auto', style: 'short' });
+  const formatter = new Intl.RelativeTimeFormat(localeTag(locale), { numeric: 'auto', style: 'short' });
   if (Math.abs(minutes) < 60) return formatter.format(minutes, 'minute');
   const hours = Math.trunc(minutes / 60);
   if (Math.abs(hours) < 24) return formatter.format(hours, 'hour');

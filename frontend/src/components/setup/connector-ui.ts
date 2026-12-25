@@ -1,9 +1,10 @@
 import type { MouseEvent } from 'react';
 import { toast } from 'sonner';
 import { isTauri, openExternalUrl } from '@/lib/api';
-import { translator, type Translate } from '@/lib/locale';
+import { translator, type Locale, type Translate } from '@/lib/locale';
 import { SOURCE_CATALOG, connectorGroup } from '@/types/connectors';
 import type { ConnectRequest, ConnectorGroup, ConnectorMeta } from '@/types/connectors';
+import { errorText } from '@/lib/error-text';
 
 /*
  * Pure helpers for the connector setup UI on the Connectors and Agents
@@ -287,7 +288,7 @@ function catalogIndex(connectorId: string): number {
 export function connectorSections<T extends ConnectorCardData>(
   connectors: readonly T[],
   upload: T,
-  locale = 'en',
+  locale: Locale = 'en',
 ): ConnectorSection<T>[] {
   const ordered = connectors
     .filter((c) => c.connector_id !== upload.connector_id)
@@ -329,6 +330,6 @@ export function openSetupLink(
   if (!isTauri()) return;
   event.preventDefault();
   openExternalUrl(event.currentTarget.href).catch((err: unknown) => {
-    toast.error(err instanceof Error && err.message ? err.message : t('Could not open the link.'));
+    toast.error(errorText(err, t, t('Could not open the link.')));
   });
 }

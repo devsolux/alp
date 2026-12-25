@@ -20,6 +20,7 @@ import {
   useOperatorSession,
   type OperatorSession,
 } from '@/lib/operator-session';
+import type { Locale } from '@/lib/locale';
 import type { ToolApproval } from '@/types';
 
 declare global {
@@ -111,6 +112,31 @@ export async function initApiBase(): Promise<void> {
     _tauriApiBase = await invoke<string>('get_api_base');
   } catch {
     // If the command fails, fall through to the default base URL.
+  }
+}
+
+/**
+ * The operating system's languages in order of preference. Empty outside the desktop
+ * app, and on Windows, where the webview's own list is used.
+ */
+export async function fetchSystemLanguages(): Promise<string[]> {
+  if (!isTauri()) return [];
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    return await invoke<string[]>('system_languages');
+  } catch {
+    return [];
+  }
+}
+
+/** Puts the desktop app's own menus and its quick chat panel into the interface language. */
+export async function setShellLanguage(locale: Locale): Promise<void> {
+  if (!isTauri()) return;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke<void>('set_interface_language', { language: locale });
+  } catch (error) {
+    console.error('The desktop menus keep their language:', error);
   }
 }
 

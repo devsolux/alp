@@ -10,6 +10,7 @@ import {
 import { formatTokenCount } from '@/lib/format';
 import { useAppStore } from '../../lib/store';
 import { getBase, authHeaders } from '../../lib/api';
+import { localeTag } from '@/lib/locale';
 
 interface EnergyData {
   total_energy_j?: number;
@@ -27,8 +28,8 @@ interface TelemetryStats {
 export function SystemPanel() {
   const t = useTranslation();
   const locale = useLocale();
-  const count = new Intl.NumberFormat(locale);
-  const oneDecimal = new Intl.NumberFormat(locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+  const count = new Intl.NumberFormat(localeTag(locale));
+  const oneDecimal = new Intl.NumberFormat(localeTag(locale), { minimumFractionDigits: 1, maximumFractionDigits: 1 });
   const usage = useAppStore((s) => s.usage);
   const toggleSystemPanel = useAppStore((s) => s.toggleSystemPanel);
   const liveEnergy = useAppStore((s) => s.liveEnergy);

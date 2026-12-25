@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { applyDocumentLocale, displayChatTitle, logicalArrowKey, resolveLocale, translator } from '@/lib/locale';
+import { applyDocumentLocale, displayChatTitle, joinDetails, localeTag, logicalArrowKey, resolveLocale, translator } from '@/lib/locale';
 import { shortcutKey } from '@/lib/platform';
 import { translations } from '@/locales/translations';
 
@@ -14,30 +14,36 @@ describe('app language', () => {
     ['system', 'tr-TR', 'tr'],
     ['system', 'ar-EG', 'ar'],
     ['system', 'fr-CA', 'fr'],
-    ['system', 'it-CH', 'it'],
-    ['system', 'nl-BE', 'nl'],
-    ['system', 'ru-RU', 'ru'],
-    ['system', 'es-MX', 'en'],
+    ['system', 'es-MX', 'es'],
+    ['system', 'es-419', 'es'],
+    ['system', 'it-IT', 'en'],
+    // Case, underscores, scripts and extensions don't matter, a broken tag is skipped.
+    ['system', 'DE_ch', 'de'],
+    ['system', 'ar-Arab-SA-u-nu-latn', 'ar'],
+    ['system', 'tr_TR.UTF-8', 'en'],
+    ['system', '', 'en'],
     ['en', 'ar-SA', 'en'],
-    ['DE_ch', 'en-GB', 'de'],
-    ['ja-JP', 'de-DE', 'en'],
-    [null, 'ar-EG', 'en'],
+    ['fr', 'tr-TR', 'fr'],
+    // A saved value that is not one of the languages means Automatic.
+    ['de-AT', 'tr-TR', 'tr'],
+    ['nl', 'fr-FR', 'fr'],
+    [null, 'ar-EG', 'ar'],
   ] as const)('resolves %s with device language %s to %s', (preference, device, expected) => {
     expect(resolveLocale(preference, [device])).toBe(expected);
   });
 
   it('uses the first supported language in the browser’s preference order', () => {
-    vi.stubGlobal('navigator', { languages: ['ja-JP', 'it-CH', 'de-DE'], language: 'ja-JP' });
-    expect(resolveLocale('system')).toBe('it');
-    expect(resolveLocale(undefined)).toBe('it');
+    vi.stubGlobal('navigator', { languages: ['ja-JP', 'fr-CH', 'de-DE'], language: 'ja-JP' });
+    expect(resolveLocale('system')).toBe('fr');
+    expect(resolveLocale(undefined)).toBe('fr');
     expect(resolveLocale('en')).toBe('en');
     expect(resolveLocale('system', ['ja-JP', 'en-GB', 'tr-TR'])).toBe('en');
-    expect(resolveLocale('system', ['ja-JP', 'es-MX'])).toBe('en');
+    expect(resolveLocale('system', ['ja-JP', 'nl-NL'])).toBe('en');
   });
 
   it.each([[undefined], [[]]] as const)('reads the primary browser language when the preferred list is %j', (languages) => {
-    vi.stubGlobal('navigator', { languages, language: 'nl-BE' });
-    expect(resolveLocale('system')).toBe('nl');
+    vi.stubGlobal('navigator', { languages, language: 'es-ES' });
+    expect(resolveLocale('system')).toBe('es');
   });
 
   it('falls back to English without access to device preferences', () => {
@@ -49,9 +55,7 @@ describe('app language', () => {
     ['de', 'Einstellungen', 'App-Sprache'],
     ['tr', 'Ayarlar', 'Uygulama dili'],
     ['fr', 'Paramètres', 'Langue de l’application'],
-    ['it', 'Impostazioni', 'Lingua dell’app'],
-    ['nl', 'Instellingen', 'Taal van de app'],
-    ['ru', 'Настройки', 'Язык приложения'],
+    ['es', 'Ajustes', 'Idioma de la aplicación'],
     ['ar', 'الإعدادات', 'لغة التطبيق'],
     ['en', 'Settings', 'App language'],
   ] as const)('renders Settings and its language control in %s', async (language, heading, label) => {
@@ -69,7 +73,7 @@ describe('app language', () => {
     expect(html.match(/<option [^>]*selected=""[^>]*>/)?.[0]).toContain(`value="${language}"`);
     const languagePicker = html.match(/<select id="settings-language"[^>]*>(.*?)<\/select>/)?.[1] ?? '';
     expect([...languagePicker.matchAll(/<option [^>]*value="([^"]+)"/g)].map(([, value]) => value))
-      .toEqual(['system', 'en', 'tr', 'de', 'fr', 'it', 'nl', 'ru', 'ar']);
+      .toEqual(['system', 'en', 'de', 'tr', 'es', 'fr', 'ar']);
   });
 
   it('offers language changes during desktop startup and first-run setup', async () => {
@@ -84,8 +88,8 @@ describe('app language', () => {
     for (const screen of screens) {
       const html = renderToStaticMarkup(<LanguageProvider>{screen}</LanguageProvider>);
       const languageControl = html.match(/<label[^>]*>.*?App language.*?<select[^>]*>.*?<\/select><\/label>/)?.[0];
-      expect(languageControl).toContain('<option value="system" selected="">Automatic (device language)</option>');
-      expect(languageControl).toContain('<option value="ar" lang="ar">العربية</option>');
+      expect(languageControl).toContain('<option value="system" selected="">Automatic</option>');
+      expect(languageControl).toContain('<option value="ar" lang="ar" dir="rtl">العربية</option>');
     }
   });
 
@@ -96,6 +100,8 @@ describe('app language', () => {
     expect(logicalArrowKey('ArrowRight', 'rtl')).toBe('ArrowLeft');
     expect(logicalArrowKey('ArrowLeft', 'rtl')).toBe('ArrowRight');
     expect(logicalArrowKey('ArrowDown', 'rtl')).toBe('ArrowDown');
+    applyDocumentLocale(root, 'es');
+    expect(root).toEqual({ lang: 'es-ES', dir: 'ltr' });
     applyDocumentLocale(root, 'tr');
     expect(root).toEqual({ lang: 'tr', dir: 'ltr' });
     expect(logicalArrowKey('ArrowRight', 'ltr')).toBe('ArrowRight');
@@ -125,14 +131,17 @@ describe('app language', () => {
     ['en', 1, '1 conversation'],
     ['fr', 0, '0 conversation'],
     ['fr', 2, '2 conversations'],
-    ['ru', 1, '1 беседа'],
-    ['ru', 21, '21 беседа'],
-    ['ru', 3, 'Бесед: 3'],
-    ['ru', 11, 'Бесед: 11'],
+    ['de', 1, '1 Unterhaltung'],
+    ['de', 2, '2 Unterhaltungen'],
+    ['tr', 1, '1 sohbet'],
+    ['tr', 5, '5 sohbet'],
+    ['es', 1, '1 conversación'],
+    ['es', 1000000, '1000000 conversaciones'],
     ['ar', 1, '1 محادثة'],
+    ['ar', 2, 'عدد المحادثات: 2'],
     ['ar', 3, 'عدد المحادثات: 3'],
   ] as const)('chooses the %s plural form for %i', (locale, count, expected) => {
-    const formatted = new Intl.NumberFormat(locale).format(count);
+    const formatted = new Intl.NumberFormat(localeTag(locale)).format(count);
     expect(translator(locale).plural(count, '{1} conversation', '{1} conversations'))
       .toBe(expected.replace(String(count), formatted));
   });
@@ -165,6 +174,24 @@ describe('app language', () => {
     expect(missing).toEqual([]);
   });
 
+  // errorText() translates these when the interface shows them.
+  it('has a translation for every failure the API clients report', () => {
+    const sources = import.meta.glob<string>(['/src/lib/{api,connectors-api,sse}.ts'], {
+      query: '?raw',
+      import: 'default',
+      eager: true,
+    });
+    const messages = Object.values(sources).flatMap((text) =>
+      // "Failed to fetch" is Chrome’s own text for a refused connection.
+      [...text.matchAll(/['`](?!Failed to fetch')((?:Couldn’t|Could not|Failed to) [^'`$]*?)(?:: | \(HTTP )?(?:\$\{|['`])/g)]
+        .map(([, message]) => message));
+    const known = Object.keys(translations);
+    const missing = messages.filter((message) =>
+      !known.some((key) => key === message || key.startsWith(`${message} (HTTP {status})`)));
+    expect(messages.length).toBeGreaterThan(80);
+    expect(missing).toEqual([]);
+  });
+
   it('falls back to the English source and formats numeric values in the active locale', () => {
     const t = translator('de');
     expect(t('Untranslated message {name}', { name: 'ALP' })).toBe('Untranslated message ALP');
@@ -177,10 +204,20 @@ describe('app language', () => {
     expect(displayChatTitle('Untitled chat', false, t)).toBe('Untitled chat');
   });
 
+  it('isolates inserted names and paths in Arabic sentences only', () => {
+    const values = { 1: 'C:\\models (old).' };
+    expect(translator('ar')('Chat with {1}', values)).toBe('محادثة مع \u2068C:\\models (old).\u2069');
+    expect(translator('ar')('Chat with {1}', { 1: 'سارة' })).toBe('محادثة مع سارة');
+    expect(translator('ar').plural(3, '{1} conversation', '{1} conversations')).not.toMatch(/[\u2068\u2069]/);
+    expect(translator('de')('Chat with {1}', values)).toBe('Mit C:\\models (old). chatten');
+    expect(joinDetails(['ollama', '179 ملي ث'], 'ar')).toBe('\u2068ollama\u2069 · \u2068179 ملي ث\u2069');
+    expect(joinDetails(['ollama', '179ms'], 'en')).toBe('ollama · 179ms');
+  });
+
   it('preserves all interpolation fields in every translation', () => {
     const fields = (text: string) => text.match(/\{\w+\}/g)?.sort() ?? [];
     for (const [source, row] of Object.entries(translations)) {
-      expect(row, source).toHaveLength(7);
+      expect(row, source).toHaveLength(5);
       for (const translation of row) {
         expect(translation.trim(), source).not.toBe('');
         expect(fields(translation), source).toEqual(fields(source));

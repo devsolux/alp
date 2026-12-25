@@ -12,6 +12,8 @@ import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { SELECT_CLASS, SettingRow, StatusText } from './controls';
 import { coverageText, embeddingModelDescription, embeddingModelLabel } from './settings-labels';
+import { localeTag } from '@/lib/locale';
+import { errorText } from '@/lib/error-text';
 
 export type EmbeddingLoad =
   | { kind: 'loading' }
@@ -46,13 +48,13 @@ export function EmbeddingRows({
 }) {
   const t = useTranslation();
   const locale = useLocale();
-  const numbers = new Intl.NumberFormat(locale);
+  const numbers = new Intl.NumberFormat(localeTag(locale));
 
   if (load.kind !== 'ready') {
     return (
       <SettingRow
         label={t('Embedding model')}
-        description={load.kind === 'error' ? load.message : t('Checking the embedding model…')}
+        description={load.kind === 'error' ? errorText(load.message, t) : t('Checking the embedding model…')}
       >
         {load.kind === 'error' && (
           <Button variant="outline" size="xs" onClick={onRetry}>{t('Retry')}</Button>
@@ -194,7 +196,7 @@ export function EmbeddingSettings({
     try {
       await action();
     } catch (error) {
-      setActionError(error instanceof Error && error.message ? error.message : failure);
+      setActionError(errorText(error, t, failure));
     } finally {
       setBusy(null);
       await refresh(true);

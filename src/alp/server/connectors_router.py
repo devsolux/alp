@@ -10,6 +10,8 @@ from dataclasses import dataclass
 from functools import wraps
 from typing import TYPE_CHECKING, Any
 
+from alp.core.page_text import preferred_language, result_page
+
 # ``Request`` must be importable at *module* scope so that FastAPI can resolve
 # the stringized ``request: Request`` annotations on the OAuth endpoints below.
 # Because this module uses ``from __future__ import annotations``, every
@@ -53,6 +55,8 @@ class _OAuthFlow:
     # The PKCE verifier for a provider that uses PKCE, else "". It stays in
     # this process: the consent URL carries only its challenge.
     code_verifier: str
+    # The language ALP was in, for the page the provider sends the browser back to.
+    language: str
     expires_at: float
 
 
@@ -61,7 +65,11 @@ _oauth_states_lock = threading.Lock()
 
 
 def _issue_oauth_state(
-    provider: str, connector_id: str, redirect_uri: str, code_verifier: str = ""
+    provider: str,
+    connector_id: str,
+    redirect_uri: str,
+    code_verifier: str = "",
+    language: str = "en",
 ) -> str:
     state = secrets.token_urlsafe(32)
     now = time.monotonic()
@@ -73,6 +81,7 @@ def _issue_oauth_state(
             connector_id=connector_id,
             redirect_uri=redirect_uri,
             code_verifier=code_verifier,
+            language=language,
             expires_at=now + _OAUTH_STATE_TTL_SECONDS,
         )
     return state
@@ -141,20 +150,6 @@ def _switches_source(connector_id: str, req: ConnectRequest) -> bool:
     # request the address alone decides.
     host = (req.host or "").strip().casefold() if connector_id == "imap" else ""
     return bool(host) and host != str(saved.get("imap_host", "")).casefold()
-
-
-def _oauth_result_page(title: str, message: str, *, ok: bool) -> str:
-    from html import escape
-
-    color = "#22c55e" if ok else "#ef4444"
-    style = "font-family:system-ui;text-align:center;padding:60px"
-    return (
-        f"<html><body style='{style}'>"
-        f"<h2 style='color:{color}'>{escape(title)}</h2>"
-        f"<p>{escape(message)}</p>"
-        "<script>setTimeout(()=>window.close(),3000)</script>"
-        "</body></html>"
-    )
 
 
 def _ensure_connectors_registered() -> None:
@@ -981,7 +976,11 @@ def create_connectors_router():
         callback_url = _oauth_callback_url(request, provider.name)
         code_verifier, code_challenge = pkce_pair() if provider.pkce else ("", "")
         state = _issue_oauth_state(
-            provider.name, connector_id, callback_url, code_verifier
+            provider.name,
+            connector_id,
+            callback_url,
+            code_verifier,
+            language=preferred_language(request.headers.get("accept-language")),
         )
         return {
             "auth_url": consent_url(
@@ -997,6 +996,7 @@ def create_connectors_router():
     @_serialized_sync
     def oauth_callback(
         provider_name: str,
+        request: Request,
         code: str = "",
         error: str = "",
         state: str = "",
@@ -1009,8 +1009,6 @@ def create_connectors_router():
         ``oauth_start`` authenticates it instead, and only a state issued for
         this provider is accepted.
         """
-        from html import escape
-
         from fastapi.responses import HTMLResponse
 
         from alp.connectors.oauth import (
@@ -1026,13 +1024,9 @@ def create_connectors_router():
 
         flow = _consume_oauth_state(state, provider_name)
         if flow is None:
+            language = preferred_language(request.headers.get("accept-language"))
             return HTMLResponse(
-                content=_oauth_result_page(
-                    "Authorization Expired",
-                    "This sign-in link is invalid or has expired. "
-                    "Start the connection again from ALP.",
-                    ok=False,
-                ),
+                content=result_page(language, "expired", "expired_text", close_after=3),
                 status_code=400,
             )
 
@@ -1040,17 +1034,10 @@ def create_connectors_router():
         _reject_pending_disconnect(connector_id)
 
         # ``error`` and exception text are attacker-influenced (anyone can open
-        # this URL) and the page allows inline script: always HTML-escape them.
+        # this URL) and the page allows inline script: result_page escapes them.
         if error:
-            _style = "font-family:system-ui;text-align:center;padding:60px"
             return HTMLResponse(
-                content=(
-                    f"<html><body style='{_style}'>"
-                    f"<h2 style='color:#ef4444'>Authorization Failed</h2>"
-                    f"<p>{escape(error)}</p>"
-                    "<script>setTimeout(()=>window.close(),3000)</script>"
-                    "</body></html>"
-                ),
+                content=result_page(flow.language, "failed", error, close_after=3),
                 status_code=400,
             )
 
@@ -1080,14 +1067,8 @@ def create_connectors_router():
             )
             access_token = require_access_token(tokens)
         except Exception as exc:
-            _style = "font-family:system-ui;text-align:center;padding:60px"
             return HTMLResponse(
-                content=(
-                    f"<html><body style='{_style}'>"
-                    f"<h2 style='color:#ef4444'>Token Exchange Failed</h2>"
-                    f"<p>{escape(str(exc))}</p>"
-                    "</body></html>"
-                ),
+                content=result_page(flow.language, "exchange_failed", str(exc)),
                 status_code=500,
             )
 
@@ -1109,14 +1090,9 @@ def create_connectors_router():
         for cid in provider.connector_ids:
             _instances.pop(cid, None)
 
-        _style = "font-family:system-ui;text-align:center;padding:60px"
         return HTMLResponse(
-            content=(
-                f"<html><body style='{_style}'>"
-                "<h2 style='color:#22c55e'>Connected!</h2>"
-                "<p>You can close this tab and return to ALP.</p>"
-                "<script>setTimeout(()=>window.close(),2000)</script>"
-                "</body></html>"
+            content=result_page(
+                flow.language, "connected", "connected_text", ok=True, close_after=2
             )
         )
 

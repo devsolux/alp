@@ -33,6 +33,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlparse
 
 import pytest
 
@@ -477,6 +478,35 @@ def test_oauth_callback_exchange_failure_renders_error(
 
     assert resp.status_code == 500
     assert "Token Exchange Failed" in resp.text
+
+
+def test_the_callback_page_keeps_the_language_the_sign_in_started_in(
+    client: TestClient, hermetic_connectors: Path
+) -> None:
+    import alp.connectors.oauth as oauth_mod
+
+    client.post("/v1/connectors/gdrive/connect", json={"code": _CLIENT_PAIR})
+    started = client.post(
+        "/v1/connectors/gdrive/oauth/start", headers={"Accept-Language": "ar"}
+    )
+    state = parse_qs(urlparse(started.json()["auth_url"]).query)["state"][0]
+    with patch.object(
+        oauth_mod, "_exchange_token", return_value={"access_token": "ya29.REAL"}
+    ):
+        # The browser asks for German; ALP itself was set to Arabic.
+        page = client.get(
+            _GOOGLE_CALLBACK,
+            params={"code": "authcode123", "state": state},
+            headers={"Accept-Language": "de-DE"},
+        ).text
+    assert '<html lang="ar" dir="rtl">' in page
+
+    # The state is used up, so only the request can say which language to use.
+    page = client.get(
+        _GOOGLE_CALLBACK, params={"state": state}, headers={"Accept-Language": "de-DE"}
+    ).text
+    assert "Anmeldung abgelaufen" in page
+    assert '<html lang="de" dir="ltr">' in page
 
 
 def test_oauth_callback_rejects_missing_access_token_without_false_success(

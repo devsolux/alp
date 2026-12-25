@@ -5,7 +5,7 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import App from './App';
 import { initApiBase } from './lib/api';
 import { applyTextSize, applyTheme, type TextSize, type ThemeMode } from './lib/theme';
-import { LanguageProvider } from '@/lib/i18n';
+import { LanguageProvider, loadSystemLanguages } from '@/lib/i18n';
 import { applyDocumentLocale, resolveLocale } from '@/lib/locale';
 import { useAppStore } from '@/lib/store';
 import { MotionConfig } from 'motion/react';
@@ -27,12 +27,12 @@ function applyInitialAppearance() {
 }
 
 applyInitialAppearance();
-applyDocumentLocale(document.documentElement, resolveLocale(useAppStore.getState().settings.language));
 
-// Fetch the API base URL from the Tauri backend before rendering.
-// This ensures ALP_PORT is defined in one place (the Rust backend).
-// In non-Tauri environments this is a no-op.
-initApiBase().finally(() => {
+// Ask the Tauri backend for the API base URL and the system's languages before
+// rendering, so ALP_PORT is defined in one place (the Rust backend) and the first
+// screen is already in the right language. In a browser this is a no-op.
+Promise.all([initApiBase(), loadSystemLanguages()]).finally(() => {
+  applyDocumentLocale(document.documentElement, resolveLocale(useAppStore.getState().settings.language));
   createRoot(document.getElementById('root')!).render(
     <StrictMode>
       <LanguageProvider>

@@ -1,5 +1,6 @@
 import type { ApprovalPlan, ToolApproval, ToolApprovalStatus } from '@/types';
-import type { Locale, Translate } from '@/lib/locale';
+import { localeTag, type Locale, type Translate } from '@/lib/locale';
+import { errorText } from '@/lib/error-text';
 
 // ---------------------------------------------------------------------------
 // Guarded tool calls that wait for the operator
@@ -238,8 +239,8 @@ function previewValue(value: unknown): string {
 /** "4:05": minutes and seconds left, in the locale's digits. */
 export function formatCountdown(ms: number, locale: Locale): string {
   const total = Math.max(0, Math.ceil(ms / 1000));
-  const minutes = new Intl.NumberFormat(locale).format(Math.floor(total / 60));
-  const seconds = new Intl.NumberFormat(locale, { minimumIntegerDigits: 2 }).format(total % 60);
+  const minutes = new Intl.NumberFormat(localeTag(locale)).format(Math.floor(total / 60));
+  const seconds = new Intl.NumberFormat(localeTag(locale), { minimumIntegerDigits: 2 }).format(total % 60);
   return `${minutes}:${seconds}`;
 }
 
@@ -357,7 +358,7 @@ export function decisionFeedback(error: unknown, t: Translate): DecisionFeedback
       return { message: t(source), final: true };
     }
     case 'error':
-      return { message: error.message || t('Couldn’t send your decision. Try again.'), final: false };
+      return { message: errorText(error, t, t('Couldn’t send your decision. Try again.')), final: false };
     case 'sign_in':
     case 'network':
       return { message: t(DECISION_FAILURE_TEXT[error.reason]), final: false };

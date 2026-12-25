@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html>
+<html lang="en" dir="ltr">
 <head>
 <meta charset="utf-8">
 <!-- The native shell fills __CSP_NONCE__ (fresh per launch) and __API_ORIGIN__
@@ -52,7 +52,7 @@ html,body,:root{
 .msg.assistant h1,.msg.assistant h2,.msg.assistant h3{
   font-size:14px;font-weight:600;margin:6px 0 4px 0;
 }
-.msg.assistant ul,.msg.assistant ol{margin:2px 0 6px 18px;padding:0}
+.msg.assistant ul,.msg.assistant ol{margin:2px 0 6px;margin-inline-start:18px;padding:0}
 .msg.assistant li{margin:1px 0}
 .msg.assistant a{color:#93c5fd;text-decoration:underline}
 .msg.assistant code{
@@ -61,6 +61,7 @@ html,body,:root{
   font-family:"SF Mono",Menlo,Monaco,monospace;
   font-size:12px;
 }
+.msg.assistant pre,.msg.assistant code{direction:ltr;unicode-bidi:isolate}
 .msg.assistant pre{
   background:rgba(0,0,0,0.40);
   padding:8px 10px;border-radius:8px;
@@ -78,7 +79,7 @@ html,body,:root{
 /* Streaming caret — pulses at the end of the in-progress bubble */
 .caret{
   display:inline-block;width:6px;height:13px;
-  vertical-align:text-bottom;margin-left:2px;
+  vertical-align:text-bottom;margin-inline-start:2px;
   background:rgba(255,255,255,0.85);
   animation:caret-blink 1s steps(1) infinite;
 }
@@ -111,14 +112,14 @@ html,body,:root{
 }
 #model-select{
   background:rgba(255,255,255,0.08);color:rgba(255,255,255,0.6);
-  border:none;border-radius:8px;padding:4px 22px 4px 8px;
+  border:none;border-radius:8px;padding-block:4px;padding-inline:8px 22px;
   font-size:11px;outline:none;cursor:pointer;
   max-width:140px;
   -webkit-appearance:none;appearance:none;
 }
 #model-select:hover{background:rgba(255,255,255,0.14);color:#fff}
 #model-wrap .arrow{
-  position:absolute;right:7px;top:50%;transform:translateY(-50%);
+  position:absolute;inset-inline-end:7px;top:50%;transform:translateY(-50%);
   pointer-events:none;color:rgba(255,255,255,0.35);
 }
 #model-select option,#model-select optgroup{
@@ -145,15 +146,15 @@ html,body,:root{
 <div id="container">
   <div id="messages"></div>
   <div id="input-bar">
-    <button id="new-btn" class="btn" title="New conversation">
+    <button id="new-btn" class="btn" title="New conversation" aria-label="New conversation">
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
     </button>
     <div id="model-wrap">
-      <select id="model-select"><option>loading...</option></select>
+      <select id="model-select" aria-label="Model"><option>Loading…</option></select>
       <svg class="arrow" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
     </div>
-    <input id="input" type="text" placeholder="Ask ALP anything..." autofocus>
-    <button id="send-btn" class="btn" disabled title="Send">
+    <input id="input" type="text" placeholder="Ask ALP anything…" aria-label="Ask ALP anything…" dir="auto" autofocus>
+    <button id="send-btn" class="btn" disabled title="Send" aria-label="Send">
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>
     </button>
   </div>
@@ -170,6 +171,25 @@ const messagesEl=document.getElementById('messages');
 let streaming=false,abort=null,model='qwen3.5:4b';
 let convId='', convTitle='Overlay chat', convCreated=Date.now(), savedModel='';
 let messages=[];
+
+// The panel's own texts, English until the shell calls setLanguage with the
+// interface language's part of shell.json.
+let texts={newChat:'New conversation',model:'Model',loading:'Loading…',placeholder:'Ask ALP anything…',
+  send:'Send',stop:'Stop',local:'Local',failed:'Couldn’t get a response. Check that the ALP server is running, then try again.'};
+function label(node,text){node.title=text;node.setAttribute('aria-label',text)}
+function setLanguage(language){
+  texts=language.texts;
+  document.documentElement.lang=language.lang;
+  document.documentElement.dir=language.dir;
+  label(document.getElementById('new-btn'),texts.newChat);
+  label(sendBtn,streaming?texts.stop:texts.send);
+  input.placeholder=texts.placeholder;
+  input.setAttribute('aria-label',texts.placeholder);
+  modelSelect.setAttribute('aria-label',texts.model);
+  const first=modelSelect.options[0];
+  if(!modelsLoaded&&first) first.textContent=texts.loading;
+  if(localGroup) localGroup.label=texts.local;
+}
 
 function genId(){return Date.now().toString(36)+Math.random().toString(36).slice(2,8)}
 function post(msg){try{window.webkit.messageHandlers.overlay.postMessage(msg)}catch{}}
@@ -203,11 +223,13 @@ if(!convId) convId=genId();
 const modelSelect=document.getElementById('model-select');
 const listIds=d=>(Array.isArray(d)?d:(d.data||d.models||[])).map(m=>m.id||m.name).filter(id=>typeof id==='string'&&id);
 function addGroup(label,ids){
-  if(!ids.length) return;
+  if(!ids.length) return null;
   const g=document.createElement('optgroup');g.label=String(label);
   ids.forEach(id=>{const o=document.createElement('option');o.value=id;o.textContent=id;g.appendChild(o)});
   modelSelect.appendChild(g);
+  return g;
 }
+let localGroup=null;
 const getJson=url=>fetch(url).then(r=>{if(!r.ok)throw new Error(r.status);return r.json()});
 const hasOption=id=>!!id&&!!modelSelect.querySelector('option[value="'+CSS.escape(id)+'"]');
 // The shell creates this page before the server runs, so the first request can
@@ -222,7 +244,7 @@ function loadModels(){
   ]).then(([local,cloud])=>{
     const chosen=modelsLoaded?model:savedModel;
     setChildren(modelSelect);
-    addGroup('Local',local);
+    localGroup=addGroup(texts.local,local);
     cloud.forEach(p=>addGroup(p.name,(p.models||[]).filter(id=>typeof id==='string'&&!local.includes(id))));
     // Keep the chosen or saved model, or pick the first available.
     if(hasOption(chosen)) modelSelect.value=chosen;
@@ -242,6 +264,7 @@ function renderAll(){
 }
 function bubble(role,text){
   const d=el('div','msg '+(role==='user'?'user':'assistant'));
+  d.dir='auto';
   if(role==='assistant') d.appendChild(md(text||''));
   else d.textContent=text;
   messagesEl.appendChild(d);
@@ -392,7 +415,7 @@ async function send(){
   bubble('user',text);scroll();save();
 
   streaming=true;abort=new AbortController();
-  setChildren(sendBtn,icon('icon-stop'));sendBtn.disabled=false;
+  setChildren(sendBtn,icon('icon-stop'));label(sendBtn,texts.stop);sendBtn.disabled=false;
   const b=bubble('assistant','');
   // Show thinking dots until the first token arrives.
   setChildren(b,thinking());
@@ -445,14 +468,14 @@ async function send(){
     failed=e.name!=='AbortError';
   }finally{
     streaming=false;abort=null;finished=true;
-    setChildren(sendBtn,icon('icon-send'));sendBtn.disabled=!input.value.trim();
+    setChildren(sendBtn,icon('icon-send'));label(sendBtn,texts.send);sendBtn.disabled=!input.value.trim();
     input.focus();
     // Final render without the caret.
     if(acc) setChildren(b,md(acc));
     else if(b.querySelector('.thinking')) b.textContent='';
     // Shown only: saved as an answer, it would be sent back to the model as context.
     if(failed){
-      const note=el('p');note.textContent='Could not get a response. Is the backend running?';
+      const note=el('p');note.textContent=texts.failed;
       b.appendChild(note);
     }
   }

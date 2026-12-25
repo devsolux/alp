@@ -34,6 +34,8 @@ const APP_COMMANDS: &[&str] = &[
     "hide_overlay",
     "get_overlay_conversation",
     "save_text_file",
+    "system_languages",
+    "set_interface_language",
 ];
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {

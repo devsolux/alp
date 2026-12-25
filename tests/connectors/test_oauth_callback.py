@@ -91,6 +91,18 @@ def test_a_request_that_does_not_match_is_ignored(request_path):
     assert waiter.join() == {"code": "real-code"}
 
 
+def test_the_page_is_in_the_language_of_the_browser():
+    waiter = _Waiter()
+    request = urllib.request.Request(
+        f"http://127.0.0.1:{waiter.port}/callback?code=real-code&state={STATE}",
+        headers={"Accept-Language": "it-IT, ar-EG;q=0.9"},
+    )
+    with urllib.request.urlopen(request, timeout=5) as resp:
+        page = resp.read().decode()
+    assert '<html lang="ar" dir="rtl">' in page
+    assert waiter.join() == {"code": "real-code"}
+
+
 def test_a_denial_with_the_right_state_ends_the_wait():
     waiter = _Waiter()
     assert waiter.get(f"/callback?error=access_denied&state={STATE}") == 400

@@ -1,4 +1,4 @@
-import type { Translate } from '@/lib/locale';
+import { localeTag, type Locale, type Translate } from '@/lib/locale';
 import type {
   EmbeddingCoverage,
   EmbeddingModelOption,
@@ -7,10 +7,10 @@ import type {
 } from '@/lib/api';
 
 /** A language's name in the interface language, or the tag itself when the browser can't name it. */
-export function languageName(tag: string, locale: string): string {
+export function languageName(tag: string, locale: Locale): string {
   if (!tag) return '';
   try {
-    return new Intl.DisplayNames([locale], { type: 'language' }).of(tag) ?? tag;
+    return new Intl.DisplayNames([localeTag(locale)], { type: 'language' }).of(tag) ?? tag;
   } catch {
     return tag;
   }
@@ -39,7 +39,7 @@ export interface VoiceGroup {
 }
 
 /** Voices grouped by language, groups in the order their first voice appears. */
-export function groupVoices(voices: readonly VoiceOption[], locale: string): VoiceGroup[] {
+export function groupVoices(voices: readonly VoiceOption[], locale: Locale): VoiceGroup[] {
   const groups = new Map<string, VoiceOption[]>();
   for (const voice of voices) {
     const list = groups.get(voice.language);
@@ -81,7 +81,7 @@ export const DICTATION_LANGUAGES = [
 ] as const;
 
 /** Dictation languages sorted by their name in the interface language, with `current` kept when unlisted. */
-export function dictationLanguages(locale: string, current: string): { code: string; label: string }[] {
+export function dictationLanguages(locale: Locale, current: string): { code: string; label: string }[] {
   const codes: string[] = [...DICTATION_LANGUAGES];
   if (current && !codes.includes(current)) codes.push(current);
   return codes
@@ -90,9 +90,9 @@ export function dictationLanguages(locale: string, current: string): { code: str
 }
 
 /** A size in megabytes or gigabytes, in the interface language's number format. */
-export function formatMegabytes(megabytes: number, locale: string): string {
+export function formatMegabytes(megabytes: number, locale: Locale): string {
   const gigabytes = megabytes >= 1000;
-  return new Intl.NumberFormat(locale, {
+  return new Intl.NumberFormat(localeTag(locale), {
     style: 'unit',
     unit: gigabytes ? 'gigabyte' : 'megabyte',
     maximumFractionDigits: gigabytes ? 1 : 0,

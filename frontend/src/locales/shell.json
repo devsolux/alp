@@ -1,0 +1,248 @@
+{
+  "en": {
+    "lang": "en",
+    "dir": "ltr",
+    "tray": {
+      "show": "Show / Hide",
+      "health": "Health: starting…",
+      "quit": "Quit ALP"
+    },
+    "menu": {
+      "about": "About ALP",
+      "services": "Services",
+      "hide": "Hide ALP",
+      "hideOthers": "Hide Others",
+      "quit": "Quit ALP",
+      "file": "File",
+      "closeWindow": "Close Window",
+      "edit": "Edit",
+      "undo": "Undo",
+      "redo": "Redo",
+      "cut": "Cut",
+      "copy": "Copy",
+      "paste": "Paste",
+      "selectAll": "Select All",
+      "view": "View",
+      "fullScreen": "Full Screen",
+      "window": "Window",
+      "minimize": "Minimize",
+      "zoom": "Zoom",
+      "help": "Help"
+    },
+    "overlay": {
+      "newChat": "New conversation",
+      "model": "Model",
+      "loading": "Loading…",
+      "placeholder": "Ask ALP anything…",
+      "send": "Send",
+      "stop": "Stop",
+      "local": "Local",
+      "failed": "Couldn’t get a response. Check that the ALP server is running, then try again."
+    }
+  },
+  "de": {
+    "lang": "de",
+    "dir": "ltr",
+    "tray": {
+      "show": "Ein-/Ausblenden",
+      "health": "Status: wird gestartet …",
+      "quit": "ALP beenden"
+    },
+    "menu": {
+      "about": "Über ALP",
+      "services": "Dienste",
+      "hide": "ALP ausblenden",
+      "hideOthers": "Andere ausblenden",
+      "quit": "ALP beenden",
+      "file": "Ablage",
+      "closeWindow": "Fenster schließen",
+      "edit": "Bearbeiten",
+      "undo": "Widerrufen",
+      "redo": "Wiederholen",
+      "cut": "Ausschneiden",
+      "copy": "Kopieren",
+      "paste": "Einsetzen",
+      "selectAll": "Alles auswählen",
+      "view": "Darstellung",
+      "fullScreen": "Vollbild",
+      "window": "Fenster",
+      "minimize": "Im Dock ablegen",
+      "zoom": "Zoomen",
+      "help": "Hilfe"
+    },
+    "overlay": {
+      "newChat": "Neue Unterhaltung",
+      "model": "Modell",
+      "loading": "Wird geladen …",
+      "placeholder": "Frag ALP etwas …",
+      "send": "Senden",
+      "stop": "Stoppen",
+      "local": "Lokal",
+      "failed": "Keine Antwort erhalten. Prüfe, ob der ALP-Server läuft, und versuche es noch einmal."
+    }
+  },
+  "tr": {
+    "lang": "tr",
+    "dir": "ltr",
+    "tray": {
+      "show": "Göster / Gizle",
+      "health": "Durum: başlatılıyor…",
+      "quit": "ALP’den Çık"
+    },
+    "menu": {
+      "about": "ALP Hakkında",
+      "services": "Servisler",
+      "hide": "ALP’yi Gizle",
+      "hideOthers": "Diğerlerini Gizle",
+      "quit": "ALP’den Çık",
+      "file": "Dosya",
+      "closeWindow": "Pencereyi Kapat",
+      "edit": "Düzen",
+      "undo": "Geri Al",
+      "redo": "Yinele",
+      "cut": "Kes",
+      "copy": "Kopyala",
+      "paste": "Yapıştır",
+      "selectAll": "Tümünü Seç",
+      "view": "Görüntü",
+      "fullScreen": "Tam Ekran",
+      "window": "Pencere",
+      "minimize": "Küçült",
+      "zoom": "Büyüt",
+      "help": "Yardım"
+    },
+    "overlay": {
+      "newChat": "Yeni sohbet",
+      "model": "Model",
+      "loading": "Yükleniyor…",
+      "placeholder": "ALP’ye bir şey sor…",
+      "send": "Gönder",
+      "stop": "Durdur",
+      "local": "Yerel",
+      "failed": "Yanıt alınamadı. ALP sunucusunun çalıştığını kontrol et, sonra yeniden dene."
+    }
+  },
+  "es": {
+    "lang": "es-ES",
+    "dir": "ltr",
+    "tray": {
+      "show": "Mostrar / Ocultar",
+      "health": "Estado: iniciando…",
+      "quit": "Salir de ALP"
+    },
+    "menu": {
+      "about": "Acerca de ALP",
+      "services": "Servicios",
+      "hide": "Ocultar ALP",
+      "hideOthers": "Ocultar otros",
+      "quit": "Salir de ALP",
+      "file": "Archivo",
+      "closeWindow": "Cerrar ventana",
+      "edit": "Edición",
+      "undo": "Deshacer",
+      "redo": "Rehacer",
+      "cut": "Cortar",
+      "copy": "Copiar",
+      "paste": "Pegar",
+      "selectAll": "Seleccionar todo",
+      "view": "Visualización",
+      "fullScreen": "Pantalla completa",
+      "window": "Ventana",
+      "minimize": "Minimizar",
+      "zoom": "Zoom",
+      "help": "Ayuda"
+    },
+    "overlay": {
+      "newChat": "Nueva conversación",
+      "model": "Modelo",
+      "loading": "Cargando…",
+      "placeholder": "Pregunta lo que quieras a ALP…",
+      "send": "Enviar",
+      "stop": "Detener",
+      "local": "Local",
+      "failed": "No se ha podido obtener una respuesta. Comprueba que el servidor de ALP esté en marcha y vuelve a intentarlo."
+    }
+  },
+  "fr": {
+    "lang": "fr",
+    "dir": "ltr",
+    "tray": {
+      "show": "Afficher / Masquer",
+      "health": "État : démarrage…",
+      "quit": "Quitter ALP"
+    },
+    "menu": {
+      "about": "À propos d’ALP",
+      "services": "Services",
+      "hide": "Masquer ALP",
+      "hideOthers": "Masquer les autres",
+      "quit": "Quitter ALP",
+      "file": "Fichier",
+      "closeWindow": "Fermer la fenêtre",
+      "edit": "Édition",
+      "undo": "Annuler",
+      "redo": "Rétablir",
+      "cut": "Couper",
+      "copy": "Copier",
+      "paste": "Coller",
+      "selectAll": "Tout sélectionner",
+      "view": "Présentation",
+      "fullScreen": "Plein écran",
+      "window": "Fenêtre",
+      "minimize": "Placer dans le Dock",
+      "zoom": "Réduire/agrandir",
+      "help": "Aide"
+    },
+    "overlay": {
+      "newChat": "Nouvelle conversation",
+      "model": "Modèle",
+      "loading": "Chargement…",
+      "placeholder": "Posez une question à ALP…",
+      "send": "Envoyer",
+      "stop": "Arrêter",
+      "local": "Local",
+      "failed": "Aucune réponse obtenue. Vérifiez que le serveur ALP est en cours d’exécution, puis réessayez."
+    }
+  },
+  "ar": {
+    "lang": "ar",
+    "dir": "rtl",
+    "tray": {
+      "show": "إظهار / إخفاء",
+      "health": "الحالة: جارٍ البدء…",
+      "quit": "إنهاء ALP"
+    },
+    "menu": {
+      "about": "حول ALP",
+      "services": "الخدمات",
+      "hide": "إخفاء ALP",
+      "hideOthers": "إخفاء الآخرين",
+      "quit": "إنهاء ALP",
+      "file": "ملف",
+      "closeWindow": "إغلاق النافذة",
+      "edit": "تحرير",
+      "undo": "تراجع",
+      "redo": "إعادة",
+      "cut": "قص",
+      "copy": "نسخ",
+      "paste": "لصق",
+      "selectAll": "تحديد الكل",
+      "view": "عرض",
+      "fullScreen": "ملء الشاشة",
+      "window": "نافذة",
+      "minimize": "تصغير",
+      "zoom": "تكبير",
+      "help": "مساعدة"
+    },
+    "overlay": {
+      "newChat": "محادثة جديدة",
+      "model": "النموذج",
+      "loading": "جارٍ التحميل…",
+      "placeholder": "اسأل ALP أي شيء…",
+      "send": "إرسال",
+      "stop": "إيقاف",
+      "local": "محلي",
+      "failed": "تعذّر الحصول على رد. تحقق من أن خادم ALP يعمل، ثم حاول مرة أخرى."
+    }
+  }
+}

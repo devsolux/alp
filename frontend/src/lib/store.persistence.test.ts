@@ -46,7 +46,7 @@ describe('stored app language', () => {
     expect(useAppStore.getState().settings).toMatchObject({ language: 'system', theme: 'dark' });
   });
 
-  it.each(['ar', 'fr', 'it', 'nl', 'ru'] as const)('persists %s through a reload', async (language) => {
+  it.each(['en', 'de', 'tr', 'es', 'fr', 'ar'] as const)('persists %s through a reload', async (language) => {
     const first = (await freshStoreModule()).useAppStore.getState();
     first.updateSettings({ language });
     vi.resetModules();
@@ -61,9 +61,44 @@ describe('stored app language', () => {
     expect((await freshStoreModule()).useAppStore.getState().settings.language).toBe('system');
   });
 
-  it('reads unsupported saved languages as English', async () => {
-    localStorage.setItem('alp-settings', JSON.stringify({ language: 'es-MX' }));
-    expect((await freshStoreModule()).useAppStore.getState().settings.language).toBe('en');
+  it.each([['es-MX'], ['nl'], ['toString'], [''], [7], [null]])('reads the invalid saved language %j as Automatic', async (language) => {
+    localStorage.setItem('alp-settings', JSON.stringify({ language }));
+    expect((await freshStoreModule()).useAppStore.getState().settings.language).toBe('system');
+  });
+
+  it('starts with Automatic when the settings can’t be read', async () => {
+    localStorage.setItem('alp-settings', '{not json');
+    expect((await freshStoreModule()).useAppStore.getState().settings.language).toBe('system');
+  });
+
+  it('never writes the detected language into the settings', async () => {
+    vi.stubGlobal('navigator', { languages: ['tr-TR'], language: 'tr-TR' });
+    try {
+      const { useAppStore } = await freshStoreModule();
+      const { resolveLocale } = await import('./locale');
+      expect(resolveLocale(useAppStore.getState().settings.language)).toBe('tr');
+      useAppStore.getState().updateSettings({ theme: 'dark' });
+      expect(JSON.parse(localStorage.getItem('alp-settings')!)).toMatchObject({ language: 'system', theme: 'dark' });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  // The change applies, but the app must say that it won't last.
+  it('applies a language it can’t save and says so in that language', async () => {
+    const { useAppStore } = await freshStoreModule();
+    const { updateSettings } = useAppStore.getState();
+    expect(updateSettings({ language: 'en' })).toBe(true);
+    expect(toastError).not.toHaveBeenCalled();
+
+    (localStorage as unknown as MemoryStorage).full = true;
+    expect(updateSettings({ language: 'de' })).toBe(false);
+    expect(useAppStore.getState().settings.language).toBe('de');
+    expect(JSON.parse(localStorage.getItem('alp-settings')!).language).toBe('en');
+    expect(toastError).toHaveBeenCalledWith(
+      'Die Einstellung konnte nicht gespeichert werden',
+      expect.objectContaining({ id: 'alp-settings-not-saved' }),
+    );
   });
 });
 
@@ -178,7 +213,7 @@ describe('stored conversation history', () => {
   it('titles an untitled overlay conversation in the language in use', async () => {
     localStorage.setItem('alp-settings', JSON.stringify({ language: 'de' }));
     vi.doMock('@/locales/translations', () => ({
-      translations: { 'Overlay chat': ['', 'Overlay-Chat', '', '', '', '', ''] },
+      translations: { 'Overlay chat': ['Overlay-Chat', '', '', '', ''] },
     }));
     vi.doMock('@tauri-apps/api/core', () => ({
       invoke: vi.fn().mockResolvedValue(JSON.stringify({

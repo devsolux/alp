@@ -1,12 +1,12 @@
 import { useLocale, useTranslation } from '@/lib/i18n';
-import type { Locale } from '@/lib/locale';
+import { localeTag, type Locale } from '@/lib/locale';
 import { EnergyDashboard } from '../components/Dashboard/EnergyDashboard';
 import { TokenUsage } from '../components/Dashboard/TokenUsage';
 import { TraceDebugger } from '../components/Dashboard/TraceDebugger';
 
 /** The page's timestamp in UTC, with the date, time and zone name in the interface language. */
 export function dashboardTimestamp(date: Date, locale: Locale): string {
-  return date.toLocaleString(locale, {
+  return date.toLocaleString(localeTag(locale), {
     timeZone: 'UTC',
     timeZoneName: 'short',
     year: 'numeric',

@@ -8,6 +8,7 @@ import type { Translate } from '@/lib/locale';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { OperatorRefusalNotice } from '@/components/operator/OperatorNotice';
+import { errorText } from '@/lib/error-text';
 
 /** What every server plan says: whether it changes anything, and the revision it was made for. */
 export interface ReviewablePlan {
@@ -60,7 +61,7 @@ const isAgentPlan = (plan: ReviewablePlan): plan is AgentPlan => 'grants' in pla
 /** What to say when a preview or apply failed, other than a revision conflict. */
 export function planErrorMessage(error: unknown, t: Translate): string {
   if (!(error instanceof ApiError)) {
-    return error instanceof Error && error.message ? error.message : t('Something went wrong. Try again.');
+    return errorText(error instanceof Error ? error : '', t);
   }
   switch (error.code) {
     case 'unreachable':
@@ -76,7 +77,7 @@ export function planErrorMessage(error: unknown, t: Translate): string {
     case 'connector_not_connected':
       return t('Connect the connector on the Connectors page first, then grant it.');
     default:
-      return error.message || t('Something went wrong. Try again.');
+      return errorText(error, t);
   }
 }
 

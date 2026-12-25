@@ -46,7 +46,7 @@ describe('Trace Debugger formatting', () => {
   it('writes durations with the language’s digits and unit', () => {
     expect(plain(formatDurationMs(1234.4, 'en'))).toBe('1,234 ms');
     expect(plain(formatDurationMs(1234.4, 'de'))).toBe('1.234 ms');
-    expect(plain(formatDurationMs(1234.4, 'ru'))).toBe('1 234 мс');
+    expect(plain(formatDurationMs(1234.4, 'fr'))).toBe('1 234 ms');
   });
 
   // Step counts use the language's plural rules and durations its number format.
@@ -65,7 +65,7 @@ describe('Trace Debugger formatting', () => {
     expect(card('en', 2)).toContain('<span>1,200 ms</span>');
     expect(card('fr', 0)).toContain('<span>0 étape</span>');
     expect(card('fr', 2)).toContain('<span>2 étapes</span>');
-    expect(card('ru', 3)).toContain('<span>Этапов: 3</span>');
+    expect(card('es', 2)).toContain('<span>2 pasos</span>');
   });
 
   it('names each step for screen readers in one phrase', () => {

@@ -10,6 +10,7 @@ import {
 } from '@/lib/inference-sources';
 import type { Translate } from '@/lib/locale';
 import { cloudKeyCheckMessage, endpointCheckMessage, serverUrlMessage } from '@/components/InferenceSourceSetup';
+import { errorText } from '@/lib/error-text';
 
 /** A model list the Models section asks a source for. */
 export type ModelListState =
@@ -17,8 +18,6 @@ export type ModelListState =
   | { kind: 'loading' }
   | { kind: 'ready'; models: string[]; live: boolean }
   | { kind: 'error'; message: string };
-
-const failureText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
 /**
  * A cloud provider's models, asked with the key saved for it. A rejected key
@@ -62,6 +61,6 @@ export async function loadServerModelList(
     const message = endpointCheckMessage(t, result, { url: host.trim(), name: server.name, model: '' });
     return { kind: 'error', message: message?.text ?? '' };
   } catch (err) {
-    return { kind: 'error', message: failureText(err) };
+    return { kind: 'error', message: errorText(err, t) };
   }
 }

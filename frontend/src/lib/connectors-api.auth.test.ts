@@ -30,6 +30,8 @@ beforeEach(() => {
   vi.resetModules();
   fetchMock.mockReset();
   globalThis.fetch = fetchMock;
+  // The page's language, which the sign-in pages of the server follow.
+  vi.stubGlobal('document', { documentElement: { lang: 'de' } });
   (globalThis as unknown as { localStorage: MemoryStorage }).localStorage =
     new MemoryStorage();
   localStorage.setItem(
@@ -177,6 +179,7 @@ describe('connectors-api sends the Bearer auth header', () => {
       expect(String(url)).toContain('/v1/connectors/spotify/oauth/start');
       expect(init?.method).toBe('POST');
       expect(authHeaderSent()).toBe('Bearer sk-local-123');
+      expect((init?.headers as Record<string, string>)['Accept-Language']).toBe('de');
       expect(popup.location.href).toBe(consent);
       expect(popup.opener).toBeNull();
 

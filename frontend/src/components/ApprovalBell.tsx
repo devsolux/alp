@@ -1,5 +1,5 @@
 import { useLocale, useTranslation } from '@/lib/i18n';
-import { relativeTime } from '@/lib/locale';
+import { localeTag, relativeTime } from '@/lib/locale';
 import { Fragment, useCallback, useEffect, useId, useRef, useState } from 'react';
 import { Bell, Check, ChevronDown, Clock, ShieldCheck, X } from 'lucide-react';
 import { toast } from 'sonner';
@@ -200,7 +200,7 @@ function CountBadge({ count }: { count: number }) {
       aria-hidden="true"
       className="absolute -top-0.5 -end-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-danger px-1 text-footnote leading-none font-semibold text-canvas tabular-nums"
     >
-      {count > 99 ? '99+' : count.toLocaleString(locale)}
+      {count > 99 ? '99+' : count.toLocaleString(localeTag(locale))}
     </span>
   );
 }

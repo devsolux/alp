@@ -15,7 +15,8 @@ import type {
   McpToolGrant,
   McpTransport,
 } from '@/lib/api';
-import type { Translate } from '@/lib/locale';
+import { localeTag, type Locale, type Translate } from '@/lib/locale';
+import { errorText } from '@/lib/error-text';
 
 /** The server's input limits (src/alp/mcp/specs.py). */
 export const MCP_LIMITS = {
@@ -320,7 +321,7 @@ const CODE_FIELDS: Record<string, string> = {
 /** A translated sentence for an API error code, or the server's own text. */
 export function apiErrorMessage(err: unknown, t: Translate): string {
   if (!(err instanceof ApiError)) {
-    return err instanceof Error && err.message ? err.message : t('Something went wrong. Try again.');
+    return errorText(err, t);
   }
   switch (err.code) {
     case 'unreachable':
@@ -360,7 +361,7 @@ export function apiErrorMessage(err: unknown, t: Translate): string {
     case 'secrets_unavailable':
       return t('This ALP server can’t store secrets for MCP servers.');
     default:
-      return err.message || t('Something went wrong. Try again.');
+      return errorText(err, t);
   }
 }
 
@@ -387,7 +388,7 @@ export function errorsFromApi(err: unknown, draft: McpDraft, t: Translate): { fi
       };
     }
     if (err.code === 'invalid') {
-      return { fields, form: t('The server rejected these settings: {1}', { 1: err.message }) };
+      return { fields, form: t('The server rejected these settings: {1}', { 1: errorText(err, t) }) };
     }
   }
   return { fields, form: apiErrorMessage(err, t) };
@@ -612,6 +613,6 @@ export function withTool(choice: McpToolGrant, name: string, on: boolean): McpTo
 }
 
 /** "Scout, Writer and Mail" in the interface language. */
-export function listNames(names: string[], locale: string): string {
-  return new Intl.ListFormat(locale, { type: 'conjunction', style: 'long' }).format(names);
+export function listNames(names: string[], locale: Locale): string {
+  return new Intl.ListFormat(localeTag(locale), { type: 'conjunction', style: 'long' }).format(names);
 }

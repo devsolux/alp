@@ -1,5 +1,6 @@
 import { ApiError, type SkillAgentRef, type SkillKind, type SkillRequirements } from '@/lib/api';
-import type { Translate } from '@/lib/locale';
+import { localeTag, type Locale, type Translate } from '@/lib/locale';
+import { errorText } from '@/lib/error-text';
 
 // ---------------------------------------------------------------------------
 // Skills page: wording and form parsing, kept pure for tests
@@ -53,6 +54,11 @@ export function skillKindLabel(kind: SkillKind, t: Translate): string {
     default:
       return t('Installed from a catalog');
   }
+}
+
+/** A skill's description. ALP's own skills have a translation, others keep their author's words. */
+export function skillDescription(pkg: { kind: SkillKind; description: string }, t: Translate): string {
+  return pkg.kind === 'builtin' ? t(pkg.description) : pkg.description;
 }
 
 /** A local skill name: lower-case letters, digits and single hyphens, at most 64 characters. */
@@ -135,7 +141,7 @@ export function assignedAgents(error: unknown): SkillAgentRef[] {
 /** What to say when a skills request failed. */
 export function skillErrorMessage(error: unknown, t: Translate): string {
   if (!(error instanceof ApiError)) {
-    return error instanceof Error && error.message ? error.message : t('Something went wrong. Try again.');
+    return errorText(error, t);
   }
   switch (error.code) {
     case 'unreachable':
@@ -161,7 +167,7 @@ export function skillErrorMessage(error: unknown, t: Translate): string {
     case 'not_removable':
       return t('Built-in and workspace skills can’t be removed here.');
     default:
-      return error.message || t('Something went wrong. Try again.');
+      return errorText(error, t);
   }
 }
 
@@ -173,7 +179,7 @@ export function shortDigest(digest: string): string {
 }
 
 /** A byte count for display. */
-export function formatBytes(bytes: number, locale: string): string {
+export function formatBytes(bytes: number, locale: Locale): string {
   const units = ['B', 'KB', 'MB'];
   let value = bytes;
   let unit = 0;
@@ -182,5 +188,5 @@ export function formatBytes(bytes: number, locale: string): string {
     unit += 1;
   }
   const digits = unit === 0 ? 0 : 1;
-  return `${value.toLocaleString(locale, { maximumFractionDigits: digits })} ${units[unit]}`;
+  return `${value.toLocaleString(localeTag(locale), { maximumFractionDigits: digits })} ${units[unit]}`;
 }

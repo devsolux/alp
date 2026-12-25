@@ -1,5 +1,5 @@
 import type { ResearchSource } from '../types';
-import { translator, type Locale } from '@/lib/locale';
+import { localeTag, translator, type Locale } from '@/lib/locale';
 
 interface HastNode {
   type: string;
@@ -25,7 +25,7 @@ function formatTooltipDate(iso: string | undefined, locale: Locale): string | nu
   if (!iso) return null;
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso.trim() || null;
-  return d.toLocaleDateString(locale, { month: 'short', day: 'numeric', year: 'numeric' });
+  return d.toLocaleDateString(localeTag(locale), { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
 function buildTooltip(src: ResearchSource, locale: Locale): string {

@@ -347,6 +347,10 @@ Serves the built-in Usage Dashboard, an HTML page that shows the session's reque
 counts, and the estimated energy and compute of the same tokens on cloud models. It refreshes
 every 5 seconds from `GET /v1/usage`.
 
+The optional query parameter `language` (`en`, `de`, `tr`, `es`, `fr` or `ar`) sets the language
+of the page. Without it, the page uses the language chosen in the web UI at the same address,
+then the first supported language of the `Accept-Language` header, then English.
+
 ### `POST /v1/speech/transcribe`
 
 Upload an audio `file` as multipart form data. An optional text field named

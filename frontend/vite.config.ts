@@ -83,7 +83,7 @@ export default defineConfig({
             },
             { name: 'charts', test: /node_modules[\\/]recharts[\\/]/ },
             { name: 'router', test: /node_modules[\\/]react-router[\\/]/ },
-            // The interface text in seven languages, about 1 MB. Its own file keeps the
+            // The interface text in six languages, about 0.7 MB. Its own file keeps the
             // app's main chunk under the 2 MiB that the service worker precaches.
             { name: 'translations', test: /[\\/]src[\\/]locales[\\/]/ },
           ],

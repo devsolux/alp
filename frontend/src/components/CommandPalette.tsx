@@ -1,5 +1,5 @@
 import { useLocale, useTranslation } from '@/lib/i18n';
-import { localeDirection, logicalArrowKey, type Translate } from '@/lib/locale';
+import { localeDirection, localeTag, logicalArrowKey, type Translate } from '@/lib/locale';
 import { useState, useRef, useEffect, useId } from 'react';
 import { useNavigate } from 'react-router';
 import { Dialog as DialogPrimitive } from '@base-ui/react/dialog';
@@ -14,6 +14,7 @@ import { withModelsActive } from '@/lib/active-models';
 import { DEFAULT_OLLAMA_MODEL, QWEN_OLLAMA_MODELS, cloudModelLabel, cloudProviderOption } from '@/lib/inference-sources';
 import { refreshAvailableModels, useActiveModels } from '@/hooks/useActiveModels';
 import { pullModel, deleteModel, preloadModel } from '../lib/api';
+import { errorText } from '@/lib/error-text';
 
 /** Model names stay as they are; `desc` adds the translated note. */
 type ModelDescription = (t: Translate) => string;
@@ -77,13 +78,13 @@ export function CommandPalette() {
   const setCommandPaletteOpen = useAppStore((s) => s.setCommandPaletteOpen);
 
   const availableIds = new Set(available.map((m) => m.id));
-  const needle = query.trim().toLocaleLowerCase(locale);
+  const needle = query.trim().toLocaleLowerCase(localeTag(locale));
   const shownModels = needle
-    ? activeModels.filter((m) => m.id.toLocaleLowerCase(locale).includes(needle))
+    ? activeModels.filter((m) => m.id.toLocaleLowerCase(localeTag(locale)).includes(needle))
     : activeModels;
   const shownCatalogue = CATALOGUE_MODELS.filter((m) =>
     !availableIds.has(m.id) &&
-    (!needle || m.id.toLocaleLowerCase(locale).includes(needle) || m.desc(t).toLocaleLowerCase(locale).includes(needle)),
+    (!needle || m.id.toLocaleLowerCase(localeTag(locale)).includes(needle) || m.desc(t).toLocaleLowerCase(localeTag(locale)).includes(needle)),
   );
 
   useEffect(() => {
@@ -121,7 +122,7 @@ export function CommandPalette() {
         message: status === 'loaded' ? t('{1} loaded', { 1: modelId }) : t('Switched to {1}', { 1: modelId }),
       });
     } catch (e: any) {
-      addLogEntry({ timestamp: Date.now(), level: 'error', category: 'model', message: t('Failed to load {1}: {2}', { 1: modelId, 2: e.message }) });
+      addLogEntry({ timestamp: Date.now(), level: 'error', category: 'model', message: t('Failed to load {1}: {2}', { 1: modelId, 2: errorText(e, t) }) });
     } finally {
       setModelLoading(false);
     }
@@ -142,10 +143,10 @@ export function CommandPalette() {
       }
       setSelectedModel(modelId);
     } catch (e: any) {
-      setPullError(e.message || t('Couldn’t download {1}. Check your connection and the model name, then try again.', { 1: modelId }));
+      setPullError(errorText(e, t, t('Couldn’t download {1}. Check your connection and the model name, then try again.', { 1: modelId })));
       useAppStore.getState().addLogEntry({
         timestamp: Date.now(), level: 'error', category: 'model',
-        message: t('Download failed for {1}: {2}', { 1: modelId, 2: e.message }),
+        message: t('Download failed for {1}: {2}', { 1: modelId, 2: errorText(e, t) }),
       });
     } finally {
       setPulling(null);
@@ -171,7 +172,7 @@ export function CommandPalette() {
       await refreshAvailableModels().catch(() => {});
     } catch (e: any) {
       setPullError(e?.message
-        ? t('Couldn’t delete {1}. {2}', { 1: modelId, 2: e.message })
+        ? t('Couldn’t delete {1}. {2}', { 1: modelId, 2: errorText(e, t) })
         : t('Couldn’t delete {1}. Check that Ollama is running, then try again.', { 1: modelId }));
     } finally {
       setDeleting(null);

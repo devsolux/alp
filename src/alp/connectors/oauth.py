@@ -31,6 +31,7 @@ import httpx
 
 from alp.core import open_browser
 from alp.core.config import DEFAULT_CONFIG_DIR
+from alp.core.page_text import preferred_language, result_page
 
 # ---------------------------------------------------------------------------
 # Connector credentials directory
@@ -558,11 +559,6 @@ _CALLBACK_TIMEOUT_SECONDS = 300.0
 # so a client that connects and stays silent cannot hold the wait past its end.
 _CALLBACK_REQUEST_TIMEOUT_SECONDS = 10.0
 
-_CALLBACK_PAGE = (
-    "<html><body style='font-family:system-ui;text-align:center;padding:60px'>"
-    "<h2 style='color:{color}'>{title}</h2><p>{text}</p></body></html>"
-)
-
 
 def _state_matches(presented: str, expected: str) -> bool:
     """Constant-time comparison of two ``state`` values."""
@@ -605,29 +601,20 @@ def _wait_for_callback_code(
             params = parse_qs(url.query)
             presented = params.get("state", [""])[0]
             if url.path != path or not _state_matches(presented, state):
-                self._reply(400, "#ef4444", "Not a sign-in response", "")
+                self._reply(400, "not_sign_in", "")
                 return
             if "error" in params:
                 outcome["error"] = params["error"][0]
-                self._reply(
-                    400,
-                    "#ef4444",
-                    "Authorization Failed",
-                    "Please close this tab and try again.",
-                )
+                self._reply(400, "failed", "failed_text")
             elif params.get("code", [""])[0]:
                 outcome["code"] = params["code"][0]
-                self._reply(
-                    200,
-                    "#22c55e",
-                    "Connected!",
-                    "You can close this tab and return to ALP.",
-                )
+                self._reply(200, "connected", "connected_text")
             else:
-                self._reply(400, "#ef4444", "Not a sign-in response", "")
+                self._reply(400, "not_sign_in", "")
 
-        def _reply(self, status: int, color: str, title: str, text: str) -> None:
-            body = _CALLBACK_PAGE.format(color=color, title=title, text=text)
+        def _reply(self, status: int, title: str, text: str) -> None:
+            language = preferred_language(self.headers.get("Accept-Language"))
+            body = result_page(language, title, text, ok=status == 200)
             self.send_response(status)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Cache-Control", "no-store")

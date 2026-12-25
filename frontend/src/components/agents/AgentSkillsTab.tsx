@@ -29,6 +29,7 @@ import {
   type SlotServer,
 } from '@/lib/agent-plan';
 import type { Translate } from '@/lib/locale';
+import { skillDescription } from '@/components/skills/skills-ui';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/settings/controls';
 import { Notice, RawError, StatusPill } from '@/components/mcp/McpParts';
@@ -131,7 +132,7 @@ function SkillGrantCard({
         <div className="min-w-0 flex-1">
           <h3 id={`${base}-name`} className="text-sm font-semibold text-fg"><bdi>{name}</bdi></h3>
           <p dir="ltr" className="mt-0.5 break-all text-start font-mono text-xs text-fg-3">{skillId}</p>
-          {pkg?.description && <p dir="auto" className="mt-1 text-xs text-fg-2">{pkg.description}</p>}
+          {pkg?.description && <p dir="auto" className="mt-1 text-xs text-fg-2">{skillDescription(pkg, t)}</p>}
           {!pkg && (
             <p className="mt-1 text-xs text-caution">{t('This skill isn’t installed any more. Unassign it, or install it again on the Skills page.')}</p>
           )}

@@ -1,5 +1,5 @@
 import { useLocale, useTranslation } from '@/lib/i18n';
-import type { Locale, Translate } from '@/lib/locale';
+import { localeTag, type Locale, type Translate } from '@/lib/locale';
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   LineChart,
@@ -40,7 +40,7 @@ export interface ChartPoint {
 
 /** A number with exactly `digits` decimals, in the interface language. */
 function decimals(locale: Locale, digits: number): Intl.NumberFormat {
-  return new Intl.NumberFormat(locale, { minimumFractionDigits: digits, maximumFractionDigits: digits });
+  return new Intl.NumberFormat(localeTag(locale), { minimumFractionDigits: digits, maximumFractionDigits: digits });
 }
 
 /**
@@ -50,7 +50,7 @@ function decimals(locale: Locale, digits: number): Intl.NumberFormat {
  */
 export function powerChartPoints(samples: readonly EnergySample[], locale: Locale): ChartPoint[] {
   return samples.map((s) => ({
-    time: new Date(s.timestamp).toLocaleTimeString(locale),
+    time: new Date(s.timestamp).toLocaleTimeString(localeTag(locale)),
     power: Math.round(s.power_w * 10) / 10,
   }));
 }
@@ -65,7 +65,7 @@ export function powerChartSummary(points: readonly ChartPoint[], t: Translate, l
   const average = values.reduce((sum, v) => sum + v, 0) / values.length;
   const watts = decimals(locale, 1);
   // The sentence has several values, so pick the plural form here rather than with t.plural.
-  const oneReading = new Intl.PluralRules(locale).select(points.length) === 'one';
+  const oneReading = new Intl.PluralRules(localeTag(locale)).select(points.length) === 'one';
   return t(
     oneReading
       ? '{1} reading from {2} to {3}. Average {4} watts, peak {5} watts, latest {6} watts.'
@@ -257,7 +257,7 @@ export function EnergyDashboard() {
         <StatCard
           icon={Hash}
           label={t('Total Requests')}
-          value={new Intl.NumberFormat(locale).format(usage?.total_calls ?? telemetry?.total_requests ?? 0)}
+          value={new Intl.NumberFormat(localeTag(locale)).format(usage?.total_calls ?? telemetry?.total_requests ?? 0)}
         />
         <StatCard
           icon={Gauge}

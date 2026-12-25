@@ -68,7 +68,7 @@ describe('formatDownloadSize', () => {
     ['en', '2.7 GB'],
     ['de', '2,7 GB'],
     ['fr', '2,7 Go'],
-    ['ru', '2,7 ГБ'],
+    ['es', '2,7 GB'],
   ] as const)('writes the size with the number format of %s', (locale, size) => {
     // Some languages put a no-break space between the number and the unit.
     expect(formatDownloadSize(2.7, locale, translator(locale)).replace(/\s/g, ' ')).toContain(size);

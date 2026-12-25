@@ -91,6 +91,6 @@ describe('token count', () => {
     expect(formatCompact(950, 'en')).toBe('950');
     expect(formatCompact(12_345, 'en')).toBe('12.3K');
     expect(formatCompact(2_500_000, 'en')).toBe('2.5M');
-    expect(plain(formatCompact(12_345, 'ru'))).toBe('12,3 тыс.');
+    expect(plain(formatCompact(12_345, 'es'))).toBe('12,3 mil');
   });
 });

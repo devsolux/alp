@@ -21,7 +21,7 @@ import { sanitizeApproval } from './approvals';
 import { activeModelList } from './active-models';
 import { isEmbedOnlyModel } from './model-capabilities';
 import type { TextSize, ThemeMode } from './theme';
-import { resolveLocale, translator, type LanguagePreference } from '@/lib/locale';
+import { languagePreference, resolveLocale, translator, type LanguagePreference } from '@/lib/locale';
 
 export interface CachedConnector {
   connector_id: string;
@@ -249,9 +249,7 @@ function loadSettings(): Settings {
     return {
       ...defaults,
       ...stored,
-      language: stored?.language === undefined || stored.language === 'system'
-        ? 'system'
-        : resolveLocale(stored.language),
+      language: languagePreference(stored?.language),
       activeModels: parseActiveModels(stored?.activeModels),
     };
   } catch {
@@ -259,8 +257,22 @@ function loadSettings(): Settings {
   }
 }
 
-function saveSettings(settings: Settings): void {
-  localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+/** Whether the settings were stored. Storage can be full or turned off. */
+function saveSettings(settings: Settings): boolean {
+  try {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function warnSettingsNotSaved(): void {
+  const t = translator(resolveLocale(useAppStore.getState().settings.language));
+  toast.error(t('Couldn’t save the setting'), {
+    id: 'alp-settings-not-saved',
+    description: t('Your change applies until you close ALP. Free up browser storage, then change it again.'),
+  });
 }
 
 /**
@@ -374,7 +386,8 @@ interface AppState {
   setLiveEnergy: (data: LiveEnergyMetrics | null) => void;
 
   // Actions: settings
-  updateSettings: (partial: Partial<Settings>) => void;
+  /** Applies the change at once. Returns whether it was also saved; a failure shows an error. */
+  updateSettings: (partial: Partial<Settings>) => boolean;
 
   // Actions: UI
   setCommandPaletteOpen: (open: boolean) => void;
@@ -709,7 +722,7 @@ export const useAppStore = create<AppState>((set, get) => {
 
     updateSettings: (partial: Partial<Settings>) => {
       const updated = { ...get().settings, ...partial };
-      saveSettings(updated);
+      const saved = saveSettings(updated);
       // Turning a model off moves the chat to another one.
       set((state) => ({
         settings: updated,
@@ -717,6 +730,8 @@ export const useAppStore = create<AppState>((set, get) => {
           ? selectionFor(state.models, updated, state.selectedModel)
           : state.selectedModel,
       }));
+      if (!saved) warnSettingsNotSaved();
+      return saved;
     },
 
     // ── UI ──────────────────────────────────────────────────────────

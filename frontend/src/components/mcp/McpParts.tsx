@@ -5,6 +5,7 @@ import type { McpPackageUpdate, McpPolicy, McpServerStatus, McpTestReport, McpUp
 import { Button } from '@/components/ui/button';
 import { healthCopy, policyNotice, testErrorMessage, type Tone } from './mcp-ui';
 import { ecosystemName, packageUpdateOffer, updateSummary } from './mcp-updates';
+import { localeTag } from '@/lib/locale';
 
 const TONE_CLASS: Record<Tone, string> = {
   positive: 'bg-positive/10 text-positive',
@@ -134,7 +135,7 @@ export function TestReportView({
   const t = useTranslation();
   const locale = useLocale();
   const serverName = [report.server_info.name, report.server_info.version].filter(Boolean).join(' ');
-  const duration = new Intl.NumberFormat(locale, { maximumFractionDigits: 0 }).format(report.duration_ms);
+  const duration = new Intl.NumberFormat(localeTag(locale), { maximumFractionDigits: 0 }).format(report.duration_ms);
   return (
     <section
       aria-labelledby={headingId}

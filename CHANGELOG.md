@@ -24,9 +24,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`server.json`**, an MCP registry descriptor for ALP (`io.github.devsolux/alp`), with
   the same identity ALP reports in every MCP message. `make versions` checks its version.
   It is not published to a registry.
+- **The app speaks Spanish (Spain).** The languages are now English, German, Turkish, Spanish,
+  French and Arabic. See
+  [Using the app](docs/user-guide/app.md#language-appearance-and-accessibility).
+- **More of ALP follows the app language:** the desktop app's menus, tray and quick chat window,
+  the built-in agent templates and skill descriptions, and status and error messages. The
+  microphone request follows the languages of macOS. The usage dashboard at `/dashboard` and the
+  page at the end of a connector sign-in are translated too. `GET /dashboard` takes `language` and
+  `Accept-Language`.
 
 ### Changed
 
+- **Automatic follows a language change right away**, without a restart, and Settings names the
+  language in use. A language you chose yourself still wins.
+- **French addresses you with `vous`.**
 - **Breaking: the desktop app has new files.** Each system and processor has its own native build,
   named `ALP-<version>-<system>-<processor>`: `.dmg` and `.app.tar.gz` for macOS, `.exe` for
   Windows, `.AppImage` for Linux, now also for aarch64. The universal Mac app, the `.msi`, `.deb`
@@ -262,6 +273,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- **Breaking: Italian, Dutch and Russian as app languages.** **Upgrade:** if you had chosen one of
+  them, ALP follows your device again. Choose another language in Settings → Appearance.
 - **Breaking: the desktop app no longer updates itself.** On the Mac, SoluxHub installs the app
   and its updates. The update banner, Settings → Updates and the check every 30 minutes are gone,
   and the server the app starts no longer asks GitHub for new versions. **Upgrade:** an installed
@@ -285,6 +298,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Settings that can't be saved are no longer lost silently.** When the browser or the app refuses
+  to store them, a message says so, and the change stays in effect until you close ALP.
+- **Arabic reads correctly next to other text.** Names, paths and numbers keep their own direction
+  inside Arabic sentences, URL and path fields read left to right, and Arabic is no longer drawn in
+  a monospaced font.
+- **Settings and connectors fit a narrow window.** Labels are no longer squeezed beside their
+  controls.
 - **The sandbox image answers requests.** Its entry point named a module that did not exist, so
   every `SandboxedAgent` run ended with an error. The container still has no network: a model answers
   only when the image has an engine that runs inside it. Without one, the result says so.

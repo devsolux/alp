@@ -1,5 +1,5 @@
 import { useLocale, useTranslation } from '@/lib/i18n';
-import { displayChatTitle } from '@/lib/locale';
+import { displayChatTitle, localeTag } from '@/lib/locale';
 import { Trash2 } from 'lucide-react';
 import { useNavigate } from 'react-router';
 import { toast } from 'sonner';
@@ -51,7 +51,7 @@ export function ConversationList({ searchQuery }: Props) {
   const restoreConversation = useAppStore((s) => s.restoreConversation);
 
   const titleOf = (conv: Conversation) => displayChatTitle(conv.title, conv.messages.length === 0, t);
-  const normalize = (text: string) => text.normalize().toLocaleLowerCase(locale);
+  const normalize = (text: string) => text.normalize().toLocaleLowerCase(localeTag(locale));
   const query = normalize(searchQuery.trim());
   const filtered = query
     ? conversations.filter((conv) => normalize(titleOf(conv)).includes(query))

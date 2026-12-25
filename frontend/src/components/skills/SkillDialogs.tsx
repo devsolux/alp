@@ -37,6 +37,7 @@ import {
   requirementsText,
   shortDigest,
   skillErrorMessage,
+  skillDescription,
   skillKindLabel,
 } from './skills-ui';
 
@@ -254,7 +255,7 @@ export function SkillDetailDialog({
       <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
         <div className="pe-8">
           <DialogTitle><bdi>{info?.package.name ?? skillId}</bdi></DialogTitle>
-          {info?.package.description && <DialogDescription dir="auto" className="mt-1">{info.package.description}</DialogDescription>}
+          {info?.package.description && <DialogDescription dir="auto" className="mt-1">{skillDescription(info.package, t)}</DialogDescription>}
         </div>
         {error ? (
           <p role="alert" className="text-sm text-danger">{error}</p>

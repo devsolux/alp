@@ -6,6 +6,7 @@ import { AppIcon } from '@/components/AppIcon';
 import { isTauri, openExternalUrl } from '@/lib/api';
 import { resolveLocale, translator } from '@/lib/locale';
 import { useAppStore } from '@/lib/store';
+import { errorText } from '@/lib/error-text';
 
 export const REPOSITORY_URL = 'https://github.com/devsolux/alp';
 export const CHANGELOG_URL = `${REPOSITORY_URL}/blob/main/CHANGELOG.md`;
@@ -26,9 +27,7 @@ export function openAboutLink(event: Pick<MouseEvent<HTMLAnchorElement>, 'preven
   openExternalUrl(event.currentTarget.href).catch((err: unknown) => {
     // A click handler has no hook context, so read the interface language from the store.
     const t = translator(resolveLocale(useAppStore.getState().settings.language));
-    toast.error(err instanceof Error && err.message
-      ? err.message
-      : t('Couldn’t open the link in your browser. Copy the address and open it yourself.'));
+    toast.error(errorText(err instanceof Error ? err : '', t, t('Couldn’t open the link in your browser. Copy the address and open it yourself.')));
   });
 }
 

@@ -20,6 +20,7 @@ import { stripThinkTags } from '../../lib/message-text';
 import { isTauri, openExternalUrl } from '@/lib/api';
 import { resolveLocale, translator } from '@/lib/locale';
 import { useAppStore } from '@/lib/store';
+import { errorText } from '@/lib/error-text';
 
 interface Props {
   message: ChatMessage;
@@ -70,7 +71,7 @@ export function MarkdownLink({ node: _node, href, children, ...props }: any) {
       // Look the language up when opening fails, as the store's own toasts do.
       // That keeps this component free of hooks, so it also works as a plain function.
       const t = translator(resolveLocale(useAppStore.getState().settings.language));
-      toast.error(err instanceof Error && err.message ? err.message : t('Could not open the link.'));
+      toast.error(errorText(err, t, t('Could not open the link.')));
     });
   };
 

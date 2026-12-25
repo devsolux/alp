@@ -1,5 +1,5 @@
 import { useLocale, useTranslation } from '@/lib/i18n';
-import type { Locale } from '@/lib/locale';
+import { localeTag, type Locale } from '@/lib/locale';
 import { useRef, useEffect, useState } from 'react';
 import { Copy, Trash2 } from 'lucide-react';
 import { useAppStore } from '../lib/store';
@@ -13,7 +13,7 @@ const LEVEL_CLASSES: Record<string, string> = {
 
 function formatTime(ts: number, locale: Locale): string {
   const d = new Date(ts);
-  return d.toLocaleTimeString(locale, { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  return d.toLocaleTimeString(localeTag(locale), { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
 }
 
 function prefersReducedMotion(): boolean {

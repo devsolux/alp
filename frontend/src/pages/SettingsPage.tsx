@@ -48,10 +48,11 @@ import {
 } from '@/components/InferenceSourceSetup';
 import { ModelPicker } from '@/components/ModelPicker';
 import { KeyboardShortcutList } from '@/components/KeyboardShortcutList';
-import { LanguageSelect } from '@/components/LanguageSelect';
+import { LanguageDescription, LanguageSelect } from '@/components/LanguageSelect';
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
-import { localeDirection, logicalArrowKey } from '@/lib/locale';
+import { errorText } from '@/lib/error-text';
+import { localeDirection, localeTag, logicalArrowKey } from '@/lib/locale';
 import {
   ApiKeyInput,
   CLOUD_KEY_STATUS_CHANGED,
@@ -172,7 +173,7 @@ export function MemoryStatusRow({
   const locale = useLocale();
   const stats = status.kind === 'ready' ? status.stats : null;
   // The sentence has two values, so pick the plural form here rather than with t.plural.
-  const oneEntry = stats !== null && new Intl.PluralRules(locale).select(stats.entries) === 'one';
+  const oneEntry = stats !== null && new Intl.PluralRules(localeTag(locale)).select(stats.entries) === 'one';
   const description = status.kind === 'error'
     ? status.message
     : status.kind === 'loading'
@@ -372,7 +373,7 @@ export function SettingsPage() {
   // The settings the server keeps in config.toml: embeddings, memory and voice.
   const server = useServerSettings(settings.apiUrl, {
     onSaved: showSaved,
-    onError: (message) => toast.error(t('Couldn’t save the setting: {1}', { 1: message })),
+    onError: (message) => toast.error(t('Couldn’t save the setting: {1}', { 1: errorText(message, t) })),
   });
   const serverValues = server.load.kind === 'ready' ? server.load.values : null;
   const speech = useSpeechSettings(settings.apiUrl);
@@ -471,7 +472,7 @@ export function SettingsPage() {
           <Section id="settings-appearance" title={t('Appearance')}>
             <SettingRow
               label={t('App language')}
-              description={t('Use your device language or choose a language for the ALP interface.')}
+              description={<LanguageDescription />}
               controlId="settings-language"
             >
               <LanguageSelect
@@ -484,7 +485,7 @@ export function SettingsPage() {
             <SettingRow label={t('Theme')} description={t('Choose how ALP looks. System matches your device’s appearance.')} controlId="settings-theme" group>
               <ThemePicker
                 value={settings.theme}
-                onChange={(theme) => { updateSettings({ theme }); showSaved(); }}
+                onChange={(theme) => { if (updateSettings({ theme })) showSaved(); }}
                 labelledBy="settings-theme-label"
                 describedBy="settings-theme-description"
               />
@@ -498,7 +499,7 @@ export function SettingsPage() {
                 id="settings-text-size"
                 aria-describedby="settings-text-size-description"
                 value={settings.fontSize}
-                onChange={(e) => { updateSettings({ fontSize: e.target.value as TextSize }); showSaved(); }}
+                onChange={(e) => { if (updateSettings({ fontSize: e.target.value as TextSize })) showSaved(); }}
                 className={SELECT_CLASS}
               >
                 <option value="small">{t('Small')}</option>
@@ -515,7 +516,7 @@ export function SettingsPage() {
                 id="settings-time-zone"
                 aria-describedby="settings-time-zone-description"
                 value={settings.timeZone}
-                onChange={(e) => { updateSettings({ timeZone: e.target.value }); showSaved(); }}
+                onChange={(e) => { if (updateSettings({ timeZone: e.target.value })) showSaved(); }}
                 className={`${SELECT_CLASS} max-w-[14rem]`}
               >
                 <option value="">{t('Automatic ({1})', { 1: deviceTimeZone() })}</option>
@@ -541,11 +542,12 @@ export function SettingsPage() {
                 id="settings-api-url"
                 aria-describedby="settings-api-url-description"
                 type="text"
+                dir="ltr"
                 inputMode="url"
                 autoCapitalize="off"
                 spellCheck={false}
                 value={settings.apiUrl}
-                onChange={(e) => { updateSettings({ apiUrl: e.target.value }); showSaved(); }}
+                onChange={(e) => { if (updateSettings({ apiUrl: e.target.value })) showSaved(); }}
                 placeholder="http://localhost:8000"
                 className={`w-56 ${FIELD_CLASS}`}
               />
@@ -560,7 +562,7 @@ export function SettingsPage() {
                 aria-describedby="settings-api-key-description"
                 type="password"
                 value={settings.apiKey}
-                onChange={(e) => { updateSettings({ apiKey: e.target.value }); showSaved(); }}
+                onChange={(e) => { if (updateSettings({ apiKey: e.target.value })) showSaved(); }}
                 placeholder="ALP_API_KEY"
                 autoComplete="off"
                 spellCheck={false}
@@ -775,7 +777,7 @@ export function SettingsPage() {
                 max={2}
                 step={0.1}
                 value={settings.temperature}
-                onChange={(v) => { updateSettings({ temperature: parseFloat(v) }); showSaved(); }}
+                onChange={(v) => { if (updateSettings({ temperature: parseFloat(v) })) showSaved(); }}
               />
             </SettingRow>
             <SettingRow
@@ -789,7 +791,7 @@ export function SettingsPage() {
                 max={32768}
                 step={256}
                 value={settings.maxTokens}
-                onChange={(v) => { updateSettings({ maxTokens: parseInt(v) }); showSaved(); }}
+                onChange={(v) => { if (updateSettings({ maxTokens: parseInt(v) })) showSaved(); }}
               />
             </SettingRow>
           </Section>
@@ -853,7 +855,7 @@ export function SettingsPage() {
                 id="settings-speech-input"
                 describedBy="settings-speech-input-description"
                 checked={settings.speechEnabled}
-                onCheckedChange={(next) => { updateSettings({ speechEnabled: next }); showSaved(); }}
+                onCheckedChange={(next) => { if (updateSettings({ speechEnabled: next })) showSaved(); }}
               />
             </SettingRow>
             {settings.speechEnabled && (
@@ -876,7 +878,7 @@ export function SettingsPage() {
                 id="settings-voice-output"
                 describedBy="settings-voice-output-description"
                 checked={settings.voiceOutputEnabled}
-                onCheckedChange={(next) => { updateSettings({ voiceOutputEnabled: next }); showSaved(); }}
+                onCheckedChange={(next) => { if (updateSettings({ voiceOutputEnabled: next })) showSaved(); }}
               />
             </SettingRow>
             <SettingRow
@@ -891,7 +893,7 @@ export function SettingsPage() {
                 describedBy="settings-voice-autoplay-description"
                 checked={settings.voiceAutoplay && settings.voiceOutputEnabled}
                 disabled={!settings.voiceOutputEnabled}
-                onCheckedChange={() => { updateSettings({ voiceAutoplay: !settings.voiceAutoplay }); showSaved(); }}
+                onCheckedChange={() => { if (updateSettings({ voiceAutoplay: !settings.voiceAutoplay })) showSaved(); }}
               />
             </SettingRow>
             {settings.voiceOutputEnabled && (

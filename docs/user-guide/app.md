@@ -304,14 +304,23 @@ shows its plan first, as on the Agents page. See [Teams](teams.md).
 
 Settings → Appearance has:
 
-- **App language** defaults to **Automatic (device language)**. ALP uses the first supported
-  language in your device or browser preferences and falls back to English if none match.
-  Regional variants such as German (Austria) use the base language. Choose English, Türkçe,
-  Deutsch, Français, Italiano, Nederlands, Русский or العربية here or during desktop setup.
-  Your choice takes effect immediately and is saved on this device. Select **Automatic
-  (device language)** again to follow changes to your device or browser preferences.
-  German uses informal `du`, and Turkish uses the equivalent singular form. Arabic switches
-  the interface to right-to-left.
+- **App language** defaults to **Automatic**: ALP uses the first language in your device or
+  browser preferences that it supports, and English if there is none. Regional variants such
+  as German (Austria) use the base language. The line below the setting names the language in
+  use.
+  - Choose English, Deutsch, Türkçe, Español (España), Français or العربية here or during
+    desktop setup. Your choice applies immediately, stays on this device and wins over the
+    device language. If ALP can't save it, a message says so, and the choice lasts until you
+    close the app.
+  - Select **Automatic** again to follow your device or browser, also when its languages
+    change while ALP is open.
+  - German, Turkish and Spanish address you informally (`du`, `sen`, `tú`), French with
+    `vous`. Arabic switches the interface to right-to-left.
+  - The desktop app's menus, tray, quick chat window and microphone request use the same
+    language. macOS picks the language of the microphone request itself, from your system
+    languages.
+  - Your chats, names, files and logs stay as they are. So do the descriptions of tools, which
+    the models read, and error details that come from the server or a provider.
 - **Theme:** Light, Dark or System. System follows macOS and switches as soon as the system
   appearance changes.
 - **Text size:** Small, Default or Large. It scales all interface text. Browser zoom works on

@@ -1,0 +1,2 @@
+/* Shown when macOS asks for the microphone. */
+"NSMicrophoneUsageDescription" = "لا يستمع ALP إلا أثناء إملاء رسالة، ثم يحوّلها إلى نص بمحرك الكلام المحدد في الإعدادات.";

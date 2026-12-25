@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 // The desktop quick-chat panel is one self-contained page. Its script runs here
 // against the few DOM features it uses.
 import html from '../../src-tauri/src/overlay.html?raw';
+import shell from '@/locales/shell.json';
 
 const OPEN = '<script nonce="__CSP_NONCE__">';
 const script = html.slice(html.indexOf(OPEN) + OPEN.length, html.lastIndexOf('</script>'));
@@ -13,6 +14,9 @@ class FakeNode {
   childNodes: FakeNode[] = [];
   className = '';
   label = '';
+  title = '';
+  placeholder = '';
+  attributes: Record<string, string> = {};
   private text = '';
   private current = '';
   private listeners: Record<string, Listener[]> = {};
@@ -59,6 +63,9 @@ class FakeNode {
   closest(): null {
     return null;
   }
+  setAttribute(name: string, value: string): void {
+    this.attributes[name] = value;
+  }
   focus(): void {}
 }
 
@@ -90,6 +97,7 @@ function openPanel({ saved = '', models = ['llama3.3'], chat }: {
   const nodes: Record<string, FakeNode> = {};
   const listeners: Record<string, Listener[]> = {};
   const document = {
+    documentElement: { lang: 'en', dir: 'ltr' },
     createElement: (tag: string) => new FakeNode(tag),
     createDocumentFragment: () => new FakeNode('#fragment'),
     createTextNode: (text: string) => Object.assign(new FakeNode('#text'), { textContent: text }),
@@ -121,12 +129,20 @@ function openPanel({ saved = '', models = ['llama3.3'], chat }: {
     CSS: { escape: (text: string) => text },
     requestAnimationFrame: (callback: () => void) => setTimeout(callback, 0),
   };
-  const start = () => new Function(...Object.keys(globals), script)(...Object.values(globals));
+  let setLanguage!: (language: object) => void;
+  const start = () => {
+    setLanguage = new Function(...Object.keys(globals), `${script}\nreturn setLanguage;`)(...Object.values(globals));
+  };
   return {
     server,
     requests,
     nodes,
+    root: document.documentElement,
     start,
+    speak: (id: keyof typeof shell) => {
+      const { lang, dir, overlay: texts } = shell[id];
+      setLanguage({ lang, dir, texts });
+    },
     focus: () => listeners.focus.forEach((listener) => listener({})),
     ask: (text: string) => {
       nodes.input.value = text;
@@ -223,7 +239,7 @@ describe('quick-chat panel', () => {
     await settle();
     panel.ask('one');
     await settle();
-    expect(panel.nodes.messages.textContent).toContain('Could not get a response.');
+    expect(panel.nodes.messages.textContent).toContain('Couldn’t get a response.');
     expect(contents(panel.saved().messages)).toEqual(['one']);
 
     fail = false;
@@ -247,6 +263,36 @@ describe('quick-chat panel', () => {
     await settle();
 
     expect(contents(panel.saved().messages)).toEqual(['one', 'The first half']);
-    expect(panel.nodes.messages.textContent).toContain('The first halfCould not get a response.');
+    expect(panel.nodes.messages.textContent).toContain('The first halfCouldn’t get a response.');
+  });
+
+  it('follows the interface language, also while it answers and when it fails', async () => {
+    let stream!: ReadableStreamDefaultController;
+    const panel = openPanel({
+      chat: () => ({ ok: true, body: new ReadableStream({ start(controller) { stream = controller; } }) }),
+    });
+    panel.start();
+    await settle();
+    const send = panel.nodes['send-btn'];
+
+    panel.speak('de');
+    expect(panel.root).toEqual({ lang: 'de', dir: 'ltr' });
+    expect(panel.nodes.input.placeholder).toBe(shell.de.overlay.placeholder);
+    expect(panel.nodes['new-btn'].title).toBe(shell.de.overlay.newChat);
+    expect(panel.nodes['model-select'].childNodes[0].label).toBe(shell.de.overlay.local);
+    expect(send.attributes['aria-label']).toBe(shell.de.overlay.send);
+
+    panel.nodes.input.value = 'kept while the language changes';
+    panel.speak('ar');
+    expect(panel.root).toEqual({ lang: 'ar', dir: 'rtl' });
+    expect(panel.nodes.input.value).toBe('kept while the language changes');
+
+    panel.ask('one');
+    await settle();
+    expect(send.title).toBe(shell.ar.overlay.stop);
+    stream.error(new TypeError('connection lost'));
+    await settle();
+    expect(send.title).toBe(shell.ar.overlay.send);
+    expect(panel.nodes.messages.textContent).toContain(shell.ar.overlay.failed);
   });
 });

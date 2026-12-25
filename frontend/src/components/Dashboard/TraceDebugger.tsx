@@ -1,15 +1,16 @@
 import { useLocale, useTranslation } from '@/lib/i18n';
-import type { Locale } from '@/lib/locale';
+import { localeTag, type Locale } from '@/lib/locale';
 import { useState, useEffect, useId } from 'react';
 import { GitBranch, Clock, ChevronRight, ChevronDown } from 'lucide-react';
 import { fetchTraces, type TraceStep, type TraceSummary } from '@/lib/api';
+import { errorText } from '@/lib/error-text';
 
 /** The English source; the panel translates it when it renders. */
 export const TRACES_LOAD_ERROR = 'Couldn’t load traces. Check that the ALP server is running, then reopen this page.';
 
 /** A duration in whole milliseconds, in the interface language: "1,234 ms", "1.234 ms", "1 234 мс". */
 export function formatDurationMs(ms: number, locale: Locale): string {
-  return new Intl.NumberFormat(locale, { style: 'unit', unit: 'millisecond', unitDisplay: 'short', maximumFractionDigits: 0 })
+  return new Intl.NumberFormat(localeTag(locale), { style: 'unit', unit: 'millisecond', unitDisplay: 'short', maximumFractionDigits: 0 })
     .format(ms);
 }
 
@@ -67,7 +68,7 @@ export function TraceCard({ trace, isActive, onClick }: { trace: TraceSummary; i
         {trace.created_at && (
           <>
             <span aria-hidden="true">&middot;</span>
-            <span>{new Date(trace.created_at).toLocaleTimeString(locale)}</span>
+            <span>{new Date(trace.created_at).toLocaleTimeString(localeTag(locale))}</span>
           </>
         )}
       </div>
@@ -99,7 +100,7 @@ export function StepDetail({ step, index }: { step: TraceStep; index: number }) 
         {/* Screen readers hear "Step 2"; the list shows the number alone. */}
         <span className="font-mono text-xs text-fg-2">
           <span className="sr-only">{t('Step {1}', { 1: index + 1 })}</span>
-          <span aria-hidden="true">{new Intl.NumberFormat(locale).format(index + 1)}</span>
+          <span aria-hidden="true">{new Intl.NumberFormat(localeTag(locale)).format(index + 1)}</span>
         </span>
         <StepBadge type={step.step_type} />
         <span className="flex-1" />
@@ -157,7 +158,7 @@ export function TraceDebugger() {
       <section aria-labelledby="trace-debugger-heading" className="panel p-6">
         <PanelHeading />
         <div role="alert" className="flex h-48 items-center justify-center text-center text-sm text-fg-2">
-          {t(error)}
+          {errorText(error, t)}
         </div>
       </section>
     );

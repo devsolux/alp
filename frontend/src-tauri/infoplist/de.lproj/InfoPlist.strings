@@ -1,0 +1,2 @@
+/* Shown when macOS asks for the microphone. */
+"NSMicrophoneUsageDescription" = "ALP hört nur zu, während du eine Nachricht diktierst, und wandelt sie mit der Sprach-Engine, die du in den Einstellungen gewählt hast, in Text um.";

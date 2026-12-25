@@ -358,9 +358,9 @@ export function TeamImportDialog({
                           className="mt-0.5 accent-tint"
                         />
                         <span className="min-w-0">
-                          <span className="block font-medium text-fg"><bdi>{item.name}</bdi></span>
+                          <span className="block font-medium text-fg"><bdi>{t(item.name)}</bdi></span>
                           <span id={`${base}-template-${item.id}`} className="block text-callout text-fg-2">
-                            <span dir="auto">{item.description}</span>{' '}
+                            <span dir="auto">{t(item.description)}</span>{' '}
                             {t.plural(item.members.length, '{1} member', '{1} members')}
                           </span>
                         </span>

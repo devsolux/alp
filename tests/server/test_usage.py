@@ -9,6 +9,8 @@ behaviour, and that the summary carries token counts and no prices.
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from alp.server.usage import CLOUD_REFERENCE_MODELS, compute_usage, usage_to_dict
@@ -240,9 +242,41 @@ class TestUsageRoute:
 
 class TestUsageDashboardPage:
     def test_dashboard_reads_usage_and_shows_no_prices(self) -> None:
-        from alp.server.dashboard import DASHBOARD_HTML
+        from alp.server.dashboard import dashboard_page
 
-        assert "fetch('/v1/usage')" in DASHBOARD_HTML
-        assert "$" not in DASHBOARD_HTML
+        page = dashboard_page("en")
+        assert "fetch('/v1/usage')" in page
+        assert "$" not in page
         for word in ("Savings", "Cost", "per 1M tokens", "monthly"):
-            assert word not in DASHBOARD_HTML
+            assert word not in page
+
+    def test_dashboard_is_in_the_language_of_the_request(self) -> None:
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+
+        from alp.server.dashboard import dashboard_router
+
+        app = FastAPI()
+        app.include_router(dashboard_router)
+        client = TestClient(app)
+
+        def page(accept: str, query: str = "") -> str:
+            response = client.get(
+                f"/dashboard{query}", headers={"Accept-Language": accept}
+            )
+            assert response.status_code == 200
+            assert response.headers["vary"] == "Accept-Language"
+            assert not re.search(r"\[\[|__[A-Z]+__", response.text)
+            return response.text
+
+        german = page("it-IT, de-AT;q=0.9, fr-FR;q=0.8")
+        assert '<html lang="de" dir="ltr">' in german
+        assert "Anfragen insgesamt" in german
+        arabic = page("ar-EG")
+        assert '<html lang="ar" dir="rtl">' in arabic
+        assert '<html lang="es-ES" dir="ltr">' in page("es-MX")
+        # The choice in ALP's settings wins, also when it is English.
+        assert '<html lang="en" dir="ltr">' in page("de-DE", "?language=en")
+        # The next request without a choice is not affected, nor by a bad one.
+        assert '<html lang="tr" dir="ltr">' in page("tr-TR", "?language=<script>")
+        assert '<html lang="en" dir="ltr">' in page("it-IT")

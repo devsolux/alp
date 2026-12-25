@@ -27,7 +27,7 @@ import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { Input } from '@/components/ui/input';
 import { Notice, StatusPill } from '@/components/mcp/McpParts';
 import { SkillDetailDialog, SkillEditorDialog, SkillInstallDialog, installResultNotes } from '@/components/skills/SkillDialogs';
-import { assignedAgents, skillErrorMessage, skillKindLabel } from '@/components/skills/skills-ui';
+import { assignedAgents, skillDescription, skillErrorMessage, skillKindLabel } from '@/components/skills/skills-ui';
 import { OPERATOR_SETTINGS_PATH, type OperatorAccess } from '@/lib/operator-access';
 
 const LINK = 'text-tint underline underline-offset-2 hover:text-tint-hover';
@@ -154,7 +154,7 @@ export function InstalledSkillCard({
             {pkg.version && <span className="text-xs text-fg-3">{t('Version {1}', { 1: pkg.version })}</span>}
           </div>
           <p dir="ltr" className="break-all text-start font-mono text-xs text-fg-3">{pkg.id}</p>
-          {pkg.description && <p dir="auto" className="mt-1 text-sm text-fg-2">{pkg.description}</p>}
+          {pkg.description && <p dir="auto" className="mt-1 text-sm text-fg-2">{skillDescription(pkg, t)}</p>}
           <div className="mt-2 flex flex-wrap items-center gap-1.5">
             {pkg.eligible ? (
               <StatusPill tone="positive">{t('Ready to assign')}</StatusPill>
@@ -417,7 +417,7 @@ export function SkillsPageView({
   const canChange = operator === 'signed-in';
   const needle = filter.trim().toLowerCase();
   const skills = (list?.skills ?? []).filter(
-    (pkg) => !needle || [pkg.name, pkg.id, pkg.description, ...pkg.tags].some((text) => text.toLowerCase().includes(needle)),
+    (pkg) => !needle || [pkg.name, pkg.id, skillDescription(pkg, t), ...pkg.tags].some((text) => text.toLowerCase().includes(needle)),
   );
 
   let installed: ReactNode;

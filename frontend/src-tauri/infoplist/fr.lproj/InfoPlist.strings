@@ -1,0 +1,2 @@
+/* Shown when macOS asks for the microphone. */
+"NSMicrophoneUsageDescription" = "ALP n’écoute que pendant que vous dictez un message, puis le convertit en texte avec le moteur vocal choisi dans les Paramètres.";

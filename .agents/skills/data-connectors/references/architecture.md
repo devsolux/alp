@@ -32,7 +32,7 @@ this file in the same change.
 | `frontend/src/lib/connectors-api.ts` | All `/v1/connectors` calls (through `apiFetch`) |
 | `frontend/src/pages/ConnectorsPage.tsx` | Cards in Google, Apple and External sections (`connectorSections` in `components/setup/connector-ui.ts`), `GenericConnectPanel`, `LocalConnectButton`, `OAuthSetupNotice`, Gmail dual flow, the agent-tools disclosure |
 | `frontend/src/lib/connector-icons.ts` | `connectorIcon(id)`, shared by the Connectors page and the agent's Connectors tab |
-| `frontend/src/locales/translations.ts` | Translation rows: English key plus tr, de, fr, it, nl, ru, ar |
+| `frontend/src/locales/translations.ts` | Translation rows: English key plus de, tr, es, fr, ar |
 | `docs/user-guide/channels-and-connectors.md`, `docs/user-guide/morning-digest.md`, `docs/telemetry.md` | User docs and the network-connection table |
 
 ## Data flow

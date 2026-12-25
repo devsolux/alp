@@ -11,6 +11,7 @@ mod checkout_trust;
 mod overlay_policy;
 mod owned_server;
 mod save_file;
+mod shell_language;
 
 const OLLAMA_PORT: u16 = 11434;
 const ALP_PORT: u16 = 8000;
@@ -4220,6 +4221,7 @@ mod native_overlay {
     };
 
     use crate::overlay_policy::{self, OverlayMessage};
+    use crate::shell_language::ShellTexts;
 
     define_class!(
         // SAFETY:
@@ -4314,6 +4316,11 @@ mod native_overlay {
             ) {
                 // Re-apply transparency after the page loads.
                 force_transparent(web_view);
+                // The language may have been set while the page was loading.
+                if let Some(texts) = overlay(self.mtm()).and_then(|overlay| overlay.language.get())
+                {
+                    show_language(web_view, texts);
+                }
             }
         }
     );
@@ -4392,6 +4399,8 @@ mod native_overlay {
         _navigation_delegate: Retained<OverlayNavigationDelegate>,
         /// The app that was frontmost before the overlay was shown.
         previous_app: Cell<Option<Retained<NSRunningApplication>>>,
+        /// The page's texts, once the web UI has chosen the language.
+        language: Cell<Option<&'static ShellTexts>>,
     }
 
     static OVERLAY: OnceLock<MainThreadBound<Overlay>> = OnceLock::new();
@@ -4526,9 +4535,36 @@ mod native_overlay {
                 web_view,
                 _navigation_delegate: navigation_delegate,
                 previous_app: Cell::new(None),
+                language: Cell::new(None),
             },
             mtm,
         ));
+    }
+
+    /// Show the page's own texts in the interface language.
+    pub fn set_language(mtm: MainThreadMarker, texts: &'static ShellTexts) {
+        let Some(overlay) = overlay(mtm) else {
+            return;
+        };
+        overlay.language.set(Some(texts));
+        show_language(&overlay.web_view, texts);
+    }
+
+    fn show_language(web_view: &WKWebView, texts: &ShellTexts) {
+        // Our own embedded texts, encoded as JSON: nothing from a page is run here.
+        let texts = serde_json::json!({
+            "lang": texts.lang,
+            "dir": texts.dir,
+            "texts": texts.overlay,
+        });
+        // SAFETY: on the main thread with a live web view; a nil completion
+        // handler is allowed.
+        unsafe {
+            web_view.evaluateJavaScript_completionHandler(
+                &NSString::from_str(&format!("setLanguage({texts})")),
+                None,
+            );
+        }
     }
 
     pub fn toggle(mtm: MainThreadMarker) {
@@ -4729,11 +4765,12 @@ pub fn run() {
         }))
         .setup(move |app| {
             // System tray
-            let show = MenuItemBuilder::with_id("show", "Show / Hide").build(app)?;
-            let health = MenuItemBuilder::with_id("health", "Health: starting...")
+            let texts = &shell_language::english().tray;
+            let show = MenuItemBuilder::with_id("show", &texts.show).build(app)?;
+            let health = MenuItemBuilder::with_id("health", &texts.health)
                 .enabled(false)
                 .build(app)?;
-            let quit = MenuItemBuilder::with_id("quit", "Quit ALP").build(app)?;
+            let quit = MenuItemBuilder::with_id("quit", &texts.quit).build(app)?;
 
             let menu = MenuBuilder::new(app)
                 .item(&show)
@@ -4742,6 +4779,7 @@ pub fn run() {
                 .separator()
                 .item(&quit)
                 .build()?;
+            app.manage(shell_language::TrayItems { show, health, quit });
 
             // The macOS menu bar takes a black template glyph and tints it for
             // light, dark and highlighted states. Windows and Linux show the
@@ -4859,6 +4897,8 @@ pub fn run() {
             hide_overlay,
             get_overlay_conversation,
             save_file::save_text_file,
+            shell_language::system_languages,
+            shell_language::set_interface_language,
         ])
         .build(tauri::generate_context!())
         .expect("error while building ALP Desktop")

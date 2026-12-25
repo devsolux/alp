@@ -2,18 +2,25 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter
+import json
+import re
+from html import escape
+
+from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse
+
+from alp.core.page_text import LANGUAGES, direction, page_texts, preferred_language
 
 dashboard_router = APIRouter()
 
-DASHBOARD_HTML = """\
+# ``[[id]]`` is a message of ``page_text.py``.
+_TEMPLATE = """\
 <!DOCTYPE html>
-<html lang="en">
+<html lang="__LANG__" dir="__DIR__">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ALP — Usage Dashboard</title>
+<title>__TITLE__</title>
 <style>
   *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
   :root {
@@ -35,7 +42,7 @@ DASHBOARD_HTML = """\
   .header h1 { font-size: 22px; font-weight: 600; }
   .header h1 span { color: var(--accent); }
   .header .status {
-    margin-left: auto; display: flex; align-items: center; gap: 8px;
+    margin-inline-start: auto; display: flex; align-items: center; gap: 8px;
     font-size: 13px; color: var(--muted);
   }
   .header .dot {
@@ -131,10 +138,10 @@ DASHBOARD_HTML = """\
 <body>
 
 <div class="header">
-  <h1><span>ALP</span> Usage Dashboard</h1>
+  <h1>__HEADING__</h1>
   <div class="status">
     <div class="dot"></div>
-    <span id="status-text">Live — refreshing every 5s</span>
+    <span id="status-text">[[live]]</span>
   </div>
 </div>
 
@@ -143,85 +150,112 @@ DASHBOARD_HTML = """\
   <!-- Top stats -->
   <div class="stats-row">
     <div class="stat-card">
-      <div class="label">Total Requests</div>
+      <div class="label">[[requests]]</div>
       <div class="value accent" id="total-calls">0</div>
-      <div class="sub">inference calls served locally</div>
+      <div class="sub">[[requests_text]]</div>
     </div>
     <div class="stat-card">
-      <div class="label">Prompt Tokens</div>
+      <div class="label">[[prompt_tokens]]</div>
       <div class="value" id="prompt-tokens">0</div>
-      <div class="sub">input tokens processed</div>
+      <div class="sub">[[prompt_tokens_text]]</div>
     </div>
     <div class="stat-card">
-      <div class="label">Completion Tokens</div>
+      <div class="label">[[completion_tokens]]</div>
       <div class="value" id="completion-tokens">0</div>
-      <div class="sub">output tokens generated</div>
+      <div class="sub">[[completion_tokens_text]]</div>
     </div>
     <div class="stat-card">
-      <div class="label">Total Tokens</div>
+      <div class="label">[[total_tokens]]</div>
       <div class="value" id="total-tokens">0</div>
-      <div class="sub">tokens kept on-device</div>
+      <div class="sub">[[total_tokens_text]]</div>
     </div>
   </div>
 
   <!-- Cloud reference models: energy and compute for the same tokens -->
-  <div class="providers-heading">The Same Tokens on Cloud Models</div>
+  <div class="providers-heading">[[same_tokens]]</div>
   <div class="providers" id="providers"></div>
 
   <!-- Energy and FLOPs -->
-  <div class="providers-heading">Energy &amp; Compute Avoided</div>
+  <div class="providers-heading">[[avoided]]</div>
   <div class="metrics-row">
     <div class="metric-card">
-      <div class="mheading" id="energy-heading">Energy Avoided</div>
+      <div class="mheading" id="energy-heading">[[energy_avoided]]</div>
       <div class="mvalue green" id="energy-joules">0 <span class="munit">J</span></div>
-      <div class="msub" id="energy-kwh">0 kWh of cloud datacenter energy avoided</div>
+      <div class="msub" id="energy-kwh"></div>
     </div>
     <div class="metric-card">
-      <div class="mheading" id="flops-heading">FLOPs Avoided</div>
+      <div class="mheading" id="flops-heading">[[flops_avoided]]</div>
       <div class="mvalue purple" id="flops-val">0 <span class="munit">FLOP</span></div>
-      <div class="msub" id="flops-sub">cloud compute operations not needed</div>
+      <div class="msub" id="flops-sub">[[flops_text]]</div>
     </div>
     <div class="metric-card">
-      <div class="mheading">CO&#8322; Equivalent Saved</div>
+      <div class="mheading">[[co2_saved]]</div>
       <div class="mvalue orange" id="co2-val">0 <span class="munit">g</span></div>
-      <div class="msub" id="co2-sub">based on US grid avg 0.39 kg CO&#8322;/kWh</div>
+      <div class="msub" id="co2-sub"></div>
     </div>
   </div>
 
 </div>
 
 <script>
-function fmt(n) {
-  if (n >= 1e15) return (n / 1e15).toFixed(2) + ' PetaFLOP';
-  if (n >= 1e12) return (n / 1e12).toFixed(2) + ' TeraFLOP';
-  if (n >= 1e9) return (n / 1e9).toFixed(2) + ' GigaFLOP';
-  if (n >= 1e6) return (n / 1e6).toFixed(2) + ' MegaFLOP';
-  if (n >= 1e3) return (n / 1e3).toFixed(1) + ' KiloFLOP';
-  return n.toFixed(0) + ' FLOP';
+const LANG = document.documentElement.lang;
+const LANGUAGES = __LANGUAGES__;
+const TEXTS = __TEXTS__;
+
+// The language chosen in ALP's settings beats the browser's. The web UI keeps it in
+// this browser, so only the page can ask the server for it.
+try {
+  const chosen = JSON.parse(localStorage.getItem('alp-settings')).language;
+  if (LANGUAGES[chosen] && LANGUAGES[chosen] !== LANG) {
+    location.replace('?language=' + chosen);
+  }
+} catch (e) {
+  // Nothing saved: the browser's language stays.
 }
 
-const tokenFormat = new Intl.NumberFormat(undefined, {
+function text(id, values) {
+  return TEXTS[id].replace(/[{](\\w+)[}]/g, (field, name) => values[name] ?? field);
+}
+
+// Numbers and their units read left to right, also inside Arabic text.
+function amount(n, digits, unit) {
+  const number = new Intl.NumberFormat(LANG, {
+    minimumFractionDigits: digits, maximumFractionDigits: digits,
+  }).format(n);
+  return '\\u2066' + number + ' ' + unit + '\\u2069';
+}
+
+function fmt(n) {
+  if (n >= 1e15) return amount(n / 1e15, 2, 'PetaFLOP');
+  if (n >= 1e12) return amount(n / 1e12, 2, 'TeraFLOP');
+  if (n >= 1e9) return amount(n / 1e9, 2, 'GigaFLOP');
+  if (n >= 1e6) return amount(n / 1e6, 2, 'MegaFLOP');
+  if (n >= 1e3) return amount(n / 1e3, 1, 'KiloFLOP');
+  return amount(n, 0, 'FLOP');
+}
+
+const tokenFormat = new Intl.NumberFormat(LANG, {
   notation: 'compact', maximumFractionDigits: 1,
 });
-const countFormat = new Intl.NumberFormat();
+const countFormat = new Intl.NumberFormat(LANG);
 
 // A token count in short form (1.2K, 4.5M); the exact count is the tooltip.
 function setTokens(id, n) {
   const el = document.getElementById(id);
   el.textContent = tokenFormat.format(n || 0);
-  el.title = countFormat.format(n || 0) + ' tokens';
+  el.title = text('token_count', {count: countFormat.format(n || 0)});
 }
 
 function fmtEnergy(joules) {
-  if (joules >= 3600000) return (joules / 3600000).toFixed(2) + ' kWh';
-  if (joules >= 3600) return (joules / 3600).toFixed(2) + ' Wh';
-  if (joules >= 1000) return (joules / 1000).toFixed(1) + ' kJ';
-  return joules.toFixed(1) + ' J';
+  if (joules >= 3600000) return amount(joules / 3600000, 2, 'kWh');
+  if (joules >= 3600) return amount(joules / 3600, 2, 'Wh');
+  if (joules >= 1000) return amount(joules / 1000, 1, 'kJ');
+  return amount(joules, 1, 'J');
 }
 
 function fmtCO2(grams) {
-  if (grams >= 1000) return (grams / 1000).toFixed(2) + ' kg';
-  return grams.toFixed(1) + ' g';
+  if (grams >= 1000) return amount(grams / 1000, 2, 'kg');
+  return amount(grams, 1, 'g');
 }
 
 async function refresh() {
@@ -247,8 +281,8 @@ async function refresh() {
       const breakdown = document.createElement('div');
       breakdown.className = 'breakdown';
       for (const [label, value] of [
-        ['Energy', fmtEnergy(p.energy_joules || 0)],
-        ['Compute', fmt(p.flops || 0)],
+        [text('energy'), fmtEnergy(p.energy_joules || 0)],
+        [text('compute'), fmt(p.flops || 0)],
       ]) {
         const item = document.createElement('div');
         const l = document.createElement('div');
@@ -271,28 +305,29 @@ async function refresh() {
     const fl = ref.flops || 0;
     if (ref.label) {
       document.getElementById('energy-heading')
-        .textContent = 'Energy Avoided (vs ' + ref.label + ')';
+        .textContent = text('energy_avoided_vs', {model: ref.label});
       document.getElementById('flops-heading')
-        .textContent = 'FLOPs Avoided (vs ' + ref.label + ')';
+        .textContent = text('flops_avoided_vs', {model: ref.label});
     }
     const co2 = (eWh / 1000) * 390; // grams CO2 (US grid avg 0.39 kg/kWh)
 
     document.getElementById('energy-joules').textContent = fmtEnergy(ej);
     document.getElementById('energy-kwh')
-      .textContent = (eWh / 1000).toFixed(4) +
-      ' kWh of cloud datacenter energy avoided';
+      .textContent = text('energy_text', {energy: amount(eWh / 1000, 4, 'kWh')});
     document.getElementById('flops-val').textContent = fmt(fl);
-    document.getElementById('flops-sub')
-      .textContent =
-      'cloud compute operations not needed';
     document.getElementById('co2-val').textContent = fmtCO2(co2);
 
   } catch (e) {
     document.getElementById('status-text')
-      .textContent = 'Connection error — retrying...';
+      .textContent = text('connection_error');
   }
 }
 
+document.getElementById('energy-kwh')
+  .textContent = text('energy_text', {energy: amount(0, 4, 'kWh')});
+document.getElementById('co2-sub').textContent = text('co2_text', {
+  factor: new Intl.NumberFormat(LANG).format(0.39),
+});
 refresh();
 setInterval(refresh, 5000);
 </script>
@@ -301,10 +336,34 @@ setInterval(refresh, 5000);
 """
 
 
+def dashboard_page(language: str) -> str:
+    """The dashboard page in *language*, an ID of ``page_text.LANGUAGES``."""
+    texts = page_texts(language)
+    heading = escape(texts["dashboard"])
+    # ``</`` would end the script block early.
+    encoded = json.dumps(texts, ensure_ascii=False).replace("</", "<\\/")
+    page = re.sub(r"\[\[(\w+)\]\]", lambda m: escape(texts[m[1]]), _TEMPLATE)
+    return (
+        page.replace("__LANG__", LANGUAGES[language])
+        .replace("__DIR__", direction(language))
+        .replace("__TITLE__", heading.replace("{alp}", "ALP"))
+        .replace("__HEADING__", heading.replace("{alp}", "<span>ALP</span>"))
+        .replace("__LANGUAGES__", json.dumps(LANGUAGES))
+        .replace("__TEXTS__", encoded)
+    )
+
+
 @dashboard_router.get("/dashboard", response_class=HTMLResponse)
-async def dashboard():
-    """Serve the usage dashboard page."""
-    return HTMLResponse(content=DASHBOARD_HTML)
+async def dashboard(request: Request, language: str | None = None):
+    """Serve the usage dashboard page.
+
+    ``language`` is an explicit choice (``en``, ``de``, ``tr``, ``es``, ``fr`` or
+    ``ar``). Without a valid one the ``Accept-Language`` header decides.
+    """
+    chosen = preferred_language(request.headers.get("accept-language"), language)
+    return HTMLResponse(
+        content=dashboard_page(chosen), headers={"Vary": "Accept-Language"}
+    )
 
 
-__all__ = ["dashboard_router"]
+__all__ = ["dashboard_page", "dashboard_router"]

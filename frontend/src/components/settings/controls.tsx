@@ -13,6 +13,7 @@ import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { OperatorRefusalText } from '@/components/operator/OperatorNotice';
+import { localeTag } from '@/lib/locale';
 
 /** Sent when a key is saved or removed, so every view of its status refreshes. */
 export const CLOUD_KEY_STATUS_CHANGED = 'alp-cloud-key-status-changed';
@@ -73,8 +74,9 @@ export function SettingRow({
   children: ReactNode;
 }) {
   return (
-    <div className="flex items-center justify-between gap-4 border-b border-line-subtle py-3 last:border-b-0">
-      <div className="min-w-0 flex-1">
+    // In a narrow window the control goes below its label instead of squeezing it.
+    <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-line-subtle py-3 last:border-b-0">
+      <div className="min-w-0 grow basis-48">
         {controlId && !group ? (
           <label htmlFor={controlId} id={`${controlId}-label`} dir={labelDir} className="block break-words text-start text-sm text-fg">
             {label}
@@ -93,7 +95,7 @@ export function SettingRow({
           </p>
         )}
       </div>
-      <div className="shrink-0">{children}</div>
+      <div className="max-w-full shrink-0">{children}</div>
     </div>
   );
 }
@@ -134,7 +136,7 @@ export function Slider({
         className="w-32 cursor-pointer accent-tint"
       />
       <output htmlFor={id} className="w-12 text-end text-xs text-fg-2 tabular-nums">
-        {format ? format(value) : new Intl.NumberFormat(locale).format(value)}
+        {format ? format(value) : new Intl.NumberFormat(localeTag(locale)).format(value)}
       </output>
     </div>
   );

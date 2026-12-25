@@ -8,7 +8,7 @@
  */
 import { ApiError } from '@/lib/api';
 import type { McpPackageUpdate, McpServer, McpUpdateCheck } from '@/lib/api';
-import type { Locale, Translate } from '@/lib/locale';
+import { localeTag, type Locale, type Translate } from '@/lib/locale';
 
 /** Whether a check result belongs to this server. */
 export function isPackageOf(entry: Pick<McpPackageUpdate, 'source' | 'id'>, server: Pick<McpServer, 'source' | 'id'>): boolean {
@@ -125,7 +125,7 @@ export function updateSummary(check: McpUpdateCheck, locale: Locale, t: Translat
     failures: failed > 0 ? t.plural(failed, 'Couldn’t check {1} package.', 'Couldn’t check {1} packages.') : null,
     checkedAt: Number.isNaN(time.getTime())
       ? null
-      : t('Checked at {1}', { 1: new Intl.DateTimeFormat(locale, { hour: 'numeric', minute: '2-digit' }).format(time) }),
+      : t('Checked at {1}', { 1: new Intl.DateTimeFormat(localeTag(locale), { hour: 'numeric', minute: '2-digit' }).format(time) }),
     automatic: check.auto_update ? t('Automatic updates are on.') : t('Automatic updates are off.'),
     minAge: check.min_age_days > 0
       ? t.plural(

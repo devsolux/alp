@@ -1,5 +1,5 @@
 import { LocalizedText, useLocale, useTranslation } from '@/lib/i18n';
-import { localeDirection, logicalArrowKey, relativeTime, translator, type Locale, type Translate } from '@/lib/locale';
+import { localeDirection, localeTag, logicalArrowKey, relativeTime, translator, type Locale, type Translate } from '@/lib/locale';
 import { useEffect, useState, useCallback, useId, useRef } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react';
 import { motion } from 'motion/react';
@@ -29,6 +29,7 @@ import {
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { connectorIcon } from '@/lib/connector-icons';
+import { ForwardArrow } from '@/components/ForwardArrow';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
@@ -61,6 +62,7 @@ import {
   triggerSync,
   startServerOAuth,
 } from '../lib/connectors-api';
+import { errorText } from '@/lib/error-text';
 
 // ---------------------------------------------------------------------------
 // Shared styles and small pieces
@@ -254,6 +256,7 @@ export function GenericConnectPanel({
               aria-describedby={feedsHintId}
               value={feedUrls}
               onChange={(event) => setFeedUrls(event.target.value)}
+              dir="ltr"
               placeholder={'https://example.com/feed.xml\nhttps://example.org/rss'}
               rows={4}
               spellCheck={false}
@@ -353,7 +356,7 @@ export function OAuthSetupNotice({ setup }: { setup: OAuthSetupInfo }) {
         <p className="mb-1.5 text-callout text-fg">{setup.setup_hint}</p>
       )}
       <SetupLink href={setup.setup_url} className="text-footnote">
-        {t('Open developer dashboard')} <span aria-hidden="true">→</span>
+        {t('Open developer dashboard')} <ForwardArrow />
       </SetupLink>
     </div>
   );
@@ -393,10 +396,6 @@ export interface UploadFormControls {
   clear: () => void;
 }
 
-function uploadErrorMessage(err: unknown, fallback: string): string {
-  return err instanceof Error && err.message ? err.message : fallback;
-}
-
 /** Adds pasted text to the knowledge base. Resolves to whether it was added.
  *  Messages are in `locale`. */
 export async function submitPastedText(
@@ -416,7 +415,7 @@ export async function submitPastedText(
     form.clear();
     return true;
   } catch (err) {
-    form.setError(uploadErrorMessage(err, t('Couldn’t add the text. Check that the ALP server is running, then try again.')));
+    form.setError(errorText(err, t, t('Couldn’t add the text. Check that the ALP server is running, then try again.')));
     return false;
   }
 }
@@ -435,7 +434,7 @@ export async function submitFiles(
     // Two counts, so the sentence is chosen by both. Like `t.plural`, a count
     // in the language's `one` category takes the singular form; any other
     // count takes the plural form.
-    const plural = new Intl.PluralRules(locale);
+    const plural = new Intl.PluralRules(localeTag(locale));
     const chunkOne = plural.select(data.chunks_added) === 'one';
     const fileOne = plural.select(files.length) === 'one';
     const counts = { 1: data.chunks_added, 2: files.length };
@@ -445,8 +444,9 @@ export async function submitFiles(
     form.clear();
     return true;
   } catch (err) {
-    form.setError(uploadErrorMessage(
+    form.setError(errorText(
       err,
+      t,
       t('Couldn’t upload the files. Check that they are .txt, .md, .pdf, .docx or .csv, then try again.'),
     ));
     return false;
@@ -732,7 +732,7 @@ export function SetupStepList({
             {step.url && (
               <SetupLink href={step.url} className="text-footnote">
                 {/* Some catalog labels already end in an arrow. */}
-                {t((step.urlLabel || 'Open').replace(/\s*→\s*$/, ''))} <span aria-hidden="true">→</span>
+                {t((step.urlLabel || 'Open').replace(/\s*→\s*$/, ''))} <ForwardArrow />
               </SetupLink>
             )}
           </li>
@@ -847,7 +847,7 @@ export function SyncStatusDisplay({
       await triggerSync(connectorId);
       onSyncTriggered();
     } catch (err: any) {
-      setSyncError(err.message || t('Couldn’t start the sync. Check that the ALP server is running, then try again.'));
+      setSyncError(errorText(err, t, t('Couldn’t start the sync. Check that the ALP server is running, then try again.')));
     } finally {
       setSyncing(false);
     }
@@ -918,7 +918,7 @@ export function SyncStatusDisplay({
             slots={{
               1: (
                 <span key={totalIndexed} className="sync-bump font-medium text-fg tabular-nums">
-                  {totalIndexed.toLocaleString(locale)}
+                  {totalIndexed.toLocaleString(localeTag(locale))}
                 </span>
               ),
               2: <span className="font-medium text-fg">{t(unitLabel)}</span>,
@@ -1225,9 +1225,7 @@ export function connectErrorContent(id: string, err: unknown, t: Translate): Rea
   if (id === 'gmail_imap' && (message.includes('auth') || message.includes('credentials') || message.includes('LOGIN'))) {
     return t('Gmail didn’t accept the sign-in. Use a 16-character app password, not your regular Gmail password.');
   }
-  // startServerOAuth's own messages (pop-ups blocked, timed out) are
-  // translation keys; text from the server passes through t() as is.
-  return message ? t(message) : t('Couldn’t connect. Check the details you entered, then try again.');
+  return errorText(err, t, t('Couldn’t connect. Check the details you entered, then try again.'));
 }
 
 function ConnectorsSection() {
@@ -1331,9 +1329,7 @@ function ConnectorsSection() {
       if (!(err instanceof DOMException && err.name === 'AbortError')) {
         setDisconnectError({
           id,
-          message: err instanceof Error && err.message
-            ? err.message
-            : t('Check that the ALP server is running, then try again.'),
+          message: errorText(err, t, t('Check that the ALP server is running, then try again.')),
         });
       }
     } finally {
@@ -1639,7 +1635,7 @@ function ConnectorsSection() {
                   </ul>
                 )}
                 {section.available.length > 0 && (
-                  <ul className="grid grid-cols-2 gap-2">
+                  <ul className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,max(17rem,calc(50%-0.25rem))),1fr))] gap-2">
                     {section.available.map(availableCard)}
                   </ul>
                 )}
@@ -1763,7 +1759,7 @@ export function SendBlueSection({
       await sendblueRegisterWebhook(apiKey.trim(), apiSecret.trim(), url);
       setWebhookStatus('done');
     } catch (err) {
-      setWebhookError(err instanceof Error ? err.message : '');
+      setWebhookError(errorText(err, t, ''));
       setWebhookStatus('error');
     }
   };
@@ -1814,12 +1810,12 @@ export function SendBlueSection({
           <ol className="mb-2 flex flex-col gap-1.5 text-callout">
             <li>
               <SetupLink href="https://sendblue.co">
-                {t('1. Sign up at sendblue.co')} <span aria-hidden="true">→</span>
+                {t('1. Sign up at sendblue.co')} <ForwardArrow />
               </SetupLink>
             </li>
             <li>
               <SetupLink href="https://dashboard.sendblue.co/api-credentials">
-                {t('2. Go to your API Credentials page')} <span aria-hidden="true">→</span>
+                {t('2. Go to your API Credentials page')} <ForwardArrow />
               </SetupLink>
             </li>
           </ol>
@@ -1831,6 +1827,7 @@ export function SendBlueSection({
               <label htmlFor={`${baseId}-key`} className={LABEL_CLASS}>{t('API key')}</label>
               <Input
                 id={`${baseId}-key`}
+                dir="ltr"
                 value={apiKey}
                 onChange={(e) => setApiKey(e.target.value)}
                 autoComplete="off"
@@ -1895,6 +1892,7 @@ export function SendBlueSection({
             <Input
               id={`${baseId}-webhook`}
               type="url"
+              dir="ltr"
               value={webhookUrl}
               onChange={(e) => { setWebhookUrl(e.target.value); setWebhookStatus('idle'); }}
               placeholder="https://abc123.ngrok-free.app"
@@ -1967,7 +1965,7 @@ export function SendBlueSection({
         refusal
           ? <OperatorRefusalText refusal={refusal} />
           : err.message
-            ? t('Couldn’t connect SendBlue: {1}', { 1: err.message })
+            ? t('Couldn’t connect SendBlue: {1}', { 1: errorText(err, t) })
             : t('Couldn’t connect SendBlue. Check your API key, secret and phone number, then try again.'),
       );
     } finally {
@@ -2168,7 +2166,7 @@ function MessagingSection({ agentId }: { agentId: string }) {
 
             {binding && (
               <p className="flex items-start gap-1.5 border-t border-line bg-canvas px-3.5 py-2.5 text-footnote text-fg-2">
-                <span aria-hidden="true" className="shrink-0">{'→'}</span>
+                <ForwardArrow className="shrink-0" />
                 <span>{t(ch.howToUse(cfg))}</span>
               </p>
             )}
@@ -2215,6 +2213,7 @@ function MessagingSection({ agentId }: { agentId: string }) {
                         <Input
                           id={fieldId}
                           type={field.type || 'text'}
+                          dir="ltr"
                           value={formValues[field.key] || ''}
                           onChange={(e) => setField(field.key, e.target.value)}
                           placeholder={field.placeholder}
@@ -2290,9 +2289,7 @@ function MemorySection() {
       .catch((error: unknown) => {
         setStats(null);
         setStatsError(
-          error instanceof Error && error.message
-            ? error.message
-            : t('Couldn’t reach the memory backend. Check that the ALP server is running.'),
+          errorText(error, t, t('Couldn’t reach the memory backend. Check that the ALP server is running.')),
         );
       });
   }, [t]);
@@ -2355,7 +2352,7 @@ function MemorySection() {
       setIndexPath('');
       loadStats();
     } catch (err: any) {
-      setIndexError(err.message || t('Couldn’t index the folder. Check the path, then try again.'));
+      setIndexError(errorText(err, t, t('Couldn’t index the folder. Check the path, then try again.')));
     } finally {
       setIndexing(false);
     }
@@ -2372,7 +2369,7 @@ function MemorySection() {
       setStoreContent('');
       loadStats();
     } catch (err: any) {
-      setStoreError(err.message || t('Couldn’t store the text. Check that the memory backend is running, then try again.'));
+      setStoreError(errorText(err, t, t('Couldn’t store the text. Check that the memory backend is running, then try again.')));
     } finally {
       setStoring(false);
     }
@@ -2380,7 +2377,7 @@ function MemorySection() {
 
   const searchHeadingId = `${baseId}-search`;
   const resultCount = searchResults.length;
-  const percent = new Intl.NumberFormat(locale, { style: 'percent', maximumFractionDigits: 0 });
+  const percent = new Intl.NumberFormat(localeTag(locale), { style: 'percent', maximumFractionDigits: 0 });
 
   return (
     <div className="space-y-4">
@@ -2416,7 +2413,7 @@ function MemorySection() {
           {stats && stats.entries > 0 && (
             <div className="shrink-0 text-end">
               <div className="text-lg font-bold text-fg tabular-nums">
-                {stats.entries.toLocaleString(locale)}
+                {stats.entries.toLocaleString(localeTag(locale))}
               </div>
               <div className="text-footnote text-fg-3">{t('indexed')}</div>
             </div>
@@ -2519,6 +2516,7 @@ function MemorySection() {
             <Input
               id={`${baseId}-index-path`}
               aria-describedby={`${baseId}-index-hint`}
+              dir="ltr"
               value={indexPath}
               onChange={(e) => setIndexPath(e.target.value)}
               placeholder="~/Documents/notes"

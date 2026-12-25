@@ -42,6 +42,7 @@ import { Input } from '@/components/ui/input';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { FIELD_CLASS, SELECT_CLASS, Switch } from '@/components/settings/controls';
 import { LINK } from './TeamParts';
+import { localeTag } from '@/lib/locale';
 
 export const TEXTAREA_CLASS =
   'w-full rounded-lg border border-line-strong bg-field px-2.5 py-1.5 text-sm text-fg outline-none placeholder:text-fg-3 focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/40 aria-invalid:border-destructive';
@@ -290,7 +291,7 @@ function MemberEditor({
               aria-describedby={`${id}-link-hint`}
               className={cn(SELECT_CLASS, 'mt-1 w-full')}
             >
-              <option value="">{t('None')}</option>
+              <option value="">{t('No team')}</option>
               {linkable.map((team) => <option key={team.id} value={team.id}>{team.name}</option>)}
               {member.leadsTeamId && !linkable.some((team) => team.id === member.leadsTeamId) && (
                 <option value={member.leadsTeamId}>{member.leadsTeamId}</option>
@@ -362,7 +363,7 @@ export function TeamFormDialog({
   const [showProblems, setShowProblems] = useState(false);
   const [newMember, setNewMember] = useState('');
   const { options, load } = useToolOptions();
-  const number = (value: number) => new Intl.NumberFormat(locale).format(value);
+  const number = (value: number) => new Intl.NumberFormat(localeTag(locale)).format(value);
 
   const names = useMemo(() => Object.fromEntries(agents.map((agent) => [agent.id, agent.name])), [agents]);
   const nameOf = (agentId: string) => names[agentId] ?? agentId;

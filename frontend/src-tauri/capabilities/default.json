@@ -36,6 +36,8 @@
     "allow-toggle-overlay",
     "allow-hide-overlay",
     "allow-get-overlay-conversation",
-    "allow-save-text-file"
+    "allow-save-text-file",
+    "allow-system-languages",
+    "allow-set-interface-language"
   ]
 }

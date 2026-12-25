@@ -23,8 +23,8 @@ latency and tokens next to accuracy, and a learning loop that improves from your
   <img src="docs/assets/screenshots/chat-light.png" alt="The ALP app: the sidebar with the model in use and the main sections, a new chat that greets you, and the System panel with session tokens and device power">
 </picture>
 
-**The app speaks your language:** 🇬🇧 English · 🇹🇷 Türkçe · 🇩🇪 Deutsch · 🇫🇷 Français ·
-🇮🇹 Italiano · 🇳🇱 Nederlands · 🇷🇺 Русский · 🇸🇦 العربية
+**The app speaks your language:** 🇬🇧 English · 🇩🇪 Deutsch · 🇹🇷 Türkçe ·
+🇪🇸 Español (España) · 🇫🇷 Français · 🇸🇦 العربية
 
 ## What you get
 

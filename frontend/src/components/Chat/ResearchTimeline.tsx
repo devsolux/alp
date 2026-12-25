@@ -1,5 +1,5 @@
 import { useLocale, useTranslation } from '@/lib/i18n';
-import type { Locale, Translate } from '@/lib/locale';
+import { joinDetails, localeTag, type Locale, type Translate } from '@/lib/locale';
 import { useEffect, useId, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp } from 'lucide-react';
 import type { ResearchSearchTrace, TimeRange } from '../../types';
@@ -14,7 +14,7 @@ interface Props {
 function fmtDate(iso: string, locale: Locale): string | null {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return null;
-  return d.toLocaleDateString(locale, { month: 'short', day: 'numeric' });
+  return d.toLocaleDateString(localeTag(locale), { month: 'short', day: 'numeric' });
 }
 
 function formatTimeRange(tr: TimeRange | string | undefined, locale: Locale, t: Translate): string | null {
@@ -103,7 +103,7 @@ function TimelineStep({
       ) : null}
 
       {trace.topTitles && trace.topTitles.length > 0 && (
-        <div className="mt-0.5 truncate text-footnote text-fg-3">{trace.topTitles.slice(0, 2).join(' · ')}</div>
+        <div className="mt-0.5 truncate text-footnote text-fg-3">{joinDetails(trace.topTitles.slice(0, 2), locale)}</div>
       )}
     </li>
   );

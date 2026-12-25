@@ -1,5 +1,5 @@
 import type { ModelInfo } from '../types';
-import type { Locale, Translate } from './locale';
+import { localeTag, type Locale, type Translate } from './locale';
 import { cloudModelLabel } from './inference-sources';
 import { isEmbedOnlyModel } from './model-capabilities';
 
@@ -125,8 +125,8 @@ export function visibleModels(
   active: ReadonlySet<string> = new Set(),
   expanded = false,
 ): string[] {
-  const needle = query.trim().toLocaleLowerCase(locale);
-  if (needle) return models.filter((id) => id.toLocaleLowerCase(locale).includes(needle));
+  const needle = query.trim().toLocaleLowerCase(localeTag(locale));
+  if (needle) return models.filter((id) => id.toLocaleLowerCase(localeTag(locale)).includes(needle));
   if (expanded) return [...models];
   const on = models.filter((id) => active.has(id));
   const rest = models.filter((id) => !active.has(id)).slice(0, Math.max(0, MODEL_PREVIEW_COUNT - on.length));

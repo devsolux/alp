@@ -124,12 +124,12 @@ describe('Connectors pasted text', () => {
   });
 
   it('counts the chunks with the language’s plural rules and number format', async () => {
-    api.ingestText.mockResolvedValue({ chunks_added: 21 });
-    const ru = makeForm();
-    await submitPastedText('', 'Body', ru, 'ru');
-    // Russian uses the singular form for 21.
-    expect(ru.setResult).toHaveBeenCalledWith(
-      translator('ru')('Added {1} chunk to the knowledge base.', { 1: 21 }),
+    api.ingestText.mockResolvedValue({ chunks_added: 0 });
+    const fr = makeForm();
+    await submitPastedText('', 'Body', fr, 'fr');
+    // French uses the singular form for 0.
+    expect(fr.setResult).toHaveBeenCalledWith(
+      translator('fr')('Added {1} chunk to the knowledge base.', { 1: 0 }),
     );
 
     api.ingestText.mockResolvedValue({ chunks_added: 12000 });

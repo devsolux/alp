@@ -18,7 +18,7 @@ export async function listConnectors(): Promise<ConnectorInfo[]> {
 
 export async function getConnector(id: string): Promise<ConnectorInfo> {
   const res = await apiFetch(`/v1/connectors/${encodeURIComponent(id)}`);
-  if (!res.ok) throw new Error(`Failed to get connector ${id}: ${res.status}`);
+  if (!res.ok) throw new Error(`Failed to load the connector: ${res.status}`);
   return res.json();
 }
 
@@ -44,7 +44,7 @@ export async function connectSource(id: string, req: ConnectRequest): Promise<Co
   if (!res.ok) {
     // Surface the backend's actionable detail (e.g. malformed Client ID /
     // Secret) instead of a bare status code so the UI can render it.
-    throw operatorError(await readApiError(res, `Failed to connect ${id}: ${res.status}`), sent);
+    throw operatorError(await readApiError(res, 'Couldn’t connect the connector'), sent);
   }
   return res.json();
 }
@@ -55,14 +55,18 @@ const OAUTH_POPUP_FEATURES = 'width=600,height=700';
  *  navigation, so it carries the API key; the URL holds a single-use `state`
  *  that the server's callback checks. */
 async function fetchOAuthConsentUrl(id: string, path: string): Promise<string> {
-  const res = await apiFetch(path, { method: 'POST' });
+  // The server shows its sign-in result page in the language ALP is in.
+  const res = await apiFetch(path, {
+    method: 'POST',
+    headers: { 'Accept-Language': document.documentElement.lang },
+  });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: res.statusText }));
-    throw new Error(err.detail || `Failed to start sign-in for ${id}: ${res.status}`);
+    throw new Error(err.detail || `Couldn’t start the sign-in: ${res.status}`);
   }
   const { auth_url: authUrl } = (await res.json()) as { auth_url?: unknown };
   if (typeof authUrl !== 'string' || !authUrl) {
-    throw new Error(`Failed to start sign-in for ${id}: no consent URL`);
+    throw new Error('The ALP server gave no sign-in address. Try again.');
   }
   return authUrl;
 }
@@ -138,7 +142,7 @@ export async function disconnectSource(
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: res.statusText }));
     throw new ConnectorApiError(
-      err.detail || `Failed to disconnect ${id}: ${res.status}`,
+      err.detail || `Couldn’t disconnect the connector: ${res.status}`,
       res.status,
     );
   }
@@ -198,7 +202,7 @@ export async function disconnectSourceUntilComplete(
 
 export async function getSyncStatus(id: string): Promise<SyncStatus> {
   const res = await apiFetch(`/v1/connectors/${encodeURIComponent(id)}/sync`);
-  if (!res.ok) throw new Error(`Failed to get sync status for ${id}: ${res.status}`);
+  if (!res.ok) throw new Error(`Failed to load the sync status: ${res.status}`);
   return res.json();
 }
 

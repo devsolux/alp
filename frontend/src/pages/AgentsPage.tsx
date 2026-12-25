@@ -1,8 +1,9 @@
 import { LocalizedText, useLocale, useTranslation } from '@/lib/i18n';
+import { ForwardArrow } from '@/components/ForwardArrow';
 import { InlineConnectForm, LocalConnectButton } from '@/components/setup/ConnectorForm';
 import { connectsWithoutCredentials } from '@/components/setup/connector-ui';
 import { useOAuthRedirectUri } from '@/components/setup/useOAuthRedirectUri';
-import { localeDirection, logicalArrowKey, relativeTime, type Locale, type Translate } from '@/lib/locale';
+import { localeDirection, localeTag, logicalArrowKey, relativeTime, type Locale, type Translate } from '@/lib/locale';
 import { useEffect, useState, useCallback, useId, useRef } from 'react';
 import type { KeyboardEvent, ReactNode } from 'react';
 import ReactMarkdown from 'react-markdown';
@@ -127,6 +128,7 @@ import {
   type GrantDraft,
 } from '@/lib/agent-plan';
 import { useLocation, useNavigate } from 'react-router';
+import { errorText } from '@/lib/error-text';
 
 // Class names are joined with template strings in this file, not cn():
 // tailwind-merge reads text-footnote and text-callout as colours and would
@@ -234,7 +236,7 @@ export function parseTokenBudget(text: string): number | null {
 
 /** A duration such as "1.5s" or "1,5 sn.", to one decimal place. */
 export function formatSeconds(seconds: number, locale: Locale): string {
-  return new Intl.NumberFormat(locale, {
+  return new Intl.NumberFormat(localeTag(locale), {
     style: 'unit',
     unit: 'second',
     unitDisplay: 'narrow',
@@ -268,7 +270,7 @@ function formatRelativeTime(ts: number | null | undefined, locale: Locale, t: Tr
 }
 
 function formatScheduleHour(hour: number, locale: Locale): string {
-  return new Date(Date.UTC(2020, 0, 1, hour)).toLocaleTimeString(locale, {
+  return new Date(Date.UTC(2020, 0, 1, hour)).toLocaleTimeString(localeTag(locale), {
     hour: 'numeric', minute: '2-digit', timeZone: 'UTC',
   });
 }
@@ -276,7 +278,7 @@ function formatScheduleHour(hour: number, locale: Locale): string {
 function formatWeekday(day: number, locale: Locale, width: 'short' | 'long'): string {
   // January 4, 2021 was a Monday. Sunday has cron value 0 or 7.
   const date = new Date(Date.UTC(2021, 0, 4 + (day || 7) - 1));
-  return date.toLocaleDateString(locale, { weekday: width, timeZone: 'UTC' });
+  return date.toLocaleDateString(localeTag(locale), { weekday: width, timeZone: 'UTC' });
 }
 
 function formatAgentSchedule(agent: ManagedAgent, locale: Locale, t: Translate): string {
@@ -403,6 +405,7 @@ export interface WizardState {
 }
 
 
+/** English sources for t(): a starting instruction for each built-in template. */
 const TEMPLATE_INSTRUCTIONS: Record<string, string> = {
   'daily-briefing': 'Every morning, give me a fun quote of the day, summarize my top important emails, list any meetings today from my calendar, and tell me the weather for [my city].',
   'daily_briefing': 'Every morning, give me a fun quote of the day, summarize my top important emails, list any meetings today from my calendar, and tell me the weather for [my city].',
@@ -464,9 +467,10 @@ export function reportFailure(title: string, err: unknown, t: Translate, fix: st
     });
     return;
   }
-  const reason = err instanceof Error ? err.message.trim() : '';
+  const raw = err instanceof Error ? err.message.trim() : '';
   // The API helpers' bare status ("Failed: 500") tells the reader nothing.
-  const informative = reason !== '' && !/^Failed: \d+$/.test(reason);
+  const informative = raw !== '' && !/^Failed: \d+$/.test(raw);
+  const reason = errorText(raw, t);
   const sentence = /[.!?…]$/.test(reason) ? reason : `${reason}.`;
   toast.error(title, { description: informative ? `${sentence} ${fix}` : fix });
 }
@@ -570,9 +574,7 @@ export async function connectAgentConnector(
       try {
         await startServerOAuth(id, resp.oauth_start);
       } catch (err) {
-        // startServerOAuth's own messages (pop-ups blocked, timed out) are
-        // translation keys; text from the server passes through t() as is.
-        throw err instanceof Error && err.message ? new Error(t(err.message)) : err;
+        throw err instanceof Error && err.message ? new Error(errorText(err, t)) : err;
       }
     }
     return true;
@@ -779,7 +781,7 @@ export function ToolsPicker({
 
   const credentialHint = (tool: ToolInfo) =>
     tool.credential_keys.length > 0
-      ? t('Needs {1}', { 1: new Intl.ListFormat(locale, { type: 'conjunction' }).format(tool.credential_keys) })
+      ? t('Needs {1}', { 1: new Intl.ListFormat(localeTag(locale), { type: 'conjunction' }).format(tool.credential_keys) })
       : t('Needs credentials');
 
   const hint = hovered
@@ -797,8 +799,8 @@ export function ToolsPicker({
             <LocalizedText
               message="{selected} of {total} selected"
               slots={{
-                selected: <span className="font-medium text-fg">{selected.length.toLocaleString(locale)}</span>,
-                total: tollableTools.length.toLocaleString(locale),
+                selected: <span className="font-medium text-fg">{selected.length.toLocaleString(localeTag(locale))}</span>,
+                total: tollableTools.length.toLocaleString(localeTag(locale)),
               }}
             />
           </span>
@@ -916,7 +918,7 @@ const WEEKDAYS = [1, 2, 3, 4, 5, 6, 7] as const;
  * inside it, so the plural form follows the number typed there.
  */
 export function hourIntervalMessage(hours: number, locale: Locale): string {
-  return new Intl.PluralRules(locale).select(hours) === 'one' ? 'Every {input} hour' : 'Every {input} hours';
+  return new Intl.PluralRules(localeTag(locale)).select(hours) === 'one' ? 'Every {input} hour' : 'Every {input} hours';
 }
 
 function LaunchWizard({
@@ -1015,7 +1017,7 @@ function LaunchWizard({
         templateId: tpl.id,
         templateData: tpl,
         name: '',
-        instruction: (tpl as any).instruction || TEMPLATE_INSTRUCTIONS[tpl.id] || '',
+        instruction: (tpl as any).instruction || (TEMPLATE_INSTRUCTIONS[tpl.id] ? t(TEMPLATE_INSTRUCTIONS[tpl.id]) : ''),
         model: preferredModel || w.model,
         scheduleType: (tpl as any).schedule_type || 'manual',
         scheduleValue: (tpl as any).schedule_value || '',
@@ -1104,9 +1106,9 @@ function LaunchWizard({
                   >
                     <span className="mb-1 flex items-center gap-2">
                       <span aria-hidden="true" className="text-lg">{(tpl as any).icon || '🤖'}</span>
-                      <span className="text-sm font-semibold text-fg">{tpl.name}</span>
+                      <span className="text-sm font-semibold text-fg">{t(tpl.name)}</span>
                     </span>
-                    <span className="mt-1 block text-xs text-fg-2">{tpl.description}</span>
+                    <span className="mt-1 block text-xs text-fg-2">{t(tpl.description)}</span>
                     {tplTools && (
                       <span className="mt-2 flex flex-wrap gap-1">
                         {tplTools.slice(0, 4).map((t) => (
@@ -1116,7 +1118,7 @@ function LaunchWizard({
                         ))}
                         {tplTools.length > 4 && (
                           <span className="rounded px-1.5 py-0.5 text-xs text-fg-3">
-                            <span aria-hidden="true">+{(tplTools.length - 4).toLocaleString(locale)}</span>
+                            <span aria-hidden="true">+{(tplTools.length - 4).toLocaleString(localeTag(locale))}</span>
                             <span className="sr-only">{t('{1} more tools', { 1: tplTools.length - 4 })}</span>
                           </span>
                         )}
@@ -1149,7 +1151,7 @@ function LaunchWizard({
                 <ChevronLeft aria-hidden="true" className="rtl:-scale-x-100" />
               </Button>
               <DialogTitle>
-                {wizard.templateData ? t('New {1}', { 1: wizard.templateData.name }) : t('New Custom Agent')}
+                {wizard.templateData ? t('New {1}', { 1: t(wizard.templateData.name) }) : t('New Custom Agent')}
               </DialogTitle>
             </div>
 
@@ -1314,6 +1316,7 @@ function LaunchWizard({
                       aria-label={t('Cron expression')}
                       value={wizard.scheduleValue}
                       onChange={(e) => setWizard((w) => ({ ...w, scheduleValue: e.target.value }))}
+                      dir="ltr"
                       placeholder="0 9 * * *"
                       className={`${FIELD_SM} mt-1.5 font-mono`}
                     />
@@ -2249,9 +2252,9 @@ function InteractTab({ agentId, agentStatus, onRunStateChange }: { agentId: stri
           ) : (
             <>
               {agent?.last_run_at
-                ? t('Last run {1}', { 1: new Date(agent.last_run_at * 1000).toLocaleString(locale) })
+                ? t('Last run {1}', { 1: new Date(agent.last_run_at * 1000).toLocaleString(localeTag(locale)) })
                 : t('Idle')}
-              {lastTrace && ` · ${lastTrace.outcome}`}
+              {lastTrace && ` · ${traceOutcomeLabel(lastTrace.outcome, t)}`}
             </>
           )}
         </div>
@@ -2396,6 +2399,30 @@ export function ConnectorIcon({ id }: { id: string }) {
   );
 }
 
+/** What an entry of the agent's activity log stands for. */
+function learningEventLabel(eventType: string, t: Translate): string {
+  switch (eventType) {
+    case 'query_start':
+      return t('Query');
+    case 'query_complete':
+      return t('Complete');
+    case 'tool_call':
+      return t('Tool Call');
+    case 'tool_result':
+      return t('Tool Result');
+    case 'query_error':
+      return t('Error');
+    default:
+      return eventType;
+  }
+}
+
+function traceOutcomeLabel(outcome: string | null | undefined, t: Translate): string {
+  if (outcome === 'success') return t('Succeeded');
+  if (outcome === 'failure') return t('Failed');
+  return outcome || t('Unknown');
+}
+
 /** What a connected connector gives this agent: what it synced, or that it
  *  is tools-only, and how many tools it adds (`undefined` while counting,
  *  `null` when the count couldn't be loaded). */
@@ -2475,7 +2502,7 @@ function AgentConnectorsTab({ agent, onAgentUpdated }: { agent: ManagedAgent; on
       setAccess(await fetchAgentAccess(agent.id));
       setAccessError('');
     } catch (err) {
-      setAccessError(err instanceof Error ? err.message : '');
+      setAccessError(errorText(err, t, ''));
     }
   }, [agent.id]);
 
@@ -2826,7 +2853,7 @@ function SetupSteps({ connectorId, steps }: { connectorId: string; steps: SetupS
               className={`text-footnote ${LINK}`}
             >
               {t((step.urlLabel || 'Open').replace(/\s*→$/, ''))}{' '}
-              <span aria-hidden="true">{'→'}</span>
+              <ForwardArrow />
               <span className="sr-only"> {t('(opens in a new window)')}</span>
             </a>
           )}
@@ -2910,7 +2937,7 @@ function SendBlueWebhookStep({
       await sendblueRegisterWebhook(apiKey, apiSecret, url);
       setWebhookStatus('done');
     } catch (err) {
-      setWebhookError(err instanceof Error ? err.message : '');
+      setWebhookError(errorText(err, t, ''));
       setWebhookStatus('error');
     }
   };
@@ -2949,6 +2976,7 @@ function SendBlueWebhookStep({
             id={urlId}
             value={webhookUrl}
             onChange={(e) => { setWebhookUrl(e.target.value); setWebhookStatus('idle'); }}
+            dir="ltr"
             placeholder="https://abc123.ngrok-free.app"
             className="flex-1"
           />
@@ -3095,7 +3123,7 @@ function SendBlueWizard({
         setStep('creds');
       }
     } catch (e) {
-      setError((e as Error).message);
+      setError(errorText(e, t));
       setStep('creds');
     }
   };
@@ -3121,7 +3149,7 @@ function SendBlueWizard({
       onDone();
     } catch (e) {
       const refusal = operatorRefusal(e);
-      setError(refusal ? <OperatorRefusalText refusal={refusal} /> : (e as Error).message);
+      setError(refusal ? <OperatorRefusalText refusal={refusal} /> : errorText(e, t));
       setStep('verified');
     }
   };
@@ -3139,7 +3167,7 @@ function SendBlueWizard({
       );
       setTestSent(true);
     } catch (e) {
-      setError((e as Error).message);
+      setError(errorText(e, t));
     }
   };
 
@@ -3217,7 +3245,7 @@ function SendBlueWizard({
         )}
         <div className="border-t border-line bg-canvas p-3.5">
           <p className="mb-2.5 text-xs leading-relaxed text-fg">
-            <span aria-hidden="true">{'→'} </span>
+            <ForwardArrow />{' '}
             <LocalizedText
               message="Text {number} from any phone to talk to your agent. Replies arrive as iMessage (blue bubbles) when possible, and as SMS otherwise."
               slots={{ number: <strong dir="ltr">{activeNumber}</strong> }}
@@ -3276,7 +3304,7 @@ function SendBlueWizard({
             className="mb-3.5"
             onClick={() => window.open('https://dashboard.sendblue.com/company-signup', '_blank')}
           >
-            {t('Open SendBlue Sign-Up')}<span aria-hidden="true">{'→'}</span>
+            {t('Open SendBlue Sign-Up')}<ForwardArrow />
           </Button>
 
           <StepHeading marker={2}>{t('Paste your API credentials')}</StepHeading>
@@ -3526,7 +3554,7 @@ function MessagingTab({ agentId }: { agentId: string }) {
             {binding && (
               <div className="border-t border-line bg-canvas px-3.5 py-2.5">
                 <div className="flex items-start gap-1.5 text-footnote text-fg-2">
-                  <span aria-hidden="true" className="shrink-0">{'→'}</span>
+                  <ForwardArrow className="shrink-0" />
                   <span>{t(ch.howToUse(cfg))}</span>
                 </div>
               </div>
@@ -3584,6 +3612,7 @@ function MessagingTab({ agentId }: { agentId: string }) {
                       <Input
                         id={fieldId}
                         type={field.type || 'text'}
+                        dir="ltr"
                         required={field.required}
                         autoComplete="off"
                         value={formValues[field.key] || ''}
@@ -3672,7 +3701,7 @@ function LearningTab({ agentId, learningEnabled }: { agentId: string; learningEn
             <li key={entry.id} className="rounded-lg border border-line bg-fill-1 p-3 text-sm">
               <div className="mb-1 flex items-center justify-between">
                 <span className="rounded bg-fill-2 px-2 py-0.5 text-xs text-fg-2">
-                  {entry.event_type}
+                  {learningEventLabel(entry.event_type, t)}
                 </span>
                 <span className="text-xs text-fg-3">
                   {formatRelativeTime(entry.created_at, locale, t)}
@@ -3747,15 +3776,6 @@ function LogsTab({ agentId }: { agentId: string }) {
     return { dot: 'bg-fg-3', badge: 'bg-fill-2 text-fg-2' };
   };
 
-  const learningEventLabel = (eventType: string) => {
-    if (eventType === 'query_start') return t('Query');
-    if (eventType === 'query_complete') return t('Complete');
-    if (eventType === 'tool_call') return t('Tool Call');
-    if (eventType === 'tool_result') return t('Tool Result');
-    if (eventType === 'query_error') return t('Error');
-    return eventType;
-  };
-
   const errorTypeTone = (errorType: string) =>
     errorType === 'fatal'
       ? 'bg-danger/10 text-danger'
@@ -3789,7 +3809,7 @@ function LogsTab({ agentId }: { agentId: string }) {
                     <div className="flex items-center gap-2">
                       <span aria-hidden="true" className={`inline-block size-2 rounded-full ${tone.dot}`} />
                       <span className={`rounded px-1.5 py-0.5 text-footnote font-medium ${tone.badge}`}>
-                        {learningEventLabel(e.event_type)}
+                        {learningEventLabel(e.event_type, t)}
                       </span>
                     </div>
                     <span className="text-xs text-fg-3">
@@ -3822,7 +3842,7 @@ function LogsTab({ agentId }: { agentId: string }) {
                       aria-hidden="true"
                       className={`inline-block size-2 rounded-full ${trace.outcome === 'success' ? 'bg-positive' : 'bg-danger'}`}
                     />
-                    <span className="text-fg">{trace.outcome}</span>
+                    <span className="text-fg">{traceOutcomeLabel(trace.outcome, t)}</span>
                     <span className="rounded bg-canvas px-1.5 py-0.5 text-footnote font-medium text-fg-2">{t('Trace')}</span>
                     {errorDetail && (
                       <span className={`rounded px-1.5 py-0.5 text-footnote font-medium ${errorTypeTone(errorDetail.error_type)}`}>
@@ -4185,7 +4205,7 @@ export function AgentsPage() {
       await runManagedAgent(id);
     } catch (err: any) {
       toast.error(t('Couldn’t start the agent'), {
-        description: err.message || t('Check that the ALP server is running, then try again.'),
+        description: errorText(err, t, t('Check that the ALP server is running, then try again.')),
       });
       await refresh();
       return;
@@ -4219,7 +4239,7 @@ export function AgentsPage() {
       setDetailTab('overview');
     } catch (err: any) {
       toast.error(t('Couldn’t recover the agent'), {
-        description: err.message || t('Check that the ALP server is running, then try again.'),
+        description: errorText(err, t, t('Check that the ALP server is running, then try again.')),
       });
     }
     await refresh();
@@ -4390,8 +4410,8 @@ export function AgentsPage() {
               const energyKj = energyWh * 3.6;
               const oneDecimal = { minimumFractionDigits: 1, maximumFractionDigits: 1 };
               const fmtFlops = flops >= 1e15
-                ? t('{1} PFLOPs', { 1: (flops / 1e15).toLocaleString(locale, oneDecimal) })
-                : t('{1} TFLOPs', { 1: (flops / 1e12).toLocaleString(locale, oneDecimal) });
+                ? t('{1} PFLOPs', { 1: (flops / 1e15).toLocaleString(localeTag(locale), oneDecimal) })
+                : t('{1} TFLOPs', { 1: (flops / 1e12).toLocaleString(localeTag(locale), oneDecimal) });
               const hasUsage = inTok + outTok > 0;
               const sectionTitle = 'mb-2 text-footnote font-semibold tracking-wide text-fg-3 uppercase';
               const figure = 'text-xl font-bold leading-none';
@@ -4404,7 +4424,7 @@ export function AgentsPage() {
                       <h3 className={sectionTitle}>{t('Agent Statistics')}</h3>
                       <div className="flex gap-5">
                         <div>
-                          <p className={`${figure} text-fg`}>{(selectedAgent.total_runs ?? 0).toLocaleString(locale)}</p>
+                          <p className={`${figure} text-fg`}>{(selectedAgent.total_runs ?? 0).toLocaleString(localeTag(locale))}</p>
                           <p className={caption}>{t('Total Queries')}</p>
                         </div>
                         <div>
@@ -4430,7 +4450,7 @@ export function AgentsPage() {
                           <div>
                             <p className={`${figure} text-positive`}>
                               {t('{1} kJ', {
-                                1: energyKj.toLocaleString(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
+                                1: energyKj.toLocaleString(localeTag(locale), { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
                               })}
                             </p>
                             <p className={caption}>{t('Energy')}</p>

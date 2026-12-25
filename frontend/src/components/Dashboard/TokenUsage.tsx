@@ -1,12 +1,12 @@
 import { useLocale, useTranslation } from '@/lib/i18n';
-import type { Locale } from '@/lib/locale';
+import { localeTag, type Locale } from '@/lib/locale';
 import { Cloud, Hash } from 'lucide-react';
 import { formatTokenCount } from '@/lib/format';
 import { useAppStore } from '@/lib/store';
 
 /** Energy in kilojoules with three significant digits, in the interface language. */
 export function formatKilojoules(joules: number, locale: Locale): string {
-  return new Intl.NumberFormat(locale, { maximumSignificantDigits: 3 }).format(Math.max(joules, 0) / 1000);
+  return new Intl.NumberFormat(localeTag(locale), { maximumSignificantDigits: 3 }).format(Math.max(joules, 0) / 1000);
 }
 
 function PanelHeading() {
@@ -47,7 +47,7 @@ export function TokenUsage() {
     );
   }
 
-  const exact = new Intl.NumberFormat(locale);
+  const exact = new Intl.NumberFormat(localeTag(locale));
   const tokens = (count: number) => ({
     value: formatTokenCount(count, locale),
     title: t('{1} tokens', { 1: count }),

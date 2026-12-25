@@ -76,9 +76,9 @@ describe('Connectors localization', () => {
   });
 
   // connectorFieldLabel gets the untranslated placeholders: the one-word
-  // German and Dutch translations ("Client-ID", "Clientgeheim") read as
+  // German and Spanish translations ("Client-ID", "ID de cliente") read as
   // sample values and would label the fields "Email address" and "Password".
-  it.each(['de', 'nl'] as const)('labels the OAuth client fields in %s', (locale) => {
+  it.each(['de', 'es'] as const)('labels the OAuth client fields in %s', (locale) => {
     const t = translator(locale);
     const html = renderIn(
       locale,
@@ -158,7 +158,7 @@ describe('Connectors localization', () => {
 
   it('keeps a space before the arrow of a setup link', () => {
     const html = renderIn('en', <SendBlueSection agentId="agent" onDone={() => {}} onRemove={() => {}} />);
-    expect(html).toContain('1. Sign up at sendblue.co <span aria-hidden="true">→</span>');
+    expect(html).toContain('1. Sign up at sendblue.co <span aria-hidden="true" class="inline-block rtl:-scale-x-100">→</span>');
   });
 
   it('names the active SendBlue number and its Disconnect button', () => {
@@ -292,7 +292,7 @@ describe('catalog setup steps', () => {
     expect(layouts).toContain('[15/01/2024, 10:30:00] Alice: Hi');
     expect(layouts).toContain('15.01.24, 10:30 - Alice: Hi');
     expect(layouts).not.toContain('not indexed yet');
-    for (const locale of ['tr', 'de', 'fr', 'it', 'nl', 'ru', 'ar'] as const) {
+    for (const locale of ['de', 'tr', 'es', 'fr', 'ar'] as const) {
       const translated = translator(locale)(layouts);
       expect(translated).not.toBe(layouts);
       expect(translated).toContain('[15/01/2024, 10:30:00] Alice: Hi');

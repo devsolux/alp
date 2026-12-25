@@ -57,6 +57,7 @@ import { AppIcon } from '@/components/AppIcon';
 import { openAboutLink } from '@/components/AboutHero';
 import { SetupLanguageSelect } from '@/components/LanguageSelect';
 import { ModelPicker } from '@/components/ModelPicker';
+import { errorText } from '@/lib/error-text';
 
 export type InferenceSetupStep = 'choose' | 'ollama' | 'custom' | 'cloud';
 export type InferenceSetupAction = 'choose_ollama' | 'choose_custom' | 'choose_cloud' | 'back';
@@ -233,8 +234,6 @@ export function ollamaDownloadNote(
 export function modelAfterListing(current: string, models: readonly string[]): string {
   return models.includes(current) ? current : (models[0] ?? current);
 }
-
-const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
 /** The primary button on each setup step. */
 const PRIMARY_BUTTON_CLASS =
@@ -664,7 +663,7 @@ export function CustomEndpointSetup({
       }
       setResult(outcome);
     } catch (err) {
-      setProblem(errorText(err));
+      setProblem(errorText(err, t));
     } finally {
       setChecking(false);
     }
@@ -908,7 +907,7 @@ export function CloudProviderSetup({
       }
       setResult(outcome);
     } catch (err) {
-      setProblem(errorText(err));
+      setProblem(errorText(err, t));
     } finally {
       setChecking(false);
     }
@@ -1078,6 +1077,7 @@ export function InferenceSourceSetup({
   onStarted: (kind: InferenceSource['kind']) => void;
   initialStep?: InferenceSetupStep;
 }) {
+  const t = useTranslation();
   const [step, dispatch] = useReducer(inferenceSetupReducer, initialStep);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -1100,7 +1100,7 @@ export function InferenceSourceSetup({
       await persistAndStartInferenceSource(source);
       onStarted(source.kind);
     } catch (err) {
-      setError(errorText(err));
+      setError(errorText(err, t));
       setBusy(false);
     }
   };

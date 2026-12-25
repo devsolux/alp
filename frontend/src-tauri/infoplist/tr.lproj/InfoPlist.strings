@@ -1,0 +1,2 @@
+/* Shown when macOS asks for the microphone. */
+"NSMicrophoneUsageDescription" = "ALP yalnızca sen bir mesaj dikte ederken dinler ve onu Ayarlar’da seçtiğin konuşma motoruyla metne dönüştürür.";

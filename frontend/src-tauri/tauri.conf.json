@@ -48,6 +48,14 @@
       "entitlements": "Entitlements.plist",
       "minimumSystemVersion": "10.15",
       "frameworks": [],
+      "files": {
+        "Resources/en.lproj/InfoPlist.strings": "infoplist/en.lproj/InfoPlist.strings",
+        "Resources/de.lproj/InfoPlist.strings": "infoplist/de.lproj/InfoPlist.strings",
+        "Resources/tr.lproj/InfoPlist.strings": "infoplist/tr.lproj/InfoPlist.strings",
+        "Resources/es.lproj/InfoPlist.strings": "infoplist/es.lproj/InfoPlist.strings",
+        "Resources/fr.lproj/InfoPlist.strings": "infoplist/fr.lproj/InfoPlist.strings",
+        "Resources/ar.lproj/InfoPlist.strings": "infoplist/ar.lproj/InfoPlist.strings"
+      },
       "providerShortName": null,
       "signingIdentity": "-"
     },

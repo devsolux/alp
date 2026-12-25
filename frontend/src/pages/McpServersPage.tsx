@@ -45,7 +45,7 @@ import {
   type McpUpdateFlow,
   type UpdateTarget,
 } from '@/components/mcp/mcp-updates';
-import type { Translate } from '@/lib/locale';
+import type { Locale, Translate } from '@/lib/locale';
 import { useOperatorAccess, type OperatorAccess } from '@/lib/operator-access';
 import { OperatorChangesNotice } from '@/components/operator/OperatorNotice';
 
@@ -58,7 +58,7 @@ export type McpTestOutcome = { report: McpTestReport } | { error: string };
 /** "2 agents lose its tools: Scout and Writer. You can’t undo this." Only
  *  agents that get the server's tools lose them; one that turned the server
  *  off doesn't. */
-export function removeServerDescription(server: McpServer, locale: string, t: Translate): string {
+export function removeServerDescription(server: McpServer, locale: Locale, t: Translate): string {
   const agents = (server.agents ?? []).filter((agent) => agent.active);
   const affected = agents.length
     ? t.plural(agents.length, '{1} agent loses its tools: {2}.', '{1} agents lose its tools: {2}.')

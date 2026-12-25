@@ -22,6 +22,8 @@ import {
   previewSentence,
   voiceLabel,
 } from './settings-labels';
+import { localeTag } from '@/lib/locale';
+import { errorText } from '@/lib/error-text';
 
 export type SpeechLoad =
   | { kind: 'loading' }
@@ -142,7 +144,7 @@ export function SpeechInputRows({
     return (
       <SettingRow
         label={t('Speech engine')}
-        description={load.kind === 'error' ? load.message : t('Checking speech engines…')}
+        description={load.kind === 'error' ? errorText(load.message, t) : t('Checking speech engines…')}
       >
         <span />
       </SettingRow>
@@ -269,7 +271,7 @@ export function SpokenReplyRows({
     return (
       <SettingRow
         label={t('Voice engine')}
-        description={load.kind === 'error' ? load.message : t('Checking voice engines…')}
+        description={load.kind === 'error' ? errorText(load.message, t) : t('Checking voice engines…')}
       >
         <span />
       </SettingRow>
@@ -292,7 +294,7 @@ export function SpokenReplyRows({
         ? { tone: 'positive' as const, text: t('Ready') }
         : { tone: 'danger' as const, text: t('Unavailable') };
   const voiceDescription = voices.kind === 'error'
-    ? voices.message
+    ? errorText(voices.message, t)
     : voices.kind === 'loading'
       ? t('Loading voices…')
       : selected?.missing === 'key'
@@ -374,7 +376,7 @@ export function SpokenReplyRows({
           max={2}
           step={0.05}
           value={values['speech.voice_speed']}
-          format={(value) => `${new Intl.NumberFormat(locale, { maximumFractionDigits: 2 }).format(value)}×`}
+          format={(value) => `${new Intl.NumberFormat(localeTag(locale), { maximumFractionDigits: 2 }).format(value)}×`}
           onChange={(value) => void save({ 'speech.voice_speed': Number(value) }, { debounce: true })}
         />
       </SettingRow>

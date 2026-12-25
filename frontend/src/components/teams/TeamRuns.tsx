@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Loader2, RefreshCw, Square } from 'lucide-react';
 import { useLocale, useTranslation } from '@/lib/i18n';
 import { cancelTeamRun, fetchTeamRun, fetchTeamRuns, type TeamRun, type TeamRunDetail } from '@/lib/api';
-import { relativeTime } from '@/lib/locale';
+import { localeTag, relativeTime } from '@/lib/locale';
 import { formatTokens } from '@/lib/format';
 import { excerpt, pollTeamRun, storedDelegationTree } from '@/lib/team-run';
 import { actorText, teamErrorMessage, triggerLabel } from '@/lib/teams';
@@ -26,7 +26,7 @@ export function RunRow({ run, onOpen }: { run: TeamRun; onOpen: (run: TeamRun) =
         <span className="flex flex-wrap items-center gap-2">
           <RunStatusPill status={run.status} />
           <span className="text-footnote text-fg-2">{t(triggerLabel(run.trigger))}</span>
-          <time dateTime={started.toISOString()} title={started.toLocaleString(locale)} className="ms-auto text-footnote text-fg-3">
+          <time dateTime={started.toISOString()} title={started.toLocaleString(localeTag(locale))} className="ms-auto text-footnote text-fg-3">
             {relativeTime(started.getTime(), locale)}
           </time>
         </span>
@@ -110,7 +110,7 @@ export function RunDetailView({ detail, names }: { detail: TeamRunDetail; names:
   const t = useTranslation();
   const locale = useLocale();
   const { run, budget } = detail;
-  const number = (value: number) => new Intl.NumberFormat(locale).format(value);
+  const number = (value: number) => new Intl.NumberFormat(localeTag(locale)).format(value);
   const started = new Date(run.started_at * 1000);
   return (
     <div className="space-y-4 text-sm">
@@ -118,7 +118,7 @@ export function RunDetailView({ detail, names }: { detail: TeamRunDetail; names:
         <RunStatusPill status={run.status} />
         <span className="text-footnote text-fg-2">{t(triggerLabel(run.trigger))}</span>
         <span className="text-footnote text-fg-3">{actorText(run.actor, t)}</span>
-        <time dateTime={started.toISOString()} className="ms-auto text-footnote text-fg-3">{started.toLocaleString(locale)}</time>
+        <time dateTime={started.toISOString()} className="ms-auto text-footnote text-fg-3">{started.toLocaleString(localeTag(locale))}</time>
       </div>
       <section>
         <h3 className="text-xs font-semibold text-fg-2">{t('Task')}</h3>

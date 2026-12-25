@@ -1,5 +1,5 @@
 import { useLocale, useTranslation } from '@/lib/i18n';
-import type { Locale } from '@/lib/locale';
+import { joinDetails, localeTag, type Locale } from '@/lib/locale';
 import { useId, useState, type ReactNode } from 'react';
 import { ChevronDown } from 'lucide-react';
 import type { TokenUsage, MessageTelemetry } from '../../types';
@@ -13,11 +13,20 @@ interface Props {
   actions?: ReactNode;
 }
 
+/** The router's tiers (`alp.learning.routing.complexity`). */
+const COMPLEXITY_LABELS: Readonly<Record<string, string>> = {
+  trivial: 'Trivial',
+  simple: 'Simple',
+  moderate: 'Moderate',
+  complex: 'Complex',
+  very_complex: 'Very complex',
+};
+
 /** A duration in the reader's language: milliseconds below a second, then seconds. */
 export function formatDuration(ms: number, locale: Locale): string {
   return Math.round(ms) < 1000
-    ? new Intl.NumberFormat(locale, { style: 'unit', unit: 'millisecond', unitDisplay: 'narrow', maximumFractionDigits: 0 }).format(ms)
-    : new Intl.NumberFormat(locale, {
+    ? new Intl.NumberFormat(localeTag(locale), { style: 'unit', unit: 'millisecond', unitDisplay: 'narrow', maximumFractionDigits: 0 }).format(ms)
+    : new Intl.NumberFormat(localeTag(locale), {
         style: 'unit',
         unit: 'second',
         unitDisplay: 'narrow',
@@ -32,6 +41,8 @@ export function XRayFooter({ usage, telemetry, isResearch = false, actions }: Pr
   const [expanded, setExpanded] = useState(false);
   const detailsId = useId();
   const formatMs = (ms: number) => formatDuration(ms, locale);
+  const complexity = telemetry?.complexity_tier
+    && (COMPLEXITY_LABELS[telemetry.complexity_tier] ? t(COMPLEXITY_LABELS[telemetry.complexity_tier]) : telemetry.complexity_tier);
   const tokens = (count: number) => t.plural(count, '{1} token', '{1} tokens');
 
   // Build collapsed summary parts. For Deep Research responses we hide the
@@ -44,7 +55,7 @@ export function XRayFooter({ usage, telemetry, isResearch = false, actions }: Pr
     if (telemetry?.engine) parts.push(telemetry.engine);
     if (telemetry?.model_id) parts.push(telemetry.model_id);
   }
-  if (telemetry?.complexity_tier) parts.push(telemetry.complexity_tier);
+  if (complexity) parts.push(complexity);
   if (telemetry?.total_ms) parts.push(formatMs(telemetry.total_ms));
   if (usage && (usage.prompt_tokens || usage.completion_tokens)) {
     parts.push(tokens(usage.prompt_tokens + usage.completion_tokens));
@@ -54,7 +65,7 @@ export function XRayFooter({ usage, telemetry, isResearch = false, actions }: Pr
   if (!hasTrace && !actions) return null;
 
   // Fallback: just show total tokens if no telemetry
-  const summary = parts.length > 0 ? parts.join(' · ') : usage?.total_tokens ? tokens(usage.total_tokens) : '';
+  const summary = parts.length > 0 ? joinDetails(parts, locale) : usage?.total_tokens ? tokens(usage.total_tokens) : '';
 
   // Build expanded rows
   const rows: Array<{ label: string; value: string; color?: string }> = [];
@@ -82,16 +93,16 @@ export function XRayFooter({ usage, telemetry, isResearch = false, actions }: Pr
     }
     rows.push({ label: t('Tokens'), value: tokenParts.join(' \u00B7 ') });
   }
-  if (telemetry?.complexity_tier) {
+  if (telemetry && complexity) {
     rows.push({
       label: t('Complexity'),
       value: telemetry.complexity_score == null
-        ? telemetry.complexity_tier
-        : `${telemetry.complexity_tier} (${new Intl.NumberFormat(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(telemetry.complexity_score)})`,
+        ? complexity
+        : `${complexity} (${new Intl.NumberFormat(localeTag(locale), { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(telemetry.complexity_score)})`,
     });
   }
   if (telemetry?.suggested_max_tokens) {
-    rows.push({ label: t('Token budget'), value: new Intl.NumberFormat(locale).format(telemetry.suggested_max_tokens) });
+    rows.push({ label: t('Token budget'), value: new Intl.NumberFormat(localeTag(locale)).format(telemetry.suggested_max_tokens) });
   }
   if (telemetry?.tokens_per_sec) {
     rows.push({ label: t('Speed'), value: t('{1} tok/s', { 1: Math.round(telemetry.tokens_per_sec) }) });
@@ -138,7 +149,7 @@ export function XRayFooter({ usage, telemetry, isResearch = false, actions }: Pr
             <div key={row.label} className="contents">
               <dt className="text-fg-3">{row.label}</dt>
               <dd className="text-fg-2" style={row.color ? { color: row.color } : undefined}>
-                {row.value}
+                <bdi>{row.value}</bdi>
               </dd>
             </div>
           ))}
