@@ -109,6 +109,13 @@ More about both is in [`docs/development/workflow.md`](docs/development/workflow
   code from the repository. A secret reaches only the step that uses it.
 - The scripts of a release are in `scripts/release/`, their tests in `tests/release/`. Change both
   together.
+- A tag is never moved, and a published release never changes.
+
+## Installation and updates
+
+- Only SoluxHub installs and updates this app. It gets versions and downloads from DevSolux Studio, and the files are in this repository's GitHub releases.
+- The app has no update logic of its own. Add none: no updater, no check for new versions, no update key, no `latest.json`.
+- SoluxHub accepts a file only with its exact name, its Sigstore bundle from this repository's release workflow, the app ID and the version of the tag. Never change these without a new contract.
 
 ## Git and GitHub
 
@@ -121,9 +128,6 @@ More about both is in [`docs/development/workflow.md`](docs/development/workflow
 - New repository: `make github-bootstrap` (public; `GITHUB_VISIBILITY=private` for private).
   It refuses when `devsolux/alp` already exists on GitHub; `make github-public` publishes an
   existing repository only when it holds nothing but this checkout's history.
-- The desktop app has no updater, and none comes back. SoluxHub installs and updates it on macOS,
-  Linux and Windows from the GitHub release of a `vX.Y.Z` tag. The app contains no code that talks
-  to SoluxHub. A tag is never moved, and a published release never changes.
 - Agents commit, push or tag only when the user asks. See
   [`docs/development/workflow.md`](docs/development/workflow.md).
 

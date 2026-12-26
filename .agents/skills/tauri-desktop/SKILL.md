@@ -25,7 +25,7 @@ crossing, and never ship a package you have not tested.
 | Plugins | notification, shell (sidecar `binaries/ollama`, fetched by `scripts/download-ollama.sh`), global-shortcut, autostart, single-instance, process, dialog |
 | Secrets | Cloud API keys in the OS credential store through `keyring` (`keyring = "4"`: the native store of each platform, Secret Service over zbus on Linux) |
 | CSP | `app.security.csp` in `tauri.conf.json` |
-| Updates | None in the app. SoluxHub installs and updates it on macOS, Linux and Windows from the release of a `vX.Y.Z` tag |
+| Updates | None in the app. SoluxHub installs and updates it on macOS, Linux and Windows. It gets versions and downloads from DevSolux Studio; the files are in the GitHub release of a `vX.Y.Z` tag |
 | Bundle | `app`, `appimage` and `nsis`, nothing else. macOS minimum 10.15, one entitlement: the microphone, for dictation. The Windows installer needs no administrator rights and writes the registry key for SoluxHub (`windows/hooks.nsh`) |
 | Release | `.github/workflows/release.yml` with the scripts in `scripts/release/`: a pushed `vX.Y.Z` tag publishes, a manual start is a dry run. `docs/development/release.md` describes the jobs, the files and the signatures |
 

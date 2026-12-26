@@ -42,8 +42,9 @@ def _update_git_checkout(repo_root: Path) -> int:
         click.echo("Could not determine whether the checkout is shallow.", err=True)
         return 1
 
-    # Fetching tags alone cannot make tags beyond a shallow boundary reachable.
-    fetch = ["git", "fetch", "--tags"]
+    # Fetching tags alone cannot make tags beyond a shallow boundary reachable. The
+    # tags on GitHub win: without --force Git stops at one that differs from ours.
+    fetch = ["git", "fetch", "--tags", "--force"]
     if shallow.stdout.strip() == "true":
         fetch.append("--unshallow")
         click.echo("Restoring Git history for release version detection...")

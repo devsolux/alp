@@ -2,7 +2,19 @@
 
 A pushed tag `vX.Y.Z` publishes a release: the desktop app for six targets, signed and complete,
 then the documentation. `.github/workflows/release.yml` does it. Either everything is published in
-one step or nothing is. SoluxHub installs and updates the desktop app from these releases.
+one step or nothing is.
+
+Only SoluxHub installs and updates the desktop app; the app has no update logic of its own:
+
+1. GitHub stores the files of a release. Nobody else does.
+2. DevSolux Studio reads the list of releases, tells SoluxHub which version exists and redirects a
+   download to the file on GitHub.
+3. SoluxHub downloads the package, checks its Sigstore bundle, asks the person and installs or
+   updates the app. The bundle is the proof. Studio only delivers, so a wrong link there can never
+   install a foreign app.
+
+People can also download the files by hand. SoluxHub is not available to everyone yet, so texts for
+them name the download first and do not say that they can get SoluxHub.
 
 GitHub checks only what is new in a release. Everything else is checked here, once, before the
 tag exists.
@@ -65,6 +77,30 @@ gh run rerun <run-id> --failed --repo devsolux/alp
 
 If the code has to change, use the next higher version. A tag is never moved or used again, and a
 published release never changes.
+
+### The first release, 1.0.0
+
+ALP starts again at 1.0.0: the releases and tags from before are deleted from GitHub. These points
+apply only to this release:
+
+- **The changelog section exists already.** In step 2, only add the date of the release to
+  `## [1.0.0]`. `make set-version` is not needed.
+- **`v1.0.0` may be set again, once and only before it is published.** If the run fails before the
+  release is published and the code has to change, delete the tag and create it again, after the
+  owner agrees. As soon as release 1.0.0 is published, every rule on this page applies without
+  exception.
+- **Nobody with an older copy is offered this release.** SoluxHub never replaces an app on a Mac with
+  the same or a lower version, and on Linux and Windows it does not know the old copy. People remove
+  the old app once and install 1.0.0. The changelog section tells them how.
+- **Their data stays.** The server keeps it in `~/.alp`, the window in the folder
+  `com.devsolux.alp` that the system gives the app, and API keys are in the system keychain. The
+  Trash, the package managers and the old uninstallers leave all of it. Only the uninstaller on
+  Windows can delete `com.devsolux.alp`, with a checkbox that is off by default.
+- **Files from before keep a valid signature.** Sigstore's public log cannot be deleted, and some of
+  those files were signed in a run for a tag `v1.0.0`. The workflow was `desktop.yml`, so the check
+  in the release notes, which names `release.yml`, refuses them.
+- **An installed command line tool has the old tag.** `alp self-update` replaces it. The version from
+  before could not, so its first update needs the command in the changelog section.
 
 ### Try it without a release
 
@@ -205,8 +241,7 @@ Decisions that must not change, because SoluxHub finds and checks the app by the
   because every signature names them
 - the major version 3 of cosign. Use version 4 only after SoluxHub has accepted a package signed
   with it
-- the tag form `vX.Y.Z`. The releases `desktop-v1.0.0`, `desktop-latest` and `desktop-edge` belong
-  to a series that has ended
+- the tag form `vX.Y.Z`
 
 The AppImage is built on Ubuntu 24.04 and contains every library except glibc and the graphics
 driver, so it needs **glibc 2.39 or newer**: Ubuntu 24.04, Debian 13, Fedora 40, RHEL 10 and

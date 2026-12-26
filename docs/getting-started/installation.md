@@ -81,10 +81,9 @@ The desktop app runs the ALP chat UI in a native window and can start the local 
 
 ### Setup
 
-SoluxHub installs the app and its updates on macOS, Linux and Windows. You can also download the
-`.dmg`, `.exe` or `.AppImage` for your system from the
+Download the `.dmg`, `.exe` or `.AppImage` for your system from the
 [latest release](https://github.com/devsolux/alp/releases/latest). [Downloads](../downloads.md)
-says which file belongs to which system and how to verify it.
+says which file belongs to which system, how to verify it and how to update the app.
 
 Open the app and follow [first-run setup](../user-guide/app.md#first-run-setup-in-the-desktop-app)
 to choose local Ollama, an OpenAI-compatible server, or a cloud provider.

@@ -88,7 +88,7 @@ starter model, in about three minutes on broadband.
 |---|---|
 | macOS, Linux, WSL2 | `curl -fsSL https://devsolux.github.io/alp/install.sh \| bash` |
 | Windows | `irm https://devsolux.github.io/alp/install.ps1 \| iex` |
-| Desktop app | SoluxHub installs and updates it. Or download the `.dmg`, `.exe` or `.AppImage` from the [latest release](https://github.com/devsolux/alp/releases/latest) |
+| Desktop app | Download the `.dmg`, `.exe` or `.AppImage` from the [latest release](https://github.com/devsolux/alp/releases/latest). [Downloads](https://devsolux.github.io/alp/downloads/) says which file is yours |
 
 `alp` starts a chat. The Rust extension and larger models keep downloading in the background;
 `alp doctor` shows their progress. Platform notes and a manual install are in the
@@ -260,9 +260,11 @@ public only when it holds nothing but this checkout's history.
 ### Releases
 
 A pushed tag `vX.Y.Z` publishes the desktop app for macOS, Linux and Windows, and then the
-documentation with `install.sh`. SoluxHub installs the app and its updates from that release; the
-app itself has no updater. A manual start of the release workflow is a dry run that publishes
-nothing. A tag is never moved, and a published release never changes.
+documentation with `install.sh`. The files can be downloaded by hand. SoluxHub also installs and
+updates the app: it gets the versions and downloads from DevSolux Studio, which redirects to the
+files on GitHub. SoluxHub is not available to everyone yet. The app itself has no updater. A manual
+start of the release workflow is a dry run that publishes nothing. A tag is never moved, and a
+published release never changes.
 
 [Releases](docs/development/release.md) describes each step, the signatures and the files.
 

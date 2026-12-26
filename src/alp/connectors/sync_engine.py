@@ -42,7 +42,7 @@ CREATE TABLE IF NOT EXISTS sync_state (
 );
 """
 
-# An interrupted run saved by ALP 1.0.0 has no start time. Dropping its cursor
+# An interrupted run saved before step 2 has no start time. Dropping its cursor
 # makes the next run read everything since ``last_sync`` again; the pipeline
 # skips what is already indexed. Only Dropbox and Outlook keep a cursor after a
 # completed run: it means "changes since" and misses nothing.
@@ -58,8 +58,8 @@ _READ_EVERY_WHATSAPP_EXPORT = (
 )
 
 # Schema history, oldest first. Append new steps; never edit released ones
-# (see alp.core.sqlite_migrations). ALP 1.0.0 created the table without a
-# version, so step 1 also runs on files that already have it.
+# (see alp.core.sqlite_migrations). The table is older than its version, so
+# step 1 also runs on files that already have it.
 MIGRATIONS = (
     Migration(1, "sync_state table", execute_all(_CREATE_STATE_TABLE)),
     Migration(

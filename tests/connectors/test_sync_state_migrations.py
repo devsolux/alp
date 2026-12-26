@@ -32,8 +32,8 @@ _TABLES = {
     ],
 }
 
-# The table as ALP 1.0.0 created it, without a schema version.
-_RELEASED_1_0_0 = """
+# The table as it was before it had a schema version.
+_WITHOUT_VERSION = """
 CREATE TABLE IF NOT EXISTS sync_state (
     connector_id  TEXT PRIMARY KEY,
     items_synced  INTEGER NOT NULL DEFAULT 0,
@@ -60,12 +60,12 @@ def _open(db: Path) -> SyncEngine:
 
 
 def _database_at(db: Path, version: int) -> None:
-    """Write *db* as a release at *version* left it (0: ALP 1.0.0)."""
+    """Write *db* as a release at *version* left it (0: no version yet)."""
     with closing(sqlite3.connect(db)) as conn:
         if version:
             migrate(conn, MIGRATIONS[:version], store="sync_state")
         else:
-            conn.execute(_RELEASED_1_0_0)
+            conn.execute(_WITHOUT_VERSION)
         conn.executemany(
             "INSERT INTO sync_state (connector_id, items_synced, cursor, last_sync,"
             " error) VALUES (?, ?, ?, ?, ?)",

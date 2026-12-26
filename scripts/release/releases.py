@@ -5,9 +5,9 @@
         x86_64), separated by a space; nothing if there is none
 
 ``GITHUB_REPOSITORY`` names the repository, and gh needs ``GH_TOKEN``. A release counts
-when it is published and not a pre-release. Older releases carry other tags
-(``desktop-v1.0.0``) and other file names, and both still count: a new version must be
-higher than all of them, and its Mac app must not be signed more weakly.
+when it is published and not a pre-release, also with a prefix before its version tag or
+with other file names: a new version must be higher than all of them, and its Mac app
+must not be signed more weakly. Without any release there is nothing to compare.
 """
 
 from __future__ import annotations

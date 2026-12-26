@@ -40,7 +40,6 @@ def test_the_notes_explain_the_files_the_update_and_the_check():
     text = notes.notes("1.2.3", "ad-hoc", "none", "devsolux/alp")
     for name in files.names("1.2.3"):
         assert name in text or name.endswith(".app.tar.gz")
-    assert "SoluxHub installs ALP and its updates on macOS, Linux and Windows" in text
     assert "uninstall ALP first" in text
     assert "glibc 2.39" in text
     assert (
@@ -50,6 +49,17 @@ def test_the_notes_explain_the_files_the_update_and_the_check():
     assert (
         "--certificate-oidc-issuer https://token.actions.githubusercontent.com" in text
     )
+
+
+def test_the_download_comes_before_soluxhub_which_people_cannot_get_yet():
+    text = notes.notes("1.2.3", "notarized", "azure", "devsolux/alp")
+    update = text.split("## Install and update")[1].split("\n## ")[0]
+    update = " ".join(update.split())
+    assert update.index("Download the file") < update.index("SoluxHub")
+    assert "SoluxHub also installs and updates ALP" in update
+    assert "not available to everyone yet" in update
+    # Its repository is private, so a link would lead nowhere.
+    assert "devsolux/soluxhub" not in text.lower()
 
 
 def test_a_dry_run_shows_the_unreleased_changes():

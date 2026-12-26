@@ -17,12 +17,12 @@ After installing it, open the app and follow
 
 ### Install and update
 
-**SoluxHub** installs ALP on macOS, Linux and Windows and keeps it up to date. It offers stable
-releases only and checks the Sigstore bundle of each one before it installs it.
-
-Without SoluxHub, download the file for your system from the
+Download the file for your system from the
 [latest release](https://github.com/devsolux/alp/releases/latest). To update, download the new
 version and install it over the old one. The app itself does not look for updates.
+
+**SoluxHub** also installs ALP on macOS, Linux and Windows and keeps it up to date. It checks the
+Sigstore bundle of a release before it installs it. SoluxHub is not available to everyone yet.
 
 | System | File |
 |----------|-------|
@@ -36,7 +36,7 @@ version and install it over the old one. The app itself does not look for update
 - **macOS:** the app opens on macOS 10.15 and newer. The Ollama inside it needs macOS 14; on an
   older system choose another model source. The `.app.tar.gz` files are for SoluxHub.
 - **Windows:** the installer needs no administrator rights and installs for your user account. If
-  you installed version 1.0.0 with the `.msi` file or for all users, uninstall it first.
+  you installed ALP with an `.msi` file or for all users, uninstall it first.
 - **Linux:** the AppImage needs **glibc 2.39 or newer**: Ubuntu 24.04, Debian 13, Fedora 40,
   RHEL 10 and everything after them. It contains its other libraries and needs no `libfuse2`.
   Make it executable, then start it:
@@ -44,6 +44,9 @@ version and install it over the old one. The app itself does not look for update
     ```bash
     chmod +x ALP-*-linux-*.AppImage
     ```
+
+If you installed ALP before release 1.0.0, remove that app once before you install this one. The
+[changelog](https://github.com/devsolux/alp/blob/main/CHANGELOG.md) says how for each system.
 
 Your settings, chats and models stay. The server the app starts runs from
 [an ALP checkout](user-guide/app.md#which-alp-checkout-the-desktop-app-runs) on your computer. To

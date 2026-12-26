@@ -48,12 +48,14 @@ def notes(version: str, macos: str, windows: str, repository: str) -> str:
 The `.app.tar.gz` files are for SoluxHub. The Linux files need glibc 2.39 or newer.""",
         """## Install and update
 
-SoluxHub installs ALP and its updates on macOS, Linux and Windows. Without SoluxHub, download the
-new version here and install it over the old one. ALP itself does not look for updates. Your
-settings and data stay where they are.
+Download the file for your system and install it. To update, install the new version over the old
+one. ALP itself does not look for updates. Your settings and data stay where they are.
 
-On Windows, uninstall ALP first if you installed version 1.0.0 with the `.msi` file or for all
-users. This installer needs no administrator rights, so it cannot remove that version.""",
+SoluxHub also installs and updates ALP on macOS, Linux and Windows. It is not available to
+everyone yet.
+
+On Windows, uninstall ALP first if you installed it with an `.msi` file or for all users. This
+installer needs no administrator rights, so it cannot remove that copy.""",
         f"""## Signatures
 
 - **macOS:** {MACOS[macos]}.

@@ -232,7 +232,7 @@ source = "vcs"
 tag_regex = '^v(?P<version>[0-9]+\.[0-9]+\.[0-9]+)$'
 git_describe_command = [
     "git", "describe", "--dirty", "--tags", "--long",
-    "--match", "v[0-9]*", "--exclude", "*dev*", "--exclude", "*rc*", "--exclude", "desktop-*",
+    "--match", "v[0-9]*", "--exclude", "*dev*", "--exclude", "*rc*",
 ]
 # Builds without a git checkout (e.g. the `COPY src/ src/` Docker stages, which
 # never include .git) can't run `git describe`, so they report the current

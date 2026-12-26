@@ -4,7 +4,7 @@ name: Release
 # locally (`make release-check`); docs/development/release.md describes a release.
 #
 # - A pushed tag v1.2.3 publishes that release, complete or not at all. SoluxHub installs and
-#   updates the app from it.
+#   updates the app. It gets versions and downloads from DevSolux Studio, which reads the releases.
 # - A manual start is a dry run: it builds, signs and checks everything and keeps the files as
 #   workflow artifacts. It never touches a release or the website, also when it selects a tag.
 on:
