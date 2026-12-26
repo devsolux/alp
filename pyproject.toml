@@ -240,6 +240,14 @@ git_describe_command = [
 # the exact version via SETUPTOOLS_SCM_PRETEND_VERSION.
 fallback_version = "1.0.0"
 
+# uv builds a checkout again only when one of these changes. The version comes from Git, so
+# the commit and the tags belong here: `alp --version` would otherwise name an old commit.
+[tool.uv]
+cache-keys = [
+    { file = "pyproject.toml" },
+    { git = { commit = true, tags = true } },
+]
+
 [tool.uv.sources]
 alp-rust = { path = "rust/crates/alp-python" }
 

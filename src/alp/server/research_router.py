@@ -404,6 +404,7 @@ async def _stream_research(
     # Phase 1: setup. Failures here (planner engine down, DB locked, etc.)
     # yield error + done and return — nothing has been emitted yet so the
     # client gets a clean two-frame stream instead of a dangling connection.
+    store: KnowledgeStore | None = None
     try:
         loop = asyncio.get_event_loop()
         queue: asyncio.Queue = asyncio.Queue()
@@ -448,6 +449,8 @@ async def _stream_research(
         )
     except Exception as exc:  # noqa: BLE001
         logger.exception("research: setup failed before agent could run: %s", exc)
+        if store is not None:
+            store.close()
         yield _sse(
             {
                 "type": "error",
@@ -476,8 +479,8 @@ async def _stream_research(
 
     def _run() -> None:
         t0 = time.time()
-        sampler.start()
         try:
+            sampler.start()
             result = agent.run(query)
             usage_dict = dict(result.usage)
             totals = sampler.stop()
@@ -516,6 +519,7 @@ async def _stream_research(
                 {"type": "error", "message": f"{type(exc).__name__}: {exc}"},
             )
         finally:
+            store.close()
             loop.call_soon_threadsafe(queue.put_nowait, _DONE)
 
     task = asyncio.create_task(asyncio.to_thread(_run))

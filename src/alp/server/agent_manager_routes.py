@@ -7,6 +7,7 @@ import logging
 import re as _re
 import threading
 from collections.abc import Callable
+from contextlib import closing
 from typing import Any
 
 from alp.agents.manager import AgentManager
@@ -2367,10 +2368,9 @@ def create_agent_manager_router(
             from alp.traces.store import TraceStore
 
             config = load_config()
-            store = TraceStore(
-                config.traces.db_path or str(get_config_dir() / "traces.db")
-            )
-            traces = store.list_traces(agent=agent_id, limit=limit)
+            db_path = config.traces.db_path or str(get_config_dir() / "traces.db")
+            with closing(TraceStore(db_path)) as store:
+                traces = store.list_traces(agent=agent_id, limit=limit)
             return {
                 "traces": [
                     {
@@ -2395,10 +2395,9 @@ def create_agent_manager_router(
             from alp.traces.store import TraceStore
 
             config = load_config()
-            store = TraceStore(
-                config.traces.db_path or str(get_config_dir() / "traces.db")
-            )
-            trace = store.get(trace_id)
+            db_path = config.traces.db_path or str(get_config_dir() / "traces.db")
+            with closing(TraceStore(db_path)) as store:
+                trace = store.get(trace_id)
             if trace is None:
                 raise HTTPException(status_code=404, detail="Trace not found")
             return {

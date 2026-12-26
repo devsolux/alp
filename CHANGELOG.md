@@ -317,6 +317,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   could leave the end of the last answer out of view.
 - **The controls of a narrow window no longer cover its messages**, such as the one that ALP can't
   reach its server.
+- **The server closes the databases it opens for a request.** Looking at an agent's traces and
+  running Deep Research each left one open, so a server that ran for a long time could run out of
+  open files. Deep Research also ends with an error instead of waiting forever when it can't start
+  measuring the GPU.
+- **`alp --version` names the current commit in a source checkout.** uv kept the version of an
+  earlier build after `git pull` or a new tag.
 - **Settings that can't be saved are no longer lost silently.** When the browser or the app refuses
   to store them, a message says so, and the change stays in effect until you close ALP.
 - **Arabic reads correctly next to other text.** Names, paths and numbers keep their own direction

@@ -6,6 +6,7 @@ import asyncio
 import inspect
 import json
 import logging
+from contextlib import closing
 from dataclasses import asdict
 from typing import TYPE_CHECKING, Any
 
@@ -1028,9 +1029,8 @@ async def submit_feedback(req: FeedbackScoreRequest, request: Request):
         if not db_path.exists():
             raise HTTPException(status_code=404, detail="No trace database")
 
-        store = TraceStore(db_path)
-        updated = store.update_feedback(req.trace_id, req.score)
-        store.close()
+        with closing(TraceStore(db_path)) as store:
+            updated = store.update_feedback(req.trace_id, req.score)
 
         if not updated:
             raise HTTPException(
@@ -1065,9 +1065,8 @@ async def list_optimize_runs(request: Request):
         if not db_path.exists():
             return {"runs": []}
 
-        store = OptimizationStore(db_path)
-        runs = store.list_runs()
-        store.close()
+        with closing(OptimizationStore(db_path)) as store:
+            runs = store.list_runs()
         return {"runs": runs}
     except Exception as exc:
         logger.warning("Failed to list optimization runs: %s", exc)
@@ -1085,9 +1084,8 @@ async def get_optimize_run(run_id: str, request: Request):
         if not db_path.exists():
             return {"run_id": run_id, "status": "not_found"}
 
-        store = OptimizationStore(db_path)
-        run = store.get_run(run_id)
-        store.close()
+        with closing(OptimizationStore(db_path)) as store:
+            run = store.get_run(run_id)
 
         if run is None:
             return {"run_id": run_id, "status": "not_found"}

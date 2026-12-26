@@ -60,6 +60,14 @@ def test_alp_rust_lives_in_uv_dependency_group() -> None:
     assert any("alp-rust" in dep for dep in group)
 
 
+def test_uv_builds_the_version_again_after_a_commit_or_tag() -> None:
+    """The version comes from Git; a cached build would name an old commit."""
+    keys = _pyproject()["tool"]["uv"]["cache-keys"]
+    assert {"git": {"commit": True, "tags": True}} in keys
+    # A list replaces uv's default, which watches this file.
+    assert {"file": "pyproject.toml"} in keys
+
+
 def test_alp_rust_has_local_uv_path_source() -> None:
     src = _pyproject()["tool"]["uv"]["sources"]["alp-rust"]
     assert src["path"] == "rust/crates/alp-python"

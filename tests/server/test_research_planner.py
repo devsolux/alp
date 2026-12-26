@@ -319,8 +319,29 @@ class _PlannerEngine(_DummyEngine):
         return {"content": "A", "usage": {}}
 
 
+class _FakeKnowledgeStore:
+    """Counts the stores that are open."""
+
+    opened = 0
+    closed = 0
+
+    def __init__(self) -> None:
+        type(self).opened += 1
+
+    def close(self) -> None:
+        type(self).closed += 1
+
+
 @pytest.fixture
-def run_research(tmp_path, monkeypatch):
+def knowledge_stores(monkeypatch) -> type[_FakeKnowledgeStore]:
+    monkeypatch.setattr(_FakeKnowledgeStore, "opened", 0)
+    monkeypatch.setattr(_FakeKnowledgeStore, "closed", 0)
+    monkeypatch.setattr(research_router, "KnowledgeStore", _FakeKnowledgeStore)
+    return _FakeKnowledgeStore
+
+
+@pytest.fixture
+def run_research(tmp_path, monkeypatch, knowledge_stores):
     """Run one research request; return the recorded (agent, tokens) rows."""
     cfg = ALPConfig()
     cfg.telemetry.db_path = str(tmp_path / "custom" / "telemetry.db")
@@ -331,7 +352,6 @@ def run_research(tmp_path, monkeypatch):
     monkeypatch.setattr("alp.core.config.DEFAULT_CONFIG_DIR", default_dir)
     monkeypatch.setattr(research_router, "load_config", lambda: cfg)
     monkeypatch.setattr(research_router, "ResearchAgent", _FakeResearchAgent)
-    monkeypatch.setattr(research_router, "KnowledgeStore", lambda: None)
     monkeypatch.setattr(research_router, "HybridSearch", lambda *args: None)
     monkeypatch.setattr(research_router, "available_embedder", lambda config: None)
 
@@ -407,3 +427,38 @@ def test_a_dedicated_planner_engine_gets_the_redacted_query(
 
     assert "look up" in planner.prompts[0]
     assert secret not in planner.prompts[0]
+
+
+def _research_frames(engine) -> str:
+    async def drain() -> str:
+        stream = research_router._stream_research("q", active_engine=engine)
+        return "".join([frame async for frame in stream])
+
+    return asyncio.run(asyncio.wait_for(drain(), timeout=30))
+
+
+def test_research_closes_its_knowledge_store(run_research, knowledge_stores) -> None:
+    run_research(_PlannerEngine())
+
+    assert (knowledge_stores.opened, knowledge_stores.closed) == (1, 1)
+
+
+@pytest.mark.parametrize("broken", ["setup", "sampler", "agent"])
+def test_failed_research_ends_the_stream_and_closes_the_store(
+    run_research, knowledge_stores, monkeypatch, broken: str
+) -> None:
+    def fail(*args, **kwargs):
+        raise RuntimeError(f"broken {broken}")
+
+    target = {
+        "setup": (research_router, "HybridSearch"),
+        "sampler": (research_router._LiveGPUSampler, "start"),
+        "agent": (_FakeResearchAgent, "run"),
+    }[broken]
+    monkeypatch.setattr(*target, fail)
+
+    frames = _research_frames(_PlannerEngine())
+
+    assert f"broken {broken}" in frames
+    assert '"type": "done"' in frames
+    assert (knowledge_stores.opened, knowledge_stores.closed) == (1, 1)

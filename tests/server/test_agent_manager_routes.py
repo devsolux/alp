@@ -70,6 +70,41 @@ class TestAgentManagerRoutes:
         assert resp.status_code == 200
         assert resp.json()["agents"] == []
 
+    @pytest.mark.parametrize("failing", [False, True])
+    def test_trace_requests_close_the_trace_store(
+        self, manager, client, monkeypatch, failing: bool
+    ):
+        """Each request opens the database, so each one has to close it."""
+        from alp.traces import store as trace_store
+
+        open_stores = []
+
+        class RecordingStore(trace_store.TraceStore):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                open_stores.append(self)
+
+            def close(self):
+                super().close()
+                open_stores.remove(self)
+
+            def _broken(self, *args, **kwargs):
+                raise RuntimeError("broken database")
+
+            if failing:
+                get = list_traces = _broken
+
+        monkeypatch.setattr(trace_store, "TraceStore", RecordingStore)
+        agent_id = manager.create_agent(name="traced", agent_type="simple")["id"]
+
+        listed = client.get(f"/v1/managed-agents/{agent_id}/traces")
+        single = client.get(f"/v1/managed-agents/{agent_id}/traces/missing")
+
+        assert (listed.status_code, single.status_code) == (
+            (500, 500) if failing else (200, 404)
+        )
+        assert open_stores == []
+
     def test_sendblue_verify_uses_async_http_client(self, client):
         mock_resp = MagicMock()
         mock_resp.status_code = 200

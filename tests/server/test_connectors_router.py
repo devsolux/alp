@@ -31,6 +31,22 @@ def _no_embedder():
         yield
 
 
+# How long a test waits for a background thread. A healthy one needs milliseconds; the
+# limit only ends a test that hangs, so it leaves room for a machine under full load.
+_THREAD_TIMEOUT = 30
+
+
+def _wait_for_sync_error(app, connector_id: str) -> str:
+    """The error of the connector's sync, once its background thread has failed."""
+    deadline = time.monotonic() + _THREAD_TIMEOUT
+    while time.monotonic() < deadline:
+        status = app.get(f"/v1/connectors/{connector_id}/sync").json()
+        if status["state"] == "error":
+            return status["error"]
+        time.sleep(0.01)
+    pytest.fail(f"the {connector_id} sync never failed: {status}")
+
+
 @pytest.fixture
 def app():
     try:
@@ -432,7 +448,7 @@ def test_disconnect_prevents_sync_start_racing_checkpoint_read(
             gate_first_call = False
         if should_gate:
             baseline_started.set()
-            assert release_baseline.wait(timeout=3)
+            assert release_baseline.wait(timeout=_THREAD_TIMEOUT)
         return original_get_checkpoint(self, connector_id)
 
     monkeypatch.setattr(SyncEngine, "get_checkpoint", gated_get_checkpoint)
@@ -478,7 +494,7 @@ def test_disconnect_prevents_sync_start_racing_checkpoint_read(
     disconnect_thread = threading.Thread(target=disconnect)
     try:
         request_thread.start()
-        assert baseline_started.wait(timeout=3)
+        assert baseline_started.wait(timeout=_THREAD_TIMEOUT)
 
         disconnect_thread.start()
         # The checkpoint snapshot and thread publication are one lifecycle
@@ -486,8 +502,8 @@ def test_disconnect_prevents_sync_start_racing_checkpoint_read(
         assert not disconnect_done.wait(timeout=0.1)
 
         release_baseline.set()
-        request_thread.join(timeout=3)
-        disconnect_thread.join(timeout=3)
+        request_thread.join(timeout=_THREAD_TIMEOUT)
+        disconnect_thread.join(timeout=_THREAD_TIMEOUT)
         assert not request_thread.is_alive()
         assert not disconnect_thread.is_alive()
         assert sync_response[0].status_code == 200
@@ -503,8 +519,8 @@ def test_disconnect_prevents_sync_start_racing_checkpoint_read(
             )
     finally:
         release_baseline.set()
-        request_thread.join(timeout=3)
-        disconnect_thread.join(timeout=3)
+        request_thread.join(timeout=_THREAD_TIMEOUT)
+        disconnect_thread.join(timeout=_THREAD_TIMEOUT)
         _instances.pop("obsidian", None)
 
 
@@ -960,7 +976,6 @@ def test_connect_news_rss_requires_and_persists_feeds(app, tmp_path: Path) -> No
 def test_gmail_rate_limiting_is_reported_as_rate_limited(app, monkeypatch):
     """The Google MCP session gives up on HTTP 429 with a RuntimeError that
     names the status; the router shows the short rate-limit message."""
-    import time
 
     from alp.connectors._stubs import SyncStatus
     from alp.connectors.sync_engine import SyncEngine
@@ -986,12 +1001,8 @@ def test_gmail_rate_limiting_is_reported_as_rate_limited(app, monkeypatch):
     _instances["gmail"] = QuotaConnector()
     try:
         assert app.post("/v1/connectors/gmail/sync").status_code == 200
-        for _ in range(100):
-            state = app.get("/v1/connectors/gmail/sync").json()
-            if state.get("state") == "error":
-                break
-            time.sleep(0.01)
-        assert state["error"] == "Rate limited — wait a minute and try again."
+        error_shown = _wait_for_sync_error(app, "gmail")
+        assert error_shown == "Rate limited — wait a minute and try again."
     finally:
         _instances.pop("gmail", None)
 
@@ -1027,12 +1038,8 @@ def test_setup_required_error_is_shown_unchanged(app, monkeypatch) -> None:
     _instances["gdrive"] = DriveConnector()
     try:
         assert app.post("/v1/connectors/gdrive/sync").status_code == 200
-        for _ in range(200):
-            state = app.get("/v1/connectors/gdrive/sync").json()
-            if state.get("state") == "error":
-                break
-            time.sleep(0.01)
-        assert state["error"] == str(error)
+        error_shown = _wait_for_sync_error(app, "gdrive")
+        assert error_shown == str(error)
     finally:
         _instances.pop("gdrive", None)
 
@@ -2147,13 +2154,9 @@ def test_reconnect_required_error_is_shown_unchanged(app, monkeypatch) -> None:
     _instances["strava"] = ExpiredConnector()
     try:
         assert app.post("/v1/connectors/strava/sync").status_code == 200
-        for _ in range(200):
-            state = app.get("/v1/connectors/strava/sync").json()
-            if state.get("state") == "error":
-                break
-            time.sleep(0.01)
-        assert state["error"] == str(error)
-        assert "Disconnect Strava and connect it again." in state["error"]
+        error_shown = _wait_for_sync_error(app, "strava")
+        assert error_shown == str(error)
+        assert "Disconnect Strava and connect it again." in error_shown
     finally:
         _instances.pop("strava", None)
 
@@ -2211,9 +2214,8 @@ def test_connect_local_stores_the_opt_in_and_syncs(
     assert resp.json()["sync_status"] is not None
     assert _local_access.granted("apple_notes") is True
     assert instance.is_connected() is True
-    for _ in range(200):
-        if synced:
-            break
+    deadline = time.monotonic() + _THREAD_TIMEOUT
+    while not synced and time.monotonic() < deadline:
         time.sleep(0.01)
     assert synced == [True]
 
