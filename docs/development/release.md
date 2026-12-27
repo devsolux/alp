@@ -31,7 +31,8 @@ On `main`, in this order:
 
 2. **Update the changelog.** Rename `## [Unreleased]` in `CHANGELOG.md` to
    `## [1.2.3] - <date>` and add a new, empty `## [Unreleased]` above it. The section becomes the
-   text of the release.
+   text of the release. The desktop build (`frontend/src-tauri/build.rs`) also puts this one section
+   into the app, where About shows it.
 3. **Commit.** The message must not contain `[skip ci]`, `skip-checks: true` or a similar mark:
    GitHub would ignore the tag as well.
 

@@ -63,6 +63,17 @@ describe('AboutHero', () => {
   });
 });
 
+describe('AboutHero in the desktop app', () => {
+  it('opens About instead of the changelog on the web', () => {
+    vi.stubGlobal('window', { __TAURI_INTERNALS__: {} });
+    const html = renderToStaticMarkup(<AboutHero version="1.0.0" />);
+
+    expect(html).toMatch(/<button type="button" aria-haspopup="dialog"[^>]*>.*What’s New<\/button>/);
+    expect(html).toContain(`href="${REPOSITORY_URL}"`);
+    expect(html).not.toContain(CHANGELOG_URL);
+  });
+});
+
 describe('openAboutLink', () => {
   it('leaves the click to the browser outside the desktop app', () => {
     const preventDefault = click(REPOSITORY_URL);

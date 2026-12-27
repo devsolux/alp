@@ -6,10 +6,13 @@ use tauri::tray::TrayIconBuilder;
 use tauri_plugin_autostart::MacosLauncher;
 use tokio::sync::Mutex;
 
+mod about;
 mod checkout_trust;
 #[cfg(any(target_os = "macos", test))]
 mod overlay_policy;
 mod owned_server;
+#[cfg(test)]
+mod release_notes;
 mod save_file;
 mod shell_language;
 
@@ -4711,6 +4714,16 @@ async fn hide_overlay() -> Result<(), String> {
 // App entry point
 // ---------------------------------------------------------------------------
 
+/// Brings the main window to the front. The tray may have hidden it, and focus alone does
+/// not show it.
+fn show_main_window(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let backend: SharedBackend = Arc::new(Mutex::new(BackendManager::default()));
@@ -4743,7 +4756,12 @@ pub fn run() {
     let boot_backend_ref = backend.clone();
     let boot_status_ref = status.clone();
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder =
+        builder.menu(|app| shell_language::menu_bar(app, shell_language::english(), false));
+
+    builder
         .manage(backend.clone())
         .manage(status.clone())
         .plugin(tauri_plugin_notification::init())
@@ -4756,30 +4774,38 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            // The tray may have hidden the window, and focus alone does not show it.
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.show();
-                let _ = window.unminimize();
-                let _ = window.set_focus();
-            }
+            show_main_window(app);
         }))
         .setup(move |app| {
             // System tray
-            let texts = &shell_language::english().tray;
+            let english = shell_language::english();
+            let texts = &english.tray;
             let show = MenuItemBuilder::with_id("show", &texts.show).build(app)?;
             let health = MenuItemBuilder::with_id("health", &texts.health)
                 .enabled(false)
                 .build(app)?;
             let quit = MenuItemBuilder::with_id("quit", &texts.quit).build(app)?;
+            // On when the web UI runs, because that shows it. macOS has it in the app menu.
+            #[cfg(not(target_os = "macos"))]
+            let about = MenuItemBuilder::with_id(about::MENU_ID, english.about(app.handle()))
+                .enabled(false)
+                .build(app)?;
 
             let menu = MenuBuilder::new(app)
                 .item(&show)
                 .separator()
                 .item(&health)
-                .separator()
-                .item(&quit)
-                .build()?;
-            app.manage(shell_language::TrayItems { show, health, quit });
+                .separator();
+            #[cfg(not(target_os = "macos"))]
+            let menu = menu.item(&about);
+            let menu = menu.item(&quit).build()?;
+            app.manage(shell_language::TrayItems {
+                show,
+                #[cfg(not(target_os = "macos"))]
+                about,
+                health,
+                quit,
+            });
 
             // The macOS menu bar takes a black template glyph and tints it for
             // light, dark and highlighted states. Windows and Linux show the
@@ -4796,7 +4822,9 @@ pub fn run() {
             let _tray = tray
                 .tooltip("ALP")
                 .menu(&menu)
+                // Tauri calls this for the menu bar of macOS too.
                 .on_menu_event(move |app, event| match event.id().as_ref() {
+                    about::MENU_ID => about::open(app),
                     "show" => {
                         if let Some(window) = app.get_webview_window("main") {
                             if window.is_visible().unwrap_or(false) {
@@ -4899,6 +4927,7 @@ pub fn run() {
             save_file::save_text_file,
             shell_language::system_languages,
             shell_language::set_interface_language,
+            about::about_info,
         ])
         .build(tauri::generate_context!())
         .expect("error while building ALP Desktop")

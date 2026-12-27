@@ -140,6 +140,34 @@ export async function setShellLanguage(locale: Locale): Promise<void> {
   }
 }
 
+/** The running desktop app: its name, its version and what changed in that version. */
+export interface AboutInfo {
+  name: string;
+  version: string;
+  /** The day of the release, as `YYYY-MM-DD`. */
+  date: string | null;
+  /** Markdown, or null when the changelog has nothing about this version. */
+  notes: string | null;
+}
+
+/** Everything comes out of the installed app: this makes no request. */
+export async function fetchAboutInfo(): Promise<AboutInfo> {
+  if (!isTauri()) throw new Error('About needs the desktop app.');
+  const { invoke } = await import('@tauri-apps/api/core');
+  return invoke<AboutInfo>('about_info');
+}
+
+/**
+ * Calls `open` when the person chooses About in the app menu or the tray menu. Returns a
+ * function that stops listening.
+ */
+export function onAboutRequest(open: () => void): () => void {
+  if (!isTauri()) return () => {};
+  const listening = import('@tauri-apps/api/event').then(({ listen }) => listen('open-about', () => open()));
+  listening.catch((error: unknown) => console.error('The About menu item does nothing:', error));
+  return () => { listening.then((stop) => stop(), () => {}); };
+}
+
 const DESKTOP_API_FALLBACK = 'http://127.0.0.1:8000';
 
 const getSettingsApiUrl = (): string => {

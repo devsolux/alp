@@ -16,6 +16,9 @@ const LINKS: ReadonlyArray<{ label: string; href: string; icon: LucideIcon }> = 
   { label: 'Changelog', href: CHANGELOG_URL, icon: ScrollText },
 ];
 
+const PILL_CLASS =
+  'inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-line bg-elevated px-4 py-2 text-sm font-medium text-fg transition-colors hover:bg-fill-1 motion-reduce:transition-none';
+
 /**
  * In the desktop app a plain click would load the page inside ALP's window,
  * with no address bar and no way back, so hand it to the system browser. In
@@ -33,11 +36,14 @@ export function openAboutLink(event: Pick<MouseEvent<HTMLAnchorElement>, 'preven
 
 /**
  * The top of Get Started: the app icon, name, version and what ALP is, with
- * links to the repository and the changelog. `children` sits below it, for
- * the page's status and next step.
+ * links to the repository and the changelog. The desktop app has the notes of
+ * its own version inside, so there a button opens About instead of the
+ * changelog. `children` sits below it, for the page's status and next step.
  */
 export function AboutHero({ version = __APP_VERSION__, children }: { version?: string; children?: ReactNode }) {
   const t = useTranslation();
+  const setAboutOpen = useAppStore((s) => s.setAboutOpen);
+  const desktop = isTauri();
   return (
     <header className="mb-10 flex flex-col items-center text-center">
       <AppIcon size={88} className="shadow-overlay" />
@@ -49,14 +55,14 @@ export function AboutHero({ version = __APP_VERSION__, children }: { version?: s
         {t('Local-first AI agents. ALP runs agents on your own hardware and calls a cloud model only when you configure one.')}
       </p>
       <ul aria-label={t('Links')} className="mt-6 flex flex-wrap justify-center gap-2">
-        {LINKS.map(({ label, href, icon: Icon }) => (
+        {LINKS.filter(({ href }) => !(desktop && href === CHANGELOG_URL)).map(({ label, href, icon: Icon }) => (
           <li key={href}>
             <a
               href={href}
               target="_blank"
               rel="noopener noreferrer"
               onClick={openAboutLink}
-              className="inline-flex items-center gap-1.5 rounded-full border border-line bg-elevated px-4 py-2 text-sm font-medium text-fg transition-colors hover:bg-fill-1 motion-reduce:transition-none"
+              className={PILL_CLASS}
             >
               <Icon aria-hidden="true" className="size-4 text-tint" />
               {t(label)}
@@ -65,6 +71,14 @@ export function AboutHero({ version = __APP_VERSION__, children }: { version?: s
             </a>
           </li>
         ))}
+        {desktop && (
+          <li>
+            <button type="button" aria-haspopup="dialog" onClick={() => setAboutOpen(true)} className={PILL_CLASS}>
+              <ScrollText aria-hidden="true" className="size-4 text-tint" />
+              {t('What’s New')}
+            </button>
+          </li>
+        )}
       </ul>
       {children}
     </header>

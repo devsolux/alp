@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CLOUD_PROVIDER_OPTIONS, LOCAL_SERVERS } from '@/lib/inference-sources';
+import packageJson from '../../package.json';
 
 async function renderSettings() {
   vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => {} });
@@ -37,9 +38,10 @@ describe('desktop model provider settings', () => {
     }
   });
 
-  it('no longer shows About in Settings', async () => {
+  it('shows neither the version nor release notes in Settings', async () => {
     const html = await renderSettings();
 
-    expect(html).not.toContain('settings-about-heading');
+    expect(html).not.toContain(packageJson.version);
+    expect(html).not.toMatch(/What’s New|Changelog|settings-about-heading/);
   });
 });

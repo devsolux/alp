@@ -355,6 +355,9 @@ interface AppState {
   // Command palette
   commandPaletteOpen: boolean;
 
+  // About (desktop app)
+  aboutOpen: boolean;
+
   // Sidebar
   sidebarOpen: boolean;
 
@@ -422,6 +425,7 @@ interface AppState {
 
   // Actions: UI
   setCommandPaletteOpen: (open: boolean) => void;
+  setAboutOpen: (open: boolean) => void;
   toggleSidebar: () => void;
   setSidebarOpen: (open: boolean) => void;
   toggleWorkspaceNav: () => void;
@@ -484,6 +488,7 @@ export const useAppStore = create<AppState>((set, get) => {
     settings: loadSettings(),
 
     commandPaletteOpen: false,
+    aboutOpen: false,
     // A narrow window starts with the sidebar hidden so it does not cover
     // the conversation.
     sidebarOpen: typeof window === 'undefined' || window.innerWidth >= 768,
@@ -770,6 +775,7 @@ export const useAppStore = create<AppState>((set, get) => {
     // ── UI ──────────────────────────────────────────────────────────
 
     setCommandPaletteOpen: (open: boolean) => set({ commandPaletteOpen: open }),
+    setAboutOpen: (open: boolean) => set({ aboutOpen: open }),
     toggleSidebar: () => set((s) => ({ sidebarOpen: !s.sidebarOpen })),
     setSidebarOpen: (open: boolean) => set({ sidebarOpen: open }),
     toggleWorkspaceNav: () => {

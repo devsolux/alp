@@ -8,8 +8,9 @@ serve` prints. It has three areas:
   and give your chats the room; ALP remembers it. Below are your chats grouped by date, and at
   the bottom Settings and, as a rocket, Get Started. Hide the sidebar with the panel button at
   its top. In a narrow window it starts hidden and floats over the chat. Get Started opens with
-  ALP's version, what ALP is and links to the repository and the changelog, then whether the
-  server answers, how many models are on and **Start Chatting**.
+  ALP's version, what ALP is and links to the repository and the changelog (in the desktop app,
+  **What's New** opens [About](#about-and-release-notes) instead), then whether the server
+  answers, how many models are on and **Start Chatting**.
 - **Chat** (centre). A new chat greets you by the time of day: good morning from 5:00, good
   afternoon from 12:00 and good evening from 18:00. Type in the composer, which moves to the
   bottom with your first message. The model that will answer, and where it runs, is in the
@@ -305,6 +306,20 @@ The **Teams** page lists your teams with their status, lead, member count and sc
 and open a team to see who takes part in a run (each agent's model and where it runs, its
 tools and the data it receives), run it, read its past runs and its change log. Every change
 shows its plan first, as on the Agents page. See [Teams](teams.md).
+
+## About and release notes
+
+**About ALP** in the desktop app shows the version you are running and what is new in exactly that
+version. Open it from:
+
+- the **ALP** menu on macOS,
+- the menu of the tray icon on Windows and Linux,
+- **What's New** in Get Started, on every system.
+
+The notes are part of the installed app, so they also open without a network connection, and
+opening About connects to nothing. They are in English. Links in them show as text. If the changelog
+had no entry for the version when the app was built, About says so instead of showing the notes of
+another version.
 
 ## Language, appearance and accessibility
 

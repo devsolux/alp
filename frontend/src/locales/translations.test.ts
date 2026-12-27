@@ -72,6 +72,13 @@ describe('texts of the desktop shell', () => {
     }
   });
 
+  it('names About as the dialog does', () => {
+    expect(shell.en.about).toBe('About {1}');
+    for (const locale of ROW) {
+      expect(shell[locale].about, locale).toBe(translations['About {1}'][ROW.indexOf(locale)]);
+    }
+  });
+
   it('has every text in every language', () => {
     for (const locale of LOCALES) {
       for (const group of ['tray', 'menu', 'overlay'] as const) {

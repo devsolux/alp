@@ -25,6 +25,7 @@ in the terminal and from Python.
 - **Energy, time and tokens.** ALP shows what your requests use. The figures stay on your computer.
 - **Six languages:** English, German, Turkish, Spanish, French and Arabic. ALP follows the language
   of your device.
+- **About ALP** in the desktop app shows what is new in the version you are running, also offline.
 - **A native app for each system**, for Intel and Arm processors. Every file is signed, and the
   Windows installer needs no administrator rights.
 

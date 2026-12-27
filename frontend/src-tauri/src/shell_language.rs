@@ -25,6 +25,8 @@ pub(crate) struct ShellTexts {
     pub(crate) lang: String,
     #[cfg(target_os = "macos")]
     pub(crate) dir: String,
+    /// `{1}` is the name of the app.
+    about: String,
     pub(crate) tray: TrayTexts,
     #[cfg(target_os = "macos")]
     menu: MenuTexts,
@@ -44,7 +46,6 @@ pub(crate) struct TrayTexts {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct MenuTexts {
-    about: String,
     services: String,
     hide: String,
     hide_others: String,
@@ -71,9 +72,19 @@ pub(crate) fn english() -> &'static ShellTexts {
     &TEXTS["en"]
 }
 
+impl ShellTexts {
+    /// "About ALP", with the name the installed app has.
+    pub(crate) fn about(&self, app: &AppHandle) -> String {
+        self.about.replace("{1}", &app.package_info().name)
+    }
+}
+
 /// The tray's menu items, kept so their texts can change.
 pub(crate) struct TrayItems {
     pub(crate) show: MenuItem<Wry>,
+    /// On macOS the app menu has it.
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) about: MenuItem<Wry>,
     pub(crate) health: MenuItem<Wry>,
     pub(crate) quit: MenuItem<Wry>,
 }
@@ -135,38 +146,41 @@ pub(crate) async fn set_interface_language(
     tray.quit.set_text(&texts.tray.quit).map_err(failed)?;
     #[cfg(target_os = "macos")]
     {
-        app.set_menu(menu_bar(&app, &texts.menu).map_err(failed)?)
+        app.set_menu(menu_bar(&app, texts, true).map_err(failed)?)
             .map_err(failed)?;
         crate::on_main_thread(move |mtm| crate::native_overlay::set_language(mtm, texts));
     }
     #[cfg(not(target_os = "macos"))]
-    let _ = app;
+    {
+        tray.about.set_text(texts.about(&app)).map_err(failed)?;
+        tray.about.set_enabled(true).map_err(failed)?;
+    }
     Ok(())
 }
 
-/// The menu bar of `tauri::menu::Menu::default`, with our own texts.
+/// The menu bar of `tauri::menu::Menu::default`, with our own texts and our own About. The
+/// web UI shows About, so the item stays off until `ui_runs`.
 #[cfg(target_os = "macos")]
-fn menu_bar(app: &AppHandle, texts: &MenuTexts) -> tauri::Result<tauri::menu::Menu<Wry>> {
+pub(crate) fn menu_bar(
+    app: &AppHandle,
+    texts: &ShellTexts,
+    ui_runs: bool,
+) -> tauri::Result<tauri::menu::Menu<Wry>> {
     use tauri::menu::{
-        AboutMetadata, HELP_SUBMENU_ID, Menu, PredefinedMenuItem as Item, Submenu,
-        WINDOW_SUBMENU_ID,
+        HELP_SUBMENU_ID, Menu, PredefinedMenuItem as Item, Submenu, WINDOW_SUBMENU_ID,
     };
 
-    let package = app.package_info();
-    let about = AboutMetadata {
-        name: Some(package.name.clone()),
-        version: Some(package.version.to_string()),
-        ..Default::default()
-    };
+    let about = texts.about(app);
+    let texts = &texts.menu;
     Menu::with_items(
         app,
         &[
             &Submenu::with_items(
                 app,
-                &package.name,
+                &app.package_info().name,
                 true,
                 &[
-                    &Item::about(app, Some(&texts.about), Some(about))?,
+                    &MenuItem::with_id(app, crate::about::MENU_ID, about, ui_runs, None::<&str>)?,
                     &Item::separator(app)?,
                     &Item::services(app, Some(&texts.services))?,
                     &Item::separator(app)?,
@@ -233,6 +247,7 @@ mod tests {
             for text in [&texts.tray.show, &texts.tray.health, &texts.tray.quit] {
                 assert!(!text.trim().is_empty());
             }
+            assert_eq!(texts.about.matches("{1}").count(), 1, "{}", texts.about);
         }
     }
 

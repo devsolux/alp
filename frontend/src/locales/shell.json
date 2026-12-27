@@ -2,13 +2,13 @@
   "en": {
     "lang": "en",
     "dir": "ltr",
+    "about": "About {1}",
     "tray": {
       "show": "Show / Hide",
       "health": "Health: starting…",
       "quit": "Quit ALP"
     },
     "menu": {
-      "about": "About ALP",
       "services": "Services",
       "hide": "Hide ALP",
       "hideOthers": "Hide Others",
@@ -43,13 +43,13 @@
   "de": {
     "lang": "de",
     "dir": "ltr",
+    "about": "Über {1}",
     "tray": {
       "show": "Ein-/Ausblenden",
       "health": "Status: wird gestartet …",
       "quit": "ALP beenden"
     },
     "menu": {
-      "about": "Über ALP",
       "services": "Dienste",
       "hide": "ALP ausblenden",
       "hideOthers": "Andere ausblenden",
@@ -84,13 +84,13 @@
   "tr": {
     "lang": "tr",
     "dir": "ltr",
+    "about": "{1} Hakkında",
     "tray": {
       "show": "Göster / Gizle",
       "health": "Durum: başlatılıyor…",
       "quit": "ALP’den Çık"
     },
     "menu": {
-      "about": "ALP Hakkında",
       "services": "Servisler",
       "hide": "ALP’yi Gizle",
       "hideOthers": "Diğerlerini Gizle",
@@ -125,13 +125,13 @@
   "es": {
     "lang": "es-ES",
     "dir": "ltr",
+    "about": "Acerca de {1}",
     "tray": {
       "show": "Mostrar / Ocultar",
       "health": "Estado: iniciando…",
       "quit": "Salir de ALP"
     },
     "menu": {
-      "about": "Acerca de ALP",
       "services": "Servicios",
       "hide": "Ocultar ALP",
       "hideOthers": "Ocultar otros",
@@ -166,13 +166,13 @@
   "fr": {
     "lang": "fr",
     "dir": "ltr",
+    "about": "À propos d’{1}",
     "tray": {
       "show": "Afficher / Masquer",
       "health": "État : démarrage…",
       "quit": "Quitter ALP"
     },
     "menu": {
-      "about": "À propos d’ALP",
       "services": "Services",
       "hide": "Masquer ALP",
       "hideOthers": "Masquer les autres",
@@ -207,13 +207,13 @@
   "ar": {
     "lang": "ar",
     "dir": "rtl",
+    "about": "حول {1}",
     "tray": {
       "show": "إظهار / إخفاء",
       "health": "الحالة: جارٍ البدء…",
       "quit": "إنهاء ALP"
     },
     "menu": {
-      "about": "حول ALP",
       "services": "الخدمات",
       "hide": "إخفاء ALP",
       "hideOthers": "إخفاء الآخرين",

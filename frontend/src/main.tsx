@@ -2,8 +2,9 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter } from 'react-router';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { AboutDialog } from './components/AboutDialog';
 import App from './App';
-import { initApiBase } from './lib/api';
+import { initApiBase, isTauri } from './lib/api';
 import { applyTextSize, applyTheme, type TextSize, type ThemeMode } from './lib/theme';
 import { LanguageProvider, loadSystemLanguages } from '@/lib/i18n';
 import { applyDocumentLocale, resolveLocale } from '@/lib/locale';
@@ -41,6 +42,8 @@ Promise.all([initApiBase(), loadSystemLanguages()]).finally(() => {
             <BrowserRouter>
               <App />
             </BrowserRouter>
+            {/* Beside the app, so the menu opens it during setup too. */}
+            {isTauri() && <AboutDialog />}
           </MotionConfig>
         </ErrorBoundary>
       </LanguageProvider>
