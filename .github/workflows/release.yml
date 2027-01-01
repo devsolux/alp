@@ -26,7 +26,8 @@ defaults:
 
 env:
   NODE_VERSION: '24.24.0'
-  PYTHON_VERSION: '3.13.18'
+  # GitHub has to offer it for every runner here; `make outdated` checks that.
+  PYTHON_VERSION: '3.13.17'
 
 jobs:
   # Stops a bad release before anything is built, and decides once how each platform is signed.

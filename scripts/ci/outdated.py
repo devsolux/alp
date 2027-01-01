@@ -1,8 +1,9 @@
 """Report outdated dependencies and GitHub actions, for `make audit`.
 
 An outdated version alone is only reported. The command fails when a used version of an
-action has a known advisory, and when the pinned commit is not the one its version
-names. The other parts of `make audit` check the lockfiles against advisories.
+action has a known advisory, when the pinned commit is not the one its version names,
+and when GitHub does not offer the pinned Python for a runner of the release. The other
+parts of `make audit` check the lockfiles against advisories.
 """
 
 from __future__ import annotations
@@ -19,6 +20,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 CARGO = ("rust", "frontend/src-tauri", "examples/cross_device_travel")
 USES = re.compile(r"uses:\s*([\w.-]+/[\w.-]+)(?:/[\w./-]+)?@(\S+)(?:\s+#\s*(\S+))?")
+PYTHON = re.compile(r"PYTHON_VERSION: '(\S+)'")
+RUNNER = re.compile(r"(?:runner|runs-on): ((?:ubuntu|macos|windows)-\S+)")
+PYTHONS = "https://raw.githubusercontent.com/actions/python-versions/main/versions-manifest.json"
 STABLE = re.compile(r"v?(\d+)\.(\d+)\.(\d+)")
 
 
@@ -92,6 +96,41 @@ def action(repository: str, commit: str, version: str) -> tuple[list[str], list[
     return ([newer] if latest != version else []), wrong
 
 
+def _pythons() -> list[dict]:
+    with urllib.request.urlopen(PYTHONS, timeout=30) as response:
+        return json.load(response)
+
+
+def missing_python(workflow: str) -> list[str]:
+    """The runners of a workflow that cannot install the Python it pins.
+
+    The last versions of a Python line come as source only, and GitHub then has them for
+    Linux but not for macOS and Windows.
+    """
+    version = PYTHON.search(workflow)[1]
+    builds = [
+        build
+        for python in _pythons()
+        if python["version"] == version
+        for build in python["files"]
+    ]
+    wrong = []
+    for runner in sorted(set(RUNNER.findall(workflow))):
+        system, release = runner.split("-")[:2]
+        platform = {"ubuntu": "linux", "macos": "darwin", "windows": "win32"}[system]
+        arm = runner.endswith("-arm") or (
+            system == "macos" and not runner.endswith("-intel")
+        )
+        if not any(
+            build["platform"] == platform
+            and build["arch"] == ("arm64" if arm else "x64")
+            and build.get("platform_version", release) == release
+            for build in builds
+        ):
+            wrong.append(f"GitHub has no Python {version} for {runner}")
+    return wrong
+
+
 def main() -> int:
     used = set()
     for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
@@ -99,6 +138,8 @@ def main() -> int:
     # Every call waits for the network, so they all run at once.
     with ThreadPoolExecutor() as pool:
         actions = [pool.submit(action, *entry) for entry in sorted(used)]
+        release = ROOT / ".github/workflows/release.yml"
+        runners = pool.submit(missing_python, release.read_text(encoding="utf-8"))
         report = {
             "Python (uv.lock)": pool.submit(python),
             **{f"Rust ({f}/Cargo.lock)": pool.submit(rust, f) for f in CARGO},
@@ -112,6 +153,7 @@ def main() -> int:
         for line in lines:
             print(f"  {line}")
     wrong = [problem for _, problems in checked for problem in problems]
+    wrong += runners.result()
     for problem in wrong:
         print(f"error: {problem}", file=sys.stderr)
     return 1 if wrong else 0

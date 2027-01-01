@@ -88,7 +88,7 @@ The full set, only for a release or when you want exactly this:
 |---|---|
 | `make ci` | All of the above except the wiki export. The container checks run at the same time as the others and write to `.ci-reports/ci-containers.log` |
 | `make security` | gitleaks over the history, Trivy on the sources and the CPU image, the trigger policy, actionlint, zizmor, Bandit, and Semgrep, uncommitted work included |
-| `make audit` | Advisories for `uv.lock`, both `Cargo.lock` files and `package-lock.json`, and for the pinned actions. Outdated versions are reported and do not fail it |
+| `make audit` | Advisories for `uv.lock`, both `Cargo.lock` files and `package-lock.json`, and for the pinned actions. Also fails when GitHub does not offer the Python of `release.yml` for every runner. Outdated versions are reported and do not fail it |
 | `make release-check` | All three, then version, changelog and the tests of the release scripts. See [Releases](release.md) |
 
 A finding makes a command fail, and so does a missing tool. An accepted finding needs a reason and

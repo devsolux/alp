@@ -1,4 +1,4 @@
-"""`make outdated` reports old versions and fails only for an unsafe or wrong action."""
+"""`make outdated` reports old versions and fails only for what harms a release."""
 
 from __future__ import annotations
 
@@ -77,12 +77,50 @@ def test_an_action_is_reported_or_refused(
     assert outdated.action("owner/action", commit, "v1.0.0") == (newer, wrong)
 
 
+def test_the_release_needs_a_python_for_every_runner(outdated, monkeypatch):
+    def build(platform, arch, **more):
+        return {"platform": platform, "arch": arch, **more}
+
+    linux = [
+        build("linux", arch, platform_version="24.04") for arch in ("x64", "arm64")
+    ]
+    others = [
+        build(system, arch)
+        for system in ("darwin", "win32")
+        for arch in ("x64", "arm64")
+    ]
+    offered = [
+        {"version": "3.13.18", "files": linux},
+        {"version": "3.13.17", "files": linux + others},
+    ]
+    monkeypatch.setattr(outdated, "_pythons", lambda: offered)
+    workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+    pin = outdated.PYTHON.search(workflow)[0]
+
+    complete = workflow.replace(pin, "PYTHON_VERSION: '3.13.17'")
+    assert outdated.missing_python(complete) == []
+    # The version that stopped four of the six builds: GitHub has it for Linux only.
+    source_only = workflow.replace(pin, "PYTHON_VERSION: '3.13.18'")
+    assert outdated.missing_python(source_only) == [
+        f"GitHub has no Python 3.13.18 for {runner}"
+        for runner in ("macos-26", "macos-26-intel", "windows-11-arm", "windows-2025")
+    ]
+    other_ubuntu = complete.replace("ubuntu-24.04-arm", "ubuntu-26.04-arm")
+    assert outdated.missing_python(other_ubuntu) == [
+        "GitHub has no Python 3.13.17 for ubuntu-26.04-arm"
+    ]
+
+
 def test_a_wrong_action_fails_the_command(outdated, monkeypatch, capsys):
     monkeypatch.setattr(outdated, "action", lambda *_: ([], ["it is wrong"]))
     for part in ("python", "npm"):
         monkeypatch.setattr(outdated, part, lambda: [])
     monkeypatch.setattr(outdated, "rust", lambda _: ["old v1.0.0 -> v2.0.0"])
+    monkeypatch.setattr(outdated, "missing_python", lambda _: [])
     assert outdated.main() == 1
     assert "it is wrong" in capsys.readouterr().err
     monkeypatch.setattr(outdated, "action", lambda *_: (["old"], []))
     assert outdated.main() == 0
+    monkeypatch.setattr(outdated, "missing_python", lambda _: ["no Python"])
+    assert outdated.main() == 1
+    assert "no Python" in capsys.readouterr().err
