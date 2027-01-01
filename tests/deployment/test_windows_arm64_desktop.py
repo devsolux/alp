@@ -62,6 +62,10 @@ def sidecar_download(tmp_path):
         'cp "$TEST_ARCHIVE" "$2"\n'
     )
     curl.chmod(0o755)
+    # As on a Windows runner, where Git Bash comes without it.
+    unzip = stubs / "unzip"
+    unzip.write_text("#!/bin/bash\necho 'unzip: command not found' >&2\nexit 127\n")
+    unzip.chmod(0o755)
     uname = stubs / "uname"
     uname.write_text(
         '#!/bin/bash\ncase "$1" in -m) echo x86_64;; -s) echo MINGW64_NT;; esac\n'

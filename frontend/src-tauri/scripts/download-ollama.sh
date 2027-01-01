@@ -146,7 +146,13 @@ case "$ARCHIVE_TYPE" in
         fi
         ;;
     zip)
-        unzip -q "$ARCHIVE_FILE" -d "$OLLAMA_TMP_DIR"
+        # Git Bash has no unzip, and its tar cannot read ZIP files.
+        if command -v python &>/dev/null; then
+            python -m zipfile -e "$ARCHIVE_FILE" "$OLLAMA_TMP_DIR"
+        else
+            echo "python not found. Install Python 3.13 or newer"
+            exit 1
+        fi
         ;;
 esac
 
