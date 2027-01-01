@@ -113,7 +113,8 @@ export function withStarter(text: string, starter: string, previous: string): st
 
 export function InputArea({ starter = null }: { starter?: ComposerStarter | null }) {
   const t = useTranslation();
-  const [input, setInput] = useState('');
+  const input = useAppStore((s) => s.draft);
+  const setDraft = useAppStore((s) => s.setDraft);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   const activeId = useAppStore((s) => s.activeId);
@@ -178,7 +179,9 @@ export function InputArea({ starter = null }: { starter?: ComposerStarter | null
       try {
         const text = await stopRecording();
         if (text) {
-          setInput((prev) => (prev ? prev + ' ' + text : text));
+          // The text as it is now: typing stays possible while the recording is transcribed.
+          const { draft } = useAppStore.getState();
+          setDraft(draft ? draft + ' ' + text : text);
         }
       } catch {
         // Error is captured in useSpeech
@@ -186,7 +189,7 @@ export function InputArea({ starter = null }: { starter?: ComposerStarter | null
     } else {
       await startRecording();
     }
-  }, [speechState, startRecording, stopRecording]);
+  }, [speechState, startRecording, stopRecording, setDraft]);
 
   // Focus the composer when a chat opens or a new chat starts.
   const composerFocusRequest = useAppStore((s) => s.composerFocusRequest);
@@ -194,12 +197,19 @@ export function InputArea({ starter = null }: { starter?: ComposerStarter | null
     textareaRef.current?.focus();
   }, [activeId, composerFocusRequest]);
 
-  const appliedStarter = useRef('');
+  // Text that was kept while another page or the setup screen was open: go on at its end.
+  useEffect(() => {
+    const el = textareaRef.current;
+    el?.setSelectionRange(el.value.length, el.value.length);
+  }, []);
+
   useEffect(() => {
     if (!starter) return;
-    const previous = appliedStarter.current;
-    appliedStarter.current = starter.text;
-    setInput((text) => withStarter(text, starter.text, previous));
+    const { draft, draftStarter } = useAppStore.getState();
+    useAppStore.setState({
+      draft: withStarter(draft, starter.text, draftStarter),
+      draftStarter: starter.text,
+    });
     textareaRef.current?.focus();
   }, [starter]);
 
@@ -217,7 +227,7 @@ export function InputArea({ starter = null }: { starter?: ComposerStarter | null
       return;
     }
 
-    setInput('');
+    setDraft('');
 
     let convId = activeId;
     if (!convId) {
@@ -615,6 +625,7 @@ export function InputArea({ starter = null }: { starter?: ComposerStarter | null
     createConversation,
     addMessage,
     updateLastAssistant,
+    setDraft,
     setStreamState,
     resetStream,
     attachStreamController,
@@ -671,7 +682,7 @@ export function InputArea({ starter = null }: { starter?: ComposerStarter | null
         <textarea
           ref={textareaRef}
           value={input}
-          onChange={(e) => setInput(e.target.value)}
+          onChange={(e) => setDraft(e.target.value)}
           onKeyDown={handleKeyDown}
           aria-label={t('Message ALP')}
           placeholder={placeholder}

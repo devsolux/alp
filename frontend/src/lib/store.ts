@@ -351,6 +351,15 @@ interface AppState {
   messages: ChatMessage[];
   streamState: StreamState;
 
+  /**
+   * What is typed in the composer but not sent. It lives here because the composer goes away
+   * with its page: for another page, and for the setup screen when the desktop app's server
+   * ends. In memory only, so a message that was never sent is not written to disk.
+   */
+  draft: string;
+  /** The starter that `draft` may begin with, so that the next one replaces it. */
+  draftStarter: string;
+
   // Models & server
   models: ModelInfo[];
   modelsLoading: boolean;
@@ -399,6 +408,7 @@ interface AppState {
     researchSources?: ResearchSource[],
     approvals?: ToolApproval[],
   ) => void;
+  setDraft: (draft: string) => void;
   setStreamState: (state: Partial<StreamState>) => void;
   resetStream: () => void;
   /** Make `controller` the one Stop aborts. */
@@ -489,6 +499,8 @@ export const useAppStore = create<AppState>((set, get) => {
         ? initial.conversations[initial.activeId].messages
         : [],
     streamState: INITIAL_STREAM,
+    draft: '',
+    draftStarter: '',
 
     models: [],
     modelsLoading: true,
@@ -708,6 +720,8 @@ export const useAppStore = create<AppState>((set, get) => {
         }
       }
     },
+
+    setDraft: (draft: string) => set({ draft }),
 
     setStreamState: (partial: Partial<StreamState>) => {
       set((s) => ({ streamState: { ...s.streamState, ...partial } }));

@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.0.0]
+## [1.0.0] - 2027-01-01
 
 ALP runs AI agents on your own computer: as an app for macOS, Windows and Linux, in the browser,
 in the terminal and from Python.
@@ -13,8 +13,9 @@ in the terminal and from Python.
 - **Private by default.** Models run on your computer, with Ollama or a server you already use.
   A cloud model answers only when you set one up with your own key. ALP has no usage analytics.
 - **Chat** with answers that appear as they are written, dictation and reading aloud. The model
-  that will answer is always in view, and you can change it at any time. Whisper and Kokoro listen
-  and speak on your computer; a speech provider gets text only when you choose it.
+  that will answer is always in view, and you can change it at any time. Text you have not sent
+  stays when you open another page. Whisper and Kokoro listen and speak on your computer; a speech
+  provider gets text only when you choose it.
 - **Agents and teams** research, watch things on a schedule and split bigger work between them.
   Guarded tools ask for your approval before they act.
 - **Your own data.** Connectors let agents read your mail, calendar, files and notes, for example

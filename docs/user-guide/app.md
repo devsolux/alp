@@ -16,10 +16,11 @@ serve` prints. It has three areas:
   bottom with your first message. The model that will answer, and where it runs, is in the
   composer's lower corner. The suggestions under an empty composer, such as **Summarize a
   Text**, put the start of a request before what you typed, for you to finish; nothing is sent
-  until you send it. When chat can create teams (an operator session on a server with `[server]
-  control_tools = true`), the empty composer suggests one. Each answer ends with Copy, Read Aloud (when voice output is
-  on) and a line showing the engine, model, time and tokens. Click that line for the full
-  trace.
+  until you send it. Text you have not sent stays in the composer when you visit another page.
+  It is never saved to disk, so it is gone when you quit ALP or reload the page. When chat can
+  create teams (an operator session on a server with `[server] control_tools = true`), the empty
+  composer suggests one. Each answer ends with Copy, Read Aloud (when voice output is on) and a
+  line showing the engine, model, time and tokens. Click that line for the full trace.
 - **System panel** (right). It shows the session's requests, input and output tokens, and
   energy, with this device's power and temperatures. It starts closed; show or hide it with ⌘I.
   ALP remembers your choice, but opens the panel by itself only in a window at least 1024
@@ -116,6 +117,7 @@ another server is using port 8000. Stop that server, for example with `alp stop`
 
 The server that the app starts ends with the app, also when the app crashes. When the server stops
 by itself, the app returns to the setup screen within a few seconds and offers **Try Again**.
+What you typed in the chat but did not send is back in the composer once the server runs again.
 
 ## Which ALP checkout the desktop app runs
 
