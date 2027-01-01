@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import logging
 from pathlib import Path
 
 import pytest
@@ -79,13 +78,3 @@ def test_feedback_uses_the_configured_database(config_file, tmp_path: Path) -> N
 
     assert store.get("t1").feedback == 1.0
     store.close()
-
-
-def test_training_without_traces_warns(caplog) -> None:
-    from alp.system.builder import SystemBuilder
-
-    config = ALPConfig()
-    config.learning.training_enabled = True
-    with caplog.at_level(logging.WARNING, logger="alp.system.builder"):
-        SystemBuilder._setup_learning_orchestrator(config)
-    assert "[traces] enabled = true" in caplog.text

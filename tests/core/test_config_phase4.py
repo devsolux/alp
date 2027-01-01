@@ -16,7 +16,6 @@ from alp.core.config import (
 class TestLearningConfig:
     def test_defaults(self) -> None:
         cfg = LearningConfig()
-        assert cfg.training_enabled is False
         assert cfg.routing.policy == "heuristic"
 
     def test_alp_config_has_learning(self) -> None:
@@ -38,12 +37,12 @@ class TestLearningConfig:
     def test_toml_loading_nested(self, tmp_path: Path) -> None:
         toml_file = tmp_path / "config.toml"
         toml_file.write_text(
-            "[learning]\ntraining_enabled = true\n\n"
-            '[learning.routing]\npolicy = "learned"\n'
+            '[learning.routing]\npolicy = "learned"\n\n'
+            '[learning.skills]\noverlay_dir = "/tmp/overlays"\n'
         )
         cfg = load_config(toml_file)
-        assert cfg.learning.training_enabled is True
         assert cfg.learning.routing.policy == "learned"
+        assert cfg.learning.skills.overlay_dir == "/tmp/overlays"
 
     def test_toml_loading_without_learning(self, tmp_path: Path) -> None:
         toml_file = tmp_path / "config.toml"

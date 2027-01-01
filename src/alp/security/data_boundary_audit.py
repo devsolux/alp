@@ -817,18 +817,6 @@ def _audit_trace_and_learning_settings(
             ),
         )
 
-    if bool(_get(config, "learning.training_enabled", False)):
-        builder.add(
-            finding_id="training-enabled",
-            status="warn",
-            title="Training pipeline is enabled",
-            potential_data_path="trace-derived examples -> model adapters",
-            evidence="learning.training_enabled = true",
-            recommendation=(
-                "Disable training unless trace reuse for model updates is intentional."
-            ),
-        )
-
 
 def _audit_tool_surfaces(config: Any, builder: _FindingBuilder) -> None:
     tools = _configured_tools(config)

@@ -414,17 +414,7 @@ alp skill show-overlay research-and-summarize
 
 Optimization results are stored as sidecar overlays at `~/.alp/learning/skills/<skill-name>/optimized.toml`. They override the skill's description and add few-shot examples to the agent's system prompt. The original skill files are never modified.
 
-### Auto-Optimization
-
-```toml
-[learning.skills]
-auto_optimize = false       # set to true to enable
-optimizer = "dspy"          # "dspy" or "gepa"
-min_traces_per_skill = 20
-```
-
-This applies to a learning cycle that you run from Python with `LearningOrchestrator`. No `alp` command
-and no server starts one, so on the command line use `alp optimize skills`.
+ALP starts no optimization by itself: run `alp optimize skills` whenever enough traces have accumulated.
 
 ## Benchmarking Skills
 
@@ -534,10 +524,7 @@ filter = { category = ["research", "coding"] }   # or { search = "regex" }
 
 ```toml
 [learning.skills]
-auto_optimize = false             # opt-in automatic optimization
-optimizer = "dspy"                # "dspy" or "gepa"
-min_traces_per_skill = 20         # minimum traces before optimizing
-overlay_dir = "~/.alp/learning/skills/"
+overlay_dir = "~/.alp/learning/skills/"   # where `alp optimize skills` writes
 ```
 
 ## CLI Reference

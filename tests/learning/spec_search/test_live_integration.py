@@ -110,7 +110,7 @@ class TestDiagnosisRunnerLive:
         # Create minimal config
         config_dir = tmp_path / "alp_home"
         config_dir.mkdir()
-        (config_dir / "config.toml").write_text("[learning]\ntraining_enabled = true\n")
+        (config_dir / "config.toml").write_text("[traces]\nenabled = true\n")
 
         session_dir = tmp_path / "session"
         runner = DiagnosisRunner(

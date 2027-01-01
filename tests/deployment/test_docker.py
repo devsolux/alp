@@ -126,7 +126,6 @@ class TestDockerFiles:
             "Dockerfile",
             "Dockerfile.gpu",
             "Dockerfile.gpu.rocm",
-            "Dockerfile.sandbox",
         ]
         required_markers = [
             "maturin build --release",
@@ -284,22 +283,22 @@ class TestWindowsScripts:
             assert path.read_bytes().isascii(), f"{path.name} is not ASCII"
 
 
-class TestSandboxNodeSecurity:
+@pytest.mark.parametrize(
+    "name", ["Dockerfile", "Dockerfile.gpu", "Dockerfile.gpu.rocm"]
+)
+class TestNodeSecurity:
     """#566 — Node installed without an unverified curl|bash pipe."""
 
-    def test_no_curl_pipe_bash(self):
-        content = (DOCKER_DIR / "Dockerfile.sandbox").read_text()
-        for ln in content.splitlines():
+    def test_no_curl_pipe_bash(self, name):
+        for ln in (DOCKER_DIR / name).read_text().splitlines():
             code = ln.split("#", 1)[0]  # ignore the explanatory comment
             assert "| bash" not in code and "|bash" not in code, (
                 f"unverified pipe-to-bash install remains: {ln!r}"
             )
             assert "nodesource.com" not in code, "still using NodeSource setup script"
 
-    def test_node_sourced_from_pinned_official_image(self):
-        content = (DOCKER_DIR / "Dockerfile.sandbox").read_text()
-        assert "COPY --from=node" in content, "Node not copied from pinned image stage"
-        froms = _from_lines(content)
+    def test_node_comes_from_a_pinned_official_image(self, name):
+        froms = _from_lines((DOCKER_DIR / name).read_text())
         assert any("node:" in ln and "@sha256:" in ln for ln in froms), (
             "no digest-pinned node base stage"
         )
@@ -312,7 +311,6 @@ class TestFrozenInstall:
         "Dockerfile",
         "Dockerfile.gpu",
         "Dockerfile.gpu.rocm",
-        "Dockerfile.sandbox",
     ]
 
     def test_copies_lockfile(self):

@@ -177,7 +177,6 @@ media = ["openai>=3.77.0"]
 mining-pearl-vllm = ["docker>=7.2.0", "httpx>=0.28.1"]
 pdf = ["pdfplumber>=0.11.11"]
 security-signing = ["cryptography>=51.0.1"]
-sandbox-wasm = ["wasmtime>=51.0.0"]
 sandbox-docker = ["docker>=7.2.0"]
 dashboard = ["textual>=8.2.8"]
 speech = [

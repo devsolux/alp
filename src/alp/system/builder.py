@@ -42,7 +42,6 @@ class SystemBuilder:
         self._telemetry: bool | None = None
         self._traces: bool | None = None
         self._bus: EventBus | None = None
-        self._sandbox: bool | None = None
         self._scheduler: bool | None = None
         self._workflow: bool | None = None
         self._sessions: bool | None = None
@@ -86,10 +85,6 @@ class SystemBuilder:
 
     def traces(self, enabled: bool) -> SystemBuilder:
         self._traces = enabled
-        return self
-
-    def sandbox(self, enabled: bool) -> SystemBuilder:
-        self._sandbox = enabled
         return self
 
     def scheduler(self, enabled: bool) -> SystemBuilder:
@@ -250,7 +245,6 @@ class SystemBuilder:
             except Exception as exc:
                 logger.warning("Failed to initialize skills: %s", exc)
 
-        container_runner = self._setup_sandbox(config)
         scheduler_store, task_scheduler = self._setup_scheduler(config, bus)
         workflow_engine = self._setup_workflow(config, bus)
         session_store = self._setup_sessions(config)
@@ -265,7 +259,6 @@ class SystemBuilder:
                 logger.warning("Failed to initialize TraceStore", exc_info=True)
 
         capability_policy = sec.capability_policy
-        learning_orchestrator = self._setup_learning_orchestrator(config)
 
         agent_manager = None
         if config.agent_manager.enabled:
@@ -337,7 +330,6 @@ class SystemBuilder:
             gpu_monitor=gpu_monitor,
             scheduler_store=scheduler_store,
             scheduler=task_scheduler,
-            container_runner=container_runner,
             workflow_engine=workflow_engine,
             session_store=session_store,
             capability_policy=capability_policy,
@@ -349,7 +341,6 @@ class SystemBuilder:
             speech_backend=speech_backend,
             skill_manager=skill_manager,
         )
-        system._learning_orchestrator = learning_orchestrator
         system._skill_few_shot_examples = skill_few_shot_examples
         if self._mcp_runtime is not None:
             self._mcp_runtime.attach_manager(agent_manager)
@@ -523,30 +514,6 @@ class SystemBuilder:
             if hasattr(tool, "_channel"):
                 tool._channel = channel_backend
 
-    def _setup_sandbox(self, config):
-        sandbox_enabled = (
-            self._sandbox if self._sandbox is not None else config.sandbox.enabled
-        )
-        if not sandbox_enabled:
-            return None
-        logger.warning(
-            "[sandbox] enabled does not isolate tools: they run on this machine. "
-            "Use code_interpreter_docker or docker_shell_exec for isolated code."
-        )
-        try:
-            from alp.sandbox.runner import ContainerRunner
-
-            return ContainerRunner(
-                image=config.sandbox.image,
-                timeout=config.sandbox.timeout,
-                mount_allowlist_path=config.sandbox.mount_allowlist_path,
-                max_concurrent=config.sandbox.max_concurrent,
-                runtime=config.sandbox.runtime,
-            )
-        except Exception as exc:
-            logger.warning("Failed to set up container sandbox: %s", exc)
-            return None
-
     def _setup_scheduler(self, config, bus):
         scheduler_enabled = (
             self._scheduler if self._scheduler is not None else config.scheduler.enabled
@@ -602,41 +569,4 @@ class SystemBuilder:
             )
         except Exception as exc:
             logger.warning("Failed to set up session store: %s", exc)
-            return None
-
-    @staticmethod
-    def _setup_learning_orchestrator(config: ALPConfig):
-        if not config.learning.training_enabled:
-            return None
-        if not config.traces.enabled:
-            logger.warning(
-                "[learning] training_enabled is on but trace recording is off: "
-                "nothing new to learn from. Set [traces] enabled = true."
-            )
-        try:
-            from alp.core.config import DEFAULT_CONFIG_DIR
-            from alp.learning.learning_orchestrator import (
-                LearningOrchestrator,
-            )
-            from alp.learning.training.lora import LoRATrainingConfig
-            from alp.traces.store import TraceStore
-
-            trace_store = TraceStore(db_path=config.traces.db_path)
-            config_dir = DEFAULT_CONFIG_DIR / "agent_configs"
-
-            sft_cfg = config.learning.intelligence.sft
-            lora_config = LoRATrainingConfig(
-                lora_rank=sft_cfg.lora_rank,
-                lora_alpha=sft_cfg.lora_alpha,
-            )
-
-            return LearningOrchestrator(
-                trace_store=trace_store,
-                config_dir=config_dir,
-                min_improvement=config.learning.min_improvement,
-                min_sft_pairs=sft_cfg.min_pairs,
-                lora_config=lora_config,
-            )
-        except Exception as exc:
-            logger.warning("Failed to set up learning orchestrator: %s", exc)
             return None

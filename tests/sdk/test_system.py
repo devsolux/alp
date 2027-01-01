@@ -380,13 +380,6 @@ class TestSystemBuilder:
         with pytest.raises(RuntimeError, match="No inference engine"):
             builder.build()
 
-    def test_builder_sandbox_setter(self):
-        config = ALPConfig()
-        builder = SystemBuilder(config)
-        result = builder.sandbox(True)
-        assert result is builder  # fluent
-        assert builder._sandbox is True
-
     def test_builder_scheduler_setter(self):
         config = ALPConfig()
         builder = SystemBuilder(config)
@@ -394,16 +387,9 @@ class TestSystemBuilder:
         assert result is builder  # fluent
         assert builder._scheduler is True
 
-    def test_builder_sandbox_scheduler_chaining(self):
+    def test_builder_setters_chain(self):
         config = ALPConfig()
-        builder = (
-            SystemBuilder(config)
-            .engine("ollama")
-            .model("test")
-            .sandbox(True)
-            .scheduler(True)
-        )
-        assert builder._sandbox is True
+        builder = SystemBuilder(config).engine("ollama").model("test").scheduler(True)
         assert builder._scheduler is True
         assert builder._engine_key == "ollama"
 
@@ -595,7 +581,6 @@ class TestALPSystemClose:
         )
         assert system.scheduler_store is None
         assert system.scheduler is None
-        assert system.container_runner is None
 
     def test_close_stops_the_ticks_before_what_they_use(self):
         calls = MagicMock()

@@ -44,7 +44,7 @@ The current checks cover:
 
 - cloud-capable model provider, engine, and default model settings
 - local memory context injection combined with cloud-capable inference
-- traces, telemetry and training settings
+- traces and telemetry settings
 - automatic memory service (`tools.storage.enabled`)
 - deep research engine and model settings
 - unset `security.profile` (informational)
@@ -125,9 +125,6 @@ servers = ""
 
 [channel]
 enabled = false
-
-[learning]
-training_enabled = false
 
 [server]
 host = "127.0.0.1"

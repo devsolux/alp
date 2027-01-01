@@ -73,9 +73,9 @@ _RECORDS = [
         "answer": "Three backends are available: FasterWhisperBackend (local), OpenAIWhisperBackend (cloud, using whisper-1), and DeepgramSpeechBackend (cloud, using nova-2). Auto-discovery prioritizes local backends.",
     },
     {
-        "documents": "Sandbox System Guide:\nALP provides two sandbox options. ContainerRunner manages Docker/Podman container lifecycle with mount validation. WasmRunner uses wasmtime-py with fuel and memory limits. SandboxedAgent is a transparent wrapper that routes agent execution through either sandbox. MountAllowlist prevents path traversal attacks. The create_sandbox_runner() factory selects the appropriate runner.",
-        "question": "What are the two sandbox options and what prevents path traversal attacks?",
-        "answer": "The two sandbox options are ContainerRunner (Docker/Podman) and WasmRunner (wasmtime-py). MountAllowlist prevents path traversal attacks.",
+        "documents": "Isolation Guide:\nALP provides two tools that run Python code. code_interpreter runs it in a separate process on this machine and checks the code first. code_interpreter_docker runs it in a Docker container without network access, with 512 MB of memory, one CPU and at most 100 processes. The allowed_dirs setting limits the file tools to the listed directories, and paths that leave them through .. or a symlink are refused.",
+        "question": "Which tool runs Python code in a container, and what limits the file tools?",
+        "answer": "code_interpreter_docker runs Python code in a Docker container without network access. The allowed_dirs setting limits the file tools to the listed directories.",
     },
     {
         "documents": "Channel System Architecture:\nALP supports multi-platform messaging via the BaseChannel ABC. Available channels include WhatsAppBaileysChannel, LINEChannel, ViberChannel, MessengerChannel, RedditChannel, MastodonChannel, XMPPChannel, RocketChatChannel, ZulipChannel, TwitchChannel, and NostrChannel. All channels use @ChannelRegistry.register() for discovery and integrate with the EventBus.",

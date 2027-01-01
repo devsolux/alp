@@ -11,10 +11,9 @@ Security model (defense in depth):
 2. **Isolated interpreter** — the child runs with ``-I -B -S`` (isolated mode,
    no ``.pyc``, no ``site``), a sanitized environment, and POSIX resource
    limits (CPU + address space + no new files) applied in a ``preexec_fn``.
-3. **Outer sandbox** — on a server this tool should run inside the Docker
-   sandbox (see ``code_interpreter_docker`` / ``deploy/docker/Dockerfile.sandbox``)
-   or be disabled entirely. AST validation is a filter, not a jail: the Docker
-   boundary is the real containment for untrusted code.
+3. **Container** — for untrusted code, and on a server, enable
+   ``code_interpreter_docker`` instead of this tool. AST validation is a filter,
+   not a jail: the Docker boundary is the real containment.
 """
 
 from __future__ import annotations

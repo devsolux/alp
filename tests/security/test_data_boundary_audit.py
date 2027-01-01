@@ -125,7 +125,6 @@ def _low_noise_config():
     config.skills.enabled = False
     config.digest.enabled = False
     config.channel.enabled = False
-    config.learning.training_enabled = False
     config.tools.enabled = ""
     config.tools.mcp.enabled = False
     config.tools.storage.enabled = False
@@ -1356,7 +1355,6 @@ enabled = [
     config.channel.enabled = False
     config.server.host = "127.0.0.1"
     config.security.profile = "personal"
-    config.learning.training_enabled = False
 
     report = build_data_boundary_report(config, tmp_path)
 

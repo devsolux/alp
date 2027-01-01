@@ -3221,9 +3221,8 @@ def installed_skill_names(
 ) -> frozenset[str]:
     """Names of the installed packages without problems.
 
-    Trace-driven optimization (``alp optimize skills`` and
-    ``[learning.skills] auto_optimize``) writes overlays only for these.
-    Overlays are keyed by name, so one applies to every package of that name.
+    ``alp optimize skills`` writes overlays only for these. Overlays are keyed
+    by name, so one applies to every package of that name.
     """
     if service is None:
         service = SkillPackageService.from_config(config)

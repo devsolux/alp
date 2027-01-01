@@ -462,34 +462,10 @@ pub struct LearningConfig {
     pub agent: AgentLearningConfig,
     #[serde(default)]
     pub metrics: MetricsConfig,
-    #[serde(default)]
-    pub training_enabled: bool,
-    #[serde(default)]
-    pub training_schedule: String,
-    #[serde(default = "default_lora_rank")]
-    pub lora_rank: i64,
-    #[serde(default = "default_lora_alpha")]
-    pub lora_alpha: i64,
-    #[serde(default = "default_min_sft_pairs")]
-    pub min_sft_pairs: i64,
-    #[serde(default = "default_min_improvement")]
-    pub min_improvement: f64,
 }
 
 fn default_update_interval() -> i64 {
     100
-}
-fn default_lora_rank() -> i64 {
-    16
-}
-fn default_lora_alpha() -> i64 {
-    32
-}
-fn default_min_sft_pairs() -> i64 {
-    50
-}
-fn default_min_improvement() -> f64 {
-    0.02
 }
 
 impl Default for LearningConfig {
@@ -502,12 +478,6 @@ impl Default for LearningConfig {
             intelligence: IntelligenceLearningConfig::default(),
             agent: AgentLearningConfig::default(),
             metrics: MetricsConfig::default(),
-            training_enabled: false,
-            training_schedule: String::new(),
-            lora_rank: default_lora_rank(),
-            lora_alpha: default_lora_alpha(),
-            min_sft_pairs: default_min_sft_pairs(),
-            min_improvement: default_min_improvement(),
         }
     }
 }
@@ -870,47 +840,6 @@ impl Default for SecurityConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct SandboxConfig {
-    #[serde(default)]
-    pub enabled: bool,
-    #[serde(default = "default_sandbox_image")]
-    pub image: String,
-    #[serde(default = "default_sandbox_timeout")]
-    pub timeout: i64,
-    #[serde(default)]
-    pub workspace: String,
-    #[serde(default)]
-    pub mount_allowlist_path: String,
-    #[serde(default = "default_max_concurrent")]
-    pub max_concurrent: i64,
-    #[serde(default = "default_docker")]
-    pub runtime: String,
-    #[serde(default = "default_wasm_fuel")]
-    pub wasm_fuel_limit: i64,
-    #[serde(default = "default_wasm_mem")]
-    pub wasm_memory_limit_mb: i64,
-}
-
-fn default_sandbox_image() -> String {
-    "alp-sandbox:latest".into()
-}
-fn default_sandbox_timeout() -> i64 {
-    300
-}
-fn default_max_concurrent() -> i64 {
-    5
-}
-fn default_docker() -> String {
-    "docker".into()
-}
-fn default_wasm_fuel() -> i64 {
-    1_000_000
-}
-fn default_wasm_mem() -> i64 {
-    256
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct SchedulerConfig {
     #[serde(default)]
     pub enabled: bool,
@@ -1051,8 +980,6 @@ pub struct ALPConfig {
     pub channel: ChannelConfig,
     #[serde(default)]
     pub security: SecurityConfig,
-    #[serde(default)]
-    pub sandbox: SandboxConfig,
     #[serde(default)]
     pub scheduler: SchedulerConfig,
     #[serde(default)]

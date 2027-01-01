@@ -108,7 +108,7 @@ class ToolUsingAgent(BaseAgent):
 All tool-using agents (`OrchestratorAgent`, `NativeReActAgent`, `NativeOpenHandsAgent`, `RLMAgent`) extend this class.
 
 !!! info "Agents that bypass ToolUsingAgent"
-    Some agents extend `BaseAgent` directly and set `accepts_tools = False`: `SimpleAgent` (single-turn, no tools), `OpenHandsAgent` (tool management is handled by the openhands-sdk), and `ClaudeCodeAgent` (tools are managed by the Claude Agent SDK). `SandboxedAgent` also extends `BaseAgent` directly because it wraps another agent rather than calling tools itself.
+    Some agents extend `BaseAgent` directly and set `accepts_tools = False`: `SimpleAgent` (single-turn, no tools), `OpenHandsAgent` (tool management is handled by the openhands-sdk), and `ClaudeCodeAgent` (tools are managed by the Claude Agent SDK).
 
 ---
 
@@ -123,7 +123,6 @@ Start here. Pick the simplest agent that handles your task — simpler agents ar
 | Explicit reasoning chains | `native_react` | Thought-Action-Observation loop based on [ReAct (Yao et al., 2023)](https://arxiv.org/abs/2210.03629); reasoning traces are visible and debuggable |
 | Code generation + execution | `native_openhands` | CodeAct pattern inspired by [OpenHands (Wang et al., 2024)](https://arxiv.org/abs/2407.16741); generates and executes Python inline |
 | Long documents, recursive decomposition | `rlm` | Stores context in a persistent REPL, decomposes via recursive sub-LM calls |
-| Untrusted inputs | `sandboxed` wrapping any agent | Container isolation with network disabled and mount allowlists |
 
 **General guidance:** `orchestrator` is the default for most tool-using tasks. Use `native_react` when you want visible reasoning traces (e.g., for debugging or auditing agent behavior). Use `native_openhands` when the task involves writing and running code. Use `rlm` when context is too long to fit in a single prompt window.
 
@@ -401,58 +400,6 @@ agent = ClaudeCodeAgent(
 )
 result = agent.run("Add type hints to all functions in utils.py")
 ```
-
-### SandboxedAgent and ContainerRunner
-
-`SandboxedAgent` and `ContainerRunner` together implement **container-isolated agent execution** following the `GuardrailsEngine` wrapper pattern. `SandboxedAgent` wraps any `BaseAgent` and delegates execution to a Docker (or Podman) container managed by `ContainerRunner`.
-
-```mermaid
-graph LR
-    Q["User Query"] --> SA["SandboxedAgent.run()"]
-    SA --> CR["ContainerRunner.run()"]
-    CR --> VALIDATE["Validate mounts<br/>vs allowlist"]
-    VALIDATE --> DOCKER["docker run --rm<br/>--network none<br/>-i image"]
-    DOCKER --> STDIN["Write JSON payload<br/>to stdin"]
-    STDIN --> CONTAINER["Container: run agent,<br/>write output to stdout"]
-    CONTAINER --> PARSE["Parse sentinel-<br/>delimited JSON"]
-    PARSE --> R["AgentResult"]
-```
-
-**ContainerRunner** manages the full container lifecycle:
-
-- Validates mount paths against a `MountAllowlist` before container start (raises `ValueError` for blocked or out-of-root paths)
-- Constructs `docker run --rm --network none -i <image>` with validated read-only bind mounts
-- Sends a JSON payload to container stdin (prompt, agent ID, model, and optional secrets and workspace)
-- In the container, `sandbox/entrypoint.py` runs that agent with an engine it finds inside the container and writes the result to stdout; the agent's own output goes to stderr
-- Reads stdout and parses sentinel-delimited JSON output
-- On timeout, force-kills the container via `docker rm -f`
-- `cleanup_orphans()` removes any stale containers labelled `alp-sandbox=true`
-
-**Mount security** (`sandbox/mount_security.py`) enforces two independent checks on every mount path:
-
-1. **Blocked patterns:** Path components are matched against `DEFAULT_BLOCKED_PATTERNS` (`.ssh`, `.env`, `*.pem`, `*.key`, cloud configs, etc.). A pattern with a slash, such as `.config/gcloud`, matches those parts in a row and everything below them. A match raises `ValueError`.
-2. **Allowed roots:** If `roots` are configured in the allowlist, the resolved path must be under one of them. An empty `roots` list allows any non-blocked path.
-
-```python
-from alp.sandbox import ContainerRunner, SandboxedAgent
-
-runner = ContainerRunner(
-    image="alp-sandbox:latest",
-    timeout=60,
-    runtime="docker",
-)
-# Wrap any BaseAgent
-inner = SimpleAgent(engine, model="qwen3.5:9b")
-sandboxed = SandboxedAgent(
-    agent=inner,
-    runner=runner,
-    mounts=["/home/user/data"],
-)
-result = sandboxed.run("Summarize the reports in /home/user/data")
-```
-
-!!! warning "accepts_tools = False"
-    `SandboxedAgent` does not accept tools via `--tools` or `tools=`. Tool calling within the sandbox is the responsibility of the wrapped inner agent.
 
 ---
 

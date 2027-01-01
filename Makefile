@@ -214,7 +214,6 @@ installer-matrix: ## Run install.sh end-to-end in Ubuntu 22.04/24.04 and Fedora 
 # that one is emulated.
 images: ## Build every container image natively and start each one once
 	IMAGE=$(IMAGE) PLATFORM=$(PLATFORM) scripts/ci/docker-validate.sh deploy/docker/Dockerfile cpu
-	IMAGE=alp-validation:sandbox PLATFORM=$(PLATFORM) scripts/ci/docker-validate.sh deploy/docker/Dockerfile.sandbox sandbox
 	IMAGE=alp-validation:nvidia PLATFORM=$(PLATFORM) scripts/ci/docker-validate.sh deploy/docker/Dockerfile.gpu gpu
 	IMAGE=alp-validation:rocm PLATFORM=linux/amd64 scripts/ci/docker-validate.sh deploy/docker/Dockerfile.gpu.rocm gpu
 

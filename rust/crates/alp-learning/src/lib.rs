@@ -9,7 +9,6 @@ pub mod grpo;
 pub mod heuristic;
 pub mod heuristic_reward;
 pub mod icl_updater;
-pub mod learning_orchestrator;
 pub mod optimize;
 pub mod orchestrator_types;
 pub mod reward;
@@ -27,7 +26,6 @@ pub use grpo::GRPORouterPolicy;
 pub use heuristic::HeuristicRouter;
 pub use heuristic_reward::HeuristicRewardFunction;
 pub use icl_updater::{DiscoveredSequence, ICLExample, ICLUpdaterPolicy};
-pub use learning_orchestrator::{LearningCycleResult, LearningOrchestrator};
 pub use orchestrator_types::{
     Episode, EpisodeState, EpisodeStep, OrchestratorAction, OrchestratorObservation, PolicyOutput,
 };

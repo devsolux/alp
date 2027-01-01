@@ -179,15 +179,11 @@ def offline_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         "_resolve_memory": None,
         "_resolve_channel": None,
         "_resolve_tools": [],
-        "_setup_sandbox": None,
         "_setup_scheduler": (None, None),
         "_setup_workflow": None,
         "_setup_sessions": None,
     }.items():
         monkeypatch.setattr(SystemBuilder, name, lambda self, *a, _v=value, **k: _v)
-    monkeypatch.setattr(
-        SystemBuilder, "_setup_learning_orchestrator", staticmethod(lambda c: None)
-    )
     monkeypatch.setattr(
         "alp.security.setup_security",
         lambda config, engine, bus: SimpleNamespace(

@@ -263,28 +263,6 @@ class AgentConfigEvolver:
         shutil.copy2(str(target_path), str(config_path))
 
     # ------------------------------------------------------------------
-    # snapshot / restore
-    # ------------------------------------------------------------------
-
-    def snapshot(self, agent_name: str) -> tuple[int, bytes | None]:
-        """Return the state :meth:`restore` needs to undo later writes."""
-        config_path = self._config_dir / f"{agent_name}.toml"
-        content = config_path.read_bytes() if config_path.exists() else None
-        return self._next_version(agent_name), content
-
-    def restore(self, agent_name: str, snapshot: tuple[int, bytes | None]) -> None:
-        """Put the config and its history back as *snapshot* found them."""
-        version, content = snapshot
-        for number, path in self._archived_versions(agent_name):
-            if number >= version:
-                path.unlink()
-        config_path = self._config_dir / f"{agent_name}.toml"
-        if content is None:
-            config_path.unlink(missing_ok=True)
-        else:
-            config_path.write_bytes(content)
-
-    # ------------------------------------------------------------------
     # internal helpers
     # ------------------------------------------------------------------
 

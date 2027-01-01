@@ -17,7 +17,6 @@ from alp.core.config import (
     HardwareInfo,
     IntelligenceConfig,
     LearningConfig,
-    SandboxConfig,
     SchedulerConfig,
     SecurityConfig,
     TelemetryConfig,
@@ -332,19 +331,16 @@ class TestNestedEngineConfig:
 class TestNestedLearningConfig:
     def test_defaults(self) -> None:
         lc = LearningConfig()
-        assert lc.training_enabled is False
         assert lc.routing.policy == "heuristic"
         assert lc.routing.min_samples == 5
 
     def test_loads_nested_toml(self, tmp_path: Path) -> None:
         toml_file = tmp_path / "config.toml"
         toml_file.write_text(
-            "[learning]\ntraining_enabled = true\n\n"
             '[learning.routing]\npolicy = "learned"\n\n'
             "[learning.intelligence.sft]\nlora_rank = 8\n"
         )
         cfg = load_config(toml_file)
-        assert cfg.learning.training_enabled is True
         assert cfg.learning.routing.policy == "learned"
         assert cfg.learning.intelligence.sft.lora_rank == 8
 
@@ -373,49 +369,6 @@ class TestGenerateDefaultTomlNew:
         toml_str = generate_default_toml(hw)
         assert "[learning.routing]" in toml_str
         assert 'policy = "heuristic"' in toml_str
-
-
-# ---------------------------------------------------------------------------
-# Sandbox config tests
-# ---------------------------------------------------------------------------
-
-
-class TestSandboxConfig:
-    def test_defaults(self) -> None:
-        sc = SandboxConfig()
-        assert sc.enabled is False
-        assert sc.image == "alp-sandbox:latest"
-        assert sc.timeout == 300
-        assert sc.mount_allowlist_path == ""
-        assert sc.max_concurrent == 5
-        assert sc.runtime == "docker"
-
-    def test_custom_values(self) -> None:
-        sc = SandboxConfig(
-            enabled=True,
-            image="custom:v2",
-            timeout=600,
-            runtime="podman",
-        )
-        assert sc.enabled is True
-        assert sc.image == "custom:v2"
-        assert sc.timeout == 600
-        assert sc.runtime == "podman"
-
-    def test_on_alp_config(self) -> None:
-        cfg = ALPConfig()
-        assert isinstance(cfg.sandbox, SandboxConfig)
-        assert cfg.sandbox.enabled is False
-
-    def test_loads_from_toml(self, tmp_path: Path) -> None:
-        toml_file = tmp_path / "config.toml"
-        toml_file.write_text(
-            '[sandbox]\nenabled = true\ntimeout = 600\nruntime = "podman"\n'
-        )
-        cfg = load_config(toml_file)
-        assert cfg.sandbox.enabled is True
-        assert cfg.sandbox.timeout == 600
-        assert cfg.sandbox.runtime == "podman"
 
 
 # ---------------------------------------------------------------------------

@@ -29,9 +29,7 @@ Each engine is configured via its own sub-section in `config.toml` (e.g., `[engi
 
 The Agentic Logic primitive implements **pluggable agents** that handle queries with varying levels of sophistication. The agent hierarchy is organized around `BaseAgent` (ABC with concrete helpers) and `ToolUsingAgent` (intermediate base for agents that accept tools, with `accepts_tools = True`). Nine agent types are available: `SimpleAgent` (single-turn, no tools), `OrchestratorAgent` (multi-turn tool-calling loop with function_calling and structured modes), `NativeReActAgent` (Thought-Action-Observation loop), `NativeOpenHandsAgent` (CodeAct-style code execution), `RLMAgent` (recursive LM with persistent REPL), `OpenHandsAgent` (wraps real `openhands-sdk`), `ClaudeCodeAgent` (Claude Agent SDK via Node.js subprocess), `OperativeAgent` (persistent scheduled agent with state management), and `MonitorOperativeAgent` (long-horizon agent with configurable strategy axes).
 
-The sandbox module (`alp.sandbox`) adds a `SandboxedAgent` wrapper that runs any `BaseAgent` inside a Docker or Podman container with mount-security enforcement, and a `ContainerRunner` that manages the container lifecycle.
-
-Agent behavior is configured through `[agent]` in `config.toml`, including the default agent, turn limits, tool list, optional system prompt, and the `context_from_memory` flag that controls automatic memory context injection. Sandbox configuration lives in `[sandbox]`. All agents implement the `BaseAgent` ABC with a `run()` method, and are registered via `@AgentRegistry.register("name")`.
+Agent behavior is configured through `[agent]` in `config.toml`, including the default agent, turn limits, tool list, optional system prompt, and the `context_from_memory` flag that controls automatic memory context injection. All agents implement the `BaseAgent` ABC with a `run()` method, and are registered via `@AgentRegistry.register("name")`.
 
 ### Memory
 
@@ -124,11 +122,6 @@ src/alp/
         openhands.py        OpenHandsAgent (wraps real openhands-sdk)
         claude_code.py      ClaudeCodeAgent (Claude Agent SDK via Node.js subprocess)
         claude_code_runner/ Bundled Node.js runner for the Claude Agent SDK
-
-    sandbox/            Container sandbox for isolated agent execution
-        runner.py           ContainerRunner (Docker/Podman lifecycle), SandboxedAgent wrapper
-        entrypoint.py       Runs one request inside the container (entry point of the sandbox image)
-        mount_security.py   MountAllowlist, validate_mounts() (path security)
 
     memory/             Memory primitive -- persistent searchable storage
         _stubs.py           MemoryBackend ABC, RetrievalResult

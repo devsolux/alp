@@ -25,10 +25,8 @@ if TYPE_CHECKING:
     from alp.agents.scheduler import AgentScheduler
     from alp.channels._stubs import BaseChannel
     from alp.learning._stubs import RouterPolicy
-    from alp.learning.learning_orchestrator import LearningOrchestrator
     from alp.mcp.runtime import McpRuntime
     from alp.operators.manager import OperatorManager
-    from alp.sandbox.runner import ContainerRunner
     from alp.scheduler.scheduler import TaskScheduler
     from alp.scheduler.store import SchedulerStore
     from alp.security.audit import AuditLogger
@@ -70,7 +68,6 @@ class ALPSystem:
     gpu_monitor: GpuMonitor | None = None
     scheduler_store: SchedulerStore | None = None
     scheduler: TaskScheduler | None = None
-    container_runner: ContainerRunner | None = None
     workflow_engine: WorkflowEngine | None = None
     session_store: SessionStore | None = None
     capability_policy: CapabilityPolicy | None = None
@@ -82,7 +79,6 @@ class ALPSystem:
     agent_executor: AgentExecutor | None = None
     speech_backend: SpeechBackend | None = None
     skill_manager: SkillManager | None = None
-    _learning_orchestrator: LearningOrchestrator | None = None
     # Owns this process's MCP connections (config and managed servers).
     mcp_runtime: McpRuntime | None = None
     # Keep newly added fields after every pre-existing positional field so
@@ -336,7 +332,6 @@ class ALPSystem:
             self.session_store,
             self.channel_backend,
             self.workflow_engine,
-            self.container_runner,
         ):
             if resource and hasattr(resource, "close"):
                 resource.close()

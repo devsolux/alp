@@ -664,11 +664,8 @@ class AgentLearningConfig:
 
 @dataclass(slots=True)
 class SkillsLearningConfig:
-    """Configuration for the skills learning loop."""
+    """Where ``alp optimize skills`` keeps what it learned."""
 
-    auto_optimize: bool = False  # opt in via config
-    optimizer: str = "dspy"  # "dspy" or "gepa"
-    min_traces_per_skill: int = 20
     overlay_dir: str = field(
         default_factory=lambda: str(get_config_dir() / "learning" / "skills")
     )
@@ -737,10 +734,6 @@ class LearningConfig:
     spec_search: SpecSearchLearningConfig = field(
         default_factory=SpecSearchLearningConfig,
     )
-
-    # Training pipeline
-    training_enabled: bool = False
-    min_improvement: float = 0.02
 
 
 @dataclass(slots=True)
@@ -1393,18 +1386,6 @@ def apply_security_profile(
 
 
 @dataclass(slots=True)
-class SandboxConfig:
-    """Container sandbox settings."""
-
-    enabled: bool = False
-    image: str = "alp-sandbox:latest"
-    timeout: int = 300
-    mount_allowlist_path: str = ""
-    max_concurrent: int = 5
-    runtime: str = "docker"
-
-
-@dataclass(slots=True)
 class SchedulerConfig:
     """Task scheduler settings."""
 
@@ -1622,7 +1603,6 @@ class ALPConfig:
     traces: TracesConfig = field(default_factory=TracesConfig)
     channel: ChannelConfig = field(default_factory=ChannelConfig)
     security: SecurityConfig = field(default_factory=SecurityConfig)
-    sandbox: SandboxConfig = field(default_factory=SandboxConfig)
     scheduler: SchedulerConfig = field(default_factory=SchedulerConfig)
     workflow: WorkflowConfig = field(default_factory=WorkflowConfig)
     sessions: SessionConfig = field(default_factory=SessionConfig)
@@ -1964,7 +1944,6 @@ def load_config(path: Path | None = None) -> ALPConfig:
             "security",
             "channel",
             "tools",
-            "sandbox",
             "scheduler",
             "workflow",
             "sessions",
@@ -2385,13 +2364,6 @@ trusted_read_tools = []
 # rate_limit_rpm = 60
 # rate_limit_burst = 10
 
-# [sandbox]
-# enabled = false
-# image = "alp-sandbox:latest"
-# timeout = 300
-# max_concurrent = 5
-# runtime = "docker"
-
 # [scheduler]
 # enabled = false
 # poll_interval = 60
@@ -2461,7 +2433,6 @@ __all__ = [
     "OptimizeConfig",
     "RoutingLearningConfig",
     "SGLangEngineConfig",
-    "SandboxConfig",
     "SchedulerConfig",
     "SecurityConfig",
     "SendBlueChannelConfig",

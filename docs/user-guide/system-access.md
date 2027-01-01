@@ -5,8 +5,8 @@ limits are.
 
 !!! warning
     `shell_exec` runs arbitrary commands as your user. There is no command
-    allowlist, no denylist, and no sandbox unless you turn one on. An agent
-    holding this tool can do anything you can do from a terminal.
+    allowlist, no denylist and no sandbox. An agent holding this tool can do
+    anything you can do from a terminal.
 
 ---
 
@@ -72,8 +72,8 @@ allowed_dirs = ["/home/user/workspace"]
 ```
 
 When the list is empty (the default) every path is allowed. This restricts only
-these file tools; `shell_exec` and `code_interpreter` are not affected, so use
-the container sandbox if you need a real filesystem jail.
+these file tools; `shell_exec` and `code_interpreter` are not affected. If you
+need a real filesystem jail, run ALP itself in a container or as a separate user.
 Relative file names resolve inside the first allowed directory. Paths using
 `..` or symlinks must still resolve within an allowed directory. Use an array
 of non-empty directory paths; invalid or unreadable configuration prevents the
@@ -218,10 +218,6 @@ To run code in a container, enable `code_interpreter_docker` instead of
 enabled = true          # RBAC over declared tool capabilities
 policy_path = "~/.alp/capabilities.json"
 ```
-
-!!! warning "`[sandbox] enabled` does not isolate tools"
-    The setting creates a container runner, but no tool uses it yet: tools keep running on
-    the host. Do not rely on it for isolation.
 
 !!! note "Capabilities are open by default even once enabled"
     Without `default_deny = true` in `[security.capabilities]`, an agent with no

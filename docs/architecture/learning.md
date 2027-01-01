@@ -543,7 +543,6 @@ Trigger → Diagnose → Plan → Execute → Record
 
 | Existing | Relationship |
 |----------|-------------|
-| `LearningOrchestrator` | Sibling — stays untouched |
 | `LLMOptimizer` / `OptimizationStore` | Sibling — grid-search vs root-cause |
 | `LearnedRouterPolicy` | Reused — routing edits update it |
 | `TraceJudge` | Reused — benchmark scoring |

@@ -185,8 +185,8 @@ class TestDefaultConstantsHonorEnv:
         body runs. If conftest.py doesn't set ALP_HOME before that
         import, this constant (and the ~45 modules that reference it)
         permanently binds to the developer's real ~/.alp for the
-        rest of the run, so tests touching e.g. AgentConfigEvolver or
-        LearningOrchestrator read/write real files there.
+        rest of the run, so tests touching e.g. AgentConfigEvolver
+        read/write real files there.
 
         No monkeypatching here on purpose: this checks the *actual*
         session-wide value tests/conftest.py's import-time setup already

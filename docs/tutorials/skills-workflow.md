@@ -218,10 +218,6 @@ active = "imported:hermes/llm-wiki,local:my-reviewer"
 [[skills.sources]]
 source = "hermes"
 filter = { category = ["research", "coding"] }
-
-[learning.skills]
-optimizer = "dspy"
-min_traces_per_skill = 20
 ```
 
 Run `alp skill refresh` and then `alp skill sync` to keep the research and coding skills from Hermes up to date; ALP never downloads skills on its own. Once enough traces have accumulated (they need `[traces] enabled = true`), run `alp optimize skills` to improve the skills from them.

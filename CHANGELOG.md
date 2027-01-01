@@ -50,6 +50,11 @@ Your chats, settings, keys and models stay. ALP no longer records whole runs for
 unless you turn that on: `alp config set traces.enabled true`. Settings that never had an effect are
 gone; ALP names them in its log when your config file still has one.
 
+Parts that no command or server used are gone from the Python package: the folder `alp.sandbox`
+(`SandboxedAgent`, `ContainerRunner`, `WasmRunner`) with the extra `sandbox-wasm`, and the training
+cycle (`LearningOrchestrator`). To run code in a container, enable the tool
+`code_interpreter_docker`. To improve skills from your traces, run `alp optimize skills`.
+
 If you set `ALP_HOME` or `XDG_DATA_HOME`, the desktop app now uses that folder too: move
 `inference.json` and `overlay-conversation.json` there from `~/.alp`, or set up the app again.
 

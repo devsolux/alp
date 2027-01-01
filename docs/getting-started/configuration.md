@@ -631,23 +631,17 @@ url = "https://github.com/myorg/internal-skills"
 | `url` | string | `""` | Repository URL. Required when `source = "github"`. |
 | `filter` | table | `{}` | What `alp skill sync` picks. Supported keys: `category` (list of strings), `search` (regex string). |
 
-#### `[learning.skills]` — Skills Learning Loop
+#### `[learning.skills]` — Optimized Skills
 
-Controls the automatic optimization of skill descriptions and few-shot examples from trace data. Requires `[traces] enabled = true` to collect the traces that the optimizer analyzes.
+`alp optimize skills` improves skill descriptions and few-shot examples from your traces. It needs `[traces] enabled = true` to have traces to learn from. Choose the optimizer and the minimum number of traces with its `--policy` and `--min-traces` options.
 
 ```toml
 [learning.skills]
-auto_optimize = false
-optimizer = "dspy"
-min_traces_per_skill = 20
 overlay_dir = "~/.alp/learning/skills/"
 ```
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `auto_optimize` | bool | `false` | Whether a learning cycle that you run from Python with `LearningOrchestrator` also optimizes skills. ALP starts no cycle by itself; `alp optimize skills` works without this. |
-| `optimizer` | string | `"dspy"` | Optimization policy: `"dspy"` (bootstrap few-shot) or `"gepa"` (evolutionary). |
-| `min_traces_per_skill` | int | `20` | Minimum trace count for a skill to be eligible for optimization. |
 | `overlay_dir` | string | `~/.alp/learning/skills/` | Where optimized skill overlays are stored. |
 
 ---

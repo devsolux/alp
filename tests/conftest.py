@@ -18,8 +18,8 @@ import pytest
 # this file imports it below, and it's transitively imported by nearly
 # everything -- permanently binds those constants (and the ~45 modules that
 # reference them) to the developer's real ~/.alp for the rest of the
-# run, so tests touching e.g. AgentConfigEvolver or LearningOrchestrator
-# read/write real files under the developer's home directory (#787).
+# run, so tests touching e.g. AgentConfigEvolver read/write real files
+# under the developer's home directory (#787).
 _MISSING = object()
 _ORIGINAL_ALP_HOME = os.environ.get("ALP_HOME", _MISSING)
 _ORIGINAL_ALP_CONFIG = os.environ.get("ALP_CONFIG", _MISSING)

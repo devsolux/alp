@@ -8,7 +8,6 @@ from alp.learning._stubs import (
     RouterPolicy,
 )
 from alp.learning.agents.agent_evolver import AgentConfigEvolver
-from alp.learning.learning_orchestrator import LearningOrchestrator
 from alp.learning.optimize.llm_optimizer import LLMOptimizer
 from alp.learning.optimize.optimizer import OptimizationEngine
 from alp.learning.optimize.store import OptimizationStore
@@ -73,7 +72,6 @@ __all__ = [
     "HeuristicRewardFunction",
     "HeuristicRouter",
     "LLMOptimizer",
-    "LearningOrchestrator",
     "LoRATrainer",
     "LoRATrainingConfig",
     "OptimizationEngine",

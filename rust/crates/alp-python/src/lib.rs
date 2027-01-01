@@ -148,7 +148,6 @@ fn alp_rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<learning::PyTrainingDataMiner>()?;
     m.add_class::<learning::PyAgentConfigEvolver>()?;
     m.add_class::<learning::PyMultiObjectiveReward>()?;
-    m.add_class::<learning::PyLearningOrchestrator>()?;
 
     // --- MCP ---
     m.add_class::<mcp::PyMcpServer>()?;

@@ -26,7 +26,6 @@ def _low_noise_config():
     config.skills.enabled = False
     config.digest.enabled = False
     config.channel.enabled = False
-    config.learning.training_enabled = False
     config.tools.enabled = ""
     config.tools.mcp.enabled = False
     config.tools.storage.enabled = False
