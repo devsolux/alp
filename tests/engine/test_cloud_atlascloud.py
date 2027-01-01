@@ -356,7 +356,11 @@ class TestAtlasCloudStream:
         engine = _make_cloud_engine(monkeypatch)
         client = mock.MagicMock()
         client.chat.completions.create = async_stream(
-            [chat_chunk("Hel"), chat_chunk("lo"), usage_chunk(1, 2)]
+            [
+                chat_chunk("Hel"),
+                chat_chunk("lo", finish_reason="stop"),
+                usage_chunk(1, 2),
+            ]
         )
         use_async_client(engine, "atlascloud", client)
 
@@ -386,7 +390,7 @@ class TestAtlasCloudStream:
                     "Error code: 400 - Unsupported value: 'temperature' "
                     "does not support 0.7"
                 )
-            return [chat_chunk("ok")]
+            return [chat_chunk("ok", finish_reason="stop")]
 
         use_async_client(engine, "atlascloud", async_chat_client(create))
 
@@ -423,7 +427,9 @@ class TestAtlasCloudStream:
     ) -> None:
         engine = _make_cloud_engine(monkeypatch)
         client = mock.MagicMock()
-        client.chat.completions.create = async_stream([chat_chunk("hi")])
+        client.chat.completions.create = async_stream(
+            [chat_chunk("hi", finish_reason="stop")]
+        )
         use_async_client(engine, "atlascloud", client)
 
         chunks = [

@@ -79,7 +79,7 @@ To expose on your LAN:
 
 ```powershell
 # 1. Generate an API key. The server REFUSES to bind 0.0.0.0 without one.
-$env:ALP_API_KEY = (uv run alp auth generate-key)
+$env:ALP_API_KEY = (uv run alp auth create-key --print-only)
 
 # 2. Re-register the task with -ListenHost 0.0.0.0.
 powershell -ExecutionPolicy Bypass -File $srv install -ListenHost 0.0.0.0

@@ -7,7 +7,10 @@ use tauri_plugin_autostart::MacosLauncher;
 use tokio::sync::Mutex;
 
 mod about;
+mod alp_folder;
 mod checkout_trust;
+mod loopback;
+mod navigation;
 #[cfg(any(target_os = "macos", test))]
 mod overlay_policy;
 mod owned_server;
@@ -127,7 +130,7 @@ struct BootPlan {
     model_to_pull: Option<String>,
     /// Optional `(engine_key, bare_host)` override for a custom endpoint,
     /// e.g. `("lmstudio", "http://localhost:1234")`. Written into
-    /// ~/.alp/config.toml so `alp serve` picks it up.
+    /// config.toml so `alp serve` picks it up.
     engine_host: Option<(String, String)>,
     /// Args appended after `uv run alp serve --port <port>`.
     serve_args: Vec<String>,
@@ -427,6 +430,10 @@ const CHILD_STOP_GRACE: Duration = Duration::from_secs(3);
 const EXIT_CLEANUP_TIMEOUT: Duration = Duration::from_secs(8);
 
 impl ChildHandle {
+    fn is_running(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+
     async fn kill(&mut self) {
         #[cfg(unix)]
         self.stop_process_group(CHILD_STOP_GRACE).await;
@@ -464,9 +471,9 @@ impl ChildHandle {
     ///
     /// Killing only the child is not enough: `uv run` does not pass SIGKILL on to
     /// the Python server it started, and Ollama runs models in runner processes.
-    /// Those would keep running and keep their ports, so the next boot would
-    /// attach to a stale server instead of starting the chosen source. Each
-    /// backend child therefore leads its own process group
+    /// Those would keep running and keep their ports, so the next boot could
+    /// not start the chosen source. Each backend child therefore leads its own
+    /// process group
     /// ([`spawn_backend_child`]); the whole group gets SIGTERM, and SIGKILL if
     /// the child has not exited within `grace`.
     ///
@@ -548,6 +555,23 @@ fn spawn_backend_child(
 fn spawn_owned_child(cmd: &mut tokio::process::Command) -> std::io::Result<tokio::process::Child> {
     cmd.kill_on_drop(true);
     cmd.spawn()
+}
+
+/// The variable that makes `alp serve` shut down when its standard input ends
+/// (`alp.server.parent_watch`).
+const EXIT_WITH_PARENT_ENV: &str = "ALP_EXIT_WITH_PARENT";
+
+/// Make the `alp serve` that `cmd` starts end with this app.
+///
+/// An app that crashes or is killed stops nothing any more: no destructor and
+/// no exit handler runs, and the server would keep the port and the cloud keys
+/// in its environment. So its standard input is a pipe whose other end stays,
+/// unused, in the child's handle. The system closes that end with this
+/// process, and the server sees the end of its input. `uv run` passes its
+/// standard input on to the server.
+fn end_with_this_app(cmd: &mut tokio::process::Command) {
+    cmd.stdin(std::process::Stdio::piped())
+        .env(EXIT_WITH_PARENT_ENV, "1");
 }
 
 /// Rolling buffer holding the most recent ~16 KB of alp stderr.
@@ -691,9 +715,23 @@ impl BackendManager {
     }
 
     /// Track the `alp serve` child and the operator credential it was given.
+    /// What an earlier child wrote to stderr says nothing about this one.
     fn register_alp(&mut self, handle: ChildHandle, operator: OperatorCredential) {
+        self.alp_stderr_tail = StderrTail::default();
         self.alp = Some(handle);
         self.alp_operator.set(operator);
+    }
+
+    /// How our `alp serve` ended, if it did; that child is then forgotten.
+    ///
+    /// Dropping the handle closes the child's standard input. Should only
+    /// `uv run` have ended, the server under it shuts down with that
+    /// ([`end_with_this_app`]) and frees the port.
+    fn take_ended_alp(&mut self) -> Option<std::process::ExitStatus> {
+        let ended = self.alp.as_mut()?.child.try_wait().ok().flatten()?;
+        self.alp = None;
+        self.alp_operator.clear();
+        Some(ended)
     }
 
     /// The operator credential of our own `alp serve`, while that child runs.
@@ -705,11 +743,7 @@ impl BackendManager {
     }
 
     fn running_alp_credential(&mut self) -> Option<&str> {
-        let running = self
-            .alp
-            .as_mut()
-            .is_some_and(|handle| matches!(handle.child.try_wait(), Ok(None)));
-        if !running {
+        if !self.alp.as_mut().is_some_and(ChildHandle::is_running) {
             self.alp_operator.clear();
             return None;
         }
@@ -734,17 +768,78 @@ async fn listener_is_owned_server(backend: &SharedBackend, base: &str) -> bool {
 
 type SharedBackend = Arc<Mutex<BackendManager>>;
 
-/// Spawn exactly one tracked boot task. Keeping its handle lets recovery
-/// abort an in-flight endpoint check/model download before killing children.
 async fn start_managed_boot(backend: SharedBackend, status: SharedStatus) {
+    let boot = boot_backend(backend.clone(), status.clone());
+    track_boot(backend, status, boot).await;
+}
+
+/// Spawn exactly one tracked boot task: `boot`, then the watch over the server
+/// it started. Keeping its handle lets recovery abort an in-flight endpoint
+/// check/model download before killing children.
+async fn track_boot(
+    backend: SharedBackend,
+    status: SharedStatus,
+    boot: impl Future<Output = ()> + Send + 'static,
+) {
     let mut manager = backend.lock().await;
     if let Some(task) = manager.boot_task.take() {
         task.abort();
         let _ = task.await;
     }
+    // This boot may attach to another server; the watch must not take the end
+    // of an earlier child for the end of that one.
+    manager.take_ended_alp();
     let task_backend = backend.clone();
-    let task = tauri::async_runtime::spawn(boot_backend(task_backend, status));
-    manager.boot_task = Some(task);
+    manager.boot_task = Some(tauri::async_runtime::spawn(async move {
+        boot.await;
+        watch_server(&task_backend, &status).await;
+    }));
+}
+
+/// How often the app checks that its server still runs.
+const SERVER_WATCH_INTERVAL: Duration = Duration::from_secs(1);
+
+/// Once boot reported the server ready, wait for the `alp serve` child to end
+/// and report that. A server the app is only attached to is not watched.
+///
+/// This runs in the boot task. [`BackendManager::stop_all`] and a new boot end
+/// that task before they touch the child, so a child that ends under this watch
+/// was not stopped by the app.
+///
+/// It looks at the process now and then because `Child::wait` would keep the
+/// manager locked and close the child's standard input, which shuts the server
+/// down ([`end_with_this_app`]).
+async fn watch_server(backend: &SharedBackend, status: &SharedStatus) {
+    if !status.lock().await.server_ready {
+        return;
+    }
+    let ended = loop {
+        let mut manager = backend.lock().await;
+        if manager.alp.is_none() {
+            return;
+        }
+        if let Some(ended) = manager.take_ended_alp() {
+            break ended;
+        }
+        drop(manager);
+        tokio::time::sleep(SERVER_WATCH_INTERVAL).await;
+    };
+    let stderr = read_alp_stderr_tail(backend).await;
+    fail_stopped_server(&mut *status.lock().await, ended, &stderr);
+}
+
+/// Report that our server ended on its own. The phase leaves `ready`, on which
+/// the setup screen would hand over to the chat again.
+fn fail_stopped_server(status: &mut SetupStatus, ended: std::process::ExitStatus, stderr: &str) {
+    withdraw_server(status);
+    status.phase = "server".into();
+    let mut message =
+        format!("The ALP server stopped unexpectedly ({ended}). Try again to start it.");
+    if !stderr.is_empty() {
+        message.push_str("\n\nStderr:\n");
+        message.push_str(stderr);
+    }
+    status.fail("server_stopped", None, message);
 }
 
 // ---------------------------------------------------------------------------
@@ -773,7 +868,7 @@ struct SetupStatus {
     /// Stable code for `error` when the UI can explain it and offer a fix,
     /// such as a download link. Other errors carry only the English text.
     error_code: Option<String>,
-    /// The host or provider an `error_code` message names.
+    /// The host, provider or port an `error_code` message names.
     error_value: Option<String>,
 }
 
@@ -825,15 +920,33 @@ impl SetupStatus {
 
 type SharedStatus = Arc<Mutex<SetupStatus>>;
 
+/// Record that the app has no accepted server, and close the quick-chat panel
+/// with its page: the page would go on talking to whatever gets the port next.
+///
+/// `status` comes from the lock, so this and [`toggle_quick_chat`] reach the
+/// main thread in the order in which they changed or read it.
+fn withdraw_server(status: &mut SetupStatus) {
+    status.server_ready = false;
+    #[cfg(target_os = "macos")]
+    on_main_thread(native_overlay::withdraw);
+}
+
+/// Stop every child. The server is withdrawn before that, because stopping
+/// takes seconds in which another program could get the port, and once more
+/// afterwards, because the boot task may have reported it ready until then.
+async fn stop_server(backend: &SharedBackend, status: &SharedStatus) {
+    withdraw_server(&mut *status.lock().await);
+    backend.lock().await.stop_all().await;
+    withdraw_server(&mut *status.lock().await);
+}
+
 // ---------------------------------------------------------------------------
 // Health-check helpers
 // ---------------------------------------------------------------------------
 
+/// Wait for a server on this computer to answer `url` with a 2xx status.
 async fn wait_for_url(url: &str, timeout: Duration) -> bool {
-    let Ok(client) = reqwest::Client::builder()
-        .timeout(Duration::from_secs(2))
-        .build()
-    else {
+    let Ok(client) = loopback::client().timeout(Duration::from_secs(2)).build() else {
         return false;
     };
     let deadline = tokio::time::Instant::now() + timeout;
@@ -852,7 +965,7 @@ async fn wait_for_url(url: &str, timeout: Duration) -> bool {
 /// status counts — even a 404 proves the server is up). `host` is the bare
 /// base URL; we probe `<host>/v1/models`.
 async fn endpoint_reachable(host: &str, timeout: Duration) -> bool {
-    let client = match reqwest::Client::builder()
+    let client = match loopback::client_for(host)
         .timeout(Duration::from_secs(3))
         .build()
     {
@@ -891,6 +1004,82 @@ enum ALPStartResult {
     EarlyExit { code: Option<i32>, stderr: String },
     /// Deadline elapsed without ever seeing 2xx or an early exit.
     Timeout,
+}
+
+/// What holds the ALP port before the app starts a server of its own.
+#[derive(Debug, PartialEq, Eq)]
+enum PortHolder {
+    /// Nothing answers `/health`, or it stopped answering.
+    Nobody,
+    /// A healthy ALP server of this user: our own child, or an `alp serve`
+    /// whose credential is in the token file.
+    OurServer,
+    /// Something healthy that could not prove it is a server of this user.
+    Unverified,
+    /// `/health` answered 503: a server whose engine isn't ready.
+    EngineNotReady,
+    /// `/health` answered with any other status.
+    Other(reqwest::StatusCode),
+}
+
+/// Find out what answers at `base`. `token_file` is where a local `alp serve`
+/// writes its credential.
+///
+/// A `/health` answer proves nothing: any local program, of any user, could
+/// give it, and would then receive prompts, chat history and the API key from
+/// Settings. Only a server that answers a fresh challenge is ours. These
+/// healthy servers cannot, and count as `Unverified`:
+///
+/// - **An `alp serve` an earlier launch of the app started.** Its credential
+///   existed only in the memory of that launch and in the server's environment,
+///   and a server that got its credential that way writes no token file. It
+///   ends with the app that started it ([`end_with_this_app`]), so one is left
+///   only for the seconds its shutdown takes.
+/// - **A server in a container, or one that listens on the network.** It
+///   answers no challenge, and its token file, if any, is in the container.
+/// - **An `alp serve` of another user, or with another ALP folder.**
+async fn probe_alp_port(
+    backend: &SharedBackend,
+    base: &str,
+    token_file: &std::path::Path,
+) -> Result<PortHolder, reqwest::Error> {
+    let client = loopback::client()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(2))
+        .build()?;
+    let url = format!("{}/health", base.trim_end_matches('/'));
+    let Ok(resp) = client.get(&url).send().await else {
+        return Ok(PortHolder::Nobody);
+    };
+    match resp.status() {
+        status if status.is_success() => {}
+        reqwest::StatusCode::SERVICE_UNAVAILABLE => return Ok(PortHolder::EngineNotReady),
+        status => return Ok(PortHolder::Other(status)),
+    }
+
+    // Ask twice: the first answer might have caught a flickering server
+    // (engine half-loaded, dying mid-stop, etc.) and we don't want to claim
+    // ready off a single snapshot. If it went away between the two, we start
+    // our own.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let still_healthy = client
+        .get(&url)
+        .send()
+        .await
+        .is_ok_and(|resp| resp.status().is_success());
+    if !still_healthy {
+        return Ok(PortHolder::Nobody);
+    }
+
+    if listener_is_owned_server(backend, base).await {
+        return Ok(PortHolder::OurServer);
+    }
+    if let Some(challenge) = owned_server::token_file_challenge(token_file)
+        && challenge.check(base).await
+    {
+        return Ok(PortHolder::OurServer);
+    }
+    Ok(PortHolder::Unverified)
 }
 
 /// Spawn a detached task that continuously drains `alp serve`'s
@@ -1086,10 +1275,7 @@ fn should_persist_resolved_model(cfg: &InferenceConfig) -> bool {
 
 async fn ollama_model_names() -> Vec<String> {
     let url = format!("http://127.0.0.1:{}/api/tags", OLLAMA_PORT);
-    let Ok(client) = reqwest::Client::builder()
-        .timeout(Duration::from_secs(5))
-        .build()
-    else {
+    let Ok(client) = loopback::client().timeout(Duration::from_secs(5)).build() else {
         return Vec::new();
     };
     if let Ok(resp) = client.get(&url).send().await
@@ -1102,7 +1288,7 @@ async fn ollama_model_names() -> Vec<String> {
 
 async fn pull_model(model: &str) -> Result<(), String> {
     let url = format!("http://127.0.0.1:{}/api/pull", OLLAMA_PORT);
-    let client = reqwest::Client::builder()
+    let client = loopback::client()
         .timeout(Duration::from_secs(600))
         .build()
         .map_err(|e| e.to_string())?;
@@ -1374,8 +1560,8 @@ fn port_owner_hint() -> String {
 
 fn format_port_unavailable(port: u16, reason: &str) -> String {
     format!(
-        "Port {} is not available: {}. Stop the process using that port or \
-         change the ALP port, then relaunch.\n\nTo identify it:\n  {}",
+        "Port {} is not available: {}. Stop the process using that port, \
+         then relaunch.\n\nTo identify it:\n  {}",
         port,
         reason,
         port_owner_hint(),
@@ -1392,6 +1578,26 @@ fn format_not_our_server(port: u16, root: &std::path::Path) -> String {
         root.display(),
         port_owner_hint(),
     )
+}
+
+fn format_unverified_server(port: u16) -> String {
+    format!(
+        "A server that ALP cannot verify is using port {port}, so ALP did not \
+         connect to it or send it anything. Stop that server, then try again.\n\n\
+         ALP connects only to an `alp serve` that you started on this computer, \
+         listening on 127.0.0.1, not to one in a container or on the network.\n\n\
+         To identify it:\n  {}",
+        port_owner_hint(),
+    )
+}
+
+/// Report a healthy server on the ALP port that is not ours.
+fn fail_unverified_server(status: &mut SetupStatus) {
+    status.fail(
+        "server_unverified",
+        Some(&ALP_PORT.to_string()),
+        format_unverified_server(ALP_PORT),
+    );
 }
 
 /// `uv run` arguments for the desktop app's `alp serve`. It always listens on
@@ -1425,10 +1631,28 @@ fn check_alp_port_available() -> Result<(), String> {
 // Backend boot sequence (runs in background after app launch)
 // ---------------------------------------------------------------------------
 
+/// Start Ollama with `cmd`, unless the one an earlier boot started still runs.
+/// `false` when it could not be started.
+///
+/// A second one would end at once, because the port is taken, and its handle
+/// would replace the first one's, which kills the Ollama that works.
+async fn start_ollama(backend: &SharedBackend, cmd: &mut tokio::process::Command) -> bool {
+    let mut manager = backend.lock().await;
+    if manager.ollama.as_mut().is_some_and(ChildHandle::is_running) {
+        return true;
+    }
+    let Ok(child) = spawn_backend_child(cmd) else {
+        return false;
+    };
+    manager.ollama = Some(ChildHandle { child });
+    true
+}
+
 async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
     // Never infer consent from a missing or malformed config. A fresh desktop
     // install must persist an explicit source choice before this function can
     // launch Ollama, contact a custom endpoint, or download a model.
+    withdraw_server(&mut *status.lock().await);
     let Some(mut cfg) = read_configured_inference_config() else {
         *status.lock().await = SetupStatus::default();
         return;
@@ -1451,7 +1675,7 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
         }
 
         // Try the bundled sidecar first, fall back to system ollama
-        let ollama_child = {
+        let ollama_started = {
             let ollama_bin = resolve_bin("ollama");
             let mut sidecar_cmd = tokio::process::Command::new(&ollama_bin);
             sidecar_cmd
@@ -1461,19 +1685,16 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
                 .stderr(std::process::Stdio::null());
             // Avoid LD_LIBRARY_PATH leak when running inside an AppImage (#455).
             prepare_subprocess_for_appimage(&mut sidecar_cmd);
-            spawn_backend_child(&mut sidecar_cmd).ok()
+            start_ollama(&backend, &mut sidecar_cmd).await
         };
 
         // Without a binary to start, only an Ollama that is already running
         // (the desktop app, for example) can answer, so don't wait long.
-        let ollama_wait = if ollama_child.is_some() {
+        let ollama_wait = if ollama_started {
             Duration::from_secs(30)
         } else {
             Duration::from_secs(3)
         };
-        if let Some(child) = ollama_child {
-            backend.lock().await.ollama = Some(ChildHandle { child });
-        }
 
         let ollama_url = format!("http://127.0.0.1:{}/api/tags", OLLAMA_PORT);
         if !wait_for_url(&ollama_url, ollama_wait).await {
@@ -1667,7 +1888,7 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
             return;
         }
         // Point `alp serve` at the user's endpoint by writing the engine
-        // host into ~/.alp/config.toml (the env var alone is shadowed by
+        // host into config.toml (the env var alone is shadowed by
         // the engine's non-empty default host in the Python layer).
         if let Some((engine, host)) = &plan.engine_host
             && let Err(e) = set_engine_host_in_config(engine, host)
@@ -1828,8 +2049,10 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
     // desktop app; killing that server and racing to spawn our own can hang.
     //
     // By response shape:
-    //   * 2xx /health        — healthy alp serve. Attach to it; skip the
-    //                          uv-sync + spawn dance entirely. Done.
+    //   * 2xx /health        — attach if the server proves it is ours (see
+    //                          probe_alp_port), and skip the uv-sync + spawn
+    //                          dance entirely. Otherwise say that a server we
+    //                          cannot verify has the port; send it nothing.
     //   * 503                — server is up but engine isn't ready. Surface
     //                          an actionable message; don't kill (matches
     //                          our wait_for_alp_health 503 contract).
@@ -1837,119 +2060,87 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
     //                          the user via the error banner instead of
     //                          force-killing a foreign service.
     //   * Err (conn refused) — nothing is listening. Proceed to spawn.
-    //
-    // TODO(#455 follow-up): validate /health response body before attaching
-    // so a multi-user host can't trivially spoof us. Also accept a port
-    // override from config instead of hard-coding ALP_PORT.
-    {
-        let client = match reqwest::Client::builder()
-            .timeout(Duration::from_secs(2))
-            .build()
-        {
-            Ok(client) => client,
-            Err(e) => {
-                let mut s = status.lock().await;
-                s.error = Some(format!("Could not create an HTTP client: {}", e));
-                return;
-            }
-        };
-        match client
-            .get(format!("http://127.0.0.1:{}/health", ALP_PORT))
-            .send()
-            .await
-        {
-            Ok(resp) if resp.status().is_success() => {
-                // Confirm with a second probe — the first might have caught
-                // a flickering server (engine half-loaded, dying mid-stop,
-                // etc.) and we don't want to claim ready off a 2-second
-                // snapshot. Small sleep between to give the server room.
-                tokio::time::sleep(Duration::from_millis(500)).await;
-                let confirm = client
-                    .get(format!("http://127.0.0.1:{}/health", ALP_PORT))
-                    .send()
-                    .await
-                    .map(|r| r.status().is_success())
-                    .unwrap_or(false);
-                if !confirm {
-                    // First probe was 2xx but the second wasn't — fall
-                    // through to the spawn path. The server probably went
-                    // away between probes.
-                    // (No early return — we want to spawn our own.)
-                } else {
-                    // A newly staged key may only enter a child process that
-                    // this desktop instance launched. A listener that merely
-                    // answers /health could be a port squatter; never POST or
-                    // otherwise disclose the pending secret to it.
-                    match pending_rollback.staged_credential_present() {
-                        Ok(true) => {
-                            let mut s = status.lock().await;
-                            s.error = Some(format!(
-                                "An API server is already running on port {}, but ALP cannot securely apply your new inference API key to a server it did not start. Stop that server, then try setup again.",
-                                ALP_PORT,
-                            ));
-                            return;
-                        }
-                        Err(err) => {
-                            let mut s = status.lock().await;
-                            s.error = Some(format!(
-                                "Could not verify the staged inference API key: {}",
-                                err
-                            ));
-                            return;
-                        }
-                        Ok(false) => {}
-                    }
-                    // Attach to the existing healthy server. Mark every
-                    // pre-spawn step done so the setup UI doesn't show a
-                    // half-progress bar (model_ready / ollama_ready stay
-                    // false otherwise because we skipped those steps).
-                    if let Err(err) = pending_rollback.confirm(&mut cfg) {
-                        let mut s = status.lock().await;
-                        s.error = Some(format!("Could not confirm inference setup: {}", err));
-                        return;
-                    }
+    let token_file = owned_server::operator_token_path();
+    match probe_alp_port(&backend, &api_base(), &token_file).await {
+        Err(e) => {
+            let mut s = status.lock().await;
+            s.error = Some(format!("Could not create an HTTP client: {}", e));
+            return;
+        }
+        Ok(PortHolder::Nobody) => {}
+        Ok(PortHolder::OurServer) => {
+            // A newly staged key only ever enters a child process that this
+            // desktop instance launches with it. This server already runs, so
+            // the key cannot be applied to it.
+            match pending_rollback.staged_credential_present() {
+                Ok(true) => {
                     let mut s = status.lock().await;
-                    s.phase = "ready".into();
-                    s.progress(
-                        "ready",
-                        None,
-                        format!("Connected to existing API server on port {}.", ALP_PORT),
-                    );
-                    s.server_ready = true;
-                    s.model_ready = true;
-                    s.ollama_ready = true;
+                    s.error = Some(format!(
+                        "An API server is already running on port {}, but ALP cannot securely apply your new inference API key to a server it did not start. Stop that server, then try setup again.",
+                        ALP_PORT,
+                    ));
                     return;
                 }
+                Err(err) => {
+                    let mut s = status.lock().await;
+                    s.error = Some(format!(
+                        "Could not verify the staged inference API key: {}",
+                        err
+                    ));
+                    return;
+                }
+                Ok(false) => {}
             }
-            Ok(resp) if resp.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE => {
+            // Attach to the existing healthy server. Mark every pre-spawn
+            // step done so the setup UI doesn't show a half-progress bar
+            // (model_ready / ollama_ready stay false otherwise because we
+            // skipped those steps).
+            if let Err(err) = pending_rollback.confirm(&mut cfg) {
                 let mut s = status.lock().await;
-                s.error = Some(format!(
-                    "An API server is already running on port {} but its \
-                     inference engine isn't ready (HTTP 503). If this is your \
-                     `alp serve`, wait for it to finish loading and relaunch. \
-                     Otherwise, stop that service or change the port.",
-                    ALP_PORT,
-                ));
+                s.error = Some(format!("Could not confirm inference setup: {}", err));
                 return;
             }
-            Ok(resp) => {
-                // Something else (a different web server, a stale process,
-                // a 4xx-returning instance) is on our port. Don't kill it —
-                // give the user actionable info instead.
-                let mut s = status.lock().await;
-                s.error = Some(format!(
-                    "Port {} is already in use by another service (it answered \
-                     /health with HTTP {}). Stop that service or change the \
-                     ALP port, then relaunch.\n\nTo identify it:\n  {}",
-                    ALP_PORT,
-                    resp.status(),
-                    port_owner_hint(),
-                ));
-                return;
-            }
-            Err(_) => {
-                // Nothing listening — proceed to the normal spawn path.
-            }
+            let mut s = status.lock().await;
+            s.phase = "ready".into();
+            s.progress(
+                "ready",
+                None,
+                format!("Connected to existing API server on port {}.", ALP_PORT),
+            );
+            s.server_ready = true;
+            s.model_ready = true;
+            s.ollama_ready = true;
+            return;
+        }
+        Ok(PortHolder::Unverified) => {
+            fail_unverified_server(&mut *status.lock().await);
+            return;
+        }
+        Ok(PortHolder::EngineNotReady) => {
+            let mut s = status.lock().await;
+            s.error = Some(format!(
+                "An API server is already running on port {} but its \
+                 inference engine isn't ready (HTTP 503). If this is your \
+                 `alp serve`, wait for it to finish loading and relaunch. \
+                 Otherwise, stop that service, then relaunch.",
+                ALP_PORT,
+            ));
+            return;
+        }
+        Ok(PortHolder::Other(http_status)) => {
+            // Something else (a different web server, a stale process,
+            // a 4xx-returning instance) is on our port. Don't kill it —
+            // give the user actionable info instead.
+            let mut s = status.lock().await;
+            s.error = Some(format!(
+                "Port {} is already in use by another service (it answered \
+                 /health with HTTP {}). Stop that service, then \
+                 relaunch.\n\nTo identify it:\n  {}",
+                ALP_PORT,
+                http_status,
+                port_owner_hint(),
+            ));
+            return;
         }
     }
 
@@ -2101,6 +2292,7 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
         }
     };
     cmd.env(OPERATOR_TOKEN_ENV, operator.expose());
+    end_with_this_app(&mut cmd);
     let alp_child = spawn_backend_child(&mut cmd);
 
     match alp_child {
@@ -2111,8 +2303,8 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
             // it can bind its HTTP port — exactly the symptom in #309.
             let stderr_handle = child.stderr.take();
             let mut mgr = backend.lock().await;
-            let tail = mgr.alp_stderr_tail.clone();
             mgr.register_alp(ChildHandle { child }, operator);
+            let tail = mgr.alp_stderr_tail.clone();
             drop(mgr);
             if let Some(stderr) = stderr_handle {
                 spawn_alp_stderr_drainer(stderr, tail);
@@ -2253,7 +2445,9 @@ async fn start_backend(
     status: tauri::State<'_, SharedStatus>,
 ) -> Result<(), String> {
     if read_configured_inference_config().is_none() {
-        *status.lock().await = SetupStatus::default();
+        let mut status = status.lock().await;
+        withdraw_server(&mut status);
+        *status = SetupStatus::default();
         return Err("Choose an inference source before starting ALP.".into());
     }
     let b = backend.inner().clone();
@@ -2263,8 +2457,11 @@ async fn start_backend(
 }
 
 #[tauri::command]
-async fn stop_backend(backend: tauri::State<'_, SharedBackend>) -> Result<(), String> {
-    backend.lock().await.stop_all().await;
+async fn stop_backend(
+    backend: tauri::State<'_, SharedBackend>,
+    status: tauri::State<'_, SharedStatus>,
+) -> Result<(), String> {
+    stop_server(backend.inner(), status.inner()).await;
     Ok(())
 }
 
@@ -2315,7 +2512,7 @@ async fn reset_inference_source(
     backend: tauri::State<'_, SharedBackend>,
     status: tauri::State<'_, SharedStatus>,
 ) -> Result<(), String> {
-    backend.lock().await.stop_all().await;
+    stop_server(backend.inner(), status.inner()).await;
     discard_pending_inference_setup()?;
     *status.lock().await = SetupStatus::default();
     Ok(())
@@ -2367,10 +2564,7 @@ fn local_api_base(api_url: &str) -> Result<String, String> {
 /// target stays local, so a loopback listener cannot bounce a request, or the
 /// API key it carries, to a remote host.
 fn local_http_client() -> Result<reqwest::Client, String> {
-    // A system proxy must not see requests (and API keys) meant for this
-    // computer's own server.
-    reqwest::Client::builder()
-        .no_proxy()
+    loopback::client()
         .redirect(reqwest::redirect::Policy::custom(|attempt| {
             if attempt.previous().len() < 5 && is_local_origin(attempt.url()) {
                 attempt.follow()
@@ -2382,14 +2576,44 @@ fn local_http_client() -> Result<reqwest::Client, String> {
         .map_err(|e| format!("Failed to build HTTP client: {}", e))
 }
 
-/// GET `path` from the local server and return the JSON body.
+/// GET `path` from the local server and return the JSON body. Any status but
+/// 2xx is an error, so an answer without data, such as a 401, never looks like
+/// an empty result; the web UI then asks again itself, with its API key.
 async fn get_local_json(api_url: &str, path: &str) -> Result<serde_json::Value, String> {
+    get_local_json_if(api_url, path, |status| status.is_success()).await
+}
+
+/// Ask the local server for its health. `alp serve` answers 503 while its
+/// engine is down. The server itself is then up, and the web UI must not say
+/// that it can't be reached, so a 503 counts as an answer here.
+async fn get_local_health(api_url: &str) -> Result<serde_json::Value, String> {
+    get_local_json_if(api_url, "/health", |status| {
+        status.is_success() || status == reqwest::StatusCode::SERVICE_UNAVAILABLE
+    })
+    .await
+}
+
+/// GET `path` from the local server and return the JSON body when `accepts`
+/// takes the status. The error names the status only: the body comes from
+/// whatever answered.
+async fn get_local_json_if(
+    api_url: &str,
+    path: &str,
+    accepts: impl Fn(reqwest::StatusCode) -> bool,
+) -> Result<serde_json::Value, String> {
     let url = format!("{}{}", local_api_base(api_url)?, path);
     let resp = local_http_client()?
         .get(&url)
         .send()
         .await
         .map_err(|e| format!("Connection failed: {}", e))?;
+    let status = resp.status();
+    if !accepts(status) {
+        return Err(format!(
+            "The server answered with HTTP {}.",
+            status.as_u16()
+        ));
+    }
     resp.json()
         .await
         .map_err(|e| format!("Invalid response: {}", e))
@@ -2442,7 +2666,7 @@ fn validate_transcription_input(
 
 #[tauri::command]
 async fn check_health(api_url: String) -> Result<serde_json::Value, String> {
-    get_local_json(&api_url, "/health").await
+    get_local_health(&api_url).await
 }
 
 #[tauri::command]
@@ -2919,7 +3143,7 @@ struct OllamaPresence {
 
 /// The models a running Ollama lists, or `None` when nothing answers.
 async fn ollama_tags(timeout: Duration) -> Option<Vec<String>> {
-    let client = reqwest::Client::builder().timeout(timeout).build().ok()?;
+    let client = loopback::client().timeout(timeout).build().ok()?;
     let resp = client
         .get(format!("http://127.0.0.1:{}/api/tags", OLLAMA_PORT))
         .send()
@@ -3116,7 +3340,7 @@ async fn probe_inference_endpoint(
     model: Option<&str>,
     api_key: Option<&str>,
 ) -> EndpointCheck {
-    let Ok(client) = reqwest::Client::builder()
+    let Ok(client) = loopback::client_for(host)
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(5))
         .build()
@@ -3285,7 +3509,7 @@ async fn pull_ollama_model(model_name: String) -> Result<serde_json::Value, Stri
 async fn delete_ollama_model(model_name: String) -> Result<serde_json::Value, String> {
     validate_ollama_model_name(&model_name)?;
     let url = format!("http://127.0.0.1:{}/api/delete", OLLAMA_PORT);
-    let client = reqwest::Client::builder()
+    let client = loopback::client()
         .timeout(Duration::from_secs(30))
         .build()
         .map_err(|e| e.to_string())?;
@@ -3302,7 +3526,7 @@ async fn delete_ollama_model(model_name: String) -> Result<serde_json::Value, St
 }
 
 // ---------------------------------------------------------------------------
-// Inference-source selection (~/.alp/inference.json)
+// Inference-source selection (inference.json in the ALP folder)
 // ---------------------------------------------------------------------------
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -3349,11 +3573,9 @@ struct InferenceConfig {
     provider: Option<String>,
 }
 
-/// Path to the inference-source config (~/.alp/inference.json).
+/// Path to the inference-source config.
 fn inference_config_path() -> std::path::PathBuf {
-    std::path::PathBuf::from(home_dir())
-        .join(".alp")
-        .join("inference.json")
+    alp_folder::path().join("inference.json")
 }
 
 fn remove_inference_config_at(path: &std::path::Path) -> Result<(), String> {
@@ -3760,12 +3982,6 @@ fn server_host_update(
     }
 }
 
-fn alp_config_toml_path() -> std::path::PathBuf {
-    std::path::PathBuf::from(home_dir())
-        .join(".alp")
-        .join("config.toml")
-}
-
 /// config.toml's text, or "" when it doesn't exist yet. Any other read error
 /// is reported: treating it as empty would overwrite the person's settings.
 fn read_alp_config_toml(path: &std::path::Path) -> Result<String, String> {
@@ -3783,12 +3999,12 @@ fn write_alp_config_toml(path: &std::path::Path, text: &str) -> Result<(), Strin
     std::fs::write(path, text).map_err(|e| format!("Failed to write config.toml: {}", e))
 }
 
-/// Write the custom-endpoint host into ~/.alp/config.toml so
+/// Write the custom-endpoint host into the server's config.toml so
 /// `alp serve` (which reads that file via load_config) points at it.
 /// The `<ENGINE>_HOST` env var is unreliable — it is shadowed by the engine's
 /// non-empty default host in the Python layer — so config.toml is the override.
 fn set_engine_host_in_config(engine: &str, host: &str) -> Result<(), String> {
-    let path = alp_config_toml_path();
+    let path = alp_folder::config_toml();
     let existing = read_alp_config_toml(&path)?;
     let updated = upsert_engine_host(&existing, engine, host)?;
     write_alp_config_toml(&path, &updated)
@@ -3797,9 +4013,9 @@ fn set_engine_host_in_config(engine: &str, host: &str) -> Result<(), String> {
 /// The address config.toml sets for each OpenAI-compatible server type.
 #[tauri::command]
 async fn get_server_hosts() -> Result<Vec<ServerHost>, String> {
-    Ok(engine_hosts(
-        &read_alp_config_toml(&alp_config_toml_path())?,
-    ))
+    Ok(engine_hosts(&read_alp_config_toml(
+        &alp_folder::config_toml(),
+    )?))
 }
 
 /// Set or clear the address of one OpenAI-compatible server type. `alp
@@ -3809,7 +4025,7 @@ async fn get_server_hosts() -> Result<Vec<ServerHost>, String> {
 /// write the old one back.
 #[tauri::command]
 async fn set_server_host(engine: String, host: Option<String>) -> Result<Option<String>, String> {
-    let path = alp_config_toml_path();
+    let path = alp_folder::config_toml();
     let existing = read_alp_config_toml(&path)?;
     let (updated, saved) = server_host_update(&existing, &engine, host.as_deref())?;
     let mut source = read_inference_config();
@@ -4201,7 +4417,7 @@ async fn speech_health(api_url: String) -> Result<serde_json::Value, String> {
 
 #[cfg(target_os = "macos")]
 mod native_overlay {
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
     use std::sync::OnceLock;
 
     use dispatch2::MainThreadBound;
@@ -4319,6 +4535,7 @@ mod native_overlay {
             ) {
                 // Re-apply transparency after the page loads.
                 force_transparent(web_view);
+                focus_input(web_view);
                 // The language may have been set while the page was loading.
                 if let Some(texts) = overlay(self.mtm()).and_then(|overlay| overlay.language.get())
                 {
@@ -4393,17 +4610,37 @@ mod native_overlay {
         }
     }
 
-    /// The overlay's AppKit objects. They are created once and live for the
-    /// rest of the process; the `static` is never dropped.
-    struct Overlay {
-        panel: Retained<OverlayPanel>,
+    /// The web view with the overlay's page.
+    struct Page {
         web_view: Retained<WKWebView>,
         /// `WKWebView.navigationDelegate` is weak, so the delegate is owned here.
         _navigation_delegate: Retained<OverlayNavigationDelegate>,
+    }
+
+    /// The overlay's AppKit objects. The panel is created once and lives for
+    /// the rest of the process; the `static` is never dropped.
+    struct Overlay {
+        panel: Retained<OverlayPanel>,
+        /// The page's template and the port of the API server it talks to.
+        template: &'static str,
+        api_port: u16,
+        /// The page asks the server for its models as soon as it loads, so it
+        /// exists only while the app has accepted that server: `show` loads it
+        /// and `withdraw` drops it.
+        page: RefCell<Option<Page>>,
         /// The app that was frontmost before the overlay was shown.
         previous_app: Cell<Option<Retained<NSRunningApplication>>>,
         /// The page's texts, once the web UI has chosen the language.
         language: Cell<Option<&'static ShellTexts>>,
+    }
+
+    impl Overlay {
+        fn web_view(&self) -> Option<Retained<WKWebView>> {
+            self.page
+                .borrow()
+                .as_ref()
+                .map(|page| page.web_view.clone())
+        }
     }
 
     static OVERLAY: OnceLock<MainThreadBound<Overlay>> = OnceLock::new();
@@ -4417,9 +4654,7 @@ mod native_overlay {
     // ------------------------------------------------------------------
 
     fn conversation_path() -> std::path::PathBuf {
-        std::path::PathBuf::from(super::home_dir())
-            .join(".alp")
-            .join("overlay-conversation.json")
+        crate::alp_folder::path().join("overlay-conversation.json")
     }
 
     /// The saved conversation, validated and re-encoded, or `[]`.
@@ -4469,16 +4704,12 @@ mod native_overlay {
     // Public API (the marker proves we are on the main thread)
     // ------------------------------------------------------------------
 
-    /// Build the native overlay panel.  Call once during app setup.
-    pub fn create(mtm: MainThreadMarker, html: &str, api_port: u16) {
+    /// Build the native overlay panel, without its page.  Call once during app
+    /// setup.
+    pub fn create(mtm: MainThreadMarker, template: &'static str, api_port: u16) {
         if OVERLAY.get().is_some() {
             return;
         }
-        // A fresh nonce per launch for the page's script-src and style-src.
-        let Some(nonce) = overlay_policy::csp_nonce() else {
-            eprintln!("Overlay disabled: no randomness for its page's CSP nonce");
-            return;
-        };
 
         // --- NSPanel subclass that accepts keyboard input ---------------
         let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(560.0, 400.0));
@@ -4496,9 +4727,34 @@ mod native_overlay {
         panel.setBackgroundColor(Some(&NSColor::clearColor()));
         panel.center();
 
+        let _ = OVERLAY.set(MainThreadBound::new(
+            Overlay {
+                panel,
+                template,
+                api_port,
+                page: RefCell::new(None),
+                previous_app: Cell::new(None),
+                language: Cell::new(None),
+            },
+            mtm,
+        ));
+    }
+
+    /// The overlay's web view, with its page loading if it had none.
+    fn load_page(mtm: MainThreadMarker, overlay: &Overlay) -> Option<Retained<WKWebView>> {
+        if let Some(web_view) = overlay.web_view() {
+            return Some(web_view);
+        }
+        // A fresh nonce per load for the page's script-src and style-src.
+        let Some(nonce) = overlay_policy::csp_nonce() else {
+            eprintln!("Overlay disabled: no randomness for its page's CSP nonce");
+            return None;
+        };
+
         // --- WKWebView with the "overlay" script message channel --------
         let handler = OverlayMessageHandler::new(mtm);
         let navigation_delegate = OverlayNavigationDelegate::new(mtm);
+        let frame = NSRect::new(NSPoint::new(0.0, 0.0), overlay.panel.frame().size);
         // SAFETY: on the main thread. The user content controller retains
         // the handler, and the configuration is copied by the initialiser.
         let web_view = unsafe {
@@ -4513,17 +4769,20 @@ mod native_overlay {
         // ---- Make the webview fully transparent ----
         force_transparent(&web_view);
 
-        // SAFETY: the delegate is weak; `Overlay` keeps it alive for as long
-        // as the web view exists.
+        // SAFETY: the delegate is weak; `Page` keeps it alive for as long as
+        // the web view exists.
         unsafe {
             web_view.setNavigationDelegate(Some(ProtocolObject::from_ref(&*navigation_delegate)));
         }
-        panel.setContentView(Some(&web_view));
+        overlay.panel.setContentView(Some(&web_view));
+        overlay.panel.makeFirstResponder(Some(&web_view));
 
         // Fill the template (CSP nonce, API origin, saved conversation
         // escaped for its script block), then load it. The API server is the
         // base URL so fetch() is same-origin; the CSP allows nothing else.
-        let filled = overlay_policy::render_page(html, &load_conversation(), api_port, &nonce);
+        let api_port = overlay.api_port;
+        let filled =
+            overlay_policy::render_page(overlay.template, &load_conversation(), api_port, &nonce);
         let base_url =
             NSURL::URLWithString(&NSString::from_str(&format!("http://127.0.0.1:{api_port}")));
         // SAFETY: on the main thread with a live web view; a nil base URL is
@@ -4532,16 +4791,25 @@ mod native_overlay {
             web_view.loadHTMLString_baseURL(&NSString::from_str(&filled), base_url.as_deref());
         }
 
-        let _ = OVERLAY.set(MainThreadBound::new(
-            Overlay {
-                panel,
-                web_view,
-                _navigation_delegate: navigation_delegate,
-                previous_app: Cell::new(None),
-                language: Cell::new(None),
-            },
-            mtm,
-        ));
+        overlay.page.replace(Some(Page {
+            web_view: web_view.clone(),
+            _navigation_delegate: navigation_delegate,
+        }));
+        Some(web_view)
+    }
+
+    /// Close the panel and drop its page, which ends every request the page
+    /// has open and every one it would still make.
+    pub fn withdraw(mtm: MainThreadMarker) {
+        let Some(overlay) = overlay(mtm) else {
+            return;
+        };
+        // Not `hide`: the person is busy in the main window or about to be, so
+        // the app they came from does not get the focus back.
+        overlay.panel.orderOut(None);
+        overlay.previous_app.take();
+        overlay.panel.setContentView(None);
+        overlay.page.replace(None);
     }
 
     /// Show the page's own texts in the interface language.
@@ -4550,7 +4818,9 @@ mod native_overlay {
             return;
         };
         overlay.language.set(Some(texts));
-        show_language(&overlay.web_view, texts);
+        if let Some(web_view) = overlay.web_view() {
+            show_language(&web_view, texts);
+        }
     }
 
     fn show_language(web_view: &WKWebView, texts: &ShellTexts) {
@@ -4570,6 +4840,20 @@ mod native_overlay {
         }
     }
 
+    /// Put the cursor in the page's text field.
+    fn focus_input(web_view: &WKWebView) {
+        // SAFETY: on the main thread with a live web view; a nil completion
+        // handler is allowed.
+        unsafe {
+            web_view.evaluateJavaScript_completionHandler(
+                ns_string!("document.getElementById('input').focus()"),
+                None,
+            );
+        }
+    }
+
+    /// Show or hide the panel. Only `toggle_quick_chat` calls this, while the
+    /// app has an accepted server.
     pub fn toggle(mtm: MainThreadMarker) {
         let Some(overlay) = overlay(mtm) else {
             return;
@@ -4581,13 +4865,16 @@ mod native_overlay {
         }
     }
 
-    pub fn show(mtm: MainThreadMarker) {
+    fn show(mtm: MainThreadMarker) {
         let Some(overlay) = overlay(mtm) else {
+            return;
+        };
+        let Some(web_view) = load_page(mtm, overlay) else {
             return;
         };
 
         // Re-apply transparency every time (the webview can reset it)
-        force_transparent(&overlay.web_view);
+        force_transparent(&web_view);
 
         // Remember the currently-frontmost app so we can restore it.
         if let Some(front) = NSWorkspace::sharedWorkspace().frontmostApplication() {
@@ -4604,15 +4891,8 @@ mod native_overlay {
         app.activateIgnoringOtherApps(true);
         overlay.panel.makeKeyAndOrderFront(None);
 
-        // Focus the text field inside the webview.
-        // SAFETY: on the main thread with a live web view; a nil completion
-        // handler is allowed.
-        unsafe {
-            overlay.web_view.evaluateJavaScript_completionHandler(
-                ns_string!("document.getElementById('input').focus()"),
-                None,
-            );
-        }
+        // A page that is still loading does this once it is there.
+        focus_input(&web_view);
     }
 
     /// Move the panel by a screen-space delta (called from JS drag handler);
@@ -4696,10 +4976,24 @@ async fn get_overlay_conversation() -> Result<String, String> {
     Ok("[]".into())
 }
 
+/// Show or hide the quick-chat panel, or bring up the main window while the
+/// app has no accepted server.
+#[cfg(target_os = "macos")]
+async fn toggle_quick_chat(app: tauri::AppHandle) {
+    let status = app.state::<SharedStatus>().inner().clone();
+    // Held until the work is queued; see `withdraw_server`.
+    let status = status.lock().await;
+    match overlay_policy::quick_chat(status.server_ready) {
+        overlay_policy::QuickChat::Panel => on_main_thread(native_overlay::toggle),
+        overlay_policy::QuickChat::MainWindow => on_main_thread(move |_| show_main_window(&app)),
+    }
+}
+
 #[tauri::command]
-async fn toggle_overlay() -> Result<(), String> {
+#[cfg_attr(not(target_os = "macos"), expect(unused_variables))]
+async fn toggle_overlay(app: tauri::AppHandle) -> Result<(), String> {
     #[cfg(target_os = "macos")]
-    on_main_thread(native_overlay::toggle);
+    toggle_quick_chat(app).await;
     Ok(())
 }
 
@@ -4764,6 +5058,7 @@ pub fn run() {
     builder
         .manage(backend.clone())
         .manage(status.clone())
+        .plugin(navigation::guard())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
@@ -4857,7 +5152,7 @@ pub fn run() {
                 if let Err(e) = app.global_shortcut().on_shortcut(sc, |_app, _sc, ev| {
                     if ev.state == ShortcutState::Pressed {
                         #[cfg(target_os = "macos")]
-                        dispatch2::run_on_main(native_overlay::toggle);
+                        tauri::async_runtime::spawn(toggle_quick_chat(_app.clone()));
                     }
                 }) {
                     eprintln!("Warning: could not register Cmd+Shift+Space: {e}");
@@ -6736,6 +7031,63 @@ mod tests {
         false
     }
 
+    /// Runs in the child process of `a_killed_app_takes_its_server_with_it`.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn killed_app_helper() {
+        let Some(pid_file) = std::env::var_os("ALP_TEST_SERVER_PID_FILE") else {
+            return;
+        };
+        // Like `alp serve`, it ends when its input does, but not before it was
+        // told to watch it.
+        let mut cmd = tokio::process::Command::new("/bin/sh");
+        cmd.args(["-c", "test \"$ALP_EXIT_WITH_PARENT\" = 1 && exec cat"])
+            .stdout(std::process::Stdio::null());
+        super::end_with_this_app(&mut cmd);
+        let mut child = super::spawn_backend_child(&mut cmd).unwrap();
+        let pid = child.id().unwrap().to_string();
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        let ended = child.try_wait().unwrap();
+        assert!(ended.is_none(), "it runs while the app does: {ended:?}");
+        let _app = BackendManager {
+            alp: Some(super::ChildHandle { child }),
+            ..Default::default()
+        };
+        // In place at once, never half written.
+        let written = std::path::PathBuf::from(&pid_file).with_extension("tmp");
+        std::fs::write(&written, pid).unwrap();
+        std::fs::rename(written, pid_file).unwrap();
+        std::future::pending::<()>().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_killed_app_takes_its_server_with_it() {
+        let root = unique_test_root("killed-app");
+        std::fs::create_dir_all(&root).unwrap();
+        let pid_file = root.join("server.pid");
+        let mut app = tokio::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::killed_app_helper"])
+            .env("ALP_TEST_SERVER_PID_FILE", &pid_file)
+            .stdout(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        for _ in 0..500 {
+            if pid_file.exists() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let server = std::fs::read_to_string(&pid_file).expect("the server runs");
+        assert!(process_alive(&server));
+
+        // SIGKILL: nothing in the app runs any more.
+        app.kill().await.unwrap();
+        assert!(wait_until_gone(&server).await);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn stopping_a_backend_child_stops_what_it_started() {
@@ -7310,10 +7662,12 @@ mod operator_bootstrap_tests {
 mod owned_server_flow_tests {
     use super::{
         ALP_HOST, ALPStartResult, BackendManager, ChildHandle, KeyReload, OperatorCredential,
-        SetupStatus, SharedBackend, SharedStatus, alp_serve_argv, owned_operator_credential,
-        reload_cloud_keys_for_owned_backend_at, wait_for_alp_health,
+        PortHolder, SetupStatus, SharedBackend, SharedStatus, alp_serve_argv,
+        fail_unverified_server, owned_operator_credential, probe_alp_port,
+        reload_cloud_keys_for_owned_backend_at, start_ollama, stop_server, track_boot,
+        wait_for_alp_health,
     };
-    use crate::owned_server::tests::{SeenRequest, fake_server, honest_proof};
+    use crate::owned_server::tests::{SeenRequest, TokenDir, fake_server, honest_proof};
     use crate::owned_server::{OPERATOR_HEADER, OWNERSHIP_PROOF_PATH};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -7425,6 +7779,277 @@ mod owned_server_flow_tests {
         let (base, _) = fake_server(|_| (503, "spoofed message".into())).await;
         let result = wait_for_alp_health(&base, Duration::from_secs(5), &backend).await;
         assert_eq!(result, ALPStartResult::NotOurServer);
+    }
+
+    /// What the app finds on the port when it has started no server itself.
+    async fn holder_at_launch(base: &str, token_file: &std::path::Path) -> PortHolder {
+        probe_alp_port(&SharedBackend::default(), base, token_file)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn an_alp_serve_from_a_terminal_is_attached_by_its_token_file() {
+        let dir = TokenDir::new();
+        let token_file = dir.write(&format!("{CREDENTIAL}\n"));
+        let (base, seen) = fake_server(our_server).await;
+        assert_eq!(
+            holder_at_launch(&base, &token_file).await,
+            PortHolder::OurServer
+        );
+        assert!(!leaked(&seen.lock().unwrap()));
+    }
+
+    #[tokio::test]
+    async fn a_healthy_stranger_is_not_attached() {
+        let dir = TokenDir::new();
+        let (base, seen) = fake_server(squatter).await;
+        for token_file in [dir.token_file(), dir.write(CREDENTIAL)] {
+            assert_eq!(
+                holder_at_launch(&base, &token_file).await,
+                PortHolder::Unverified
+            );
+        }
+        // It saw two kinds of requests, both without a credential.
+        let seen = seen.lock().unwrap();
+        assert!(!leaked(&seen));
+        for request in seen.iter() {
+            assert!(
+                ["/health", OWNERSHIP_PROOF_PATH].contains(&request.path.as_str()),
+                "{request:?}"
+            );
+            assert_eq!(request.header("authorization"), None);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_server_of_an_earlier_launch_is_not_attached() {
+        // It holds the credential that launch gave it. This one has neither
+        // that credential nor a token file with it; a file from another
+        // `alp serve` doesn't help.
+        let dir = TokenDir::new();
+        let (base, _) = fake_server(our_server).await;
+        let stale = "another-server-wrote-this-token-long-ago";
+        for token_file in [dir.token_file(), dir.write(stale)] {
+            assert_eq!(
+                holder_at_launch(&base, &token_file).await,
+                PortHolder::Unverified
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_server_in_a_container_is_not_attached() {
+        // It listens on every address, so it answers no challenge.
+        let (base, _) = fake_server(|request| match request.path.as_str() {
+            "/health" => (200, r#"{"status":"ok"}"#.into()),
+            _ => (404, r#"{"detail":"No ownership proof here."}"#.into()),
+        })
+        .await;
+        let dir = TokenDir::new();
+        assert_eq!(
+            holder_at_launch(&base, &dir.write(CREDENTIAL)).await,
+            PortHolder::Unverified
+        );
+    }
+
+    #[tokio::test]
+    async fn our_running_child_is_attached_without_a_token_file() {
+        let dir = TokenDir::new();
+        let (base, _) = fake_server(our_server).await;
+        let holder = probe_alp_port(&backend_with_child(), &base, &dir.token_file()).await;
+        assert_eq!(holder.unwrap(), PortHolder::OurServer);
+    }
+
+    #[tokio::test]
+    async fn other_answers_on_the_port_keep_their_own_messages() {
+        let dir = TokenDir::new();
+        let no_file = dir.token_file();
+        let (base, _) = fake_server(|_| (503, "{}".into())).await;
+        assert_eq!(
+            holder_at_launch(&base, &no_file).await,
+            PortHolder::EngineNotReady
+        );
+        for status in [302, 401, 404, 500] {
+            let (base, _) = fake_server(move |_| (status, "/elsewhere".into())).await;
+            let expected = PortHolder::Other(reqwest::StatusCode::from_u16(status).unwrap());
+            assert_eq!(holder_at_launch(&base, &no_file).await, expected);
+        }
+
+        // Healthy once, then gone: the app starts its own server.
+        let asked = AtomicUsize::new(0);
+        let (base, _) = fake_server(move |_| match asked.fetch_add(1, Ordering::SeqCst) {
+            0 => (200, "{}".into()),
+            _ => (503, "{}".into()),
+        })
+        .await;
+        assert_eq!(holder_at_launch(&base, &no_file).await, PortHolder::Nobody);
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        drop(listener);
+        assert_eq!(holder_at_launch(&base, &no_file).await, PortHolder::Nobody);
+    }
+
+    #[test]
+    fn an_unverified_server_is_reported_with_a_code_and_what_to_do() {
+        let mut status = SetupStatus::default();
+        fail_unverified_server(&mut status);
+        assert_eq!(status.error_code.as_deref(), Some("server_unverified"));
+        assert_eq!(status.error_value.as_deref(), Some("8000"));
+        let message = status.error.unwrap();
+        for part in [
+            "cannot verify is using port 8000",
+            "Stop that server, then try again.",
+            "not to one in a container or on the network",
+        ] {
+            assert!(message.contains(part), "{message}");
+        }
+    }
+
+    #[test]
+    fn no_message_suggests_changing_the_fixed_port() {
+        // Split, so that this test does not find itself.
+        for advice in [
+            concat!("change the ", "port"),
+            concat!("change the ALP ", "port"),
+        ] {
+            let source = include_str!("lib.rs");
+            let one_line = source
+                .split_whitespace()
+                .filter(|word| *word != "\\")
+                .collect::<Vec<_>>()
+                .join(" ");
+            assert!(!one_line.contains(advice), "{advice}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stopped_server_is_no_longer_accepted() {
+        let backend = backend_with_child();
+        let status = status(true);
+        stop_server(&backend, &status).await;
+        assert!(!status.lock().await.server_ready);
+        assert!(backend.lock().await.alp.is_none());
+    }
+
+    /// A boot that ends with a ready server; `server` is the child it started.
+    async fn boot_to_ready(
+        backend: &SharedBackend,
+        status: &SharedStatus,
+        server: Option<ChildHandle>,
+    ) {
+        let (task_backend, task_status) = (backend.clone(), status.clone());
+        let boot = async move {
+            if let Some(server) = server {
+                let credential = OperatorCredential(CREDENTIAL.into());
+                task_backend.lock().await.register_alp(server, credential);
+            }
+            *task_status.lock().await = SetupStatus {
+                phase: "ready".into(),
+                server_ready: true,
+                requires_source: false,
+                ..Default::default()
+            };
+        };
+        track_boot(backend.clone(), status.clone(), boot).await;
+        for _ in 0..500 {
+            if status.lock().await.server_ready {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the boot did not finish");
+    }
+
+    /// Like `alp serve` under the app: it ends when its standard input does.
+    fn child_reading_stdin() -> ChildHandle {
+        let mut cmd = tokio::process::Command::new("/bin/cat");
+        cmd.stdout(std::process::Stdio::null());
+        super::end_with_this_app(&mut cmd);
+        ChildHandle {
+            child: super::spawn_backend_child(&mut cmd).unwrap(),
+        }
+    }
+
+    /// Longer than the watch takes to notice anything.
+    const AFTER_A_LOOK: Duration = Duration::from_millis(1500);
+
+    #[tokio::test]
+    async fn a_server_that_ends_on_its_own_is_reported() {
+        let (backend, status) = (SharedBackend::default(), status(false));
+        let server = child_reading_stdin();
+        let pid = server.child.id().unwrap().to_string();
+        boot_to_ready(&backend, &status, Some(server)).await;
+        let tail = backend.lock().await.alp_stderr_tail.clone();
+        tail.lock().await.extend_from_slice(b"out of memory\n");
+
+        // The watch itself does not end it.
+        tokio::time::sleep(AFTER_A_LOOK).await;
+        assert!(status.lock().await.server_ready);
+
+        let killed = std::process::Command::new("/bin/kill")
+            .args(["-KILL", &pid])
+            .status();
+        assert!(killed.unwrap().success());
+        tokio::time::sleep(AFTER_A_LOOK).await;
+
+        let status = status.lock().await;
+        assert!(!status.server_ready);
+        assert_ne!(status.phase, "ready");
+        assert_eq!(status.error_code.as_deref(), Some("server_stopped"));
+        let message = status.error.as_deref().unwrap();
+        for part in ["stopped unexpectedly", "signal: 9", "out of memory"] {
+            assert!(message.contains(part), "{message}");
+        }
+        let mut manager = backend.lock().await;
+        assert!(manager.alp.is_none());
+        assert!(manager.running_alp_operator_credential().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_server_the_app_stops_is_not_reported() {
+        let (backend, status) = (SharedBackend::default(), status(false));
+        boot_to_ready(&backend, &status, Some(child_reading_stdin())).await;
+        stop_server(&backend, &status).await;
+        tokio::time::sleep(AFTER_A_LOOK).await;
+        let status = status.lock().await;
+        assert!(!status.server_ready);
+        assert_eq!(status.error, None);
+    }
+
+    #[tokio::test]
+    async fn an_attached_server_does_not_end_with_an_earlier_child() {
+        let (backend, status) = (backend_with_child(), status(false));
+        let mut manager = backend.lock().await;
+        manager.alp.as_mut().unwrap().child.kill().await.unwrap();
+        drop(manager);
+        boot_to_ready(&backend, &status, None).await;
+        tokio::time::sleep(AFTER_A_LOOK).await;
+        assert!(status.lock().await.server_ready);
+    }
+
+    #[tokio::test]
+    async fn a_second_boot_keeps_the_ollama_that_runs() {
+        let backend = SharedBackend::default();
+        let mut cmd = tokio::process::Command::new("/bin/sleep");
+        cmd.arg("30");
+        let mut pids = Vec::new();
+        for _ in 0..2 {
+            assert!(start_ollama(&backend, &mut cmd).await);
+            let mut manager = backend.lock().await;
+            let ollama = manager.ollama.as_mut().unwrap();
+            assert!(ollama.is_running());
+            pids.push(ollama.child.id());
+        }
+        assert_eq!(pids[0], pids[1]);
+
+        // One that ended is replaced.
+        let mut manager = backend.lock().await;
+        manager.ollama.as_mut().unwrap().child.kill().await.unwrap();
+        drop(manager);
+        assert!(start_ollama(&backend, &mut cmd).await);
+        assert!(backend.lock().await.ollama.as_mut().unwrap().is_running());
     }
 
     #[tokio::test]
@@ -7569,9 +8194,12 @@ mod owned_server_flow_tests {
 mod local_api_tests {
     use super::{
         MAX_HOTWORDS_CHARS, MAX_TRACE_LIMIT, MAX_TRANSCRIPTION_BYTES, NON_LOCAL_API_URL, api_base,
-        get_local_json, is_local_origin, local_api_base, transcribe_audio, validate_trace_limit,
-        validate_transcription_input,
+        check_health, endpoint_reachable, fetch_models, get_local_json, is_local_origin,
+        local_api_base, probe_inference_endpoint, speech_health, transcribe_audio,
+        validate_trace_limit, validate_transcription_input, wait_for_url,
     };
+    use crate::owned_server::tests::fake_server;
+    use std::time::Duration;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     #[test]
@@ -7752,9 +8380,101 @@ mod local_api_tests {
     async fn redirects_off_loopback_are_not_followed() {
         // 127.0.0.2 is outside the allowlist. Had the client followed the
         // redirect, the error would be a connection failure; stopping returns
-        // the 302 itself, whose empty body is not JSON.
+        // the 302 itself.
         let base = serve(vec![redirect_to("http://127.0.0.2:9/steal")]).await;
         let err = get_local_json(&base, "/health").await.unwrap_err();
-        assert!(err.starts_with("Invalid response"), "{err}");
+        assert_eq!(err, "The server answered with HTTP 302.");
+    }
+
+    #[tokio::test]
+    async fn an_http_error_is_never_an_empty_result() {
+        for status in [400, 401, 403, 404, 500, 503] {
+            let body = r#"{"detail":"text from the server"}"#;
+            let (base, _) = fake_server(move |_| (status, body.into())).await;
+            let expected = Err(format!("The server answered with HTTP {status}."));
+            assert_eq!(fetch_models(base.clone()).await, expected);
+            // The web UI reads this as "speech is not available".
+            assert_eq!(speech_health(base).await, expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_server_whose_engine_is_down_is_still_reachable() {
+        // The web UI shows "Can't reach the ALP server" when this command fails.
+        let body = r#"{"detail":"Engine unhealthy"}"#;
+        let (base, _) = fake_server(move |_| (503, body.into())).await;
+        let answer = check_health(base).await.unwrap();
+        assert_eq!(answer["detail"], "Engine unhealthy");
+
+        for status in [401, 404, 500] {
+            let (base, _) = fake_server(move |_| (status, "{}".into())).await;
+            assert!(check_health(base).await.is_err(), "{status}");
+        }
+    }
+
+    /// Runs in the child process of
+    /// `requests_to_this_computer_skip_the_system_proxy`, whose environment
+    /// names a proxy; changing it in this process would affect other tests.
+    #[tokio::test]
+    async fn system_proxy_helper() {
+        let Ok(base) = std::env::var("ALP_TEST_LOOPBACK_SERVER") else {
+            return;
+        };
+        let limit = Duration::from_secs(5);
+
+        // reqwest's own client does use the proxy, even for loopback.
+        reqwest::get(format!("{base}/plain")).await.unwrap();
+
+        assert!(wait_for_url(&format!("{base}/wait"), limit).await);
+        assert!(endpoint_reachable(&format!("{base}/boot"), limit).await);
+        probe_inference_endpoint(&format!("{base}/setup"), None, Some("key")).await;
+        get_local_json(&base, "/json").await.unwrap();
+
+        // Another computer may be reachable only through the proxy.
+        assert!(endpoint_reachable("http://models.example/boot", limit).await);
+        probe_inference_endpoint("http://models.example/setup", None, None).await;
+    }
+
+    #[tokio::test]
+    async fn requests_to_this_computer_skip_the_system_proxy() {
+        let answer = |_: &_| (200, r#"{"data":[]}"#.to_owned());
+        let (proxy, proxied) = fake_server(answer).await;
+        let (base, direct) = fake_server(answer).await;
+
+        let mut cmd = tokio::process::Command::new(std::env::current_exe().unwrap());
+        cmd.args(["--exact", "local_api_tests::system_proxy_helper"])
+            .env("ALP_TEST_LOOPBACK_SERVER", &base)
+            .env("HTTP_PROXY", &proxy)
+            .env("http_proxy", &proxy)
+            .kill_on_drop(true);
+        for name in ["NO_PROXY", "no_proxy", "REQUEST_METHOD"] {
+            cmd.env_remove(name);
+        }
+        let output = cmd.output().await.unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+
+        let paths = |seen: &crate::owned_server::tests::Seen| -> Vec<String> {
+            seen.lock()
+                .unwrap()
+                .iter()
+                .map(|r| r.path.clone())
+                .collect()
+        };
+        assert_eq!(
+            paths(&direct),
+            ["/wait", "/boot/v1/models", "/setup/v1/models", "/json"]
+        );
+        assert_eq!(
+            paths(&proxied),
+            [
+                format!("{base}/plain"),
+                "http://models.example/boot/v1/models".to_owned(),
+                "http://models.example/setup/v1/models".to_owned(),
+            ]
+        );
     }
 }

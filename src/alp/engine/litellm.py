@@ -14,6 +14,7 @@ from alp.engine._base import (
     normalize_finish_reason,
     tool_call_deltas,
 )
+from alp.engine._http_async import require_stream_end
 from alp.engine._sampling import SAMPLING_OPTIONS
 from alp.engine._stubs import StreamChunk
 
@@ -162,6 +163,7 @@ class LiteLLMEngine(InferenceEngine):
         )
         call_kwargs["stream"] = True
         call_kwargs.setdefault("stream_options", {"include_usage": True})
+        ended = False
 
         # ``acompletion`` + ``async for``: the sync ``litellm.completion`` used
         # before made a blocking network call (and blocking per-chunk reads)
@@ -177,6 +179,7 @@ class LiteLLMEngine(InferenceEngine):
                 content = delta.content if delta else None
                 tool_calls = tool_call_deltas(delta.tool_calls) if delta else None
                 finish = choice.finish_reason if choice else None
+                ended = ended or bool(finish)
                 if content or tool_calls or finish or usage:
                     yield StreamChunk(
                         content=content,
@@ -192,6 +195,7 @@ class LiteLLMEngine(InferenceEngine):
                         if usage
                         else None,
                     )
+        require_stream_end(ended, "LiteLLM")
 
     def list_models(self) -> list[str]:
         if self._default_model:

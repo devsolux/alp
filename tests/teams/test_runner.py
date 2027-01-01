@@ -301,11 +301,11 @@ def test_a_busy_member_is_reported_busy(world) -> None:
     writer = world.agent("Writer")
     team = _team(world, {"agent": "Writer"})
     world.script(lead=[call("delegate", member="Writer", task="x"), say("Done")])
-    world.manager.start_tick(writer["id"])
+    token = world.manager.start_tick(writer["id"])
     try:
         result = world.runner.run(team["id"], "Go")
     finally:
-        world.manager.end_tick(writer["id"])
+        world.manager.end_tick(writer["id"], token)
 
     (delegation,) = result["delegations"]
     assert delegation["status"] == "busy"

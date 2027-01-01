@@ -89,6 +89,29 @@ class TestSend:
             assert "/_matrix/client/v3/rooms/" in url
             assert "!room123:example.com" in url
 
+    def test_every_message_has_an_id_of_its_own(self):
+        """Regression: IDs began at 1 in every run, and the homeserver drops a
+        message whose ID it has seen from the same token."""
+        urls: list[str] = []
+
+        def put(url, **_kwargs):
+            urls.append(url)
+            return MagicMock(status_code=200)
+
+        with patch("httpx.put", put):
+            for _ in range(2):  # two runs of ALP
+                ch = MatrixChannel(homeserver="https://m.example", access_token="t")
+                assert ch.send("!room:m.example", "Hello!")
+                assert ch.send("!room:m.example", "Hello!")
+        assert len(set(urls)) == 4
+
+    def test_a_room_cannot_change_the_address(self):
+        with patch("httpx.put", return_value=MagicMock(status_code=404)) as put:
+            ch = MatrixChannel(homeserver="https://m.example", access_token="t")
+            ch.send("../../../v3/logout?x=#", "Hello!")
+        url = put.call_args[0][0]
+        assert "/rooms/..%2F..%2F..%2Fv3%2Flogout%3Fx%3D%23/send/" in url
+
     def test_send_failure(self):
         ch = MatrixChannel(
             homeserver="https://matrix.example.com",

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import unicodedata
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 
@@ -119,14 +120,25 @@ def _paths_for_policy(path: Path) -> Iterator[Path]:
         return
 
 
-def _comparable_name(name: str) -> str:
-    """A file name as macOS and Windows compare it: lowercase, without an
+def fold_case(text: str) -> str:
+    """*text* as a case-insensitive APFS volume compares names.
+
+    Full case folding, so the ligature in ``con\ufb01g.toml`` counts as "fi"
+    and the long s in ``id_r\u017fa`` as "s", with accents decomposed. APFS
+    keeps other lookalikes, such as full-width letters, apart.
+    """
+    folded = unicodedata.normalize("NFD", text).casefold()
+    return unicodedata.normalize("NFD", folded)
+
+
+def comparable_name(name: str) -> str:
+    """A file name as macOS and Windows compare it: case-folded, without an
     NTFS stream suffix (``name:stream``) or trailing dots and spaces."""
-    return name.lower().partition(":")[0].rstrip(" .")
+    return fold_case(name).partition(":")[0].rstrip(" .")
 
 
 def _comparable_parts(path: Path) -> list[str]:
-    return [_comparable_name(part) for part in path.parts]
+    return [comparable_name(part) for part in path.parts]
 
 
 def _part_matches(pattern: str, name: str) -> bool:
@@ -192,11 +204,11 @@ def _is_sensitive_file_py(path_str: str) -> bool:
     # Compare case-insensitively: on macOS and Windows ".ENV" or "Id_Rsa" name
     # the same file as ".env" / "id_rsa". The patterns are all lowercase.
     p = Path(path_str)
-    name = p.name.lower()
+    name = fold_case(p.name)
     # Match both the literal name and its Win32-compatible basename. NTFS
     # streams and trailing dots/spaces must not hide a credential filename.
-    alias = _comparable_name(p.name)
-    full = str(p).lower()
+    alias = comparable_name(p.name)
+    full = fold_case(str(p))
     for pattern in DEFAULT_SENSITIVE_PATTERNS:
         if any(fnmatch.fnmatchcase(value, pattern) for value in (name, alias, full)):
             return True

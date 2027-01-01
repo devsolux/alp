@@ -23,11 +23,10 @@ def tmp_alp_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     config_path = home / "config.toml"
     monkeypatch.setattr("alp.core.config.DEFAULT_CONFIG_DIR", home)
     monkeypatch.setattr("alp.core.config.DEFAULT_CONFIG_PATH", config_path)
-    # Also patch init_cmd's module-level bindings (imported with ``from ... import``).
+    # Also patch init_cmd's module-level binding (imported with ``from ... import``).
     monkeypatch.setattr("alp.cli.init_cmd.DEFAULT_CONFIG_DIR", home)
-    monkeypatch.setattr("alp.cli.init_cmd.DEFAULT_CONFIG_PATH", config_path)
-    # Patch doctor_cmd's module-level bindings.
-    monkeypatch.setattr("alp.cli.doctor_cmd.DEFAULT_CONFIG_PATH", config_path)
+    # Commands that read or write the config ask for the active file.
+    monkeypatch.setenv("ALP_CONFIG", str(config_path))
     monkeypatch.setenv("HOME", str(tmp_path))
     # These tests drive state purely via marker files; pin the runtime Rust
     # import check off so a built extension in the dev venv can't flip

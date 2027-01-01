@@ -16,12 +16,14 @@ from __future__ import annotations
 import hashlib
 import time
 from collections.abc import Iterable
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from alp.connectors._stubs import Attachment, Document
 from alp.connectors.chunker import SemanticChunker
 from alp.connectors.embeddings import embed_text
 from alp.connectors.store import KnowledgeStore
+from alp.core.text import replace_lone_surrogates
 
 
 def _namespace_thread_id(source: str, thread_id: str | None) -> str | None:
@@ -51,6 +53,28 @@ def _derive_source_id(doc: Document) -> str:
     if doc.doc_id.startswith(prefix):
         return doc.doc_id[len(prefix) :]
     return doc.doc_id
+
+
+def _storable_document(doc: Document) -> Document:
+    """A copy of *doc* whose text can be stored.
+
+    Done here, once, because one unstorable item from any connector would fail
+    every sync that reaches it.
+    """
+    return replace(
+        doc,
+        doc_id=replace_lone_surrogates(doc.doc_id),
+        content=replace_lone_surrogates(doc.content),
+        title=replace_lone_surrogates(doc.title),
+        author=replace_lone_surrogates(doc.author),
+        participants=replace_lone_surrogates(doc.participants),
+        participants_raw=replace_lone_surrogates(doc.participants_raw),
+        thread_id=replace_lone_surrogates(doc.thread_id),
+        url=replace_lone_surrogates(doc.url),
+        source_id=replace_lone_surrogates(doc.source_id),
+        channel=replace_lone_surrogates(doc.channel),
+        metadata=replace_lone_surrogates(doc.metadata),
+    )
 
 
 def _content_hash(text: str) -> str:
@@ -163,7 +187,8 @@ class IngestionPipeline:
         # document may now contain edits that need hash comparison below.
         seen_doc_ids: set[str] = set()
 
-        for doc in documents:
+        for raw_doc in documents:
+            doc = _storable_document(raw_doc)
             if doc.doc_id in seen_doc_ids:
                 continue
 
@@ -262,23 +287,27 @@ class IngestionPipeline:
                     if not att.content:
                         continue
 
+                    filename = replace_lone_surrogates(att.filename)
+
                     # Persist the raw blob and obtain its SHA-256.
                     sha = self._attachment_store.store(
                         content=att.content,
-                        filename=att.filename,
+                        filename=filename,
                         mime_type=att.mime_type,
                         source_doc_id=doc.doc_id,
                     )
 
                     # Extract searchable text and index it as additional chunks.
-                    extracted = self._extract_attachment_text(att)
+                    extracted = replace_lone_surrogates(
+                        self._extract_attachment_text(att)
+                    )
                     if extracted:
                         att_chunks = self._chunker.chunk(
                             extracted,
                             doc_type=doc.doc_type,
                             metadata={
                                 **parent_meta,
-                                "attachment": att.filename,
+                                "attachment": filename,
                                 "sha256": sha,
                             },
                         )
@@ -286,7 +315,7 @@ class IngestionPipeline:
                         # from body chunks under the UNIQUE(source, source_id,
                         # chunk_index) constraint while still letting them share
                         # a parent doc_id for dedup and blob linkage.
-                        att_source_id = f"{source_id}#{att.filename}"
+                        att_source_id = f"{source_id}#{filename}"
                         for chunk in att_chunks:
                             embedding_bytes, embedding_version = self._embed_chunk(
                                 chunk.content
@@ -297,7 +326,7 @@ class IngestionPipeline:
                                 source_id=att_source_id,
                                 doc_type=doc.doc_type,
                                 doc_id=doc.doc_id,
-                                title=f"{doc.title} [{att.filename}]",
+                                title=f"{doc.title} [{filename}]",
                                 author=doc.author,
                                 participants=doc.participants,
                                 participants_raw=doc.participants_raw,

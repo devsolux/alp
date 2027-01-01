@@ -48,7 +48,7 @@ ENV PATH="/opt/alp/venv/bin:${PATH}"
 
 RUN uv export --frozen --no-dev --extra server --no-emit-project > requirements.txt && \
     uv pip install --python /opt/alp/venv/bin/python --no-deps -r requirements.txt && \
-    uv pip install --python /opt/alp/venv/bin/python --no-deps "maturin>=1.17.0,<2"
+    uv pip install --python /opt/alp/venv/bin/python --no-deps "maturin>=1.17.3,<2"
 
 COPY src/ src/
 COPY rust/ rust/

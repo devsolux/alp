@@ -31,7 +31,6 @@ reading the export's times as this computer's local time.
 from __future__ import annotations
 
 import hashlib
-import json
 import logging
 import re
 from collections.abc import Iterator, Mapping
@@ -47,6 +46,7 @@ from alp.connectors._folder_settings import (
     save_folder,
     validate_folder,
 )
+from alp.connectors._read_items import file_version, items_cursor, read_items
 from alp.connectors._stubs import BaseConnector, Document, SyncStatus, to_utc
 from alp.connectors.agent_tools import (
     ConnectorTool,
@@ -237,15 +237,6 @@ def _parse_messages(raw: str) -> list[_Message]:
     return messages
 
 
-def _read_exports(cursor: str | None) -> dict[str, Any]:
-    """The exports *cursor* lists as read: file name to ``[size, mtime_ns]``."""
-    try:
-        data = json.loads(cursor) if cursor else {}
-    except ValueError:
-        return {}
-    return data if isinstance(data, dict) else {}
-
-
 def _message_json(message: _Message) -> dict[str, str]:
     """A message for a tool result, with the time the export shows."""
     return {
@@ -297,6 +288,7 @@ class WhatsAppConnector(BaseConnector):
     connector_id = "whatsapp"
     display_name = "WhatsApp"
     auth_type = "filesystem"
+    cursor_expires = False
 
     def __init__(self, export_path: str = "", *, settings_path: str = "") -> None:
         self._settings_path = (
@@ -369,8 +361,8 @@ class WhatsAppConnector(BaseConnector):
             full parsed text of the chat with timestamp and sender prefixes.
             Participants are extracted from the set of senders found.
         """
-        read = _read_exports(cursor)
-        self._last_cursor = json.dumps(read)
+        read = read_items(cursor)
+        self._last_cursor = items_cursor(read)
         if self._export_path is None or not self._export_path.is_dir():
             return
 
@@ -383,11 +375,10 @@ class WhatsAppConnector(BaseConnector):
 
         for txt_file in txt_files:
             try:
-                stat = txt_file.stat()
+                version = file_version(txt_file.stat())
             except OSError:
                 logger.warning("Could not read WhatsApp export file: %s", txt_file)
                 continue
-            version = [stat.st_size, stat.st_mtime_ns]
             if read.get(txt_file.name) == version:
                 continue
             doc = self._parse_export_file(txt_file, since=since_utc)
@@ -395,7 +386,7 @@ class WhatsAppConnector(BaseConnector):
                 synced += 1
                 yield doc
                 read[txt_file.name] = version
-                self._last_cursor = json.dumps(read)
+                self._last_cursor = items_cursor(read)
 
         self._items_synced = synced
         self._last_sync = datetime.now(tz=UTC)

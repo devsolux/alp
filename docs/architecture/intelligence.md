@@ -1,6 +1,6 @@
 # Intelligence Primitive
 
-The Intelligence primitive represents **the model** — its identity, weights, quantization format, fallback chain, and the catalog of well-known models with detailed metadata. Routing is not part of it: query analysis and model selection belong to the [Learning primitive](learning.md).
+The Intelligence primitive represents **the model** — its identity, its fallback, and the catalog of well-known models with detailed metadata. Routing is not part of it: query analysis and model selection belong to the [Learning primitive](learning.md).
 
 ---
 
@@ -12,7 +12,7 @@ The primitive provides three key capabilities:
 
 1. **Model catalog** -- a registry of well-known models with metadata (parameter count, context length, VRAM requirements, supported engines)
 2. **Auto-discovery** -- merging models discovered from running engines into the catalog
-3. **Model configuration** -- `IntelligenceConfig` captures the local model's identity, weight paths, quantization, and preferred engine
+3. **Model configuration** -- `IntelligenceConfig` captures the model's identity, its fallback and the preferred engine
 
 !!! info "Routing lives in Learning"
     Query analysis (`build_routing_context`) and model selection (`HeuristicRouter`, `RouterPolicy` ABC) live in the [Learning primitive](learning.md).
@@ -149,15 +149,11 @@ The `IntelligenceConfig` dataclass (in `core/config.py`) captures the full ident
 ```python
 @dataclass(slots=True)
 class IntelligenceConfig:
-    """The model — identity, paths, quantization, fallback chain, and generation defaults."""
+    """The model: identity, fallback and generation defaults."""
 
     default_model: str = ""       # Primary model key (e.g., "qwen3.5:9b")
     fallback_model: str = ""      # Fallback when default is unavailable
-    model_path: str = ""          # Local weights (HF repo, GGUF file, etc.)
-    checkpoint_path: str = ""     # Checkpoint/adapter path (e.g., LoRA)
-    quantization: str = "none"    # none, fp8, int8, int4, gguf_q4, gguf_q8
     preferred_engine: str = ""    # Override engine for this model (e.g., "vllm")
-    provider: str = ""            # local, openai, anthropic, google
     # Generation defaults (overridable per-call)
     temperature: float = 0.7
     max_tokens: int = 1024
@@ -173,11 +169,7 @@ class IntelligenceConfig:
 |-------|------|---------|-------------|
 | `default_model` | `str` | `""` | Primary model registry key. Resolved at startup; overrides any engine default. |
 | `fallback_model` | `str` | `""` | Used when the default model is not available on any running engine. |
-| `model_path` | `str` | `""` | Path or HuggingFace repo ID for local weights (e.g., `"./models/qwen3.5-9b-q4_k_m.gguf"` or `"Qwen/Qwen3.5-9B"`). |
-| `checkpoint_path` | `str` | `""` | Path to a fine-tuned checkpoint or LoRA adapter directory. |
-| `quantization` | `str` | `"none"` | Quantization format. Accepted values: `none`, `fp8`, `int8`, `int4`, `gguf_q4`, `gguf_q8`. |
 | `preferred_engine` | `str` | `""` | When set, `SystemBuilder`, `sdk.py`, and `cli/ask.py` use this engine key instead of `config.engine.default`. |
-| `provider` | `str` | `""` | Model provider hint: `local`, `openai`, `anthropic`, `google`. Used by the Cloud engine backend to route API calls. |
 
 ### Generation Default Fields
 
@@ -210,16 +202,8 @@ max_tokens = 1024
 # repetition_penalty = 1.1
 # stop_sequences = ""
 
-# Local weight overrides (optional)
-# model_path = "./models/qwen3.5-9b-q4_k_m.gguf"
-# checkpoint_path = "./checkpoints/my-lora"
-# quantization = "gguf_q4"
-
 # Engine selection for this model (takes priority over [engine].default)
 # preferred_engine = "vllm"
-
-# Provider for cloud models
-# provider = "openai"
 ```
 
 ### Engine Selection Priority
@@ -241,8 +225,6 @@ default = "ollama"
 
 [intelligence]
 default_model = "llama3.2:3b"
-model_path = "./models/llama-3.2-3b.Q4_K_M.gguf"
-quantization = "gguf_q4"
 preferred_engine = "llamacpp"
 ```
 

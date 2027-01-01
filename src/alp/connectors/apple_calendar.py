@@ -25,6 +25,7 @@ from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from alp.connectors import _apple, _local_access
+from alp.connectors._read_items import items_cursor, read_items
 from alp.connectors._stubs import BaseConnector, Document, SyncStatus, to_utc
 from alp.core.registry import ConnectorRegistry
 
@@ -239,6 +240,7 @@ class AppleCalendarConnector(BaseConnector):
     connector_id = "apple_calendar"
     display_name = "Apple Calendar"
     auth_type = "local"
+    cursor_expires = False
 
     def __init__(
         self,
@@ -365,7 +367,17 @@ class AppleCalendarConnector(BaseConnector):
         since: datetime | None = None,
         cursor: str | None = None,
     ) -> Iterator[Document]:
+        """Yield the events in the window from *days_behind* to *days_ahead*.
+
+        *cursor* lists the events of the window the last sync read, with their
+        modification times. Every other event is read, however long ago it was
+        changed: the window moves on to events and occurrences no sync has
+        reached yet, and iCloud can deliver an event late. Without a cursor,
+        *since* skips events last changed before it.
+        """
         conn = _open_db(self._db_path)
+        read = read_items(cursor)
+        in_window: dict[str, str] = {}
         since_utc = to_utc(since) if since is not None else None
 
         now = datetime.now(tz=UTC)
@@ -402,7 +414,15 @@ class AppleCalendarConnector(BaseConnector):
                 ) = row
 
                 timestamp = _apple_ts(last_mod) if last_mod else _apple_ts(start_date)
-                if since_utc is not None and timestamp < since_utc:
+                doc_id = f"apple_calendar:{uuid or rowid}"
+                if is_occurrence:
+                    doc_id += f":{int(start_date)}"
+                version = timestamp.isoformat()
+                if cursor is not None:
+                    if read.get(doc_id) == version:
+                        in_window[doc_id] = version
+                        continue
+                elif since_utc is not None and timestamp < since_utc:
                     continue
 
                 location = self._fetch_location(conn, loc_id)
@@ -421,11 +441,7 @@ class AppleCalendarConnector(BaseConnector):
                 }
 
                 yield Document(
-                    doc_id=(
-                        f"apple_calendar:{uuid or rowid}:{int(start_date)}"
-                        if is_occurrence
-                        else f"apple_calendar:{uuid or rowid}"
-                    ),
+                    doc_id=doc_id,
                     source="apple_calendar",
                     doc_type="calendar_event",
                     content=content,
@@ -434,8 +450,10 @@ class AppleCalendarConnector(BaseConnector):
                     timestamp=timestamp,
                     metadata=meta,
                 )
+                in_window[doc_id] = version
                 synced += 1
 
+            self._last_cursor = items_cursor(in_window)
             self._items_synced = synced
 
         finally:
@@ -449,6 +467,7 @@ class AppleCalendarConnector(BaseConnector):
             items_synced=self._items_synced,
             items_total=self._items_total,
             last_sync=self._last_sync,
+            cursor=self._last_cursor,
         )
 
     # ------------------------------------------------------------------

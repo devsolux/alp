@@ -7,19 +7,30 @@ injection can be verified without a live engine.
 
 from __future__ import annotations
 
+import asyncio
+import threading
+import time
 from types import SimpleNamespace
 
 import pytest
 
 pytest.importorskip("fastapi")  # agent_manager_routes imports FastAPI at module load
 
+from alp.agents._stubs import AgentResult  # noqa: E402
+from alp.agents.manager import AgentManager  # noqa: E402
 from alp.agents.tool_resolver import instantiate_registered_tool  # noqa: E402
-from alp.core.types import Role  # noqa: E402
+from alp.core.config import ALPConfig  # noqa: E402
+from alp.core.run_context import RunContext, current_run  # noqa: E402
+from alp.core.types import Role, ToolCall, ToolResult  # noqa: E402
+from alp.engine._base import EngineConnectionError  # noqa: E402
+from alp.engine._stubs import StreamChunk  # noqa: E402
+from alp.server import agent_manager_routes as routes  # noqa: E402
 from alp.server.agent_manager_routes import (  # noqa: E402
     _build_managed_system_prompt,
     _replay_history_messages,
     _sampler_kwargs,
 )
+from alp.tools._stubs import BaseTool, ToolExecutor, ToolSpec  # noqa: E402
 
 
 class TestReplayHistoryToolCalls:
@@ -236,3 +247,288 @@ class TestBuildManagedSystemPrompt:
             system_prompt_config=app_config.system_prompt,
         ).build()
         assert helper_out == direct_out
+
+
+class _Tool(BaseTool):
+    """A tool that only does what the test wants to happen during the call."""
+
+    tool_id = "probe"
+
+    def __init__(self, during_the_call=lambda: None) -> None:
+        self._during_the_call = during_the_call
+
+    @property
+    def spec(self) -> ToolSpec:
+        return ToolSpec(
+            name="probe",
+            description="probe",
+            parameters={"type": "object", "properties": {}},
+        )
+
+    def execute(self, **params) -> ToolResult:
+        self._during_the_call()
+        return ToolResult(tool_name="probe", content="found")
+
+
+_CALL = [
+    {"index": 0, "id": "c1", "function": {"name": "probe", "arguments": "{}"}},
+]
+
+
+class _Turn:
+    """One agent with a tick that streams an answer."""
+
+    def __init__(self, manager, monkeypatch, tool) -> None:
+        self.manager = manager
+        self.run = RunContext()
+        toolkit = SimpleNamespace(
+            instances=[tool],
+            openai_specs=[],
+            by_name={"probe": tool},
+            close=lambda: None,
+        )
+        monkeypatch.setattr(routes, "resolve_agent_tools", lambda *a, **k: toolkit)
+
+    async def start(self, agent_type: str, engine=None):
+        manager = self.manager
+        agent = manager.create_agent(name="streamer", agent_type=agent_type)
+        self.agent_id = agent["id"]
+        self.token = manager.start_tick(self.agent_id)
+        message = manager.send_message(self.agent_id, "question")
+        return await routes._stream_managed_agent(
+            manager=manager,
+            agent_record=agent,
+            user_content="question",
+            message_id=message["id"],
+            engine=engine,
+            bus=None,
+            app_state=SimpleNamespace(config=ALPConfig(), model="m"),
+            on_complete=lambda: manager.end_tick(self.agent_id, self.token),
+            keep_alive=lambda: manager.keep_tick_alive(self.agent_id, self.token),
+            run=self.run,
+        )
+
+    def answers(self) -> list[dict]:
+        messages = self.manager.list_messages(self.agent_id)
+        return [m for m in messages if m["direction"] == "agent_to_user"]
+
+    def status(self) -> str:
+        return self.manager.get_agent(self.agent_id)["status"]
+
+
+@pytest.fixture
+def manager(tmp_path):
+    store = AgentManager(str(tmp_path / "agents.db"))
+    yield store
+    store.close()
+
+
+@pytest.fixture
+def turn(manager, monkeypatch):
+    return lambda tool=None: _Turn(manager, monkeypatch, tool or _Tool())
+
+
+async def _read(response) -> str:
+    """The whole stream, followed by what Starlette does after it."""
+    text = "".join([part async for part in response.body_iterator])
+    await response.background()
+    return text
+
+
+async def _eventually(condition) -> None:
+    for _ in range(500):
+        if condition():
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("it did not happen in time")
+
+
+def _research_agent(monkeypatch, run) -> None:
+    """Let ``run(execute)`` be the deep research agent's whole work."""
+
+    class _Agent:
+        def __init__(self, *, tools, **_) -> None:
+            self._executor = ToolExecutor(tools=tools)
+
+        def run(self, query):
+            call = ToolCall(id="c1", name="probe", arguments="{}")
+            return run(lambda: self._executor.execute(call))
+
+    monkeypatch.setattr("alp.agents.deep_research.DeepResearchAgent", _Agent)
+
+
+class TestResearchStream:
+    """The research goes on without its stream, so it saves the answer itself."""
+
+    @pytest.mark.asyncio
+    async def test_a_lost_client_does_not_lose_the_answer(self, turn, monkeypatch):
+        leave, left = threading.Event(), threading.Event()
+
+        def research(execute):
+            execute()
+            leave.set()
+            assert left.wait(5)
+            return AgentResult(content="the report")
+
+        _research_agent(monkeypatch, research)
+        current = turn()
+        response = await current.start("deep_research")
+
+        async def read() -> None:
+            async for _ in response.body_iterator:
+                pass
+
+        client = asyncio.create_task(read())
+        await asyncio.to_thread(leave.wait, 5)
+        client.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await client
+        await response.background()
+        assert current.status() == "running"
+        left.set()
+        await _eventually(lambda: current.status() == "idle")
+
+        (answer,) = current.answers()
+        assert answer["content"] == "the report"
+        assert [call["result"] for call in answer["tool_calls"]] == ["found"]
+
+    @pytest.mark.asyncio
+    async def test_a_read_answer_is_saved_once(self, turn, monkeypatch):
+        def research(execute):
+            execute()
+            return AgentResult(content="the report")
+
+        _research_agent(monkeypatch, research)
+        current = turn()
+
+        text = await _read(await current.start("deep_research"))
+
+        assert text.endswith("data: [DONE]\n\n")
+        assert "event: tool_call_end" in text
+        (answer,) = current.answers()
+        assert answer["content"] == "the report"
+        assert [call["tool"] for call in answer["tool_calls"]] == ["probe"]
+
+    @pytest.mark.asyncio
+    async def test_a_silent_run_is_cancelled(self, turn, monkeypatch):
+        """Otherwise it works on after the person read that it timed out."""
+        monkeypatch.setattr(routes, "_RESEARCH_SILENCE_TIMEOUT", 0.05)
+        reasons = []
+
+        def research(execute):
+            assert current_run().wait_cancelled(5)
+            reasons.append(current_run().cancel_reason)
+            return AgentResult(content="stopped")
+
+        _research_agent(monkeypatch, research)
+        current = turn()
+
+        text = await _read(await current.start("deep_research"))
+
+        assert "Agent timed out." in text
+        await _eventually(lambda: current.status() == "idle")
+        assert reasons == ["timeout"]
+
+
+class TestStreamHoldsItsTick:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("agent_type", ["simple", "deep_research"])
+    async def test_a_long_turn_is_not_taken_for_dead(
+        self, turn, manager, monkeypatch, agent_type
+    ):
+        """A model or an approval may take longer than a tick can be silent."""
+        monkeypatch.setattr(manager, "_TICK_HEARTBEAT_SECONDS", 0.02)
+        refused = []
+
+        def second_turn_after_a_while() -> None:
+            long_ago = time.time() - manager._STALE_TICK_SECONDS - 1
+            with manager._conn:
+                manager._conn.execute(
+                    "UPDATE managed_agents SET updated_at = ?", (long_ago,)
+                )
+            deadline = time.monotonic() + 10
+            while manager.get_agent(current.agent_id)["updated_at"] == long_ago:
+                if time.monotonic() > deadline:
+                    break
+                time.sleep(0.01)
+            try:
+                manager.start_tick(current.agent_id)
+            except ValueError as exc:
+                refused.append(str(exc))
+
+        class _Engine:
+            async def stream_full(self, messages, **kwargs):
+                await asyncio.to_thread(second_turn_after_a_while)
+                yield StreamChunk(content="answer", finish_reason="stop")
+
+        def research(execute):
+            second_turn_after_a_while()
+            return AgentResult(content="answer")
+
+        _research_agent(monkeypatch, research)
+        current = turn()
+
+        await _read(await current.start(agent_type, _Engine()))
+
+        assert len(refused) == 1 and "already executing" in refused[0]
+        await _eventually(lambda: current.status() == "idle")
+
+    @pytest.mark.asyncio
+    async def test_a_stream_that_fails_releases_its_tick(self, turn, monkeypatch):
+        """The background task does not run after an error in the stream."""
+
+        class _Engine:
+            async def stream_full(self, messages, **kwargs):
+                yield StreamChunk(content="Let me look.", tool_calls=_CALL)
+                yield StreamChunk(finish_reason="tool_calls")
+
+        def broken(arguments):
+            raise RuntimeError("no preview")
+
+        monkeypatch.setattr(routes, "_preview_tool_args", broken)
+        current = turn()
+        response = await current.start("simple", _Engine())
+
+        with pytest.raises(RuntimeError, match="no preview"):
+            async for _ in response.body_iterator:
+                pass
+
+        assert current.status() == "idle"
+        assert [a["content"] for a in current.answers()] == ["Let me look."]
+
+
+class TestStreamStops:
+    @pytest.mark.asyncio
+    async def test_a_cancelled_run_asks_the_model_no_more(self, turn):
+        calls = []
+
+        class _Engine:
+            async def stream_full(self, messages, **kwargs):
+                calls.append(len(messages))
+                yield StreamChunk(content="Let me look.", tool_calls=_CALL)
+                yield StreamChunk(finish_reason="tool_calls")
+
+        current = turn(_Tool(lambda: current.run.cancel()))
+
+        text = await _read(await current.start("simple", _Engine()))
+
+        assert len(calls) == 1
+        assert "was cancelled before it finished" in text
+        (answer,) = current.answers()
+        assert answer["content"] == (
+            "Let me look.\n\nThe run was cancelled before it finished."
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_cut_off_answer_is_not_saved_as_a_whole_one(self, turn):
+        class _Engine:
+            async def stream_full(self, messages, **kwargs):
+                yield StreamChunk(content="The first half")
+                raise EngineConnectionError("the model crashed")
+
+        current = turn()
+        text = await _read(await current.start("simple", _Engine()))
+
+        assert "Error: the model crashed" in text
+        (answer,) = current.answers()
+        assert answer["content"] == "The first half\n\nError: the model crashed"

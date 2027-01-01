@@ -84,6 +84,7 @@ const CHANGES: [string, (api: Api) => Promise<unknown>][] = [
   ['update an MCP server’s package', (api) => api.updateMcpServerPackage('s1', '1.2.0', 2)],
   ['connect a channel', (api) => api.bindAgentChannel('a1', 'slack', { bot_token: 'xoxb' })],
   ['disconnect a channel', (api) => api.unbindAgentChannel('a1', 'b1')],
+  ['register the SendBlue webhook', (api) => api.sendblueRegisterWebhook('key', 'secret', 'https://a.example/webhooks/sendblue')],
   ['save a tool key', (api) => api.saveToolCredentials('web_search', { TAVILY_API_KEY: 'tvly' })],
   ['remove a tool key', (api) => api.deleteToolCredential('web_search', 'TAVILY_API_KEY')],
 ];
@@ -131,6 +132,15 @@ describe('a channel or tool key change the server refused for another reason', (
     fetchMock.mockResolvedValue(json({ detail: 'Agent not found' }, 404));
     const { bindAgentChannel } = await import('./api');
     await expect(bindAgentChannel('nope', 'slack')).rejects.toMatchObject({ status: 404, message: 'Agent not found' });
+  });
+
+  it('names the webhook when the server gave no reason for refusing it', async () => {
+    fetchMock.mockResolvedValue(new Response('oops', { status: 502 }));
+    const { sendblueRegisterWebhook } = await import('./api');
+    await expect(sendblueRegisterWebhook('key', 'secret', 'https://a.example/webhooks/sendblue')).rejects.toMatchObject({
+      status: 502,
+      message: 'Webhook registration failed (HTTP 502)',
+    });
   });
 
   it('says only the status when the server gave no reason', async () => {

@@ -14,13 +14,11 @@ from alp.security.data_boundary_audit import (
     CHANNEL_SECRET_ENV_VARS,
     CLOUD_MEDIA_TOOLS,
     CONNECTOR_NETWORK_TOOLS,
-    EXTERNAL_TOOL_SURFACES,
     GENERIC_CREDENTIAL_ENV_VARS,
     GENERIC_NETWORK_TOOLS,
     KNOWLEDGE_ENGINE_TOOLS,
     LOCAL_ACCESS_TOOLS,
     MARKET_DATA_TOOLS,
-    OUTBOUND_TOOL_SURFACES,
     RUNTIME_CREDENTIAL_ENV_KEYS,
     WEATHER_TOOLS,
     WEB_SEARCH_TOOLS,
@@ -127,20 +125,15 @@ def _low_noise_config():
     config.skills.enabled = False
     config.digest.enabled = False
     config.channel.enabled = False
-    config.learning.enabled = False
     config.learning.training_enabled = False
-    config.learning.auto_update = False
-    config.learning.spec_search.enabled = False
-    config.learning.spec_search.teacher_engine = ""
     config.tools.enabled = ""
     config.tools.mcp.enabled = False
     config.tools.storage.enabled = False
-    config.optimize.optimizer_provider = ""
+    config.optimize.optimizer_model = ""
     config.optimize.judge_model = ""
     config.server.host = "127.0.0.1"
     config.server.model = ""
     config.security.profile = "personal"
-    config.intelligence.provider = ""
     config.intelligence.preferred_engine = ""
     config.intelligence.default_model = ""
     config.engine.default = "ollama"
@@ -150,7 +143,6 @@ def _low_noise_config():
     config.traces.db_path = ""
     config.telemetry.db_path = ""
     config.security.audit_log_path = ""
-    config.security.vault_key_path = ""
     config.tools.storage.db_path = ""
     config.tools.storage.facts_path = ""
     config.sessions.db_path = ""
@@ -193,7 +185,6 @@ def test_config_error_returns_fail_finding_without_crashing(tmp_path):
 def test_memory_context_injection_is_info_without_cloud(tmp_path):
     config = _low_noise_config()
     config.agent.context_from_memory = True
-    config.intelligence.provider = ""
     config.engine.default = "ollama"
 
     report = build_data_boundary_report(config, tmp_path)
@@ -203,10 +194,10 @@ def test_memory_context_injection_is_info_without_cloud(tmp_path):
     assert report.verdict == "no fail or warn findings detected"
 
 
-def test_memory_plus_cloud_provider_is_fail(tmp_path):
+def test_memory_plus_cloud_engine_is_fail(tmp_path):
     config = _low_noise_config()
     config.agent.context_from_memory = True
-    config.intelligence.provider = "openai"
+    config.engine.default = "cloud"
 
     report = build_data_boundary_report(config, tmp_path)
 
@@ -302,20 +293,6 @@ def test_connector_json_basename_redacted_by_default(tmp_path):
     assert token_file.name in str(shown)
 
 
-def test_spec_search_cloud_teacher_is_fail_only_when_enabled(tmp_path):
-    config = _low_noise_config()
-    config.learning.spec_search.enabled = False
-    config.learning.spec_search.teacher_engine = "cloud"
-
-    disabled_report = build_data_boundary_report(config, tmp_path)
-    assert "spec-search-cloud-teacher-enabled" not in _ids(disabled_report)
-
-    config.learning.spec_search.enabled = True
-    enabled_report = build_data_boundary_report(config, tmp_path)
-    findings = {finding.id: finding for finding in enabled_report.findings}
-    assert findings["spec-search-cloud-teacher-enabled"].status == "fail"
-
-
 def test_web_search_tool_and_tavily_env_are_correlated(
     tmp_path,
     monkeypatch,
@@ -370,9 +347,9 @@ def test_local_file_shell_and_code_tools_are_info(tmp_path):
     assert findings["local-access-tools-configured"].status == "info"
 
 
-def test_google_env_warns_when_gemini_provider_active(tmp_path, monkeypatch):
+def test_google_env_warns_when_gemini_model_active(tmp_path, monkeypatch):
     config = _low_noise_config()
-    config.intelligence.provider = "gemini"
+    config.intelligence.default_model = "gemini-3.1-pro"
     monkeypatch.setenv("GOOGLE_API_KEY", "secret-key")
 
     report = build_data_boundary_report(config, tmp_path)
@@ -417,15 +394,22 @@ def test_server_non_loopback_interface_is_warn(tmp_path, host):
     assert host in finding.evidence
 
 
-def test_a2a_without_auth_token_is_fail(tmp_path):
+def test_optimize_models_are_reported_when_cloud_bound(tmp_path):
+    """``alp optimize run`` sends the trials to both of these models."""
     config = _low_noise_config()
-    config.a2a.enabled = True
-    config.a2a.auth_token = ""
+    assert not {"cloud-optimizer-model-configured", "cloud-judge-model-configured"} & (
+        _ids(build_data_boundary_report(config, tmp_path))
+    )
 
+    config.optimize.optimizer_model = "claude-sonnet-4-6"
+    config.optimize.judge_model = "gpt-6.1-terra"
     report = build_data_boundary_report(config, tmp_path)
 
     findings = {finding.id: finding for finding in report.findings}
-    assert findings["a2a-enabled-without-auth-token"].status == "fail"
+    optimizer = findings["cloud-optimizer-model-configured"]
+    judge = findings["cloud-judge-model-configured"]
+    assert "claude-sonnet-4-6" in optimizer.evidence
+    assert "gpt-6.1-terra" in judge.evidence
 
 
 def test_report_json_shape_is_stable(tmp_path, monkeypatch):
@@ -545,7 +529,7 @@ def test_digest_enabled_is_warn(tmp_path):
 def test_memory_service_enabled_warns_with_cloud_engine(tmp_path):
     config = _low_noise_config()
     config.tools.storage.enabled = True
-    config.intelligence.provider = "openai"
+    config.engine.default = "cloud"
 
     report = build_data_boundary_report(config, tmp_path)
 
@@ -577,19 +561,6 @@ def test_deep_research_cloud_engine_and_model(tmp_path):
     assert findings["deep-research-cloud-configured"].status == "warn"
     assert "deep_research.engine" in findings["deep-research-cloud-configured"].evidence
     assert "deep_research.model" in findings["deep-research-cloud-configured"].evidence
-
-
-def test_security_bypass_warns_with_cloud_surface(tmp_path):
-    config = _low_noise_config()
-    config.intelligence.provider = "openai"
-    config.security.local_engine_bypass = True
-    config.security.local_tool_bypass = True
-
-    report = build_data_boundary_report(config, tmp_path)
-
-    findings = {finding.id: finding for finding in report.findings}
-    assert findings["security-local-engine-bypass-enabled"].status == "warn"
-    assert findings["security-local-tool-bypass-enabled"].status == "warn"
 
 
 def test_security_profile_unset_is_info(tmp_path):
@@ -735,6 +706,19 @@ def test_default_channel_value_is_always_redacted(tmp_path):
     assert "telegram-secret-channel" not in str(payload)
 
 
+def test_moved_agent_database_is_found(tmp_path):
+    """Regression: the scan looked for it under a setting that does not exist."""
+    moved = tmp_path / "elsewhere" / "my-agents.db"
+    moved.parent.mkdir()
+    moved.write_text("", encoding="utf-8")
+    config = _low_noise_config()
+    config.agent_manager.db_path = str(moved)
+
+    report = build_data_boundary_report(config, tmp_path)
+
+    assert str(moved.resolve()) in {f.absolute_location for f in report.findings}
+
+
 def test_required_registered_tool_names_are_classified():
     assert EXPECTED_BROWSER_TOOLS <= BROWSER_TOOLS
     assert EXPECTED_LOCAL_ACCESS_TOOLS <= LOCAL_ACCESS_TOOLS
@@ -744,16 +728,6 @@ def test_required_registered_tool_names_are_classified():
     assert EXPECTED_CONNECTOR_NETWORK_TOOLS <= CONNECTOR_NETWORK_TOOLS
     assert EXPECTED_CLOUD_MEDIA_TOOLS <= CLOUD_MEDIA_TOOLS
     assert EXPECTED_KNOWLEDGE_ENGINE_TOOLS <= KNOWLEDGE_ENGINE_TOOLS
-    assert (
-        EXPECTED_GENERIC_NETWORK_TOOLS
-        | EXPECTED_WEATHER_TOOLS
-        | EXPECTED_CHANNEL_OUTBOUND_TOOLS
-        | EXPECTED_CONNECTOR_NETWORK_TOOLS
-        | EXPECTED_CLOUD_MEDIA_TOOLS
-        | EXPECTED_BROWSER_TOOLS
-        | EXPECTED_KNOWLEDGE_ENGINE_TOOLS
-    ) <= OUTBOUND_TOOL_SURFACES
-    assert EXPECTED_KNOWLEDGE_ENGINE_TOOLS <= EXTERNAL_TOOL_SURFACES
 
 
 @pytest.mark.parametrize(
@@ -797,7 +771,7 @@ def test_weather_tool_produces_outbound_warn(tmp_path, tool_name):
 
 
 def test_market_data_tool_produces_outbound_warn(tmp_path):
-    assert EXPECTED_MARKET_DATA_TOOLS <= MARKET_DATA_TOOLS <= OUTBOUND_TOOL_SURFACES
+    assert EXPECTED_MARKET_DATA_TOOLS <= MARKET_DATA_TOOLS
     config = _low_noise_config()
     config.tools.enabled = "fx_macro_data"
 
@@ -947,36 +921,14 @@ def test_audio_transcribe_produces_outbound_warn_for_local_audio(tmp_path):
     assert "private-meeting.wav" not in str(payload)
 
 
-def test_http_request_with_local_tool_bypass_warns(tmp_path):
+def test_http_request_warns(tmp_path):
     config = _low_noise_config()
     config.tools.enabled = "http_request"
-    config.security.local_tool_bypass = True
 
     report = build_data_boundary_report(config, tmp_path)
 
     findings = {finding.id: finding for finding in report.findings}
     assert findings["generic-network-tool-configured"].status == "warn"
-    assert findings["security-local-tool-bypass-enabled"].status == "warn"
-
-
-@pytest.mark.parametrize(
-    "tool_name",
-    sorted(
-        EXPECTED_GENERIC_NETWORK_TOOLS
-        | EXPECTED_CHANNEL_OUTBOUND_TOOLS
-        | EXPECTED_CLOUD_MEDIA_TOOLS
-        | EXPECTED_BROWSER_TOOLS
-    ),
-)
-def test_outbound_tools_with_bypass_are_external_surfaces(tmp_path, tool_name):
-    config = _low_noise_config()
-    config.tools.enabled = tool_name
-    config.security.local_tool_bypass = True
-
-    report = build_data_boundary_report(config, tmp_path)
-
-    findings = {finding.id: finding for finding in report.findings}
-    assert findings["security-local-tool-bypass-enabled"].status == "warn"
 
 
 @pytest.mark.parametrize(
@@ -1075,7 +1027,7 @@ def test_registered_cloud_media_tools_are_detected(tmp_path, tool_name):
 
 def test_gemini_api_key_is_detected_without_value_leak(tmp_path, monkeypatch):
     config = _low_noise_config()
-    config.intelligence.provider = "gemini"
+    config.intelligence.default_model = "gemini-3.1-pro"
     monkeypatch.setenv("GEMINI_API_KEY", "secret-gemini-key")
 
     report = build_data_boundary_report(config, tmp_path)
@@ -1323,14 +1275,13 @@ def _clear_cloud_api_env(monkeypatch) -> None:
         monkeypatch.delenv(name, raising=False)
 
 
-def test_external_surface_does_not_claim_cloud_inference_without_cloud(
+def test_browser_tool_does_not_claim_cloud_inference_without_cloud(
     tmp_path,
     monkeypatch,
 ):
     _clear_cloud_api_env(monkeypatch)
     config = _low_noise_config()
     config.tools.enabled = "browser_navigate"
-    config.security.local_tool_bypass = True
 
     report = build_data_boundary_report(config, tmp_path)
     payload = report.to_dict(show_paths=True)
@@ -1338,7 +1289,6 @@ def test_external_surface_does_not_claim_cloud_inference_without_cloud(
 
     findings = {finding.id: finding for finding in report.findings}
     assert findings["browser-tool-configured"].status == "warn"
-    assert findings["security-local-tool-bypass-enabled"].status == "warn"
     assert "frontend-credential-storage-not-inspected" not in findings
     assert "cloud inference" not in blob
 
@@ -1390,13 +1340,12 @@ enabled = [
     config.traces.db_path = ""
     config.telemetry.db_path = ""
     config.security.audit_log_path = ""
-    config.security.vault_key_path = ""
     config.tools.storage.db_path = ""
     config.tools.storage.facts_path = ""
     config.sessions.db_path = ""
     config.agent_manager.db_path = ""
     config.optimize.db_path = ""
-    config.optimize.optimizer_provider = ""
+    config.optimize.optimizer_model = ""
     config.optimize.judge_model = ""
     config.scheduler.db_path = ""
     config.traces.enabled = False
@@ -1407,10 +1356,7 @@ enabled = [
     config.channel.enabled = False
     config.server.host = "127.0.0.1"
     config.security.profile = "personal"
-    config.learning.spec_search.enabled = False
-    config.learning.enabled = False
     config.learning.training_enabled = False
-    config.learning.auto_update = False
 
     report = build_data_boundary_report(config, tmp_path)
 

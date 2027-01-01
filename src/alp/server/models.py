@@ -28,6 +28,12 @@ class ChatMessage(BaseModel):
         return self
 
 
+class ChannelSendRequest(BaseModel):
+    channel: str = ""
+    content: str = ""
+    conversation_id: str = ""
+
+
 class ModelRequest(BaseModel):
     """Body of the routes that act on one model (pull, load)."""
 

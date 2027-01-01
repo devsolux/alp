@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -14,13 +13,14 @@ from alp.cli import cli
 from alp.cli.doctor_cmd import (
     CheckResult,
     _check_config_exists,
+    _check_config_parses,
     _check_default_model,
     _check_nodejs,
     _check_python_version,
     _check_speech_backend,
     _run_all_checks,
 )
-from alp.core.config import ALPConfig
+from alp.core.config import ALPConfig, load_config
 from alp.core.registry import EngineRegistry
 
 
@@ -40,10 +40,7 @@ class TestDoctorRuns:
 
         with (
             patch("alp.cli.doctor_cmd.load_config", return_value=mock_config),
-            patch(
-                "alp.cli.doctor_cmd.DEFAULT_CONFIG_PATH",
-                Path("/tmp/nonexistent/config.toml"),
-            ),
+            patch.dict("os.environ", ALP_CONFIG="/tmp/nonexistent/config.toml"),
             patch("alp.cli.doctor_cmd._check_engines", return_value=[]),
             patch("alp.cli.doctor_cmd._check_models", return_value=[]),
             patch(
@@ -64,10 +61,7 @@ class TestDoctorJsonOutput:
 
         with (
             patch("alp.cli.doctor_cmd.load_config", return_value=mock_config),
-            patch(
-                "alp.cli.doctor_cmd.DEFAULT_CONFIG_PATH",
-                Path("/tmp/nonexistent/config.toml"),
-            ),
+            patch.dict("os.environ", ALP_CONFIG="/tmp/nonexistent/config.toml"),
             patch("alp.cli.doctor_cmd._check_engines", return_value=[]),
             patch("alp.cli.doctor_cmd._check_models", return_value=[]),
             patch(
@@ -115,13 +109,23 @@ class TestCheckPythonVersion:
 class TestCheckConfigMissing:
     def test_check_config_missing(self) -> None:
         """Warning when config file does not exist."""
-        with patch(
-            "alp.cli.doctor_cmd.DEFAULT_CONFIG_PATH",
-            Path("/tmp/nonexistent/config.toml"),
-        ):
+        with patch.dict("os.environ", ALP_CONFIG="/tmp/nonexistent/config.toml"):
             result = _check_config_exists()
         assert result.status == "warn"
         assert "Not found" in result.message
+
+    def test_alp_config_names_the_checked_file(self, tmp_path, monkeypatch) -> None:
+        """Regression: doctor checked ``~/.alp/config.toml`` all the same."""
+        config = tmp_path / "other.toml"
+        config.write_text("[agent]\nmax_turns = 3\n")
+        monkeypatch.setenv("ALP_CONFIG", str(config))
+        exists = _check_config_exists()
+        assert (exists.status, exists.message) == ("ok", str(config.resolve()))
+        assert _check_config_parses().status == "ok"
+
+        config.write_text("[agent\n")
+        load_config.cache_clear()
+        assert _check_config_parses().status == "fail"
 
 
 class TestCheckEngineProbing:

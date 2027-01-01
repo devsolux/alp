@@ -54,8 +54,9 @@ def config_path(tmp_path: Path) -> Path:
 
 
 def test_auth_create_key_preserves_utf8_config(config_path: Path) -> None:
-    with patch("alp.cli.auth_cmd.DEFAULT_CONFIG_PATH", config_path):
-        result = CliRunner().invoke(cli, ["auth", "create-key"])
+    result = CliRunner().invoke(
+        cli, ["auth", "create-key"], env={"ALP_CONFIG": str(config_path)}
+    )
 
     assert result.exit_code == 0, result.output
     text = _read_utf8(config_path)
@@ -64,26 +65,14 @@ def test_auth_create_key_preserves_utf8_config(config_path: Path) -> None:
 
 
 def test_auth_revoke_key_preserves_utf8_config(config_path: Path) -> None:
-    with patch("alp.cli.auth_cmd.DEFAULT_CONFIG_PATH", config_path):
-        result = CliRunner().invoke(cli, ["auth", "revoke-key"])
+    result = CliRunner().invoke(
+        cli, ["auth", "revoke-key"], env={"ALP_CONFIG": str(config_path)}
+    )
 
     assert result.exit_code == 0, result.output
     text = _read_utf8(config_path)
     assert text.startswith(_NON_CP1252_COMMENT)
     assert 'api_key = ""' in text
-
-
-def test_tunnel_status_reads_utf8_config(tmp_path: Path) -> None:
-    config_path = tmp_path / "config.toml"
-    config_path.write_bytes(
-        (_NON_CP1252_COMMENT + 'public_url = "https://example.test"\n').encode("utf-8")
-    )
-
-    with patch("alp.cli.tunnel_cmd.DEFAULT_CONFIG_PATH", config_path):
-        result = CliRunner().invoke(cli, ["tunnel", "status"])
-
-    assert result.exit_code == 0, result.output
-    assert "https://example.test" in result.output
 
 
 def test_mine_init_appends_to_utf8_config(tmp_path: Path) -> None:
@@ -126,8 +115,7 @@ def test_quickstart_writes_utf8_config(tmp_path: Path) -> None:
 
     with (
         patch("alp.cli.quickstart_cmd.detect_hardware", return_value=hw),
-        patch("alp.cli.quickstart_cmd.DEFAULT_CONFIG_PATH", config_path),
-        patch("alp.cli.quickstart_cmd.DEFAULT_CONFIG_DIR", tmp_path),
+        patch("alp.cli.quickstart_cmd.get_active_config_path", lambda: config_path),
         patch(
             "alp.cli.quickstart_cmd.generate_default_toml",
             return_value=_NON_CP1252_COMMENT + "[engine]\n",
@@ -143,11 +131,11 @@ def test_quickstart_writes_utf8_config(tmp_path: Path) -> None:
     assert _read_utf8(config_path).startswith(_NON_CP1252_COMMENT)
 
 
-def test_digest_schedule_preserves_utf8_config(config_path: Path) -> None:
+def test_digest_schedule_preserves_utf8_config(config_path: Path, monkeypatch) -> None:
     from alp.cli.digest_cmd import _save_digest_schedule
 
-    with patch("alp.cli.digest_cmd.DEFAULT_CONFIG_PATH", config_path):
-        _save_digest_schedule(enabled=True, cron="0 8 * * *")
+    monkeypatch.setenv("ALP_CONFIG", str(config_path))
+    _save_digest_schedule(enabled=True, cron="0 8 * * *")
 
     text = _read_utf8(config_path)
     assert text.startswith(_NON_CP1252_COMMENT)

@@ -26,6 +26,8 @@ _LOG_FILE = DEFAULT_CONFIG_DIR / "server.log"
 # move) the port whenever `start` was given an explicit --host/--port.
 _STATE_FILE = DEFAULT_CONFIG_DIR / "server.json"
 _LAUNCH_TOKEN_ENV = "ALP_DAEMON_LAUNCH_TOKEN"
+# The command-line options that `restart` repeats, by their `serve` names.
+_SERVE_OPTIONS = ("engine", "model", "agent")
 
 
 def _pid_alive(pid: int) -> bool:
@@ -175,8 +177,13 @@ def _write_pid_unlocked(
     *,
     ready: bool = True,
     launch_token: str | None = None,
+    options: dict[str, str] | None = None,
 ) -> None:
-    """Update the state while holding the lock, allowing one launch to promote."""
+    """Update the state while holding the lock, allowing one launch to promote.
+
+    *options* are the ``serve`` options of this server. Without them, an update
+    by the same server keeps the recorded ones.
+    """
     existing = _read_pid_file()
     current = _read_state()
     same_launch = (
@@ -207,9 +214,28 @@ def _write_pid_unlocked(
             state["ready"] = False
         if launch_token is not None:
             state["launch_token"] = launch_token
+        if options is None and current.get("pid") == pid:
+            options = current.get("options")
+        if options:
+            state["options"] = options
         secure_write_json(_STATE_FILE, state)
     else:
         _STATE_FILE.unlink(missing_ok=True)
+
+
+def _valid_options(options: object) -> bool:
+    return isinstance(options, dict) and all(
+        name in _SERVE_OPTIONS and isinstance(value, str) and value
+        for name, value in options.items()
+    )
+
+
+def _given_options(
+    engine: str | None, model: str | None, agent: str | None
+) -> dict[str, str]:
+    """The options that were on the command line, for the state file."""
+    given = zip(_SERVE_OPTIONS, (engine, model, agent), strict=True)
+    return {name: value for name, value in given if value}
 
 
 def _read_state() -> dict:
@@ -234,6 +260,7 @@ def _read_state() -> dict:
                 not isinstance(state["launch_token"], str) or not state["launch_token"]
             )
         )
+        or not _valid_options(state.get("options", {}))
     ):
         return {}
     return state
@@ -256,12 +283,24 @@ def _server_url(host: str, port: int) -> str:
     return f"http://[{host}]:{port}" if ":" in host else f"http://{host}:{port}"
 
 
-def claim_server_state(pid: int, host: str, port: int) -> None:
+def claim_server_state(
+    pid: int,
+    host: str,
+    port: int,
+    *,
+    engine: str | None = None,
+    model: str | None = None,
+    agent: str | None = None,
+) -> None:
     """Reserve the registration for a server that is still starting.
 
     ``alp serve`` claims it before it touches anything a running server uses:
     its agents' run state, open approvals and the operator token. Raises
     ``RuntimeError`` when another live server holds the registration.
+
+    *engine*, *model* and *agent* are the options from the command line, for
+    ``alp restart``. Settings from the config are left out, because a restart
+    reads the config again.
     """
     with _state_lock():
         # An entry with our own PID is the launcher's pending one, or a dead
@@ -273,6 +312,7 @@ def claim_server_state(pid: int, host: str, port: int) -> None:
             port,
             ready=False,
             launch_token=os.environ.get(_LAUNCH_TOKEN_ENV),
+            options=_given_options(engine, model, agent),
         )
 
 
@@ -379,6 +419,7 @@ def start(
                     bind_port,
                     ready=False,
                     launch_token=launch_token,
+                    options=_given_options(engine_key, model_name, agent_name),
                 )
             except (OSError, RuntimeError) as exc:
                 registration_error = exc
@@ -432,7 +473,7 @@ def stop() -> None:
 @daemon.command()
 @click.pass_context
 def restart(ctx: click.Context) -> None:
-    """Restart the ALP server daemon."""
+    """Restart the ALP server with the address and options it was started with."""
     console = Console(stderr=True)
     pid = _read_pid()
     previous = _read_state() if pid is not None else {}
@@ -441,12 +482,16 @@ def restart(ctx: click.Context) -> None:
     if pid is not None:
         console.print(f"Stopping server (PID {pid})...")
         ctx.invoke(stop)
-    # Carry the previous bind address across the restart; otherwise an explicit
-    # `start --port N` silently reverts to the config default on restart.
+    # Carry the previous bind address and options across the restart; otherwise
+    # an explicit `start --port N` silently reverts to the config default.
+    options = previous.get("options", {})
     ctx.invoke(
         start,
         host=previous.get("host") or None,
         port=previous.get("port"),
+        engine_key=options.get("engine"),
+        model_name=options.get("model"),
+        agent_name=options.get("agent"),
     )
 
 

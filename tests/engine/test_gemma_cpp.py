@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
+import threading
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -215,6 +217,39 @@ class TestGemmaCppStream:
             chunks.append(chunk)
         assert len(chunks) == 1
         assert chunks[0] == "streamed output"
+
+    @patch("alp.engine.gemma_cpp._import_pygemma")
+    @pytest.mark.asyncio
+    async def test_the_event_loop_stays_free(self, mock_import) -> None:
+        """Regression: every other request waited for the whole answer."""
+        from alp.engine.gemma_cpp import GemmaCppEngine
+
+        answer = threading.Event()
+        at_work: list[str] = []
+        most_at_work = 0
+
+        def completion(prompt: str) -> str:
+            nonlocal most_at_work
+            at_work.append(prompt)
+            most_at_work = max(most_at_work, len(at_work))
+            assert answer.wait(timeout=10)
+            at_work.pop()
+            return "ok"
+
+        mock_import.return_value.return_value.completion.side_effect = completion
+        engine = GemmaCppEngine(
+            model_path="/m.sbs", tokenizer_path="/t.spm", model_type="2b-it"
+        )
+
+        async def ask() -> list[str]:
+            message = Message(role=Role.USER, content="Hi")
+            return [chunk async for chunk in engine.stream([message], model="2b-it")]
+
+        both = asyncio.gather(ask(), ask())
+        await asyncio.sleep(0.05)
+        answer.set()  # Never reached in time while the loop is blocked.
+        assert await both == [["ok"], ["ok"]]
+        assert most_at_work == 1
 
 
 class TestGemmaCppHealth:

@@ -3,6 +3,9 @@ import { getBase, authHeaders } from './api';
 import { timeZoneHeaders } from './timezone';
 import { readSseStream } from '@/lib/sse-parser';
 
+/** An answer stream that ended without the server's end marker: the server or the connection went away. */
+export const CONNECTION_LOST = 'The connection to the ALP server was lost.';
+
 export interface ChatRequest {
   model: string;
   messages: Array<{ role: string; content: string }>;
@@ -35,6 +38,7 @@ export async function* streamChat(
     if (message.data === '[DONE]') return;
     yield message;
   }
+  throw new Error(CONNECTION_LOST);
 }
 
 export async function* streamResearch(
@@ -71,4 +75,5 @@ export async function* streamResearch(
     yield parsed;
     if (parsed.type === 'done') return;
   }
+  throw new Error(CONNECTION_LOST);
 }

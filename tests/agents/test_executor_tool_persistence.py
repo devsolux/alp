@@ -70,7 +70,7 @@ def test_finalize_tick_persists_tool_calls_round_trip(tmp_path) -> None:
     manager = AgentManager(str(tmp_path / "agents.db"))
     try:
         agent = manager.create_agent("researcher")
-        manager.start_tick(agent["id"])
+        token = manager.start_tick(agent["id"])
         result = AgentResult(
             content="Answer grounded in the knowledge base",
             tool_results=[
@@ -90,6 +90,7 @@ def test_finalize_tick_persists_tool_calls_round_trip(tmp_path) -> None:
             result,
             error=None,
             duration=0.01,
+            tick_token=token,
         )
 
         messages = manager.list_messages(agent["id"])
@@ -111,7 +112,7 @@ def test_finalize_tick_without_tools_stores_null_tool_calls(tmp_path) -> None:
     manager = AgentManager(str(tmp_path / "agents.db"))
     try:
         agent = manager.create_agent("plain-agent")
-        manager.start_tick(agent["id"])
+        token = manager.start_tick(agent["id"])
 
         executor = AgentExecutor(manager, EventBus())
         executor._finalize_tick(
@@ -119,6 +120,7 @@ def test_finalize_tick_without_tools_stores_null_tool_calls(tmp_path) -> None:
             AgentResult(content="No tools needed"),
             error=None,
             duration=0.01,
+            tick_token=token,
         )
 
         stored = manager.list_messages(agent["id"])[0]

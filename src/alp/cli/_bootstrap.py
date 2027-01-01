@@ -22,6 +22,7 @@ from alp.core.config import (
     recommend_engine,
     recommend_model,
 )
+from alp.core.paths import get_active_config_path
 
 # Marker used to redact secret values in __repr__.
 _REDACTED_PLACEHOLDER = "***redacted***"
@@ -108,14 +109,14 @@ def write_initial_config(
     hardware: HardwareInfo,
     engine: str,
     model: str,
-    cloud: CloudProvider | None = None,
 ) -> Path:
     """Render the initial ``config.toml`` and seed memory files.
 
     Called by both ``install.sh`` (via ``alp _bootstrap --write-config``)
     and ``alp init`` so the TOML format has one definition.
     """
-    _cfg.DEFAULT_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    config_path = get_active_config_path()
+    config_path.parent.mkdir(parents=True, exist_ok=True)
 
     gpu_comment = ""
     if hardware.gpu:
@@ -125,8 +126,6 @@ def write_initial_config(
         )
 
     intelligence_section = f"default_model = {_toml_quote(model)}"
-    if cloud is not None:
-        intelligence_section += f"\nprovider = {_toml_quote(cloud.provider)}"
 
     # Provenance must come before table declarations to be top-level keys.
     provenance = _render_provenance_lines().rstrip("\n")
@@ -162,16 +161,17 @@ def write_initial_config(
         f'"file_read", "shell_exec"]\n'
     )
 
-    _cfg.DEFAULT_CONFIG_PATH.write_text(base_toml)
+    config_path.write_text(base_toml, encoding="utf-8")
 
     _seed_memory_files()
 
-    return _cfg.DEFAULT_CONFIG_PATH
+    return config_path
 
 
 def _seed_memory_files() -> None:
     """Create SOUL.md / MEMORY.md / USER.md / skills/ if absent."""
     home = _cfg.DEFAULT_CONFIG_DIR
+    home.mkdir(parents=True, exist_ok=True)
     if not (home / "SOUL.md").exists():
         (home / "SOUL.md").write_text(_DEFAULT_SOUL)
     if not (home / "MEMORY.md").exists():
@@ -236,7 +236,6 @@ def bootstrap_cmd(
     chosen_engine = engine or recommend_engine(hw)
     chosen_model = model or recommend_model(hw, chosen_engine)
 
-    cloud = None
     if prefer_cloud_when_available:
         cloud = detect_cloud_keys()
         if cloud is not None:
@@ -245,10 +244,9 @@ def bootstrap_cmd(
                 cloud.provider, chosen_model
             )
 
-    write_initial_config(
+    written = write_initial_config(
         hardware=hw,
         engine=chosen_engine,
         model=chosen_model,
-        cloud=cloud,
     )
-    click.echo(f"Wrote {_cfg.DEFAULT_CONFIG_PATH}")
+    click.echo(f"Wrote {written}")

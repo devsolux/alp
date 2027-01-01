@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
+import threading
 from typing import Any
 
 from alp.channels._stubs import (
@@ -15,6 +17,8 @@ from alp.core.events import EventBus, EventType
 from alp.core.registry import ChannelRegistry
 
 logger = logging.getLogger(__name__)
+
+_TIMEOUT_SECONDS = 20.0
 
 
 @ChannelRegistry.register("xmpp")
@@ -101,27 +105,73 @@ class XMPPChannel(BaseChannel):
             logger.warning("Cannot send: no XMPP credentials configured")
             return False
 
+        msg_type = (metadata or {}).get("type", "chat")
+        errors: list[BaseException] = []
+
+        def run() -> None:
+            try:
+                asyncio.run(self._deliver(channel, content, msg_type))
+            except Exception as exc:
+                errors.append(exc)
+
+        # In a thread of its own: the caller may already run an event loop.
+        thread = threading.Thread(target=run, name="alp-xmpp-send", daemon=True)
+        thread.start()
+        thread.join()
+        if errors:
+            logger.warning("XMPP send failed: %r", errors[0])
+            return False
+        self._publish_sent(channel, content, conversation_id)
+        return True
+
+    async def _deliver(self, to: str, content: str, msg_type: str) -> None:
+        """Sign in, send one message and wait until the server has it."""
+        import slixmpp
+
+        xmpp = slixmpp.ClientXMPP(self._jid, self._password)
+        xmpp.register_plugin("xep_0199")
+        signed_in = asyncio.get_running_loop().create_future()
+        reason = "no connection to the server"
+
+        def note(error: object) -> None:
+            nonlocal reason
+            reason = str(error) or reason
+
+        def refused(_event: object) -> None:
+            if not signed_in.done():
+                signed_in.set_exception(
+                    ConnectionError("the server refused the sign-in")
+                )
+
+        def started(_event: object) -> None:
+            if not signed_in.done():
+                signed_in.set_result(None)
+
+        xmpp.add_event_handler("connection_failed", note)
+        xmpp.add_event_handler("failed_all_auth", refused)
+        xmpp.add_event_handler("session_start", started)
+        address = (self._server, self._port) if self._server else ()
         try:
-            import slixmpp
-
-            xmpp = slixmpp.ClientXMPP(self._jid, self._password)
-            msg_type = (metadata or {}).get("type", "chat")
-
-            msg = xmpp.make_message(
-                mto=channel,
-                mbody=content,
-                mtype=msg_type,
-            )
-            msg.send()
-
-            self._publish_sent(channel, content, conversation_id)
-            return True
-        except ImportError:
-            logger.debug("slixmpp not installed")
-            return False
-        except Exception:
-            logger.debug("XMPP send failed", exc_info=True)
-            return False
+            async with asyncio.timeout(_TIMEOUT_SECONDS):
+                # slixmpp would go on trying; the result is then the next attempt.
+                if await xmpp.connect(*address) is not None:
+                    raise ConnectionError(reason)
+                await signed_in
+                if xmpp.transport.get_extra_info("ssl_object") is None:
+                    raise ConnectionError("the server offers no encryption")
+                if msg_type == "groupchat":
+                    # A room takes messages from the people in it only.
+                    xmpp.register_plugin("xep_0045")
+                    await xmpp["xep_0045"].join_muc_wait(
+                        slixmpp.JID(to), xmpp.boundjid.user, maxstanzas=0
+                    )
+                xmpp.send_message(mto=to, mbody=content, mtype=msg_type)
+                # The server answers in order, so it has read the message by then.
+                await xmpp["xep_0199"].ping(timeout=_TIMEOUT_SECONDS)
+        except TimeoutError:
+            raise ConnectionError("the server did not answer in time") from None
+        finally:
+            await xmpp.disconnect()
 
     def status(self) -> ChannelStatus:
         """Return the current connection status."""

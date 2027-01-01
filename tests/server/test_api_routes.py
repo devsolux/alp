@@ -447,11 +447,52 @@ def test_feedback_reaches_the_configured_trace_store(tmp_path):
     store.close()
 
 
+@pytest.mark.parametrize("score", ["1e999", "-1e999", "NaN", "-0.1", "1.1", "50"])
+def test_feedback_refuses_a_score_outside_zero_to_one(tmp_path, score):
+    """Regression: JSON has no infinity, so once one was stored, every request
+    for the list of traces failed."""
+    from alp.core.types import Trace
+    from alp.traces.store import TraceStore
+
+    store = TraceStore(tmp_path / "traces.db")
+    trace = Trace(query="q", result="r")
+    store.save(trace)
+    app = _make_app()
+    app.state.config = SimpleNamespace(
+        traces=SimpleNamespace(db_path=str(tmp_path / "traces.db"))
+    )
+    app.state.trace_store = store
+    client = TestClient(app, raise_server_exceptions=False)
+
+    response = client.post(
+        "/v1/feedback",
+        content=f'{{"trace_id": "{trace.trace_id}", "score": {score}}}',
+        headers={"Content-Type": "application/json"},
+    )
+
+    assert response.status_code == 422
+    assert response.json() == {"detail": "'score' must be a number from 0 to 1"}
+    assert store.get(trace.trace_id).feedback is None
+    assert client.get("/v1/traces").status_code == 200
+    store.close()
+
+
 class TestTraceRoutes:
     def test_list_traces(self):
         client = TestClient(_make_app())
         resp = client.get("/v1/traces")
         assert resp.status_code == 200
+        # Off by default, and told apart from "nothing recorded yet".
+        assert resp.json() == {"traces": [], "enabled": False}
+
+    def test_list_traces_says_when_recording_is_on(self, tmp_path):
+        from alp.traces.store import TraceStore
+
+        app = _make_app()
+        app.state.trace_store = TraceStore(tmp_path / "traces.db")
+        resp = TestClient(app).get("/v1/traces")
+        assert resp.json() == {"traces": [], "enabled": True}
+        app.state.trace_store.close()
 
     def test_serialised_steps_have_viewer_fields(self):
         from alp.core.types import StepType, Trace, TraceStep

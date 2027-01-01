@@ -16,7 +16,7 @@ def _git(cwd: Path, *args: str) -> str:
 def _setup_config_tree(root: Path) -> None:
     (root / "agents" / "simple").mkdir(parents=True)
     (root / "tools").mkdir(parents=True)
-    (root / "config.toml").write_text("[learning]\nenabled = true\n")
+    (root / "config.toml").write_text("[learning]\ntraining_enabled = true\n")
     (root / "agents" / "simple" / "system_prompt.md").write_text(
         "You are a helpful assistant.\n"
     )

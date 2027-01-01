@@ -13,7 +13,10 @@ import time
 from collections.abc import Callable  # noqa: I001
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from alp.core.run_context import RunContext
 
 logger = logging.getLogger(__name__)
 
@@ -181,7 +184,8 @@ class EventBus:
                 logger.exception(
                     "Event subscriber %r failed while handling %s",
                     callback,
-                    event_type.value,
+                    # The scheduler publishes event types of its own as strings.
+                    getattr(event_type, "value", event_type),
                 )
 
         return event
@@ -198,6 +202,21 @@ class EventBus:
         """Discard all recorded events."""
         with self._lock:
             self._history.clear()
+
+
+def published_in(run: RunContext) -> bool:
+    """Whether the event being handled comes from *run* or a run it started.
+
+    For a subscriber that serves one run: the bus is shared by all of them.
+    Handlers run in the publisher's context, which knows its parent runs. The
+    event's ``root_run_id`` does not tell a run from its siblings.
+    """
+    from alp.core.run_context import current_run
+
+    source = current_run()
+    while source is not None and source is not run:
+        source = source.parent
+    return source is run
 
 
 # ---------------------------------------------------------------------------
@@ -230,5 +249,6 @@ __all__ = [
     "EventType",
     "Subscriber",
     "get_event_bus",
+    "published_in",
     "reset_event_bus",
 ]

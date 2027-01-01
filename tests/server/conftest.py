@@ -1,10 +1,9 @@
 """Shared fixtures for server route tests.
 
-Server tests build apps via ``create_app``, which (with traces enabled by
-default) wires a ``TraceStore`` at the real ``~/.alp/traces.db``. Now
-that the chat endpoints actually *write* traces, an unguarded run would
-pollute the developer's real trace DB and make tests non-hermetic. This
-autouse fixture redirects the traces DB to a per-test temp path.
+Server tests build apps via ``create_app``, which (with ``traces.enabled``)
+wires a ``TraceStore`` at the configured path, and the chat endpoints write
+traces to it. This autouse fixture redirects that database to a per-test temp
+path, so tests stay hermetic.
 """
 
 from __future__ import annotations

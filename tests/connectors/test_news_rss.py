@@ -612,6 +612,56 @@ def test_sync_raises_when_every_feed_fails(tmp_path):
     assert "s3cret" not in str(raised.value)
 
 
+def test_items_of_a_feed_that_was_down_are_indexed_later(tmp_path, index, monkeypatch):
+    """Regression: an item published while its feed was down was older than the
+    sync that missed it, so no later sync indexed it."""
+    import alp.connectors.news_rss as module
+
+    connector = _two_feed_connector(tmp_path)
+    index.set_clock(monkeypatch)
+    article = (
+        "<title>{0}</title><description>News</description>"
+        "<link>https://e.example/{0}</link><pubDate>{1}</pubDate>"
+    )
+    world = _rss(article.format("World", "Wed, 01 Apr 2026 08:00:00 GMT"))
+    tech = _rss(article.format("Tech", "Wed, 01 Apr 2026 10:00:00 GMT"))
+    down = {"tech"}
+
+    def fetch(url):
+        if "tech" in url and down:
+            raise _status_error(503)
+        return tech if "tech" in url else world
+
+    monkeypatch.setattr(module, "_fetch_feed", fetch)
+    index.now = datetime(2026, 4, 1, 12, 0, tzinfo=UTC)
+    index.sync(connector)
+    assert index.titles() == ["World"]
+
+    down.clear()
+    index.now = datetime(2026, 4, 1, 13, 0, tzinfo=UTC)
+    index.sync(connector)
+    assert index.titles() == ["Tech", "World"]
+    assert index.sync(connector) == 0
+
+
+def test_a_sync_whose_feeds_all_failed_keeps_its_position(tmp_path, index, monkeypatch):
+    """The failed run must not bring the comparison with the last sync back."""
+    import alp.connectors.news_rss as module
+
+    connector = _two_feed_connector(tmp_path)
+    monkeypatch.setattr(module, "_fetch_feed", lambda url: _rss())
+    index.sync(connector)
+    monkeypatch.setattr(
+        module, "_fetch_feed", MagicMock(side_effect=_status_error(503))
+    )
+    with pytest.raises(RuntimeError):
+        index.sync(connector)
+    monkeypatch.setattr(module, "_fetch_feed", lambda url: _SAMPLE_ATOM)
+    index.sync(connector)
+
+    assert "Atom Entry" in index.titles()
+
+
 # ---------------------------------------------------------------------------
 # Agent tools
 # ---------------------------------------------------------------------------

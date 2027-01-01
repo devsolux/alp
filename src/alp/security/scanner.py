@@ -150,7 +150,7 @@ class SecretScanner(_RegexScanner):
             "AWS access key",
         ),
         "github_token": (
-            r"(?:ghp|gho|ghs|ghr|github_pat)_[A-Za-z0-9_]{36,}",
+            r"(?:ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]{36,}",
             ThreatLevel.CRITICAL,
             "GitHub token",
         ),

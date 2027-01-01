@@ -293,8 +293,7 @@ class TestConcurrency:
         def tick_many(agent):
             ready.wait(timeout=5)
             for _ in range(50):
-                manager.start_tick(agent["id"])
-                manager.end_tick(agent["id"])
+                manager.end_tick(agent["id"], manager.start_tick(agent["id"]))
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=len(agents)) as pool:
             futures = [pool.submit(tick_many, agent) for agent in agents]
@@ -328,10 +327,10 @@ class TestConcurrency:
     ):
         """A late tick cleanup must not undo a user's pause or archive action."""
         agent = manager.create_agent(name="lifecycle", agent_type="simple")
-        manager.start_tick(agent["id"])
+        token = manager.start_tick(agent["id"])
 
         getattr(manager, change_status)(agent["id"])
-        manager.end_tick(agent["id"])
+        manager.end_tick(agent["id"], token)
 
         assert manager.get_agent(agent["id"])["status"] == expected_status
 
@@ -609,21 +608,20 @@ class TestTickAndOperatorStatus:
         agent_id = manager.create_agent(name="p", agent_type="simple")["id"]
         manager.pause_agent(agent_id)
 
-        manager.start_tick(agent_id)
+        token = manager.start_tick(agent_id)
         assert manager.get_agent(agent_id)["status"] == "running"
-        manager.end_tick(agent_id)
+        manager.end_tick(agent_id, token)
         assert manager.get_agent(agent_id)["status"] == "paused"
 
     def test_a_resumed_agent_is_idle_after_its_next_tick(self, manager):
         agent_id = manager.create_agent(name="p", agent_type="simple")["id"]
         manager.pause_agent(agent_id)
-        manager.start_tick(agent_id)
+        token = manager.start_tick(agent_id)
         manager.resume_agent(agent_id)  # while the tick still runs
-        manager.end_tick(agent_id)
+        manager.end_tick(agent_id, token)
         assert manager.get_agent(agent_id)["status"] == "idle"
 
-        manager.start_tick(agent_id)
-        manager.end_tick(agent_id)
+        manager.end_tick(agent_id, manager.start_tick(agent_id))
         assert manager.get_agent(agent_id)["status"] == "idle"
 
     @pytest.mark.parametrize("status", ["error", "needs_attention", "budget_exceeded"])
@@ -631,8 +629,7 @@ class TestTickAndOperatorStatus:
         """The scheduler retries agents in ``error``, so the pause must win."""
         agent_id = manager.create_agent(name="p", agent_type="simple")["id"]
         manager.pause_agent(agent_id)
-        manager.start_tick(agent_id)
-        manager.end_tick(agent_id)
+        manager.end_tick(agent_id, manager.start_tick(agent_id))
 
         manager.update_agent(agent_id, status=status)
 
@@ -640,3 +637,184 @@ class TestTickAndOperatorStatus:
         manager.resume_agent(agent_id)
         manager.update_agent(agent_id, status=status)
         assert manager.get_agent(agent_id)["status"] == status
+
+
+class TestStatusChangesDuringATick:
+    """``running`` is the lock of a tick, so nothing but the tick writes over it."""
+
+    @pytest.fixture
+    def cli(self, manager):
+        """A second connection, as `alp agents` has beside the server."""
+        from alp.agents.manager import AgentManager
+
+        other = AgentManager(manager._db_path)
+        yield other
+        other.close()
+
+    @pytest.fixture
+    def agent_id(self, manager):
+        return manager.create_agent(name="busy", agent_type="simple")["id"]
+
+    def _assert_locked(self, manager, agent_id):
+        assert manager.get_agent(agent_id)["status"] == "running"
+        with pytest.raises(ValueError, match="already executing"):
+            manager.start_tick(agent_id)
+
+    def test_a_pause_waits_for_the_end_of_the_tick(self, manager, cli, agent_id):
+        token = manager.start_tick(agent_id)
+
+        answer = cli.pause_agent(agent_id)
+
+        assert (answer["status"], answer["pause_pending"]) == ("running", True)
+        assert manager.get_agent(agent_id)["pause_pending"] is True
+        self._assert_locked(manager, agent_id)
+        manager.end_tick(agent_id, token)
+        after = manager.get_agent(agent_id)
+        assert (after["status"], after["pause_pending"]) == ("paused", False)
+
+    def test_a_resume_takes_a_waiting_pause_back(self, manager, cli, agent_id):
+        token = manager.start_tick(agent_id)
+        cli.pause_agent(agent_id)
+
+        answer = cli.resume_agent(agent_id)
+
+        assert (answer["status"], answer["pause_pending"]) == ("running", False)
+        self._assert_locked(manager, agent_id)
+        manager.end_tick(agent_id, token)
+        assert manager.get_agent(agent_id)["status"] == "idle"
+
+    def test_recovering_a_running_agent_is_refused(self, manager, cli, agent_id):
+        from alp.agents.grants import StoreConflict
+
+        manager.start_tick(agent_id)
+
+        with pytest.raises(StoreConflict) as caught:
+            cli.recover_agent(agent_id)
+
+        assert caught.value.code == "agent_running"
+        self._assert_locked(manager, agent_id)
+
+    def test_a_status_update_does_not_release_the_tick(self, manager, agent_id):
+        manager.start_tick(agent_id)
+        manager.update_agent(agent_id, status="idle")
+        self._assert_locked(manager, agent_id)
+
+    @pytest.mark.parametrize(
+        ("change", "status"),
+        [
+            ("pause_agent", "paused"),
+            ("resume_agent", "idle"),
+            ("recover_agent", "idle"),
+        ],
+    )
+    def test_the_lock_of_a_dead_tick_is_released(
+        self, manager, agent_id, change, status
+    ):
+        manager.start_tick(agent_id)
+        _let_the_tick_die(manager, agent_id)
+        getattr(manager, change)(agent_id)
+        assert manager.get_agent(agent_id)["status"] == status
+
+    def test_a_waiting_pause_outlives_a_dead_tick(self, manager, agent_id):
+        manager.start_tick(agent_id)
+        manager.pause_agent(agent_id)
+        _let_the_tick_die(manager, agent_id)
+
+        manager.end_tick(agent_id, manager.start_tick(agent_id))
+
+        assert manager.get_agent(agent_id)["status"] == "paused"
+
+    @pytest.mark.parametrize(("pause", "status"), [(True, "paused"), (False, "idle")])
+    def test_a_restarted_server_applies_a_waiting_pause(
+        self, manager, agent_id, pause, status
+    ):
+        from alp.agents.manager import AgentManager
+
+        manager.start_tick(agent_id)
+        if pause:
+            manager.pause_agent(agent_id)
+        server = AgentManager(manager._db_path, clear_stale_running=True)
+        try:
+            after = server.get_agent(agent_id)
+            assert (after["status"], after["pause_pending"]) == (status, False)
+        finally:
+            server.close()
+
+
+class TestTickOwner:
+    """A tick that lost its lock cannot release the lock of its successor."""
+
+    @pytest.fixture
+    def agent_id(self, manager):
+        return manager.create_agent(name="owned", agent_type="simple")["id"]
+
+    def test_an_overtaken_tick_does_not_end_the_next_one(self, manager, agent_id):
+        late = manager.start_tick(agent_id)
+        _let_the_tick_die(manager, agent_id)
+        current = manager.start_tick(agent_id)
+
+        manager.end_tick(agent_id, late)
+        assert manager.get_agent(agent_id)["status"] == "running"
+
+        manager.end_tick(agent_id, current)
+        assert manager.get_agent(agent_id)["status"] == "idle"
+
+    def test_the_token_stays_inside_the_store(self, manager, agent_id):
+        token = manager.start_tick(agent_id)
+        assert token not in str(manager.get_agent(agent_id))
+
+    def test_a_missing_agent_has_no_tick(self, manager):
+        from alp.agents.grants import StoreNotFound
+
+        with pytest.raises(StoreNotFound):
+            manager.start_tick("missing")
+
+    def test_a_kept_tick_is_not_taken_for_dead(self, manager, agent_id, monkeypatch):
+        """A chat turn can wait minutes for a model or an approval."""
+        monkeypatch.setattr(manager, "_TICK_HEARTBEAT_SECONDS", 0.02)
+        token = manager.start_tick(agent_id)
+        manager.update_agent(agent_id, last_activity_at=1.0)
+        _let_the_tick_die(manager, agent_id)
+
+        with manager.keep_tick_alive(agent_id, token):
+            deadline = time.monotonic() + 10
+            # Stall detection looks at this one.
+            while manager.get_agent(agent_id)["last_activity_at"] == 1.0:
+                assert time.monotonic() < deadline
+                time.sleep(0.01)
+            with pytest.raises(ValueError, match="already executing"):
+                manager.start_tick(agent_id)
+
+    def test_an_ended_tick_is_not_kept_alive(self, manager, agent_id, monkeypatch):
+        monkeypatch.setattr(manager, "_TICK_HEARTBEAT_SECONDS", 0.01)
+        token = manager.start_tick(agent_id)
+        with manager.keep_tick_alive(agent_id, token):
+            manager.end_tick(agent_id, token)
+            manager.start_tick(agent_id)
+            time.sleep(0.05)
+            before = manager.get_agent(agent_id)["updated_at"]
+            time.sleep(0.1)
+            assert manager.get_agent(agent_id)["updated_at"] == before
+
+    def test_only_an_unchanged_tick_is_released_as_stalled(self, manager, agent_id):
+        token = manager.start_tick(agent_id)
+        seen = manager.get_agent(agent_id)["last_activity_at"]
+        manager.update_agent(agent_id, last_activity_at=seen + 1)
+
+        assert manager.release_stalled_tick(agent_id, seen) is False
+        assert manager.get_agent(agent_id)["status"] == "running"
+        assert manager.release_stalled_tick(agent_id, seen + 1) is True
+        assert manager.get_agent(agent_id)["status"] == "idle"
+
+        manager.start_tick(agent_id)
+        manager.end_tick(agent_id, token)
+        assert manager.get_agent(agent_id)["status"] == "running"
+
+
+def _let_the_tick_die(manager, agent_id) -> None:
+    """Make the running tick look as old as one whose process is gone."""
+    with manager._conn:
+        manager._conn.execute(
+            "UPDATE managed_agents SET updated_at = ? WHERE id = ?",
+            (time.time() - manager._STALE_TICK_SECONDS - 1, agent_id),
+        )

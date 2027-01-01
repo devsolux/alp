@@ -20,6 +20,10 @@ the indexed data and sync checkpoint through
 :func:`alp.connectors.purge.purge_connector_data`, the routine the server's
 disconnect endpoint uses.
 
+``--sync`` runs the sync the server's ``POST /v1/connectors/{id}/sync`` runs, in
+the foreground, and exits 1 when a source fails. ``--list`` shows when each
+source last synced, from the same checkpoints.
+
 Secrets are read from a hidden prompt or, for scripts, from an environment
 variable named with ``--token-env`` / ``--password-env``; they are never taken
 from the command line.
@@ -30,7 +34,8 @@ from __future__ import annotations
 import os
 import sys
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from datetime import datetime
+from typing import TYPE_CHECKING, Any
 
 import click
 from rich.console import Console
@@ -156,8 +161,35 @@ def _print_hint(console: Console, source: str) -> None:
         console.print(f"[dim]Get it at: {escape(hint)}[/dim]")
 
 
+def _sync_checkpoints(names: list[str]) -> dict[str, dict[str, Any]]:
+    """Return the saved sync checkpoint of each connector that has one."""
+    from alp.connectors.pipeline import IngestionPipeline
+    from alp.connectors.store import KnowledgeStore
+    from alp.connectors.sync_engine import SyncEngine
+    from alp.core.config import DEFAULT_CONFIG_DIR
+
+    if not (DEFAULT_CONFIG_DIR / "sync_state.db").exists():
+        return {}  # Nothing has synced; listing does not create the databases.
+    with KnowledgeStore() as store:
+        with SyncEngine(pipeline=IngestionPipeline(store=store)) as engine:
+            found = {name: engine.get_checkpoint(name) for name in names}
+    return {name: checkpoint for name, checkpoint in found.items() if checkpoint}
+
+
+def _last_sync_text(checkpoint: dict[str, Any] | None) -> str:
+    """When the last complete sync started, in local time."""
+    if not checkpoint or not checkpoint["last_sync"]:
+        return "never"
+    started = datetime.fromisoformat(checkpoint["last_sync"])
+    return started.astimezone().strftime("%Y-%m-%d %H:%M")
+
+
 def _list_sources(registry: object) -> None:
-    """Print a Rich table of registered connectors and their sync status."""
+    """Print a Rich table of registered connectors and their sync status.
+
+    A source whose last sync failed, or could not read all of its data, is named
+    below the table with the reason.
+    """
     console = Console()
     items = registry.items()  # type: ignore[attr-defined]
 
@@ -169,7 +201,10 @@ def _list_sources(registry: object) -> None:
     table.add_column("Source", style="cyan")
     table.add_column("Type", style="magenta")
     table.add_column("Status", style="green")
+    table.add_column("Last sync")
 
+    checkpoints = _sync_checkpoints([key for key, _ in items])
+    problems: list[tuple[str, str]] = []
     local_waiting = False
     for key, connector_cls in items:
         # Try to instantiate with no args to check status (best-effort)
@@ -182,17 +217,101 @@ def _list_sources(registry: object) -> None:
             status = "unknown"
             auth_type = getattr(connector_cls, "auth_type", "unknown")
 
-        table.add_row(key, auth_type, status)
+        last_sync = ""
+        if status == "connected":
+            checkpoint = checkpoints.get(key)
+            # Some sources only give agents tools; they never sync.
+            if getattr(connector_cls, "syncs", True):
+                last_sync = _last_sync_text(checkpoint)
+            if checkpoint and checkpoint["error"]:
+                problems.append((key, checkpoint["error"]))
+        table.add_row(key, auth_type, status, last_sync)
         local_waiting = local_waiting or (
             auth_type == "local" and status == "disconnected"
         )
 
     console.print(table)
+    for key, error in problems:
+        console.print(f"[red]Last sync of {escape(key)}: {escape(error)}[/red]")
     if local_waiting:
         console.print(
             "[dim]Local sources (Apple apps, iMessage, iCloud Drive, Hacker "
             "News) stay disconnected until you run `alp connect <source>`.[/dim]"
         )
+
+
+def _sync_sources(registry: object, source: str | None) -> None:
+    """Sync *source*, or every connected source when it is ``None``.
+
+    Each source is synced on its own: one that fails is reported and the rest
+    still run. Raises ``click.ClickException`` (exit 1) when a source failed, or
+    when *source* is unknown, not connected or has nothing to sync.
+    """
+    from alp.connectors.pipeline import IngestionPipeline
+    from alp.connectors.store import KnowledgeStore
+    from alp.connectors.sync_engine import SyncEngine, sync_error_message
+    from alp.tools.storage.embeddings import available_embedder
+
+    console = Console()
+
+    if source and not registry.contains(source):  # type: ignore[attr-defined]
+        available = ", ".join(sorted(registry.keys()))  # type: ignore[attr-defined]
+        raise click.ClickException(
+            f"Unknown source: {source}. Available sources: {available}"
+        )
+
+    connected: list[tuple[str, Any]] = []
+    failed: list[str] = []
+
+    def report_failure(name: str, exc: Exception) -> None:
+        failed.append(name)
+        console.print(f"[red]{escape(name)}: {escape(sync_error_message(exc))}[/red]")
+
+    for name in [source] if source else registry.keys():  # type: ignore[attr-defined]
+        try:
+            instance = registry.get(name)()  # type: ignore[attr-defined]
+            if instance.is_connected():
+                connected.append((name, instance))
+        except Exception as exc:  # noqa: BLE001
+            report_failure(name, exc)
+
+    if source and not connected and not failed:
+        raise click.ClickException(
+            f"{source} is not connected. Run `alp connect {source}` first."
+        )
+    ready = [(name, c) for name, c in connected if getattr(c, "syncs", True)]
+    if source and connected and not ready:
+        raise click.ClickException(
+            f"{source} only gives agents tools; it has nothing to sync."
+        )
+
+    if ready:
+        with KnowledgeStore() as store:
+            pipeline = IngestionPipeline(store=store, embedder=available_embedder())
+            with SyncEngine(pipeline=pipeline) as engine:
+                for name, instance in ready:
+                    console.print(f"[dim]Syncing {escape(name)}...[/dim]")
+                    try:
+                        chunks = engine.sync(instance)
+                        problem = (engine.get_checkpoint(name) or {}).get("error")
+                    except Exception as exc:  # noqa: BLE001
+                        report_failure(name, exc)
+                        continue
+                    noun = "chunk" if chunks == 1 else "chunks"
+                    console.print(
+                        f"[green]{escape(name)}: {chunks} new or changed {noun} "
+                        "indexed[/green]"
+                    )
+                    if problem:  # Part of the source: one of several feeds.
+                        console.print(f"[yellow]{escape(name)}: {escape(problem)}[/]")
+    elif not failed:
+        console.print(
+            "No connected source to sync. Connect one with `alp connect <source>`.\n"
+            "`alp connect --list` shows all sources."
+        )
+
+    if failed:
+        raise click.ClickException(f"Sync failed for {', '.join(failed)}.")
 
 
 def _disconnect_source(registry: object, source: str) -> None:
@@ -457,13 +576,13 @@ def _connect_source(
     "--list",
     "list_sources",
     is_flag=True,
-    help="List connected sources and sync status.",
+    help="List all sources: whether each is connected and when it last synced.",
 )
 @click.option(
     "--sync",
     "trigger_sync",
     is_flag=True,
-    help="Trigger incremental sync for all sources.",
+    help="Sync SOURCE, or every connected source when none is given.",
 )
 @click.option(
     "--disconnect",
@@ -547,6 +666,8 @@ def connect(
       alp connect obsidian --path ~/vault
       alp connect whatsapp --path ~/WhatsApp-exports
       alp connect apple_notes            (a Mac app: no credential)
+      alp connect --sync                 (syncs every connected source)
+      alp connect gmail_imap --sync      (syncs one source)
 
     Secrets are never taken from the command line: answer the hidden prompt,
     or export them and pass --token-env NAME / --password-env NAME.
@@ -555,12 +676,26 @@ def connect(
     import alp.connectors  # noqa: F401 — registers all connectors
     from alp.core.registry import ConnectorRegistry
 
+    options = ConnectOptions(
+        path=path,
+        email=email,
+        host=host,
+        port=port,
+        security=security or "",
+        location=location,
+        token_env=token_env,
+        password_env=password_env,
+    )
+
     if list_sources:
         _list_sources(ConnectorRegistry)
         return
 
     if trigger_sync:
-        click.echo("Sync not yet implemented in CLI")
+        # Connecting and syncing are two commands: a path given here would
+        # otherwise be ignored and the old folder synced.
+        _reject_unused("--sync", options, set())
+        _sync_sources(ConnectorRegistry, source)
         return
 
     if disconnect_source:
@@ -568,20 +703,7 @@ def connect(
         return
 
     if source:
-        _connect_source(
-            ConnectorRegistry,
-            source,
-            ConnectOptions(
-                path=path,
-                email=email,
-                host=host,
-                port=port,
-                security=security or "",
-                location=location,
-                token_env=token_env,
-                password_env=password_env,
-            ),
-        )
+        _connect_source(ConnectorRegistry, source, options)
         return
 
     # No arguments — show help

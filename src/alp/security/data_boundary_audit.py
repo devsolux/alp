@@ -187,9 +187,8 @@ _CONFIG_STORE_PATHS: tuple[tuple[str, str, str, Status], ...] = (
     ("telemetry-db", "Telemetry database", "telemetry.db_path", "info"),
     ("audit-db", "Security audit database", "security.audit_log_path", "info"),
     ("sessions-db", "Session database", "sessions.db_path", "warn"),
-    ("agents-db", "Agent manager database", "agents.db_path", "warn"),
+    ("agents-db", "Agent manager database", "agent_manager.db_path", "warn"),
     ("optimize-db", "Optimization database", "optimize.db_path", "warn"),
-    ("vault-key", "Vault encryption key", "security.vault_key_path", "warn"),
     ("scheduler-db", "Scheduler database", "scheduler.db_path", "warn"),
 )
 
@@ -235,23 +234,10 @@ CLOUD_MEDIA_TOOLS = {"audio_transcribe", "image_generate", "text_to_speech"}
 CLOUD_TTS_BACKENDS = {"cartesia", "elevenlabs", "openai_tts"}
 # Local knowledge chunks scanned by an inference engine (Deep Research path).
 KNOWLEDGE_ENGINE_TOOLS = {"scan_chunks"}
-# External egress surfaces (web, browser, HTTP, channels, media, knowledge LM).
-EXTERNAL_TOOL_SURFACES = (
-    WEB_SEARCH_TOOLS
-    | BROWSER_TOOLS
-    | GENERIC_NETWORK_TOOLS
-    | WEATHER_TOOLS
-    | MARKET_DATA_TOOLS
-    | CHANNEL_OUTBOUND_TOOLS
-    | CONNECTOR_NETWORK_TOOLS
-    | CLOUD_MEDIA_TOOLS
-    | KNOWLEDGE_ENGINE_TOOLS
-)
 # Narrower cloud inference / media API key surfaces (not browser-only egress).
 CLOUD_API_SURFACES = (
     CLOUD_MEDIA_TOOLS | WEB_SEARCH_TOOLS | WEATHER_TOOLS | MARKET_DATA_TOOLS
 )
-OUTBOUND_TOOL_SURFACES = EXTERNAL_TOOL_SURFACES
 LOCAL_ACCESS_TOOLS = {
     "apply_patch",
     "channel_list",
@@ -480,11 +466,7 @@ def build_data_boundary_report(
     )
     active_config = config if config_loaded and not config_error else None
     if active_config is not None:
-        _audit_security_settings(
-            active_config,
-            builder,
-            has_external_surface=_has_external_surface(active_config, active_tools),
-        )
+        _audit_security_settings(active_config, builder)
 
     if root_path is not None:
         _audit_local_stores(root_path, builder, config=active_config)
@@ -512,27 +494,10 @@ def build_data_boundary_report(
 
 
 def _audit_outbound_settings(config: Any, builder: _FindingBuilder) -> None:
-    provider = _get(config, "intelligence.provider", "")
-    if _is_cloud_value(provider):
-        builder.add(
-            finding_id="cloud-provider-configured",
-            status="warn",
-            title="Cloud model provider configured",
-            potential_data_path=(
-                "prompts, memory context, and tool outputs -> cloud provider"
-            ),
-            evidence=f"intelligence.provider = {_quote(provider)}",
-            recommendation=(
-                "Review what context is sent before enabling cloud inference, "
-                "or use a local provider for local-only operation."
-            ),
-        )
-
     default_model = _get(config, "intelligence.default_model", "")
     effective_engine = _first_nonempty(
         _get(config, "intelligence.preferred_engine", ""),
         _get(config, "engine.default", ""),
-        provider,
     )
     if _target_is_cloud(effective_engine, default_model):
         builder.add(
@@ -566,14 +531,15 @@ def _audit_outbound_settings(config: Any, builder: _FindingBuilder) -> None:
             recommendation="Use a local default engine for local-only operation.",
         )
 
-    optimize_provider = _get(config, "optimize.optimizer_provider", "")
-    if _is_cloud_value(optimize_provider):
+    # `alp optimize run` sends both models through the cloud engine.
+    optimizer_model = _get(config, "optimize.optimizer_model", "")
+    if _looks_like_cloud_model(optimizer_model):
         builder.add(
-            finding_id="cloud-optimizer-provider-configured",
+            finding_id="cloud-optimizer-model-configured",
             status="info",
-            title="Cloud optimizer provider is configured",
-            potential_data_path="optimization context -> optimizer provider",
-            evidence=f"optimize.optimizer_provider = {_quote(optimize_provider)}",
+            title="Cloud optimizer model is configured",
+            potential_data_path="optimization context -> optimizer model",
+            evidence=f"optimize.optimizer_model = {_quote(optimizer_model)}",
             recommendation=(
                 "Before running optimization, review whether examples, traces, "
                 "or prompts may be sent to this provider."
@@ -581,14 +547,16 @@ def _audit_outbound_settings(config: Any, builder: _FindingBuilder) -> None:
         )
 
     judge_model = _get(config, "optimize.judge_model", "")
-    if _target_is_cloud(optimize_provider, judge_model):
+    if _looks_like_cloud_model(judge_model):
         builder.add(
             finding_id="cloud-judge-model-configured",
             status="info",
             title="Cloud judge model appears configured",
             potential_data_path="optimization examples/results -> judge model",
             evidence=f"optimize.judge_model = {_quote(judge_model)}",
-            recommendation="Use a local judge model for local-only optimization.",
+            recommendation=(
+                "Do not run `alp optimize run` for strict local-only operation."
+            ),
         )
 
 
@@ -776,8 +744,6 @@ def _audit_knowledge_cloud_composition(
 def _audit_security_settings(
     config: Any,
     builder: _FindingBuilder,
-    *,
-    has_external_surface: bool,
 ) -> None:
     profile = str(_get(config, "security.profile", "") or "").strip()
     if not profile:
@@ -790,46 +756,6 @@ def _audit_security_settings(
             recommendation=(
                 "Set security.profile to personal, shared, or server to apply "
                 "a documented guardrails preset."
-            ),
-        )
-
-    if not has_external_surface:
-        return
-
-    if bool(_get(config, "security.local_engine_bypass", False)):
-        builder.add(
-            finding_id="security-local-engine-bypass-enabled",
-            status="warn",
-            title="Local engine guardrail bypass is enabled with external surfaces",
-            potential_data_path=(
-                "external or cloud-bound prompts/outputs -> guardrails bypass "
-                "for local engines"
-            ),
-            evidence=(
-                "security.local_engine_bypass = true with external or "
-                "cloud-capable settings"
-            ),
-            recommendation=(
-                "Disable local_engine_bypass unless the external surface is "
-                "intentional and reviewed."
-            ),
-        )
-
-    if bool(_get(config, "security.local_tool_bypass", False)):
-        builder.add(
-            finding_id="security-local-tool-bypass-enabled",
-            status="warn",
-            title="Local tool guardrail bypass is enabled with external surfaces",
-            potential_data_path=(
-                "external or cloud-bound tool arguments/results -> guardrails bypass"
-            ),
-            evidence=(
-                "security.local_tool_bypass = true with external or "
-                "cloud-capable settings"
-            ),
-            recommendation=(
-                "Disable local_tool_bypass unless the external surface is "
-                "intentional and reviewed."
             ),
         )
 
@@ -891,21 +817,6 @@ def _audit_trace_and_learning_settings(
             ),
         )
 
-    if bool(_get(config, "learning.enabled", False)):
-        builder.add(
-            finding_id="learning-enabled",
-            status="warn",
-            title="Learning from local runtime data is enabled",
-            potential_data_path=(
-                "local traces/telemetry/feedback -> routing, agent, skill, or "
-                "model updates"
-            ),
-            evidence="learning.enabled = true",
-            recommendation=(
-                "Review active learning sub-policies before using sensitive traces."
-            ),
-        )
-
     if bool(_get(config, "learning.training_enabled", False)):
         builder.add(
             finding_id="training-enabled",
@@ -915,41 +826,6 @@ def _audit_trace_and_learning_settings(
             evidence="learning.training_enabled = true",
             recommendation=(
                 "Disable training unless trace reuse for model updates is intentional."
-            ),
-        )
-
-    if bool(_get(config, "learning.auto_update", False)):
-        builder.add(
-            finding_id="learning-auto-update-enabled",
-            status="warn",
-            title="Automatic learning updates are enabled",
-            potential_data_path="runtime feedback/traces -> automatic updates",
-            evidence="learning.auto_update = true",
-            recommendation=(
-                "Use manual updates when explicit review is needed before "
-                "trace-derived changes."
-            ),
-        )
-
-    spec_search_enabled = bool(_get(config, "learning.spec_search.enabled", False))
-    teacher_engine = _get(config, "learning.spec_search.teacher_engine", "")
-    teacher_model = _get(config, "learning.spec_search.teacher_model", "")
-    if spec_search_enabled and _is_cloud_value(teacher_engine):
-        builder.add(
-            finding_id="spec-search-cloud-teacher-enabled",
-            status="fail",
-            title="LLM-guided spec search uses a cloud teacher engine",
-            potential_data_path=(
-                "diagnostics/spec-search context -> cloud teacher model"
-            ),
-            evidence=(
-                "learning.spec_search.enabled = true; "
-                f"teacher_engine = {_quote(teacher_engine)}; "
-                f"teacher_model = {_quote(teacher_model)}"
-            ),
-            recommendation=(
-                "Use a local teacher engine/model or keep spec search disabled for "
-                "local-only operation."
             ),
         )
 
@@ -1303,7 +1179,6 @@ def _audit_environment_credentials(
     if config is not None:
         active_values.update(
             {
-                str(_get(config, "intelligence.provider", "")).lower(),
                 str(_get(config, "intelligence.preferred_engine", "")).lower(),
                 str(_get(config, "engine.default", "")).lower(),
                 str(_get(config, "intelligence.default_model", "")).lower(),
@@ -1351,20 +1226,6 @@ def _audit_server_exposure(config: Any, builder: _FindingBuilder) -> None:
             evidence=f"server.host = {_quote(host)}",
             recommendation=(
                 "Use server.host = '127.0.0.1' unless LAN exposure is intentional."
-            ),
-        )
-
-    a2a_enabled = bool(_get(config, "a2a.enabled", False))
-    a2a_token = str(_get(config, "a2a.auth_token", "") or "")
-    if a2a_enabled and not a2a_token:
-        builder.add(
-            finding_id="a2a-enabled-without-auth-token",
-            status="fail",
-            title="A2A server is enabled without an auth token",
-            potential_data_path="inbound A2A requests -> ALP agent runtime",
-            evidence="a2a.enabled = true; a2a.auth_token is empty",
-            recommendation=(
-                "Set a2a.auth_token or disable A2A unless the network is trusted."
             ),
         )
 
@@ -1617,8 +1478,10 @@ def _has_cloud_api_surface(config: Any | None, active_tools: set[str]) -> bool:
     deep_engine, deep_model = _effective_deep_research_target(config)
     if _target_is_cloud(deep_engine, deep_model):
         return True
-    optimizer_provider = _get(config, "optimize.optimizer_provider", "")
-    if _target_is_cloud(optimizer_provider, _get(config, "optimize.judge_model", "")):
+    if any(
+        _looks_like_cloud_model(_get(config, key, ""))
+        for key in ("optimize.optimizer_model", "optimize.judge_model")
+    ):
         return True
     if str(_get(config, "speech.backend", "") or "").lower() in {
         "openai",
@@ -1631,25 +1494,7 @@ def _has_cloud_api_surface(config: Any | None, active_tools: set[str]) -> bool:
         in CLOUD_TTS_BACKENDS
     ):
         return True
-    if bool(_get(config, "learning.spec_search.enabled", False)):
-        return _target_is_cloud(
-            _get(config, "learning.spec_search.teacher_engine", ""),
-            _get(config, "learning.spec_search.teacher_model", ""),
-        )
     return False
-
-
-def _has_external_surface(config: Any | None, active_tools: set[str]) -> bool:
-    """True when external egress or cloud/API surfaces are present."""
-    if active_tools & EXTERNAL_TOOL_SURFACES:
-        return True
-    if (
-        _scan_chunks_surface_active(config, active_tools)
-        if config is not None
-        else False
-    ):
-        return True
-    return _has_cloud_api_surface(config, active_tools)
 
 
 def _derive_verdict(findings: Iterable[DataBoundaryFinding]) -> str:
@@ -1669,7 +1514,6 @@ def _derive_verdict(findings: Iterable[DataBoundaryFinding]) -> str:
     if any(
         fid in finding_ids
         for fid in {
-            "cloud-provider-configured",
             "cloud-preferred-engine-configured",
             "cloud-default-engine-configured",
             "cloud-default-model-configured",
@@ -1746,16 +1590,15 @@ def _target_is_cloud(engine: Any, model: Any) -> bool:
 
 def _primary_cloud_signals(config: Any) -> list[str]:
     """Return explicit cloud signals for the primary inference target."""
-    provider = _get(config, "intelligence.provider", "")
     preferred_engine = _get(config, "intelligence.preferred_engine", "")
     default_engine = _get(config, "engine.default", "")
     default_model = _get(config, "intelligence.default_model", "")
     signals = [
         str(value)
-        for value in (provider, preferred_engine, default_engine)
+        for value in (preferred_engine, default_engine)
         if _is_cloud_value(value)
     ]
-    effective_engine = _first_nonempty(preferred_engine, default_engine, provider)
+    effective_engine = _first_nonempty(preferred_engine, default_engine)
     if not signals and _target_is_cloud(effective_engine, default_model):
         signals.append(str(default_model))
     return signals
@@ -1785,11 +1628,8 @@ def _iter_digest_sources(config: Any) -> Iterable[str]:
     digest = _get(config, "digest", None)
     if digest is None:
         return []
-    sections = _get(digest, "sections", []) or []
-    optional_sections = _get(digest, "optional_sections", []) or []
-    names = list(sections) + list(optional_sections)
     sources: list[str] = []
-    for name in names:
+    for name in _get(digest, "sections", []) or []:
         section = getattr(digest, str(name), None)
         if section is None:
             continue

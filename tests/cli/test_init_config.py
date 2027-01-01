@@ -12,6 +12,7 @@ from __future__ import annotations
 from pathlib import Path
 from unittest import mock
 
+import pytest
 from click.testing import CliRunner
 
 from alp.cli import cli
@@ -34,7 +35,7 @@ class TestInitConfig:
         config_path = config_dir / "config.toml"  # absent -> passes the exists() guard
         with (
             mock.patch("alp.cli.init_cmd.DEFAULT_CONFIG_DIR", config_dir),
-            mock.patch("alp.cli.init_cmd.DEFAULT_CONFIG_PATH", config_path),
+            mock.patch("alp.cli.init_cmd.get_active_config_path", lambda: config_path),
             mock.patch("alp.cli.init_cmd.PrivacyScanner"),
         ):
             result = CliRunner().invoke(
@@ -57,7 +58,7 @@ class TestInitConfig:
 
         with (
             mock.patch("alp.cli.init_cmd.DEFAULT_CONFIG_DIR", config_dir),
-            mock.patch("alp.cli.init_cmd.DEFAULT_CONFIG_PATH", config_path),
+            mock.patch("alp.cli.init_cmd.get_active_config_path", lambda: config_path),
             mock.patch("alp.cli.init_cmd.PrivacyScanner"),
         ):
             result = CliRunner().invoke(
@@ -86,3 +87,33 @@ class TestInitConfig:
         # Click usage error (exit 2), and specifically NOT the AttributeError crash.
         assert result.exit_code == 2
         assert not isinstance(result.exception, AttributeError)
+
+
+@pytest.mark.parametrize("command", ["init", "quickstart", "_bootstrap"])
+def test_setup_writes_the_config_that_alp_loads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    """Regression: with ALP_CONFIG set, the setup wrote a file nothing read."""
+    from alp.core import config as config_module
+
+    default = tmp_path / "home" / "config.toml"
+    monkeypatch.setattr(config_module, "DEFAULT_CONFIG_DIR", default.parent)
+    monkeypatch.setattr(config_module, "DEFAULT_CONFIG_PATH", default)
+    monkeypatch.setattr("alp.cli.init_cmd.DEFAULT_CONFIG_DIR", default.parent)
+    monkeypatch.setattr("alp.cli.init_cmd.PrivacyScanner", mock.MagicMock())
+    monkeypatch.setattr(
+        "alp.cli.quickstart_cmd._check_engine_health", lambda _engine: False
+    )
+    monkeypatch.setattr("alp.cli.quickstart_cmd._discover_healthy_engines", list)
+    active = tmp_path / "other" / "alp.toml"
+    monkeypatch.setenv("ALP_CONFIG", str(active))
+    options = {
+        "init": ["--engine", "llamacpp", "--no-download"],
+        "quickstart": [],
+        "_bootstrap": ["--write-config"],
+    }
+
+    CliRunner().invoke(cli, [command, *options[command]])
+
+    assert "[engine]" in active.read_text(encoding="utf-8")
+    assert not default.exists()

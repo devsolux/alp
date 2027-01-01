@@ -318,7 +318,7 @@ describe('SyncStatusDisplay progress', () => {
     const html = renderToStaticMarkup(
       <SyncStatusDisplay
         chunks={0}
-        sync={{ ...idle, error: 'IMAP login failed' }}
+        sync={{ ...idle, state: 'error', error: 'IMAP login failed' }}
         unitLabel="emails"
         connectorId="gmail_imap"
         sourceName="Gmail"
@@ -328,5 +328,20 @@ describe('SyncStatusDisplay progress', () => {
 
     expect(textOf(html)).toContain('Sync failed: IMAP login failed');
     expect(html).toMatch(buttonNamed('Retry Sync for Gmail', 'Retry Sync'));
+  });
+
+  it('does not call a sync failed that could not read one part', () => {
+    const html = renderToStaticMarkup(
+      <SyncStatusDisplay
+        chunks={12}
+        sync={{ ...idle, error: '1 of 3 feeds could not be read' }}
+        unitLabel="articles"
+        connectorId="news_rss"
+        onSyncTriggered={() => {}}
+      />,
+    );
+
+    expect(textOf(html)).toContain('Last sync: 1 of 3 feeds could not be read');
+    expect(textOf(html)).not.toContain('failed');
   });
 });

@@ -69,6 +69,21 @@ def test_memory_index_replaces_existing_source(tmp_path: Path, monkeypatch):
     assert updated[0].source == str(doc)
 
 
+def test_memory_index_takes_chunk_sizes_from_the_settings(tmp_path: Path, monkeypatch):
+    # [tools.storage] chunk_size and chunk_overlap were never read.
+    config = tmp_path / "config.toml"
+    config.write_text("[tools.storage]\nchunk_size = 100\nchunk_overlap = 7\n")
+    monkeypatch.setenv("ALP_CONFIG", str(config))
+    seen = []
+    mod = importlib.import_module("alp.cli.memory_cmd")
+    monkeypatch.setattr(mod, "ingest_path", lambda path, config: seen.append(config))
+
+    CliRunner().invoke(cli, ["memory", "index", str(tmp_path)])
+    CliRunner().invoke(cli, ["memory", "index", str(tmp_path), "--chunk-size", "60"])
+
+    assert [(c.chunk_size, c.chunk_overlap) for c in seen] == [(100, 7), (60, 7)]
+
+
 def test_memory_index_nonexistent(tmp_path: Path):
     """Indexing a nonexistent path should fail."""
     _register_sqlite()

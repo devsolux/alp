@@ -302,8 +302,8 @@ alp memory index ./docs/ --backend sqlite
 | Option                      | Type   | Default | Description                          |
 |-----------------------------|--------|---------|--------------------------------------|
 | `--backend`, `-b`           | string | config  | Override the default memory backend  |
-| `--chunk-size`              | int    | `512`   | Chunk size in words                  |
-| `--chunk-overlap`           | int    | `64`    | Overlap between chunks in words      |
+| `--chunk-size`              | int    | config  | Chunk size in words (`[tools.storage] chunk_size`, 512) |
+| `--chunk-overlap`           | int    | config  | Overlap between chunks in words (`[tools.storage] chunk_overlap`, 64) |
 
 The ingestion pipeline supports text, markdown, code files, and PDF (with `pdfplumber` installed). Binary files and hidden directories are automatically skipped.
 
@@ -441,17 +441,19 @@ alp channel list
 
 ### `alp channel send`
 
-Send a message to a specific channel.
+Send a message to a chat, channel or person on a messaging platform.
 
 ```bash
-alp channel send slack "Hello from ALP!"
-alp channel send discord "Build complete"
+alp channel send C012AB3CD "Hello from ALP!" --channel-type slack
+alp channel send 123456789 "Build complete"                # through default_channel
 ```
 
 | Argument    | Type   | Description                          |
 |-------------|--------|--------------------------------------|
-| `TARGET`    | string | Channel name to send to              |
+| `TARGET`    | string | Where to send it: a chat, channel or user ID, a phone number or an email address |
 | `MESSAGE`   | string | Message content                      |
+
+`--channel-type` chooses the platform; without it `default_channel` of `[channel]` applies.
 
 ### `alp channel status`
 
@@ -529,7 +531,8 @@ running. These commands take the agent's ID:
 | `stop ID` | Turns the schedule off until you start the agent again. |
 | `pause ID` / `resume ID` | Set the same state, also for an agent without a schedule. |
 
-A running `alp serve` or daemon follows these at once. It picks up an agent created with
+A running `alp serve` or daemon follows these at once; an agent that is running right now finishes
+its run first. It picks up an agent created with
 `alp agents create` when it next starts.
 
 ### Asking an agent

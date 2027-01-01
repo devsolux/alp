@@ -310,6 +310,17 @@ def test_load_skips_malformed_lines(tmp_path):
     assert [f.text for f in store.list()] == ["good fact", "another good"]
 
 
+@pytest.mark.parametrize("separator", ["\u2028", "\u2029", "\x85", "\x0c"])
+def test_a_fact_may_hold_an_unusual_line_separator(tmp_path, separator):
+    """Regression: the record was read as two broken lines and then deleted."""
+    path = tmp_path / "facts.jsonl"
+    text = f"Prefers{separator}short answers"
+    assert LocalFactStore(path).add(text, trust=TRUST_AUTO)
+    assert LocalFactStore(path).add("Lives in Berlin", trust=TRUST_AUTO)
+    facts = [fact.text for fact in LocalFactStore(path).list()]
+    assert facts == [text, "Lives in Berlin"]
+
+
 def test_load_skips_valid_json_that_is_not_a_fact(tmp_path):
     # The file is meant to be hand-editable. A line that parses as JSON but
     # is not an object, or carries a non-numeric created_at, must not raise

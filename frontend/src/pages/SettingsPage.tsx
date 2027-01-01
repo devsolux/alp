@@ -52,6 +52,7 @@ import { LanguageDescription, LanguageSelect } from '@/components/LanguageSelect
 import { Page } from '@/components/Page';
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
+import { saveTextFile } from '@/lib/download';
 import { errorText } from '@/lib/error-text';
 import { localeDirection, localeTag, logicalArrowKey } from '@/lib/locale';
 import {
@@ -382,14 +383,13 @@ export function SettingsPage() {
   const speechLoad = server.load.kind === 'error' ? server.load : speech.load;
   const embeddingRestart = server.restartRequired.includes('tools.storage.embedding_model');
 
-  const handleExport = () => {
-    const blob = new Blob([conversationHistoryJson()], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `alp-export-${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+  const handleExport = async () => {
+    const file = `alp-export-${new Date().toISOString().slice(0, 10)}.json`;
+    try {
+      if (await saveTextFile(file, conversationHistoryJson(), 'application/json')) toast.success(t('Saved {1}', { 1: file }));
+    } catch (err) {
+      toast.error(t('Couldn’t export the conversations'), { description: errorText(err, t) });
+    }
   };
 
   // An import replaces the stored history, so confirm first when there is

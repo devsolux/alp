@@ -1,14 +1,22 @@
-"""Audio transcription tool — transcribe audio via OpenAI Whisper."""
+"""Audio transcription tool: Whisper on this device, or a cloud engine.
+
+Without a ``provider`` the tool uses the engine chosen for dictation
+(``[speech] backend``), so a file stays on this device whenever dictation does.
+"""
 
 from __future__ import annotations
 
 import os
+import threading
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from alp.core.registry import ToolRegistry
 from alp.core.types import ToolResult
 from alp.tools._stubs import BaseTool, ToolSpec
+
+if TYPE_CHECKING:
+    from alp.speech._stubs import SpeechBackend
 
 _SUPPORTED_FORMATS = {".mp3", ".wav", ".m4a", ".ogg", ".flac", ".webm"}
 _MAX_FILE_SIZE_BYTES = 25 * 1024 * 1024  # 25 MB
@@ -16,10 +24,17 @@ _MAX_FILE_SIZE_BYTES = 25 * 1024 * 1024  # 25 MB
 
 @ToolRegistry.register("audio_transcribe")
 class AudioTranscribeTool(BaseTool):
-    """Transcribe audio files using OpenAI Whisper or a local provider."""
+    """Transcribe audio files with the dictation engine, Whisper or OpenAI."""
 
     tool_id = "audio_transcribe"
     is_local = False
+
+    def __init__(self) -> None:
+        # The loaded engine and the settings it was made from: loading a
+        # Whisper model takes seconds, so it is kept between calls.
+        self._engine: SpeechBackend | None = None
+        self._engine_settings: tuple[str, ...] = ()
+        self._engine_lock = threading.Lock()
 
     @property
     def spec(self) -> ToolSpec:
@@ -43,8 +58,9 @@ class AudioTranscribeTool(BaseTool):
                     "provider": {
                         "type": "string",
                         "description": (
-                            "Transcription provider: 'openai' or 'local'."
-                            " Default 'openai'."
+                            "'local' (Whisper on this device) or 'openai'"
+                            " (sends the file to OpenAI). Leave it out to use"
+                            " the engine chosen for dictation."
                         ),
                     },
                 },
@@ -104,15 +120,11 @@ class AudioTranscribeTool(BaseTool):
                 success=False,
             )
 
-        provider = params.get("provider", "openai")
+        provider = params.get("provider") or ""
         language = params.get("language")
 
-        if provider == "local":
-            return ToolResult(
-                tool_name="audio_transcribe",
-                content="Local transcription provider is not yet implemented.",
-                success=False,
-            )
+        if provider in ("", "local"):
+            return self._transcribe_with_engine(path, provider, language)
 
         if provider != "openai":
             return ToolResult(
@@ -175,6 +187,62 @@ class AudioTranscribeTool(BaseTool):
                 content=f"Transcription error: {exc}",
                 success=False,
             )
+
+    def _speech_engine(self, provider: str) -> SpeechBackend | None:
+        """The engine for *provider*: on-device Whisper, or the configured one."""
+        from alp.core.config import load_config
+        from alp.speech._discovery import get_speech_backend
+
+        config = load_config()
+        speech = config.speech
+        key = "faster-whisper" if provider == "local" else speech.backend
+        settings = (key, speech.model, speech.device, speech.compute_type)
+        with self._engine_lock:
+            if self._engine is None or self._engine_settings != settings:
+                self._engine = get_speech_backend(config, key)
+                self._engine_settings = settings
+            return self._engine
+
+    def _transcribe_with_engine(
+        self, path: Path, provider: str, language: str | None
+    ) -> ToolResult:
+        """Transcribe *path* with a speech engine of the dictation settings."""
+        try:
+            engine = self._speech_engine(provider)
+            if engine is None:
+                return ToolResult(
+                    tool_name="audio_transcribe",
+                    content=(
+                        "No speech-to-text engine is ready. Install Whisper with:"
+                        " uv sync --inexact --extra speech, or choose a cloud"
+                        " engine in Settings > Dictation and save its key."
+                    ),
+                    success=False,
+                )
+            result = engine.transcribe(
+                path.read_bytes(),
+                format=path.suffix.lower().lstrip("."),
+                language=language or None,
+            )
+        except Exception as exc:
+            return ToolResult(
+                tool_name="audio_transcribe",
+                content=f"Transcription error: {exc}",
+                success=False,
+            )
+        metadata: dict[str, Any] = {
+            "file_path": str(path.resolve()),
+            "provider": engine.backend_id,
+            "duration_ms": int(result.duration_seconds * 1000),
+        }
+        if language or result.language:
+            metadata["language"] = language or result.language
+        return ToolResult(
+            tool_name="audio_transcribe",
+            content=result.text,
+            success=True,
+            metadata=metadata,
+        )
 
 
 __all__ = ["AudioTranscribeTool"]

@@ -258,3 +258,32 @@ class TestBuildChannelKwargs:
         cfg.sendblue.webhook_secret = "sb-secret"
         channel = SendBlueChannel(**build_channel_kwargs(cfg, "sendblue"))
         assert channel.webhook_secret == "sb-secret"
+
+    def test_teams_forwards_the_tenant(self):
+        from alp.system._channel_kwargs import build_channel_kwargs
+
+        cfg = ChannelConfig()
+        cfg.teams.app_id = "app"
+        cfg.teams.app_password = "pw"
+        cfg.teams.tenant_id = "tenant"
+        assert build_channel_kwargs(cfg, "teams") == {
+            "app_id": "app",
+            "app_password": "pw",
+            "tenant_id": "tenant",
+        }
+
+    def test_the_command_line_uses_the_same_settings(self):
+        """Regression: `alp channel` had its own list, without the IMAP server."""
+        from types import SimpleNamespace
+
+        from alp.channels.email_channel import EmailChannel
+        from alp.cli.channel_cmd import _get_channel
+        from alp.core.registry import ChannelRegistry
+
+        if not ChannelRegistry.contains("email"):
+            ChannelRegistry.register_value("email", EmailChannel)
+        cfg = ChannelConfig()
+        cfg.email.imap_host = "imap.example.com"
+        cfg.email.imap_port = 1993
+        channel = _get_channel("email", SimpleNamespace(channel=cfg))
+        assert (channel._imap_host, channel._imap_port) == ("imap.example.com", 1993)

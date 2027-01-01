@@ -15,6 +15,7 @@ import base64
 import logging
 import os
 import threading
+from collections.abc import Iterator
 from email.mime.text import MIMEText
 from email.utils import parseaddr
 from typing import Any
@@ -46,6 +47,36 @@ def _save_token(path: str, token: str) -> None:
         # The mode above applies to a new file only.
         os.chmod(path, 0o600)
         token_file.write(token)
+
+
+def _leaf_parts(part: dict[str, Any]) -> Iterator[dict[str, Any]]:
+    """The parts that hold content. Mail with attachments nests its text."""
+    children = part.get("parts")
+    if not children:
+        yield part
+        return
+    for child in children:
+        yield from _leaf_parts(child)
+
+
+def _body_text(payload: dict[str, Any]) -> str:
+    """The plain text of a message, or its HTML as text when it has only that."""
+    from alp.connectors.html_text import html_to_text
+
+    for mime_type in ("text/plain", "text/html"):
+        for part in _leaf_parts(payload):
+            data = part.get("body", {}).get("data")
+            # Only an attachment has a file name.
+            if (
+                part.get("mimeType", "text/plain") != mime_type
+                or part.get("filename")
+                or not data
+            ):
+                continue
+            text = base64.urlsafe_b64decode(data).decode("utf-8", errors="replace")
+            if text.strip():
+                return html_to_text(text) if mime_type == "text/html" else text
+    return ""
 
 
 @ChannelRegistry.register("gmail")
@@ -273,22 +304,7 @@ class GmailChannel(BaseChannel):
                         for h in msg.get("payload", {}).get("headers", [])
                     }
 
-                    # Extract body text
-                    body = ""
-                    payload = msg.get("payload", {})
-                    if payload.get("body", {}).get("data"):
-                        body = base64.urlsafe_b64decode(
-                            payload["body"]["data"],
-                        ).decode("utf-8", errors="replace")
-                    elif payload.get("parts"):
-                        for part in payload["parts"]:
-                            if part.get("mimeType") == "text/plain":
-                                data = part.get("body", {}).get("data", "")
-                                if data:
-                                    body = base64.urlsafe_b64decode(
-                                        data,
-                                    ).decode("utf-8", errors="replace")
-                                break
+                    body = _body_text(msg.get("payload", {}))
 
                     # Per the send contract the reply goes to the sender's
                     # address (conversation_id) and is threaded through the
@@ -299,6 +315,8 @@ class GmailChannel(BaseChannel):
                         # This account wrote it, e.g. a reply ALP sent to the
                         # same address; answering it would loop.
                         pass
+                    elif sender and not body.strip():
+                        logger.info("An email from %s has no text to answer", sender)
                     elif sender:
                         seen[msg_id] = self._dispatch(
                             ChannelMessage(

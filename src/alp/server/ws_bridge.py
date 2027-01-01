@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
+from dataclasses import dataclass, field
 from typing import Any
 
 from alp.core.events import Event, EventBus, EventType
@@ -31,11 +33,36 @@ _AGENT_EVENTS = {
 }
 
 
+_MAX_QUEUED_EVENTS = 100
+
+
+@dataclass(slots=True)
+class _Client:
+    """The events waiting for one socket. Only its event loop may touch them."""
+
+    loop: asyncio.AbstractEventLoop
+    queue: asyncio.Queue[dict[str, Any]] = field(
+        default_factory=lambda: asyncio.Queue(maxsize=_MAX_QUEUED_EVENTS)
+    )
+    dropped: int = 0
+
+    def add(self, payload: dict[str, Any]) -> None:
+        if self.queue.full():
+            # The client is too slow. The newest events say how the agent is
+            # doing now, so the oldest one goes.
+            self.queue.get_nowait()
+            self.dropped += 1
+        self.queue.put_nowait(payload)
+
+
 def create_ws_router(event_bus: EventBus) -> Any:
-    """Create a FastAPI router with a WebSocket endpoint for agent events."""
+    """Create a FastAPI router with a WebSocket endpoint for agent events.
+
+    A client that reads too slowly loses the oldest events. An
+    ``events_dropped`` message with their ``count`` then comes before the rest.
+    """
     router = APIRouter()
-    # Each connected client gets a queue + loop ref for thread-safe event delivery
-    clients: dict[WebSocket, tuple[asyncio.Queue, asyncio.AbstractEventLoop]] = {}
+    clients: dict[WebSocket, _Client] = {}
 
     def _on_event(event: Event) -> None:
         """Forward event to all connected WebSocket client queues (thread-safe)."""
@@ -44,7 +71,7 @@ def create_ws_router(event_bus: EventBus) -> Any:
             "timestamp": event.timestamp,
             "data": event.data or {},
         }
-        for ws, (queue, loop) in list(clients.items()):
+        for ws, client in list(clients.items()):
             agent_filter = getattr(ws, "_agent_filter", None)
             # Tick events carry "agent_id"; tool-call events carry "agent".
             # Match either so a per-agent subscriber actually receives the
@@ -55,9 +82,9 @@ def create_ws_router(event_bus: EventBus) -> Any:
             if agent_filter and event_agent != agent_filter:
                 continue
             try:
-                loop.call_soon_threadsafe(queue.put_nowait, payload)
-            except (RuntimeError, asyncio.QueueFull):
-                pass  # Loop closed or client is slow
+                client.loop.call_soon_threadsafe(client.add, payload)
+            except RuntimeError:
+                pass  # Loop closed
 
     # Subscribe to all agent events
     for event_type in _AGENT_EVENTS:
@@ -77,15 +104,14 @@ def create_ws_router(event_bus: EventBus) -> Any:
         # Parse agent_id filter from query string
         agent_id = websocket.query_params.get("agent_id")
         websocket._agent_filter = agent_id  # type: ignore[attr-defined]
-        queue: asyncio.Queue = asyncio.Queue(maxsize=100)
-        loop = asyncio.get_running_loop()
-        clients[websocket] = (queue, loop)
+        client = _Client(asyncio.get_running_loop())
+        clients[websocket] = client
         recv: asyncio.Task | None = None
         payload: asyncio.Task | None = None
         disconnected = False
         try:
             recv = asyncio.create_task(websocket.receive())
-            payload = asyncio.create_task(queue.get())
+            payload = asyncio.create_task(client.queue.get())
             while True:
                 done, _ = await asyncio.wait(
                     {recv, payload}, return_when=asyncio.FIRST_COMPLETED
@@ -100,8 +126,17 @@ def create_ws_router(event_bus: EventBus) -> Any:
                         break
                     recv = asyncio.create_task(websocket.receive())
                 if payload in done:
+                    if client.dropped:
+                        count, client.dropped = client.dropped, 0
+                        await websocket.send_json(
+                            {
+                                "type": "events_dropped",
+                                "timestamp": time.time(),
+                                "data": {"count": count},
+                            }
+                        )
                     await websocket.send_json(payload.result())
-                    payload = asyncio.create_task(queue.get())
+                    payload = asyncio.create_task(client.queue.get())
         except WebSocketDisconnect:
             disconnected = True
         finally:

@@ -21,10 +21,6 @@ VOICE_EXIT = object()
 _SENTENCE_BREAK = re.compile(r"(?<=[.!?…])\s+")
 _MIN_SPEECH_CHUNK_CHARS = 20
 
-# Only local backends are warmed up with a real synthesis: for API backends
-# it would be a billed request the user never asked for.
-_LOCAL_TTS_BACKENDS = frozenset({"kokoro"})
-
 # Backend selection is shared with the API server and lives in
 # alp.speech._tts_discovery. Importing that at module level would pull
 # the whole speech stack -- numpy included -- into every `alp` invocation,
@@ -109,8 +105,12 @@ class VoiceSession:
                 logger.debug("STT warm-up failed", exc_info=True)
         with self._tts_lock:
             try:
+                from alp.speech._tts_discovery import LOCAL_TTS_BACKENDS
+
                 backend = self.get_tts_backend()
-                if getattr(backend, "backend_id", "") in _LOCAL_TTS_BACKENDS:
+                # An API backend is not warmed up: that would be a billed
+                # request the user never asked for.
+                if getattr(backend, "backend_id", "") in LOCAL_TTS_BACKENDS:
                     # A short synthesis also loads the language pipeline and
                     # voice tensor, not just the shared model.
                     self._synthesize(backend, "Ok.", self.synth_kwargs_for(backend))
@@ -137,7 +137,7 @@ class VoiceSession:
         return (getattr(config.speech, "language", "") or "").strip() or None
 
     def get_tts_backend(self) -> Any:
-        """Return a cached healthy TTS backend, falling through once per key."""
+        """Return a cached healthy TTS backend, trying each engine once."""
         with self._tts_lock:
             if self._tts_backend is not None:
                 return self._tts_backend
@@ -290,8 +290,9 @@ def speak(text: str, console: Any, session: VoiceSession | None = None) -> None:
         return
 
     console.print(
-        "[dim yellow]No TTS backend available — install kokoro: "
-        "pip install kokoro[/dim yellow]"
+        "[dim yellow]No voice available. Install Kokoro, which speaks on this "
+        "device, with: uv sync --inexact --extra voice, or set tts_backend in "
+        "\\[speech] to a cloud engine you have a key for.[/dim yellow]"
     )
 
 

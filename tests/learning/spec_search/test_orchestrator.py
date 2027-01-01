@@ -178,7 +178,6 @@ class TestFromConfig:
         )
 
         cfg = SpecSearchLearningConfig(
-            enabled=True,
             teacher_model="claude-opus-4-6",
             teacher_engine="cloud",
             autonomy_mode="auto",

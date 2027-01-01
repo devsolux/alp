@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import os
-from unittest.mock import MagicMock, patch
+import time
+from unittest.mock import patch
 
+import httpx
 import pytest
 
 from alp.channels._stubs import ChannelStatus
@@ -61,32 +63,81 @@ class TestInit:
             assert ch._app_password == "explicit-pass"
 
 
+class _Microsoft:
+    """Microsoft's sign-in and the Bot Connector, which wants its token."""
+
+    def __init__(self) -> None:
+        self.posts: list[tuple[str, dict]] = []
+        self.password = "test-pass"
+        self.issued = 0
+
+    def post(self, url, **kwargs) -> httpx.Response:
+        self.posts.append((url, kwargs))
+        request = httpx.Request("POST", url)
+        if url.startswith("https://login.microsoftonline.com/"):
+            if kwargs["data"]["client_secret"] != self.password:
+                return httpx.Response(401, request=request)
+            self.issued += 1
+            token = {"access_token": f"token-{self.issued}", "expires_in": 3600}
+            return httpx.Response(200, json=token, request=request)
+        valid = kwargs["headers"]["Authorization"] == f"Bearer token-{self.issued}"
+        return httpx.Response(201 if valid else 401, request=request)
+
+
+@pytest.fixture
+def microsoft(monkeypatch):
+    service = _Microsoft()
+    monkeypatch.setattr("httpx.post", service.post)
+    return service
+
+
 class TestSend:
-    def test_send_success(self):
+    def test_it_signs_in_with_the_app_password(self, microsoft):
+        """Regression: the password itself was sent as the token."""
         ch = TeamsChannel(app_id="test-id", app_password="test-pass")
+        assert ch.send("19:abc@thread.tacv2;messageid=1", "Hello!") is True
+        (login_url, login), (url, message) = microsoft.posts
+        assert login_url == (
+            "https://login.microsoftonline.com/botframework.com/oauth2/v2.0/token"
+        )
+        assert login["data"] == {
+            "grant_type": "client_credentials",
+            "client_id": "test-id",
+            "client_secret": "test-pass",
+            "scope": "https://api.botframework.com/.default",
+        }
+        assert url.endswith(
+            "/v3/conversations/19:abc@thread.tacv2;messageid=1/activities"
+        )
+        assert message["json"] == {"type": "message", "text": "Hello!"}
 
-        mock_response = MagicMock()
-        mock_response.status_code = 200
+    def test_a_single_tenant_bot_signs_in_at_its_tenant(self, microsoft):
+        ch = TeamsChannel("test-id", app_password="test-pass", tenant_id="my-tenant")
+        assert ch.send("general", "Hello!") is True
+        assert microsoft.posts[0][0].startswith(
+            "https://login.microsoftonline.com/my-tenant/"
+        )
 
-        with patch("httpx.post", return_value=mock_response) as mock_post:
-            result = ch.send("general", "Hello!")
-            assert result is True
-            mock_post.assert_called_once()
-            call_args = mock_post.call_args
-            url = call_args[0][0]
-            assert "/v3/conversations/" in url
-            assert "general" in url
-
-    def test_send_failure(self):
+    def test_the_token_is_used_until_it_expires(self, microsoft, monkeypatch):
+        now = time.time()
+        monkeypatch.setattr("time.time", lambda: now)
         ch = TeamsChannel(app_id="test-id", app_password="test-pass")
+        assert ch.send("general", "1") and ch.send("general", "2")
+        assert microsoft.issued == 1
+        now += 3590
+        assert ch.send("general", "3")
+        assert microsoft.issued == 2
 
-        mock_response = MagicMock()
-        mock_response.status_code = 400
-        mock_response.text = "Bad Request"
+    def test_a_refused_sign_in_is_a_failure(self, microsoft, caplog):
+        ch = TeamsChannel(app_id="test-id", app_password="wrong-pass")
+        assert ch.send("general", "Hello!") is False
+        assert len(microsoft.posts) == 1
+        assert "wrong-pass" not in caplog.text
 
-        with patch("httpx.post", return_value=mock_response):
-            result = ch.send("general", "Hello!")
-            assert result is False
+    def test_a_conversation_cannot_change_the_address(self, microsoft):
+        ch = TeamsChannel(app_id="test-id", app_password="test-pass")
+        ch.send("../../other?x=#", "Hello!")
+        assert "/conversations/..%2F..%2Fother%3Fx=%23/" in microsoft.posts[-1][0]
 
     def test_send_exception(self):
         ch = TeamsChannel(app_id="test-id", app_password="test-pass")
@@ -100,16 +151,10 @@ class TestSend:
         result = ch.send("general", "Hello!")
         assert result is False
 
-    def test_send_publishes_event(self):
+    def test_send_publishes_event(self, microsoft):
         bus = EventBus(record_history=True)
         ch = TeamsChannel(app_id="test-id", app_password="test-pass", bus=bus)
-
-        mock_response = MagicMock()
-        mock_response.status_code = 200
-
-        with patch("httpx.post", return_value=mock_response):
-            ch.send("general", "Hello!")
-
+        ch.send("general", "Hello!")
         event_types = [e.event_type for e in bus.history]
         assert EventType.CHANNEL_MESSAGE_SENT in event_types
 

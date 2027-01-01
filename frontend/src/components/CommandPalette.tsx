@@ -5,7 +5,7 @@ import { useNavigate } from 'react-router';
 import { Dialog as DialogPrimitive } from '@base-ui/react/dialog';
 import { Search, Cpu, X, Download, Loader2, Trash2, Check, Cloud, SlidersHorizontal } from 'lucide-react';
 import { useAppStore } from '../lib/store';
-import { isMacPlatform } from '../lib/platform';
+import { isComposing, isMacPlatform } from '../lib/platform';
 import { cn } from '../lib/utils';
 import { describeModelHost } from '../lib/model-location';
 import { ConfirmDialog } from './ui/confirm-dialog';
@@ -186,6 +186,8 @@ export function CommandPalette() {
   const returnKey = isMacPlatform() ? 'Return' : 'Enter';
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    // Arrows and Enter choose a candidate of the input method.
+    if (isComposing(e.nativeEvent)) return;
     const count = tab === 'models' ? shownModels.length : 0;
     if (e.key === 'ArrowDown') {
       e.preventDefault();
@@ -422,7 +424,7 @@ export function CommandPalette() {
                       id={`${baseId}-custom`}
                       type="text" value={customModel}
                       onChange={(e) => setCustomModel(e.target.value)}
-                      onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void handleCustomPull(); } }}
+                      onKeyDown={(e) => { if (e.key === 'Enter' && !isComposing(e.nativeEvent)) { e.preventDefault(); void handleCustomPull(); } }}
                       placeholder={t('e.g. {1}', { 1: 'codellama:7b' })}
                       className="h-8 min-w-0 flex-1 rounded-md border border-line-strong bg-field px-2.5 text-sm text-fg outline-none placeholder:text-fg-3 focus-visible:border-tint focus-visible:ring-2 focus-visible:ring-ring/30"
                     />

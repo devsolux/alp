@@ -19,6 +19,7 @@ from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
 
+from alp.cli.hints import hint_traces_off
 from alp.core.config import load_config
 from alp.core.events import EventBus
 from alp.core.paths import get_config_dir
@@ -800,19 +801,16 @@ def discover(min_frequency: int, min_outcome: float, dry_run: bool) -> None:
     from alp.learning.agents.skill_discovery import SkillDiscovery
 
     console = Console(emoji=False)
+    config = load_config()
     store = _get_trace_store()
     if store is None:
-        console.print(
-            "[red]No trace store found. "
-            "Enable tracing in config (traces.enabled = true) and run "
-            "some queries first.[/red]"
-        )
+        console.print("[red]Could not open the trace database.[/red]")
         raise SystemExit(1)
 
     discovered = SkillDiscovery(
         min_frequency=min_frequency, min_outcome=min_outcome
     ).analyze_traces(store.list_traces(limit=10000))
-    service = None if dry_run else _get_service(load_config())
+    service = None if dry_run else _get_service(config)
     rows: list[tuple[str, str]] = []
     for pattern in discovered:
         name = _discovered_name(pattern.name)
@@ -839,6 +837,8 @@ def discover(min_frequency: int, min_outcome: float, dry_run: bool) -> None:
         console.print(
             "[dim]No recurring tool sequences found above the threshold.[/dim]"
         )
+        if hint := hint_traces_off(config):
+            console.print(hint)
         return
 
     table = Table(title="Discovered skills")

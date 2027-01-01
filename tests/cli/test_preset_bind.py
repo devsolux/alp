@@ -15,7 +15,7 @@ def test_chat_simple_preset_can_serve_without_an_api_key(tmp_path: Path) -> None
     config_path = config_dir / "config.toml"
     with (
         mock.patch("alp.cli.init_cmd.DEFAULT_CONFIG_DIR", config_dir),
-        mock.patch("alp.cli.init_cmd.DEFAULT_CONFIG_PATH", config_path),
+        mock.patch("alp.cli.init_cmd.get_active_config_path", lambda: config_path),
     ):
         result = CliRunner().invoke(
             cli,

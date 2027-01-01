@@ -467,6 +467,12 @@ Executes Python code snippets in a sandboxed environment and returns the output.
 |-----------|--------|----------|------------------------------------------|
 | `code`    | string | Yes      | Python code to execute                   |
 
+The code is checked before it runs, and `repl` uses the same checks: no names with double
+underscores, no `str.format()` (use f-strings), and only the public names of the modules it may
+import. These checks stop mistakes and common tricks, not a determined attacker, and `repl` runs
+inside the ALP process. Each call therefore needs your approval. For code you don't trust, use
+`code_interpreter_docker`.
+
 ---
 
 ## Scheduler Tools

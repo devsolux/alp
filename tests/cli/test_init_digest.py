@@ -50,7 +50,7 @@ class TestInitDigestEncoding:
         config_path = config_dir / "config.toml"
         with (
             mock.patch("alp.cli.init_cmd.DEFAULT_CONFIG_DIR", config_dir),
-            mock.patch("alp.cli.init_cmd.DEFAULT_CONFIG_PATH", config_path),
+            mock.patch("alp.cli.init_cmd.get_active_config_path", lambda: config_path),
             mock.patch("alp.cli.init_cmd.PrivacyScanner"),
             # Emulate Windows' non-UTF default locale on every platform. Any
             # init-path read/write that omits encoding uses cp1252 and the

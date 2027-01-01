@@ -139,7 +139,7 @@ def check_bind_safety(host: str, *, api_key: str) -> None:
 
     if not is_loopback_bind_host(host) and not api_key:
         logger.error(
-            "Binding to %s requires ALP_API_KEY to be set. Run: alp auth generate-key",
+            "Binding to %s requires an API key. Run: alp auth create-key",
             host,
         )
         sys.exit(1)

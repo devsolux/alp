@@ -14,15 +14,15 @@ use crate::traits::InferenceEngine;
 use alp_core::{GenerateResult, Message};
 use rig_core::Model;
 use rig_core::completion::message::{Api, AssistantContent, UserContent};
-use rig_core::completion::options::{Mapping, OptionFields, OptionMap};
+use rig_core::completion::options::{Mapping, SetOption};
 use rig_core::completion::{
     Accepts, AssistantMessage, CompletionRequest, FinishReason, ReplayTarget, ToolDefinition, Usage,
 };
 use rig_core::driver::{Exchange, Opened, Opening, Transport};
 use rig_core::error::{EncodeError, ProviderError};
 use rig_core::operation::{Block, Completion, Finish};
-use rig_core::wire::document::{Reassemble, Serves};
-use rig_core::wire::{Decoder, Descriptor, Flow, Mode, Out, Wire, WireEvent};
+use rig_core::wire::document::Reassemble;
+use rig_core::wire::{Decoder, Descriptor, Flow, Mode, Out, Reader, Wire, WireEvent};
 use serde_json::Value;
 use std::sync::Arc;
 
@@ -103,28 +103,20 @@ impl ReplayTarget for EngineWire {
         }
     }
 
-    fn map_options(&self, _request: &CompletionRequest, fields: OptionFields<'_>) -> OptionMap {
-        let OptionFields {
-            reasoning,
-            cache,
-            service_tier,
-            verbosity,
-            parallel_tool_calls,
-            top_p,
-            seed,
-            stop,
-            cache_key,
-        } = fields;
-        OptionMap {
-            reasoning: Mapping::of(reasoning, refuse),
-            cache: Mapping::of(cache, refuse),
-            service_tier: Mapping::of(service_tier, refuse),
-            verbosity: Mapping::of(verbosity, refuse),
-            parallel_tool_calls: Mapping::of(parallel_tool_calls, refuse),
-            top_p: Mapping::of(top_p, refuse),
-            seed: Mapping::of(seed, refuse),
-            stop: Mapping::of_stop(stop, |_| Mapping::unsupported(OPTION_REFUSAL)),
-            cache_key: Mapping::unrouted(cache_key),
+    /// Every option is refused but the cache key: that is only a routing hint,
+    /// and an engine has nothing to route.
+    fn map_option(&self, _request: &CompletionRequest, option: SetOption<'_>) -> Mapping {
+        match option {
+            SetOption::Reasoning(_)
+            | SetOption::Cache(_)
+            | SetOption::CacheMode(_)
+            | SetOption::ServiceTier(_)
+            | SetOption::Verbosity(_)
+            | SetOption::ParallelToolCalls(_)
+            | SetOption::TopP(_)
+            | SetOption::Seed(_)
+            | SetOption::Stop(_) => Mapping::unsupported(OPTION_REFUSAL),
+            SetOption::CacheKey(_) => Mapping::unrouted(),
         }
     }
 
@@ -140,17 +132,10 @@ impl ReplayTarget for EngineWire {
     }
 }
 
-fn refuse<T>(_option: T) -> Mapping {
-    Mapping::unsupported(OPTION_REFUSAL)
-}
-
 impl Wire for EngineWire {
     type Op = Completion;
     type Payload = EngineRequest;
     type Frame = GenerateResult;
-    type Event = GenerateResult;
-    type Decoder<'id> = EngineDecoder;
-    type Reassembler = EngineDocument;
 
     fn describe(&self) -> Descriptor<'_> {
         Descriptor::new(ENGINE_PROVIDER)
@@ -159,7 +144,7 @@ impl Wire for EngineWire {
     }
 
     /// The request after rig prepared it: the preamble is the leading system
-    /// message, documents are part of the history, and `model` is resolved.
+    /// message, and documents are part of the history.
     fn encode(
         &self,
         request: CompletionRequest,
@@ -173,15 +158,15 @@ impl Wire for EngineWire {
         };
         Ok(EngineRequest {
             messages: alp_messages(&request),
-            model: request.model.unwrap_or_else(|| self.model.clone()),
+            model: self.model.clone(),
             temperature: request.temperature.unwrap_or(DEFAULT_TEMPERATURE),
             max_tokens,
             extra: tools_to_extra(&request.tools),
         })
     }
 
-    fn decoder<'id>(&self) -> Self::Decoder<'id> {
-        EngineDecoder
+    fn decoder(&self) -> Reader<Completion, GenerateResult> {
+        Reader::new(EngineDecoder, EngineDocument::default)
     }
 }
 
@@ -237,14 +222,14 @@ fn tools_to_extra(tools: &[Arc<ToolDefinition>]) -> Option<Value> {
 #[derive(Debug, Default)]
 pub struct EngineDecoder;
 
-impl<'id> Decoder<'id, Completion, GenerateResult> for EngineDecoder {
+impl Decoder<Completion, GenerateResult> for EngineDecoder {
     type Event = GenerateResult;
 
     fn classify(&self, frame: GenerateResult) -> WireEvent<GenerateResult> {
         WireEvent::Known(frame)
     }
 
-    fn decode(
+    fn decode<'id>(
         &mut self,
         result: GenerateResult,
         mut out: Out<'id, Completion>,
@@ -286,8 +271,6 @@ fn finish_reason(reason: &str) -> Option<FinishReason> {
 /// response's `raw`, so there is never a document to rebuild from events.
 #[derive(Debug, Default)]
 pub struct EngineDocument;
-
-impl Serves<Completion> for EngineDocument {}
 
 impl Reassemble<GenerateResult> for EngineDocument {
     fn absorb(&mut self, _event: &GenerateResult) {}
@@ -331,8 +314,8 @@ impl<E: InferenceEngine + 'static> Transport<EngineWire> for EngineTransport<E> 
                 )
             })
             .await
-            .map_err(|e| ProviderError::Provider(e.to_string()))?
-            .map_err(|e| ProviderError::Provider(e.to_string()))?;
+            .map_err(ProviderError::provider)?
+            .map_err(ProviderError::provider)?;
             let document = serde_json::to_value(&result)?;
             Ok(Opened::new(futures::stream::iter([Ok(result)])).with_document(document))
         })
@@ -471,7 +454,6 @@ mod tests {
                 rig_core::completion::Message::user("First"),
                 rig_core::completion::Message::assistant("Answer"),
             ])
-            .model("other-model")
             .temperature(0.2)
             .max_tokens(64);
         let request = encode(request);
@@ -479,7 +461,6 @@ mod tests {
         assert_eq!(roles, [Role::User, Role::Assistant, Role::User]);
         assert_eq!(request.messages[1].content, "Answer");
         assert_eq!(request.messages[2].content, "And now?");
-        assert_eq!(request.model, "other-model");
         assert_eq!(request.temperature, 0.2);
         assert_eq!(request.max_tokens, 64);
     }
@@ -597,7 +578,7 @@ mod tests {
             .await
             .unwrap_err();
         assert!(
-            matches!(error, ProviderError::Provider(ref message) if message.contains("refused"))
+            matches!(error, ProviderError::Provider(ref cause) if cause.to_string().contains("refused"))
         );
     }
 

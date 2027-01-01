@@ -12,6 +12,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -577,6 +578,13 @@ def create_app(
                     pass
 
         shutdown_hooks.append(_shutdown_memory_service)
+
+    @app.exception_handler(RequestValidationError)
+    async def _invalid_request(_request: Request, exc: RequestValidationError):
+        # FastAPI's own answer repeats the input. That may be a secret, and an
+        # infinite number in it, which JSON cannot carry, would make it a 500.
+        detail = [{key: e[key] for key in ("type", "loc", "msg")} for e in exc.errors()]
+        return JSONResponse(status_code=422, content={"detail": detail})
 
     from alp.security.guardrails import SecurityBlockError
 

@@ -28,7 +28,7 @@ def _setup_isolated_repo_root(tmp_path: Path) -> Path:
     root = tmp_path / "alp_home"
     (root / "agents" / "simple").mkdir(parents=True)
     (root / "tools").mkdir(parents=True)
-    (root / "config.toml").write_text("[learning]\nenabled = true\n")
+    (root / "config.toml").write_text("[learning]\ntraining_enabled = true\n")
     (root / "agents" / "simple" / "system_prompt.md").write_text(
         "You are a helpful assistant.\n"
     )

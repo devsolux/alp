@@ -242,7 +242,7 @@ poll_interval = 60
 | Key              | Type   | Default                          | Description                                |
 |------------------|--------|----------------------------------|--------------------------------------------|
 | `enabled`        | `bool` | `false`                          | Give every `ALPSystem` a `scheduler`, as `SystemBuilder.scheduler(True)` does. It does not start it |
-| `db_path`        | `str`  | `~/.alp/scheduler.db`     | SQLite database path, written out in full: `~` is not expanded |
+| `db_path`        | `str`  | `~/.alp/scheduler.db`     | SQLite database path |
 | `poll_interval`  | `int`  | `60`                             | Seconds between polling cycles             |
 
 ---

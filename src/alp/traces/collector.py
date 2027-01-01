@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import logging
+import threading
 import time
 from typing import Any
 
 from alp.agents._stubs import AgentContext, AgentResult, BaseAgent
-from alp.core.events import EventBus, EventType
+from alp.core.events import Event, EventBus, EventType, published_in
+from alp.core.run_context import RunContext, current_run, use_run
 from alp.core.types import StepType, Trace, TraceStep
 from alp.traces.store import TraceStore
+
+logger = logging.getLogger(__name__)
 
 
 class TraceCollector:
@@ -16,8 +21,10 @@ class TraceCollector:
 
     The collector subscribes to the ``EventBus`` to capture inference, tool,
     and memory events emitted during agent execution, converting them into
-    ``TraceStep`` objects.  When the agent finishes, the complete ``Trace``
-    is persisted to the ``TraceStore`` and published on the bus.
+    ``TraceStep`` objects.  Only events of this run and the runs it starts
+    count, because the bus is shared with every other run.  When the agent
+    finishes, the complete ``Trace`` is persisted to the ``TraceStore`` and
+    published on the bus.
 
     Enhanced to capture full model response content, tool call arguments and
     results, and the complete conversation message history.
@@ -43,6 +50,9 @@ class TraceCollector:
         self._current_steps: list[TraceStep] = []
         self._current_model: str = ""
         self._current_engine: str = ""
+        self._run: RunContext | None = None
+        # The start events without an end yet, per event type and thread.
+        self._started: dict[tuple[EventType, int], list[Event]] = {}
         self._last_trace: Trace | None = None
 
     def run(
@@ -55,13 +65,16 @@ class TraceCollector:
         self._current_steps = []
         self._current_model = ""
         self._current_engine = ""
+        self._started = {}
+        self._run = current_run() or RunContext()
 
         # Subscribe to events for trace collection
         unsubs = self._subscribe()
 
         started_at = time.time()
         try:
-            result = self._agent.run(input, context=context, **kwargs)
+            with use_run(self._run):
+                result = self._agent.run(input, context=context, **kwargs)
         finally:
             self._unsubscribe(unsubs)
 
@@ -100,7 +113,12 @@ class TraceCollector:
         self._last_trace = trace
 
         if self._store is not None:
-            self._store.save(trace)
+            try:
+                self._store.save(trace)
+            except Exception:
+                # The answer exists. A full disk or a locked database must not
+                # take it away from the person who asked.
+                logger.warning("Could not save the trace of a run", exc_info=True)
 
         if self._bus is not None:
             self._bus.publish(EventType.TRACE_COMPLETE, {"trace": trace})
@@ -117,12 +135,21 @@ class TraceCollector:
     def _subscribe(self) -> list[tuple]:
         if self._bus is None:
             return []
+        run = self._run
+
+        def of_this_run(handler: Any) -> Any:
+            def handle(event: Event) -> None:
+                if run is not None and published_in(run):
+                    handler(event)
+
+            return handle
+
         handlers = [
-            (EventType.INFERENCE_START, self._on_inference_start),
-            (EventType.INFERENCE_END, self._on_inference_end),
-            (EventType.TOOL_CALL_START, self._on_tool_start),
-            (EventType.TOOL_CALL_END, self._on_tool_end),
-            (EventType.MEMORY_RETRIEVE, self._on_memory_retrieve),
+            (EventType.INFERENCE_START, of_this_run(self._on_inference_start)),
+            (EventType.INFERENCE_END, of_this_run(self._on_inference_end)),
+            (EventType.TOOL_CALL_START, of_this_run(self._on_start)),
+            (EventType.TOOL_CALL_END, of_this_run(self._on_tool_end)),
+            (EventType.MEMORY_RETRIEVE, of_this_run(self._on_memory_retrieve)),
         ]
         for evt_type, handler in handlers:
             self._bus.subscribe(evt_type, handler)
@@ -134,13 +161,28 @@ class TraceCollector:
         for evt_type, handler in handlers:
             self._bus.unsubscribe(evt_type, handler)
 
-    def _on_inference_start(self, event: Any) -> None:
+    def _on_start(self, event: Event) -> None:
+        key = (event.event_type, threading.get_ident())
+        self._started.setdefault(key, []).append(event)
+
+    def _start_of(self, event: Event, start_type: EventType) -> Event:
+        """The start that belongs to the end *event*, or *event* without one.
+
+        A call starts and ends on one thread, so parallel calls that end in
+        another order still find their own start. The latest one counts: a call
+        inside a call ends first, and a failed model call never ends.
+        """
+        started = self._started.get((start_type, threading.get_ident()))
+        return started.pop() if started else event
+
+    def _on_inference_start(self, event: Event) -> None:
         self._current_model = event.data.get("model", self._current_model)
         self._current_engine = event.data.get("engine", self._current_engine)
-        self._inference_start_time = event.timestamp
+        self._on_start(event)
 
-    def _on_inference_end(self, event: Any) -> None:
-        start = getattr(self, "_inference_start_time", event.timestamp)
+    def _on_inference_end(self, event: Event) -> None:
+        started = self._start_of(event, EventType.INFERENCE_START)
+        start = started.timestamp
         data = event.data
         usage = data.get("usage", {})
         self._current_steps.append(
@@ -148,7 +190,7 @@ class TraceCollector:
                 step_type=StepType.GENERATE,
                 timestamp=start,
                 duration_seconds=event.timestamp - start,
-                input={"model": self._current_model},
+                input={"model": started.data.get("model", self._current_model)},
                 output={
                     "prompt_tokens": usage.get("prompt_tokens", 0),
                     "completion_tokens": usage.get("completion_tokens", 0),
@@ -164,7 +206,7 @@ class TraceCollector:
                     "finish_reason": data.get("finish_reason", ""),
                 },
                 metadata={
-                    "engine": self._current_engine,
+                    "engine": started.data.get("engine", self._current_engine),
                     "ttft": data.get("ttft", 0.0),
                     "energy_joules": data.get("energy_joules", 0.0),
                     "power_watts": data.get("power_watts", 0.0),
@@ -180,13 +222,9 @@ class TraceCollector:
             )
         )
 
-    def _on_tool_start(self, event: Any) -> None:
-        self._tool_start_time = event.timestamp
-        self._tool_start_data = event.data
-
-    def _on_tool_end(self, event: Any) -> None:
-        start = getattr(self, "_tool_start_time", event.timestamp)
-        start_data = getattr(self, "_tool_start_data", {})
+    def _on_tool_end(self, event: Event) -> None:
+        started = self._start_of(event, EventType.TOOL_CALL_START)
+        start = started.timestamp
         # Pull through any metadata the tool attached to its ToolResult
         # (e.g. SkillTool's skill/skill_source/skill_kind tags) so the
         # SkillOptimizer can bucket traces by skill name.
@@ -201,7 +239,7 @@ class TraceCollector:
                 ),
                 input={
                     "tool": event.data.get("tool", ""),
-                    "arguments": start_data.get("arguments", {}),
+                    "arguments": started.data.get("arguments", {}),
                 },
                 output={
                     "success": event.data.get("success", False),
@@ -211,7 +249,7 @@ class TraceCollector:
             )
         )
 
-    def _on_memory_retrieve(self, event: Any) -> None:
+    def _on_memory_retrieve(self, event: Event) -> None:
         self._current_steps.append(
             TraceStep(
                 step_type=StepType.RETRIEVE,

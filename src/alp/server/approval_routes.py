@@ -57,7 +57,7 @@ def _serialize(action: PendingAction) -> dict[str, Any]:
 
 
 @router.get("/v1/approvals/pending")
-async def list_pending_approvals(request: Request) -> dict[str, Any]:
+def list_pending_approvals(request: Request) -> dict[str, Any]:
     store = _get_store(request)
     store.expire_stale()
     session = request_operator(request)
@@ -68,7 +68,7 @@ async def list_pending_approvals(request: Request) -> dict[str, Any]:
 
 
 @router.get("/v1/approvals/runs/{run_id}")
-async def list_run_approvals(run_id: str, request: Request) -> dict[str, Any]:
+def list_run_approvals(run_id: str, request: Request) -> dict[str, Any]:
     """Every approval of one run (and its delegated children), oldest first."""
     session = require_operator(request)
     store = _get_store(request)
@@ -81,7 +81,7 @@ async def list_run_approvals(run_id: str, request: Request) -> dict[str, Any]:
 
 
 @router.get("/v1/approvals/{action_id}")
-async def get_approval(action_id: str, request: Request) -> dict[str, Any]:
+def get_approval(action_id: str, request: Request) -> dict[str, Any]:
     store = _get_store(request)
     action = store.get_action(action_id)
     if action is None:
@@ -144,12 +144,12 @@ def _decide(request: Request, action_id: str, *, approved: bool) -> dict[str, An
 
 
 @router.post("/v1/approvals/{action_id}/approve")
-async def approve_action(action_id: str, request: Request) -> dict[str, Any]:
+def approve_action(action_id: str, request: Request) -> dict[str, Any]:
     return _decide(request, action_id, approved=True)
 
 
 @router.post("/v1/approvals/{action_id}/deny")
-async def deny_action(action_id: str, request: Request) -> dict[str, Any]:
+def deny_action(action_id: str, request: Request) -> dict[str, Any]:
     return _decide(request, action_id, approved=False)
 
 

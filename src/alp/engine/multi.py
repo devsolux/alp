@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import AsyncIterator, Sequence
 from contextlib import aclosing
@@ -81,6 +82,16 @@ class MultiEngine(InferenceEngine):
             f"Check that the expected backend (e.g. vLLM server) is reachable."
         )
 
+    async def _engine_for_stream(self, model: str) -> InferenceEngine:
+        """:meth:`_engine_for`, for the event loop.
+
+        A model that is not known yet makes it ask every engine over HTTP.
+        """
+        engine = self._model_map.get(model)
+        if engine is None:
+            engine = await asyncio.to_thread(self._engine_for, model)
+        return engine
+
     def generate(
         self,
         messages: Sequence[Message],
@@ -107,9 +118,10 @@ class MultiEngine(InferenceEngine):
         max_tokens: int = 1024,
         **kwargs: Any,
     ) -> AsyncIterator[str]:
+        engine = await self._engine_for_stream(model)
         # ``aclosing``: a caller that stops early also ends the engine's stream.
         async with aclosing(
-            self._engine_for(model).stream(
+            engine.stream(
                 messages,
                 model=model,
                 temperature=temperature,
@@ -128,7 +140,7 @@ class MultiEngine(InferenceEngine):
         **kwargs: Any,
     ) -> AsyncIterator[StreamChunk]:
         """Delegate stream_full() to the engine that owns the model."""
-        engine = self._engine_for(model)
+        engine = await self._engine_for_stream(model)
         async with aclosing(
             engine.stream_full(messages, model=model, **kwargs)
         ) as chunks:

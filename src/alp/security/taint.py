@@ -9,6 +9,8 @@ import re
 from dataclasses import dataclass, field
 from enum import Enum
 
+from alp.security.scanner import SecretScanner
+
 
 class TaintLabel(str, Enum):
     """Labels for tainted data."""
@@ -50,29 +52,74 @@ SINK_POLICY: dict[str, set[TaintLabel]] = {
     # http_request is the primary outbound-exfiltration sink (is_local=False):
     # tainted data must never be POSTed/GET-appended to an arbitrary URL.
     "http_request": {TaintLabel.PII, TaintLabel.SECRET},
+    # A page address and a form field reach any site. Only secrets count: a
+    # page that shows a phone number must not end the browsing.
+    "browser_navigate": {TaintLabel.SECRET},
+    "browser_type": {TaintLabel.SECRET},
+    # Prompts and queries go to another company's service.
+    "image_generate": {TaintLabel.SECRET},
+    "mcp_directory_search": {TaintLabel.SECRET},
     "channel_send": {TaintLabel.SECRET},
-    "channel_tools": {TaintLabel.SECRET},
+    # These ask for approval first, but with --yes nobody sees what they run.
     "code_interpreter": {TaintLabel.SECRET},
+    "repl": {TaintLabel.SECRET},
+    "shell_exec": {TaintLabel.SECRET},
     # File writes can stage data for later exfiltration; block secrets.
     "file_write": {TaintLabel.SECRET},
+    "apply_patch": {TaintLabel.SECRET},
 }
 
-# Patterns for auto-detecting taint in text
+# Patterns for auto-detecting taint in text. They run on every tool result, so
+# none may look through the same text again from each position.
 _PII_PATTERNS = [
     re.compile(r"\b\d{3}-\d{2}-\d{4}\b"),  # SSN
-    re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b"),  # email
+    re.compile(
+        r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]++@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"
+    ),  # email
     re.compile(r"\b\d{4}[\s-]?\d{4}[\s-]?\d{4}[\s-]?\d{4}\b"),  # credit card
     re.compile(r"\b\+?1?\s*\(?[2-9]\d{2}\)?\s*[-.\s]?\d{3}\s*[-.\s]?\d{4}\b"),  # phone
 ]
 
+# The credential formats are the scanner's, so a new one is added only there.
+# One match labels the whole run and ends its web access, so the patterns that
+# also match ordinary pages are narrower here.
+_SCANNER_PATTERNS = {
+    name: pattern for name, (pattern, _, _) in SecretScanner.PATTERNS.items()
+}
+
+# "token=...", "api_key: ..." and the like. With a digit, a value counts from 8
+# characters on. Without one it must be longer, because "key: Anthropic" is on
+# many pages, and must not be one of these, which only stand for a value:
+_NAMED = r"(?i:bearer|token|secret|key)\s*[=:]\s*"
+_NO_VALUE = "|".join(
+    (
+        r"[=:$]",  # a == b, a::b, $TOKEN, ${TOKEN}
+        r"(.)\1{3}",  # xxxxxxxx, ********
+        r"[A-Z]{1,64}+[-_][A-Z_-]{0,64}+(?![A-Za-z])",  # API_KEY_GOES_HERE
+        r"(?i:(?:(?:insert|enter|paste|replace[-_]with)[-_])?your[-_])",
+        r"(?:self|this|process\.env)\.",  # self.token
+        r"[\w.:]{1,128}+[(\[]",  # load_token()
+    )
+)
 _SECRET_PATTERNS = [
-    re.compile(r"(?:sk|pk|api)[_-][a-zA-Z0-9]{20,}"),  # API keys
-    re.compile(r"(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{36,}"),  # GitHub tokens
-    re.compile(r"-----BEGIN (?:RSA |EC |DSA )?PRIVATE KEY-----"),  # Private keys
-    re.compile(
-        r"(?:bearer|token|password|secret|key)\s*[=:]\s*\S{8,}",
-        re.IGNORECASE,
-    ),  # Generic secrets
+    re.compile(pattern)
+    for pattern in {
+        **_SCANNER_PATTERNS,
+        # Not "risk-assessment-and-planning" or "task-list-item-extension".
+        "openai_key": r"(?<![aeiou])" + _SCANNER_PATTERNS["openai_key"],
+        # Only with a password: most READMEs name "redis://localhost:6379".
+        "db_connection_string": (
+            r"(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|rediss?|amqps?)"
+            r"://[^\s:/@]{0,128}:[^\s/@]{1,256}@"
+        ),
+        "generic_api_key": _NAMED + r"(?=[^\s\d]{0,64}\d)\S{8,}",
+        "generic_long_value": (
+            _NAMED + rf"[\"']?(?!{_NO_VALUE})[^\s\"'`<>(){{}}\[\],;&|\\]{{16}}"
+        ),
+        # Only with a digit: not "api-getdynamictimezoneinformation".
+        "generic_prefix": r"(?:sk|pk|api)[_-](?=[A-Za-z]{0,64}\d)[a-zA-Z0-9]{20,}",
+        "generic_password": r"(?i:password)\s*[=:]\s*\S{8,}",
+    }.values()
 ]
 
 

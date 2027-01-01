@@ -7,9 +7,10 @@ import logging
 import re as _re
 import threading
 from collections.abc import Callable
-from contextlib import closing
+from contextlib import AbstractContextManager, closing, nullcontext
 from typing import Any
 
+from alp.agents._stubs import cancelled_message
 from alp.agents.manager import AgentManager
 from alp.agents.tool_resolver import (
     BROWSER_SUB_TOOLS as _BROWSER_SUB_TOOLS,
@@ -31,11 +32,15 @@ try:
     from fastapi import APIRouter, HTTPException, Request
     from fastapi.responses import StreamingResponse
     from pydantic import BaseModel, field_validator
+    from starlette.concurrency import run_in_threadpool
 except ImportError:
     raise ImportError("fastapi and pydantic are required for server routes")
 
 logger = logging.getLogger("alp.server.agent_manager")
 _MEMORY_BACKEND_LOCK_SETUP = threading.Lock()
+
+# How long a deep research run may send nothing before the stream gives up.
+_RESEARCH_SILENCE_TIMEOUT = 600.0
 
 
 def _get_runtime_event_bus(runtime: Any = None) -> Any:
@@ -783,6 +788,7 @@ async def _stream_managed_agent(
     bus: Any,
     app_state: Any = None,
     on_complete: Callable[[], None] | None = None,
+    keep_alive: Callable[[], AbstractContextManager[None]] = nullcontext,
     run: RunContext | None = None,
 ) -> StreamingResponse:
     """Run a managed agent with real LLM token streaming via SSE.
@@ -791,7 +797,8 @@ async def _stream_managed_agent(
     LLM. Supports multi-turn tool-calling: when the model emits tool_calls,
     they are executed and the results fed back for the next turn. When
     ``on_complete`` is provided, it runs after either streaming branch has
-    finished its response-local cleanup.
+    finished its response-local cleanup. ``keep_alive`` is held for as long as
+    the branch works, which may be longer than the client stays.
 
     Tool calls run on worker threads inside *run* (the request's run, see
     :func:`alp.server.runs.request_run`). A guarded call made by an operator
@@ -973,6 +980,7 @@ async def _stream_managed_agent(
                 from alp.agents.deep_research import DeepResearchAgent
 
                 progress_q: queue.Queue = queue.Queue()
+                dr_tool_calls: list[dict[str, Any]] = []
 
                 # Log query start
                 _dr_start = _dr_time.time()
@@ -1049,16 +1057,15 @@ async def _stream_managed_agent(
                     except Exception as _tr_exc:
                         logger.warning("Log tool_result failed: %s", _tr_exc)
 
-                    progress_q.put(
-                        {
-                            "type": "tool_end",
-                            "tool": tool_name,
-                            "arguments": full_args,
-                            "success": result.success,
-                            "latency": _tool_latency_ms,
-                            "result": result.content or "",
-                        }
-                    )
+                    call = {
+                        "tool": tool_name,
+                        "arguments": full_args,
+                        "result": result.content or "",
+                        "success": bool(result.success),
+                        "latency": _tool_latency_ms,
+                    }
+                    dr_tool_calls.append(call)
+                    progress_q.put({"type": "tool_end", **call})
                     return result
 
                 dr_agent._executor.execute = _tracked_execute
@@ -1075,6 +1082,19 @@ async def _stream_managed_agent(
                         resolved_toolkit.close()
 
                     elapsed = _dr_time.time() - _dr_start
+
+                    # Saved here and not by the stream: the run goes on when
+                    # the client leaves, and its answer must not get lost.
+                    try:
+                        manager.store_agent_response(
+                            agent_id, content, tool_calls=dr_tool_calls or None
+                        )
+                    except Exception as _store_exc:
+                        logger.error(
+                            "Failed to store agent response: %s",
+                            _store_exc,
+                            exc_info=True,
+                        )
 
                     # Log BEFORE queue put (put triggers SSE end)
                     try:
@@ -1113,7 +1133,7 @@ async def _stream_managed_agent(
                 def _run_with_tick_cleanup():
                     run.add_sink(_forward_run_event)
                     try:
-                        with use_run(run):
+                        with keep_alive(), use_run(run):
                             _run_agent()
                     finally:
                         run.remove_sink(_forward_run_event)
@@ -1138,18 +1158,14 @@ async def _stream_managed_agent(
                         }
                     )
 
-                # Collect tool calls from deep-research so we can persist them
-                # alongside the final response (and the UI can re-render them
-                # after a page reload).
-                dr_tool_calls: list[dict[str, Any]] = []
-                _pending_dr_starts: dict[str, str] = {}
-
                 # Stream progress events and final content
                 while True:
                     try:
-                        event = await asyncio.to_thread(progress_q.get, timeout=600)
-                    except Exception:
-                        # Timeout
+                        event = await asyncio.to_thread(
+                            progress_q.get, timeout=_RESEARCH_SILENCE_TIMEOUT
+                        )
+                    except queue.Empty:
+                        run.cancel("timeout")
                         yield _sse_chunk(chunk_id, model, "Agent timed out.")
                         break
 
@@ -1157,7 +1173,6 @@ async def _stream_managed_agent(
                         tool = event["tool"]
                         args = event.get("args", "")
                         full_args = event.get("full_args", "")
-                        _pending_dr_starts[tool] = full_args
                         # Structured event so the UI can render a tool_call
                         # message card (same shape as the non-DR path).
                         _start_payload = json.dumps(
@@ -1183,25 +1198,10 @@ async def _stream_managed_agent(
                         yield f"data: {json.dumps(progress_data)}\n\n"
 
                     elif event["type"] == "tool_end":
-                        tool = event["tool"]
-                        dr_tool_calls.append(
-                            {
-                                "tool": tool,
-                                "arguments": event.get(
-                                    "arguments", _pending_dr_starts.get(tool, "")
-                                ),
-                                "result": event.get("result", ""),
-                                "success": bool(event.get("success", False)),
-                                "latency": float(event.get("latency", 0.0)),
-                            }
-                        )
-                        _pending_dr_starts.pop(tool, None)
                         _end_payload = json.dumps(
                             {
-                                "tool": tool,
-                                "success": bool(event.get("success", False)),
-                                "latency": float(event.get("latency", 0.0)),
-                                "result": event.get("result", ""),
+                                key: event[key]
+                                for key in ("tool", "success", "latency", "result")
                             }
                         )
                         yield f"event: tool_call_end\ndata: {_end_payload}\n\n"
@@ -1254,14 +1254,6 @@ async def _stream_managed_agent(
                         }
                         yield f"data: {json.dumps(finish_data)}\n\n"
                         yield "data: [DONE]\n\n"
-
-                        # Persist (with the tool calls captured during
-                        # the deep-research turn so they survive reload).
-                        manager.store_agent_response(
-                            agent_id,
-                            content,
-                            tool_calls=dr_tool_calls or None,
-                        )
                         break
 
             async def guarded_deep_research():
@@ -1390,6 +1382,13 @@ async def _stream_managed_agent(
             logger.warning("Log query_start failed: %s", _qs_exc)
 
         while turns < max_turns:
+            if run.cancelled:
+                notice = cancelled_message(run)
+                if collected_content:
+                    notice = f"\n\n{notice}"
+                persist_state["content"] = collected_content + notice
+                yield _sse_chunk(chunk_id, model, notice)
+                break
             turns += 1
             turn_content = ""
             tool_call_fragments: dict[int, dict[str, Any]] = {}
@@ -1435,6 +1434,12 @@ async def _stream_managed_agent(
 
             except Exception as exc:
                 logger.error("Managed agent stream error: %s", exc, exc_info=True)
+                notice = f"Error: {exc}"
+                if persist_state["content"]:
+                    # Saved with the error, so that a cut-off answer does not
+                    # look complete later.
+                    notice = f"\n\n{notice}"
+                    persist_state["content"] += notice
                 error_data = {
                     "id": chunk_id,
                     "object": "chat.completion.chunk",
@@ -1442,7 +1447,7 @@ async def _stream_managed_agent(
                     "choices": [
                         {
                             "index": 0,
-                            "delta": {"content": f"Error: {exc}"},
+                            "delta": {"content": notice},
                             "finish_reason": "stop",
                         }
                     ],
@@ -1619,8 +1624,19 @@ async def _stream_managed_agent(
         yield f"data: {json.dumps(final_data)}\n\n"
         yield "data: [DONE]\n\n"
 
+    async def guarded_generate():
+        try:
+            with keep_alive():
+                async for chunk in generate():
+                    yield chunk
+        except Exception:
+            # The background task below runs after a disconnect, but not when
+            # the stream itself fails.
+            await run_in_threadpool(_finalize_stream)
+            raise
+
     return StreamingResponse(
-        generate(),
+        guarded_generate(),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "Connection": "keep-alive"},
         background=BackgroundTask(_finalize_stream),
@@ -1777,15 +1793,17 @@ def create_agent_manager_router(
         except AgentStoreError as exc:
             raise _service_error(AgentServiceError.from_store(exc)) from None
 
+    # While a tick runs, both answer ``running``: a pause then waits for the end
+    # of the tick (``pause_pending``), and a resume takes such a pause back.
     @agents_router.post("/{agent_id}/pause")
     async def pause_agent(agent_id: str):
-        _store_call(manager.pause_agent, agent_id)
-        return {"status": "paused"}
+        agent = _store_call(manager.pause_agent, agent_id)
+        return {"status": agent["status"], "pause_pending": agent["pause_pending"]}
 
     @agents_router.post("/{agent_id}/resume")
     async def resume_agent(agent_id: str):
-        _store_call(manager.resume_agent, agent_id)
-        return {"status": "idle"}
+        agent = _store_call(manager.resume_agent, agent_id)
+        return {"status": agent["status"], "pause_pending": agent["pause_pending"]}
 
     @agents_router.post("/{agent_id}/run")
     async def run_agent(agent_id: str, request: Request):
@@ -1801,7 +1819,7 @@ def create_agent_manager_router(
 
         # Acquire tick BEFORE spawning thread — prevents race
         try:
-            manager.start_tick(agent_id)
+            tick_token = _store_call(manager.start_tick, agent_id)
         except ValueError:
             raise HTTPException(status_code=409, detail="Agent is already running")
 
@@ -1831,10 +1849,9 @@ def create_agent_manager_router(
                 )
                 executor.set_system(system)
                 # The route handler above already called start_tick() to
-                # serialize concurrent POSTs; tell the executor not to
-                # re-acquire, otherwise it bails on its own guard and the
-                # tick never runs.
-                executor.execute_tick(agent_id, lock_already_held=True)
+                # serialize concurrent POSTs; hand over its token, otherwise
+                # the executor bails on its own guard and the tick never runs.
+                executor.execute_tick(agent_id, tick_token=tick_token)
             except Exception as exc:
                 logger.error(
                     "Run-tick failed for agent %s: %s",
@@ -1843,7 +1860,7 @@ def create_agent_manager_router(
                     exc_info=True,
                 )
                 try:
-                    manager.end_tick(agent_id)
+                    manager.end_tick(agent_id, tick_token)
                 except Exception:
                     pass
                 manager.update_agent(agent_id, status="error")
@@ -1860,7 +1877,7 @@ def create_agent_manager_router(
             )
         except RuntimeError as exc:
             try:
-                manager.end_tick(agent_id)
+                manager.end_tick(agent_id, tick_token)
             except Exception:
                 pass
             raise HTTPException(status_code=503, detail=str(exc))
@@ -2189,7 +2206,7 @@ def create_agent_manager_router(
         ):
             manager.update_agent(agent_id, status="idle")
 
-        stream_tick_acquired = False
+        stream_tick: str | None = None
         stream_engine = None
         if req.stream:
             stream_engine = getattr(request.app.state, "engine", None)
@@ -2197,8 +2214,7 @@ def create_agent_manager_router(
                 # Unlike the queued/immediate paths, streaming runs directly
                 # in the request, so it must acquire the same tick guard here.
                 try:
-                    _store_call(manager.start_tick, agent_id)
-                    stream_tick_acquired = True
+                    stream_tick = _store_call(manager.start_tick, agent_id)
                 except ValueError:
                     raise HTTPException(
                         status_code=409,
@@ -2209,8 +2225,8 @@ def create_agent_manager_router(
         try:
             msg = manager.send_message(agent_id, req.content, mode=req.mode)
         except Exception:
-            if stream_tick_acquired:
-                manager.end_tick(agent_id)
+            if stream_tick is not None:
+                manager.end_tick(agent_id, stream_tick)
             raise
 
         if not req.stream and req.mode != "immediate":
@@ -2270,10 +2286,7 @@ def create_agent_manager_router(
                         exc,
                         exc_info=True,
                     )
-                    try:
-                        manager.end_tick(agent_id)
-                    except Exception:
-                        pass
+                    # execute_tick() released its own lock.
                     manager.update_agent(agent_id, status="error")
                     manager.update_summary_memory(
                         agent_id,
@@ -2293,7 +2306,7 @@ def create_agent_manager_router(
         # --- Streaming mode: run agent and return SSE response ---
         engine = stream_engine
         bus = getattr(request.app.state, "bus", None)
-        if engine is None:
+        if engine is None or stream_tick is None:
             raise HTTPException(
                 status_code=503,
                 detail="Engine not available for streaming",
@@ -2308,7 +2321,8 @@ def create_agent_manager_router(
                 engine=engine,
                 bus=bus,
                 app_state=request.app.state,
-                on_complete=lambda: manager.end_tick(agent_id),
+                on_complete=lambda: manager.end_tick(agent_id, stream_tick),
+                keep_alive=lambda: manager.keep_tick_alive(agent_id, stream_tick),
                 run=request_run(
                     request,
                     model=str(agent_record.get("config", {}).get("model", "") or ""),
@@ -2317,8 +2331,7 @@ def create_agent_manager_router(
                 ),
             )
         except Exception:
-            if stream_tick_acquired:
-                manager.end_tick(agent_id)
+            manager.end_tick(agent_id, stream_tick)
             raise
 
     # ── State inspection ─────────────────────────────────────
@@ -2626,8 +2639,10 @@ def create_agent_manager_router(
         """Auto-register the /webhooks/sendblue endpoint with SendBlue.
 
         The webhook carries the configured secret, which SendBlue sends back
-        with every message and ``/webhooks/sendblue`` requires.
+        with every message and ``/webhooks/sendblue`` requires. It goes to the
+        account that the caller names, so the API key alone is not enough.
         """
+        require_change(request)
         from alp.channels.sendblue import resolve_webhook_secret
 
         webhook_url = req.webhook_url

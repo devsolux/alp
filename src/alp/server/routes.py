@@ -19,6 +19,7 @@ from alp.core.types import Message, Role, ToolCall
 from alp.engine._stubs import ModelListUnavailable, StreamChunk
 from alp.server.model_capabilities import is_embed_only_model
 from alp.server.models import (
+    ChannelSendRequest,
     ChatCompletionChunk,
     ChatCompletionRequest,
     ChatCompletionResponse,
@@ -605,6 +606,16 @@ def _uses_direct_cloud_router(engine: Any, model: str) -> bool:
     return not _local_engine_advertises(engine, model)
 
 
+def _stream_route(engine: Any, model: str) -> tuple[bool, str]:
+    """Whether a stream of *model* bypasses *engine*, and the engine to record.
+
+    Blocking: a model the server has not seen yet makes it ask every engine.
+    """
+    if _uses_direct_cloud_router(engine, model):
+        return True, "cloud"
+    return False, _engine_key_for_model(engine, model) or "ollama"
+
+
 # The finish reasons an OpenAI client knows.
 _CLIENT_FINISH_REASONS = frozenset({"stop", "length", "tool_calls", "content_filter"})
 
@@ -978,10 +989,7 @@ async def _handle_stream_tools(
     _refuse_blocked_input(engine, messages)
     sampling = _sampling_options(req, app_config)
     chunk_id = f"chatcmpl-{uuid.uuid4().hex[:12]}"
-    use_cloud = await asyncio.to_thread(_uses_direct_cloud_router, engine, model)
-    telemetry_engine = (
-        "cloud" if use_cloud else (_engine_key_for_model(engine, model) or "ollama")
-    )
+    use_cloud, telemetry_engine = await asyncio.to_thread(_stream_route, engine, model)
     query_text = ""
     for _m in reversed(req.messages):
         if _m.role == "user" and _m.content:
@@ -1119,10 +1127,7 @@ async def _handle_stream(
 
     # Route directly to the right backend — bypasses engine routing entirely
     # so broken MultiEngine state can never misdirect requests.
-    use_cloud = await asyncio.to_thread(_uses_direct_cloud_router, engine, model)
-    telemetry_engine = (
-        "cloud" if use_cloud else (_engine_key_for_model(engine, model) or "ollama")
-    )
+    use_cloud, telemetry_engine = await asyncio.to_thread(_stream_route, engine, model)
 
     async def generate():
         started_at = time.time()
@@ -1333,7 +1338,10 @@ async def list_models(request: Request) -> ModelListResponse:
             engine=engine_key,
         )
 
-    return ModelListResponse(data=[_model_object(mid) for mid in model_ids])
+    # Looking up the engine of a model that none of them listed asks them again.
+    return ModelListResponse(
+        data=await asyncio.to_thread(lambda: [_model_object(m) for m in model_ids])
+    )
 
 
 @router.get("/v1/cloud/models")
@@ -1402,7 +1410,7 @@ async def load_model(body: ModelRequest, request: Request):
     # never reaches the configured engine, even when that engine is Ollama.
     if await asyncio.to_thread(_uses_direct_cloud_router, engine, model_name):
         return {"status": "skipped", "model": model_name}
-    serving = _serving_engine(engine, model_name)
+    serving = await asyncio.to_thread(_serving_engine, engine, model_name)
     if getattr(serving, "engine_id", None) != "ollama":
         return {"status": "skipped", "model": model_name}
 
@@ -1564,7 +1572,7 @@ async def reload_cloud_engine(request: Request):
 
 
 @router.get("/v1/usage")
-async def usage(request: Request):
+def usage(request: Request):
     """Return the session's local token usage and the cloud reference comparison.
 
     Only includes telemetry from the current server session so that
@@ -1604,7 +1612,7 @@ async def usage(request: Request):
 
 
 @router.post("/v1/telemetry/reset")
-async def reset_telemetry(request: Request):
+def reset_telemetry(request: Request):
     """Clear all stored telemetry records."""
     from alp.server.storage_paths import telemetry_db_path
     from alp.telemetry.aggregator import TelemetryAggregator
@@ -1683,28 +1691,28 @@ async def list_channels(request: Request):
     return {"channels": channels, "status": bridge.status().value}
 
 
+# Not ``async``: an adapter's network call would stop every other request.
 @router.post("/v1/channels/send")
-async def channel_send(request: Request):
+def channel_send(body: ChannelSendRequest, request: Request):
     """Send a message to a channel."""
     bridge = getattr(request.app.state, "channel_bridge", None)
     if bridge is None:
         raise HTTPException(status_code=503, detail="Channel bridge not configured")
-
-    body = await request.json()
-    channel_name = body.get("channel", "")
-    content = body.get("content", "")
-    conversation_id = body.get("conversation_id", "")
-
-    if not channel_name or not content:
+    if not body.channel or not body.content:
         raise HTTPException(
             status_code=400,
             detail="'channel' and 'content' are required",
         )
 
-    ok = bridge.send(channel_name, content, conversation_id=conversation_id)
+    try:
+        ok = bridge.send(
+            body.channel, body.content, conversation_id=body.conversation_id
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     if not ok:
         raise HTTPException(status_code=502, detail="Failed to send message")
-    return {"status": "sent", "channel": channel_name}
+    return {"status": "sent", "channel": body.channel}
 
 
 @router.get("/v1/channels/status")

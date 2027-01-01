@@ -5,6 +5,8 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
+from alp.core.events import published_in
+from alp.core.run_context import RunContext, current_run, use_run
 from alp.core.types import Message, Role
 from alp.engine import configured_sampling
 from alp.tools._stubs import BaseTool
@@ -256,9 +258,11 @@ class QueryOrchestrator:
         )
 
         telemetry_events: list[dict[str, Any]] = []
+        run = current_run() or RunContext()
 
         def _on_inference_end(event: Any) -> None:
-            telemetry_events.append(event.data if hasattr(event, "data") else event)
+            if published_in(run):
+                telemetry_events.append(event.data)
 
         s.bus.subscribe(EventType.INFERENCE_END, _on_inference_end)
 
@@ -274,10 +278,12 @@ class QueryOrchestrator:
                     store=s.trace_store,
                     bus=s.bus,
                 )
-                result = collector.run(query, context=ctx)
+                with use_run(run):
+                    result = collector.run(query, context=ctx)
                 s.trace_collector = collector
             else:
-                result = ag.run(query, context=ctx)
+                with use_run(run):
+                    result = ag.run(query, context=ctx)
         finally:
             s.bus.unsubscribe(EventType.INFERENCE_END, _on_inference_end)
 

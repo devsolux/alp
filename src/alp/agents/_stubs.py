@@ -16,6 +16,7 @@ from typing import Any, Self
 
 from alp.core.config import load_config
 from alp.core.events import EventBus, EventType
+from alp.core.run_context import RunContext, current_run
 from alp.core.types import Conversation, Message, Role, ToolResult
 from alp.engine._stubs import InferenceEngine
 
@@ -58,6 +59,20 @@ def with_system_prompt(
     return [Message(role=Role.SYSTEM, content=text), *conversation]
 
 
+def cancelled_message(run: RunContext) -> str:
+    """What a person reads when *run* ended before the model had answered."""
+    if run.cancel_reason == "deadline":
+        return "The run stopped because its time ran out."
+    return "The run was cancelled before it finished."
+
+
+def stop_if_cancelled() -> None:
+    """Raise ``RunCancelledError`` once the current run may not go on."""
+    run = current_run()
+    if run is not None:
+        run.raise_if_cancelled()
+
+
 class BaseAgent(ABC):
     """Base class for all agent implementations.
 
@@ -71,6 +86,7 @@ class BaseAgent(ABC):
     - :meth:`_build_messages` -- conversation + system prompt assembly
     - :meth:`_generate` -- delegates to engine with stored defaults
     - :meth:`_max_turns_result` -- standard max-turns-exceeded result
+    - :meth:`_cancelled_result` -- standard result of a cancelled run
     - :meth:`_strip_think_tags` -- remove ``<think>`` blocks
     """
 
@@ -356,6 +372,32 @@ class BaseAgent(ABC):
             metadata=md,
         )
 
+    def _cancelled_result(
+        self,
+        tool_results: list[ToolResult] | None = None,
+        turns: int = 0,
+        metadata: dict[str, Any] | None = None,
+    ) -> AgentResult | None:
+        """The result of a run that was cancelled or ran past its deadline.
+
+        ``None`` while the run may go on. Every turn loop asks before it calls
+        the model, because nothing else stops a model call.
+        """
+        run = current_run()
+        if run is None or not run.cancelled:
+            return None
+        self._emit_turn_end(turns=turns, cancelled=True)
+        return AgentResult(
+            content=cancelled_message(run),
+            tool_results=tool_results or [],
+            turns=turns,
+            metadata={
+                **(metadata or {}),
+                "cancelled": True,
+                "cancel_reason": run.cancel_reason,
+            },
+        )
+
     def _check_continuation(
         self,
         result: dict,
@@ -372,8 +414,9 @@ class BaseAgent(ABC):
         content = result.get("content", "")
         finish_reason = result.get("finish_reason", "")
 
+        run = current_run()
         for _ in range(max_continuations):
-            if finish_reason != "length":
+            if finish_reason != "length" or (run is not None and run.cancelled):
                 break
             # Append what we have so far and ask the model to continue
             from alp.core.types import Message, Role

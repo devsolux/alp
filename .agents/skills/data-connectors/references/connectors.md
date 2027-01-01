@@ -350,8 +350,9 @@ reference pages.
     is read again with `get_message` (`FULL_CONTENT`) and its HTML goes through
     `html_text.html_to_text`.
   - `since` becomes `after:<UTC date of since − 1 day>` (Gmail's `after:` takes a date);
-    messages older than `since` are dropped. `unread_only` adds `is:unread` and drops read
-    messages (`digest_collect` uses it).
+    messages that arrived (`internalDate`) before `since` are dropped. The document keeps the
+    message's own `date`. `unread_only` adds `is:unread` and drops read messages
+    (`digest_collect` uses it).
   - Messages labelled `SPAM` or `TRASH` are skipped.
   - `cursor` is the `pageToken`; the next token is reported after the page's documents.
   - `doc_id` is `gmail:<message id>`, with `source_id`, `thread_id`, `participants`
@@ -389,8 +390,12 @@ reference pages.
   - Failures raise instead of ending the generator early, so SyncEngine records an error:
     `_open_imap_for_sync` turns a refused login (`IMAP4.error`, but not `IMAP4.abort`) into
     `ReconnectRequiredError` and clears the instance's `validated` flag. Network and DNS
-    errors propagate and keep the sign-in. A failed `UID SEARCH`, five failed reconnects or a
-    refused reconnect also raise.
+    errors propagate and keep the sign-in. A failed `UID SEARCH`, a refused `UID FETCH` (NO or
+    BAD, often a quota), five failed reconnects or a refused reconnect also raise. Only an OK
+    answer without a message (deleted since the search) is skipped.
+  - A malformed message never fails the sync: broken encoded words stay as written, an unusable
+    charset is read as UTF-8, an unusable date becomes now, and a message nested deeper than
+    Python recurses is skipped with a warning.
 - **Agent tools:** list mailboxes, search, read (reading leaves a message unread); the writes
   mark read or unread, flag, move and archive, at most 100 UIDs per call, with an optional
   `uidvalidity` check. Archive moves to the mailbox with the special-use attribute `\All`
@@ -801,8 +806,10 @@ reference pages.
 - **Sync:** up to 5 items per feed; `doc_id` is `news_rss:<hash of the feed URL and the item's
   guid, else its link, else its title and date>`. A feed that fails is skipped and named in `sync_status().error` (HTTP status, unreachable, not a feed;
   never the URL, which can hold a key); when every feed fails the sync raises.
-- **Sync `since`:** compared with the parsed date, which `_parse_pub_date` makes aware UTC (a
-  date without a zone is read as UTC).
+- **Cursor and `since`:** the cursor lists the items the last sync read, each with a hash of its
+  fields; every other item in a feed is read, however old. Without a cursor (the digest),
+  `since` is compared with the parsed date, which `_parse_pub_date` makes aware UTC (a date
+  without a zone is read as UTC).
 - **Agent tools:** read and search only the configured feeds; they fetch no other URL.
 - **Docs:** `morning-digest.md`.
 - **UI:** generic panel with a feed-URL form.
@@ -814,9 +821,11 @@ reference pages.
   `<cfg>/connectors/obsidian.json` (0600). `disconnect()` forgets it.
 - **Sync:** walks `.md`, `.markdown` and `.txt` (`_iter_text_files`, sorted), skipping hidden
   folders and `_SKIP_DIRS`; a file removed or unreadable since the walk is skipped. It parses
-  frontmatter into `metadata` (the pipeline never lets it overwrite provenance keys). `since`
-  is compared with the file's tz-aware mtime. `doc_id` is `obsidian:<relative path>`, `url`
-  `obsidian://open?vault=...&file=...`.
+  frontmatter into `metadata` (the pipeline never lets it overwrite provenance keys). The
+  cursor lists each file's size and mtime: new and changed files are read however old their
+  mtime is, unchanged ones are not opened. `since` is compared with the mtime only without a
+  cursor. `doc_id` is `obsidian:<relative path>`, `url` `obsidian://open?vault=...&file=...`;
+  bytes of a Linux file name that aren't UTF-8 are written as `\udcfc` in both (`_utf8`).
 - **Agent tools:** paths are relative to the vault; create refuses an existing note unless
   `overwrite` is true.
 - **Docs:** "Obsidian".
@@ -852,7 +861,9 @@ reference pages.
   `_apple.store_problem(..., app="Messages")`. `disconnect()` deletes the opt-in.
 - **Sync:** one document per message with text, `imessage:<ROWID>`, `thread_id` = chat
   identifier, `channel` = chat name. `since` is applied in SQL (`date >= ?`, Apple epoch in
-  nanoseconds). When `message.text` is NULL the text is read from `attributedBody`
+  nanoseconds). The cursor is the highest `ROWID` read: later rows are read whatever their
+  date, because `date` is when a message was sent, not when this Mac received it. When
+  `message.text` is NULL the text is read from `attributedBody`
   (typedstream) where that column exists.
 - **Agent tools:** read only; nothing sends a message.
 - **Docs:** "iMessage".
@@ -865,8 +876,9 @@ reference pages.
 - **Connected:** the opt-in and the file exists. `local_setup_problem()`:
   `_apple.store_problem(..., app="Notes")`.
 - **Sync:** `ZICNOTEDATA.ZDATA` holds gzip-compressed protobuf, which is reduced to text.
-  The modification date comes from `ZMODIFICATIONDATE1` or `ZMODIFICATIONDATE`.
-  `doc_id` is `apple_notes:<identifier>`.
+  The modification date comes from `ZMODIFICATIONDATE1` or `ZMODIFICATIONDATE`. The cursor
+  lists it for each note read, so a note iCloud delivers late is read; a note without text yet
+  is not listed. `since` filters only without a cursor. `doc_id` is `apple_notes:<identifier>`.
 - **Agent tools:** search and read use SQLite; `apple_notes_create` scripts Notes.app (JXA)
   and needs the Automation permission for Notes.
 - **Docs:** "Apple Notes".
@@ -895,7 +907,10 @@ reference pages.
 - **Connected:** the opt-in and the file exists. `local_setup_problem()`:
   `_apple.store_problem(..., app="Calendar")`.
 - **Sync:** the window runs from now − `days_behind` (default 1) to now + `days_ahead`
-  (default 7); `since` is compared with the event's last modification (else its start).
+  (default 7). The cursor lists the events of the window that were read, with their last
+  modification (else their start); every other event in the window is read, so events and
+  occurrences are indexed when the window reaches them. `since` is compared with the last
+  modification only without a cursor.
   `doc_id` is `apple_calendar:<uuid or rowid>`, plus `:<start>` for an occurrence of a
   recurring event; `doc_type=calendar_event`.
 - **Agent tools:** upcoming, search and list calendars use SQLite;
@@ -928,6 +943,14 @@ reference pages.
   exporting from the iPhone's Health app.
 - **Sync:** daily documents, `apple_health-<steps|sleep|heart_rate|active_energy>-<day>`,
   plus `apple_health-workout-<digest>`.
+  - A daily document is a total: `since` starts at the beginning of its local day (the record's
+    own zone in the export), so a later sync never replaces a total with a part of it.
+  - The HealthKit database is read whole by the first sync that can open it (the cursor notes
+    that), then from 30 days before `since` (`_LATE_SAMPLES`), because the watch and the phone
+    deliver samples late. A sample over 30 days late is missing from its day's total. The
+    digest has no cursor and gets only the days it asks for.
+  - The cursor also holds the export's size and mtime. An unchanged export is not parsed
+    again, and a new one is read whole, without `since`.
 - **Agent tools:** `apple_health_summary` totals and averages a metric over a date range
   from the daily documents in `knowledge.db`, not from HealthKit.
 - **Docs:** "Apple Music and Apple Health"; `morning-digest.md`.
@@ -939,8 +962,9 @@ reference pages.
   (`_reminders_api`), reading each property for a whole list in one Apple event.
 - **Connected:** the opt-in, macOS and Reminders.app installed (no script).
   `local_setup_problem()`: `_apple.app_problem`. Automation is asked for on first use.
-- **Sync:** every reminder, open and completed, in one read (`SYNC_TIMEOUT`); `since` is
-  compared with the modification date (else creation). `cursor` is ignored. `doc_id` is
+- **Sync:** every reminder, open and completed, in one read (`SYNC_TIMEOUT`). The cursor
+  lists them with their modification date (else creation), so a change iCloud delivers late
+  is read; `since` is compared with that date only without a cursor. `doc_id` is
   `apple_reminders:<UUID>` (the `x-apple-reminder://` id without its prefix),
   `doc_type=task`, `channel` = list, metadata `list`, `due`, `all_day`, `priority`,
   `flagged`, `completed`, `completed_at`. A failure raises `AppleError`.
@@ -956,10 +980,13 @@ reference pages.
 - **Connected:** the opt-in, macOS, Mail.app installed and `~/Library/Mail` present (no
   script). `local_setup_problem()`: `_apple.app_problem`, or "Mail is not set up".
 - **Sync:**
-  - The Inbox and Sent mailboxes of every account: the last `days_back` (90) days on a first
-    sync, then what arrived after `since`. `cursor` is ignored.
-  - Read in 7-day windows; a window answering more than 400 messages is halved until it
-    fits (no limit below 1 hour). Bodies are cut at 100,000 characters (`body_truncated`).
+  - The Inbox and Sent mailboxes of every account, the last `days_back` (90) days. The cursor
+    lists the messages read (Mail's `id` to the second received); a later sync asks for the
+    same days and opens only the others, because `date received` is when the server got a
+    message, not when Mail downloaded it. Without a cursor, `since` limits the range.
+  - The first sync reads 7-day windows, a later one asks once for each mailbox. A window with
+    more than 400 messages to open is halved until it fits (no limit below 1 hour). Bodies
+    are cut at 100,000 characters (`body_truncated`).
   - `doc_id` is `apple_mail:<Message-ID>` (without `<>`), else `apple_mail:mail-<id>`;
     `doc_type=email`, `url` = `message://<Message-ID>`, `channel` = mailbox, participants
     the normalized addresses, metadata `account`, `mailbox`, `read`, `flagged`, `mail_id`.
@@ -978,7 +1005,9 @@ reference pages.
     through `alp.tools.storage.ingest.read_document`, up to 20 MB a file.
   - Skips hidden entries, `.icloud` stubs, package folders (`.pages`, `.epub`, `.app` and the
     like), symbolic links and dataless (not downloaded) files, so ALP never triggers a
-    download. `since` is compared with the mtime; `cursor` is ignored.
+    download. The cursor lists each file's size and mtime: a file that is new, changed or
+    downloaded since is read however old its mtime is. `since` is compared with the mtime only
+    without a cursor.
   - `doc_id` is `icloud_drive:<relative path>`, `doc_type=document`, `url` the file URI.
 - **Agent tools:** list, search by name and read; write a `.txt`, `.md`, `.markdown` or
   `.csv` file (an existing one only with `overwrite`). Paths stay inside the folder after
@@ -1015,12 +1044,14 @@ Fixed gaps are removed from this list; `CHANGELOG.md` records them.
    of a block (toggles, nested lists, columns) are not read.
 8. **Slack thread replies are not synced.** The sync reads `conversations.history` only;
    `conversations.replies` is used by the `slack_read_thread` tool alone.
-9. **`reset_sync_cursor()` only knows `_last_cursor`.** SyncEngine clears the reported cursor
-   before each run through `BaseConnector.reset_sync_cursor()`. A connector that reports its
-   cursor from another attribute must override it, or reset that attribute at the top of
-   `sync()` as Outlook does with `_status`; otherwise a cursor from an earlier run on the
-   same instance can be checkpointed mid-run again.
-10. **The Gmail channel** (`src/alp/channels/gmail.py`) stays on `googleapiclient` and the
+9. **Late contacts.** `apple_contacts` compares `since` with `ZMODIFICATIONDATE`. Whether
+   iCloud can deliver a contact with a date older than its arrival is not known.
+10. **`reset_sync_cursor()` only knows `_last_cursor`.** SyncEngine clears the reported cursor
+    before each run through `BaseConnector.reset_sync_cursor()`. A connector that reports its
+    cursor from another attribute must override it, or reset that attribute at the top of
+    `sync()` as Outlook does with `_status`; otherwise a cursor from an earlier run on the
+    same instance can be checkpointed mid-run again.
+11. **The Gmail channel** (`src/alp/channels/gmail.py`) stays on `googleapiclient` and the
     Gmail REST API by design. The Gmail MCP server has `send_message` and `reply` only on
     `/mcp/v1`, where each send needs the user's approval through MCP form elicitation, which
     ALP's MCP client does not offer; `/mcp/v1self` has no tool that sends mail. Moving the

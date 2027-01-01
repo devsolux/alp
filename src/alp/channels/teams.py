@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import logging
 import os
+import time
 from typing import Any
+from urllib.parse import quote
 
 from alp.channels._stubs import (
     BaseChannel,
@@ -15,6 +17,9 @@ from alp.core.events import EventBus, EventType
 from alp.core.registry import ChannelRegistry
 
 logger = logging.getLogger(__name__)
+
+_LOGIN_URL = "https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token"
+_TOKEN_SCOPE = "https://api.botframework.com/.default"
 
 
 @ChannelRegistry.register("teams")
@@ -27,6 +32,9 @@ class TeamsChannel(BaseChannel):
         Microsoft App ID.  Falls back to ``TEAMS_APP_ID`` env var.
     app_password:
         Microsoft App Password.  Falls back to ``TEAMS_APP_PASSWORD`` env var.
+    tenant_id:
+        Microsoft Entra tenant of a single-tenant bot.  Falls back to
+        ``TEAMS_TENANT_ID`` env var; empty for a multi-tenant bot.
     service_url:
         Bot Framework service URL.  Falls back to ``TEAMS_SERVICE_URL`` env var
         (default ``https://smba.trafficmanager.net/teams``).
@@ -41,11 +49,15 @@ class TeamsChannel(BaseChannel):
         app_id: str = "",
         *,
         app_password: str = "",
+        tenant_id: str = "",
         service_url: str = "",
         bus: EventBus | None = None,
     ) -> None:
         self._app_id = app_id or os.environ.get("TEAMS_APP_ID", "")
         self._app_password = app_password or os.environ.get("TEAMS_APP_PASSWORD", "")
+        self._tenant_id = tenant_id or os.environ.get("TEAMS_TENANT_ID", "")
+        self._token = ""
+        self._token_expires = 0.0
         self._service_url = service_url or os.environ.get(
             "TEAMS_SERVICE_URL", "https://smba.trafficmanager.net/teams"
         )
@@ -85,9 +97,12 @@ class TeamsChannel(BaseChannel):
         try:
             import httpx
 
-            url = f"{self._service_url}/v3/conversations/{channel}/activities"
+            # Ids hold characters such as ":" and "@"; "/" and "?" must not
+            # lead to another address.
+            conversation = quote(channel, safe=":@;=")
+            url = f"{self._service_url}/v3/conversations/{conversation}/activities"
             headers = {
-                "Authorization": f"Bearer {self._app_password}",
+                "Authorization": f"Bearer {self._access_token()}",
                 "Content-Type": "application/json",
             }
             payload: dict[str, Any] = {
@@ -111,9 +126,33 @@ class TeamsChannel(BaseChannel):
                 resp.status_code,
             )
             return False
-        except Exception:
+        except Exception as exc:
+            logger.warning("Teams send failed: %s", type(exc).__name__)
             logger.debug("Teams send failed", exc_info=True)
             return False
+
+    def _access_token(self) -> str:
+        """A token for the Bot Connector, which does not accept the password."""
+        import httpx
+
+        if not self._token or time.time() >= self._token_expires:
+            tenant = quote(self._tenant_id or "botframework.com", safe="")
+            resp = httpx.post(
+                _LOGIN_URL.format(tenant=tenant),
+                data={
+                    "grant_type": "client_credentials",
+                    "client_id": self._app_id,
+                    "client_secret": self._app_password,
+                    "scope": _TOKEN_SCOPE,
+                },
+                timeout=10.0,
+            )
+            resp.raise_for_status()
+            answer = resp.json()
+            self._token = answer["access_token"]
+            # A minute early, so that it does not expire on the way.
+            self._token_expires = time.time() + int(answer["expires_in"]) - 60
+        return self._token
 
     def status(self) -> ChannelStatus:
         """Return the current connection status."""

@@ -18,6 +18,8 @@ from alp.agents._stubs import (
     BaseAgent,
     ToolUsingAgent,
 )
+from alp.agents.orchestrator import OrchestratorAgent
+from alp.agents.simple import SimpleAgent
 from alp.cli._voice_chat import VOICE_EXIT, VoiceSession, record_voice, speak
 from alp.cli.chat_cmd import _read_input, chat
 from alp.core.config import ALPConfig
@@ -370,6 +372,38 @@ class TestChatAgents:
         assert (sent["temperature"], sent["max_tokens"]) == (0.1, 4000)
         assert sent["top_p"] == 0.5
         assert "top_k" not in sent
+
+    @pytest.mark.parametrize("agent", ["simple", "orchestrator", "none"])
+    def test_system_option_reaches_the_model_on_every_turn(self, agent: str) -> None:
+        """Regression: with an agent, which is the default, it had no effect."""
+        # The fixtures empty the registry, and chat without the agent would
+        # quietly talk to the engine itself.
+        for cls in (SimpleAgent, OrchestratorAgent):
+            AgentRegistry.register_value(cls.agent_id, cls)
+        engine = MagicMock()
+        engine.engine_id = "mock"
+        engine.generate.return_value = {"content": "Arr."}
+        config = ALPConfig()
+        config.agent.context_from_memory = False
+
+        with (
+            patch("alp.cli.chat_cmd.load_config", return_value=config),
+            patch("alp.engine.get_engine", return_value=("mock", engine)),
+            patch("alp.intelligence.register_builtin_models"),
+            patch("alp.memory.build_memory_service", return_value=None),
+        ):
+            result = CliRunner().invoke(
+                chat,
+                ["--model", "m", "--agent", agent, "--system", "Talk like a pirate."],
+                input="Hello\nAgain\n/quit\n",
+            )
+
+        assert result.exit_code == 0, result.output
+        assert engine.generate.call_count == 2
+        for call in engine.generate.call_args_list:
+            system = [m.text for m in call.args[0] if m.role == Role.SYSTEM]
+            assert "Talk like a pirate." in "\n".join(system)
+            assert config.agent.default_system_prompt not in "\n".join(system)
 
     def test_direct_chat_injects_auto_memory_facts(self, tmp_path) -> None:
         facts_path = tmp_path / "facts.jsonl"

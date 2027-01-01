@@ -105,6 +105,10 @@ for handler in self._handlers:
         logger.exception("Channel handler error")
 ```
 
+An agent can work for minutes. Telegram and Discord run their connection on an `asyncio` loop, so
+their handlers run in a thread beside it (`src/alp/channels/_worker.py`), one message after the
+other. The loop stays free for the heartbeats that keep the connection open.
+
 ### Which messages are answered
 
 A platform can deliver the same message twice, and a channel can restart. These rules keep
@@ -113,15 +117,15 @@ an agent from answering a message twice, or answering one that is not for it:
 | Channel | Rule |
 |---------|------|
 | Slack | The event is acknowledged before the agent runs, because Slack sends it again after three seconds. A message that arrives again is dropped by its channel and timestamp; the last 1,000 are remembered |
-| X (Twitter) | The ID of the last mention is saved for each bot account in `~/.alp/twitter_since_id.json`. The first start saves the newest mention and answers none of the older ones |
-| Email, Gmail | Reading leaves mail unread. Only a message that got a reply is marked as read; mail from senders who are not allowed is left as it is |
+| X (Twitter) | The ID of the last mention is saved for each bot account in `~/.alp/twitter_since_id.json`. The first start saves the newest mention and answers none of the older ones. When a page of mentions cannot be read, none is answered yet, and the next poll reads them again |
+| Email, Gmail | Reading leaves mail unread. Only a message that got a reply is marked as read; mail from senders who are not allowed, and mail without any text, is left as it is |
 
 ### Reconnecting
 
-The WhatsApp (Baileys) bridge reconnects after 1 second, then doubles the delay up to 60 seconds. An
-open connection resets it. When connecting again cannot help (the device was logged out,
+The WhatsApp (Baileys) bridge reconnects after 1 second, then doubles the delay up to 60 seconds. A
+connection that stays open for 30 seconds resets it. When connecting again cannot help (the device was logged out,
 another client took over the session, or WhatsApp refused the account), the bridge stops
-and the channel's status becomes `ERROR`. A single message that could not be sent is only
+and the channel's status becomes `ERROR`, also when its process ends by itself. A single message that could not be sent is only
 logged; the channel stays connected.
 
 The bridge's npm packages are installed on the first `connect()`, and again when an ALP

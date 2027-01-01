@@ -30,7 +30,7 @@ COPY pyproject.toml uv.lock README.md ./
 RUN pip install --no-cache-dir uv && \
     uv export --frozen --no-dev --extra server --no-emit-project > requirements.txt && \
     uv pip install --system --no-deps -r requirements.txt && \
-    uv pip install --system --no-deps "maturin>=1.17.0,<2"
+    uv pip install --system --no-deps "maturin>=1.17.3,<2"
 
 # Copy only what the build needs, never the whole checkout.
 COPY src/ src/

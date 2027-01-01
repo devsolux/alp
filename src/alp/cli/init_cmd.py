@@ -16,7 +16,6 @@ from alp.cli.model import find_model_spec, hf_download, ollama_pull
 from alp.cli.scan_cmd import PrivacyScanner
 from alp.core.config import (
     DEFAULT_CONFIG_DIR,
-    DEFAULT_CONFIG_PATH,
     _available_memory_gb,
     detect_hardware,
     estimated_download_gb,
@@ -25,6 +24,7 @@ from alp.core.config import (
     recommend_engine,
     recommend_model,
 )
+from alp.core.paths import get_active_config_path
 
 # Engines supported by ``alp init --engine``.
 _SUPPORTED_ENGINES = [
@@ -316,10 +316,9 @@ def init(
             f"Cloud inference is available via this key."
         )
 
-    if DEFAULT_CONFIG_PATH.exists() and not force:
-        console.print(
-            f"[yellow]Config already exists at {DEFAULT_CONFIG_PATH}[/yellow]"
-        )
+    config_path = get_active_config_path()
+    if config_path.exists() and not force:
+        console.print(f"[yellow]Config already exists at {config_path}[/yellow]")
         if preset:
             console.print(
                 "Switching presets replaces the existing config. Re-run with "
@@ -338,14 +337,12 @@ def init(
             for directory in preset_search_paths():
                 console.print(f"    {directory}")
             raise SystemExit(1)
-        DEFAULT_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-        DEFAULT_CONFIG_PATH.write_text(
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        config_path.write_text(
             preset_path.read_text(encoding="utf-8"),
             encoding="utf-8",
         )
-        console.print(
-            f"[green]Preset '{preset}' installed to {DEFAULT_CONFIG_PATH}[/green]"
-        )
+        console.print(f"[green]Preset '{preset}' installed to {config_path}[/green]")
         console.print(
             "\n  Edit the config to customize, then run "
             "[bold]alp doctor[/bold] to verify."
@@ -449,16 +446,17 @@ def init(
             toml_content = generate_minimal_toml(hw, engine=engine, host=host)
 
     DEFAULT_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    config_path.parent.mkdir(parents=True, exist_ok=True)
     # ``--config`` selects an existing file to install; it is not an alternate
     # output path.  Always activate the selected/generated configuration at
-    # the canonical location that subsequent ``alp`` commands load.
-    DEFAULT_CONFIG_PATH.write_text(toml_content, encoding="utf-8")
+    # the location that subsequent ``alp`` commands load.
+    config_path.write_text(toml_content, encoding="utf-8")
 
     console.print()
     console.print(
         Panel(
             escape(toml_content),
-            title=str(DEFAULT_CONFIG_PATH),
+            title=str(config_path),
             border_style="green",
         )
     )
@@ -489,7 +487,7 @@ sources = ["gcalendar"]
 [digest.world]
 sources = ["hackernews", "news_rss"]
 """
-        target = DEFAULT_CONFIG_PATH
+        target = config_path
         existing = target.read_text(encoding="utf-8")
         target.write_text(existing + digest_section, encoding="utf-8")
         toml_content = target.read_text(encoding="utf-8")

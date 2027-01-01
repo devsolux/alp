@@ -545,3 +545,75 @@ class TestStreamRetries:
     async def test_tools_without_a_value_are_not_sent(self) -> None:
         _, requests = await self._stream(lambda body: None, tools=None)
         assert not {"tools", "tool_choice"} & requests[0].keys()
+
+
+_TEXT = 'data: {"choices":[{"delta":{"content":"Take half of "}}]}'
+_FINISH = 'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}'
+_USAGE = 'data: {"choices":[],"usage":{"total_tokens":9}}'
+
+
+class TestStreamEnd:
+    """Regression: an error in the middle of an answer, or a connection that
+    closed early, ended the stream like a whole answer."""
+
+    @staticmethod
+    async def _read(method: str, lines: list[str], **options) -> tuple[str, str]:
+        """The text that arrived, and the error after it."""
+        engine = VLLMEngine(host="http://testhost:8000", **options)
+        engine._async_transport = _sse_transport(lines)
+        text = ""
+        try:
+            async for item in getattr(engine, method)(
+                [Message(role=Role.USER, content="Hello")], model="m"
+            ):
+                text += item if isinstance(item, str) else item.content or ""
+        except EngineConnectionError as exc:
+            return text, str(exc)
+        return text, ""
+
+    @pytest.mark.parametrize("method", ["stream", "stream_full"])
+    @pytest.mark.parametrize(
+        "error", ['{"message": "out of memory", "code": 500}', '"out of memory"']
+    )
+    @pytest.mark.asyncio
+    async def test_an_error_in_mid_stream_is_raised(self, method, error) -> None:
+        # vLLM and SGLang send [DONE] after the error as well.
+        lines = [_TEXT, f'data: {{"error": {error}}}', "data: [DONE]"]
+
+        assert await self._read(method, lines) == (
+            "Take half of ",
+            "vllm engine at http://testhost:8000 could not answer: out of memory",
+        )
+
+    @pytest.mark.asyncio
+    async def test_the_error_shows_neither_the_key_nor_a_whole_request(self) -> None:
+        message = "Bad key sk-secret-value for " + "the question " * 200
+        lines = [f"data: {json.dumps({'error': {'message': message}})}"]
+
+        _, error = await self._read("stream", lines, api_key="sk-secret-value")
+
+        assert "Bad key *** for the question" in error
+        assert len(error) < 400
+
+    @pytest.mark.parametrize("method", ["stream", "stream_full"])
+    @pytest.mark.asyncio
+    async def test_an_answer_that_stops_before_its_end_is_raised(self, method) -> None:
+        assert await self._read(method, [_TEXT, _USAGE]) == (
+            "Take half of ",
+            "The answer from vllm engine at http://testhost:8000 stopped before "
+            "its end.",
+        )
+
+    @pytest.mark.parametrize("method", ["stream", "stream_full"])
+    @pytest.mark.parametrize(
+        "end",
+        [
+            ["data: [DONE]"],
+            [_FINISH],
+            [_FINISH, _USAGE],
+            [_FINISH, _USAGE, "data: [DONE]"],
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_servers_end_an_answer_in_different_ways(self, method, end) -> None:
+        assert await self._read(method, [_TEXT, *end]) == ("Take half of ", "")

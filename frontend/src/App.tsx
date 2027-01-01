@@ -11,6 +11,7 @@ import { fetchServerInfo, fetchUsage, isTauri, loadAvailableModels, syncOperator
 import { useOperatorSession } from './lib/operator-session';
 import { useNewChat } from './hooks/useNewChat';
 import { hasModKey, shortcutKey } from './lib/platform';
+import { watchDesktopServer } from './lib/server-watch';
 import { applyTextSize, applyTheme, watchSystemTheme } from './lib/theme';
 import { useLocale, useTranslation } from '@/lib/i18n';
 import { localeDirection } from '@/lib/locale';
@@ -79,6 +80,13 @@ export default function App() {
     return () => clearInterval(interval);
   }, [importOverlay]);
 
+  // The desktop app's server can end while the app runs. The setup screen then says so and
+  // starts it again; until it has, nothing here may talk to whatever takes the port.
+  useEffect(() => {
+    if (!setupDone || !isTauri()) return;
+    return watchDesktopServer(() => setSetupDone(false));
+  }, [setupDone]);
+
   // Wait for desktop setup so a startup request cannot clear the models
   // SetupScreen loaded before handing off to chat.
   useEffect(() => {
@@ -123,11 +131,12 @@ export default function App() {
 
   // Poll the local token usage the ALP server counts from its own telemetry.
   useEffect(() => {
+    if (!setupDone) return;
     const refresh = () => fetchUsage().then(setUsage).catch(() => {});
     refresh();
     const interval = setInterval(refresh, 30000);
     return () => clearInterval(interval);
-  }, [setUsage]);
+  }, [setupDone, setUsage]);
 
   const toggleSystemPanel = useAppStore((s) => s.toggleSystemPanel);
   const navigate = useNavigate();

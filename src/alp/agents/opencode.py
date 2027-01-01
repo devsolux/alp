@@ -1,9 +1,10 @@
 """OpenCodeAgent -- wraps the `opencode` coding agent via its headless HTTP server.
 
-Spawns ``opencode serve`` (https://opencode.ai) and drives a session over its
-HTTP API, configured to use ALP's local engine through an
-OpenAI-compatible provider. This keeps coding-agent work local-first: opencode
-handles the agentic loop / tools, ALP supplies the model.
+Spawns ``opencode serve`` (https://opencode.ai) for each run, drives a session
+over its HTTP API and ends the server with the run. It is configured to use
+ALP's local engine through an OpenAI-compatible provider. This keeps
+coding-agent work local-first: opencode handles the agentic loop / tools, ALP
+supplies the model.
 
 opencode is an external binary (install: ``npm i -g opencode-ai`` or
 ``brew install anomalyco/tap/opencode``). It is not bundled; :meth:`run`
@@ -15,17 +16,23 @@ from __future__ import annotations
 import json
 import logging
 import os
+import queue
 import re
 import secrets
 import shutil
+import signal
 import subprocess
-import time
+import tempfile
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any
 
 from alp.agents._stubs import AgentContext, AgentResult, BaseAgent
 from alp.core.events import EventBus
 from alp.core.registry import AgentRegistry
+from alp.core.run_context import current_run
 from alp.core.types import ToolResult
 from alp.engine._stubs import InferenceEngine
 
@@ -33,10 +40,32 @@ logger = logging.getLogger(__name__)
 
 _LISTENING_RE = re.compile(r"listening on\s+(https?://\S+)", re.IGNORECASE)
 
+_STARTUP_TIMEOUT = 60.0
+_STOP_TIMEOUT = 10.0
+
 
 def is_opencode_available() -> bool:
     """Return True if the ``opencode`` binary is on PATH."""
     return shutil.which("opencode") is not None
+
+
+def _end_process(proc: subprocess.Popen) -> None:
+    """End the server and what it started.
+
+    The whole process group, because the npm package starts the real server as
+    a child of a small script, which would not pass the signal on.
+    """
+    if os.name != "posix":
+        proc.kill()
+        proc.wait()
+        return
+    with suppress(ProcessLookupError, PermissionError):
+        os.killpg(proc.pid, signal.SIGTERM)
+    with suppress(subprocess.TimeoutExpired):
+        proc.wait(timeout=_STOP_TIMEOUT)
+    with suppress(ProcessLookupError, PermissionError):
+        os.killpg(proc.pid, signal.SIGKILL)
+    proc.wait()
 
 
 def _derive_openai_base_url(engine: Any) -> str:
@@ -271,7 +300,10 @@ class OpenCodeAgent(BaseAgent):
         return cfg
 
     def _ensure_server(self) -> str:
-        """Spawn ``opencode serve`` (once) and return its base URL."""
+        """Spawn ``opencode serve`` and return its base URL.
+
+        The caller ends it with :meth:`close`, also when this raises.
+        """
         if self._base and self._proc and self._proc.poll() is None:
             return self._base
         if not is_opencode_available() and not Path(self._opencode_bin).exists():
@@ -283,8 +315,6 @@ class OpenCodeAgent(BaseAgent):
         # Write our config to a private file referenced via OPENCODE_CONFIG, so
         # the engine provider + permission policy apply WITHOUT writing an
         # opencode.json into the user's workspace.
-        import tempfile
-
         self._config_dir = tempfile.mkdtemp(prefix="alp-opencode-")
         config_path = Path(self._config_dir) / "opencode.json"
         config_path.write_text(json.dumps(self._build_config(), indent=2), "utf-8")
@@ -309,24 +339,33 @@ class OpenCodeAgent(BaseAgent):
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
+            start_new_session=os.name == "posix",
         )
-        # Parse the "listening on <url>" line from startup output.
-        deadline = time.monotonic() + 60
-        base = ""
-        assert self._proc.stdout is not None
-        while time.monotonic() < deadline:
-            line = self._proc.stdout.readline()
-            if not line:
-                if self._proc.poll() is not None:
-                    raise RuntimeError("opencode server exited during startup")
-                continue
-            m = _LISTENING_RE.search(line)
-            if m:
-                base = m.group(1).rstrip("/")
-                break
+        listening: queue.Queue[str] = queue.Queue()
+
+        def read_output(output: Any) -> None:
+            # To the end, or the server would block once the pipe is full.
+            with output:
+                for line in output:
+                    if found := _LISTENING_RE.search(line):
+                        listening.put(found.group(1).rstrip("/"))
+            listening.put("")
+
+        # On a thread, because a read waits for as long as the server is silent.
+        threading.Thread(
+            target=read_output,
+            args=(self._proc.stdout,),
+            name="opencode-output",
+            daemon=True,
+        ).start()
+        try:
+            base = listening.get(timeout=_STARTUP_TIMEOUT)
+        except queue.Empty:
+            raise RuntimeError(
+                "opencode server did not report a listening URL"
+            ) from None
         if not base:
-            self.close()
-            raise RuntimeError("opencode server did not report a listening URL")
+            raise RuntimeError("opencode server exited during startup")
         self._base = base
         return base
 
@@ -349,16 +388,15 @@ class OpenCodeAgent(BaseAgent):
             try:
                 with self._client() as c:
                     if self._resolved_api_version == "v2" and self._current_session_id:
-                        c.delete(f"/api/session/{self._current_session_id}")
-                    c.post("/global/dispose")
+                        c.delete(
+                            f"/api/session/{self._current_session_id}",
+                            timeout=_STOP_TIMEOUT,
+                        )
+                    c.post("/global/dispose", timeout=_STOP_TIMEOUT)
             except Exception:
                 pass
-        if self._proc and self._proc.poll() is None:
-            self._proc.terminate()
-            try:
-                self._proc.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                self._proc.kill()
+        if self._proc:
+            _end_process(self._proc)
         self._proc = None
         self._base = ""
         self._current_session_id = None
@@ -367,6 +405,29 @@ class OpenCodeAgent(BaseAgent):
         if self._config_dir:
             shutil.rmtree(self._config_dir, ignore_errors=True)
             self._config_dir = None
+
+    @contextmanager
+    def _ended_by_cancel(self) -> Iterator[None]:
+        """End the server as soon as the current run is cancelled.
+
+        That also ends the request that waits for its answer.
+        """
+        run = current_run()
+        finished = threading.Event()
+
+        def watch() -> None:
+            while not finished.wait(0.25):
+                proc = self._proc
+                if run.cancelled and proc is not None:
+                    _end_process(proc)
+                    return
+
+        if run is not None:
+            threading.Thread(target=watch, name="opencode-cancel", daemon=True).start()
+        try:
+            yield
+        finally:
+            finished.set()
 
     # ------------------------------------------------------------------
     # Run
@@ -403,12 +464,25 @@ class OpenCodeAgent(BaseAgent):
                 metadata={"error": True},
             )
 
+        # The server may edit files and run commands, so it lives no longer
+        # than the run, however that ends.
+        try:
+            with self._ended_by_cancel():
+                return self._run_session(input, prov, mid)
+        finally:
+            self.close()
+
+    def _run_session(self, input: str, prov: str, mid: str) -> AgentResult:
+        """Start a server and run *input* in a new session on it."""
         model_spec_v1 = {"providerID": prov, "modelID": mid}
         model_spec_v2 = {"providerID": prov, "id": mid}
 
         try:
             self._ensure_server()
         except RuntimeError as exc:
+            stopped = self._cancelled_result(turns=1)
+            if stopped is not None:
+                return stopped
             self._emit_turn_end(turns=1, error=True)
             return AgentResult(content=str(exc), turns=1, metadata={"error": True})
 
@@ -565,6 +639,9 @@ class OpenCodeAgent(BaseAgent):
                     except Exception as get_exc:
                         logger.debug("opencode message fetch failed: %s", get_exc)
         except Exception as exc:
+            stopped = self._cancelled_result(turns=1)
+            if stopped is not None:
+                return stopped
             logger.error("opencode run failed: %s", exc, exc_info=True)
             self._emit_turn_end(turns=1, error=True)
             return AgentResult(

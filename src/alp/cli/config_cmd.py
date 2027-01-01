@@ -24,13 +24,13 @@ def config() -> None:
 
 def _get_config_path(path: str | None) -> Path:
     """Determine the config path from argument or environment."""
-    from alp.core.config import DEFAULT_CONFIG_PATH
+    from alp.core.paths import get_active_config_path
 
     if path:
         if not Path(path).exists():
             raise FileNotFoundError(f"Config file not found: {path}")
         return Path(path)
-    return Path(os.environ.get("ALP_CONFIG", DEFAULT_CONFIG_PATH))
+    return get_active_config_path()
 
 
 def _show_hardware_info(console: Console, show_recommendations: bool = True) -> None:
@@ -115,7 +115,9 @@ def _show_loaded_config(console: Console, config_path: Path, as_json: bool) -> N
                     result = {}
                     for field in fields(obj):
                         field_value = getattr(obj, field.name)
-                        if field_value is not None:
+                        if field_value and not field.repr:
+                            result[field.name] = "***"  # the server's API key
+                        elif field_value is not None:
                             result[field.name] = convert(field_value)
                     return result
                 # Fallback for other types
@@ -373,11 +375,8 @@ def set_config(key: str, value: str) -> None:
 
     A list setting takes a comma-separated list or a TOML array.
     """
-    from alp.core.config import (
-        DEFAULT_CONFIG_DIR,
-        validate_config_key,
-        write_config_values,
-    )
+    from alp.core.config import validate_config_key, write_config_values
+    from alp.core.paths import get_active_config_path
 
     console = Console(stderr=True)
 
@@ -398,8 +397,7 @@ def set_config(key: str, value: str) -> None:
         )
         raise SystemExit(1)
 
-    config_path = Path(os.environ.get("ALP_CONFIG", DEFAULT_CONFIG_DIR / "config.toml"))
-    write_config_values(config_path, {key: typed_value})
+    write_config_values(get_active_config_path(), {key: typed_value})
 
     console.print(f"[green]Set[/green] {key} = {escape(repr(typed_value))}")
 

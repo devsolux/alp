@@ -99,6 +99,8 @@ def _teams(c: Any) -> dict[str, Any]:
         kw["app_id"] = c.app_id
     if c.app_password:
         kw["app_password"] = c.app_password
+    if c.tenant_id:
+        kw["tenant_id"] = c.tenant_id
     if c.service_url:
         kw["service_url"] = c.service_url
     return kw

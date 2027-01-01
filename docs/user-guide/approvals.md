@@ -20,7 +20,10 @@ team member, a skill's pipeline step, or a tool found with `find_tools` and run 
 5. the [capability policy](security.md#capability-policies-and-runtime-identities);
 6. the agent's live grant, for MCP and connector tools ([grants](agents.md#grants-what-a-managed-agent-may-use));
 7. the taint check, which stops data that earlier results in the run marked as secret or
-   personal from leaving through this call;
+   personal from leaving through this call. A secret blocks web requests, opening pages and
+   typing in the browser, channel messages, image prompts, code, shell commands, and files and
+   patches written by tools. Personal data blocks web requests and searches. This also holds
+   with `--yes`;
 8. the call's effect and, when the effect needs it, your approval.
 
 A call is asked about only after the checks before it passed, so you never approve a call
@@ -168,9 +171,13 @@ change to an agent or a team, the card also shows the planned change (see
 [Plans](#plans-bound-to-a-digest)). After your decision the card shows how the call ended.
 
 Arguments are shown redacted. A value whose name suggests a secret (password, token, API
-key, cookie, credential) shows as `[redacted]`, credentials found in text are removed, and
-long values are shortened. ALP stores only this preview and a digest of the arguments,
-never the arguments themselves: they stay in the memory of the waiting run.
+key, cookie, credential) shows as `[redacted]`. A credential in a known format inside a text
+shows as `[REDACTED:<format>]`; only the secret is replaced, so the rest of a command stays
+readable. A text longer than 4,000 characters is cut, and the preview then says how much is
+missing, such as “… (812 more characters)”. Read that as a reason to look closer before you
+approve. ALP stores only this preview, a digest of the arguments and the first 500 characters
+of the result without known credentials. The arguments themselves stay in the memory of the
+waiting run.
 
 The **Approval Bell** lists the same requests, next to the actions the proactive agent
 queued. It shows a run's requests only to the operator whose session started the run.

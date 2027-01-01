@@ -69,35 +69,106 @@ impl TaintSet {
     }
 }
 
-/// Sink policy: which taint labels are forbidden for each tool.
+/// Sink policy: which taint labels are forbidden for each tool. Mirrors
+/// `SINK_POLICY` in src/alp/security/taint.py.
 static SINK_POLICY: LazyLock<HashMap<&'static str, HashSet<TaintLabel>>> = LazyLock::new(|| {
     let mut m = HashMap::new();
-    m.insert(
-        "web_search",
-        HashSet::from([TaintLabel::Pii, TaintLabel::Secret]),
-    );
-    m.insert("channel_send", HashSet::from([TaintLabel::Secret]));
-    m.insert("code_interpreter", HashSet::from([TaintLabel::Secret]));
+    for tool in ["web_search", "http_request"] {
+        m.insert(tool, HashSet::from([TaintLabel::Pii, TaintLabel::Secret]));
+    }
+    for tool in [
+        "browser_navigate",
+        "browser_type",
+        "image_generate",
+        "mcp_directory_search",
+        "channel_send",
+        "code_interpreter",
+        "repl",
+        "shell_exec",
+        "file_write",
+        "apply_patch",
+    ] {
+        m.insert(tool, HashSet::from([TaintLabel::Secret]));
+    }
     m
 });
 
 static PII_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     vec![
         Regex::new(r"\b\d{3}-\d{2}-\d{4}\b").unwrap(),
-        Regex::new(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b").unwrap(),
+        Regex::new(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b").unwrap(),
         Regex::new(r"\b\d{4}[\s-]?\d{4}[\s-]?\d{4}[\s-]?\d{4}\b").unwrap(),
         Regex::new(r"\b\+?1?\s*\(?[2-9]\d{2}\)?\s*[-.\s]?\d{3}\s*[-.\s]?\d{4}\b").unwrap(),
     ]
 });
 
+/// Scanner patterns that also match ordinary pages. The patterns below are
+/// narrower forms of them.
+const NARROWED: [&str; 3] = ["openai_key", "db_connection_string", "generic_api_key"];
+
 static SECRET_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     vec![
-        Regex::new(r"(?:sk|pk|api)[_-][a-zA-Z0-9]{20,}").unwrap(),
-        Regex::new(r"(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{36,}").unwrap(),
-        Regex::new(r"-----BEGIN (?:RSA |EC |DSA )?PRIVATE KEY-----").unwrap(),
-        Regex::new(r"(?i)(?:bearer|token|password|secret|key)\s*[=:]\s*\S{8,}").unwrap(),
+        // Not "risk-assessment-and-planning".
+        Regex::new(r"(?:^|[^aeiou])sk-[A-Za-z0-9_-]{20,}").unwrap(),
+        // Only with a password in it.
+        Regex::new(
+            r"(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|rediss?|amqps?)://[^\s:/@]*:[^\s/@]+@",
+        )
+        .unwrap(),
+        Regex::new(r"(?i)password\s*[=:]\s*\S{8,}").unwrap(),
     ]
 });
+
+/// Values that count as a secret from a shorter length on when they hold a
+/// digit: not "key: Anthropic" or "api-getdynamictimezoneinformation".
+static VALUES_WITH_DIGIT: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+    vec![
+        Regex::new(r"(?i)(?:bearer|token|secret|key)\s*[=:]\s*(\S{8,})").unwrap(),
+        Regex::new(r"(?:sk|pk|api)[_-]([a-zA-Z0-9]{20,})").unwrap(),
+    ]
+});
+
+/// A value of 16 characters or more, which needs no digit.
+static LONG_VALUES: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?i)(?:bearer|token|secret|key)\s*[=:]\s*["']?([^\s"'`<>(){}\[\],;&|\\]{16,})([(\[]?)"#,
+    )
+    .unwrap()
+});
+
+/// Text that only stands for a value: an operator, `$TOKEN`, `API_KEY_HERE`,
+/// `your-api-key` or `self.token`.
+static NO_VALUE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"^(?:[=:$]|[A-Z]+[-_][A-Z_-]*(?:[^A-Za-z]|$)|(?:self|this|process\.env)\.|(?i:(?:(?:insert|enter|paste|replace[-_]with)[-_])?your[-_]))",
+    )
+    .unwrap()
+});
+
+fn is_mask(value: &str) -> bool {
+    let mut letters = value.chars();
+    letters
+        .next()
+        .is_some_and(|first| letters.take(3).all(|next| next == first))
+}
+
+fn has_secret(text: &str) -> bool {
+    crate::scanner::secret_patterns()
+        .any(|(name, regex)| !NARROWED.contains(&name) && regex.is_match(text))
+        || SECRET_PATTERNS.iter().any(|regex| regex.is_match(text))
+        || VALUES_WITH_DIGIT.iter().any(|regex| {
+            regex.captures_iter(text).any(|found| {
+                found[1]
+                    .chars()
+                    .take(65)
+                    .any(|letter| letter.is_ascii_digit())
+            })
+        })
+        || LONG_VALUES.captures_iter(text).any(|found| {
+            // A bracket right after the value makes it a call: `load_token()`.
+            found[2].is_empty() && !is_mask(&found[1]) && !NO_VALUE.is_match(&found[1])
+        })
+}
 
 /// Check if taint labels violate the sink policy for a tool.
 /// Returns a violation description, or None if clean.
@@ -127,11 +198,8 @@ pub fn auto_detect_taint(text: &str) -> TaintSet {
         }
     }
 
-    for pat in SECRET_PATTERNS.iter() {
-        if pat.is_match(text) {
-            labels.insert(TaintLabel::Secret);
-            break;
-        }
+    if has_secret(text) {
+        labels.insert(TaintLabel::Secret);
     }
 
     TaintSet { labels }
@@ -180,6 +248,54 @@ mod tests {
     fn test_auto_detect_secret() {
         let taint = auto_detect_taint("key: sk-abcdefghijklmnopqrstuvwxyz");
         assert!(taint.has(TaintLabel::Secret));
+    }
+
+    #[test]
+    fn test_browser_sinks_block_only_secrets() {
+        let secret = TaintSet::from_labels(&[TaintLabel::Secret]);
+        let pii = TaintSet::from_labels(&[TaintLabel::Pii]);
+        for tool in ["browser_navigate", "browser_type"] {
+            assert!(check_taint(tool, &secret).is_some());
+            assert!(check_taint(tool, &pii).is_none());
+        }
+    }
+
+    #[test]
+    fn test_secret_formats() {
+        for secret in [
+            format!("sk-proj-{}", "aB3_".repeat(12)),
+            format!("AKIA{}", "ABCDEFGH23456789"),
+            format!("github_pat_{}", "aB3_".repeat(20)),
+            format!("alp_op_{}", "aB3".repeat(10)),
+            format!("-----BEGIN OPENSSH {}-----", "PRIVATE KEY"),
+            "postgresql://admin:hunter2@db.internal/app".into(),
+            "password = correcthorse".into(),
+            "auth_token: 9f8e7d6c5b".into(),
+            "token=synthetic-secret-value".into(),
+            "SECRET=correct.horse.battery.staple".into(),
+            format!("api_key: {}", "abcdEFGH+ijkl/MNOPqrst=="),
+        ] {
+            assert!(
+                auto_detect_taint(&secret).has(TaintLabel::Secret),
+                "{secret}"
+            );
+        }
+        for text in [
+            "/docs/risk-assessment-and-management-plan",
+            "REDIS_URL=redis://localhost:6379/0",
+            "key: Anthropic, token: required",
+            "api_key=YOUR_API_KEY_GOES_HERE",
+            "token=$GITHUB_TOKEN_FROM_VAULT",
+            "token: your-access-token-goes-here",
+            "secret=xxxxxxxxxxxxxxxxxxxxxxxx",
+            "token = self.configured_token_value",
+            "key = load_signing_key_from_disk()",
+            "Key::from_seed_and_params",
+            "nf-timezone-api-getdynamictimezoneinformation",
+        ] {
+            assert!(!auto_detect_taint(text).has(TaintLabel::Secret), "{text}");
+        }
+        assert!(!auto_detect_taint("user@example.c|").has(TaintLabel::Pii));
     }
 
     #[test]

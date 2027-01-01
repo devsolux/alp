@@ -26,11 +26,13 @@ import sqlite3
 import xml.etree.ElementTree as ET
 from collections import defaultdict
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from alp.connectors import _apple, _local_access
+from alp.connectors._read_items import file_version, items_cursor, read_items
 from alp.connectors._stubs import BaseConnector, Document, SyncStatus, to_utc
 from alp.core.config import DEFAULT_CONFIG_DIR
 from alp.core.registry import ConnectorRegistry
@@ -82,6 +84,8 @@ _SUMMARY_METRICS = {
     "active_energy": "active_energy",
     "workouts": "workout",
 }
+# How late a sample may reach the HealthKit database and still be counted.
+_LATE_SAMPLES = timedelta(days=30)
 _SUMMARY_MAX_DAYS = 3660
 _SUMMARY_LIST_DAYS = 62
 
@@ -104,6 +108,7 @@ class AppleHealthConnector(BaseConnector):
     connector_id = "apple_health"
     display_name = "Apple Health"
     auth_type = "local"
+    cursor_expires = False
 
     def __init__(
         self,
@@ -155,13 +160,33 @@ class AppleHealthConnector(BaseConnector):
 
         Falls back to the export when the HealthKit database cannot be read,
         and raises when neither source can be.
+
+        A day is one document that holds the day's total, so *since* starts at
+        the beginning of its day: a later sync replaces that total with a
+        newer one, never with what was measured since.
+
+        *cursor* says what earlier syncs read. The HealthKit database is read
+        whole the first time, then from 30 days before *since*: the watch and
+        the phone deliver samples late, and only a day read again counts them.
+        An unchanged export is not parsed again; a new one is read whole,
+        because it holds days from before the last sync that no sync has seen.
         """
+        read = read_items(cursor)
+        self._last_cursor = items_cursor(read)
         self._status.state = "syncing"
+        self._status.error = None
         try:
             # Try HealthKit SQLite first
             if self._healthkit_db_path.exists():
+                database = self._healthkit_db_path.name
+                first = since
+                if cursor is not None:
+                    known = since is not None and database in read
+                    first = since - _LATE_SAMPLES if known else None
                 try:
-                    yield from self._sync_healthkit_db(since=since)
+                    yield from self._sync_healthkit_db(since=first)
+                    read[database] = True
+                    self._last_cursor = items_cursor(read)
                     self._status.state = "idle"
                     self._status.last_sync = datetime.now(UTC)
                     return
@@ -175,7 +200,13 @@ class AppleHealthConnector(BaseConnector):
 
             # Fall back to export XML
             if self._export_path.exists():
-                yield from self._sync_export_xml(since=since)
+                version = file_version(self._export_path.stat())
+                if read.get(self._export_path.name) != version:
+                    yield from self._sync_export_xml(
+                        since=since if cursor is None else None
+                    )
+                    read[self._export_path.name] = version
+                    self._last_cursor = items_cursor(read)
 
             self._status.state = "idle"
             self._status.last_sync = datetime.now(UTC)
@@ -185,7 +216,7 @@ class AppleHealthConnector(BaseConnector):
             raise
 
     def sync_status(self) -> SyncStatus:
-        return self._status
+        return replace(self._status, cursor=self._last_cursor)
 
     # ------------------------------------------------------------------
     # HealthKit SQLite DB
@@ -202,7 +233,10 @@ class AppleHealthConnector(BaseConnector):
             # heart rate, active energy.  The schema uses Apple's CF
             # absolute time (seconds since 2001-01-01).
             cf_epoch = datetime(2001, 1, 1, tzinfo=UTC)
-            since_cf = (to_utc(since) - cf_epoch).total_seconds() if since else 0
+            since_cf = 0.0
+            if since:
+                first_day = _day_timestamp(_day_key(since.astimezone()))
+                since_cf = (first_day - cf_epoch).total_seconds()
 
             # Steps
             steps_by_day: dict[str, float] = defaultdict(float)
@@ -211,7 +245,7 @@ class AppleHealthConnector(BaseConnector):
                 SELECT s.start_date, qs.quantity
                 FROM samples s
                 JOIN quantity_samples qs ON s.data_id = qs.data_id
-                WHERE s.data_type = 7 AND s.start_date > ?
+                WHERE s.data_type = 7 AND s.start_date >= ?
                 """,
                 (since_cf,),
             ).fetchall()
@@ -261,11 +295,11 @@ class AppleHealthConnector(BaseConnector):
                     elem.clear()
                     continue
 
-                if since and to_utc(start_dt) < to_utc(since):
+                # The day as the export writes it, in the record's own zone.
+                day = _day_key(start_dt)
+                if since and day < _day_key(since.astimezone(start_dt.tzinfo)):
                     elem.clear()
                     continue
-
-                day = _day_key(start_dt)
 
                 if rec_type == _STEP_COUNT:
                     val = float(elem.get("value", 0))

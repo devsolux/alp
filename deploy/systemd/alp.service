@@ -11,7 +11,7 @@ Restart=on-failure
 RestartSec=5
 Environment=HOME=/opt/alp
 # Binding 0.0.0.0 requires authentication. This file MUST exist and contain:
-#   ALP_API_KEY=<key>      (generate one: `alp auth generate-key`)
+#   ALP_API_KEY=<key>      (print a new one: `alp auth create-key --print-only`)
 # It is not prefixed with "-", so the unit fails to start if the file is
 # missing — preventing an accidentally unauthenticated public server.
 # Keep secrets here (mode 0600, owned by root) rather than inline Environment=

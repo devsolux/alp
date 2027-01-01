@@ -738,16 +738,13 @@ class TestOperatorsConfig:
         from alp.core.config import OperatorsConfig
 
         cfg = OperatorsConfig()
-        assert cfg.enabled is False
         assert "operators" in cfg.manifests_dir
-        assert cfg.auto_activate == ""
 
     def test_config_in_alp_config(self):
         from alp.core.config import ALPConfig
 
         cfg = ALPConfig()
         assert hasattr(cfg, "operators")
-        assert cfg.operators.enabled is False
 
 
 # ---------------------------------------------------------------------------

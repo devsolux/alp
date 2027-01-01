@@ -64,7 +64,7 @@ def test_bootstrap_command_uses_cloud_key_when_present(
     # When --prefer-cloud-when-available is set and a key was found,
     # we override engine to cloud.
     assert data["engine"]["default"] == "cloud"
-    assert data["intelligence"]["provider"] == "anthropic"
+    assert data["intelligence"]["default_model"].startswith("claude-")
 
 
 def test_bootstrap_command_is_hidden_from_help(

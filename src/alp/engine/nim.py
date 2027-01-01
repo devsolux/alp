@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import logging
 import os
 from collections.abc import AsyncIterator, Sequence
@@ -22,6 +21,7 @@ from alp.engine._base import (
     messages_to_dicts,
     normalize_finish_reason,
 )
+from alp.engine._http_async import STREAM_TRANSPORT_ERRORS, openai_stream_chunks
 from alp.engine._stubs import ModelListUnavailable, StreamChunk
 
 logger = logging.getLogger(__name__)
@@ -177,8 +177,7 @@ class NIMEngine(InferenceEngine):
                 timeout=self._timeout,
                 headers=self._get_headers(),
             ) as client:
-                answered = False
-                while not answered:
+                while True:
                     async with client.stream("POST", url, json=payload) as resp:
                         if resp.status_code in (400, 422):
                             await resp.aread()
@@ -191,25 +190,14 @@ class NIMEngine(InferenceEngine):
                                 del payload["stream_options"]
                                 continue
                         resp.raise_for_status()
-                        async for line in resp.aiter_lines():
-                            if not line.startswith("data:"):
-                                continue
-                            answered = True
-                            data_str = line[len("data:") :].strip()
-                            if data_str == "[DONE]":
-                                break
-                            try:
-                                chunk = json.loads(data_str)
-                            except json.JSONDecodeError:
-                                continue
-                            yield chunk
-                        if not answered:
-                            raise EngineConnectionError(
-                                f"NIM engine at {self._host} did not answer with an "
-                                "event stream. Make sure the address belongs to the "
-                                "model server."
-                            )
-        except (httpx.ConnectError, httpx.TimeoutException) as exc:
+                        source = f"NIM engine at {self._host}"
+                        async with aclosing(
+                            openai_stream_chunks(resp, source, self._api_key or "")
+                        ) as chunks:
+                            async for chunk in chunks:
+                                yield chunk
+                        return
+        except STREAM_TRANSPORT_ERRORS as exc:
             raise EngineConnectionError(
                 f"NIM engine not reachable at {self._host}"
             ) from exc

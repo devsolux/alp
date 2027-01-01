@@ -254,6 +254,44 @@ class TestInbound:
         # Nobody answered it, so it stays unread in the owner's mailbox.
         ch._service.users.return_value.messages.return_value.modify.assert_not_called()
 
+    def _received(self, payload: dict) -> list[str]:
+        ch = GmailChannel()
+        headers = [{"name": "From", "value": "friend@example.com"}]
+        message = {"threadId": "t", "payload": {"headers": headers, **payload}}
+        ch._service = self._service({"m1": message})
+        contents: list[str] = []
+        ch.on_message(lambda cm: contents.append(cm.content))
+        self._poll_once(ch)
+        return contents
+
+    @staticmethod
+    def _part(mime_type: str, text: str, **extra) -> dict:
+        data = base64.urlsafe_b64encode(text.encode()).decode()
+        return {"mimeType": mime_type, "body": {"data": data}, **extra}
+
+    def test_the_text_of_a_mail_with_an_attachment_is_read(self):
+        """Regression: only the top level was read, so the text was empty."""
+        alternative = {
+            "mimeType": "multipart/alternative",
+            "parts": [
+                self._part("text/plain", "See the report"),
+                self._part("text/html", "<p>See the report</p>"),
+            ],
+        }
+        report = self._part("text/plain", "1;2;3", filename="report.csv")
+        for parts in ([alternative, report], [report, alternative]):
+            payload = {"mimeType": "multipart/mixed", "parts": parts}
+            assert self._received(payload) == ["See the report"]
+
+    def test_html_only_mail_is_read_as_text(self):
+        part = self._part("text/html", "<p>Can you call <b>Ada</b>?</p>")
+        assert self._received(part) == ["Can you call Ada?"]
+
+    def test_mail_without_text_is_not_answered(self):
+        photo = {"mimeType": "image/png", "filename": "a.png", "body": {"size": 9}}
+        payload = {"mimeType": "multipart/mixed", "parts": [photo]}
+        assert self._received(payload) == []
+
     def test_only_an_answered_message_is_marked_as_read(self):
         """Regression: every unread message in the mailbox was marked as read."""
         ch = GmailChannel()

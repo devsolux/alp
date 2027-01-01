@@ -43,11 +43,12 @@ class MemoryHandle:
         self,
         path: str,
         *,
-        chunk_size: int = 512,
-        chunk_overlap: int = 64,
+        chunk_size: int | None = None,
+        chunk_overlap: int | None = None,
     ) -> dict[str, Any]:
         """Index a file or directory into memory.
 
+        The chunk sizes default to the ones in ``[tools.storage]``.
         Indexing a file again replaces what it had stored before, where the
         backend can do that (``replace_source``).
         """
@@ -55,7 +56,13 @@ class MemoryHandle:
         from alp.tools.storage.ingest import ingest_path
 
         backend = self._get_backend()
-        cfg = ChunkConfig(chunk_size=chunk_size, chunk_overlap=chunk_overlap)
+        storage = self._config.tools.storage
+        cfg = ChunkConfig(
+            chunk_size=storage.chunk_size if chunk_size is None else chunk_size,
+            chunk_overlap=(
+                storage.chunk_overlap if chunk_overlap is None else chunk_overlap
+            ),
+        )
         chunks = ingest_path(Path(path), config=cfg)
 
         by_source: dict[str, list[tuple[str, dict[str, Any] | None]]] = {}

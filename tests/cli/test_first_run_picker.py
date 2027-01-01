@@ -9,14 +9,13 @@ import pytest
 from alp.cli._first_run import check_and_route
 from alp.cli.chat_cmd import chat as chat_cmd
 from alp.cli.init_cmd import init as init_cmd
-from alp.core import config as _cfg
 
 
 @pytest.fixture()
 def config_path(tmp_path, monkeypatch: pytest.MonkeyPatch):
     path = tmp_path / "config.toml"
     path.write_text("[engine]\ndefault = 'ollama'\n", encoding="utf-8")
-    monkeypatch.setattr(_cfg, "DEFAULT_CONFIG_PATH", path)
+    monkeypatch.setenv("ALP_CONFIG", str(path))
     return path
 
 
@@ -45,7 +44,7 @@ def test_check_and_route_runs_init_without_config(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     missing = tmp_path / "no-config.toml"
-    monkeypatch.setattr(_cfg, "DEFAULT_CONFIG_PATH", missing)
+    monkeypatch.setenv("ALP_CONFIG", str(missing))
     ctx = MagicMock()
     ctx.invoked_subcommand = None
     check_and_route(ctx)

@@ -965,3 +965,176 @@ def test_connect_news_rss_keeps_its_feed_list_as_the_opt_in(no_local_opt_in) -> 
     assert result.exit_code == 0, result.output
     assert "news_rss status:" in result.output
     assert "news_rss connected." not in result.output
+
+
+# ---------------------------------------------------------------------------
+# --sync and the sync status in --list
+# ---------------------------------------------------------------------------
+
+
+def _syncing(connector_id: str, **attrs):
+    """A connected source that yields one note, or raises ``error``."""
+    from alp.connectors._stubs import BaseConnector, Document, SyncStatus
+
+    class Connector(BaseConnector):
+        error: Exception | None = None
+        problem: str | None = None
+        connected = True
+
+        def is_connected(self) -> bool:
+            return self.connected
+
+        def disconnect(self) -> None:
+            pass
+
+        def sync(self, *, since=None, cursor=None):
+            if self.error is not None:
+                raise self.error
+            yield Document(
+                doc_id=f"{connector_id}:1",
+                source=connector_id,
+                doc_type="note",
+                content=f"text of {connector_id}",
+            )
+
+        def sync_status(self) -> SyncStatus:
+            return SyncStatus(error=self.problem)
+
+    Connector.connector_id = connector_id
+    Connector.display_name = connector_id
+    Connector.auth_type = "token"
+    for name, value in attrs.items():
+        setattr(Connector, name, value)
+    return Connector
+
+
+@pytest.fixture
+def sources(monkeypatch):
+    """Replace the registry with the given sources; forget what they index."""
+    from alp.core.registry import ConnectorRegistry
+
+    # Syncing must not look for an embedding model on this computer.
+    monkeypatch.setattr("alp.tools.storage.embeddings.available_embedder", lambda: None)
+    used: list[str] = []
+
+    def register(**connectors: type) -> None:
+        used.extend(connectors)
+        for method, value in {
+            "contains": lambda key: key in connectors,
+            "get": lambda key: connectors[key],
+            "keys": lambda: tuple(connectors),
+            "items": lambda: tuple(connectors.items()),
+        }.items():
+            monkeypatch.setattr(ConnectorRegistry, method, value)
+
+    yield register
+    for name in used:
+        _forget(name, name)
+
+
+def test_connect_sync_runs_every_connected_source(sources) -> None:
+    """Regression: --sync printed "Sync not yet implemented in CLI" and exited 0."""
+    sources(
+        cli_notes=_syncing("cli_notes"),
+        cli_mail=_syncing("cli_mail"),
+        cli_off=_syncing("cli_off", connected=False),
+        cli_docs=_syncing("cli_docs", syncs=False),
+    )
+
+    first = CliRunner().invoke(cli, ["connect", "--sync"])
+    again = CliRunner().invoke(cli, ["connect", "--sync"])
+
+    assert first.exit_code == 0, first.output
+    assert "cli_notes: 1 new or changed chunk indexed" in first.output
+    assert "cli_mail: 1 new or changed chunk indexed" in first.output
+    assert "cli_off" not in first.output and "cli_docs" not in first.output
+    assert _chunk_count("cli_notes") == _chunk_count("cli_mail") == 1
+    assert "cli_notes: 0 new or changed chunks indexed" in again.output
+
+
+@pytest.mark.parametrize("args", [["cli_notes", "--sync"], ["--sync", "cli_notes"]])
+def test_connect_sync_one_source(sources, args: list[str]) -> None:
+    sources(cli_notes=_syncing("cli_notes"), cli_mail=_syncing("cli_mail"))
+
+    result = CliRunner().invoke(cli, ["connect", *args])
+
+    assert result.exit_code == 0, result.output
+    assert _chunk_count("cli_notes") == 1
+    assert _chunk_count("cli_mail") == 0
+
+
+def test_connect_sync_reports_a_failure_and_syncs_the_rest(sources) -> None:
+    sources(
+        cli_bad=_syncing("cli_bad", error=RuntimeError("401 for url https://x")),
+        cli_notes=_syncing("cli_notes"),
+        cli_feeds=_syncing("cli_feeds", problem="Could not fetch Tech: HTTP 404"),
+    )
+
+    result = CliRunner().invoke(cli, ["connect", "--sync"])
+
+    assert result.exit_code == 1
+    assert "cli_bad: Authentication failed" in result.output
+    assert "https://x" not in result.output
+    assert "Sync failed for cli_bad." in result.output
+    assert _chunk_count("cli_notes") == 1
+    # A source that reached only a part of its data is not a failed one.
+    assert "cli_feeds: Could not fetch Tech: HTTP 404" in result.output
+
+
+def test_connect_sync_with_nothing_connected(sources) -> None:
+    sources(cli_off=_syncing("cli_off", connected=False))
+
+    result = CliRunner().invoke(cli, ["connect", "--sync"])
+
+    assert result.exit_code == 0
+    assert "No connected source to sync" in result.output
+
+
+@pytest.mark.parametrize(
+    ("args", "code", "message"),
+    [
+        (["cli_off"], 1, "cli_off is not connected. Run `alp connect cli_off`"),
+        (["cli_docs"], 1, "cli_docs only gives agents tools"),
+        (["nope"], 1, "Unknown source: nope"),
+        (["cli_off", "--path", "/tmp"], 2, "--path does not apply to --sync"),
+    ],
+)
+def test_connect_sync_refuses_a_source_it_cannot_sync(
+    sources, args: list[str], code: int, message: str
+) -> None:
+    sources(
+        cli_off=_syncing("cli_off", connected=False),
+        cli_docs=_syncing("cli_docs", syncs=False),
+    )
+
+    result = CliRunner().invoke(cli, ["connect", "--sync", *args])
+
+    assert result.exit_code == code, result.output
+    assert message in result.output
+
+
+def test_connect_list_shows_when_each_source_last_synced(sources) -> None:
+    """Regression: the help promised a sync status the list did not show."""
+    import re
+
+    sources(
+        cli_bad=_syncing("cli_bad", error=RuntimeError("the disk is full")),
+        cli_notes=_syncing("cli_notes"),
+        cli_feeds=_syncing("cli_feeds", problem="Could not fetch Tech: HTTP 404"),
+        cli_docs=_syncing("cli_docs", syncs=False),
+    )
+    before = CliRunner().invoke(cli, ["connect", "--list"])
+    CliRunner().invoke(cli, ["connect", "--sync"])
+    after = CliRunner().invoke(cli, ["connect", "--list"])
+
+    def row(output: str, source: str) -> str:
+        return next(line for line in output.splitlines() if f" {source} " in line)
+
+    assert before.exit_code == 0 and after.exit_code == 0, after.output
+    assert "never" in row(before.output, "cli_notes")
+    assert re.search(r"\d{4}-\d\d-\d\d \d\d:\d\d", row(after.output, "cli_notes"))
+    assert "never" in row(after.output, "cli_bad")
+    assert "Last sync of cli_bad: the disk is full" in after.output
+    assert "never" not in row(after.output, "cli_feeds")
+    assert "Last sync of cli_feeds: Could not fetch Tech: HTTP 404" in after.output
+    assert "never" not in row(after.output, "cli_docs")

@@ -133,27 +133,4 @@ class WasmRunner:
             return False
 
 
-def create_sandbox_runner(config: Any = None) -> Any:
-    """Factory: select Docker or WASM runner based on config/availability."""
-    if config and getattr(config, "runtime", "") == "wasm":
-        runner = WasmRunner(
-            fuel_limit=getattr(config, "wasm_fuel_limit", 1_000_000),
-            memory_limit_mb=getattr(config, "wasm_memory_limit_mb", 256),
-            timeout=getattr(config, "timeout", 30),
-        )
-        if runner.available():
-            return runner
-
-    # Fall back to Docker ContainerRunner
-    try:
-        from alp.sandbox.runner import ContainerRunner
-
-        return ContainerRunner(
-            image=getattr(config, "image", "alp-sandbox:latest"),
-            timeout=getattr(config, "timeout", 300),
-        )
-    except ImportError:
-        return None
-
-
-__all__ = ["WasmResult", "WasmRunner", "create_sandbox_runner"]
+__all__ = ["WasmResult", "WasmRunner"]

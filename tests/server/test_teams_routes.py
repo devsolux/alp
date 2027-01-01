@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from types import SimpleNamespace
 from typing import Any
@@ -412,6 +413,59 @@ def test_an_operator_streams_a_run_and_decides(api) -> None:
     assert done["run"]["status"] == "completed"
     assert len(instagram.written("instagram_draft_post")) == 1
     assert instagram.written("instagram_publish_post") == []
+
+
+def test_a_client_that_leaves_before_the_first_event_frees_its_slot(
+    api, monkeypatch
+) -> None:
+    """Regression: the run was admitted but never started, so it kept its slot,
+    and after two of them every later run was refused as busy."""
+    team = _create(api)
+    api.world.script(lead=[say("Ok")] * 4)
+    path = f"/v1/teams/{team['id']}/runs"
+    execute = api.world.runner.execute
+
+    def execute_when_cancelled(ticket):
+        assert ticket.state.root.wait_cancelled(10)
+        return execute(ticket)
+
+    async def start_and_leave() -> None:
+        body = json.dumps({"task": "Go", "stream": True}).encode()
+        incoming = [{"type": "http.request", "body": body}]
+
+        async def receive() -> dict[str, Any]:
+            return incoming.pop() if incoming else {"type": "http.disconnect"}
+
+        async def send(message: dict[str, Any]) -> None:
+            await asyncio.sleep(0)
+
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0", "spec_version": "2.3"},  # as uvicorn
+            "http_version": "1.1",
+            "method": "POST",
+            "scheme": "http",
+            "path": path,
+            "raw_path": path.encode(),
+            "query_string": b"",
+            "root_path": "",
+            "headers": [(b"content-type", b"application/json")],
+            "client": ("127.0.0.1", 1),
+            "server": ("127.0.0.1", 2),
+        }
+        await api.app(scope, receive, send)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(api.world.runner, "execute", execute_when_cancelled)
+        for _ in range(3):
+            asyncio.run(start_and_leave())
+
+    runs = api.client.get(path).json()["runs"]
+    assert [(run["status"], run["active"]) for run in runs] == [
+        ("cancelled", False)
+    ] * 3
+    assert api.client.post(path, json={"task": "Go"}).status_code == 202
+    _wait_for_workers(api.app)
 
 
 def test_runs_of_a_paused_team_are_refused(api) -> None:

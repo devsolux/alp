@@ -24,6 +24,10 @@ class FatalError(AgentTickError):
     retryable = False
 
 
+class RunNotRepeatedError(FatalError):
+    """A run failed after a tool had already changed or sent something."""
+
+
 class EscalateError(AgentTickError):
     """Agent is uncertain and needs human input."""
 

@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
+import contextvars
+import sqlite3
+import threading
 import time
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
+from unittest.mock import MagicMock
 
 from alp.agents._stubs import AgentContext, AgentResult, BaseAgent
 from alp.core.events import EventBus, EventType
-from alp.core.types import StepType
+from alp.core.types import StepType, Trace
 from alp.traces.collector import TraceCollector
 from alp.traces.store import TraceStore
 
@@ -437,3 +443,109 @@ class TestRichTraceCollector:
         assert trace.query == "What is 2+2?"
         assert len(trace.messages) == 4
         store.close()
+
+
+class TestSharedBus:
+    """One bus serves every run, so a collector picks the events of its own."""
+
+    @staticmethod
+    def _agent(bus: EventBus, work: Callable[[], None]) -> BaseAgent:
+        class _Agent(_FakeAgent):
+            def run(self, input, context=None, **kwargs):
+                work()
+                return AgentResult(content=f"answer to {input}", turns=1)
+
+        return _Agent(bus=bus)
+
+    @staticmethod
+    def _infer(bus: EventBus, text: str, tokens: int) -> None:
+        bus.publish(EventType.INFERENCE_START, {"model": text, "engine": "e"})
+        bus.publish(
+            EventType.INFERENCE_END,
+            {"content": text, "usage": {"total_tokens": tokens}},
+        )
+
+    def test_two_people_at_once_get_separate_traces(self) -> None:
+        bus = EventBus()
+        both = threading.Barrier(2, timeout=10)
+
+        def chat(name: str, tokens: int) -> Trace:
+            def work() -> None:
+                both.wait()
+                self._infer(bus, name, tokens)
+                both.wait()
+
+            collector = TraceCollector(self._agent(bus, work), bus=bus)
+            collector.run(name)
+            return collector.last_trace
+
+        with ThreadPoolExecutor(2) as pool:
+            first = pool.submit(chat, "ann", 10)
+            second = pool.submit(chat, "ben", 200)
+            traces = {"ann": first.result(20), "ben": second.result(20)}
+
+        for name, tokens in (("ann", 10), ("ben", 200)):
+            steps = [
+                step
+                for step in traces[name].steps
+                if step.step_type == StepType.GENERATE
+            ]
+            assert [step.output["content"] for step in steps] == [name]
+            assert traces[name].total_tokens == tokens
+            assert traces[name].model == name
+
+    def test_the_runs_it_starts_count(self) -> None:
+        from alp.core.run_context import current_run, use_run
+
+        bus = EventBus()
+
+        def work() -> None:
+            with use_run(current_run().child()):
+                self._infer(bus, "teammate", 5)
+
+        collector = TraceCollector(self._agent(bus, work), bus=bus)
+        collector.run("go")
+
+        assert collector.last_trace.total_tokens == 5
+
+    def test_parallel_calls_keep_their_own_arguments(self) -> None:
+        bus = EventBus()
+        started = threading.Barrier(2, timeout=10)
+        slow_may_end = threading.Event()
+
+        def call(name: str) -> None:
+            data = {"tool": name, "arguments": {"for": name}}
+            bus.publish(EventType.TOOL_CALL_START, data)
+            started.wait()
+            if name == "slow":
+                assert slow_may_end.wait(10)
+            bus.publish(
+                EventType.TOOL_CALL_END,
+                {"tool": name, "success": True, "result": name, "latency": 0.1},
+            )
+            slow_may_end.set()
+
+        def work() -> None:
+            with ThreadPoolExecutor(2) as pool:
+                for name in ("slow", "fast"):
+                    pool.submit(contextvars.copy_context().run, call, name)
+
+        collector = TraceCollector(self._agent(bus, work), bus=bus)
+        collector.run("go")
+
+        steps = [s for s in collector.last_trace.steps if s.step_type == "tool_call"]
+        assert [(s.input["tool"], s.input["arguments"]) for s in steps] == [
+            ("fast", {"for": "fast"}),
+            ("slow", {"for": "slow"}),
+        ]
+
+    def test_a_trace_that_cannot_be_saved_does_not_cost_the_answer(
+        self, caplog
+    ) -> None:
+        bus = EventBus()
+        store = MagicMock()
+        store.save.side_effect = sqlite3.OperationalError("database is locked")
+        collector = TraceCollector(_FakeAgent(bus=bus), store=store, bus=bus)
+
+        assert collector.run("question").content == "test response"
+        assert "Could not save the trace" in caplog.text

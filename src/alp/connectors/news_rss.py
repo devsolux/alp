@@ -21,7 +21,7 @@ import socket
 # nosemgrep: use-defused-xml
 import xml.etree.ElementTree as ET
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from pathlib import Path
@@ -30,6 +30,7 @@ from urllib.parse import urljoin, urlparse
 
 import httpx
 
+from alp.connectors._read_items import items_cursor, read_items
 from alp.connectors._stubs import BaseConnector, Document, SyncStatus, to_utc
 from alp.connectors.agent_tools import (
     ConnectorTool,
@@ -334,6 +335,11 @@ def _doc_id(feed_url: str, item: dict[str, str]) -> str:
     return f"news_rss:{digest[:32]}"
 
 
+def _item_version(item: dict[str, str]) -> str:
+    """A hash of everything the feed says about *item*; an edit changes it."""
+    return hashlib.sha256(json.dumps(item, sort_keys=True).encode()).hexdigest()[:16]
+
+
 def _parse_pub_date(date_str: str) -> datetime | None:
     """Best-effort parse of an RSS pubDate or Atom updated timestamp.
 
@@ -376,6 +382,7 @@ class NewsRSSConnector(BaseConnector):
     connector_id = "news_rss"
     display_name = "News / RSS"
     auth_type = "local"
+    cursor_expires = False
     public_source = True
 
     def __init__(self, *, config_path: str = _DEFAULT_CONFIG_PATH) -> None:
@@ -422,10 +429,17 @@ class NewsRSSConnector(BaseConnector):
     ) -> Iterator[Document]:
         """Yield Documents for recent items across all configured feeds.
 
+        *cursor* lists the items the last sync read. Every other item in a feed
+        is read, however old its date is: a feed that was down then, or that
+        publishes late, still holds items no sync has read. Without a cursor
+        (the digest), *since* skips items dated before it.
+
         A feed that fails is skipped and named in ``sync_status().error``;
         when every feed fails the sync raises instead of reporting success.
         """
         feeds = self._load_config()
+        read = read_items(cursor)
+        in_feeds: dict[str, str] = {}
         since_utc = to_utc(since) if since is not None else None
         self._status.error = None
         failures: list[str] = []
@@ -447,15 +461,21 @@ class NewsRSSConnector(BaseConnector):
 
             for item in items:
                 pub_dt = _parse_pub_date(item["pubDate"])
+                doc_id = _doc_id(feed_url, item)
+                version = _item_version(item)
 
+                if cursor is not None:
+                    if read.get(doc_id) == version:
+                        in_feeds[doc_id] = version
+                        continue
                 # Filter by since if the date is parseable
-                if since_utc and pub_dt and pub_dt < since_utc:
+                elif since_utc and pub_dt and pub_dt < since_utc:
                     continue
 
                 title = item["title"] or "Untitled"
 
                 yield Document(
-                    doc_id=_doc_id(feed_url, item),
+                    doc_id=doc_id,
                     source="news_rss",
                     doc_type="article",
                     content=item["description"],
@@ -464,17 +484,19 @@ class NewsRSSConnector(BaseConnector):
                     url=item["link"] or None,
                     metadata={"feed_name": feed_name},
                 )
+                in_feeds[doc_id] = version
 
         if failures:
             message = "Could not fetch " + "; ".join(failures)
             if len(failures) == attempted:
                 raise RuntimeError(message)
             self._status.error = message
+        self._last_cursor = items_cursor(in_feeds)
         self._status.state = "idle"
         self._status.last_sync = datetime.now(UTC)
 
     def sync_status(self) -> SyncStatus:
-        return self._status
+        return replace(self._status, cursor=self._last_cursor)
 
     # ------------------------------------------------------------------
     # Agent tools (read only)

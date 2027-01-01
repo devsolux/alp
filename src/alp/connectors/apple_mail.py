@@ -11,8 +11,10 @@ schema is private. This connector asks Mail.app instead, through
 ``inbox``/``sent mailbox``/``drafts mailbox``, and ``outgoing message``, which
 responds to ``save`` (store as a draft).
 
-The sync indexes the Inbox and Sent mailboxes of every account: the last
-``days_back`` days on a first sync, then what arrived since the last one.
+The sync indexes the Inbox and Sent mailboxes of every account, the last
+``days_back`` days. ``date received`` is when the mail server got a message, not
+when Mail downloaded it, so a later sync lists those days again and reads the
+messages no sync has read.
 
 Agent tools search, read, flag and mark messages and save drafts. No tool
 sends mail: no script here calls ``send``.
@@ -26,6 +28,7 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from email.utils import getaddresses, parseaddr
 from pathlib import Path
@@ -33,6 +36,7 @@ from typing import Any
 from urllib.parse import quote
 
 from alp.connectors import _apple, _local_access
+from alp.connectors._read_items import items_cursor, read_items
 from alp.connectors._stubs import BaseConnector, Document, SyncStatus, to_utc
 from alp.core.registry import ConnectorRegistry
 
@@ -43,6 +47,8 @@ _DEFAULT_DAYS_BACK = 90
 _WINDOW = timedelta(days=7)
 _MIN_WINDOW = timedelta(hours=1)
 _WINDOW_LIMIT = 400
+# Ids of read messages passed to one script: an argument list holds 1 MB.
+_KNOWN_LIMIT = 50_000
 _BODY_MAX_CHARS = 100_000
 _READ_MAX_CHARS = 50_000
 _MAX_RECIPIENTS = 50
@@ -130,10 +136,20 @@ function run(argv) {
   var p = JSON.parse(argv[0]);
   var M = Application("Mail");
   var box = p.box === "sent" ? M.sentMailbox() : M.inbox();
-  var msgs = box.messages.whose({_and: [
+  var spec = box.messages.whose({_and: [
     {dateReceived: {_greaterThan: new Date(p.start_ms)}},
     {dateReceived: {_lessThanEquals: new Date(p.end_ms)}}
-  ]})();
+  ]});
+  var msgs = spec();
+  if (msgs.length && p.known.length) {
+    var known = {};
+    p.known.forEach(function (id) { known[id] = true; });
+    var ids = spec.id();
+    // Unless mail arrived between the two reads, both are in the same order.
+    if (ids.length === msgs.length) {
+      msgs = msgs.filter(function (m, i) { return !known[ids[i]]; });
+    }
+  }
   if (msgs.length > p.limit) {
     return JSON.stringify({truncated: true, count: msgs.length, messages: []});
   }
@@ -333,6 +349,7 @@ class AppleMailConnector(BaseConnector):
     connector_id = "apple_mail"
     display_name = "Apple Mail"
     auth_type = "local"
+    cursor_expires = False
 
     def __init__(
         self,
@@ -382,21 +399,31 @@ class AppleMailConnector(BaseConnector):
         return problem
 
     def _window(
-        self, box: str, start: datetime, end: datetime
+        self, box: str, start: datetime, end: datetime, read: dict[str, int]
     ) -> Iterator[dict[str, Any]]:
-        """Yield the messages of *box* received in ``(start, end]``."""
-        payload = {
-            "box": box,
-            "start_ms": int(start.timestamp() * 1000),
-            "end_ms": int(end.timestamp() * 1000),
-            "limit": _WINDOW_LIMIT if end - start > _MIN_WINDOW else 1_000_000,
-            "max_chars": _BODY_MAX_CHARS,
-        }
-        result = _mail_api("window", payload, timeout=_apple.SYNC_TIMEOUT) or {}
+        """Yield the messages of *box* received in ``(start, end]``.
+
+        Messages in *read* (Mail's id to the second it was received) are not
+        opened again.
+        """
+        first, last = int(start.timestamp()), end.timestamp()
+        known = [key for key, received in read.items() if first <= received <= last]
+        splits = end - start > _MIN_WINDOW
+        result: dict[str, Any] = {"truncated": True}
+        if len(known) <= _KNOWN_LIMIT or not splits:
+            payload = {
+                "box": box,
+                "start_ms": int(start.timestamp() * 1000),
+                "end_ms": int(end.timestamp() * 1000),
+                "known": known,
+                "limit": _WINDOW_LIMIT if splits else 1_000_000,
+                "max_chars": _BODY_MAX_CHARS,
+            }
+            result = _mail_api("window", payload, timeout=_apple.SYNC_TIMEOUT) or {}
         if result.get("truncated"):
             middle = start + (end - start) / 2
-            yield from self._window(box, start, middle)
-            yield from self._window(box, middle, end)
+            yield from self._window(box, start, middle, read)
+            yield from self._window(box, middle, end, read)
             return
         if result.get("skipped"):
             logger.info(
@@ -465,36 +492,51 @@ class AppleMailConnector(BaseConnector):
         self,
         *,
         since: datetime | None = None,
-        cursor: str | None = None,  # noqa: ARG002 - windows restart from since
+        cursor: str | None = None,
     ) -> Iterator[Document]:
-        """Yield Inbox and Sent messages received after *since*.
+        """Yield the Inbox and Sent messages of the last ``days_back`` days.
 
-        A first sync (no *since*) covers the last ``days_back`` days. Raises
-        :class:`~alp.connectors._apple.AppleError` when Mail cannot be
+        *cursor* lists the messages earlier syncs read. Every other one is
+        read, also when the server got it before the last sync: Mail may have
+        downloaded it later, or the user moved it to the Inbox. A gap since
+        the last sync that is longer than ``days_back`` is covered too.
+        Without a cursor, *since* limits the sync to mail received after it.
+
+        Raises :class:`~alp.connectors._apple.AppleError` when Mail cannot be
         scripted.
         """
         self._status = SyncStatus(state="syncing")
         now = datetime.now(UTC)
-        start = (
-            to_utc(since)
-            if since is not None
-            else now - timedelta(days=self._days_back)
-        )
+        start = now - timedelta(days=self._days_back)
+        if since is not None:
+            start = to_utc(since) if cursor is None else min(start, to_utc(since))
+        first = int(start.timestamp())
+        read: dict[str, int] = {
+            key: received
+            for key, received in read_items(cursor).items()
+            if received >= first
+        }
+        # The first sync reads bodies in short windows. Later ones ask once
+        # for the few new messages: Mail looks at the whole box for each query.
+        step = now - start if read else _WINDOW
         seen: set[str] = set()
         synced = 0
         try:
             for box in ("inbox", "sent"):
                 window_start = start
                 while window_start < now:
-                    window_end = min(window_start + _WINDOW, now)
-                    for row in self._window(box, window_start, window_end):
+                    window_end = min(window_start + step, now)
+                    for row in self._window(box, window_start, window_end, read):
                         document = self._document(row)
-                        if document is None or document.doc_id in seen:
-                            continue
-                        seen.add(document.doc_id)
-                        synced += 1
-                        self._status.items_synced = synced
-                        yield document
+                        if document is not None and document.doc_id not in seen:
+                            seen.add(document.doc_id)
+                            synced += 1
+                            self._status.items_synced = synced
+                            yield document
+                        received = _apple.parse_js_date(row.get("date_received"))
+                        if received is not None and row.get("id") is not None:
+                            read[str(row["id"])] = int(received.timestamp())
+                    self._last_cursor = items_cursor(read)
                     window_start = window_end
         except Exception as exc:
             self._status.state = "error"
@@ -506,7 +548,7 @@ class AppleMailConnector(BaseConnector):
         self._status.last_sync = datetime.now(UTC)
 
     def sync_status(self) -> SyncStatus:
-        return self._status
+        return replace(self._status, cursor=self._last_cursor)
 
     # ------------------------------------------------------------------
     # Agent tools

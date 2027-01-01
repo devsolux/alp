@@ -14,10 +14,15 @@ Create the user and installation directory:
 
 ```bash
 sudo useradd --system --create-home --home-dir /opt/alp alp
-sudo -u alp python3 -m venv /opt/alp/.venv
 sudo -u alp git clone https://github.com/devsolux/alp.git /opt/alp/alp
-cd /opt/alp/alp && sudo -u alp uv sync --extra server
+cd /opt/alp/alp
+sudo -H -u alp env UV_PROJECT_ENVIRONMENT=/opt/alp/.venv uv sync --extra server
+sudo -H -u alp env UV_PROJECT_ENVIRONMENT=/opt/alp/.venv \
+    uv run maturin develop -m rust/crates/alp-python/Cargo.toml
 ```
+
+`UV_PROJECT_ENVIRONMENT` puts the virtual environment where the unit file looks for it. The last
+command builds the Rust extension and needs the Rust toolchain.
 
 ## Installing the Service
 
@@ -27,7 +32,7 @@ declares `EnvironmentFile=/etc/alp/env` (no `-` prefix), so it will
 
 ```bash
 sudo mkdir -p /etc/alp
-echo "ALP_API_KEY=$(alp auth generate-key)" | sudo tee /etc/alp/env
+echo "ALP_API_KEY=$(/opt/alp/.venv/bin/alp auth create-key --print-only)" | sudo tee /etc/alp/env
 sudo chmod 600 /etc/alp/env
 ```
 

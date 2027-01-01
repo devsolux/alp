@@ -1,26 +1,10 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-const shellOpen = vi.hoisted(() => vi.fn());
-const toastError = vi.hoisted(() => vi.fn());
-
-vi.mock('@tauri-apps/plugin-shell', () => ({ open: shellOpen }));
-vi.mock('sonner', () => ({ toast: { error: toastError } }));
-
-import { AboutHero, CHANGELOG_URL, openAboutLink, REPOSITORY_URL } from './AboutHero';
+import { AboutHero, CHANGELOG_URL, REPOSITORY_URL } from './AboutHero';
 import packageJson from '../../package.json';
 
-function click(href: string) {
-  const preventDefault = vi.fn();
-  openAboutLink({ preventDefault, currentTarget: { href } as HTMLAnchorElement });
-  return preventDefault;
-}
-
-afterEach(() => {
-  vi.unstubAllGlobals();
-  shellOpen.mockReset();
-  toastError.mockReset();
-});
+afterEach(() => vi.unstubAllGlobals());
 
 describe('AboutHero', () => {
   it('shows the name, the release version and a short description', () => {
@@ -72,40 +56,9 @@ describe('AboutHero in the desktop app', () => {
     expect(html).toContain(`href="${REPOSITORY_URL}"`);
     expect(html).not.toContain(CHANGELOG_URL);
   });
-});
 
-describe('openAboutLink', () => {
-  it('leaves the click to the browser outside the desktop app', () => {
-    const preventDefault = click(REPOSITORY_URL);
-
-    expect(preventDefault).not.toHaveBeenCalled();
-    expect(shellOpen).not.toHaveBeenCalled();
-  });
-
-  it('opens the system browser in the desktop app', async () => {
+  it('leaves the shell plugin no link to open a second time', () => {
     vi.stubGlobal('window', { __TAURI_INTERNALS__: {} });
-
-    const preventDefault = click(CHANGELOG_URL);
-    await vi.waitFor(() => expect(shellOpen).toHaveBeenCalledWith(CHANGELOG_URL));
-    expect(preventDefault).toHaveBeenCalledOnce();
-    expect(toastError).not.toHaveBeenCalled();
-  });
-
-  it('says what to do when the system browser does not open', async () => {
-    vi.stubGlobal('window', { __TAURI_INTERNALS__: {} });
-    shellOpen.mockRejectedValueOnce('denied');
-
-    click(REPOSITORY_URL);
-    await vi.waitFor(() => expect(toastError).toHaveBeenCalledWith(
-      'Couldn’t open the link in your browser. Copy the address and open it yourself.',
-    ));
-  });
-
-  it('shows the shell’s own reason when it gives one', async () => {
-    vi.stubGlobal('window', { __TAURI_INTERNALS__: {} });
-    shellOpen.mockRejectedValueOnce(new Error('No browser is set up.'));
-
-    click(REPOSITORY_URL);
-    await vi.waitFor(() => expect(toastError).toHaveBeenCalledWith('No browser is set up.'));
+    expect(renderToStaticMarkup(<AboutHero version="1.0.0" />)).not.toContain('target="_blank"');
   });
 });

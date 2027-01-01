@@ -77,9 +77,10 @@ def is_git_metadata_path(path: str | os.PathLike[str]) -> bool:
 def write_path_error(path: Path, display: str, allowed_dirs: list[Path]) -> str | None:
     """Why a file tool must not write *path*, or ``None`` when it may.
 
-    The one write policy for ``file_write``, ``apply_patch`` and
-    ``image_generate``: no secrets or credentials, nothing inside ``.git``,
-    and only inside *allowed_dirs* when the list is not empty.
+    The one write policy for ``file_write``, ``apply_patch``,
+    ``browser_screenshot`` and ``image_generate``: no secrets or credentials,
+    nothing inside ``.git``, and only inside *allowed_dirs* when the list is
+    not empty.
     """
     from alp.security.file_policy import is_sensitive_file
 

@@ -314,7 +314,9 @@ class AgentScheduler:
             if now - last_activity <= timeout:
                 continue
 
-            # Agent is stalled
+            # Agent is stalled, unless its tick ended or went on since we read it
+            if not self._manager.release_stalled_tick(agent["id"], last_activity):
+                continue
             with self._lock:
                 self._in_flight.pop(agent["id"], None)
             max_retries = config.get("max_stall_retries", 5)
@@ -329,7 +331,6 @@ class AgentScheduler:
                     max_retries,
                 )
             else:
-                self._manager.end_tick(agent["id"])  # Release concurrency guard
                 self._manager.update_agent(
                     agent["id"],
                     stall_retries=current_retries + 1,

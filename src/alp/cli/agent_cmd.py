@@ -11,6 +11,7 @@ from rich.markup import escape
 from rich.table import Table
 
 from alp.channels._bindings import public_binding
+from alp.cli.hints import hint_traces_off
 from alp.core.formatting import format_tokens
 
 
@@ -391,8 +392,12 @@ def pause(agent_id: str) -> None:
     console = Console(stderr=True)
     try:
         mgr = _get_manager()
-        mgr.pause_agent(agent_id)
-        console.print(f"[yellow]Paused agent {agent_id}[/yellow]")
+        if mgr.pause_agent(agent_id)["pause_pending"]:
+            console.print(
+                f"[yellow]Agent {agent_id} pauses when its current run ends[/yellow]"
+            )
+        else:
+            console.print(f"[yellow]Paused agent {agent_id}[/yellow]")
     except Exception as exc:
         _service_failed(console, exc)
 
@@ -668,6 +673,8 @@ def search(agent_id: str, query: str, limit: int) -> None:
         results = store.search(query, agent=agent_id, limit=limit)
         if not results:
             console.print("[dim]No results.[/dim]")
+            if hint := hint_traces_off(config):
+                console.print(hint)
             return
         table = Table(title=f"Search: {query}")
         table.add_column("Trace", style="cyan", no_wrap=True)
@@ -875,12 +882,10 @@ def start_agent(agent_id):
             err=True,
         )
         raise SystemExit(1)
-    # A running agent is scheduled already, and its status guards the tick.
-    if agent_data["status"] != "running":
-        try:
-            manager.resume_agent(agent_id)
-        except Exception as exc:
-            _service_failed(Console(stderr=True), exc)
+    try:
+        manager.resume_agent(agent_id)
+    except Exception as exc:
+        _service_failed(Console(stderr=True), exc)
     click.echo(
         f'Agent "{agent_data["name"]}" is scheduled. It runs while `alp serve` or '
         "`alp agents daemon` is running. If that process started before the agent "
@@ -895,12 +900,13 @@ def stop_agent(agent_id):
     manager = _get_manager()
     agent_data = _require_agent(manager, agent_id)
     try:
-        manager.pause_agent(agent_id)
+        agent_data = manager.pause_agent(agent_id)
     except Exception as exc:
         _service_failed(Console(stderr=True), exc)
+    when = "pauses when its current run ends" if agent_data["pause_pending"] else ""
     click.echo(
-        f'Agent "{agent_data["name"]}" is paused. Its schedule stays off until: '
-        f"alp agents start {agent_id}"
+        f'Agent "{agent_data["name"]}" {when or "is paused"}. Its schedule stays off '
+        f"until: alp agents start {agent_id}"
     )
 
 
@@ -1074,6 +1080,8 @@ def trace(agent_id, run_number, limit):
 
     if not traces:
         click.echo(f'No traces for "{agent_data["name"]}"')
+        if hint := hint_traces_off(config):
+            click.echo(hint)
         return
 
     if run_number is not None and 1 <= run_number <= len(traces):

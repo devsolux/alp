@@ -26,14 +26,11 @@ def _low_noise_config():
     config.skills.enabled = False
     config.digest.enabled = False
     config.channel.enabled = False
-    config.learning.enabled = False
     config.learning.training_enabled = False
-    config.learning.auto_update = False
-    config.learning.spec_search.enabled = False
     config.tools.enabled = ""
     config.tools.mcp.enabled = False
     config.tools.storage.enabled = False
-    config.optimize.optimizer_provider = ""
+    config.optimize.optimizer_model = ""
     config.optimize.judge_model = ""
     config.server.host = "127.0.0.1"
     config.security.profile = "personal"
@@ -41,7 +38,6 @@ def _low_noise_config():
     config.traces.db_path = ""
     config.telemetry.db_path = ""
     config.security.audit_log_path = ""
-    config.security.vault_key_path = ""
     config.tools.storage.db_path = ""
     config.tools.storage.facts_path = ""
     config.sessions.db_path = ""
@@ -117,7 +113,7 @@ def test_scan_data_boundaries_strict_exits_nonzero_on_fail(
     tmp_path,
 ):
     config = _low_noise_config()
-    config.intelligence.provider = "openai"
+    config.engine.default = "cloud"
     config.agent.context_from_memory = True
     _patch_config(monkeypatch, tmp_path, config)
 
@@ -132,7 +128,7 @@ def test_scan_data_boundaries_fail_exits_zero_without_strict(
     tmp_path,
 ):
     config = _low_noise_config()
-    config.intelligence.provider = "openai"
+    config.engine.default = "cloud"
     config.agent.context_from_memory = True
     _patch_config(monkeypatch, tmp_path, config)
 

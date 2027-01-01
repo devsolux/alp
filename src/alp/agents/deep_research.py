@@ -236,6 +236,9 @@ class DeepResearchAgent(ToolUsingAgent):
         }
 
         for _turn in range(self._max_turns):
+            stopped = self._cancelled_result(all_tool_results, turns, total_usage)
+            if stopped is not None:
+                return stopped
             turns += 1
 
             if self._loop_guard:
@@ -257,6 +260,11 @@ class DeepResearchAgent(ToolUsingAgent):
                 # If content is empty but we have prior tool results,
                 # force one more generation without tools to synthesize
                 if not content.strip() and all_tool_results:
+                    stopped = self._cancelled_result(
+                        all_tool_results, turns, total_usage
+                    )
+                    if stopped is not None:
+                        return stopped
                     messages.append(Message(role=Role.ASSISTANT, content=content))
                     messages.append(
                         Message(
@@ -339,6 +347,10 @@ class DeepResearchAgent(ToolUsingAgent):
                         name=tc.name,
                     )
                 )
+
+        stopped = self._cancelled_result(all_tool_results, turns, total_usage)
+        if stopped is not None:
+            return stopped
 
         # Max turns exceeded — do one final generation WITHOUT tools to force synthesis
         messages.append(

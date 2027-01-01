@@ -3,8 +3,16 @@
 from __future__ import annotations
 
 import base64
+import contextlib
+import json
+import subprocess
+import sys
+import threading
+import time
+from types import SimpleNamespace
 from unittest.mock import MagicMock, PropertyMock, patch
 
+import psutil
 import pytest
 
 from alp.core.registry import ToolRegistry
@@ -820,6 +828,26 @@ class TestBrowserScreenshotTool:
         assert target.read_bytes() == b"existing"
         page.screenshot.assert_not_called()
 
+    @pytest.mark.parametrize(
+        "name", [".git/hooks/pre-commit", ".GIT/config", "link/hooks/pre-commit"]
+    )
+    def test_execute_screenshot_never_writes_into_git(self, tmp_path, name):
+        """Regression: only this writing tool still wrote into ``.git``."""
+        from alp.tools.browser import BrowserScreenshotTool
+
+        (tmp_path / ".git" / "hooks").mkdir(parents=True)
+        (tmp_path / "link").symlink_to(tmp_path / ".git")
+        page = _make_mock_page()
+
+        with patch("alp.tools.browser._session", _make_mock_session(page)):
+            tool = BrowserScreenshotTool(allowed_dirs=[str(tmp_path)])
+            result = tool.execute(path=name)
+
+        assert result.success is False
+        assert "inside a .git directory" in result.content
+        assert not (tmp_path / name).exists()
+        page.screenshot.assert_not_called()
+
     def test_execute_screenshot_error(self):
         from alp.tools.browser import BrowserScreenshotTool
 
@@ -1054,7 +1082,7 @@ class TestBrowserSession:
         session._browser = MagicMock()
         session._page = MagicMock()
 
-        session.close()
+        session._close()
 
         assert session._playwright is None
         assert session._browser is None
@@ -1096,6 +1124,348 @@ class TestBrowserSession:
         # _ensure_browser should not re-create if page exists
         session._ensure_browser()
         assert session._page is mock_page
+
+
+# ---------------------------------------------------------------------------
+# One browser thread
+# ---------------------------------------------------------------------------
+
+
+class _FakePlaywright:
+    """Playwright's sync API as far as the tools use it.
+
+    Every object raises when a thread other than the one that started
+    Playwright uses it. The browser is a real process with a child.
+    """
+
+    def __init__(self) -> None:
+        self.runs: list[_FakeBrowser] = []
+        self.launch_error: Exception | None = None
+        self.launch_waits_for: threading.Event | None = None
+        self.launching = threading.Event()
+        self.visited: list[str] = []
+        self.release = threading.Event()
+
+    # sync_playwright() and its .start()
+    def __call__(self):
+        return self
+
+    def start(self):
+        here = threading.get_ident()
+        if any(run.owner == here and not run.stopped for run in self.runs):
+            raise RuntimeError("Playwright already runs on this thread")
+        self.runs.append(_FakeBrowser(self, here))
+        return self.runs[-1]
+
+
+class _FakeBrowser:
+    """One started Playwright, its browser and its page."""
+
+    url = "https://example.com/"
+    _SLEEP = "import time; time.sleep(600)"
+    _TREE = (
+        "import subprocess, sys, time; "
+        f"child = subprocess.Popen([sys.executable, '-c', {_SLEEP!r}]); "
+        "print(child.pid, flush=True); time.sleep(600)"
+    )
+
+    def __init__(self, playwright, owner) -> None:
+        self.playwright, self.owner, self.stopped = playwright, owner, False
+        self.processes: list[psutil.Process] = []
+        self.chromium = self.keyboard = self
+        self.connected = True
+        self.on_crash = None
+
+    def _check(self) -> None:
+        if threading.get_ident() != self.owner:
+            raise RuntimeError("Cannot switch to a different thread")
+
+    def alive(self) -> list[psutil.Process]:
+        return psutil.wait_procs(self.processes, timeout=5)[1]
+
+    def stop(self) -> None:
+        self._check()
+        self.close()
+        self.stopped = True
+
+    def close(self) -> None:
+        self._check()
+        for process in self.processes:
+            with contextlib.suppress(psutil.Error):
+                process.kill()
+
+    def launch(self, headless, timeout):
+        self._check()
+        if self.playwright.launch_error:
+            raise self.playwright.launch_error
+        waits_for = self.playwright.launch_waits_for
+        self.playwright.launching.set()
+        if waits_for:
+            waits_for.wait(60)
+        main = subprocess.Popen(
+            [sys.executable, "-c", self._TREE], stdout=subprocess.PIPE, text=True
+        )
+        child = int(main.stdout.readline())
+        main.stdout.close()
+        self.processes = [psutil.Process(main.pid), psutil.Process(child)]
+        return self
+
+    def new_browser_cdp_session(self):
+        return self
+
+    def send(self, method):
+        self._check()
+        assert method == "SystemInfo.getProcessInfo"
+        browser, renderer = self.processes
+        return {
+            "processInfo": [
+                {"type": "renderer", "id": renderer.pid},
+                {"type": "browser", "id": browser.pid},
+            ]
+        }
+
+    # The page
+    def new_page(self, service_workers):
+        return self
+
+    def set_default_timeout(self, timeout) -> None:
+        self._check()
+
+    def route(self, pattern, handler) -> None:
+        self._check()
+
+    def on(self, event, handler) -> None:
+        assert event == "crash"
+        self.on_crash = handler
+
+    def is_connected(self) -> bool:
+        return self.connected
+
+    def goto(self, url, wait_until=None):
+        self._check()
+        self.url = url
+        if url.endswith("/quits"):
+            self.connected = False
+        if url.endswith("/crashes"):
+            self.on_crash(self)
+        if url.endswith(("/quits", "/crashes")):
+            raise RuntimeError("Target page, context or browser has been closed")
+        if url.endswith("/waits"):
+            self.playwright.release.wait(60)
+        self.playwright.visited.append(url)
+        if url.endswith(("/hangs", "/slow")):
+            raise TimeoutError("Timeout 20000ms exceeded")
+
+    def up(self, key) -> None:
+        self._check()
+        if self.url.endswith("/hangs"):
+            # Playwright answers only when the browser is gone.
+            psutil.wait_procs(self.processes[:1], timeout=60)
+            raise RuntimeError("Target page, context or browser has been closed")
+
+    def title(self) -> str:
+        self._check()
+        return "Title"
+
+    def inner_text(self, selector) -> str:
+        self._check()
+        return "text"
+
+
+class TestBrowserThread:
+    @pytest.fixture
+    def playwright(self, monkeypatch):
+        from alp.tools import browser
+
+        fake = _FakePlaywright()
+        module = SimpleNamespace(sync_playwright=fake)
+        monkeypatch.setitem(sys.modules, "playwright", SimpleNamespace(sync_api=module))
+        monkeypatch.setitem(sys.modules, "playwright.sync_api", module)
+        monkeypatch.setattr(browser, "_session", browser._BrowserSession())
+        monkeypatch.setattr("alp.security.ssrf.check_ssrf", lambda url: None)
+        yield fake
+        fake.release.set()
+        browser._session.close()
+        for run in fake.runs:
+            assert not run.alive()
+
+    @staticmethod
+    def _wait_until(condition):
+        deadline = time.monotonic() + 60
+        while not condition():
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+
+    @staticmethod
+    def _navigate(limit):
+        from alp.tools import browser
+
+        class Navigate(browser.BrowserNavigateTool):
+            @property
+            def spec(self):
+                spec = super().spec
+                spec.timeout_seconds = limit
+                return spec
+
+        return Navigate()
+
+    @staticmethod
+    def _call(executor, name, **arguments):
+        from alp.core.types import ToolCall
+        from alp.tools._stubs import ORIGIN_SYSTEM
+
+        call = ToolCall(id="1", name=name, arguments=json.dumps(arguments))
+        return executor.execute(call, origin=ORIGIN_SYSTEM)
+
+    def test_calls_from_any_worker_share_one_session(self, playwright):
+        from alp.tools import browser
+        from alp.tools._stubs import ToolExecutor
+
+        executor = ToolExecutor(
+            [browser.BrowserNavigateTool(), browser.BrowserExtractTool()]
+        )
+        # More calls than the executor has workers.
+        for _ in range(10):
+            opened = self._call(executor, "browser_navigate", url="https://a.example/")
+            read = self._call(executor, "browser_extract")
+            assert opened.success, opened.content
+            assert read.success, read.content
+        assert len(playwright.runs) == 1
+
+        browser._session.close()  # from this thread, which did not start it
+        assert playwright.runs[0].stopped
+
+    def test_a_page_that_hangs_costs_one_call(self, playwright):
+        """Regression: every later browser call failed until a restart."""
+        from alp.tools._stubs import ToolExecutor
+
+        patient = ToolExecutor([self._navigate(60)])
+        opened = self._call(patient, "browser_navigate", url="https://a.example/")
+        assert opened.success, opened.content
+        hung = self._call(
+            ToolExecutor([self._navigate(3)]),
+            "browser_navigate",
+            url="https://a.example/hangs",
+        )
+        assert hung.success is False
+        assert hung.metadata["status"] == "timeout"
+        assert "the browser was closed" in hung.content
+        assert "Open the page again" in hung.content
+
+        for _ in range(2):
+            opened = self._call(patient, "browser_navigate", url="https://a.example/")
+            assert opened.success, opened.content
+        first, second = playwright.runs
+        assert first.owner != second.owner
+        assert [process.is_running() for process in second.processes] == [True, True]
+        # The old browser is gone with its child, and its thread has ended.
+        assert not first.alive()
+        self._wait_until(
+            lambda: (
+                first.owner not in {thread.ident for thread in threading.enumerate()}
+            )
+        )
+        assert first.stopped
+
+    @pytest.mark.parametrize("page", ["quits", "crashes"])
+    def test_a_browser_that_ends_by_itself_is_replaced(self, playwright, page):
+        """Regression: the session kept the dead page for every later call."""
+        navigate = self._navigate(60)
+        ended = navigate.execute(url=f"https://a.example/{page}")
+        assert ended.success is False
+
+        opened = navigate.execute(url="https://a.example/")
+        assert opened.success, opened.content
+        first, second = playwright.runs
+        assert first.stopped and not second.stopped
+
+    def test_reading_after_the_browser_ended_says_so(self, playwright):
+        from alp.tools import browser
+
+        navigate = self._navigate(60)
+        assert navigate.execute(url="https://a.example/").success
+        playwright.runs[0].connected = False
+
+        read = browser.BrowserExtractTool().execute()
+        assert read.success is False
+        assert "stopped by itself. Open the page again" in read.content
+        assert navigate.execute(url="https://a.example/").success
+
+    def test_a_slow_page_keeps_the_browser(self, playwright):
+        navigate = self._navigate(60)
+        slow = navigate.execute(url="https://a.example/slow")
+        assert "Timeout 20000ms exceeded" in slow.content
+        assert navigate.execute(url="https://a.example/").success
+        assert len(playwright.runs) == 1
+
+    def test_a_call_that_waits_for_a_hung_page_does_not_run(self, playwright):
+        from alp.tools import browser
+
+        results = {}
+
+        def call(name):
+            url = f"https://a.example/{name}"
+            results[name] = self._navigate(60).execute(url=url)
+
+        hung = threading.Thread(target=call, args=("hangs",))
+        hung.start()
+        self._wait_until(lambda: playwright.visited)
+        thread = browser._BROWSER_THREAD
+        queued = threading.Thread(target=call, args=("next",))
+        queued.start()
+        self._wait_until(lambda: thread._queue.qsize())
+        thread.drop()
+        hung.join(60)
+        queued.join(60)
+
+        assert results["next"].success is False
+        assert "an earlier action did not finish" in results["next"].content
+        assert "status" not in results["next"].metadata
+        assert playwright.visited == ["https://a.example/hangs"]
+
+    def test_a_call_that_gives_up_its_turn_does_not_run_late(self, playwright):
+        from alp.tools import browser
+
+        first = threading.Thread(
+            target=self._navigate(60).execute, kwargs={"url": "https://a.example/waits"}
+        )
+        first.start()
+        self._wait_until(
+            lambda: playwright.runs and playwright.runs[0].url.endswith("/waits")
+        )
+        queued = self._navigate(0.2).execute(url="https://a.example/queued")
+        assert queued.success is False
+        assert "still busy" in queued.content
+
+        playwright.release.set()
+        first.join(60)
+        browser._session.close()
+        assert playwright.visited == ["https://a.example/waits"]
+        assert len(playwright.runs) == 1
+
+    def test_a_browser_that_starts_too_late_is_closed(self, playwright):
+        late = playwright.launch_waits_for = threading.Event()
+        result = self._navigate(3).execute(url="https://a.example/late")
+        assert result.metadata["status"] == "timeout"
+        assert playwright.launching.wait(60)
+        playwright.launch_waits_for = None
+        assert self._navigate(60).execute(url="https://a.example/").success
+
+        late.set()
+        first, _ = playwright.runs
+        self._wait_until(lambda: first.stopped)
+        assert first.processes and not first.alive()
+        assert playwright.visited == ["https://a.example/"]
+
+    def test_a_failed_launch_can_be_tried_again(self, playwright):
+        from alp.tools import browser
+
+        playwright.launch_error = RuntimeError("Executable doesn't exist")
+        for _ in range(2):
+            result = browser.BrowserNavigateTool().execute(url="https://a.example/")
+            assert "Executable doesn't exist" in result.content
+        playwright.launch_error = None
+        assert browser.BrowserNavigateTool().execute(url="https://a.example/").success
 
 
 # ---------------------------------------------------------------------------

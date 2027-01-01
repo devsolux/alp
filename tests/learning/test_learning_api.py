@@ -53,14 +53,10 @@ def test_learning_policy_returns_200():
 
 
 def test_learning_policy_has_expected_keys():
-    """Response must include enabled, routing, intelligence, agent, metrics."""
+    """The response holds the routing policy, the only one with a setting."""
     client = _client()
     data = client.get("/v1/learning/policy").json()
-    assert "enabled" in data
-    assert "routing" in data
-    assert "intelligence" in data
-    assert "agent" in data
-    assert "metrics" in data
+    assert set(data) == {"routing"}
 
 
 def test_learning_policy_routing_structure():
@@ -72,10 +68,3 @@ def test_learning_policy_routing_structure():
     assert "min_samples" in routing
     assert isinstance(routing["policy"], str)
     assert isinstance(routing["min_samples"], int)
-
-
-def test_learning_policy_enabled_is_bool():
-    """The enabled field should be a boolean."""
-    client = _client()
-    data = client.get("/v1/learning/policy").json()
-    assert isinstance(data["enabled"], bool)

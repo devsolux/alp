@@ -49,3 +49,11 @@ export function shortcutKey(event: Pick<KeyboardEvent, 'key' | 'code'>): string 
   }
   return event.key.toLowerCase();
 }
+
+/**
+ * Whether a key press belongs to an input method that is composing (Japanese, Chinese, Korean…).
+ * Safari ends the composition before the Enter that confirms it, and marks that key with 229 only.
+ */
+export function isComposing(event: Pick<KeyboardEvent, 'isComposing' | 'keyCode'>): boolean {
+  return event.isComposing || event.keyCode === 229;
+}

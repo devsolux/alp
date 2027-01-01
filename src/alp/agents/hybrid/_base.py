@@ -50,13 +50,19 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from alp.agents._stubs import AgentContext, AgentResult, BaseAgent
+from alp.agents._stubs import (
+    AgentContext,
+    AgentResult,
+    BaseAgent,
+    stop_if_cancelled,
+)
 from alp.agents.hybrid._model_quirks import (
     is_openai_reasoning_model,
     supports_forced_tool_choice,
     supports_temperature,
 )
 from alp.agents.hybrid._openai_retry import patch_openai_globally
+from alp.core.run_context import RunCancelledError
 from alp.engine._stubs import InferenceEngine
 
 # Install OpenAI SDK retry + per-org concurrency cap at import time so
@@ -964,6 +970,7 @@ class LocalCloudAgent(BaseAgent):
         last_text = ""
         turns = 0
         for turn in range(max(1, max_turns)):
+            stop_if_cancelled()
             turns = turn + 1
             kwargs: dict[str, Any] = {
                 "model": model,
@@ -1400,6 +1407,9 @@ class LocalCloudAgent(BaseAgent):
         try:
             try:
                 answer, meta = self._run_paradigm(input, context, **kwargs)
+            except RunCancelledError as exc:
+                soft_reason = str(exc)
+                meta = self._soft_fail_metadata(soft_reason)
             except Exception as exc:
                 soft = self._is_soft_failure(exc)
                 if soft is None:
@@ -1433,6 +1443,9 @@ class LocalCloudAgent(BaseAgent):
             _close_call_counts()
         meta.setdefault("latency_s", time.time() - t0)
         if soft_reason is not None:
+            stopped = self._cancelled_result(metadata=meta)
+            if stopped is not None:
+                return stopped
             self._emit_turn_end(soft_error=soft_reason)
             return AgentResult(content="", metadata=meta, turns=0)
         self._emit_turn_end(**{k: v for k, v in meta.items() if k != "traces"})

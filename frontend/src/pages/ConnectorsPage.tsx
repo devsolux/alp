@@ -29,6 +29,8 @@ import {
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { connectorIcon } from '@/lib/connector-icons';
+import { AgentsLoadError } from '@/components/agents/AgentsLoadError';
+import { ExternalLink } from '@/components/ExternalLink';
 import { ForwardArrow } from '@/components/ForwardArrow';
 import { Page } from '@/components/Page';
 import { Button } from '@/components/ui/button';
@@ -41,7 +43,6 @@ import {
   UPLOAD_CARD,
   connectorSections,
   connectsWithoutCredentials,
-  openSetupLink,
   parseConnectorsPageTab,
   shouldAutoCreateAgent,
   syncProgress,
@@ -90,20 +91,9 @@ function IconTile({ icon: Icon }: { icon: LucideIcon }) {
   );
 }
 
-/** An external setup link. Opens in the system browser in the desktop app. */
+/** A link to a page needed for setup, such as a developer console or a sign-up page. */
 function SetupLink({ href, children, className }: { href: string; children: React.ReactNode; className?: string }) {
-  const t = useTranslation();
-  return (
-    <a
-      href={href}
-      target="_blank"
-      rel="noopener noreferrer"
-      onClick={(event) => openSetupLink(event, t)}
-      className={cn(LINK_CLASS, className)}
-    >
-      {children}
-    </a>
-  );
+  return <ExternalLink href={href} className={cn(LINK_CLASS, className)}>{children}</ExternalLink>;
 }
 
 /** Roving-focus tabs (WAI-ARIA tabs pattern): arrow keys, Home and End move
@@ -877,7 +867,8 @@ export function SyncStatusDisplay({
     return (
       <div className="mt-0.5">
         <p role="status" className="mb-1.5 text-callout text-danger">
-          {t('Sync failed: {1}', { 1: sync.error })}
+          {/* Otherwise the sync may have read all but one part, such as a feed that is down. */}
+          {t(sync.state === 'error' ? 'Sync failed: {1}' : 'Last sync: {1}', { 1: sync.error })}
         </p>
         <Button
           size="xs"
@@ -1738,7 +1729,8 @@ export function SendBlueSection({
   const [phone, setPhone] = useState('');
   const [webhookUrl, setWebhookUrl] = useState('');
   const [webhookStatus, setWebhookStatus] = useState<'idle' | 'registering' | 'done' | 'error'>('idle');
-  const [webhookError, setWebhookError] = useState('');
+  // What went wrong, or the operator sign-in line when the server refused the change.
+  const [webhookError, setWebhookError] = useState<ReactNode>('');
   const [loading, setLoading] = useState(false);
   // A sentence, or the operator sign-in line when the server refused the change.
   const [error, setError] = useState<ReactNode>('');
@@ -1751,17 +1743,25 @@ export function SendBlueSection({
     }
   }, [agentId, binding]);
 
-  const registerWebhook = async () => {
-    if (!webhookUrl.trim()) return;
+  const registerWebhook = async (): Promise<boolean> => {
     setWebhookStatus('registering');
     setWebhookError('');
     try {
       const url = sendblueWebhookUrl(webhookUrl);
       await sendblueRegisterWebhook(apiKey.trim(), apiSecret.trim(), url);
       setWebhookStatus('done');
+      return true;
     } catch (err) {
-      setWebhookError(errorText(err, t, ''));
+      const refusal = operatorRefusal(err);
+      const reason = errorText(err, t, '');
+      setWebhookError(refusal ? <OperatorRefusalText refusal={refusal} /> : (
+        <>
+          {t('Couldn’t register the webhook. Check the forwarding URL and your SendBlue API key and secret, then try again.')}
+          {reason && <span className="block">{reason}</span>}
+        </>
+      ));
       setWebhookStatus('error');
+      return false;
     }
   };
 
@@ -1919,10 +1919,7 @@ export function SendBlueSection({
             )}
           </div>
           {webhookStatus === 'error' && (
-            <p role="alert" className="mt-1.5 text-footnote text-danger">
-              {t('Couldn’t register the webhook. Check the forwarding URL and your SendBlue API key and secret, then try again.')}
-              {webhookError && <span className="block">{webhookError}</span>}
-            </p>
+            <p role="alert" className="mt-1.5 text-footnote text-danger">{webhookError}</p>
           )}
           <p className="mt-2 text-footnote text-fg-3">
             <LocalizedText
@@ -1940,19 +1937,14 @@ export function SendBlueSection({
     setLoading(true);
     setError('');
     try {
+      // A URL that was entered but not registered yet. When that fails the step
+      // stays open with the reason; without a URL the webhook is skipped.
+      if (webhookUrl.trim() && webhookStatus !== 'done' && !(await registerWebhook())) return;
       await bindAgentChannel(agentId, 'sendblue', {
         api_key: apiKey.trim(),
         api_secret: apiSecret.trim(),
         phone_number: phone.trim(),
       });
-      // If webhook was registered in the wizard, that's already done.
-      // If not, try a best-effort registration with the provided URL.
-      if (webhookUrl.trim() && webhookStatus !== 'done') {
-        try {
-          const url = sendblueWebhookUrl(webhookUrl);
-          await sendblueRegisterWebhook(apiKey.trim(), apiSecret.trim(), url);
-        } catch { /* */ }
-      }
       onDone();
       setStep(0);
       setApiKey('');
@@ -2028,7 +2020,7 @@ export function SendBlueSection({
             {step < steps.length - 1 ? (
               <Button onClick={() => setStep(step + 1)} disabled={!steps[step]?.canAdvance}>{t('Next')}</Button>
             ) : (
-              <Button onClick={handleFinish} disabled={loading || !steps[step]?.canAdvance}>
+              <Button onClick={handleFinish} disabled={loading || webhookStatus === 'registering' || !steps[step]?.canAdvance}>
                 {loading ? t('Connecting…') : t('Connect')}
               </Button>
             )}
@@ -2268,6 +2260,7 @@ function MemorySection() {
   const [searchResults, setSearchResults] = useState<MemorySearchResult[]>([]);
   const [searching, setSearching] = useState(false);
   const [searchDone, setSearchDone] = useState(false);
+  const [searchError, setSearchError] = useState('');
 
   // Index
   const [indexPath, setIndexPath] = useState('');
@@ -2305,13 +2298,14 @@ function MemorySection() {
     if (!searchQuery.trim()) return;
     setSearching(true);
     setSearchDone(false);
+    setSearchError('');
     try {
       const results = await searchMemory(searchQuery.trim());
       setSearchResults(results || []);
       setSearchDone(true);
-    } catch {
+    } catch (err) {
       setSearchResults([]);
-      setSearchDone(true);
+      setSearchError(errorText(err, t));
     } finally {
       setSearching(false);
     }
@@ -2460,6 +2454,9 @@ function MemorySection() {
               : t.plural(resultCount, '{1} memory matches that search.', '{1} memories match that search.')
             : ''}
         </p>
+        {searchError && (
+          <p role="alert" className="mt-2 text-xs font-medium text-danger">{searchError}</p>
+        )}
 
         {/* Results */}
         {searchDone && resultCount === 0 && (
@@ -2596,7 +2593,7 @@ const PAGE_TAB_IDS: readonly ConnectorsPageTab[] = PAGE_TABS.map((tab) => tab.id
 export function ConnectorsPage() {
   const t = useTranslation();
   const [agents, setAgents] = useState<ManagedAgent[]>([]);
-  const [agentsLoaded, setAgentsLoaded] = useState(false);
+  const [agentsLoad, setAgentsLoad] = useState<'loading' | 'ready' | 'failed'>('loading');
   const [activeTab, setActiveTab] = useState<ConnectorsPageTab>('connectors');
   const [creatingAgent, setCreatingAgent] = useState(false);
   const [agentError, setAgentError] = useState(false);
@@ -2605,10 +2602,14 @@ export function ConnectorsPage() {
   const tabs = useTabs(PAGE_TAB_IDS, activeTab, setActiveTab, 'connectors');
 
   const loadAgents = useCallback(() => {
-    fetchManagedAgents()
-      .then(setAgents)
-      .catch(() => {})
-      .finally(() => setAgentsLoaded(true));
+    setAgentsLoad('loading');
+    fetchManagedAgents().then(
+      (list) => {
+        setAgents(list);
+        setAgentsLoad('ready');
+      },
+      () => setAgentsLoad('failed'),
+    );
   }, []);
 
   useEffect(() => { loadAgents(); }, [loadAgents]);
@@ -2653,7 +2654,7 @@ export function ConnectorsPage() {
   // has loaded (so an existing agent is never duplicated) and not again
   // after a failure (the person retries).
   useEffect(() => {
-    if (agentsLoaded && shouldAutoCreateAgent({
+    if (agentsLoad === 'ready' && shouldAutoCreateAgent({
       tab: activeTab,
       hasAgent: !!firstAgent,
       creating: creatingAgent,
@@ -2661,7 +2662,7 @@ export function ConnectorsPage() {
     })) {
       ensureAgent();
     }
-  }, [activeTab, agentsLoaded, firstAgent, creatingAgent, agentError, ensureAgent]);
+  }, [activeTab, agentsLoad, firstAgent, creatingAgent, agentError, ensureAgent]);
 
   return (
     <Page
@@ -2703,6 +2704,8 @@ export function ConnectorsPage() {
         {activeTab === 'messaging' && (
           firstAgent ? (
             <MessagingSection agentId={firstAgent.id} />
+          ) : agentsLoad === 'failed' ? (
+            <AgentsLoadError onRetry={loadAgents} />
           ) : agentError && !creatingAgent ? (
             <div role="alert" className="flex flex-col items-start gap-2 rounded-xl border border-line bg-elevated p-4">
               <p className="text-sm font-medium text-fg">{t('Couldn’t set up an assistant for messaging channels.')}</p>

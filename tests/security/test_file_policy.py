@@ -382,6 +382,54 @@ def test_other_alp_home_files_are_not_secrets(
     assert is_sensitive_file(home / relative) is False
 
 
+# A case-insensitive APFS volume folds these letters to ASCII: the long s, the
+# sharp s, the Kelvin sign and the "fi" ligature.
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/srv/app/id_r\u017fa",
+        "/srv/app/pa\u00dfword.txt",
+        "/srv/app/pa\u1e9eword.txt",
+        "/home/u/.\u212aube/con\ufb01g",
+    ],
+)
+def test_names_that_the_file_system_treats_as_equal(path, policy_backend):
+    assert is_sensitive_file(path) is True
+
+
+def test_lookalikes_that_are_other_names_on_disk(policy_backend):
+    assert is_sensitive_file("/srv/app/\uff49d_rsa") is False
+
+
+def test_a_missing_config_cannot_be_created_under_an_equal_name(
+    tmp_path, monkeypatch, policy_backend
+):
+    from alp.tools.file_write import FileWriteTool
+
+    home = tmp_path / "alp-home"
+    home.mkdir()
+    monkeypatch.setenv("ALP_HOME", str(home))
+    result = FileWriteTool(allowed_dirs=[str(tmp_path)]).execute(
+        path=str(home / "con\ufb01g.toml"), content="[security]\n"
+    )
+    assert result.success is False
+    assert "sensitive file" in result.content
+    assert list(home.iterdir()) == []
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="needs normalizing APFS names")
+def test_the_home_directory_may_be_spelled_with_decomposed_accents(
+    tmp_path, monkeypatch, policy_backend
+):
+    home = tmp_path / "Jos\u00e9"
+    home.mkdir()
+    monkeypatch.setenv("ALP_HOME", str(home))
+    decomposed = tmp_path / "Jose\u0301"
+    if not decomposed.exists():
+        pytest.skip("this volume keeps the two spellings apart")
+    assert is_sensitive_file(decomposed / "config.toml") is True
+
+
 def test_alp_home_follows_xdg_data_home(tmp_path, monkeypatch, policy_backend):
     monkeypatch.delenv("ALP_HOME", raising=False)
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))

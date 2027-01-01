@@ -10,7 +10,8 @@
 //!   [`OverlayMessage`], rejecting anything malformed or oversized;
 //! - validates and re-encodes the saved conversation before it is written to
 //!   disk or handed back to a webview;
-//! - allows only `https:` links to be opened, in the default browser.
+//! - allows only `https:` links to be opened, in the default browser;
+//! - decides whether the panel may open at all (see [`quick_chat`]).
 
 use std::path::Path;
 
@@ -31,6 +32,25 @@ const NONCE_BYTES: usize = 16;
 /// What `load_conversation` returns when there is none: the overlay and the
 /// main window both read it as "nothing saved".
 pub(crate) const NO_CONVERSATION: &str = "[]";
+
+/// What the quick-chat shortcut brings up.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum QuickChat {
+    /// Show the panel, or hide it when it is open.
+    Panel,
+    /// Show the main window instead: it says how far setup is, or what went wrong.
+    MainWindow,
+}
+
+/// The panel sends what the person types to the port of the API server, so it opens only while
+/// the app has accepted the server there.
+pub(crate) fn quick_chat(server_ready: bool) -> QuickChat {
+    if server_ready {
+        QuickChat::Panel
+    } else {
+        QuickChat::MainWindow
+    }
+}
 
 /// A request from the overlay page.
 #[derive(Debug, PartialEq)]
@@ -420,6 +440,14 @@ mod tests {
         assert_eq!(load_conversation_at(&path), NO_CONVERSATION);
 
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    // ---- opening the panel -----------------------------------------
+
+    #[test]
+    fn the_panel_opens_only_for_an_accepted_server() {
+        assert_eq!(quick_chat(true), QuickChat::Panel);
+        assert_eq!(quick_chat(false), QuickChat::MainWindow);
     }
 
     // ---- the page --------------------------------------------------

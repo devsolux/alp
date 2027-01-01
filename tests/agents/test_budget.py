@@ -12,10 +12,12 @@ def test_budget_exceeded_sets_status(tmp_path):
     executor = AgentExecutor(mgr, bus)
 
     agent = mgr.create_agent("heavy", config={"max_total_tokens": 1000})
-    mgr.start_tick(agent["id"])
+    token = mgr.start_tick(agent["id"])
 
     result = AgentResult(content="done", metadata={"tokens_used": 1500})
-    executor._finalize_tick(agent["id"], result, error=None, duration=1.0)
+    executor._finalize_tick(
+        agent["id"], result, error=None, duration=1.0, tick_token=token
+    )
 
     updated = mgr.get_agent(agent["id"])
     assert updated["status"] == "budget_exceeded"
@@ -39,10 +41,12 @@ def test_budget_not_exceeded_stays_idle(tmp_path):
     executor = AgentExecutor(mgr, bus)
 
     agent = mgr.create_agent("light", config={"max_total_tokens": 10_000})
-    mgr.start_tick(agent["id"])
+    token = mgr.start_tick(agent["id"])
 
     result = AgentResult(content="done", metadata={"tokens_used": 50})
-    executor._finalize_tick(agent["id"], result, error=None, duration=1.0)
+    executor._finalize_tick(
+        agent["id"], result, error=None, duration=1.0, tick_token=token
+    )
 
     updated = mgr.get_agent(agent["id"])
     assert updated["status"] == "idle"
@@ -56,10 +60,12 @@ def test_budget_unlimited_skips_check(tmp_path):
     executor = AgentExecutor(mgr, bus)
 
     agent = mgr.create_agent("unlimited", config={"max_total_tokens": 0})
-    mgr.start_tick(agent["id"])
+    token = mgr.start_tick(agent["id"])
 
     result = AgentResult(content="done", metadata={"tokens_used": 1_000_000})
-    executor._finalize_tick(agent["id"], result, error=None, duration=1.0)
+    executor._finalize_tick(
+        agent["id"], result, error=None, duration=1.0, tick_token=token
+    )
 
     updated = mgr.get_agent(agent["id"])
     assert updated["status"] == "idle"
@@ -73,10 +79,12 @@ def test_token_budget_exceeded(tmp_path):
     executor = AgentExecutor(mgr, bus)
 
     agent = mgr.create_agent("token-heavy", config={"max_total_tokens": 1000})
-    mgr.start_tick(agent["id"])
+    token = mgr.start_tick(agent["id"])
 
     result = AgentResult(content="done", metadata={"tokens_used": 1500})
-    executor._finalize_tick(agent["id"], result, error=None, duration=1.0)
+    executor._finalize_tick(
+        agent["id"], result, error=None, duration=1.0, tick_token=token
+    )
 
     updated = mgr.get_agent(agent["id"])
     assert updated["status"] == "budget_exceeded"
@@ -97,10 +105,12 @@ def test_per_response_max_tokens_is_not_a_lifetime_budget(tmp_path):
     executor = AgentExecutor(mgr, bus)
 
     agent = mgr.create_agent("chatty", config={"max_tokens": 4096})
-    mgr.start_tick(agent["id"])
+    token = mgr.start_tick(agent["id"])
 
     result = AgentResult(content="done", metadata={"tokens_used": 9000})
-    executor._finalize_tick(agent["id"], result, error=None, duration=1.0)
+    executor._finalize_tick(
+        agent["id"], result, error=None, duration=1.0, tick_token=token
+    )
 
     updated = mgr.get_agent(agent["id"])
     assert updated["status"] == "idle"
@@ -124,10 +134,12 @@ def test_bundled_template_agent_survives_a_tick(tmp_path, builtin_agent_types): 
         actor="test", name="researcher", template_id="personal_deep_research"
     )
     assert agent["config"]["max_tokens"] == 4096
-    mgr.start_tick(agent["id"])
+    token = mgr.start_tick(agent["id"])
 
     result = AgentResult(content="report", metadata={"tokens_used": 20000})
-    executor._finalize_tick(agent["id"], result, error=None, duration=1.0)
+    executor._finalize_tick(
+        agent["id"], result, error=None, duration=1.0, tick_token=token
+    )
 
     assert mgr.get_agent(agent["id"])["status"] == "idle"
     mgr.close()
@@ -147,9 +159,11 @@ def test_lifetime_budget_accumulates_across_ticks_with_response_limit(tmp_path):
         (600, "idle"),
         (1, "budget_exceeded"),
     ):
-        mgr.start_tick(agent["id"])
+        token = mgr.start_tick(agent["id"])
         result = AgentResult(content="done", metadata={"tokens_used": tokens})
-        executor._finalize_tick(agent["id"], result, error=None, duration=1.0)
+        executor._finalize_tick(
+            agent["id"], result, error=None, duration=1.0, tick_token=token
+        )
         assert mgr.get_agent(agent["id"])["status"] == expected_status
 
     events = [e for e in bus.history if e.event_type == EventType.AGENT_BUDGET_EXCEEDED]

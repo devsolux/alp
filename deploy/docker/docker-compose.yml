@@ -9,7 +9,8 @@ services:
       - OLLAMA_HOST=http://ollama:11434
       # The container binds 0.0.0.0, so an API key is REQUIRED. Compose fails
       # fast if ALP_API_KEY is unset (set it in deploy/docker/.env —
-      # see .env.example, or `export` it). Generate one: `alp auth generate-key`.
+      # see .env.example, or `export` it). Print a new one:
+      # `alp auth create-key --print-only`.
       - ALP_API_KEY=${ALP_API_KEY:?ALP_API_KEY must be set (see deploy/docker/.env.example)}
     volumes:
       - alp-data:/home/alp/.alp

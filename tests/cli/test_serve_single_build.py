@@ -106,6 +106,8 @@ def _run_serve(
     set_system_spy,
     security_primitives=None,
     channel_backend=None,
+    config=None,
+    args=(),
 ):
     """Invoke ``alp serve`` with all heavy/blocking pieces stubbed out.
 
@@ -117,7 +119,7 @@ def _run_serve(
 
     _repopulate_registries()
 
-    config = ALPConfig()
+    config = config or ALPConfig()
     # Keep the scheduler block alive (it owns the executor wiring under test)
     # while pointing every store at the temp dir.
     config.agent_manager.enabled = True
@@ -181,7 +183,7 @@ def _run_serve(
         ),
         patch("alp.server.daemon.run_server", lambda *a, **k: None),
     ):
-        return CliRunner().invoke(cli, ["serve"], catch_exceptions=False)
+        return CliRunner().invoke(cli, ["serve", *args], catch_exceptions=False)
 
 
 def test_serve_does_not_call_systembuilder_build(tmp_path, monkeypatch):
@@ -229,6 +231,40 @@ def test_serve_passes_environment_cors_origins(tmp_path, monkeypatch):
         "https://frontend.example",
         "https://admin.example",
     ]
+
+
+@pytest.mark.parametrize("key", ["alp_sk_from_the_file", ""])
+def test_serve_takes_the_api_key_from_the_loaded_config(
+    tmp_path, monkeypatch, key: str
+) -> None:
+    """Regression: the key of an ``ALP_CONFIG`` file was ignored.
+
+    The server then ran without a key, or refused to bind to the network.
+    """
+    from alp.core.config import load_config
+
+    config_path = tmp_path / "elsewhere.toml"
+    config_path.write_text(f'[server.auth]\napi_key = "{key}"\n')
+    monkeypatch.setenv("ALP_CONFIG", str(config_path))
+    monkeypatch.delenv("ALP_API_KEY", raising=False)
+    create_app = MagicMock(return_value=MagicMock())
+
+    with patch("alp.server.app.create_app", create_app):
+        result = _run_serve(
+            tmp_path,
+            monkeypatch,
+            build_spy=MagicMock(),
+            set_system_spy=MagicMock(),
+            config=load_config(),
+            args=("--host", "0.0.0.0"),
+        )
+
+    if key:
+        assert result.exit_code == 0, result.output
+        assert create_app.call_args.kwargs["api_key"] == key
+    else:
+        assert result.exit_code == 1
+        create_app.assert_not_called()
 
 
 def test_executor_receives_required_system_attrs(tmp_path, monkeypatch):

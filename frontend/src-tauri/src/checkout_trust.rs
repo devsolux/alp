@@ -135,6 +135,14 @@ fn is_shared_directory(dir: &Path) -> bool {
     }
 }
 
+/// Whether the current user owns the file `meta` describes and no other user can read or
+/// change it.
+#[cfg(unix)]
+pub(crate) fn is_private_file(meta: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    unix::current_user().is_some_and(|user| unix::private_to(meta.uid(), meta.mode(), user))
+}
+
 #[cfg(unix)]
 mod unix {
     use super::Refusal;
@@ -196,6 +204,11 @@ mod unix {
             return Err(Refusal::WritableByOthers);
         }
         Ok(())
+    }
+
+    /// Whether a file with this owner and mode is open to `user` alone.
+    pub(super) fn private_to(uid: u32, mode: u32, user: User) -> bool {
+        uid == user.uid && mode & 0o077 == 0
     }
 
     /// World-writable, or sticky like `/tmp`.
@@ -399,6 +412,21 @@ mod tests {
         assert!(is_shared_mode(0o40777));
         assert!(!is_shared_mode(0o40755));
         assert!(!is_shared_mode(0o40775));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_private_file_is_open_to_its_owner_alone() {
+        use unix::{User, private_to};
+        let me = User { uid: 501, gid: 20 };
+        assert!(private_to(501, 0o100600, me));
+        assert!(private_to(501, 0o100400, me));
+        for mode in [0o100640, 0o100620, 0o100604, 0o100602, 0o100610, 0o100601] {
+            assert!(!private_to(501, mode, me), "{mode:o}");
+        }
+        // Another owner, root included, whatever the mode.
+        assert!(!private_to(502, 0o100600, me));
+        assert!(!private_to(0, 0o100600, me));
     }
 
     #[cfg(unix)]

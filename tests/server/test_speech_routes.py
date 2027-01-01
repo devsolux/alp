@@ -163,6 +163,62 @@ def test_transcribe_endpoint_surfaces_backend_error(client, mock_speech_backend)
     assert "missing cublas64_12.dll" in response.json()["detail"]
 
 
+def test_transcribe_rejects_text_in_the_file_field(client, mock_speech_backend):
+    response = client.post("/v1/speech/transcribe", data={"file": "not a recording"})
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "'file' must be an uploaded file"
+    mock_speech_backend.transcribe.assert_not_called()
+
+
+@pytest.mark.parametrize("size", [0, 1])
+def test_transcribe_accepts_audio_up_to_the_limit(
+    client, mock_speech_backend, monkeypatch, size
+):
+    monkeypatch.setattr("alp.server.api_routes._MAX_AUDIO_BYTES", 10)
+
+    response = client.post(
+        "/v1/speech/transcribe",
+        files={"file": ("test.wav", b"x" * (10 + size), "audio/wav")},
+    )
+
+    assert response.status_code == (413 if size else 200)
+
+
+def test_transcribe_stops_reading_a_body_over_the_limit(
+    app_with_speech, mock_speech_backend, monkeypatch
+):
+    """A client can send more than it announced, or announce nothing at all."""
+    monkeypatch.setattr("alp.server.api_routes._MAX_AUDIO_BYTES", 1_000_000)
+    sent = 0
+
+    async def body():
+        nonlocal sent
+        yield (
+            b"--b\r\nContent-Disposition: form-data; "
+            b'name="file"; filename="a.wav"\r\n\r\n'
+        )
+        for _ in range(100):
+            sent += 100_000
+            yield b"x" * 100_000
+        yield b"\r\n--b--\r\n"
+
+    async def exercise():
+        transport = ASGITransport(app=app_with_speech)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            return await client.post(
+                "/v1/speech/transcribe",
+                content=body(),
+                headers={"Content-Type": "multipart/form-data; boundary=b"},
+            )
+
+    response = asyncio.run(exercise())
+
+    assert response.status_code == 413
+    assert sent < 2_000_000
+    mock_speech_backend.transcribe.assert_not_called()
+
+
 def test_transcribe_no_file(client):
     response = client.post("/v1/speech/transcribe")
     assert response.status_code == 400 or response.status_code == 422

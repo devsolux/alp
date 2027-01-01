@@ -74,12 +74,10 @@ def _google_stream_chunk(
     text: str | None = None,
     usage_metadata: Any = None,
 ) -> Any:
-    candidates = []
-    if parts:
-        candidates = [SimpleNamespace(content=SimpleNamespace(parts=list(parts)))]
+    content = SimpleNamespace(parts=list(parts))
     return SimpleNamespace(
         text=text,
-        candidates=candidates,
+        candidates=[SimpleNamespace(content=content, finish_reason="STOP")],
         usage_metadata=usage_metadata,
     )
 
@@ -698,7 +696,7 @@ async def test_stream_full_google_replays_signature_on_part(
 ):
     """A saved Gemini signature is replayed beside, not inside, function_call."""
     client = MagicMock()
-    client.models.generate_content_stream = async_stream([])
+    client.models.generate_content_stream = async_stream([_google_stream_chunk()])
     engine = _make_cloud_engine(google_client=client)
     engine._thought_sigs = {"google_get_weather_0": b"sig"}
     messages = [

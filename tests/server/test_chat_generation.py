@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import json
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
+import httpx
 import pytest
 
 pytest.importorskip("fastapi")
@@ -256,3 +257,38 @@ def test_a_model_the_running_engine_does_not_have_still_goes_to_the_cloud():
 
     assert "from the cloud" in response.text
     assert engine.calls == []
+
+
+# ── A stream that breaks off ─────────────────────────────────────
+
+
+def test_a_cut_off_cloud_answer_is_neither_traced_nor_remembered(monkeypatch):
+    """Regression: a provider's error after HTTP 200 was dropped, so half an
+    answer was saved as a completed one."""
+    events = [
+        {"type": "content_block_delta", "delta": {"text": "Take half of "}},
+        {
+            "type": "error",
+            "error": {"type": "overloaded_error", "message": "Overloaded"},
+        },
+    ]
+    body = "".join(f"data: {json.dumps(event)}\n\n" for event in events)
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, text=body))
+    real_client = httpx.AsyncClient
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    monkeypatch.setattr(
+        "alp.server.cloud_router.httpx.AsyncClient",
+        lambda **kwargs: real_client(transport=transport, **kwargs),
+    )
+    memory = MagicMock()
+    app = create_app(_Engine(), "m", config=_config(), memory_service=memory)
+    app.state.trace_store = MagicMock()
+
+    response = _post(app, model="claude-sonnet-5-5", stream=True)
+
+    assert "Take half of " in response.text
+    assert "Error during generation: Anthropic could not answer: Overloaded" in (
+        response.text
+    )
+    assert app.state.trace_store.mock_calls == []
+    memory.submit.assert_not_called()

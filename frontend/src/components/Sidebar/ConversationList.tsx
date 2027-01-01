@@ -69,12 +69,13 @@ export function ConversationList({ searchQuery }: Props) {
   // Deleting is instant and undoable from the toast, so it needs no alert.
   const handleDelete = (conv: Conversation) => {
     const wasActive = conv.id === activeId;
-    deleteConversation(conv.id);
+    const removed = deleteConversation(conv.id);
+    if (!removed) return;
     toast(t('Chat deleted'), {
       description: titleOf(conv),
       action: {
         label: t('Undo'),
-        onClick: () => restoreConversation(conv, wasActive),
+        onClick: () => restoreConversation(removed, wasActive),
       },
     });
   };

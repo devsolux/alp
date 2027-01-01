@@ -63,6 +63,8 @@ def _row(**overrides):
     return row
 
 
+_NO_DATES = {"creation_date": None, "modification_date": None}
+
 _ROWS = [
     _row(),
     _row(
@@ -175,6 +177,43 @@ def test_sync_since_aware_and_naive(scripts, new_york_time):
     ]
     # 03:01 local is 08:01 UTC: nothing is newer.
     assert list(AppleRemindersConnector().sync(since=datetime(2026, 12, 5, 3, 1))) == []
+
+
+def test_a_change_icloud_delivers_late_is_indexed(scripts, index):
+    """Regression: a reminder changed on the phone before a sync that reached
+    this Mac after it was older than that sync, so it was never indexed."""
+    connector = AppleRemindersConnector()
+    index.sync(connector)
+    assert index.sync(connector) == 0
+
+    scripts.answers["reminders"] = [
+        _row(name="Buy oat milk", modification_date="2026-12-06T08:00:00.000Z"),
+        _ROWS[1],
+        _row(
+            id="x-apple-reminder://99999999-7777-8888-9999-000000000000",
+            name="Call the dentist",
+            modification_date="2026-12-04T08:00:00.000Z",
+        ),
+    ]
+    index.sync(connector)
+
+    assert index.titles() == ["Buy oat milk", "Call the dentist", "File taxes"]
+
+
+def test_cursor_lists_only_reminders_that_still_exist(scripts):
+    connector = AppleRemindersConnector()
+    list(connector.sync())
+    everything = connector.sync_status().cursor
+    assert list(connector.sync(cursor=everything)) == []
+
+    scripts.answers["reminders"] = [_ROWS[0], _row(id=_ROWS[1]["id"], **_NO_DATES)]
+    assert len(list(connector.sync(cursor=everything))) == 1
+    # Without a date nothing tells whether it changed: it is read every time.
+    assert len(list(connector.sync(cursor=connector.sync_status().cursor))) == 1
+
+    scripts.answers["reminders"] = [_ROWS[0]]
+    list(connector.sync(cursor=everything))
+    assert _UUID_B not in connector.sync_status().cursor
 
 
 def test_sync_raises_when_reminders_refuses(monkeypatch):

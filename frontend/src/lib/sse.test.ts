@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { streamChat, streamResearch } from '@/lib/sse';
+import { CONNECTION_LOST, streamChat, streamResearch } from '@/lib/sse';
 import { parseApprovalDecision, parseApprovalRequired } from '@/lib/approvals';
 import type { SSEEvent } from '@/types';
 
@@ -81,6 +81,21 @@ describe('streamChat', () => {
       status: 'pending',
     });
     expect(parseApprovalDecision(JSON.parse(events[2].data))).toEqual({ approvalId: 'ap1', tool: 'gmail_send', status: 'executed' });
+  });
+});
+
+describe('a stream that ends before the server said it was done', () => {
+  it.each<[string, string, () => AsyncGenerator<unknown>]>([
+    ['chat', 'data: {"choices":[{"delta":{"content":"Hi"}}]}\n\n', () => streamChat({ model: 'm', messages: [], stream: true })],
+    ['research', 'data: {"type":"synthesis","text":"Hi"}\n\n', () => streamResearch('q')],
+  ])('hands over what arrived, then reports the lost connection (%s)', async (_label, part, stream) => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(streamingResponse([part])));
+    const received: unknown[] = [];
+
+    await expect((async () => {
+      for await (const event of stream()) received.push(event);
+    })()).rejects.toThrow(CONNECTION_LOST);
+    expect(received).toHaveLength(1);
   });
 });
 

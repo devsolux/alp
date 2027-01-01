@@ -200,12 +200,10 @@ class ALPSystem:
         from alp.core.types import Message
 
         if self.session_store is None:
-            from pathlib import Path
-
             from alp.sessions.session import SessionStore
 
             self.session_store = SessionStore(
-                db_path=Path(self.config.sessions.db_path).expanduser(),
+                db_path=self.config.sessions.db_path,
                 max_age_hours=self.config.sessions.max_age_hours,
                 consolidation_threshold=self.config.sessions.consolidation_threshold,
             )

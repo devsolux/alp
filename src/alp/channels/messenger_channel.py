@@ -95,7 +95,14 @@ class MessengerChannel(BaseChannel):
             from pymessenger import Bot
 
             bot = Bot(self._access_token)
-            bot.send_text_message(channel, content)
+            # pymessenger returns an error of the API like any other answer.
+            answer = bot.send_text_message(channel, content)
+            if "error" in answer:
+                logger.warning(
+                    "Messenger refused the message: %s",
+                    answer["error"].get("message", "unknown error"),
+                )
+                return False
 
             self._publish_sent(channel, content, conversation_id)
             return True

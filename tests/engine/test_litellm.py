@@ -6,8 +6,11 @@ import asyncio
 from types import SimpleNamespace
 from unittest import mock
 
+import pytest
+
 from alp.core.registry import EngineRegistry
 from alp.core.types import Message, Role
+from alp.engine._base import EngineConnectionError
 from alp.engine.litellm import LiteLLMEngine
 from tests.engine.cloud_fakes import AsyncStream, chat_chunk, usage_chunk
 
@@ -179,7 +182,7 @@ class TestLiteLLMEngineStream:
             choices=[
                 SimpleNamespace(
                     delta=SimpleNamespace(content=None, tool_calls=None),
-                    finish_reason=None,
+                    finish_reason="stop",
                 )
             ]
         )
@@ -259,6 +262,23 @@ class TestLiteLLMEngineStreamFull:
         assert sent["tools"] == tools
         assert sent["stream_options"] == {"include_usage": True}
         assert stream.closed
+
+    def test_a_stream_without_a_finish_reason_was_cut_off(self) -> None:
+        """Regression: the text so far looked like a whole answer."""
+        fake_litellm = mock.MagicMock()
+        fake_litellm.acompletion = mock.AsyncMock(
+            return_value=AsyncStream([chat_chunk("Take half of "), usage_chunk(12, 3)])
+        )
+
+        async def read() -> None:
+            async for _ in LiteLLMEngine().stream(
+                [Message(role=Role.USER, content="Hi")], model="gpt-6-luna"
+            ):
+                pass
+
+        with mock.patch.dict("sys.modules", {"litellm": fake_litellm}):
+            with pytest.raises(EngineConnectionError, match="stopped before its end"):
+                asyncio.run(read())
 
 
 class TestLiteLLMEngineListModels:

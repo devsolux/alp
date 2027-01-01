@@ -61,7 +61,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from alp.agents._stubs import AgentContext
+from alp.agents._stubs import AgentContext, stop_if_cancelled
 from alp.agents.hybrid._base import (
     ANTHROPIC_WEB_SEARCH_TOOL,
     LocalCloudAgent,
@@ -1368,6 +1368,7 @@ class ToolOrchestraAgent(LocalCloudAgent):
             parse_failures = 0
 
             for turn in range(1, max_turns + 1):
+                stop_if_cancelled()
                 sys_prompt = ORCHESTRATOR_SYS
                 if turn == max_turns and final_answer is None:
                     sys_prompt = ORCHESTRATOR_SYS + "\n\n" + FORCE_FINAL_PROMPT
@@ -1616,6 +1617,7 @@ class ToolOrchestraAgent(LocalCloudAgent):
         # the diff-extraction step. Matches the prompted path's pattern.
         try:
             for turn in range(1, max_turns + 1):
+                stop_if_cancelled()
                 user = (
                     f"Problem: {question}\n\n{context_str}\n\n"
                     "Choose an appropriate tool."

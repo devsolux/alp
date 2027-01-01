@@ -1,4 +1,5 @@
 import { LocalizedText, useLocale, useTranslation } from '@/lib/i18n';
+import { ExternalLink, openOutsideApp } from '@/components/ExternalLink';
 import { ForwardArrow } from '@/components/ForwardArrow';
 import { InlineConnectForm, LocalConnectButton } from '@/components/setup/ConnectorForm';
 import { connectsWithoutCredentials } from '@/components/setup/connector-ui';
@@ -109,6 +110,8 @@ import type { ApprovalDecision } from '@/lib/approvals';
 import { findRunningToolCall, parseToolCallEnd, parseToolCallStart, type ToolCallEnd, type ToolCallStart } from '@/lib/tool-call';
 import { getAgentSchedule, normalizeAgentSchedule } from '@/lib/agent-schedule';
 import { AgentMcpServersTab } from '@/components/agents/AgentMcpServersTab';
+import { AgentsLoadError } from '@/components/agents/AgentsLoadError';
+import { TracesSetting } from '@/components/TracesSetting';
 import { AgentSkillsTab } from '@/components/agents/AgentSkillsTab';
 import { ConnectorGrantControls, connectorGrantState } from '@/components/agents/ConnectorGrantControls';
 import { GrantReviewBar } from '@/components/agents/GrantControls';
@@ -126,6 +129,7 @@ import {
 } from '@/lib/agent-plan';
 import { useLocation, useNavigate } from 'react-router';
 import { errorText } from '@/lib/error-text';
+import { isComposing } from '@/lib/platform';
 
 // Class names are joined with template strings in this file, not cn():
 // tailwind-merge reads text-footnote and text-callout as colours and would
@@ -452,6 +456,11 @@ const CHECK_SERVER = 'Check that the ALP server is running, then try again.';
  * description gives the server's reason, when it sent one, then what to do.
  * Pass the title and the fix already translated; the default fix is translated here.
  */
+/** A pause that waits for the end of a run can be taken back, like one in force. */
+const isResumable = (agent: ManagedAgent) => agent.status === 'paused' || !!agent.pause_pending;
+const isPausable = (agent: ManagedAgent) =>
+  !isResumable(agent) && (agent.status === 'running' || agent.status === 'idle');
+
 export function reportFailure(title: string, err: unknown, t: Translate, fix: string = t(CHECK_SERVER)): void {
   // A change the server refused for want of the operator: say how to make it.
   // The page's operator notice carries the link to sign in.
@@ -1511,8 +1520,8 @@ export function AgentCard({
 }) {
   const t = useTranslation();
   const locale = useLocale();
-  const canPause = agent.status === 'running' || agent.status === 'idle';
-  const canResume = agent.status === 'paused';
+  const canPause = isPausable(agent);
+  const canResume = isResumable(agent);
   const canRecover = agent.status === 'error' || agent.status === 'stalled' || agent.status === 'needs_attention';
   const budget = tokenBudget(agent);
   const used = agent.total_tokens ?? 0;
@@ -2111,7 +2120,7 @@ function InteractTab({ agentId, agentStatus, onRunStateChange }: { agentId: stri
         case 'agent_tick_end':
         case 'agent_tick_error': {
           if (ev.type === 'agent_tick_error') {
-            setErrorMsg(String(data.error || t('The run failed. Open the Logs tab for details.')));
+            setErrorMsg(String(data.error || t('The run failed. Check the ALP server log for details.')));
           }
           finishRun();
           break;
@@ -2345,7 +2354,7 @@ function InteractTab({ agentId, agentStatus, onRunStateChange }: { agentId: stri
           value={input}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.shiftKey) {
+            if (e.key === 'Enter' && !e.shiftKey && !isComposing(e.nativeEvent)) {
               e.preventDefault();
               handleAsk();
             }
@@ -2843,16 +2852,11 @@ function SetupSteps({ connectorId, steps }: { connectorId: string; steps: SetupS
             </code>
           )}
           {step.url && (
-            <a
-              href={step.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className={`text-footnote ${LINK}`}
-            >
+            <ExternalLink href={step.url} className={`text-footnote ${LINK}`}>
               {t((step.urlLabel || 'Open').replace(/\s*→$/, ''))}{' '}
               <ForwardArrow />
               <span className="sr-only"> {t('(opens in a new window)')}</span>
-            </a>
+            </ExternalLink>
           )}
         </li>
       ))}
@@ -2922,7 +2926,8 @@ function SendBlueWebhookStep({
   const t = useTranslation();
   const [webhookUrl, setWebhookUrl] = useState('');
   const [webhookStatus, setWebhookStatus] = useState<'idle' | 'registering' | 'done' | 'error'>('idle');
-  const [webhookError, setWebhookError] = useState('');
+  // What went wrong, or the operator sign-in line when the server refused the change.
+  const [webhookError, setWebhookError] = useState<ReactNode>('');
   const urlId = useId();
 
   const registerWebhook = async () => {
@@ -2934,7 +2939,14 @@ function SendBlueWebhookStep({
       await sendblueRegisterWebhook(apiKey, apiSecret, url);
       setWebhookStatus('done');
     } catch (err) {
-      setWebhookError(errorText(err, t, ''));
+      const refusal = operatorRefusal(err);
+      const reason = errorText(err, t, '');
+      setWebhookError(refusal ? <OperatorRefusalText refusal={refusal} /> : (
+        <>
+          {t('Couldn’t register the webhook. Check that ngrok is running and the URL is correct, then try again.')}
+          {reason && <span className="block">{reason}</span>}
+        </>
+      ));
       setWebhookStatus('error');
     }
   };
@@ -2992,16 +3004,11 @@ function SendBlueWebhookStep({
           {webhookStatus === 'done' && t('Webhook registered. Incoming texts now go to your agent.')}
         </LiveMessage>
         <LiveMessage tone="error" className="mt-1.5 text-footnote text-danger">
-          {webhookStatus === 'error' && (
-            <>
-              {t('Couldn’t register the webhook. Check that ngrok is running and the URL is correct, then try again.')}
-              {webhookError && <span className="block">{webhookError}</span>}
-            </>
-          )}
+          {webhookStatus === 'error' && webhookError}
         </LiveMessage>
         <p className="mt-2 text-footnote text-fg-3">{t('Don’t have ngrok?')}{' '}
-          <a href="https://ngrok.com/download" target="_blank" rel="noopener noreferrer" className={LINK}>{t('Download it for free')}<span className="sr-only"> {t('(opens in a new window)')}</span>
-          </a>
+          <ExternalLink href="https://ngrok.com/download" className={LINK}>{t('Download it for free')}<span className="sr-only"> {t('(opens in a new window)')}</span>
+          </ExternalLink>
         </p>
       </div>
     </div>
@@ -3129,19 +3136,13 @@ function SendBlueWizard({
     setError('');
     setStep('connecting');
     try {
-      // 1. Bind the channel
       await bindAgentChannel(agentId, 'sendblue', {
         api_key_id: apiKey,
         api_secret_key: apiSecret,
         from_number: selectedNumber,
       });
-      // 2. Try to auto-register webhook (best effort)
-      try {
-        const webhookUrl = sendblueWebhookUrl(window.location.origin);
-        await sendblueRegisterWebhook(apiKey, apiSecret, webhookUrl);
-      } catch {
-        // Non-fatal — user may need to set up ngrok manually
-      }
+      // The next step asks for the public address of the webhook. The address of
+      // this page is usually a local one, which SendBlue cannot reach.
       setStep('done');
       onDone();
     } catch (e) {
@@ -3299,7 +3300,7 @@ function SendBlueWizard({
             variant="outline"
             size="sm"
             className="mb-3.5"
-            onClick={() => window.open('https://dashboard.sendblue.com/company-signup', '_blank')}
+            onClick={() => openOutsideApp('https://dashboard.sendblue.com/company-signup')}
           >
             {t('Open SendBlue Sign-Up')}<ForwardArrow />
           </Button>
@@ -3310,10 +3311,10 @@ function SendBlueWizard({
               message="Copy the API Key and API Secret from this page: {link}."
               slots={{
                 link: (
-                  <a href="https://dashboard.sendblue.co/api-credentials" target="_blank" rel="noopener noreferrer" className={LINK}>
+                  <ExternalLink href="https://dashboard.sendblue.co/api-credentials" className={LINK}>
                     {t('SendBlue API Credentials page')}
                     <span className="sr-only"> {t('(opens in a new window)')}</span>
-                  </a>
+                  </ExternalLink>
                 ),
               }}
             />
@@ -3789,7 +3790,8 @@ function LogsTab({ agentId }: { agentId: string }) {
       </div>
       {timeline.length === 0 ? (
         <div className="py-8 text-center text-sm text-fg-3">
-          {t('No activity yet. Ask the agent a question or run it to see its activity here.')}
+          <p>{t('No activity yet. Questions to the agent appear here. Its runs appear when traces are recorded.')}</p>
+          <p className="mt-1"><TracesSetting /></p>
         </div>
       ) : (
         <ul className="space-y-2">
@@ -4092,6 +4094,18 @@ export function UngrantedAgentsNotice({
   );
 }
 
+/**
+ * The agent list, or null when it did not load: the page then keeps the agents it shows,
+ * and with them an open agent's question and run. A 404 means the agent manager is off.
+ */
+async function loadAgentList(): Promise<{ agents: ManagedAgent[]; available: boolean } | null> {
+  try {
+    return { agents: await fetchManagedAgents(), available: true };
+  } catch (err) {
+    return err instanceof Error && err.message.includes('404') ? { agents: [], available: false } : null;
+  }
+}
+
 export function AgentsPage() {
   const t = useTranslation();
   const locale = useLocale();
@@ -4101,6 +4115,8 @@ export function AgentsPage() {
   const selectedAgentId = useAppStore((s) => s.selectedAgentId);
   const setSelectedAgentId = useAppStore((s) => s.setSelectedAgentId);
   const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
+  // Null until the server has answered once.
   const [agentManagerAvailable, setAgentManagerAvailable] = useState<boolean | null>(null);
   const [tasks, setTasks] = useState<AgentTask[]>([]);
   const [channels, setChannels] = useState<ChannelBinding[]>([]);
@@ -4112,20 +4128,18 @@ export function AgentsPage() {
   const location = useLocation();
   const navigate = useNavigate();
 
-  const refresh = useCallback(async () => {
-    try {
-      const agents = await fetchManagedAgents();
-      setManagedAgents(agents);
-      setAgentManagerAvailable(true);
-    } catch (err: any) {
-      if (err.message?.includes('404')) {
-        setAgentManagerAvailable(false);
-      }
-      setManagedAgents([]);
-    } finally {
-      setLoading(false);
-    }
+  const showList = useCallback((list: { agents: ManagedAgent[]; available: boolean }) => {
+    setManagedAgents(list.agents);
+    setAgentManagerAvailable(list.available);
+    setLoadFailed(false);
   }, [setManagedAgents]);
+
+  const refresh = useCallback(async () => {
+    const list = await loadAgentList();
+    if (list) showList(list);
+    else setLoadFailed(true);
+    setLoading(false);
+  }, [showList]);
 
   const loadUngranted = useCallback(() => {
     fetchUngrantedAgents().then(setUngranted).catch(() => setUngranted([]));
@@ -4167,12 +4181,21 @@ export function AgentsPage() {
   }, [selectedAgentId]);
 
   const handlePause = async (id: string) => {
-    await pauseManagedAgent(id).catch(() => {});
+    try {
+      const { pause_pending } = await pauseManagedAgent(id);
+      if (pause_pending) toast.success(t('The agent pauses when its current run ends'));
+    } catch (err) {
+      reportFailure(t('Couldn’t pause the agent'), err, t);
+    }
     await refresh();
   };
 
   const handleResume = async (id: string) => {
-    await resumeManagedAgent(id).catch(() => {});
+    try {
+      await resumeManagedAgent(id);
+    } catch (err) {
+      reportFailure(t('Couldn’t resume the agent'), err, t);
+    }
     await refresh();
   };
 
@@ -4212,7 +4235,7 @@ export function AgentsPage() {
         const agent = await fetchManagedAgent(id);
         if (agent.status === 'error') {
           toast.error(t('Agent “{1}” failed', { 1: agent.name }), {
-            description: agent.summary_memory?.replace(/^ERROR: /, '') || t('Open the agent’s Logs tab for details.'),
+            description: agent.summary_memory?.replace(/^ERROR: /, '') || t('Check the ALP server log for details.'),
           });
           useAppStore.getState().addLogEntry({
             timestamp: Date.now(), level: 'error', category: 'model',
@@ -4244,25 +4267,25 @@ export function AgentsPage() {
   const prevStatuses = useRef<Record<string, string>>({});
   useEffect(() => {
     const interval = setInterval(async () => {
-      try {
-        const agents = await fetchManagedAgents();
-        for (const agent of agents) {
-          const prev = prevStatuses.current[agent.id];
-          if (prev && prev !== 'error' && agent.status === 'error') {
-            toast.error(t('Agent “{1}” failed', { 1: agent.name }), {
-              description: agent.summary_memory?.replace(/^ERROR: /, '') || t('Open the agent’s Logs tab for details.'),
-            });
-          }
-          prevStatuses.current[agent.id] = agent.status;
+      const list = await loadAgentList();
+      // One missed poll is not worth a message: the next one is seconds away.
+      if (!list) return;
+      for (const agent of list.agents) {
+        const prev = prevStatuses.current[agent.id];
+        if (prev && prev !== 'error' && agent.status === 'error') {
+          toast.error(t('Agent “{1}” failed', { 1: agent.name }), {
+            description: agent.summary_memory?.replace(/^ERROR: /, '') || t('Check the ALP server log for details.'),
+          });
         }
-        // Keep the agent list — and the derived selectedAgent status badge —
-        // live, so a detail header does not stay on "running" after a tick
-        // finishes on the backend.
-        setManagedAgents(agents);
-      } catch {}
+        prevStatuses.current[agent.id] = agent.status;
+      }
+      // Keep the agent list — and the derived selectedAgent status badge —
+      // live, so a detail header does not stay on "running" after a tick
+      // finishes on the backend.
+      showList(list);
     }, 5000);
     return () => clearInterval(interval);
-  }, [setManagedAgents, t]);
+  }, [showList, t]);
 
   if (loading) {
     return (
@@ -4270,9 +4293,8 @@ export function AgentsPage() {
     );
   }
 
-  const newAgentDisabled = agentManagerAvailable === false;
   // Nothing could be created on a server without operator sessions.
-  const createDisabled = newAgentDisabled || operator === 'unavailable';
+  const createDisabled = !agentManagerAvailable || operator === 'unavailable';
   let view: ReactNode;
 
   // ── Detail View ─────────────────────────────────────────────────────────
@@ -4300,13 +4322,13 @@ export function AgentsPage() {
                 {t('Run Now')}
               </Button>
             )}
-            {(selectedAgent.status === 'running' || selectedAgent.status === 'idle') && (
+            {isPausable(selectedAgent) && (
               <Button variant="outline" onClick={() => handlePause(selectedAgent.id)} className="gap-1.5">
                 <Pause aria-hidden="true" className="size-3.5" />
                 {t('Pause')}
               </Button>
             )}
-            {selectedAgent.status === 'paused' && (
+            {isResumable(selectedAgent) && (
               <Button variant="outline" onClick={() => handleResume(selectedAgent.id)} className="gap-1.5">
                 <Play aria-hidden="true" className="size-3.5 text-positive" />
                 {t('Resume')}
@@ -4331,6 +4353,8 @@ export function AgentsPage() {
           </div>
         }
       >
+        {loadFailed && <AgentsLoadError onRetry={refresh} />}
+
         <div className="mb-4 flex items-center gap-2">
           <StatusBadge status={selectedAgent.status} />
           <span className="text-xs text-fg-2">{selectedAgent.agent_type}</span>
@@ -4527,7 +4551,7 @@ export function AgentsPage() {
           // With no agents yet, the empty state below carries the one primary action.
           managedAgents.length > 0 && (
             <Button
-              onClick={() => agentManagerAvailable && setShowWizard(true)}
+              onClick={() => setShowWizard(true)}
               disabled={createDisabled}
             >
               <Plus aria-hidden="true" />
@@ -4549,7 +4573,7 @@ export function AgentsPage() {
           />
         )}
 
-        {newAgentDisabled && (
+        {agentManagerAvailable === false && (
           <div
             role="status"
             className="mb-4 flex items-center gap-3 rounded-lg border border-caution/25 bg-caution/10 px-4 py-3 text-sm text-caution"
@@ -4563,6 +4587,8 @@ export function AgentsPage() {
             </span>
           </div>
         )}
+
+        {loadFailed && <AgentsLoadError onRetry={refresh} />}
 
         {agentManagerAvailable && <AgentsOperatorNotice operator={operator} />}
 
@@ -4607,7 +4633,7 @@ export function AgentsPage() {
           </ul>
         )}
 
-        {managedAgents.length === 0 && (
+        {managedAgents.length === 0 && !loadFailed && (
           <EmptyState
             icon={Bot}
             title={t('No agents yet')}
@@ -4615,7 +4641,7 @@ export function AgentsPage() {
           >
             <Button
               size="lg"
-              onClick={() => agentManagerAvailable && setShowWizard(true)}
+              onClick={() => setShowWizard(true)}
               disabled={createDisabled}
             >
               <Plus aria-hidden="true" />

@@ -9,7 +9,7 @@ vi.mock('@/lib/store', () => ({ useAppStore: vi.fn() }));
 
 import { LanguageProvider } from '@/lib/i18n';
 import { useAppStore } from '@/lib/store';
-import { formatDurationMs, loadTraces, StepDetail, TraceCard, TRACES_LOAD_ERROR } from './TraceDebugger';
+import { formatDurationMs, loadTraces, StepDetail, TraceCard, TraceDebugger, TRACES_LOAD_ERROR } from './TraceDebugger';
 
 /** Intl separates numbers from units with no-break spaces; compare them as plain spaces. */
 const plain = (text: string) => text.replace(/\s/g, ' ');
@@ -39,6 +39,17 @@ describe('Trace Debugger loading', () => {
 
     await expect(loadTraces()).resolves.toEqual({ traces: [], error: TRACES_LOAD_ERROR });
     expect(TRACES_LOAD_ERROR).toMatch(/Check that the ALP server is running/);
+  });
+});
+
+describe('Trace Debugger without traces', () => {
+  // Recording is off by default, so sending a message alone never fills the list.
+  it.each(['en', 'de', 'tr', 'es', 'fr', 'ar'] as const)('names the setting that records them in %s', (language) => {
+    const html = renderInLanguage(language, <TraceDebugger />);
+
+    expect(html).toMatch(/<code dir="ltr"[^>]*>\[traces\] enabled = true<\/code>/);
+    expect(html).toContain('config.toml');
+    expect(html.includes('No traces yet')).toBe(language === 'en');
   });
 });
 

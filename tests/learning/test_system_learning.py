@@ -29,7 +29,6 @@ class TestSystemLearningIntegration:
 
         config = LearningConfig()
         assert config.training_enabled is False
-        assert config.training_schedule == ""
         assert config.intelligence.sft.lora_rank == 16
         assert config.intelligence.sft.lora_alpha == 32
         assert config.intelligence.sft.min_pairs == 10

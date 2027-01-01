@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from alp.connectors.html_text import html_to_text
 
 
@@ -50,3 +52,20 @@ def test_html_to_text_inserts_paragraph_breaks() -> None:
     text = html_to_text(html)
     # Each block produces at least one newline boundary.
     assert text.count("\n") >= 2
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        '<html><head><meta charset="utf-8"></head><body><p>Invoice 42</p></body>',
+        '<head><link rel="stylesheet" href="x"></head><body><p>Invoice 42</p></body>',
+        "<html><head><title>T</title><body><p>Invoice 42</p></body></html>",
+        "<html><head><title>T</title><p>Invoice 42</p></html>",
+        '<link rel="stylesheet" href="x"><p>Invoice 42</p>',
+    ],
+    ids=["meta", "link", "no-head-end", "no-head-end-no-body", "link-in-body"],
+)
+def test_html_to_text_keeps_the_body_after_the_head(html: str) -> None:
+    """Regression: <meta> and <link> have no end tag, so everything after one
+    was skipped and most HTML mail was indexed as an empty message."""
+    assert html_to_text(html) == "Invoice 42"

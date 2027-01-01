@@ -262,7 +262,7 @@ remove_output() {
     "$ROOT/dist" \
     "$ROOT/frontend/coverage" \
     "$ROOT/frontend/tsconfig.tsbuildinfo"
-  find "$ROOT/src" "$ROOT/tests" "$ROOT/scripts" "$ROOT/docs" -type d -name __pycache__ -prune -exec rm -rf -- {} +
+  find "$ROOT/src" "$ROOT/tests" "$ROOT/scripts" "$ROOT/docs" "$ROOT/examples" -type d -name __pycache__ -prune -exec rm -rf -- {} +
 }
 
 clean() {

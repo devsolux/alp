@@ -54,7 +54,7 @@ import { formatDownloadSize } from '@/lib/format';
 import type { Locale, Translate } from '@/lib/locale';
 import { cn } from '@/lib/utils';
 import { AppIcon } from '@/components/AppIcon';
-import { openAboutLink } from '@/components/AboutHero';
+import { ExternalLink } from '@/components/ExternalLink';
 import { SetupLanguageSelect } from '@/components/LanguageSelect';
 import { ModelPicker } from '@/components/ModelPicker';
 import { errorText } from '@/lib/error-text';
@@ -271,15 +271,12 @@ function SetupFrame({ children }: { children: ReactNode }) {
   );
 }
 
-/** A link that opens in the system browser from the desktop app. */
+/** A link to a download or key page, which the setup screens show as text or as a button. */
 function BrowserLink({ href, children, button = false }: { href: string; children: ReactNode; button?: boolean }) {
   const t = useTranslation();
   return (
-    <a
+    <ExternalLink
       href={href}
-      target="_blank"
-      rel="noopener noreferrer"
-      onClick={openAboutLink}
       className={button
         ? SECONDARY_BUTTON_CLASS
         : 'inline-flex items-center gap-1 rounded-sm text-xs font-medium text-tint hover:underline'}
@@ -287,7 +284,7 @@ function BrowserLink({ href, children, button = false }: { href: string; childre
       {children}
       <ArrowUpRight aria-hidden="true" className="size-3.5 shrink-0 rtl:-scale-x-100" />
       <span className="sr-only"> {t('(opens in your browser)')}</span>
-    </a>
+    </ExternalLink>
   );
 }
 

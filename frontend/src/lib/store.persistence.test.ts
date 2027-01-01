@@ -358,8 +358,7 @@ describe('undoing a deleted conversation', () => {
     }));
 
     const { useAppStore } = await freshStoreModule();
-    const removed = useAppStore.getState().conversations.find((c) => c.id === 'c1')!;
-    useAppStore.getState().deleteConversation('c1');
+    const removed = useAppStore.getState().deleteConversation('c1')!;
     expect(useAppStore.getState().conversations.map((c) => c.id)).toEqual(['c2']);
 
     useAppStore.getState().restoreConversation(removed, true);
@@ -370,5 +369,47 @@ describe('undoing a deleted conversation', () => {
     expect(state.messages.map((m) => m.id)).toEqual(['u']);
     // And it survives a reload.
     expect(JSON.parse(localStorage.getItem(CONVERSATIONS_KEY)!).conversations.c1.title).toBe('Trip plan');
+  });
+});
+
+describe('a tool call that was still running when its answer ended', () => {
+  const running = { id: 't1', tool: 'web_search', arguments: '{}', status: 'running' };
+  const stored = JSON.stringify({
+    version: 1,
+    activeId: 'c1',
+    conversations: {
+      c1: {
+        id: 'c1', title: 'Trip', createdAt: 1, updatedAt: 1, model: 'm',
+        messages: [
+          { id: 'u', role: 'user', content: 'hi', timestamp: 1 },
+          { id: 'a', role: 'assistant', content: '', timestamp: 2, toolCalls: [{ ...running, id: 't0', status: 'success' }, running] },
+        ],
+      },
+    },
+  });
+
+  it('has failed once the chat is loaded again or imported', async () => {
+    localStorage.setItem(CONVERSATIONS_KEY, stored);
+    const { useAppStore, parseConversationStore } = await freshStoreModule();
+
+    expect(useAppStore.getState().messages[1].toolCalls?.map((call) => call.status)).toEqual(['success', 'error']);
+    const imported = parseConversationStore(JSON.parse(stored))!;
+    expect(imported.conversations.c1.messages[1].toolCalls?.map((call) => call.status)).toEqual(['success', 'error']);
+  });
+
+  it('keeps running while the answer still streams, also when the person leaves the chat and comes back', async () => {
+    localStorage.setItem(CONVERSATIONS_KEY, stored);
+    const { useAppStore } = await freshStoreModule();
+    const app = () => useAppStore.getState();
+    app().attachStreamController(new AbortController());
+    app().setStreamState({ conversationId: 'c1', isStreaming: true });
+
+    app().createConversation('m');
+    app().selectConversation('c1');
+    expect(app().messages[1].toolCalls?.[1].status).toBe('running');
+
+    app().stopStream();
+    app().selectConversation('c1');
+    expect(app().messages[1].toolCalls?.[1].status).toBe('error');
   });
 });

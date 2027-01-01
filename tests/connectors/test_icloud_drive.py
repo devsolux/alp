@@ -157,6 +157,46 @@ def test_sync_since_aware_and_naive(connector, drive, new_york_time):
     assert list(connector.sync(since=datetime(2026, 12, 5, 7, 1))) == []
 
 
+def test_a_file_downloaded_after_the_last_sync_is_indexed(
+    connector, drive, index, monkeypatch
+):
+    """Regression: a file that iCloud had not downloaded at the first sync keeps
+    its old modification time, so it was never indexed once it was there."""
+    index.sync(connector)
+    assert "icloud_drive:Offline/far.md" not in index.doc_ids()
+
+    monkeypatch.setattr(module, "_is_dataless", lambda info: False)
+    index.sync(connector)
+    assert "icloud_drive:Offline/far.md" in index.doc_ids()
+    assert index.sync(connector) == 0
+
+
+def test_a_pdf_skipped_without_its_reader_is_read_once_there_is_one(
+    connector, drive, index, monkeypatch
+):
+    _touch(drive / "scan.pdf", "%PDF")
+    from alp.tools.storage import ingest
+
+    real_read = ingest.read_document
+
+    def read_document(path, *, reader=False):
+        if path.suffix != ".pdf":
+            return real_read(path)
+        if not reader:
+            raise ImportError("pdfplumber")
+        return "scanned text", {}
+
+    monkeypatch.setattr(ingest, "read_document", read_document)
+    index.sync(connector)
+    assert "scanned text" not in index.contents()
+
+    monkeypatch.setattr(
+        ingest, "read_document", lambda path: read_document(path, reader=True)
+    )
+    index.sync(connector)
+    assert "scanned text" in index.contents()
+
+
 def test_sync_raises_when_the_folder_is_missing(tmp_path):
     connector = ICloudDriveConnector(root=str(tmp_path / "missing"))
     with pytest.raises(_apple.AppleError, match="iCloud Drive was not found"):

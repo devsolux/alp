@@ -14,6 +14,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from alp.core.types import Message, Role
+from alp.engine._base import EngineConnectionError
 from alp.engine.cloud import CloudEngine
 from tests.engine.cloud_fakes import async_stream, use_async_client
 
@@ -41,7 +42,7 @@ def google_types(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(sys.modules, "google.genai.types", types)
 
 
-def _reply(*parts: Any, finish: str = "STOP", tokens: int | None = 5) -> _Fields:
+def _reply(*parts: Any, finish: str | None = "STOP", tokens: int | None = 5) -> _Fields:
     content = _Fields(role="model", parts=list(parts) or None)
     return _Fields(
         candidates=[_Fields(content=content, finish_reason=finish)],
@@ -96,6 +97,21 @@ async def test_incomplete_replies(reply, content, finish, completion_tokens) -> 
     chunks = [chunk async for chunk in engine.stream_full(_PROMPT, model=_MODEL)]
     assert "".join(chunk.content or "" for chunk in chunks) == content
     assert chunks[-1].finish_reason == finish
+
+
+@pytest.mark.parametrize(
+    "part",
+    [_Fields(text="Take half of "), _Fields(function_call=_Fields(name="f", args={}))],
+    ids=["text", "tool call"],
+)
+@pytest.mark.asyncio
+async def test_a_stream_without_a_finish_reason_was_cut_off(part) -> None:
+    """Regression: the text so far looked like a whole answer."""
+    engine, _ = _engine(_reply(part, finish=None))
+
+    with pytest.raises(EngineConnectionError, match="Google stopped before its end"):
+        async for _ in engine.stream_full(_PROMPT, model=_MODEL):
+            pass
 
 
 # Regression: both calls got the ID "google_get_weather", so the second result

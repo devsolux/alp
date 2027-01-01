@@ -29,8 +29,7 @@ class TestQuickstartCommand:
 
         with (
             patch("alp.cli.quickstart_cmd.detect_hardware", return_value=hw),
-            patch("alp.cli.quickstart_cmd.DEFAULT_CONFIG_PATH", config_path),
-            patch("alp.cli.quickstart_cmd.DEFAULT_CONFIG_DIR", tmp_path),
+            patch("alp.cli.quickstart_cmd.get_active_config_path", lambda: config_path),
             patch(
                 "alp.cli.quickstart_cmd.generate_default_toml",
                 return_value="[engine]\n",
@@ -71,8 +70,7 @@ class TestQuickstartCommand:
 
         with (
             patch("alp.cli.quickstart_cmd.detect_hardware", return_value=hw),
-            patch("alp.cli.quickstart_cmd.DEFAULT_CONFIG_PATH", config_path),
-            patch("alp.cli.quickstart_cmd.DEFAULT_CONFIG_DIR", tmp_path),
+            patch("alp.cli.quickstart_cmd.get_active_config_path", lambda: config_path),
             patch(
                 "alp.cli.quickstart_cmd.generate_default_toml",
                 return_value="[engine]\n",
@@ -115,8 +113,7 @@ class TestQuickstartCommand:
 
         with (
             patch("alp.cli.quickstart_cmd.detect_hardware", return_value=hw),
-            patch("alp.cli.quickstart_cmd.DEFAULT_CONFIG_PATH", config_path),
-            patch("alp.cli.quickstart_cmd.DEFAULT_CONFIG_DIR", tmp_path),
+            patch("alp.cli.quickstart_cmd.get_active_config_path", lambda: config_path),
             patch(
                 "alp.cli.quickstart_cmd.generate_default_toml",
                 return_value="[engine]\nnew = true\n",
@@ -152,8 +149,7 @@ class TestQuickstartCommand:
 
         with (
             patch("alp.cli.quickstart_cmd.detect_hardware", return_value=hw),
-            patch("alp.cli.quickstart_cmd.DEFAULT_CONFIG_PATH", config_path),
-            patch("alp.cli.quickstart_cmd.DEFAULT_CONFIG_DIR", tmp_path),
+            patch("alp.cli.quickstart_cmd.get_active_config_path", lambda: config_path),
             patch(
                 "alp.cli.quickstart_cmd.generate_default_toml",
                 return_value="[engine]\n",
@@ -187,8 +183,7 @@ class TestQuickstartCommand:
 
         with (
             patch("alp.cli.quickstart_cmd.detect_hardware", return_value=hw),
-            patch("alp.cli.quickstart_cmd.DEFAULT_CONFIG_PATH", config_path),
-            patch("alp.cli.quickstart_cmd.DEFAULT_CONFIG_DIR", tmp_path),
+            patch("alp.cli.quickstart_cmd.get_active_config_path", lambda: config_path),
             patch(
                 "alp.cli.quickstart_cmd.generate_default_toml",
                 return_value='[engine]\ndefault = "mlx"\n',

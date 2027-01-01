@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
+import threading
 from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
@@ -435,6 +436,28 @@ def _research_frames(engine) -> str:
         return "".join([frame async for frame in stream])
 
     return asyncio.run(asyncio.wait_for(drain(), timeout=30))
+
+
+def test_research_is_set_up_off_the_event_loop(run_research, monkeypatch) -> None:
+    """Choosing the planner engine and the embedder asks model servers."""
+    threads: dict[str, int] = {}
+    cfg = run_research.config
+    cfg.deep_research.engine = "vllm"
+
+    def get_engine(*args, **kwargs):
+        threads["engine"] = threading.get_ident()
+        return "vllm", _PlannerEngine()
+
+    def available_embedder(config):
+        threads["embedder"] = threading.get_ident()
+
+    monkeypatch.setattr(research_router, "get_engine", get_engine)
+    monkeypatch.setattr(research_router, "available_embedder", available_embedder)
+
+    run_research(_PlannerEngine())
+
+    assert set(threads) == {"engine", "embedder"}
+    assert threading.get_ident() not in threads.values()
 
 
 def test_research_closes_its_knowledge_store(run_research, knowledge_stores) -> None:

@@ -346,3 +346,30 @@ class TestAgentsGetWhatTheyAccept:
             pytest.raises(TypeError, match="a bug in the agent"),
         ):
             QueryOrchestrator(_FakeSystem()).ask("hi", context=False, agent="custom")
+
+
+def test_telemetry_counts_only_the_calls_of_this_answer():
+    """The bus also carries the model calls of everyone else."""
+    from alp.core.events import EventType
+    from alp.core.run_context import RunContext, use_run
+
+    system = _FakeSystem(engine=_FakeEngine({"content": ""}))
+
+    def infer(energy: float) -> None:
+        system.bus.publish(EventType.INFERENCE_END, {"energy_joules": energy})
+
+    class _Agent:
+        def __init__(self, engine, model, *, bus=None):
+            pass
+
+        def run(self, *_, **__):
+            infer(2.0)
+            with use_run(RunContext()):  # another conversation
+                infer(500.0)
+            return AgentResult(content="ok")
+
+    with patch("alp.core.registry.AgentRegistry.get", return_value=_Agent):
+        result = QueryOrchestrator(system).ask("q", context=False, agent="custom")
+
+    assert result["_telemetry"]["inference_calls"] == 1
+    assert result["_telemetry"]["energy_joules"] == 2.0

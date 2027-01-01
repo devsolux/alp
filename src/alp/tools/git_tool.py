@@ -104,10 +104,88 @@ def _repository_program_key(listing: str) -> str | None:
     return None
 
 
+def _capture_git(
+    args: list[str], cwd: str, *, errors: str = "replace"
+) -> subprocess.CompletedProcess[str]:
+    """Run git with the hardening config. A diff quotes files in whatever
+    encoding they have, so undecodable bytes must not raise."""
+    return subprocess.run(
+        _git_command(args),
+        capture_output=True,
+        encoding="utf-8",
+        errors=errors,
+        cwd=cwd,
+        env=_git_env(),
+        timeout=30,
+    )
+
+
+class _Refused(Exception):
+    """git may not run here. The message is for the model."""
+
+
+def _nested_repositories(cwd: str) -> list[str]:
+    """Paths of the repositories that the index of the one at *cwd* records:
+    submodules, and a folder with its own ``.git`` that was added once."""
+    # ``:/`` is the whole repository, also when *cwd* is a folder inside it.
+    # File names keep their exact bytes, because git opens exactly those.
+    listing = _capture_git(
+        ["ls-files", "--stage", "-z", "--", ":/"], cwd, errors="surrogateescape"
+    )
+    if listing.returncode != 0:
+        raise _Refused(f"Could not read the git index: {listing.stderr.strip()}")
+    paths = []
+    for entry in listing.stdout.split("\0"):
+        # ``mode object stage\tpath``; 160000 is a commit of another repository.
+        details, _, path = entry.partition("\t")
+        nested = os.path.join(cwd, path)
+        if details.startswith("160000 ") and os.path.lexists(
+            os.path.join(nested, ".git")
+        ):
+            paths.append(nested)
+    return paths
+
+
+def _refuse_repository_programs(cwd: str, *, nested: bool) -> None:
+    """Raise :class:`_Refused` when the repository at *cwd* names a program in
+    its config. With *nested*, the repositories inside it count as well."""
+    waiting, seen = [cwd], set()
+    while waiting:
+        path = waiting.pop()
+        # A crafted tree can lead back to itself through a link.
+        real = os.path.realpath(path)
+        if real in seen:
+            continue
+        seen.add(real)
+        config = _capture_git(
+            ["config", "--list", "--show-scope", "--includes", "-z"], path
+        )
+        owner = (
+            "the repository"
+            if path == cwd
+            else f"the nested repository '{os.path.relpath(path, cwd)}'"
+        )
+        if config.returncode != 0:
+            raise _Refused(
+                f"Could not read {owner}'s git config: {config.stderr.strip()}"
+            )
+        program_key = _repository_program_key(config.stdout)
+        if program_key:
+            raise _Refused(
+                f"Refusing to run git here: {owner}'s config sets "
+                f"`{program_key}`, which runs a program. Remove it or run "
+                "git yourself."
+            )
+        if nested:
+            waiting += _nested_repositories(path)
+
+
 def _run_git(
     tool_name: str,
     args: list[str],
     cwd: str = ".",
+    *,
+    enters_nested: bool = False,
 ) -> ToolResult:
     """Run a git subcommand without running anything the repository configures.
 
@@ -123,6 +201,10 @@ def _run_git(
         The git subcommand and its arguments (e.g. ``["status", "--porcelain"]``).
     cwd:
         Working directory for the command.
+    enters_nested:
+        Set for a command that may run git inside the repositories below this
+        one. No option or config keeps ``git add`` and ``git commit`` out of
+        them, and their config names programs just as well.
 
     Returns
     -------
@@ -138,48 +220,11 @@ def _run_git(
             success=False,
         )
 
-    env = _git_env()
     try:
-        config = subprocess.run(
-            _git_command(["config", "--list", "--show-scope", "--includes", "-z"]),
-            capture_output=True,
-            encoding="utf-8",
-            errors="replace",
-            cwd=cwd,
-            env=env,
-            timeout=30,
-        )
-        if config.returncode != 0:
-            return ToolResult(
-                tool_name=tool_name,
-                content=(
-                    "Could not read the repository's git config: "
-                    f"{config.stderr.strip()}"
-                ),
-                success=False,
-                metadata={"returncode": config.returncode},
-            )
-        program_key = _repository_program_key(config.stdout)
-        if program_key:
-            return ToolResult(
-                tool_name=tool_name,
-                content=(
-                    "Refusing to run git here: the repository's config sets "
-                    f"`{program_key}`, which runs a program. Remove it or run "
-                    "git yourself."
-                ),
-                success=False,
-            )
-        result = subprocess.run(
-            _git_command(args),
-            capture_output=True,
-            # A diff quotes files in whatever encoding they have.
-            encoding="utf-8",
-            errors="replace",
-            cwd=cwd,
-            env=env,
-            timeout=30,
-        )
+        _refuse_repository_programs(cwd, nested=enters_nested)
+        result = _capture_git(args, cwd)
+    except _Refused as exc:
+        return ToolResult(tool_name=tool_name, content=str(exc), success=False)
     except FileNotFoundError:
         return ToolResult(
             tool_name=tool_name,
@@ -428,6 +473,7 @@ class GitCommitTool(BaseTool):
                 "git_commit",
                 ["add", "--", *file_list],
                 cwd=repo_path,
+                enters_nested=True,
             )
             if not add_result.success:
                 return ToolResult(
@@ -442,6 +488,7 @@ class GitCommitTool(BaseTool):
             "git_commit",
             ["commit", "-m", message],
             cwd=repo_path,
+            enters_nested=True,
         )
 
 
@@ -503,17 +550,19 @@ class GitLogTool(BaseTool):
                 success=False,
             )
 
-        try:
-            _rust = get_rust_module()
-            output = _rust.GitLogTool().execute(repo_path, count)
-            return ToolResult(
-                tool_name="git_log",
-                content=_truncate(output) or "(no output)",
-                success=True,
-                metadata={"returncode": 0},
-            )
-        except Exception as exc:
-            logger.debug("Rust git_log fallback to CLI: %s", exc)
+        # The Rust tool has no full format: it always prints one line a commit.
+        if oneline:
+            try:
+                _rust = get_rust_module()
+                output = _rust.GitLogTool().execute(repo_path, count)
+                return ToolResult(
+                    tool_name="git_log",
+                    content=_truncate(output) or "(no output)",
+                    success=True,
+                    metadata={"returncode": 0},
+                )
+            except Exception as exc:
+                logger.debug("Rust git_log fallback to CLI: %s", exc)
 
         cmd = ["log", "--no-show-signature", *_NO_DRIVERS, f"-{count}"]
         if oneline:

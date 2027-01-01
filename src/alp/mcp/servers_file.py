@@ -12,7 +12,6 @@ because entries may hold secrets.
 from __future__ import annotations
 
 import json
-import os
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -36,9 +35,9 @@ class ServersFile:
 
 
 def _default_config_path() -> Path:
-    from alp.core.paths import get_config_path
+    from alp.core.paths import get_active_config_path
 
-    return Path(os.environ.get("ALP_CONFIG") or get_config_path())
+    return get_active_config_path()
 
 
 def locate_servers_file(config: Any) -> ServersFile:

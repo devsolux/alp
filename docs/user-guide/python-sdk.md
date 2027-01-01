@@ -228,16 +228,16 @@ Index a file or directory into the memory store.
 index(
     path: str,
     *,
-    chunk_size: int = 512,
-    chunk_overlap: int = 64,
+    chunk_size: int | None = None,
+    chunk_overlap: int | None = None,
 ) -> dict[str, Any]
 ```
 
 | Parameter       | Type  | Default | Description                           |
 |-----------------|-------|---------|---------------------------------------|
 | `path`          | `str` | --      | Path to a file or directory to index  |
-| `chunk_size`    | `int` | `512`   | Chunk size in words                   |
-| `chunk_overlap` | `int` | `64`    | Overlap between chunks in words       |
+| `chunk_size`    | `int` | config  | Chunk size in words (`[tools.storage] chunk_size`, 512) |
+| `chunk_overlap` | `int` | config  | Overlap between chunks in words (`[tools.storage] chunk_overlap`, 64) |
 
 **Returns:** A dictionary with `chunks` (count), `doc_ids` (list), and `path`.
 

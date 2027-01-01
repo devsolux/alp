@@ -355,6 +355,9 @@ class NativeOpenHandsAgent(ToolUsingAgent):
         _thought_sigs: dict[str, bytes] = {}
 
         for _turn in range(self._max_turns):
+            stopped = self._cancelled_result(all_tool_results, turns, total_usage)
+            if stopped is not None:
+                return stopped
             turns += 1
             # Truncate before every generate call -- tool results may have
             # expanded the context beyond what the model supports.

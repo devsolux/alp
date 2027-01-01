@@ -124,6 +124,70 @@ class TestWSBridge:
 
         asyncio.run(exercise())
 
+    def test_a_slow_client_gets_the_newest_events_and_how_many_it_missed(
+        self, event_bus
+    ):
+        """Regression: a full queue raised inside the event loop, where nothing
+        caught it, and the newest events were the ones that got lost."""
+        loop_errors = []
+
+        async def exercise():
+            from alp.server.ws_bridge import _MAX_QUEUED_EVENTS, create_ws_router
+
+            extra = 5
+            sent = []
+
+            class SlowWebSocket:
+                app = SimpleNamespace(state=SimpleNamespace(api_key=""))
+                query_params = {}
+                headers = {}
+
+                def __init__(self):
+                    self.sending = asyncio.Event()
+                    self.ready = asyncio.Event()
+                    self.disconnect = asyncio.Event()
+
+                async def accept(self, subprotocol=None):
+                    pass
+
+                async def receive(self):
+                    await self.disconnect.wait()
+                    return {"type": "websocket.disconnect"}
+
+                async def send_json(self, payload):
+                    sent.append(payload)
+                    self.sending.set()
+                    await self.ready.wait()
+                    if payload["data"].get("n") == _MAX_QUEUED_EVENTS + extra:
+                        self.disconnect.set()
+
+            def publish(n):
+                event_bus.publish(EventType.TOOL_CALL_START, {"n": n})
+
+            asyncio.get_running_loop().set_exception_handler(
+                lambda loop, context: loop_errors.append(context)
+            )
+            websocket = SlowWebSocket()
+            endpoint = create_ws_router(event_bus).routes[0].endpoint
+            handler = asyncio.create_task(endpoint(websocket))
+            await asyncio.sleep(0)
+            publish(0)
+            await websocket.sending.wait()
+            for n in range(1, _MAX_QUEUED_EVENTS + extra + 1):
+                publish(n)
+            await asyncio.sleep(0)
+            websocket.ready.set()
+            await asyncio.wait_for(handler, timeout=10)
+            return extra, sent
+
+        extra, sent = asyncio.run(exercise())
+
+        assert loop_errors == []
+        first, notice, *rest = sent
+        assert first["data"]["n"] == 0
+        assert (notice["type"], notice["data"]) == ("events_dropped", {"count": extra})
+        assert [p["data"]["n"] for p in rest] == list(range(extra + 1, extra + 101))
+
     def test_cancelling_handler_cleans_up_child_tasks(self, event_bus):
         async def exercise():
             from alp.server.ws_bridge import create_ws_router

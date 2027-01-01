@@ -35,7 +35,7 @@ class TestDigestScheduleCLI:
         assert "enabled" in result.output
         assert "0 6 * * *" in result.output
 
-    def test_schedule_set_cron(self, tmp_path):
+    def test_schedule_set_cron(self, tmp_path, monkeypatch):
         """``--schedule "0 7 * * *"`` saves the schedule and creates a task."""
         mock_cfg = MagicMock()
         mock_cfg.digest.enabled = False
@@ -44,16 +44,13 @@ class TestDigestScheduleCLI:
 
         config_path = tmp_path / "config.toml"
         config_path.write_text("")
+        monkeypatch.setenv("ALP_CONFIG", str(config_path))
 
         runner = CliRunner()
         with (
             patch(
                 "alp.cli.digest_cmd.load_config",
                 return_value=mock_cfg,
-            ),
-            patch(
-                "alp.cli.digest_cmd.DEFAULT_CONFIG_PATH",
-                config_path,
             ),
             patch(
                 "alp.cli.digest_cmd._create_scheduler_task",
@@ -72,15 +69,15 @@ class TestDigestScheduleCLI:
         assert "enabled = true" in content
         assert '"0 7 * * *"' in content
 
-    def test_schedule_updates_a_section_with_a_header_comment(self, tmp_path):
+    def test_schedule_updates_a_section_with_a_header_comment(
+        self, tmp_path, monkeypatch
+    ):
         """A commented ``[digest]`` header must not get a second table."""
         config_path = tmp_path / "config.toml"
         config_path.write_text('[digest]  # morning\nhonorific = "sir"\n')
+        monkeypatch.setenv("ALP_CONFIG", str(config_path))
 
-        with (
-            patch("alp.cli.digest_cmd.DEFAULT_CONFIG_PATH", config_path),
-            patch("alp.cli.digest_cmd._create_scheduler_task", return_value="abc"),
-        ):
+        with patch("alp.cli.digest_cmd._create_scheduler_task", return_value="abc"):
             result = CliRunner().invoke(digest, ["--schedule", "0 7 * * *"])
 
         assert result.exit_code == 0, result.output
@@ -88,13 +85,11 @@ class TestDigestScheduleCLI:
             "digest": {"honorific": "sir", "enabled": True, "schedule": "0 7 * * *"}
         }
 
-    def test_schedule_rejects_invalid_cron_without_writing(self, tmp_path):
+    def test_schedule_rejects_invalid_cron_without_writing(self, tmp_path, monkeypatch):
         config_path = tmp_path / "config.toml"
+        monkeypatch.setenv("ALP_CONFIG", str(config_path))
 
-        with (
-            patch("alp.cli.digest_cmd.DEFAULT_CONFIG_PATH", config_path),
-            patch("alp.cli.digest_cmd._create_scheduler_task") as mock_create,
-        ):
+        with patch("alp.cli.digest_cmd._create_scheduler_task") as mock_create:
             result = CliRunner().invoke(digest, ["--schedule", "every morning"])
 
         assert result.exit_code == 2
@@ -127,19 +122,20 @@ class TestDigestScheduleCLI:
         assert "disabled" in result.output.lower()
         mock_save.assert_called_once_with(enabled=False, cron="0 6 * * *")
 
-    def test_scheduler_task_persists_digest_timezone(self, tmp_path):
+    def test_scheduler_task_persists_digest_timezone(self, tmp_path, monkeypatch):
+        """The task goes into the database the scheduler reads."""
         from alp.cli import digest_cmd
         from alp.scheduler.store import SchedulerStore
 
         config_path = tmp_path / "config.toml"
-        with patch("alp.cli.digest_cmd.DEFAULT_CONFIG_PATH", config_path):
-            task_id = digest_cmd._create_scheduler_task(
-                "0 6 * * *",
-                "Europe/Berlin",
-            )
+        config_path.write_text(
+            f'[scheduler]\ndb_path = "{tmp_path.as_posix()}/tasks.db"\n'
+        )
+        monkeypatch.setenv("ALP_CONFIG", str(config_path))
+        task_id = digest_cmd._create_scheduler_task("0 6 * * *", "Europe/Berlin")
 
         assert task_id is not None
-        store = SchedulerStore(tmp_path / "scheduler.db")
+        store = SchedulerStore(tmp_path / "tasks.db")
         task = store.get_task(task_id)
         store.close()
 
@@ -148,6 +144,8 @@ class TestDigestScheduleCLI:
         next_run = datetime.fromisoformat(task["next_run"])
         local_next_run = next_run.astimezone(ZoneInfo("Europe/Berlin"))
         assert (local_next_run.hour, local_next_run.minute) == (6, 0)
+
+        assert digest_cmd._cancel_scheduler_tasks() == 1
 
 
 # ---------------------------------------------------------------------------

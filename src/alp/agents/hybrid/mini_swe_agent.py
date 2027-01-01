@@ -45,7 +45,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from alp.agents._stubs import AgentContext
+from alp.agents._stubs import AgentContext, stop_if_cancelled
 from alp.agents.hybrid._base import (
     LocalCloudAgent,
     TokenUsage,
@@ -556,6 +556,7 @@ def _loop_cloud_anthropic(
     final_text = ""
     turns = 0
     for turn in range(1, max_turns + 1):
+        stop_if_cancelled()
         turns = turn
         kwargs: dict[str, Any] = {
             "model": model,
@@ -708,6 +709,7 @@ def _loop_cloud_openai(
     final_text = ""
     turns = 0
     for turn in range(1, max_turns + 1):
+        stop_if_cancelled()
         turns = turn
         kwargs: dict[str, Any] = {
             "model": model,
@@ -925,6 +927,7 @@ def _loop_cloud_gemini(
     final_text = ""
     turns = 0
     for turn in range(1, max_turns + 1):
+        stop_if_cancelled()
         turns = turn
         cfg = types.GenerateContentConfig(
             temperature=0.0,
@@ -1362,6 +1365,7 @@ def _loop_local(
     final_text = ""
     turns = 0
     for turn in range(1, max_turns + 1):
+        stop_if_cancelled()
         turns = turn
         if (
             compact_at_tokens > 0

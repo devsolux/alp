@@ -79,14 +79,37 @@ _BATCH_SIZE = 100
 logger = logging.getLogger(__name__)
 
 
-def _reported_cursor(connector: BaseConnector) -> str | None:
-    """Return the resume position the connector reports, if any."""
+def _reported(connector: BaseConnector, field: str) -> str | None:
+    """Return *field* of ``sync_status()``: the ``cursor`` or the ``error``."""
     try:
-        cursor = connector.sync_status().cursor
+        value = getattr(connector.sync_status(), field)
     except Exception:  # noqa: BLE001 - a status bug must not fail the sync
         logger.debug("sync_status() failed for %s", connector.connector_id)
         return None
-    return cursor if isinstance(cursor, str) and cursor else None
+    return value if isinstance(value, str) and value else None
+
+
+def sync_error_message(exc: Exception) -> str:
+    """Map a failed sync's exception to a short message for the user.
+
+    The server's sync status and ``alp connect --sync`` both show it. A
+    :class:`ReconnectRequiredError` or :class:`SetupRequiredError` is already
+    written for the user and is shown unchanged.
+    """
+    from alp.connectors.oauth import ReconnectRequiredError, SetupRequiredError
+
+    raw = str(exc)
+    if isinstance(exc, (ReconnectRequiredError, SetupRequiredError)):
+        return raw
+    if "401" in raw or "Unauthorized" in raw:
+        return "Authentication failed — credentials may have expired."
+    if "429" in raw or "Too Many Requests" in raw or "rate limited" in raw.lower():
+        return "Rate limited — wait a minute and try again."
+    if "403" in raw or "Forbidden" in raw:
+        return "Permission denied — check API scopes."
+    if "timeout" in raw.lower():
+        return "Connection timed out."
+    return raw
 
 
 class SyncEngine:
@@ -149,7 +172,7 @@ class SyncEngine:
         over from an earlier run on the same instance is never saved. A run
         that resumed from a saved cursor and failed before yielding anything
         drops that cursor, so an expired page token cannot block every later
-        sync.
+        sync. A connector whose cursor can't expire (``cursor_expires``) keeps it.
 
         A completed run moves ``last_sync`` to its own start time. A run that
         resumed from the cursor of an interrupted one moves it to the start of
@@ -159,7 +182,9 @@ class SyncEngine:
         which keeps the query that the cursor belongs to.
 
         On error the checkpoint is updated with the error message and the
-        exception is re-raised so callers can handle it.
+        exception is re-raised so callers can handle it. A completed run stores
+        the error the connector reports in ``sync_status()``, if any: the part
+        of the source it could not read.
         """
         connector_id: str = connector.connector_id
 
@@ -203,7 +228,7 @@ class SyncEngine:
                 if len(batch) >= _BATCH_SIZE:
                     items_ingested += self._pipeline.ingest(batch)
                     batch = []
-                    current_cursor = _reported_cursor(connector) or current_cursor
+                    current_cursor = _reported(connector, "cursor") or current_cursor
                     # Progress checkpoint: track cursor/items so a later
                     # retry can resume from here, but must NOT advance
                     # last_sync -- this sync hasn't completed yet, and
@@ -222,7 +247,7 @@ class SyncEngine:
                 items_ingested += self._pipeline.ingest(batch)
 
         except Exception as exc:
-            if docs_seen == 0 and prior_cursor is not None:
+            if docs_seen == 0 and connector.cursor_expires:
                 current_cursor = None
             self._save_checkpoint(
                 connector_id,
@@ -247,15 +272,16 @@ class SyncEngine:
             )
             return items_ingested
 
-        # Final checkpoint on successful completion — clear any previous
-        # error, advance the watermark to when this sync (or the interrupted
-        # one it resumed) started and keep the cursor the connector reports
-        # now (None once pagination finished).
+        # Final checkpoint on successful completion — advance the watermark to
+        # when this sync (or the interrupted one it resumed) started and keep
+        # the cursor the connector reports now (None once pagination finished).
+        # An error it reports names a part it could not read, such as one of
+        # several feeds; otherwise this clears the previous run's error.
         self._save_checkpoint(
             connector_id,
             prior_items + items_ingested,
-            cursor=_reported_cursor(connector),
-            error=None,
+            cursor=_reported(connector, "cursor"),
+            error=_reported(connector, "error"),
             last_sync=run_started_at,
         )
         return items_ingested
@@ -382,4 +408,4 @@ class SyncEngine:
         self._conn.commit()
 
 
-__all__ = ["SyncEngine"]
+__all__ = ["SyncEngine", "sync_error_message"]

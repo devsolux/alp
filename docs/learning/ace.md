@@ -68,9 +68,6 @@ ACE is configured under `[learning.agent.ace]` in your ALP
 config TOML:
 
 ```toml
-[learning.agent]
-policy = "ace"
-
 [learning.agent.ace]
 # ACE's three roles. Empty = inherit from the intelligence primitive's
 # default cloud model.

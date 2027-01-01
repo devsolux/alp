@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import tempfile
+import time
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -75,8 +76,9 @@ class TestExecutorBasic:
         original_start = manager.start_tick
 
         def track_start(aid):
-            original_start(aid)
+            token = original_start(aid)
             statuses.append(manager.get_agent(aid)["status"])
+            return token
 
         manager.start_tick = track_start
 
@@ -164,7 +166,7 @@ def test_finalize_tick_reads_agent_result_metadata(tmp_path):
     executor = AgentExecutor(mgr, bus)
 
     agent = mgr.create_agent("budget-agent")
-    mgr.start_tick(agent["id"])
+    token = mgr.start_tick(agent["id"])
 
     result = AgentResult(
         content="done",
@@ -174,7 +176,9 @@ def test_finalize_tick_reads_agent_result_metadata(tmp_path):
             "completion_tokens": 120,
         },
     )
-    executor._finalize_tick(agent["id"], result, error=None, duration=1.0)
+    executor._finalize_tick(
+        agent["id"], result, error=None, duration=1.0, tick_token=token
+    )
 
     updated = mgr.get_agent(agent["id"])
     assert updated["total_tokens"] == 500
@@ -368,11 +372,12 @@ class TestAgentConfigReachesTheRun:
         assert "min_p" not in call
 
     def test_max_turns_and_strategies(self, scenario_harness, monkeypatch, caplog):
-        from alp.agents.monitor_operative import MonitorOperativeAgent
+        from alp.core.registry import AgentRegistry
 
         built = []
         monkeypatch.setattr(
-            MonitorOperativeAgent,
+            # Not the imported class: another test may have reloaded its module.
+            AgentRegistry.get("monitor_operative"),
             "run",
             lambda self, *args, **kwargs: built.append(self) or AgentResult("ok"),
         )
@@ -469,3 +474,126 @@ class TestInterruptedTick:
 
         h.executor.execute_tick(agent_id)
         assert h.manager.get_agent(agent_id)["total_runs"] == 1
+
+
+class TestRetryAfterToolCalls:
+    """A retry starts the run again, so it must not repeat what a tool did."""
+
+    @pytest.fixture(autouse=True)
+    def _no_delay(self, monkeypatch):
+        monkeypatch.setattr("alp.agents.executor.retry_delay", lambda _: 0)
+
+    @pytest.fixture
+    def calls(self, monkeypatch):
+        """Register a tool per effect; returns the calls they got."""
+        from alp.core.registry import ToolRegistry
+        from alp.tools._stubs import BaseTool, ToolSpec
+        from alp.tools.calculator import CalculatorTool
+
+        done: list[str] = []
+
+        def tool(name: str, capability: str, *, hangs: bool = False):
+            class _Tool(BaseTool):
+                tool_id = name
+
+                @property
+                def spec(self):
+                    return ToolSpec(
+                        name=name,
+                        description=name,
+                        parameters={"type": "object", "properties": {}},
+                        required_capabilities=[capability],
+                        timeout_seconds=0.05 if hangs else 5.0,
+                    )
+
+                def execute(self, **params):
+                    done.append(name)
+                    if hangs:
+                        time.sleep(0.3)
+                    return ToolResult(tool_name=name, content="done")
+
+            return _Tool
+
+        # Every tool from outside ALP counts as a write, so the read is a
+        # built-in one.
+        def calculate(self, **params):
+            done.append("calculator")
+            return ToolResult(tool_name="calculator", content="4")
+
+        monkeypatch.setattr(CalculatorTool, "execute", calculate)
+        for cls in (
+            CalculatorTool,
+            tool("save_note", "file:write"),
+            tool("slow_note", "file:write", hangs=True),
+        ):
+            monkeypatch.setitem(ToolRegistry._entries(), cls.tool_id, cls)
+        return done
+
+    def _tick(self, harness, *tools: str, then: Exception) -> dict:
+        """One tick: a model call per tool, then the engine fails."""
+        arguments = '{"expression": "2+2"}'
+        harness.engine._responses = [
+            *(
+                {"tool_calls": [{"id": f"c{i}", "name": name, "arguments": arguments}]}
+                for i, name in enumerate(tools)
+            ),
+            {"raise": then},
+            {"content": "second attempt"},
+        ]
+        agent = harness.manager.create_agent(
+            "worker",
+            agent_type="orchestrator",
+            config={"instruction": "Work", "tools": sorted(set(tools))},
+        )
+        harness.manager.send_message(agent["id"], "SAVE THIS")
+        harness.executor.execute_tick(agent["id"])
+        return harness.manager.get_agent(agent["id"])
+
+    @pytest.mark.parametrize("error", [RetryableError("503"), ConnectionError("gone")])
+    def test_a_run_that_changed_something_is_not_repeated(
+        self, scenario_harness, calls, error
+    ):
+        agent = self._tick(scenario_harness, "calculator", "save_note", then=error)
+
+        assert calls == ["calculator", "save_note"]
+        assert agent["status"] == "error"
+        assert str(error) in agent["summary_memory"]
+        assert (
+            "stopped after 2 tool calls and was not repeated"
+            in (agent["summary_memory"])
+        )
+        # The next tick must not get the same request again either.
+        assert scenario_harness.manager.get_pending_messages(agent["id"]) == []
+
+    def test_a_call_that_timed_out_may_have_had_its_effect(
+        self, scenario_harness, calls
+    ):
+        agent = self._tick(scenario_harness, "slow_note", then=RetryableError("503"))
+
+        assert calls == ["slow_note"]
+        assert "after 1 tool call and was not repeated" in agent["summary_memory"]
+
+    def test_a_run_that_only_read_is_repeated(self, scenario_harness, calls):
+        agent = self._tick(scenario_harness, "calculator", then=RetryableError("503"))
+
+        assert calls == ["calculator"]
+        assert agent["status"] == "idle"
+        assert agent["summary_memory"] == "second attempt"
+
+    def test_a_cancelled_run_is_not_repeated(self, executor, manager):
+        from alp.core.run_context import RunContext, use_run
+
+        agent = manager.create_agent(name="test", agent_type="monitor_operative")
+        attempts = []
+
+        def fail(*_, **__):
+            attempts.append(1)
+            run.cancel()
+            raise RetryableError("503")
+
+        run = RunContext()
+        with patch.object(executor, "_invoke_agent", side_effect=fail), use_run(run):
+            executor.execute_tick(agent["id"])
+
+        assert attempts == [1]
+        assert manager.get_agent(agent["id"])["status"] == "error"

@@ -152,8 +152,12 @@ class WhatsAppBaileysChannel(BaseChannel):
 
     def connect(self) -> None:
         """Spawn the Node.js bridge subprocess and start the reader thread."""
-        if self._status == ChannelStatus.CONNECTED:
-            return
+        if self._process is not None:
+            if self._process.poll() is None and self._status != ChannelStatus.ERROR:
+                # Connected, waiting for the QR code, or about to reconnect: a
+                # second bridge would fight over the same WhatsApp session.
+                return
+            self.disconnect()
 
         self._status = ChannelStatus.CONNECTING
 
@@ -172,7 +176,7 @@ class WhatsAppBaileysChannel(BaseChannel):
                 ["node", str(bridge_ts), "--auth-dir", auth],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
+                # stderr stays ALP's own: the bridge draws the QR code there.
                 text=True,
                 bufsize=1,
             )
@@ -285,9 +289,10 @@ class WhatsAppBaileysChannel(BaseChannel):
 
                 self._handle_bridge_event(event)
         except Exception:
-            if not self._stop_event.is_set():
-                logger.debug("Reader loop error", exc_info=True)
-                self._status = ChannelStatus.ERROR
+            logger.debug("Reader loop error", exc_info=True)
+        if not self._stop_event.is_set():
+            logger.error("The WhatsApp bridge stopped")
+            self._status = ChannelStatus.ERROR
 
     def _handle_bridge_event(self, event: dict[str, Any]) -> None:
         """Dispatch a single JSON event from the bridge."""

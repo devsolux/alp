@@ -7,23 +7,10 @@ vi.mock('../lib/store', () => ({
   useAppStore: (selector: (state: typeof store.state) => unknown) => selector(store.state),
 }));
 
-const desktop = vi.hoisted(() => ({
-  isTauri: vi.fn(() => false),
-  openExternalUrl: vi.fn(async (_href: string) => {}),
-}));
-vi.mock('@/lib/api', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@/lib/api')>()),
-  isTauri: desktop.isTauri,
-  openExternalUrl: desktop.openExternalUrl,
-}));
-
-const toastError = vi.hoisted(() => vi.fn());
-vi.mock('sonner', () => ({ toast: { error: toastError } }));
-
 import { LanguageProvider } from '@/lib/i18n';
 import { relativeTime, translator, type Locale, type Translate, type TranslationValues } from '@/lib/locale';
 import type { ChannelBinding } from '@/lib/api';
-import { connectorFieldLabel, openSetupLink } from '@/components/setup/connector-ui';
+import { connectorFieldLabel } from '@/components/setup/connector-ui';
 import { SOURCE_CATALOG, type OAuthSetupInfo } from '@/types/connectors';
 import {
   GenericConnectPanel,
@@ -37,9 +24,7 @@ import {
 } from './ConnectorsPage';
 
 afterEach(() => {
-  vi.clearAllMocks();
   vi.useRealTimers();
-  desktop.isTauri.mockReturnValue(false);
   store.state.settings.language = 'en';
 });
 
@@ -208,18 +193,6 @@ describe('connectorFieldLabel translation', () => {
       label: 'Stadt, Land',
       placeholder: 'zum Beispiel: Berlin,DE',
     });
-  });
-});
-
-describe('setup links in the desktop app', () => {
-  it('reports a link that did not open in the person’s language', async () => {
-    desktop.isTauri.mockReturnValue(true);
-    desktop.openExternalUrl.mockRejectedValueOnce(new Error(''));
-    openSetupLink(
-      { preventDefault: vi.fn(), currentTarget: { href: 'https://sendblue.co/' } as HTMLAnchorElement },
-      translator('de'),
-    );
-    await vi.waitFor(() => expect(toastError).toHaveBeenCalledWith('Der Link konnte nicht geöffnet werden.'));
   });
 });
 

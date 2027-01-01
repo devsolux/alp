@@ -63,6 +63,8 @@ function senderJid(key: WAMessageKey): string {
 
 const RECONNECT_BASE_MS = 1_000;
 const RECONNECT_MAX_MS = 60_000;
+/** WhatsApp can accept a connection and close it at once; that is no success. */
+const STABLE_AFTER_MS = 30_000;
 
 /**
  * Closing reasons that connecting again cannot fix, and what to tell the user.
@@ -104,8 +106,9 @@ async function main(): Promise<void> {
   const { state, saveCreds } = await useMultiFileAuthState(authDir);
 
   let sock: WASocket | null = null;
-  // Reconnects since the connection was last open.
+  // Reconnects since the connection was last stable.
   let reconnects = 0;
+  let openedAt = Infinity;
 
   function startSocket(): void {
     sock = makeWASocket({
@@ -141,6 +144,7 @@ async function main(): Promise<void> {
           // WhatsApp asks for this right after a QR code was scanned.
           startSocket();
         } else {
+          if (Date.now() - openedAt >= STABLE_AFTER_MS) reconnects = 0;
           const delay = Math.min(
             RECONNECT_BASE_MS * 2 ** reconnects,
             RECONNECT_MAX_MS,
@@ -148,8 +152,9 @@ async function main(): Promise<void> {
           reconnects += 1;
           setTimeout(startSocket, delay);
         }
+        openedAt = Infinity;
       } else if (connection === "open") {
-        reconnects = 0;
+        openedAt = Date.now();
         emit({ type: "status", status: "connected" });
       }
     });

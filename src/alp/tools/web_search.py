@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from typing import Any
 
 from alp import __version__
@@ -32,6 +33,36 @@ from alp.security.ssrf import check_ssrf, guarded_client, httpx_url, read_capped
 from alp.tools._stubs import BaseTool, ToolSpec
 
 logger = logging.getLogger(__name__)
+
+_RAW_TEXT_TAG = re.compile(r"<(script|style)(?=[\s/>])", re.IGNORECASE)
+_RAW_TEXT_END = {
+    "script": re.compile("</script", re.IGNORECASE),
+    "style": re.compile("</style", re.IGNORECASE),
+}
+
+
+def _page_text(html: str) -> str:
+    """The text of *html* on one line, without tags, scripts and styles.
+
+    Reads the page once from start to end. A pattern such as ``<[^>]+>`` looks
+    through the whole rest of the page again from every "<" without a ">", so
+    a page of those would keep the process busy for hours.
+    """
+    parts: list[str] = []
+    position = 0
+    while (start := html.find("<", position)) >= 0:
+        end = html.find(">", start)
+        if end < 0:
+            break
+        parts.append(html[position:start])
+        position = end + 1
+        raw = _RAW_TEXT_TAG.match(html, start)
+        if raw:
+            closing = _RAW_TEXT_END[raw.group(1).lower()].search(html, position)
+            # Without a closing tag the rest of the page belongs to the script.
+            position = closing.start() if closing else len(html)
+    parts.append(html[position:])
+    return " ".join(" ".join(parts).split())
 
 
 YOUCOM_KEYED_SEARCH_URL = "https://api.you.com/v1/search"
@@ -222,18 +253,14 @@ class WebSearchTool(BaseTool):
     @staticmethod
     def _extract_url(text: str) -> str | None:
         """Extract the first URL from text, if any."""
-        import re as _re
-
-        match = _re.search(r"https?://[^\s,;\"'<>]+", text)
+        match = re.search(r"https?://[^\s,;\"'<>]+", text)
         return match.group(0).rstrip(".,;)") if match else None
 
     @staticmethod
     def _normalize_url(url: str) -> str:
         """Convert known PDF URLs to their HTML equivalents."""
-        import re as _re
-
         # arxiv: /pdf/ID → /abs/ID (abstract page with full metadata)
-        m = _re.match(r"(https?://arxiv\.org)/pdf/(.+?)(?:\.pdf)?$", url)
+        m = re.match(r"(https?://arxiv\.org)/pdf/(.+?)(?:\.pdf)?$", url)
         if m:
             return f"{m.group(1)}/abs/{m.group(2)}"
         return url
@@ -241,8 +268,6 @@ class WebSearchTool(BaseTool):
     @staticmethod
     def _fetch_url(url: str, max_chars: int = 6000) -> str:
         """Fetch a URL and return extracted text after checking each redirect."""
-        import re as _re
-
         url = WebSearchTool._normalize_url(url)
         # Every hop is checked exactly as httpx will request it, and that
         # same string is fetched (see ``alp.security.ssrf.httpx_url``).
@@ -287,17 +312,7 @@ class WebSearchTool(BaseTool):
             finally:
                 resp.close()
         html = body.decode(resp.encoding or "utf-8", "replace")
-        # Strip script/style tags and their contents
-        html = _re.sub(
-            r"<(script|style)[^>]*>.*?</\1>",
-            "",
-            html,
-            flags=_re.DOTALL | _re.IGNORECASE,
-        )
-        # Strip HTML tags
-        text = _re.sub(r"<[^>]+>", " ", html)
-        # Collapse whitespace
-        text = _re.sub(r"\s+", " ", text).strip()
+        text = _page_text(html)
         if len(text) > max_chars:
             text = text[:max_chars] + "\n\n[Content truncated]"
         return text

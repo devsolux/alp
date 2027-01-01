@@ -17,7 +17,6 @@ class TestAgentConfig:
         assert cfg.default_agent == "simple"
         assert cfg.max_turns == 10
         assert cfg.tools == ""
-        assert cfg.objective == ""
         assert cfg.system_prompt == ""
         assert cfg.system_prompt_path == ""
         assert cfg.context_from_memory is True
@@ -39,7 +38,6 @@ class TestServerConfig:
         assert cfg.port == 8000
         assert cfg.agent == "orchestrator"
         assert cfg.model == ""
-        assert cfg.workers == 1
 
     def test_custom_values(self):
         cfg = ServerConfig(host="127.0.0.1", port=9000, agent="simple")
@@ -56,7 +54,6 @@ class TestALPConfig:
     def test_agent_config_expanded(self):
         cfg = ALPConfig()
         assert hasattr(cfg.agent, "tools")
-        assert hasattr(cfg.agent, "objective")
         assert hasattr(cfg.agent, "system_prompt")
         assert hasattr(cfg.agent, "context_from_memory")
 

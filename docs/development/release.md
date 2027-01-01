@@ -267,11 +267,12 @@ or VM snapshot.
    every step.
 7. **`alp-uninstall`** removes `~/.alp/` and `~/.local/bin/alp*`.
 
-On one platform, check the cloud path as well. `alp init` must propose the cloud, and
-`config.toml` must then have `[intelligence] provider = "anthropic"`:
+On one platform, check the cloud path as well. This is the command with which the installer writes
+the config. `config.toml` must then have `[engine] default = "cloud"` and a Claude model under
+`[intelligence]`:
 
 ```bash
-ANTHROPIC_API_KEY=test-fake-key alp init --force
+ANTHROPIC_API_KEY=test-fake-key alp _bootstrap --write-config --prefer-cloud-when-available
 ```
 
 Break one thing in each release, a different one each time: disconnect the network during the

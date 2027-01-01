@@ -73,7 +73,7 @@ def _make_stub_config(tmp_path: Path) -> dict:
         '[web_search]\ndescription = "Search the web"\n'
     )
     config_path = tmp_path / "config.toml"
-    config_path.write_text("[learning]\nenabled = true\n")
+    config_path.write_text("[learning]\ntraining_enabled = true\n")
     return {
         "config_path": config_path,
         "alp_home": tmp_path,

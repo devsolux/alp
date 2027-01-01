@@ -163,18 +163,27 @@ def protocol_agent(monkeypatch, tmp_path):
         api_version="auto",
         server_password=server.password,
     )
-    agent._base = "http://fixture.invalid"
-    monkeypatch.setattr(agent, "_ensure_server", lambda: agent._base)
+    monkeypatch.setattr(
+        agent,
+        "_ensure_server",
+        lambda: setattr(agent, "_base", "http://fixture.invalid"),
+    )
     return server, agent
 
 
-def test_v2_final_answer_and_cached_detection(protocol_agent):
-    server, agent = protocol_agent
-    assert agent.run("First task").content == "Final answer."
-    result = agent.run("Second task")
+def test_v2_final_answer(protocol_agent):
+    _, agent = protocol_agent
+    result = agent.run("Task")
     assert result.content == "Final answer."
     assert result.metadata["api_version"] == "v2"
-    assert sum(r.url.path == "/session" for r in server.calls) == 1
+
+
+def test_every_run_detects_the_version_of_its_server(protocol_agent):
+    """Each run starts a server, which may be another release by then."""
+    server, agent = protocol_agent
+    assert agent.run("First task").metadata["api_version"] == "v2"
+    server.version = "v1"
+    assert agent.run("Second task").metadata["api_version"] == "v1"
 
 
 def test_v1_server_gets_v1_model_payload_and_reply(protocol_agent):
@@ -386,12 +395,10 @@ def test_startup_generated_password_authenticates_over_http(
         spawned.update(kwargs)
         return SimpleNamespace(
             stdout=io.StringIO(f"server listening on {url}\n"),
-            poll=lambda: None,
-            terminate=lambda: None,
-            wait=lambda **kw: None,
         )
 
     monkeypatch.setattr(opencode, "is_opencode_available", lambda: True)
+    monkeypatch.setattr(opencode, "_end_process", lambda proc: None)
     monkeypatch.setattr(opencode.subprocess, "Popen", spawn)
     agent = opencode.OpenCodeAgent(
         SimpleNamespace(_host="http://engine.invalid"),
@@ -407,7 +414,6 @@ def test_startup_generated_password_authenticates_over_http(
         assert protocol.password not in result.content
         assert spawned
     finally:
-        agent.close()
         httpd.shutdown()
         httpd.server_close()
         worker.join()

@@ -143,6 +143,7 @@ class IMessageConnector(BaseConnector):
     connector_id = "imessage"
     display_name = "iMessage"
     auth_type = "local"
+    cursor_expires = False
 
     def __init__(self, db_path: str = "") -> None:
         self._db_path: Path = Path(db_path) if db_path else _DEFAULT_DB_PATH
@@ -171,7 +172,7 @@ class IMessageConnector(BaseConnector):
         self,
         *,
         since: datetime | None = None,
-        cursor: str | None = None,  # noqa: ARG002
+        cursor: str | None = None,
     ) -> Iterator[Document]:
         """Read messages from chat.db and yield one :class:`Document` each.
 
@@ -181,8 +182,9 @@ class IMessageConnector(BaseConnector):
             If provided, skip messages whose timestamp is before this
             datetime.
         cursor:
-            Not used for this local connector (included for API
-            compatibility).
+            The highest ROWID an earlier sync read. Messages added after it
+            are read whatever *since* is: a message carries the time it was
+            sent, and a Mac that was asleep or offline receives it later.
 
         Yields
         ------
@@ -231,13 +233,25 @@ class IMessageConnector(BaseConnector):
                 if has_body
                 else "text IS NOT NULL"
             )
-            date_filter = " AND date >= ?" if since_utc is not None else ""
+            date_filter = ""
+            filter_values: list[int] = []
+            if since_utc is not None:
+                date_filter = " AND date >= ?"
+                filter_values.append(_to_apple_ns(since_utc))
+                if cursor is not None:
+                    # An unknown cursor reads every message.
+                    last_read = int(cursor) if cursor.isdecimal() else 0
+                    date_filter = " AND (date >= ? OR ROWID > ?)"
+                    filter_values.append(last_read)
+            # ROWIDs only grow (AUTOINCREMENT). Asked before the messages, so
+            # one that arrives in between is read again rather than missed.
+            newest = conn.execute("SELECT MAX(ROWID) FROM message").fetchone()[0]
             rows = conn.execute(
                 f"SELECT ROWID, text, handle_id, date, is_from_me, {body_column} "
                 "FROM message "
                 f"WHERE {text_filter}{date_filter} "
                 "ORDER BY date ASC",
-                (_to_apple_ns(since_utc),) if since_utc is not None else (),
+                filter_values,
             ).fetchall()
 
             self._items_total = len(rows)
@@ -254,9 +268,6 @@ class IMessageConnector(BaseConnector):
 
                 # Convert timestamp
                 timestamp = _apple_ts_to_datetime(apple_ts)
-
-                if since_utc is not None and timestamp < since_utc:
-                    continue
 
                 # Determine author
                 if is_from_me:
@@ -288,6 +299,7 @@ class IMessageConnector(BaseConnector):
                 synced += 1
                 yield doc
 
+            self._last_cursor = str(newest or 0)
             self._items_synced = synced
             self._last_sync = datetime.now(tz=UTC)
 
@@ -301,6 +313,7 @@ class IMessageConnector(BaseConnector):
             items_synced=self._items_synced,
             items_total=self._items_total,
             last_sync=self._last_sync,
+            cursor=self._last_cursor,
         )
 
     # ------------------------------------------------------------------

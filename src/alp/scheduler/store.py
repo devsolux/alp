@@ -71,7 +71,6 @@ def open_configured_store(config: ALPConfig | None = None) -> SchedulerStore:
 
     config = config or load_config()
     path = Path(config.scheduler.db_path or get_config_dir() / "scheduler.db")
-    path = path.expanduser()
     path.parent.mkdir(parents=True, exist_ok=True)
     return SchedulerStore(path)
 

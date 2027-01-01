@@ -16,8 +16,11 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# Priority order: local first, then cloud.
+# The order Settings lists the engines in: local first, then cloud.
 TTS_BACKEND_ORDER = ("kokoro", "openai_tts", "cartesia", "elevenlabs")
+
+# Engines that speak on this device. Every other one sends the text to its provider.
+LOCAL_TTS_BACKENDS = frozenset({"kokoro"})
 
 # Voice IDs are backend-specific and NOT portable. ``speech.voice_id`` applies
 # only to ``speech.tts_backend``; if synthesis falls back to another backend we
@@ -40,7 +43,11 @@ def get_tts_backend(
     *,
     attempted: set[str] | None = None,
 ) -> Any | None:
-    """Return the first healthy TTS backend, preferring *preferred*.
+    """Return the *preferred* TTS backend, or a healthy on-device one instead.
+
+    A cloud engine gets the text of a reply only when it is the preferred one:
+    a local choice never falls back to the cloud, and a cloud choice never
+    falls back to another provider, whatever keys are set.
 
     ``attempted`` lets a caller carry state across calls so a backend that
     already failed is not retried; it is mutated in place.
@@ -52,7 +59,8 @@ def get_tts_backend(
 
     seen = attempted if attempted is not None else set()
 
-    for key in dict.fromkeys((preferred, *TTS_BACKEND_ORDER)):
+    on_device = (key for key in TTS_BACKEND_ORDER if key in LOCAL_TTS_BACKENDS)
+    for key in dict.fromkeys((preferred, *on_device)):
         if not key or key in seen:
             continue
         seen.add(key)
@@ -80,6 +88,7 @@ def voice_preferences(config: ALPConfig) -> tuple[str, str, float]:
 
 __all__ = [
     "BACKEND_DEFAULT_VOICE",
+    "LOCAL_TTS_BACKENDS",
     "TTS_BACKEND_ORDER",
     "default_voice_for",
     "get_tts_backend",

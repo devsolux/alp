@@ -34,7 +34,8 @@ async def test_requests_omit_temperature(method, model):
     )
     client = MagicMock()
     client.messages.create.return_value = response
-    client.messages.stream.return_value = AsyncStream((), final_message=response)
+    end = SimpleNamespace(type="message_delta", delta=response)
+    client.messages.stream.return_value = AsyncStream([end], final_message=response)
     engine = CloudEngine()
     engine._anthropic_client = client
     use_async_client(engine, "anthropic", client)

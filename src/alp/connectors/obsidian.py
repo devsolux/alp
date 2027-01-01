@@ -22,6 +22,7 @@ from alp.connectors._folder_settings import (
     save_folder,
     validate_folder,
 )
+from alp.connectors._read_items import file_version, items_cursor, read_items
 from alp.connectors._stubs import BaseConnector, Document, SyncStatus, to_utc
 from alp.connectors.agent_tools import (
     ConnectorTool,
@@ -134,6 +135,15 @@ def _iter_text_files(root: Path) -> Iterator[Path]:
                 yield fpath
 
 
+def _utf8(name: Path | str) -> str:
+    """*name* as text UTF-8 can hold.
+
+    A Linux file name is bytes. Python keeps those that aren't UTF-8 as lone
+    surrogates; written as ``\\udcfc`` they keep two such names apart.
+    """
+    return str(name).encode("utf-8", "backslashreplace").decode("utf-8")
+
+
 def _hidden(parts: tuple[str, ...]) -> bool:
     return any(p.startswith(".") or p in _SKIP_DIRS for p in parts)
 
@@ -217,6 +227,7 @@ class ObsidianConnector(BaseConnector):
     connector_id = "obsidian"
     display_name = "Obsidian / Markdown"
     auth_type = "filesystem"
+    cursor_expires = False
 
     def __init__(self, vault_path: str = "", *, settings_path: str = "") -> None:
         self._settings_path = (
@@ -255,23 +266,27 @@ class ObsidianConnector(BaseConnector):
         self,
         *,
         since: datetime | None = None,
-        cursor: str | None = None,  # noqa: ARG002 — unused but part of ABC
+        cursor: str | None = None,
     ) -> Iterator[Document]:
         """Walk the vault and yield one :class:`Document` per text file.
 
         Parameters
         ----------
         since:
-            If provided, skip files whose mtime is before this datetime.
+            If provided without a *cursor*, skip files whose mtime is before
+            this datetime.
         cursor:
-            Not used for this filesystem connector (included for API
-            compatibility).
+            The files earlier syncs read. Every file that is new or changed
+            since then is read, however old its mtime is: sync tools and
+            copies keep the time a note was written.
         """
+        read = read_items(cursor)
+        self._last_cursor = items_cursor(read)
         if not self._vault_path:
             # ``Path("")`` is the working directory: never walk it by accident.
             return
         vault = Path(self._vault_path)
-        vault_name = vault.name
+        vault_name = _utf8(vault.name)
 
         collected_paths = list(_iter_text_files(vault))
         self._items_total = len(collected_paths)
@@ -281,8 +296,14 @@ class ObsidianConnector(BaseConnector):
         for fpath in collected_paths:
             try:
                 # A file removed or made unreadable since the walk is skipped.
-                mtime = datetime.fromtimestamp(fpath.stat().st_mtime, tz=UTC)
-                if since_utc is not None and mtime < since_utc:
+                info = fpath.stat()
+                mtime = datetime.fromtimestamp(info.st_mtime, tz=UTC)
+                version = file_version(info)
+                rel_path = _utf8(fpath.relative_to(vault))
+                if cursor is not None:
+                    if read.get(rel_path) == version:
+                        continue
+                elif since_utc is not None and mtime < since_utc:
                     continue
                 text = fpath.read_text(encoding="utf-8", errors="replace")
             except OSError:
@@ -290,12 +311,8 @@ class ObsidianConnector(BaseConnector):
 
             metadata, _body = _parse_frontmatter(text)
 
-            title = metadata.get("title") or fpath.stem
-            rel_path = fpath.relative_to(vault)
-
-            url = (
-                f"obsidian://open?vault={quote(vault_name)}&file={quote(str(rel_path))}"
-            )
+            title = metadata.get("title") or _utf8(fpath.stem)
+            url = f"obsidian://open?vault={quote(vault_name)}&file={quote(rel_path)}"
 
             doc = Document(
                 doc_id=f"obsidian:{rel_path}",
@@ -309,7 +326,9 @@ class ObsidianConnector(BaseConnector):
             )
             synced += 1
             yield doc
+            read[rel_path] = version
 
+        self._last_cursor = items_cursor(read)
         self._items_synced = synced
 
     def sync_status(self) -> SyncStatus:
@@ -318,6 +337,7 @@ class ObsidianConnector(BaseConnector):
             state="idle",
             items_synced=self._items_synced,
             items_total=self._items_total,
+            cursor=self._last_cursor,
         )
 
     # ------------------------------------------------------------------

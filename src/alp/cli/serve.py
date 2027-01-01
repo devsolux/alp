@@ -230,6 +230,10 @@ def serve(
         )
         sys.exit(1)
 
+    from alp.server.parent_watch import exit_with_parent
+
+    exit_with_parent()
+
     # Tool credentials saved through the browser UI live in the ALP
     # credential store. Restore them before engines and tools are constructed
     # so availability checks and tool instances see the same environment.
@@ -246,7 +250,14 @@ def serve(
     from alp.cli.daemon_cmd import claim_server_state, clear_server_state
 
     try:
-        claim_server_state(os.getpid(), bind_host, bind_port)
+        claim_server_state(
+            os.getpid(),
+            bind_host,
+            bind_port,
+            engine=engine_key,
+            model=model_name,
+            agent=agent_name,
+        )
     except RuntimeError as exc:
         console.print(
             f"[red bold]{exc}.[/red bold]\n\n"
@@ -264,13 +275,9 @@ def serve(
     telem_store = None
     if config.telemetry.enabled:
         try:
-            from pathlib import Path
-
             from alp.telemetry.store import TelemetryStore
 
-            db_path = Path(config.telemetry.db_path).expanduser()
-            db_path.parent.mkdir(parents=True, exist_ok=True)
-            telem_store = TelemetryStore(str(db_path))
+            telem_store = TelemetryStore(config.telemetry.db_path)
             telem_store.subscribe_to_bus(bus)
         except Exception as exc:
             logger.debug("Telemetry store init failed: %s", exc)
@@ -667,10 +674,8 @@ def serve(
             _sched_session_store = None
             if config.sessions.enabled:
                 try:
-                    from pathlib import Path as _SchedPath
-
                     _sched_session_store = SessionStore(
-                        db_path=_SchedPath(config.sessions.db_path).expanduser(),
+                        db_path=config.sessions.db_path,
                         max_age_hours=config.sessions.max_age_hours,
                         consolidation_threshold=(
                             config.sessions.consolidation_threshold
@@ -735,17 +740,7 @@ def serve(
     # --- Channel Gateway: API key, sessions, ChannelBridge ---
     import os as _os
 
-    api_key = _os.environ.get("ALP_API_KEY", "")
-    if not api_key:
-        try:
-            import tomllib
-
-            _cfg_path = str(get_config_dir() / "config.toml")
-            with open(_cfg_path, "rb") as _f:
-                _raw = tomllib.load(_f)
-            api_key = _raw.get("server", {}).get("auth", {}).get("api_key", "")
-        except (FileNotFoundError, ImportError):
-            pass
+    api_key = _os.environ.get("ALP_API_KEY", "") or config.server.auth.api_key
 
     from alp.server.auth_middleware import check_bind_safety
 

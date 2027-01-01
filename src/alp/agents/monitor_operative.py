@@ -259,6 +259,9 @@ class MonitorOperativeAgent(OperatorStateMixin, ToolUsingAgent):
         }
 
         for _turn in range(self._max_turns):
+            stopped = self._cancelled_result(all_tool_results, turns, total_usage)
+            if stopped is not None:
+                return stopped
             turns += 1
 
             gen_kwargs: dict[str, Any] = {}

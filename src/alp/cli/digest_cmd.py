@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import logging
 import subprocess
+from contextlib import closing
 
 import click
 from rich.console import Console
 from rich.markdown import Markdown
 
 from alp.agents.digest_store import DigestStore
-from alp.core.config import DEFAULT_CONFIG_PATH, load_config, write_config_values
+from alp.core.config import load_config, write_config_values
+from alp.core.paths import get_active_config_path
 
 logger = logging.getLogger(__name__)
 
@@ -47,9 +49,9 @@ def _play_audio(audio_path: str) -> None:
 
 
 def _save_digest_schedule(enabled: bool, cron: str) -> None:
-    """Persist digest schedule to config.toml."""
+    """Persist digest schedule to the config file."""
     write_config_values(
-        DEFAULT_CONFIG_PATH, {"digest.enabled": enabled, "digest.schedule": cron}
+        get_active_config_path(), {"digest.enabled": enabled, "digest.schedule": cron}
     )
 
 
@@ -57,28 +59,27 @@ def _create_scheduler_task(cron: str, timezone_name: str = "") -> str | None:
     """Create a digest task in the TaskScheduler. Returns task ID or None."""
     try:
         from alp.scheduler.scheduler import TaskScheduler
-        from alp.scheduler.store import SchedulerStore
+        from alp.scheduler.store import open_configured_store
 
         timezone_name = timezone_name or load_config().digest.timezone
-        db_path = DEFAULT_CONFIG_PATH.parent / "scheduler.db"
-        store = SchedulerStore(db_path)
-        scheduler = TaskScheduler(store)
+        with closing(open_configured_store()) as store:
+            scheduler = TaskScheduler(store)
 
-        # Cancel any existing digest tasks first
-        for task in scheduler.list_tasks(status="active"):
-            if task.agent == "morning_digest":
-                scheduler.cancel_task(task.id)
+            # Cancel any existing digest tasks first
+            for task in scheduler.list_tasks(status="active"):
+                if task.agent == "morning_digest":
+                    scheduler.cancel_task(task.id)
 
-        task = scheduler.create_task(
-            prompt="Generate my morning digest",
-            schedule_type="cron",
-            schedule_value=cron,
-            agent="morning_digest",
-            metadata={"timezone": timezone_name},
-        )
-        store.close()
+            task = scheduler.create_task(
+                prompt="Generate my morning digest",
+                schedule_type="cron",
+                schedule_value=cron,
+                agent="morning_digest",
+                metadata={"timezone": timezone_name},
+            )
         return task.id
-    except Exception:
+    except Exception as exc:
+        logger.warning("Could not schedule the digest: %s", exc)
         return None
 
 
@@ -86,19 +87,18 @@ def _cancel_scheduler_tasks() -> int:
     """Cancel all active digest tasks. Returns count cancelled."""
     try:
         from alp.scheduler.scheduler import TaskScheduler
-        from alp.scheduler.store import SchedulerStore
+        from alp.scheduler.store import open_configured_store
 
-        db_path = DEFAULT_CONFIG_PATH.parent / "scheduler.db"
-        store = SchedulerStore(db_path)
-        scheduler = TaskScheduler(store)
-        count = 0
-        for task in scheduler.list_tasks(status="active"):
-            if task.agent == "morning_digest":
-                scheduler.cancel_task(task.id)
-                count += 1
-        store.close()
+        with closing(open_configured_store()) as store:
+            scheduler = TaskScheduler(store)
+            count = 0
+            for task in scheduler.list_tasks(status="active"):
+                if task.agent == "morning_digest":
+                    scheduler.cancel_task(task.id)
+                    count += 1
         return count
-    except Exception:
+    except Exception as exc:
+        logger.warning("Could not cancel the scheduled digest: %s", exc)
         return 0
 
 

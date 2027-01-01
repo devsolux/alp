@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import logging
 from collections.abc import AsyncIterator, Sequence
 from contextlib import aclosing
@@ -24,6 +23,7 @@ from alp.engine._base import (
 from alp.engine._http_async import (
     STREAM_TRANSPORT_ERRORS,
     AsyncHTTPEngineMixin,
+    openai_stream_chunks,
 )
 from alp.engine._stubs import ModelListUnavailable, StreamChunk
 from alp.intelligence.model_catalog import resolve_model_id_for_engine
@@ -216,8 +216,7 @@ class _OpenAICompatibleEngine(AsyncHTTPEngineMixin, InferenceEngine):
             # concurrent chats and letting one wedged read freeze the whole API).
             # The shared client keeps pooled connections across turns.
             client = self._get_async_client()
-            answered = False
-            while not answered:
+            while True:
                 async with client.stream("POST", url, json=payload) as resp:
                     # ``not is_success`` covers 3xx as well as 4xx/5xx. With
                     # ``follow_redirects`` off (the default) an unexpected redirect
@@ -230,25 +229,13 @@ class _OpenAICompatibleEngine(AsyncHTTPEngineMixin, InferenceEngine):
                         if self._drop_unsupported(payload, resp):
                             continue
                         self._raise_stream_http_error(resp.status_code, resp.text)
-                    async for line in resp.aiter_lines():
-                        if not line.startswith("data:"):
-                            continue
-                        answered = True
-                        data_str = line[len("data:") :].strip()
-                        if data_str == "[DONE]":
-                            break
-                        try:
-                            chunk = json.loads(data_str)
-                        except json.JSONDecodeError:
-                            continue
-                        yield chunk
-                    if not answered:
-                        # A web page, say, would also be a silent EMPTY stream.
-                        raise EngineConnectionError(
-                            f"{self.engine_id} engine at {self._host} did not answer "
-                            "with an event stream. Make sure the address belongs to "
-                            "the model server."
-                        )
+                    source = f"{self.engine_id} engine at {self._host}"
+                    async with aclosing(
+                        openai_stream_chunks(resp, source, self._api_key or "")
+                    ) as chunks:
+                        async for chunk in chunks:
+                            yield chunk
+                    return
         except STREAM_TRANSPORT_ERRORS as exc:
             # A wedged upstream read trips ``timeout`` (ReadTimeout) and is mapped
             # here, so the request fails cleanly at the configured bound instead

@@ -80,6 +80,33 @@ class TestValidateMount:
         target.touch()
         assert validate_mount(str(target), allowlist) is False
 
+    @pytest.mark.parametrize(
+        "relative",
+        [
+            ".kube/config",
+            ".docker/config.json",
+            ".config/gcloud",
+            ".config/gcloud/credentials.db",
+            "repo/.git/config",
+            ".SSH/known_hosts",
+            ".KUBE/Config",
+        ],
+    )
+    def test_blocks_default_patterns_below_a_folder(self, tmp_path, relative):
+        allowlist = MountAllowlist(roots=[AllowedRoot(path=str(tmp_path))])
+        target = tmp_path / relative
+        assert validate_mount(str(target), allowlist) is False
+        with pytest.raises(ValueError, match="blocked"):
+            validate_mounts([str(target)], allowlist)
+
+    @pytest.mark.parametrize(
+        "relative",
+        ["config", "config.json", "kube/config", ".config/app", ".kube/x/config"],
+    )
+    def test_part_of_a_longer_pattern_is_not_blocked(self, tmp_path, relative):
+        allowlist = MountAllowlist(roots=[AllowedRoot(path=str(tmp_path))])
+        assert validate_mount(str(tmp_path / relative), allowlist) is True
+
     def test_rejects_outside_root(self, tmp_path):
         allowlist = MountAllowlist(
             roots=[AllowedRoot(path=str(tmp_path / "allowed"))],

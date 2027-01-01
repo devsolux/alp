@@ -5,19 +5,42 @@ from __future__ import annotations
 import logging
 import tempfile
 import uuid
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
+from fastapi.routing import APIRoute
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
 from alp.connectors.store import KnowledgeStore
 from alp.core.config import DEFAULT_CONFIG_DIR
+from alp.server.body_limit import limit_body
 from alp.tools.storage.ingest import read_document
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/v1/connectors/upload", tags=["upload"])
+# One request, with all its files.
+_MAX_UPLOAD_BYTES = 100 * 1024 * 1024
+
+
+class _LimitedRoute(APIRoute):
+    """Limits the body. FastAPI has parsed the form when the route starts."""
+
+    def get_route_handler(self) -> Callable[[Request], Any]:
+        handle = super().get_route_handler()
+
+        async def handle_limited(request: Request) -> Any:
+            detail = "The upload is larger than 100 MiB. Add fewer files at a time."
+            return await handle(limit_body(request, _MAX_UPLOAD_BYTES, detail))
+
+        return handle_limited
+
+
+router = APIRouter(
+    prefix="/v1/connectors/upload", tags=["upload"], route_class=_LimitedRoute
+)
 
 # ---------------------------------------------------------------------------
 # Helpers

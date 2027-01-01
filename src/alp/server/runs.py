@@ -14,6 +14,7 @@ concurrent requests never see each other's events or approvals.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
 from collections.abc import AsyncIterator, Callable
 from typing import Any
@@ -90,6 +91,7 @@ class RunEventStream:
         self._names = names
         self._loop = asyncio.get_running_loop()
         self._queue: asyncio.Queue[Any] = asyncio.Queue()
+        self._task: asyncio.Future[Any] | None = None
         run.add_sink(self._sink)
 
     def _sink(self, name: str, data: dict[str, Any]) -> None:
@@ -101,13 +103,19 @@ class RunEventStream:
             pass  # The loop is closed: the client is gone.
 
     def close(self) -> None:
+        """Stop streaming. A run that still works is cancelled."""
+        if self._task is not None and not self._task.done():
+            # The client went away: stop new dispatch and close any
+            # approval the run is waiting on. The thread finishes on its own.
+            self._run.cancel("disconnected")
         self._run.remove_sink(self._sink)
 
-    async def run(self, work: Callable[[], Any]) -> AsyncIterator[str | StreamDone]:
-        """Yield SSE lines while *work* runs, then its :class:`StreamDone`.
+    def run(self, work: Callable[[], Any]) -> AsyncIterator[str | StreamDone]:
+        """Start *work* now; yield SSE lines meanwhile, then its :class:`StreamDone`.
 
         *work* runs inside the run's context on a worker thread, so the
-        event loop stays free to serve approval decisions meanwhile.
+        event loop stays free to serve approval decisions meanwhile. It runs
+        even if nobody reads the stream.
         """
         run = self._run
 
@@ -115,7 +123,13 @@ class RunEventStream:
             with use_run(run):
                 return work()
 
-        task = asyncio.ensure_future(asyncio.to_thread(_call))
+        context = contextvars.copy_context()
+        self._task = self._loop.run_in_executor(None, context.run, _call)
+        return self._events(self._task)
+
+    async def _events(
+        self, task: asyncio.Future[Any]
+    ) -> AsyncIterator[str | StreamDone]:
         try:
             while True:
                 getter = asyncio.ensure_future(self._queue.get())
@@ -139,10 +153,6 @@ class RunEventStream:
             except Exception as exc:
                 yield StreamDone(error=exc)
         finally:
-            if not task.done():
-                # The client went away: stop new dispatch and close any
-                # approval the run is waiting on. The thread finishes on its own.
-                run.cancel("disconnected")
             self.close()
 
 

@@ -101,6 +101,10 @@ class BaseConnector(ABC):
     # local connector reads private data of this computer and needs the
     # operator.
     public_source: bool = False
+    # False when the cursor records what was read (file versions, row ids)
+    # instead of a position the service can refuse. SyncEngine drops a cursor
+    # that can expire after a run that failed before it yielded anything.
+    cursor_expires: bool = True
     # The resume position of the running sync() that sync_status() reports as
     # ``cursor``. It belongs to one run only: see reset_sync_cursor().
     _last_cursor: str | None = None

@@ -936,6 +936,8 @@ export interface ManagedAgent {
   agent_type: string;
   config: ManagedAgentConfig;
   status: 'idle' | 'running' | 'paused' | 'error' | 'archived' | 'needs_attention' | 'budget_exceeded' | 'stalled';
+  /** Paused during a run: the agent still runs, and pauses when the run ends. */
+  pause_pending?: boolean;
   summary_memory: string;
   created_at: number;
   updated_at: number;
@@ -1396,14 +1398,18 @@ export async function fetchUngrantedAgents(): Promise<UngrantedAgent[]> {
   return agents;
 }
 
-export async function pauseManagedAgent(agentId: string): Promise<void> {
+/** Pauses the agent. With `pause_pending` in the answer, it pauses when its current run ends. */
+export async function pauseManagedAgent(
+  agentId: string,
+): Promise<Pick<ManagedAgent, 'status' | 'pause_pending'>> {
   const res = await apiFetch(`/v1/managed-agents/${agentId}/pause`, { method: 'POST' });
-  if (!res.ok) throw new Error(`Failed: ${res.status}`);
+  if (!res.ok) throw await changeError(res, null);
+  return res.json();
 }
 
 export async function resumeManagedAgent(agentId: string): Promise<void> {
   const res = await apiFetch(`/v1/managed-agents/${agentId}/resume`, { method: 'POST' });
-  if (!res.ok) throw new Error(`Failed: ${res.status}`);
+  if (!res.ok) throw await changeError(res, null);
 }
 
 export async function fetchAgentTasks(agentId: string): Promise<AgentTask[]> {
@@ -1500,11 +1506,13 @@ export function sendblueWebhookUrl(publicBaseUrl: string): string {
   return publicBaseUrl.trim().replace(/\/+$/, '') + '/webhooks/sendblue';
 }
 
+/** Needs the operator session, like connecting the channel. */
 export async function sendblueRegisterWebhook(
   apiKeyId: string,
   apiSecretKey: string,
   webhookUrl: string,
 ): Promise<{ registered: boolean; status: number }> {
+  const sent = operatorSessionToken(operatorServer());
   const res = await apiFetch(`/v1/channels/sendblue/register-webhook`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -1514,10 +1522,7 @@ export async function sendblueRegisterWebhook(
       webhook_url: webhookUrl,
     }),
   });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({ detail: res.statusText }));
-    throw new Error(err.detail || `Webhook registration failed: ${res.status}`);
-  }
+  if (!res.ok) throw operatorError(await readApiError(res, 'Webhook registration failed'), sent);
   return res.json();
 }
 
@@ -1570,10 +1575,7 @@ export async function runManagedAgent(agentId: string): Promise<void> {
 
 export async function recoverManagedAgent(agentId: string): Promise<{ recovered: boolean; checkpoint: unknown }> {
   const res = await apiFetch(`/v1/managed-agents/${agentId}/recover`, { method: 'POST' });
-  if (!res.ok) {
-    const body = await res.json().catch(() => ({ detail: res.statusText }));
-    throw new Error(body.detail || `Failed: ${res.status}`);
-  }
+  if (!res.ok) throw await changeError(res, null);
   return res.json();
 }
 
@@ -1876,7 +1878,7 @@ export async function searchMemory(query: string, topK: number = 5): Promise<Mem
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ query, top_k: topK }),
   });
-  if (!res.ok) throw new Error('Failed to search memory');
+  if (!res.ok) throw new Error(await memoryErrorDetail(res, 'Failed to search memory'));
   const data = await res.json();
   return data.results;
 }

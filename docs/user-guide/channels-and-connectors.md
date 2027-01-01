@@ -159,7 +159,8 @@ One Google sign-in connects every Google card; see [Google sign-in](#google-sign
 ### Gmail
 
 **What it indexes:** Email messages and threads from your Gmail inbox. After the first sync,
-each sync reads only mail that arrived since the last one.
+each sync reads only mail that arrived since the last one. When Gmail refuses a message, for
+example over its daily limit, the sync stops with that reason and the next one reads the rest.
 
 **Agent tools (app password):** `gmail_imap_list_mailboxes`, `gmail_imap_search` and
 `gmail_imap_read_message` read (reading leaves a message unread); `gmail_imap_mark_read`,
@@ -201,7 +202,7 @@ connects the other Google sources. See [Google sign-in](#google-sign-in) for the
 
 Gmail through Google OAuth reads mail threads, newest first, and skips Spam and Trash. The
 first sync reads the whole mailbox; later syncs ask only for threads with mail from the day
-before the last sync on. The morning digest reads only unread mail. The proactive agent can
+before the last sync on, by the time the mail arrived and not the time it was sent. The morning digest reads only unread mail. The proactive agent can
 move a message to Trash or archive it, after you approve.
 
 #### Disconnecting
@@ -474,7 +475,7 @@ Notes, click **Sync Now** on Apple Notes before searching for the new content.
 
 **What it indexes:** Events from the macOS Calendar app, from one day back to seven days ahead.
 It includes every account the Calendar app shows (iCloud, Google, Exchange and local
-calendars).
+calendars). Each sync adds the events that have come within those seven days since the last one.
 
 **Agent tools:** `apple_calendar_upcoming`, `apple_calendar_search` and
 `apple_calendar_list_calendars` read; `apple_calendar_create_event` creates an event.
@@ -517,7 +518,8 @@ sends a message.
 ### Apple Reminders
 
 **What it indexes:** Every reminder of every list in the Reminders app, open and completed,
-with its list, due date, priority and notes.
+with its list, due date, priority and notes. After the first sync, each sync reads only
+reminders that are new or changed.
 
 **Agent tools:** `apple_reminders_list_lists` and `apple_reminders_search` read;
 `apple_reminders_create`, `apple_reminders_update` and `apple_reminders_complete` (which
@@ -529,7 +531,8 @@ macOS asks whether ALP may control Reminders, click **Allow**.
 ### Apple Mail
 
 **What it indexes:** The Inbox and Sent mailboxes of every account in the Mail app. The first
-sync reads the last 90 days; later syncs read mail since the last sync.
+sync reads the last 90 days; later syncs read the mail of those 90 days that ALP has not read
+yet, also when Mail downloaded it late.
 
 **Agent tools:** `apple_mail_search` and `apple_mail_read_message` read;
 `apple_mail_create_draft` saves a draft in your Drafts mailbox and `apple_mail_set_status`
@@ -548,7 +551,8 @@ When macOS asks whether ALP may control Mail, click **Allow**.
 **What it indexes:** Text, Markdown, CSV, PDF and Word (`.docx`) files in your iCloud Drive
 that are downloaded to this Mac, up to 20 MB each. ALP never downloads files on its own:
 files that are only in iCloud are skipped, as are hidden files and packages such as Pages
-documents.
+documents. After the first sync, each sync reads only files that are new or changed, also when
+they arrive with an old date.
 
 **Agent tools:** `icloud_drive_list_folder`, `icloud_drive_search` and
 `icloud_drive_read_file` read; `icloud_drive_write_file` writes a `.txt`, `.md`,
@@ -566,7 +570,8 @@ Both are mainly for the [morning digest](morning-digest.md).
 - **Apple Music** indexes your library through the Music app. Agent tools:
   `apple_music_search` and `apple_music_now_playing` read; `apple_music_play` and
   `apple_music_pause` control playback. A sync while Music is closed fails with a message.
-- **Apple Health** indexes daily summaries from `~/Library/Health` or a Health export file.
+- **Apple Health** indexes daily summaries from `~/Library/Health` or a Health export file. A new
+  export is read completely, an unchanged one only once.
   Agent tool: `apple_health_summary`, read-only. ALP opens the Health database read-only.
   Days follow this Mac's time zone; disconnect and connect Apple Health to re-index days
   synced before.
@@ -879,7 +884,8 @@ sync asks you to disconnect Outlook and connect it again.
 
 **What it indexes:** The `.md`, `.markdown` and `.txt` files in your Obsidian vault, or in
 any folder of Markdown notes. Hidden folders such as `.obsidian`, `.trash` and `.git` are
-skipped.
+skipped. After the first sync, each sync reads only notes that are new or changed, also when
+they arrive with an old date.
 
 #### Setup
 
@@ -989,7 +995,8 @@ tool deletes, moves or shares files. The two writing tools need `files.content.w
 
 **What it indexes:** Messages in the Inbox of any IMAP mailbox (Fastmail, iCloud, Yahoo, GMX,
 your company's mail server and so on). After the first sync, each sync reads only mail that
-arrived since the last one.
+arrived since the last one. When the server refuses a message, the sync stops with that reason
+and the next one reads the rest.
 
 **Agent tools:** `imap_list_mailboxes`, `imap_search` and `imap_read_message` read (reading
 leaves a message unread); `imap_mark_read`, `imap_flag`, `imap_move` and `imap_archive`
@@ -1033,8 +1040,8 @@ encryption and refuses local or private addresses as the IMAP host.
 
 | Issue | Solution |
 |-------|----------|
-| "Connected — not synced yet" | The connector authenticated but hasn't synced. Click **Sync Now** in **Connectors**, or run `uv run alp deep-research-setup --skip-chat`. |
-| Data seems stale | Connectors sync on demand. Click **Sync Now** in **Connectors**, or run the setup command. |
+| "Connected — not synced yet" | The connector authenticated but hasn't synced. Click **Sync Now** in **Connectors**, or run `uv run alp connect --sync`. |
+| Data seems stale | Connectors sync on demand. Click **Sync Now** in **Connectors**, or run `uv run alp connect --sync`. |
 | Want to reset a connector | Click "Reconnect" on the Connectors page, or delete the credential file at `~/.alp/connectors/{connector}.json` |
 
 ### Connecting from the command line
@@ -1051,7 +1058,9 @@ uv run alp connect imap --email me@example.com --host imap.example.com --securit
 uv run alp connect weather --location "Berlin,DE" --token-env OPENWEATHER_KEY
 uv run alp connect obsidian --path ~/vault
 uv run alp connect apple_notes                  # a Mac app or Hacker News: connecting turns it on
-uv run alp connect --list                       # what is connected
+uv run alp connect --list                       # what is connected, and when it last synced
+uv run alp connect --sync                       # sync every connected source
+uv run alp connect gmail_imap --sync            # sync one source
 uv run alp connect --disconnect notion          # forget it and delete what ALP indexed
 ```
 
@@ -1061,13 +1070,17 @@ again. A source that two connections share (Gmail with an app password and with 
 keeps its data until both are disconnected. Disconnect on the Connectors page while
 `alp serve` is syncing that source; the server stops the sync first.
 
+`--sync` does what **Sync Now** does, in the terminal. A source that fails is reported and the
+others still sync. `--list` also names each source whose last sync failed or could not read
+everything, such as one of several feeds, with the reason.
+
 Apple connectors, iMessage and Hacker News take nothing: `alp connect <source>` turns them
 on, after checking that ALP can read the app, and exits with status `1` and what to fix
 (Full Disk Access, an app that isn't installed) when it can't.
 
 Google, Outlook, Spotify and Strava open a browser sign-in. The first time, ALP asks for the
 client ID and client secret of the OAuth app you created. `alp connect` exits with status `1` when
-the service refuses the credentials and `2` when an option is missing or doesn't apply to
+the service refuses the credentials or a source fails to sync, and `2` when an option is missing or doesn't apply to
 that source, so scripts can tell what went wrong.
 
 While you sign in, `alp connect` listens on port `8789` for the browser to come back to

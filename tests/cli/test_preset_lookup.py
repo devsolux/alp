@@ -97,7 +97,10 @@ def test_init_lists_every_search_path_when_preset_is_missing(
     config_dir = tmp_path / ".alp"
     with (
         mock.patch("alp.cli.init_cmd.DEFAULT_CONFIG_DIR", config_dir),
-        mock.patch("alp.cli.init_cmd.DEFAULT_CONFIG_PATH", config_dir / "config.toml"),
+        mock.patch(
+            "alp.cli.init_cmd.get_active_config_path",
+            lambda: config_dir / "config.toml",
+        ),
     ):
         result = CliRunner().invoke(cli, ["init", "--preset", "chat-simple"])
 

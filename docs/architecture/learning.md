@@ -193,7 +193,7 @@ When `select_model()` is called:
 2. If the policy map has an entry for this category **and** the confidence (sample count) is at least `min_samples` (default: 5), use the learned model
 3. Otherwise, fall back to: `default_model` -> `fallback_model` -> first available model
 
-`alp ask` creates a new policy for each query and trains it with `update()`. That reads only the newest 100 traces from `[traces] db_path`, so a long history does not slow the query down, and it scores only the models that have at least `min_samples` of them in the category. Without a trace database, the default model answers.
+`alp ask` creates a new policy for each query and trains it with `update()`. That reads only the newest 100 traces from `[traces] db_path`, so a long history does not slow the query down, and it scores only the models that have at least `min_samples` of them in the category. Without traces, the default model answers; recording them needs `[traces] enabled = true`.
 
 ### Batch Updates via `update_from_traces()`
 

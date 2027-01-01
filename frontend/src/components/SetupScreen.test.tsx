@@ -82,6 +82,20 @@ describe('setup failures', () => {
     expect(failure?.retry).toBe(false);
   });
 
+  it('lets people stop a server ALP can’t verify, and try again', () => {
+    const failure = setupFailure(de, { error: 'unverified', error_code: 'server_unverified', error_value: '8000' });
+    expect(failure?.message).toContain('verwendet Port 8000');
+    expect(failure).toMatchObject({ downloadOllama: false, retry: true });
+  });
+
+  it('offers to start a server again that stopped by itself', () => {
+    expect(setupFailure(en, { error: 'exit status: 1', error_code: 'server_stopped', error_value: null })).toEqual({
+      message: 'The ALP server stopped unexpectedly. Try again to start it.',
+      downloadOllama: false,
+      retry: true,
+    });
+  });
+
   it('shows an uncoded error as the shell wrote it', () => {
     expect(setupFailure(en, { error: 'Port 8000 is busy.', error_code: null, error_value: null }))
       .toEqual({ message: 'Port 8000 is busy.', downloadOllama: false, retry: false });

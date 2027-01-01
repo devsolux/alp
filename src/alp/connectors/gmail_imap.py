@@ -21,6 +21,7 @@ import ssl
 from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta, timezone
+from email.errors import HeaderParseError
 from email.header import decode_header
 from email.message import Message
 from email.utils import getaddresses, parsedate_to_datetime
@@ -115,20 +116,32 @@ def _decode_header(raw: object) -> str:
     Real mail can carry raw 8-bit bytes in headers, which makes ``msg.get()``
     return an ``email.header.Header`` (not JSON serializable) and yields bogus
     charsets like ``unknown-8bit``. Coerce to a string, replacing what can't be
-    decoded.
+    decoded. A header whose encoded words are broken is returned as written.
     """
     if not raw:
         return ""
-    out = []
-    for part, enc in decode_header(raw if isinstance(raw, str) else str(raw)):
-        if isinstance(part, bytes):
-            try:
-                out.append(part.decode(enc or "utf-8", errors="replace"))
-            except LookupError:
-                out.append(part.decode("utf-8", errors="replace"))
-        else:
-            out.append(part)
-    return "".join(out)
+    text = raw if isinstance(raw, str) else str(raw)
+    try:
+        parts = decode_header(text)
+    except HeaderParseError:
+        return text
+    return "".join(
+        _decode_bytes(part, enc) if isinstance(part, bytes) else part
+        for part, enc in parts
+    )
+
+
+def _decode_bytes(raw: bytes, charset: str | None) -> str:
+    """Decode *raw* with the charset the sender named, else as UTF-8.
+
+    The name can be anything: unknown (``LookupError``), a codec that refuses
+    ``errors="replace"`` such as ``idna`` (``UnicodeError``), or a string that
+    is no name at all (``ValueError``, which covers ``UnicodeError``).
+    """
+    try:
+        return raw.decode(charset or "utf-8", errors="replace")
+    except (LookupError, ValueError):
+        return raw.decode("utf-8", errors="replace")
 
 
 def _part_text(part: Message) -> str:
@@ -136,14 +149,14 @@ def _part_text(part: Message) -> str:
     payload = part.get_payload(decode=True)
     if not isinstance(payload, bytes) or not payload:
         return ""
-    charset = part.get_content_charset() or "utf-8"
     try:
-        return payload.decode(charset, errors="replace")
-    except LookupError:
-        return payload.decode("utf-8", errors="replace")
+        charset = part.get_content_charset()
+    except ValueError:  # an RFC 2231 charset parameter that is no codec name
+        charset = None
+    return _decode_bytes(payload, charset)
 
 
-def _extract_text_body(msg: Message) -> str:
+def extract_text_body(msg: Message) -> str:
     """Return the readable text of *msg*.
 
     The first ``text/plain`` part that is not an attachment wins. A message
@@ -167,17 +180,18 @@ def _extract_text_body(msg: Message) -> str:
 def _header_datetime(value: object) -> datetime | None:
     """Parse an RFC 5322 date as aware UTC; ``None`` when unreadable.
 
-    A date that says it has no zone (``-0000``) is read as UTC.
+    A date that says it has no zone (``-0000``) is read as UTC. One that UTC
+    moves past the year 9999 (``OverflowError``) is unreadable too.
     """
     if not value:
         return None
     try:
         parsed = parsedate_to_datetime(str(value))
-    except (TypeError, ValueError, IndexError):
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=UTC)
+        return parsed.astimezone(UTC)
+    except (TypeError, ValueError, IndexError, OverflowError):
         return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=UTC)
-    return parsed.astimezone(UTC)
 
 
 def _parse_date(msg: Message) -> datetime:
@@ -846,7 +860,6 @@ class GmailIMAPConnector(BaseConnector):
         em, pw = self._resolve_credentials()
         if not em or not pw:
             return
-        source = self._document_source()
         since_utc = to_utc(since) if since is not None else None
 
         # Failures raise instead of ending the sync early, so the sync is
@@ -895,11 +908,6 @@ class GmailIMAPConnector(BaseConnector):
                         ),
                         None,
                     )
-                    if status != "OK" or message_record is None:
-                        index += 1
-                        continue
-                    raw = message_record[1]
-                    msg = email_lib.message_from_bytes(raw)
                 except (IMAP4.abort, OSError) as exc:
                     if consecutive_reconnects >= max_reconnects:
                         logger.error(
@@ -929,45 +937,66 @@ class GmailIMAPConnector(BaseConnector):
                             f"{reconnected_uidvalidity}). Sync again."
                         )
                     continue
-                except Exception:
-                    index += 1
-                    continue
-
-                subject = _decode_header(msg.get("Subject", ""))
-                sender = _decode_header(msg.get("From", ""))
-                body = _extract_text_body(msg)
-                timestamp = _parse_date(msg)
-                uid_text = message_uid.decode("ascii", errors="replace")
-                header_id = _decode_header(msg.get("Message-ID", "")).strip()
-                message_id = header_id or f"{uidvalidity}:{uid_text}"
-                participants, participants_raw = _addresses(msg, "From", "To", "Cc")
-
-                synced += 1
+                if status != "OK":
+                    # Refused, often for a quota or bandwidth limit. Skipping
+                    # it would complete the sync and move ``since`` past mail
+                    # that was never read.
+                    raise IMAP4.error(
+                        f"The {self._mailbox_label} server refused to send a "
+                        f"message: {_server_text(msg_data)}"
+                    )
                 index += 1
                 consecutive_reconnects = 0
-                yield Document(
-                    doc_id=f"{source}:{message_id}",
-                    source=source,
-                    doc_type="email",
-                    content=body,
-                    title=subject,
-                    author=sender,
-                    participants=participants,
-                    participants_raw=participants_raw,
-                    timestamp=timestamp,
-                    thread_id=_thread_root(msg) or header_id or None,
-                    url=self._mailbox_url,
-                    source_id=message_id,
-                    channel="INBOX",
-                    metadata={
-                        "message_id": message_id,
-                        "imap_uid": uid_text,
-                        "imap_uidvalidity": uidvalidity,
-                    },
-                )
+                if message_record is None:
+                    continue  # Deleted since the search: OK without a message.
+                try:
+                    doc = self._message_document(
+                        message_record[1], message_uid, uidvalidity
+                    )
+                except RecursionError:
+                    # Only a message built to do this nests its parts deeper
+                    # than Python recurses. It must not stop the mailbox.
+                    logger.warning(
+                        "%s: skipped a message whose parts are nested too deeply",
+                        self.display_name,
+                    )
+                    continue
+                synced += 1
+                yield doc
         finally:
             self._close_imap(imap)
             self._items_synced = synced
+
+    def _message_document(
+        self, raw: bytes, message_uid: bytes, uidvalidity: str
+    ) -> Document:
+        """Build the document of one message from its RFC 822 bytes."""
+        source = self._document_source()
+        msg = email_lib.message_from_bytes(raw)
+        uid_text = message_uid.decode("ascii", errors="replace")
+        header_id = _decode_header(msg.get("Message-ID", "")).strip()
+        message_id = header_id or f"{uidvalidity}:{uid_text}"
+        participants, participants_raw = _addresses(msg, "From", "To", "Cc")
+        return Document(
+            doc_id=f"{source}:{message_id}",
+            source=source,
+            doc_type="email",
+            content=extract_text_body(msg),
+            title=_decode_header(msg.get("Subject", "")),
+            author=_decode_header(msg.get("From", "")),
+            participants=participants,
+            participants_raw=participants_raw,
+            timestamp=_parse_date(msg),
+            thread_id=_thread_root(msg) or header_id or None,
+            url=self._mailbox_url,
+            source_id=message_id,
+            channel="INBOX",
+            metadata={
+                "message_id": message_id,
+                "imap_uid": uid_text,
+                "imap_uidvalidity": uidvalidity,
+            },
+        )
 
     def sync_status(self) -> SyncStatus:
         return SyncStatus(
@@ -1312,7 +1341,7 @@ class GmailIMAPConnector(BaseConnector):
             for part in msg.walk()
             if part.get_filename() or part.get_content_disposition() == "attachment"
         ]
-        body = _extract_text_body(msg)
+        body = extract_text_body(msg)
         truncated = len(body) > max_chars
         return {
             "mailbox": mailbox,

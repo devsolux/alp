@@ -100,7 +100,20 @@ fn path_for_policy(path: &Path, homes: &[PathBuf]) -> PathBuf {
             return candidate;
         }
     }
-    std::fs::canonicalize(&candidate).unwrap_or(candidate)
+    canonicalize_existing_part(candidate)
+}
+
+/// `path` with its longest existing part canonicalized. A file that is about
+/// to be created then still gets its folders' names as they are on disk.
+fn canonicalize_existing_part(path: PathBuf) -> PathBuf {
+    let path = std::path::absolute(&path).unwrap_or(path);
+    for ancestor in path.ancestors() {
+        if let (Ok(real), Ok(rest)) = (std::fs::canonicalize(ancestor), path.strip_prefix(ancestor))
+        {
+            return real.join(rest);
+        }
+    }
+    path
 }
 
 /// Return `true` if path or its resolved target matches a sensitive pattern.
@@ -115,11 +128,31 @@ fn matches_sensitive(path: &Path, homes: &[PathBuf]) -> bool {
     matches_sensitive_name(path) || matches_sensitive_location(path, homes)
 }
 
-/// A file name as macOS and Windows compare it: lowercase, without an NTFS
+/// `text` as a case-insensitive APFS volume compares names. Lowercasing keeps
+/// the characters below, which full case folding turns into ASCII letters:
+/// `con\u{fb01}g.toml` and `config.toml` are the same file there.
+fn fold_case(text: &str) -> String {
+    let mut folded = String::with_capacity(text.len());
+    for letter in text.to_lowercase().chars() {
+        match letter {
+            '\u{17f}' => folded.push('s'),
+            '\u{df}' => folded.push_str("ss"),
+            '\u{fb00}' => folded.push_str("ff"),
+            '\u{fb01}' => folded.push_str("fi"),
+            '\u{fb02}' => folded.push_str("fl"),
+            '\u{fb03}' => folded.push_str("ffi"),
+            '\u{fb04}' => folded.push_str("ffl"),
+            '\u{fb05}' | '\u{fb06}' => folded.push_str("st"),
+            other => folded.push(other),
+        }
+    }
+    folded
+}
+
+/// A file name as macOS and Windows compare it: case-folded, without an NTFS
 /// stream suffix (`name:stream`) or trailing dots and spaces.
 fn comparable_name(name: &str) -> String {
-    let lowered = name.to_lowercase();
-    lowered
+    fold_case(name)
         .split(':')
         .next()
         .unwrap_or_default()
@@ -210,8 +243,8 @@ fn matches_sensitive_name(path: &Path) -> bool {
     };
     // Case-insensitive: on macOS and Windows ".ENV" or "Id_Rsa" name the same
     // file as ".env" / "id_rsa". All patterns are lowercase.
-    let lowered = name.to_lowercase();
-    matches_sensitive_basename(&lowered) || matches_sensitive_basename(&comparable_name(name))
+    matches_sensitive_basename(&fold_case(name))
+        || matches_sensitive_basename(&comparable_name(name))
 }
 
 fn matches_sensitive_basename(name: &str) -> bool {
@@ -480,6 +513,39 @@ mod tests {
             Path::new("/srv/app/config.toml"),
             &homes
         ));
+    }
+
+    #[test]
+    fn test_names_that_apfs_treats_as_equal() {
+        let homes = [PathBuf::from("/data/alp-home")];
+        for path in [
+            "/srv/app/id_r\u{17f}a",
+            "/srv/app/pa\u{df}word.txt",
+            "/srv/app/pa\u{1e9e}word.txt",
+            "/home/u/.\u{212a}ube/con\u{fb01}g",
+            "/data/alp-home/con\u{fb01}g.toml",
+            "/data/alp-home/CON\u{fb01}G.TOML",
+        ] {
+            assert!(matches_sensitive(Path::new(path), &homes), "{path}");
+        }
+        // Full-width letters are different names on disk.
+        let other = Path::new("/srv/app/\u{ff49}d_rsa");
+        assert!(!matches_sensitive(other, &homes));
+        for letter in ['\u{fb00}', '\u{fb02}', '\u{fb03}', '\u{fb04}', '\u{fb06}'] {
+            assert!(fold_case(&letter.to_string()).is_ascii(), "{letter}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_missing_secret_below_a_linked_home() {
+        let real = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let link = other.path().join("link");
+        assert!(symlink_file(real.path(), &link));
+        let homes = [real.path().canonicalize().unwrap()];
+        let resolved = path_for_policy(&link.join("config.toml"), &homes);
+        assert!(matches_sensitive(&resolved, &homes), "{resolved:?}");
     }
 
     #[test]

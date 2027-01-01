@@ -622,3 +622,40 @@ def test_connector_metadata_cannot_overwrite_provenance(
     assert meta["url"] == "obsidian://open?vault=v&file=note.md"
     assert meta["doc_type"] == "note"
     assert meta["tags"] == ["work"]
+
+
+def test_lone_surrogates_are_replaced_in_every_field(
+    pipeline: IngestionPipeline, store: KnowledgeStore
+) -> None:
+    """Regression: half a UTF-16 pair anywhere in an item (a UTF-7 mail header,
+    a broken JSON escape) raised ``UnicodeEncodeError`` in every later sync."""
+    import json
+
+    half = "x\ud800y"
+    doc = _make_doc(
+        doc_id=f"test:{half}",
+        source_id=half,
+        content=half,
+        title=half,
+        author=half,
+        participants=[half],
+        participants_raw=[half],
+        thread_id=half,
+        url=half,
+        channel=half,
+        metadata={half: [half, {"deep": half}], "emoji": "\U0001f600"},
+    )
+
+    assert pipeline.ingest([doc]) == 1
+    assert pipeline.ingest([doc]) == 0  # Unchanged, and found again.
+
+    row = store._conn.execute(
+        "SELECT doc_id, source_id, content, title, author, participants,"
+        " participants_raw, thread_id, url, channel, metadata FROM knowledge_chunks"
+    ).fetchone()
+    text = "".join(row)
+    json.dumps(json.loads(row[10]), ensure_ascii=False).encode("utf-8")
+    assert "ud800" not in text
+    assert row[2] == "x\ufffdy"
+    assert json.loads(row[10])["x\ufffdy"] == ["x\ufffdy", {"deep": "x\ufffdy"}]
+    assert json.loads(row[10])["emoji"] == "\U0001f600"

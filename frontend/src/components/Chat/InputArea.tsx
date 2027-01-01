@@ -3,12 +3,12 @@ import { useState, useRef, useCallback, useEffect } from 'react';
 import { ArrowUp, Square, Telescope } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAppStore, generateId } from '../../lib/store';
-import { streamChat, streamResearch } from '../../lib/sse';
+import { CONNECTION_LOST, streamChat, streamResearch } from '../../lib/sse';
 import { currentOperatorToken, fetchUsage } from '../../lib/api';
 import { useOperatorSession } from '../../lib/operator-session';
 import { chatPlaceholder } from '../../lib/chat-placeholder';
 import { listConnectors, getSyncStatus } from '../../lib/connectors-api';
-import { findRunningToolCall, parseToolCallEnd, parseToolCallStart } from '../../lib/tool-call';
+import { endRunningToolCalls, findRunningToolCall, parseToolCallEnd, parseToolCallStart } from '../../lib/tool-call';
 import { applyApprovalDecision, parseApprovalDecision, parseApprovalRequired, upsertApproval } from '../../lib/approvals';
 import {
   audioFromCompletionChunk,
@@ -18,7 +18,7 @@ import {
 import { MicButton } from './MicButton';
 import { ModelButton } from './ModelButton';
 import { useSpeech } from '../../hooks/useSpeech';
-import { isMacPlatform, shortcutLabel } from '../../lib/platform';
+import { isComposing, isMacPlatform, shortcutLabel } from '../../lib/platform';
 import { cn } from '../../lib/utils';
 import type {
   ChatMessage,
@@ -534,8 +534,15 @@ export function InputArea({ starter = null }: { starter?: ComposerStarter | null
         if (!accumulatedContent) accumulatedContent = t('(Generation stopped)');
       } else {
         const errMsg = errorText(err, t);
-        accumulatedContent =
-          accumulatedContent || t('Error: {1}', { 1: errMsg });
+        if (accumulatedContent) {
+          // The answer had begun, so only the connection can have failed. Keep the part that
+          // arrived, and say that it is not all of it: here, and in the saved answer.
+          const lost = t(CONNECTION_LOST);
+          accumulatedContent += `\n\n${t('**Answer cut off:** {1}', { 1: lost })}`;
+          toast.error(lost, { duration: 8000 });
+        } else {
+          accumulatedContent = t('Error: {1}', { 1: errMsg });
+        }
         useAppStore.getState().addLogEntry({
           timestamp: Date.now(), level: 'error', category: 'chat',
           message: t('Stream error: {1}', { 1: errMsg }),
@@ -574,7 +581,7 @@ export function InputArea({ starter = null }: { starter?: ComposerStarter | null
       updateLastAssistant(
         convId,
         accumulatedContent,
-        toolCalls.length > 0 ? toolCalls : undefined,
+        toolCalls.length > 0 ? endRunningToolCalls(toolCalls) : undefined,
         usage,
         telemetry,
         audioMeta,
@@ -619,8 +626,7 @@ export function InputArea({ starter = null }: { starter?: ComposerStarter | null
   ]);
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
-    // Never send while an input method is composing (Japanese, Chinese…).
-    if (e.nativeEvent.isComposing) return;
+    if (isComposing(e.nativeEvent)) return;
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       sendMessage();

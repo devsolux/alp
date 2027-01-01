@@ -387,6 +387,8 @@ function save(){
 
 input.addEventListener('input',()=>{sendBtn.disabled=!input.value.trim()||streaming});
 input.addEventListener('keydown',e=>{
+  // An input method that is composing owns the Enter key; WebKit marks that only with 229.
+  if(e.isComposing||e.keyCode===229) return;
   if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();send()}
 });
 document.addEventListener('keydown',e=>{

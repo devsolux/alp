@@ -89,10 +89,10 @@ that server only, in the `ALP_OPERATOR_TOKEN` environment variable. The app's ma
 exchanges the credential for an operator session. The credential stays in the app's memory.
 It is never written to disk, logs or settings, and a restart of the server replaces it.
 
-When the app is connected to a server it didn't start, such as an `alp serve` you started in
-a terminal, it has no credential to give. That server writes its own credential to
-`~/.alp/operator-token` (readable only by you) when it listens on a loopback address and
-`ALP_OPERATOR_TOKEN` isn't set. Sign in with that token in **Settings → Operator**.
+When the app starts while an `alp serve` from your terminal already uses port 8000, it connects
+to that server instead of starting its own, and has no credential to give. That server writes its
+own credential to `~/.alp/operator-token` (readable only by you) when it listens on a loopback
+address and `ALP_OPERATOR_TOKEN` isn't set. Sign in with that token in **Settings → Operator**.
 
 The app sends its credential only to its own server: the one whose scheme, host and port
 match the server the app started. If Settings points the app at another server, even another
@@ -106,6 +106,16 @@ challenge to `/health/operator-proof`. Only a server that holds this run's crede
 answer it, and the answer doesn't reveal the credential. When another program answers
 instead, the app sends it nothing and setup stops with *Another program answered on port
 8000*. The app starts its server on `127.0.0.1` only, whatever `[server] host` says.
+
+The same challenge, with the credential from the `operator-token` file, decides whether the app
+connects to a server that is already running. It refuses one that can't answer: a server in a
+container, one that listens on the network (`--host 0.0.0.0`), one with its own
+`ALP_OPERATOR_TOKEN`, and one of another user or with another ALP folder. Setup then says that
+another server is using port 8000. Stop that server, for example with `alp stop`, and choose
+**Try Again**.
+
+The server that the app starts ends with the app, also when the app crashes. When the server stops
+by itself, the app returns to the setup screen within a few seconds and offers **Try Again**.
 
 ## Which ALP checkout the desktop app runs
 
@@ -190,7 +200,8 @@ and apply from the next message, so there is nothing to restart unless Settings 
 - **Spoken Replies** turns on the read-aloud button and automatic reading. Choose the voice
   engine, then a voice: voices are grouped by language, and **Preview** plays a short sample
   in the voice's language at the chosen **Speaking rate**. Kokoro runs on this device; OpenAI,
-  Cartesia and ElevenLabs send the reply text to their provider.
+  Cartesia and ElevenLabs send the reply text to their provider. Only the engine you choose gets
+  the text: with Kokoro, nothing leaves this device even if a key for another engine is saved.
 
 Deepgram, Cartesia and ElevenLabs keys go in the row under their engine; the desktop app keeps
 them in the system keychain, the browser in the ALP server's credentials file. The OpenAI key
@@ -238,7 +249,8 @@ Russian or Arabic, press the keys in the same positions as on an English layout.
 
 The quick-chat panel floats above other apps. It shows answers as plain text with simple
 formatting. Only `https://` links are clickable, and they open in your default browser; other
-links show as text. The panel keeps its chat in `~/.alp/overlay-conversation.json`, and the
+links show as text. Until ALP's server is ready, the shortcut opens the main window instead. The
+panel keeps its chat in `overlay-conversation.json` in the ALP folder (usually `~/.alp`), and the
 main window adds its new messages to your chats. If you delete that chat in the main window, it
 stays deleted until you continue it in the panel.
 

@@ -339,11 +339,11 @@ async def test_disconnected_research_stream_keeps_tick_until_worker_finishes(
     )
     manager = AgentManager(str(tmp_path / "agents.db"))
     agent = manager.create_agent(name="blocked", agent_type="deep_research")
-    manager.start_tick(agent["id"])
+    token = manager.start_tick(agent["id"])
     message = manager.send_message(agent["id"], "research")
 
     def finish_tick():
-        manager.end_tick(agent["id"])
+        manager.end_tick(agent["id"], token)
         completed.set()
 
     response = await routes._stream_managed_agent(

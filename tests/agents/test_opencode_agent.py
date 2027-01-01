@@ -456,13 +456,7 @@ class TestV2AndAutoDetection:
 
         res = agent.run("Write a test")
         assert res.content == "Hello from OpenCode V2."
-        assert agent._resolved_api_version == "v2"
-
-        client.calls.clear()
-        res2 = agent.run("Second turn")
-        assert res2.content == "Hello from OpenCode V2."
-        paths = [call[1] for call in client.calls]
-        assert "/session" not in paths
+        assert res.metadata["api_version"] == "v2"
 
     def test_auto_detection_stays_v1_when_200(self, monkeypatch, tmp_path):
         client = _FakeV2Client(v1_status=200)
@@ -478,9 +472,9 @@ class TestV2AndAutoDetection:
 
         res = agent.run("Write a test")
         assert res.content == "Hello from the local model."
-        assert agent._resolved_api_version == "v1"
+        assert res.metadata["api_version"] == "v1"
 
-    def test_close_cleans_up_v2_session(self, monkeypatch, tmp_path):
+    def test_run_cleans_up_v2_session(self, monkeypatch, tmp_path):
         client = _FakeV2Client()
         agent = OpenCodeAgent(
             SimpleNamespace(_host="http://h:1"),
@@ -493,7 +487,6 @@ class TestV2AndAutoDetection:
         monkeypatch.setattr(agent, "_client", lambda: client)
 
         agent.run("Run task")
-        agent.close()
 
         delete_calls = [call for call in client.calls if call[0] == "DELETE"]
         assert len(delete_calls) == 1

@@ -125,6 +125,59 @@ class TestEventBus:
         assert len(bus.history) == 4 * n
 
 
+class TestEventTypesAsText:
+    def test_a_failing_subscriber_of_a_string_event_is_contained(self, caplog) -> None:
+        """The scheduler publishes event types of its own as plain strings."""
+        bus = EventBus()
+        seen = []
+
+        def broken(event) -> None:
+            raise RuntimeError("observer failed")
+
+        bus.subscribe("scheduler_task_start", broken)
+        bus.subscribe("scheduler_task_start", seen.append)
+
+        event = bus.publish("scheduler_task_start", {"task_id": "t1"})
+
+        assert seen == [event]
+        assert "failed while handling scheduler_task_start" in caplog.text
+
+
+class TestPublishedIn:
+    def test_a_run_gets_its_own_and_its_childrens_events(self) -> None:
+        from alp.core.events import published_in
+        from alp.core.run_context import RunContext, use_run
+
+        bus = EventBus()
+        parent = RunContext()
+        run, sibling = parent.child(), parent.child()
+        seen = []
+        bus.subscribe(
+            EventType.INFERENCE_END,
+            lambda event: seen.append((event.data["from"], published_in(run))),
+        )
+
+        for name, source in {
+            "run": run,
+            "child": run.child().child(),
+            "parent": parent,
+            "sibling": sibling,
+            "other": RunContext(),
+            "none": None,
+        }.items():
+            with use_run(source):
+                bus.publish(EventType.INFERENCE_END, {"from": name})
+
+        assert dict(seen) == {
+            "run": True,
+            "child": True,
+            "parent": False,
+            "sibling": False,
+            "other": False,
+            "none": False,
+        }
+
+
 class TestAgentEventTypes:
     def test_agent_tick_events_exist(self):
         from alp.core.events import EventType

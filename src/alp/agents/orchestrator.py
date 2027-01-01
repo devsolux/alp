@@ -213,6 +213,9 @@ class OrchestratorAgent(ToolUsingAgent):
         }
 
         for _turn in range(self._max_turns):
+            stopped = self._cancelled_result(all_tool_results, turns, total_usage)
+            if stopped is not None:
+                return stopped
             turns += 1
 
             if self._loop_guard:
@@ -450,6 +453,17 @@ class OrchestratorAgent(ToolUsingAgent):
         total_completion_tokens = 0
 
         for _turn in range(self._max_turns):
+            stopped = self._cancelled_result(
+                all_tool_results,
+                turns,
+                {
+                    "prompt_tokens": total_prompt_tokens,
+                    "completion_tokens": total_completion_tokens,
+                    "total_tokens": total_prompt_tokens + total_completion_tokens,
+                },
+            )
+            if stopped is not None:
+                return stopped
             turns += 1
 
             if self._loop_guard:

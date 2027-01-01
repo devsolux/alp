@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
+import threading
 from collections.abc import AsyncIterator, Sequence
 from typing import Any
 
@@ -43,6 +45,7 @@ class GemmaCppEngine(InferenceEngine):
             os.environ.get("GEMMA_CPP_NUM_THREADS", "0")
         )
         self._gemma: Any = None  # lazy-loaded pygemma.Gemma instance
+        self._lock = threading.Lock()
 
     def _messages_to_prompt(self, messages: Sequence[Message]) -> str:
         """Format messages into Gemma's chat template."""
@@ -98,7 +101,6 @@ class GemmaCppEngine(InferenceEngine):
         max_tokens: int = 1024,
         **kwargs: Any,
     ) -> dict[str, Any]:
-        self._ensure_loaded()
         if model != self._model_type:
             logger.warning(
                 "gemma_cpp: requested model %r but loaded model is %r; "
@@ -107,13 +109,16 @@ class GemmaCppEngine(InferenceEngine):
                 self._model_type,
             )
         prompt = self._messages_to_prompt(messages)
-        try:
-            # pygemma v0.1.3 completion() does not accept temperature/max_tokens;
-            # these params are accepted in the signature for ABC compliance but
-            # not forwarded until pygemma or a vendored wrapper supports them.
-            raw = self._gemma.completion(prompt)
-        except Exception as exc:
-            raise RuntimeError(f"gemma.cpp inference failed: {exc}") from exc
+        # Requests come from several threads, and the model holds one state.
+        with self._lock:
+            self._ensure_loaded()
+            try:
+                # pygemma v0.1.3 completion() does not accept temperature/max_tokens;
+                # these params are accepted in the signature for ABC compliance but
+                # not forwarded until pygemma or a vendored wrapper supports them.
+                raw = self._gemma.completion(prompt)
+            except Exception as exc:
+                raise RuntimeError(f"gemma.cpp inference failed: {exc}") from exc
 
         prompt_tokens = estimate_prompt_tokens(messages)
         completion_tokens = max(1, len(raw) // 4)
@@ -137,20 +142,16 @@ class GemmaCppEngine(InferenceEngine):
         max_tokens: int = 1024,
         **kwargs: Any,
     ) -> AsyncIterator[str]:
-        self._ensure_loaded()
-        if model != self._model_type:
-            logger.warning(
-                "gemma_cpp: requested model %r but loaded model is %r; "
-                "proceeding with loaded model",
-                model,
-                self._model_type,
-            )
-        prompt = self._messages_to_prompt(messages)
-        try:
-            raw = self._gemma.completion(prompt)
-        except Exception as exc:
-            raise RuntimeError(f"gemma.cpp inference failed: {exc}") from exc
-        yield raw
+        # The library returns the answer in one piece, after seconds or minutes.
+        result = await asyncio.to_thread(
+            self.generate,
+            messages,
+            model=model,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            **kwargs,
+        )
+        yield result["content"]
 
     def _paths_valid(self) -> bool:
         """Check that model and tokenizer paths are configured and exist."""

@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import json
 import threading
+from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 from click.testing import CliRunner
@@ -310,3 +312,63 @@ def test_cleanup_waits_for_in_progress_registration(state_dir, monkeypatch):
     assert not cleanup.is_alive()
     assert daemon_cmd._read_state()["pid"] == 1234
     assert (state_dir / "server.pid").read_text() == "1234"
+
+
+_OPTIONS = {"engine": "ollama", "model": "qwen3:8b", "agent": "orchestrator"}
+
+
+def _claim_and_serve(options: dict[str, str]) -> None:
+    daemon_cmd.claim_server_state(4321, "127.0.0.1", 0, **options)
+    daemon_cmd.record_server_state(4321, "127.0.0.1", 8899)
+
+
+def _restart_command(monkeypatch) -> list[str]:
+    """Run ``alp restart`` and return the command line of the new server."""
+    alive = {4321}
+    commands: list[list[str]] = []
+
+    def spawn(command, **kwargs):
+        commands.append(command)
+        alive.add(5555)
+        return SimpleNamespace(pid=5555)
+
+    monkeypatch.setattr(daemon_cmd, "_registered_pid_alive", alive.__contains__)
+    monkeypatch.setattr(
+        daemon_cmd, "terminate_process", lambda pid, **kwargs: alive.discard(pid)
+    )
+    monkeypatch.setattr(daemon_cmd, "_LOG_FILE", daemon_cmd._PID_FILE.parent / "log")
+    monkeypatch.setattr(daemon_cmd, "subprocess", MagicMock(Popen=spawn))
+    monkeypatch.setattr("alp.cli.gui_cmd.stop_frontend", lambda: None)
+    result = CliRunner().invoke(daemon_cmd.restart, [])
+    assert result.exit_code == 0, result.output
+    return commands[0]
+
+
+def test_restart_repeats_the_options_of_the_running_server(state_dir, monkeypatch):
+    """Regression: it kept the address but dropped engine, model and agent."""
+    _claim_and_serve(_OPTIONS)
+
+    command = _restart_command(monkeypatch)
+
+    assert command[command.index("serve") + 1 :] == [
+        *("--host", "127.0.0.1", "--port", "8899"),
+        *("--engine", "ollama", "--model", "qwen3:8b", "--agent", "orchestrator"),
+    ]
+    # The next restart, even before the new server registers, knows them too.
+    assert daemon_cmd._read_state()["options"] == _OPTIONS
+
+
+def test_restart_adds_no_option_that_was_not_given(state_dir, monkeypatch):
+    _claim_and_serve({})
+    assert "options" not in daemon_cmd._read_state()
+    assert "--model" not in _restart_command(monkeypatch)
+
+
+@pytest.mark.parametrize(
+    "options", [["--model", "x"], {"model": 1}, {"model": ""}, {"config": "x"}]
+)
+def test_invalid_options_are_ignored(state_dir, options):
+    (state_dir / "server.json").write_text(
+        json.dumps({"pid": 999, "host": "h", "port": 1, "options": options})
+    )
+    assert daemon_cmd._read_state() == {}

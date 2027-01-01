@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import unicodedata
 from pathlib import Path
 
 import pytest
@@ -202,6 +203,90 @@ def test_sync_since_accepts_aware_and_naive_values(vault: Path, aware: bool) -> 
 
     assert len(docs) == 2
     assert all("Plain Note" not in d.content for d in docs)
+
+
+def test_a_note_that_arrives_with_an_old_date_is_indexed(vault: Path, index) -> None:
+    """Regression: Syncthing, rsync and iCloud keep a file's modification time,
+    so a note written on the phone before the last sync and copied here after
+    it was never indexed."""
+    import os
+
+    from alp.connectors.obsidian import ObsidianConnector  # noqa: PLC0415
+
+    connector = ObsidianConnector(vault_path=str(vault))
+    index.sync(connector)
+    assert index.sync(connector) == 0
+
+    arrived = vault / "From phone.md"
+    arrived.write_text("written on the train")
+    os.utime(arrived, (1_686_400_000, 1_686_400_000))  # June 2023
+    index.sync(connector)
+
+    assert "obsidian:From phone.md" in index.doc_ids()
+    assert "written on the train" in index.contents()
+
+
+def test_only_new_and_changed_notes_are_opened(vault: Path, index, monkeypatch) -> None:
+    from alp.connectors.obsidian import ObsidianConnector  # noqa: PLC0415
+
+    connector = ObsidianConnector(vault_path=str(vault))
+    index.sync(connector)
+    (vault / "note2.md").write_text("a longer text than before, edited")
+    opened: list[str] = []
+    real_read_text = Path.read_text
+
+    def read_text(self: Path, *args, **kwargs) -> str:
+        opened.append(self.name)
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+    index.sync(connector)
+    index.sync(connector)
+
+    assert opened == ["note2.md"]
+    assert "a longer text than before, edited" in index.contents()
+
+
+class _LinuxPath(type(Path())):
+    """A file whose name isn't UTF-8 on disk, which macOS can't create."""
+
+    def _real(self) -> Path:
+        name = str(self).encode("utf-8", "surrogateescape").decode("latin-1")
+        return Path(name)
+
+    def stat(self, **kwargs):
+        return self._real().stat(**kwargs)
+
+    def read_text(self, *args, **kwargs) -> str:
+        return self._real().read_text(*args, **kwargs)
+
+
+def test_a_file_name_that_is_not_utf8_does_not_stop_the_vault(
+    vault: Path, index, monkeypatch
+) -> None:
+    """Regression: a name from an old Latin-1 disk raised UnicodeEncodeError in
+    the note's link, and every sync of the vault failed there."""
+    from alp.connectors import obsidian  # noqa: PLC0415
+
+    (vault / "für.md").write_text("for")
+    (vault / "fär.md").write_text("dyed")
+    (vault / "zoë.md").write_text("valid UTF-8")
+    names = {"für.md": "f\udcfcr.md", "fär.md": "f\udce4r.md"}
+    real_files = obsidian._iter_text_files
+
+    def text_files(root: Path):
+        for path in real_files(root):
+            name = unicodedata.normalize("NFC", path.name)
+            yield _LinuxPath(path.parent, names[name]) if name in names else path
+
+    monkeypatch.setattr(obsidian, "_iter_text_files", text_files)
+    connector = obsidian.ObsidianConnector(vault_path=str(vault))
+    index.sync(connector)
+
+    assert {"for", "dyed", "valid UTF-8"} <= set(index.contents())
+    # Two such names stay two notes.
+    assert {"obsidian:f\\udcfcr.md", "obsidian:f\\udce4r.md"} <= set(index.doc_ids())
+    assert index.sync(connector) == 0
 
 
 # ---------------------------------------------------------------------------

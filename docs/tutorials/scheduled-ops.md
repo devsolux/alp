@@ -176,20 +176,20 @@ The orchestrator searches for each topic in a separate turn, uses `think` to syn
 
 ## Send Results to a Channel
 
-To route script output to Slack or any other supported channel, pipe stdout through `alp channel send`:
+To send script output to Slack or any other supported channel, pass it to `alp channel send` with the ID of the destination:
 
 ```bash title="Terminal"
-uv run python examples/scheduled_ops/daily_digest.py \
-    --topics "AI,finance" | alp channel send slack
+alp channel send C012AB3CD --channel-type slack \
+    "$(uv run python examples/scheduled_ops/daily_digest.py --topics "AI,finance")"
 ```
 
 Or add channel output inside the script:
 
 ```python title="In-script channel output"
-from alp.channels import ChannelRegistry
+from alp.channels.slack import SlackChannel
 
-channel = ChannelRegistry.create("slack", webhook_url="https://hooks.slack.com/...")
-channel.send(response)
+channel = SlackChannel()  # reads SLACK_BOT_TOKEN
+channel.send("C012AB3CD", response)
 ```
 
 List all available channels:

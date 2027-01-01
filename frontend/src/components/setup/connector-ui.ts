@@ -1,10 +1,6 @@
-import type { MouseEvent } from 'react';
-import { toast } from 'sonner';
-import { isTauri, openExternalUrl } from '@/lib/api';
 import { translator, type Locale, type Translate } from '@/lib/locale';
 import { SOURCE_CATALOG, connectorGroup } from '@/types/connectors';
 import type { ConnectRequest, ConnectorGroup, ConnectorMeta } from '@/types/connectors';
-import { errorText } from '@/lib/error-text';
 
 /*
  * Pure helpers for the connector setup UI on the Connectors and Agents
@@ -310,26 +306,5 @@ export function connectorSections<T extends ConnectorCardData>(
       available: id === connectorGroup(upload.connector_id) ? [...available, upload] : available,
       total: members.length,
     };
-  });
-}
-
-// ---------------------------------------------------------------------------
-// External links
-// ---------------------------------------------------------------------------
-
-/**
- * Click handler for setup links (developer consoles, sign-up pages). In the
- * desktop app a plain click would load the page inside ALP's window, so hand
- * it to the system browser. In the browser, `target="_blank"` and `rel`
- * already open a safe new tab.
- */
-export function openSetupLink(
-  event: Pick<MouseEvent<HTMLAnchorElement>, 'preventDefault' | 'currentTarget'>,
-  t: Translate = translator('en'),
-): void {
-  if (!isTauri()) return;
-  event.preventDefault();
-  openExternalUrl(event.currentTarget.href).catch((err: unknown) => {
-    toast.error(errorText(err, t, t('Could not open the link.')));
   });
 }

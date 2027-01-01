@@ -1,8 +1,8 @@
 """Browser accessibility tree extraction tool.
 
-Extracts the accessibility tree (AX tree) from the current browser page,
-providing a structured text representation of the DOM with element IDs,
-roles, names, and states. Used by top-performing agents on WebArena-family
+Extracts the accessibility tree (AX tree) from the current browser page as
+Playwright's ARIA snapshot: an indented YAML list with the role, name, state
+and text of each element. Used by top-performing agents on WebArena-family
 benchmarks.
 """
 
@@ -13,14 +13,7 @@ from typing import Any
 from alp.core.registry import ToolRegistry
 from alp.core.types import ToolResult
 from alp.tools._stubs import BaseTool, ToolSpec
-
-# Re-use the shared browser session from the browser module.
-# This is imported at module level so tests can patch
-# ``alp.tools.browser_axtree._session``.
-try:
-    from alp.tools.browser import _session
-except Exception:  # pragma: no cover — optional dependency
-    _session = None  # type: ignore[assignment]
+from alp.tools.browser import _leave_if_private, _session, on_browser_thread
 
 
 @ToolRegistry.register("browser_axtree")
@@ -52,86 +45,32 @@ class BrowserAXTreeTool(BaseTool):
             required_capabilities=["network:fetch"],
         )
 
+    @on_browser_thread
     def execute(self, **params: Any) -> ToolResult:
-        max_depth = params.get("max_depth", 10)
+        try:
+            max_depth = int(params.get("max_depth") or 10)
+        except (TypeError, ValueError):
+            max_depth = 0
+        if max_depth < 1:
+            return self._error("max_depth must be a positive integer.")
 
         try:
-            page = _session.page  # type: ignore[union-attr]
+            page = _session.page
+            landed_error = _leave_if_private(page)
+            if landed_error:
+                return self._error(f"SSRF blocked: {landed_error}")
+            tree = page.locator("body").aria_snapshot(depth=max_depth)
         except ImportError as exc:
-            return ToolResult(
-                tool_name="browser_axtree",
-                content=f"Playwright not installed: {exc}",
-                success=False,
-            )
-        except AttributeError:
-            return ToolResult(
-                tool_name="browser_axtree",
-                content="Browser session not available.",
-                success=False,
-            )
-
-        try:
-            snapshot = page.accessibility.snapshot()
-            if not snapshot:
-                return ToolResult(
-                    tool_name="browser_axtree",
-                    content="No accessibility tree available.",
-                    success=False,
-                )
-
-            text = _format_axtree(snapshot, max_depth=max_depth)
-
-            return ToolResult(
-                tool_name="browser_axtree",
-                content=text,
-                success=True,
-                metadata={"node_count": _count_nodes(snapshot)},
-            )
+            return self._error(f"Playwright not installed: {exc}")
         except Exception as exc:
-            return ToolResult(
-                tool_name="browser_axtree",
-                content=f"AX tree extraction error: {exc}",
-                success=False,
-            )
+            return self._error(f"AX tree extraction error: {exc}")
+        if not tree.strip():
+            return self._error("No accessibility tree available.")
+        return ToolResult(tool_name="browser_axtree", content=tree, success=True)
 
-
-def _format_axtree(
-    node: dict,
-    depth: int = 0,
-    max_depth: int = 10,
-) -> str:
-    """Format an accessibility tree node as indented text."""
-    if depth >= max_depth:
-        return ""
-
-    indent = "  " * depth
-    role = node.get("role", "unknown")
-    name = node.get("name", "")
-    value = node.get("value", "")
-
-    parts = [f"{indent}[{role}]"]
-    if name:
-        parts.append(f' "{name}"')
-    if value:
-        parts.append(f" value={value}")
-
-    line = "".join(parts)
-    lines = [line]
-
-    for child in node.get("children", []):
-        child_text = _format_axtree(child, depth + 1, max_depth)
-        if child_text:
-            lines.append(child_text)
-
-    return "\n".join(lines)
-
-
-def _count_nodes(node: dict) -> int:
-    """Count total nodes in the accessibility tree."""
-    count = 1
-    for child in node.get("children", []):
-        count += _count_nodes(child)
-    return count
+    @staticmethod
+    def _error(message: str) -> ToolResult:
+        return ToolResult(tool_name="browser_axtree", content=message, success=False)
 
 
 __all__ = ["BrowserAXTreeTool"]

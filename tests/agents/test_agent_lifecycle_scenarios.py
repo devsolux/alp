@@ -251,8 +251,7 @@ def test_error_retry_success(scenario_harness: ScenarioHarness) -> None:
     )
     aid = agent["id"]
 
-    # Patch retry_delay to avoid real sleeps
-    with patch("alp.agents.executor.time.sleep"):
+    with patch("alp.agents.executor.retry_delay", return_value=0):
         h.executor.execute_tick(aid)
 
     assert h.engine.call_count == 3
@@ -283,7 +282,7 @@ def test_error_exhaustion(scenario_harness: ScenarioHarness) -> None:
     )
     aid = agent["id"]
 
-    with patch("alp.agents.executor.time.sleep"):
+    with patch("alp.agents.executor.retry_delay", return_value=0):
         h.executor.execute_tick(aid)
 
     agent = h.manager.get_agent(aid)

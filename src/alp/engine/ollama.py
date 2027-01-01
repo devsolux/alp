@@ -337,13 +337,7 @@ class OllamaEngine(AsyncHTTPEngineMixin, InferenceEngine):
                     # a streaming response is otherwise unread.
                     await resp.aread()
                     self._raise_stream_http_error(resp.status_code, resp.text)
-                async for line in resp.aiter_lines():
-                    if not line.strip():
-                        continue
-                    try:
-                        chunk = json.loads(line)
-                    except json.JSONDecodeError:
-                        continue
+                async for chunk in self._answer_chunks(resp):
                     content = chunk.get("message", {}).get("content", "")
                     if content:
                         yield content
@@ -361,7 +355,6 @@ class OllamaEngine(AsyncHTTPEngineMixin, InferenceEngine):
                             "completion_tokens": comp,
                             "total_tokens": full_prompt + comp,
                         }
-                        break
         except STREAM_TRANSPORT_ERRORS as exc:
             # Transport failures (incl. a mid-stream server disconnect) map to a
             # clean error; the set is kept narrow (see STREAM_TRANSPORT_ERRORS)
@@ -369,6 +362,27 @@ class OllamaEngine(AsyncHTTPEngineMixin, InferenceEngine):
             raise EngineConnectionError(
                 f"Ollama not reachable at {self._host}"
             ) from exc
+
+    async def _answer_chunks(self, resp: httpx.Response) -> AsyncIterator[dict]:
+        """The decoded lines of a streamed answer, up to the one that ends it.
+
+        Raises for a failure after the HTTP 200 that began the answer: an error
+        line, or a stream that closes without ``done``. The text so far would
+        look like a whole answer.
+        """
+        async for line in resp.aiter_lines():
+            try:
+                chunk = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if chunk.get("error"):
+                raise EngineConnectionError(
+                    f"Ollama could not answer: {chunk['error']}"
+                )
+            yield chunk
+            if chunk.get("done"):
+                return
+        raise EngineConnectionError("The answer from Ollama stopped before its end.")
 
     async def stream_full(
         self,
@@ -458,14 +472,9 @@ class OllamaEngine(AsyncHTTPEngineMixin, InferenceEngine):
                     self._raise_stream_http_error(resp.status_code, resp.text)
 
                 finish_reason: str | None = None
-                async for line in resp.aiter_lines():
-                    if not line.strip():
-                        continue
-                    try:
-                        chunk = json.loads(line)
-                    except json.JSONDecodeError:
-                        continue
-
+                # For the whole answer: every call comes in a line of its own.
+                tool_call_count = 0
+                async for chunk in self._answer_chunks(resp):
                     message = chunk.get("message", {}) or {}
                     content = message.get("content", "")
                     raw_tool_calls = message.get("tool_calls") or []
@@ -474,8 +483,8 @@ class OllamaEngine(AsyncHTTPEngineMixin, InferenceEngine):
                         yield StreamChunk(content=content)
 
                     if raw_tool_calls:
-                        # Ollama emits fully-formed tool_calls in a single
-                        # chunk (not fragmented). Convert to the
+                        # Ollama emits fully-formed tool_calls (not
+                        # fragmented). Convert to the
                         # OpenAI-delta fragment shape that agent_manager_routes
                         # expects in _merge_tool_call_fragments.
                         fragments: list[dict[str, Any]] = []
@@ -496,11 +505,10 @@ class OllamaEngine(AsyncHTTPEngineMixin, InferenceEngine):
                                 if isinstance(raw_args, dict)
                                 else str(raw_args)
                             )
-                            i = len(fragments)
                             fragments.append(
                                 {
-                                    "index": i,
-                                    "id": tc.get("id", f"call_{i}"),
+                                    "index": tool_call_count,
+                                    "id": tc.get("id", f"call_{tool_call_count}"),
                                     "type": "function",
                                     "function": {
                                         "name": fn.get("name", ""),
@@ -508,6 +516,7 @@ class OllamaEngine(AsyncHTTPEngineMixin, InferenceEngine):
                                     },
                                 }
                             )
+                            tool_call_count += 1
                         if fragments:
                             yield StreamChunk(tool_calls=fragments)
                             finish_reason = "tool_calls"
@@ -534,7 +543,6 @@ class OllamaEngine(AsyncHTTPEngineMixin, InferenceEngine):
                             finish_reason=finish_reason,
                             usage=dict(self._last_stream_usage),
                         )
-                        break
         except STREAM_TRANSPORT_ERRORS as exc:
             # See ``stream``: transport failures (incl. a mid-stream server
             # disconnect) map to a clean error; the set is kept narrow so

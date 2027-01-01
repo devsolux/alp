@@ -338,6 +338,28 @@ class TestAgentCommandResults:
         assert manager.get_agent(agent_id)["status"] == "running"
         manager.close()
 
+    @pytest.mark.parametrize("command", ["stop", "pause"])
+    def test_pausing_waits_for_the_running_tick(self, db_path, command) -> None:
+        manager = AgentManager(db_path=db_path)
+        agent_id = manager.create_agent(
+            "Demo", config={"schedule_type": "interval", "schedule_value": 60}
+        )["id"]
+        token = manager.start_tick(agent_id)
+
+        result = self._run(command, agent_id)
+        assert result.exit_code == 0
+        assert "pauses when its current run ends" in " ".join(result.output.split())
+        assert manager.get_agent(agent_id)["status"] == "running"
+
+        # `start` takes the waiting pause back.
+        assert self._run("start", agent_id).exit_code == 0
+        assert not manager.get_agent(agent_id)["pause_pending"]
+
+        assert self._run(command, agent_id).exit_code == 0
+        manager.end_tick(agent_id, token)
+        assert manager.get_agent(agent_id)["status"] == "paused"
+        manager.close()
+
     def test_start_needs_a_schedule(self, db_path) -> None:
         manager = AgentManager(db_path=db_path)
         agent_id = manager.create_agent("Demo")["id"]

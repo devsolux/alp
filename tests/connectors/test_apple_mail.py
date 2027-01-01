@@ -166,6 +166,128 @@ def test_sync_since_naive_and_aware(connector, monkeypatch, new_york_time):
     assert starts[0] == aware_start
 
 
+class _Mailbox:
+    """Mail.app's answer to the ``window`` script for a changing mailbox."""
+
+    def __init__(self) -> None:
+        self.inbox: list[dict] = []
+        self.read: list[int] = []  # Ids whose body a sync asked for.
+
+    def add(self, mail_id: int, received: datetime, **fields) -> None:
+        self.inbox.append(
+            _message(
+                id=mail_id,
+                message_id=f"<{mail_id}@example.com>",
+                subject=f"Mail {mail_id}",
+                date_received=received.isoformat(),
+                **fields,
+            )
+        )
+
+    def __call__(self, payload):
+        start, end = payload["start_ms"] / 1000, payload["end_ms"] / 1000
+        rows = [
+            row
+            for row in (self.inbox if payload["box"] == "inbox" else [])
+            if start < datetime.fromisoformat(row["date_received"]).timestamp() <= end
+            and str(row["id"]) not in payload.get("known", ())
+        ]
+        if len(rows) > payload["limit"]:
+            return {"truncated": True, "count": len(rows), "messages": []}
+        self.read += [row["id"] for row in rows]
+        return {"truncated": False, "messages": rows, "skipped": 0}
+
+
+@pytest.fixture
+def mailbox(monkeypatch):
+    box = _Mailbox()
+    box.scripts = FakeScripts({"window": box})
+    monkeypatch.setattr(module, "_mail_api", box.scripts)
+    return box
+
+
+def test_mail_downloaded_after_the_last_sync_is_indexed(connector, mailbox, index):
+    """Regression: "date received" is when the mail server got the message. One
+    that Mail downloaded only after a sync was older than that sync, so it was
+    never indexed."""
+    now = datetime.now(UTC)
+    mailbox.add(1, now - timedelta(days=3))
+    mailbox.add(2, now - timedelta(hours=1))
+    index.sync(connector)
+    assert set(index.titles()) == {"Mail 1", "Mail 2"}
+
+    mailbox.add(3, now - timedelta(hours=2))
+    mailbox.add(4, now - timedelta(days=5))  # Moved out of Junk by the user.
+    mailbox.add(5, now - timedelta(days=11))  # Before the days a sync covers.
+    mailbox.read.clear()
+    mailbox.scripts.calls.clear()
+    index.sync(connector)
+
+    assert set(index.titles()) == {"Mail 1", "Mail 2", "Mail 3", "Mail 4"}
+    assert mailbox.read == [3, 4]  # No body is read twice.
+    assert len(mailbox.scripts.calls) == 2  # One query each for Inbox and Sent.
+    assert index.sync(connector) == 0
+
+
+def test_a_gap_longer_than_the_days_a_sync_covers_is_read(
+    connector, mailbox, index, monkeypatch
+):
+    index.set_clock(monkeypatch, module)
+    index.now = datetime(2026, 11, 2, 9, 0, tzinfo=UTC)
+    mailbox.add(1, index.now - timedelta(days=1))
+    index.sync(connector)
+    mailbox.add(2, index.now + timedelta(days=1))
+    index.now += timedelta(days=40)
+    index.sync(connector)
+
+    assert set(index.titles()) == {"Mail 1", "Mail 2"}
+    # The cursor forgets mail that is no longer listed.
+    index.now += timedelta(days=40)
+    index.sync(connector)
+    assert index.checkpoint("apple_mail")["cursor"] == "{}"
+
+
+def test_an_interrupted_first_sync_goes_on_where_it_stopped(
+    connector, mailbox, index, monkeypatch
+):
+    now = datetime.now(UTC)
+    for mail_id in range(60):  # Two windows of 60 messages each.
+        mailbox.add(mail_id, now - timedelta(days=9, seconds=mail_id))
+        mailbox.add(100 + mail_id, now - timedelta(days=1, seconds=mail_id))
+    window = mailbox.scripts.answers["window"]
+
+    def fail_in_sent(payload):
+        if payload["box"] == "sent":
+            raise _apple.AppleError("Mail did not answer in time.")
+        return window(payload)
+
+    mailbox.scripts.answers["window"] = fail_in_sent
+    with pytest.raises(_apple.AppleError):
+        index.sync(connector)
+    mailbox.scripts.answers["window"] = window
+    index.sync(connector)
+
+    assert len(set(index.titles())) == 120
+    # The checkpoint after 100 documents held the window that was finished.
+    assert mailbox.read.count(0) == 1
+    assert mailbox.read.count(100) == 2
+
+
+def test_known_ids_are_split_over_scripts_that_can_hold_them(
+    connector, mailbox, monkeypatch
+):
+    monkeypatch.setattr(module, "_KNOWN_LIMIT", 2)
+    now = datetime.now(UTC)
+    for mail_id in range(6):
+        mailbox.add(mail_id, now - timedelta(days=mail_id, hours=1))
+    list(connector.sync())
+    mailbox.scripts.calls.clear()
+
+    assert list(connector.sync(cursor=connector.sync_status().cursor)) == []
+    sizes = [len(call["known"]) for call in mailbox.scripts.payloads("window")]
+    assert sizes and max(sizes) <= 2
+
+
 def test_sync_raises_when_mail_refuses(connector, monkeypatch):
     fake = FakeScripts(
         {"window": raises_apple_error("ALP is not allowed to control Mail.")}

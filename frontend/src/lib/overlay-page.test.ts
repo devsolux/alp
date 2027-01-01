@@ -52,8 +52,8 @@ class FakeNode {
   addEventListener(type: string, listener: Listener): void {
     (this.listeners[type] ??= []).push(listener);
   }
-  fire(type: string): void {
-    for (const listener of this.listeners[type] ?? []) listener({ preventDefault() {}, target: this });
+  fire(type: string, init: Record<string, unknown> = {}): void {
+    for (const listener of this.listeners[type] ?? []) listener({ preventDefault() {}, target: this, ...init });
   }
   querySelector(selector: string): FakeNode | null {
     const value = /^option\[value="(.*)"\]$/.exec(selector)?.[1];
@@ -265,6 +265,24 @@ describe('quick-chat panel', () => {
     expect(contents(panel.saved().messages)).toEqual(['one', 'The first half']);
     expect(panel.nodes.messages.textContent).toContain('The first halfCouldn’t get a response.');
   });
+
+  it.each([{ isComposing: true }, { isComposing: false, keyCode: 229 }])(
+    'leaves Enter to an input method that is composing (%j)',
+    async (composing) => {
+      const panel = openPanel({ chat: () => answer('Hi') });
+      panel.start();
+      await settle();
+      panel.nodes.input.value = '東京';
+
+      panel.nodes.input.fire('keydown', { key: 'Enter', ...composing });
+      await settle();
+      expect(panel.requests).toEqual([]);
+
+      panel.nodes.input.fire('keydown', { key: 'Enter', isComposing: false, keyCode: 13 });
+      await settle();
+      expect(contents(panel.requests[0].messages)).toEqual(['東京']);
+    },
+  );
 
   it('follows the interface language, also while it answers and when it fails', async () => {
     let stream!: ReadableStreamDefaultController;

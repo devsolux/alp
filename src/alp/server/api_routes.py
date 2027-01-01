@@ -1,4 +1,8 @@
-"""Extended API routes for agents, workflows, memory, traces, etc."""
+"""Extended API routes for agents, workflows, memory, traces, etc.
+
+A handler that only reads files, a database or hardware is a plain ``def``:
+FastAPI runs it in a thread, and the event loop stays free for the others.
+"""
 
 from __future__ import annotations
 
@@ -19,8 +23,10 @@ from fastapi import (
     WebSocketDisconnect,
 )
 from pydantic import BaseModel
+from starlette.datastructures import UploadFile
 
 from alp.core.types import Message, Role
+from alp.server.body_limit import limit_body
 from alp.server.storage_paths import (
     sessions_db_path,
     telemetry_db_path,
@@ -254,21 +260,21 @@ def _serialise_trace(trace) -> dict:
 
 
 @traces_router.get("")
-async def list_traces(request: Request, limit: int = 20):
-    """List recent traces."""
+def list_traces(request: Request, limit: int = 20):
+    """List recent traces; ``enabled`` tells whether new ones are recorded."""
+    store = getattr(request.app.state, "trace_store", None)
+    if store is None:
+        return {"traces": [], "enabled": False}
     try:
-        store = getattr(request.app.state, "trace_store", None)
-        if store is None:
-            return {"traces": []}
         traces = store.list_traces(limit=limit)
         items = [_serialise_trace(t) for t in traces]
-        return {"traces": items}
+        return {"traces": items, "enabled": True}
     except Exception as exc:
-        return {"traces": [], "error": str(exc)}
+        return {"traces": [], "enabled": True, "error": str(exc)}
 
 
 @traces_router.get("/{trace_id}")
-async def get_trace(trace_id: str, request: Request):
+def get_trace(trace_id: str, request: Request):
     """Get a specific trace by ID."""
     try:
         store = getattr(request.app.state, "trace_store", None)
@@ -290,7 +296,7 @@ telemetry_router = APIRouter(prefix="/v1/telemetry", tags=["telemetry"])
 
 
 @telemetry_router.get("/stats")
-async def telemetry_stats(request: Request):
+def telemetry_stats(request: Request):
     """Get aggregated telemetry statistics."""
     try:
         from alp.telemetry.aggregator import TelemetryAggregator
@@ -315,7 +321,7 @@ async def telemetry_stats(request: Request):
 
 
 @telemetry_router.get("/energy")
-async def telemetry_energy(request: Request):
+def telemetry_energy(request: Request):
     """Get energy monitoring data."""
     try:
         from alp.telemetry.aggregator import TelemetryAggregator
@@ -437,7 +443,7 @@ metrics_router = APIRouter(tags=["metrics"])
 
 
 @metrics_router.get("/metrics")
-async def prometheus_metrics(request: Request):
+def prometheus_metrics(request: Request):
     """Prometheus-compatible metrics endpoint."""
     try:
         from alp.telemetry.aggregator import TelemetryAggregator
@@ -732,7 +738,7 @@ async def learning_stats(request: Request):
 
 
 @learning_router.get("/policy")
-async def learning_policy(request: Request):
+def learning_policy(request: Request):
     """Return current routing policy configuration."""
     result: dict[str, Any] = {}
 
@@ -742,32 +748,13 @@ async def learning_policy(request: Request):
 
         config = load_config()
         lc = config.learning
-        result["enabled"] = lc.enabled
-        result["update_interval"] = lc.update_interval
-        result["auto_update"] = lc.auto_update
         result["routing"] = {
             "policy": lc.routing.policy,
             "min_samples": lc.routing.min_samples,
         }
-        result["intelligence"] = {
-            "policy": lc.intelligence.policy,
-        }
-        result["agent"] = {
-            "policy": lc.agent.policy,
-        }
-        result["metrics"] = {
-            "accuracy_weight": lc.metrics.accuracy_weight,
-            "latency_weight": lc.metrics.latency_weight,
-            "token_weight": lc.metrics.token_weight,
-            "efficiency_weight": lc.metrics.efficiency_weight,
-        }
     except Exception as exc:
         logger.warning("Failed to load learning config: %s", exc)
-        result["enabled"] = False
         result["routing"] = {"policy": "heuristic", "min_samples": 5}
-        result["intelligence"] = {"policy": "none"}
-        result["agent"] = {"policy": "none"}
-        result["metrics"] = {}
 
     return result
 
@@ -777,6 +764,13 @@ async def learning_policy(request: Request):
 speech_router = APIRouter(prefix="/v1/speech", tags=["speech"])
 
 
+# The desktop app accepts recordings up to the same size.
+_MAX_AUDIO_BYTES = 25 * 1024 * 1024
+# What the other fields and the form around the recording may add.
+_MAX_FORM_EXTRA_BYTES = 64 * 1024
+_AUDIO_TOO_LARGE = "The recording must be at most 25 MiB."
+
+
 @speech_router.post("/transcribe")
 async def transcribe_speech(request: Request):
     """Transcribe uploaded audio to text."""
@@ -784,10 +778,15 @@ async def transcribe_speech(request: Request):
     if backend is None:
         raise HTTPException(status_code=501, detail="Speech backend not configured")
 
-    form = await request.form()
+    max_body = _MAX_AUDIO_BYTES + _MAX_FORM_EXTRA_BYTES
+    form = await limit_body(request, max_body, _AUDIO_TOO_LARGE).form()
     audio_file = form.get("file")
     if audio_file is None:
         raise HTTPException(status_code=400, detail="Missing 'file' field")
+    if not isinstance(audio_file, UploadFile):
+        raise HTTPException(status_code=400, detail="'file' must be an uploaded file")
+    if (audio_file.size or 0) > _MAX_AUDIO_BYTES:
+        raise HTTPException(status_code=413, detail=_AUDIO_TOO_LARGE)
 
     audio_bytes = await audio_file.read()
     raw_language = form.get("language")
@@ -834,7 +833,7 @@ async def transcribe_speech(request: Request):
 
 
 @speech_router.get("/health")
-async def speech_health(request: Request):
+def speech_health(request: Request):
     """Check if a speech backend is available."""
     backend = getattr(request.app.state, "speech_backend", None)
     if backend is None:
@@ -1020,8 +1019,14 @@ feedback_router = APIRouter(prefix="/v1/feedback", tags=["feedback"])
 
 
 @feedback_router.post("")
-async def submit_feedback(req: FeedbackScoreRequest, request: Request):
+def submit_feedback(req: FeedbackScoreRequest, request: Request):
     """Submit feedback for a trace."""
+    # Not a limit of the model: its error would repeat an infinite score, which
+    # JSON cannot carry, and the answer would be a 500.
+    if not 0 <= req.score <= 1:
+        raise HTTPException(
+            status_code=422, detail="'score' must be a number from 0 to 1"
+        )
     try:
         from alp.traces.store import TraceStore
 
@@ -1055,7 +1060,7 @@ optimize_router = APIRouter(prefix="/v1/optimize", tags=["optimize"])
 
 
 @optimize_router.get("/runs")
-async def list_optimize_runs(request: Request):
+def list_optimize_runs(request: Request):
     """List optimization runs."""
     try:
         from alp.core.config import DEFAULT_CONFIG_DIR
@@ -1074,7 +1079,7 @@ async def list_optimize_runs(request: Request):
 
 
 @optimize_router.get("/runs/{run_id}")
-async def get_optimize_run(run_id: str, request: Request):
+def get_optimize_run(run_id: str, request: Request):
     """Get optimization run details."""
     try:
         from alp.core.config import DEFAULT_CONFIG_DIR

@@ -4,14 +4,17 @@ Home of the pieces the OpenAI-compat and Ollama engines were each hand-rolling:
 the async-client factory (with the configured timeout applied), a cached
 long-lived client so consecutive streams reuse pooled connections instead of
 paying a fresh TCP/TLS handshake per turn, the transport-error set that maps to
-``EngineConnectionError``, and the non-2xx → engine-error translation.
+``EngineConnectionError``, and the non-2xx → engine-error translation. Also the
+checks that tell a whole answer from one that failed after its HTTP 200.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
-from typing import NoReturn
+from collections.abc import AsyncIterator
+from typing import Any, NoReturn
 
 import httpx
 
@@ -40,6 +43,71 @@ _CONTEXT_LENGTH_USER_MESSAGE = (
     "The conversation is too long for the model's context window. "
     "Start a new chat or shorten the conversation, then try again."
 )
+
+
+_MAX_ERROR_CHARS = 300
+
+
+def parse_stream_event(data: str, source: str, api_key: str = "") -> dict[str, Any]:
+    """One event of *source*'s stream; empty when it is not a JSON object.
+
+    Raises for an error that *source* reports in the middle of an answer.
+    ``raise_for_status`` can't see it: the answer began with HTTP 200.
+    """
+    try:
+        event = json.loads(data)
+    except ValueError:
+        return {}
+    if not isinstance(event, dict):
+        return {}
+    error = event.get("error")
+    if not error and event.get("type") != "error":
+        return event
+    message = error.get("message") if isinstance(error, dict) else error
+    text = str(message or "no error message")
+    # The chat shows this text, and a provider may repeat what it was sent.
+    if api_key:
+        text = text.replace(api_key, "***")
+    raise EngineConnectionError(f"{source} could not answer: {text[:_MAX_ERROR_CHARS]}")
+
+
+def require_stream_end(ended: bool, source: str) -> None:
+    """Raise when a stream closed without the event that ends an answer.
+
+    The text that did arrive would look like a whole answer.
+    """
+    if not ended:
+        raise EngineConnectionError(f"The answer from {source} stopped before its end.")
+
+
+async def openai_stream_chunks(
+    resp: httpx.Response, source: str, api_key: str = ""
+) -> AsyncIterator[dict[str, Any]]:
+    """The chunks of a streamed chat completion, until the answer is whole.
+
+    Most servers end it with ``[DONE]``. Some only send a finish reason and
+    close the connection.
+    """
+    answered = ended = False
+    async for line in resp.aiter_lines():
+        if not line.startswith("data:"):
+            continue
+        answered = True
+        data = line[len("data:") :].strip()
+        if data == "[DONE]":
+            return
+        chunk = parse_stream_event(data, source, api_key)
+        if (chunk.get("choices") or [{}])[0].get("finish_reason"):
+            ended = True
+        if chunk:
+            yield chunk
+    if not answered:
+        # A web page, say, would also be a silent EMPTY stream.
+        raise EngineConnectionError(
+            f"{source} did not answer with an event stream. Make sure the address "
+            "belongs to the model server."
+        )
+    require_stream_end(ended, source)
 
 
 class AsyncHTTPEngineMixin:
@@ -125,4 +193,10 @@ class AsyncHTTPEngineMixin:
         )
 
 
-__all__ = ["AsyncHTTPEngineMixin", "STREAM_TRANSPORT_ERRORS"]
+__all__ = [
+    "AsyncHTTPEngineMixin",
+    "STREAM_TRANSPORT_ERRORS",
+    "openai_stream_chunks",
+    "parse_stream_event",
+    "require_stream_end",
+]

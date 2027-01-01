@@ -1,12 +1,10 @@
 import { useTranslation } from '@/lib/i18n';
-import type { MouseEvent, ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import { ArrowUpRight, FolderGit2, ScrollText, type LucideIcon } from 'lucide-react';
-import { toast } from 'sonner';
 import { AppIcon } from '@/components/AppIcon';
-import { isTauri, openExternalUrl } from '@/lib/api';
-import { resolveLocale, translator } from '@/lib/locale';
+import { ExternalLink } from '@/components/ExternalLink';
+import { isTauri } from '@/lib/api';
 import { useAppStore } from '@/lib/store';
-import { errorText } from '@/lib/error-text';
 
 export const REPOSITORY_URL = 'https://github.com/devsolux/alp';
 export const CHANGELOG_URL = `${REPOSITORY_URL}/blob/main/CHANGELOG.md`;
@@ -18,21 +16,6 @@ const LINKS: ReadonlyArray<{ label: string; href: string; icon: LucideIcon }> = 
 
 const PILL_CLASS =
   'inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-line bg-elevated px-4 py-2 text-sm font-medium text-fg transition-colors hover:bg-fill-1 motion-reduce:transition-none';
-
-/**
- * In the desktop app a plain click would load the page inside ALP's window,
- * with no address bar and no way back, so hand it to the system browser. In
- * the browser, `target="_blank"` and `rel` already open a safe new tab.
- */
-export function openAboutLink(event: Pick<MouseEvent<HTMLAnchorElement>, 'preventDefault' | 'currentTarget'>) {
-  if (!isTauri()) return;
-  event.preventDefault();
-  openExternalUrl(event.currentTarget.href).catch((err: unknown) => {
-    // A click handler has no hook context, so read the interface language from the store.
-    const t = translator(resolveLocale(useAppStore.getState().settings.language));
-    toast.error(errorText(err instanceof Error ? err : '', t, t('Couldn’t open the link in your browser. Copy the address and open it yourself.')));
-  });
-}
 
 /**
  * The top of Get Started: the app icon, name, version and what ALP is, with
@@ -57,18 +40,12 @@ export function AboutHero({ version = __APP_VERSION__, children }: { version?: s
       <ul aria-label={t('Links')} className="mt-6 flex flex-wrap justify-center gap-2">
         {LINKS.filter(({ href }) => !(desktop && href === CHANGELOG_URL)).map(({ label, href, icon: Icon }) => (
           <li key={href}>
-            <a
-              href={href}
-              target="_blank"
-              rel="noopener noreferrer"
-              onClick={openAboutLink}
-              className={PILL_CLASS}
-            >
+            <ExternalLink href={href} className={PILL_CLASS}>
               <Icon aria-hidden="true" className="size-4 text-tint" />
               {t(label)}
               <ArrowUpRight aria-hidden="true" className="size-3.5 text-fg-3 rtl:-scale-x-100" />
               <span className="sr-only"> {t('(opens in your browser)')}</span>
-            </a>
+            </ExternalLink>
           </li>
         ))}
         {desktop && (

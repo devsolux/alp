@@ -230,20 +230,28 @@ class TestMentionsAcrossRestarts:
         requests: list[dict] = []
 
         def get(_url, *, params, **_kwargs):
-            requests.append(params)
+            requests.append(dict(params))
+            if len(requests) in failing:
+                return MagicMock(status_code=429, text="Too Many Requests")
             since = int(params.get("since_id", 0))
+            size = int(params.get("max_results", 10))
+            start = int(params.get("pagination_token", 0))
+            new = [i for i in sorted(mentions, reverse=True) if i > since]
             response = MagicMock(status_code=200)
             response.json.return_value = {
                 "data": [
                     {"id": str(i), "text": f"t{i}", "author_id": "u"}
-                    for i in sorted(mentions, reverse=True)
-                    if i > since
-                ]
+                    for i in new[start : start + size]
+                ],
+                "meta": (
+                    {"next_token": str(start + size)} if start + size < len(new) else {}
+                ),
             }
             return response
 
+        failing: set[int] = set()
         monkeypatch.setattr("httpx.get", get)
-        return SimpleNamespace(mentions=mentions, requests=requests)
+        return SimpleNamespace(mentions=mentions, requests=requests, failing=failing)
 
     @staticmethod
     def _start(polls: int = 1, bot: str = "42", between=lambda: None) -> list[str]:
@@ -277,6 +285,20 @@ class TestMentionsAcrossRestarts:
         assert self._start() == ["100", "101"]
         assert self._start() == []
         assert api.requests[-1]["since_id"] == "101"
+
+    def test_mentions_on_later_pages_are_answered(self, api):
+        """Regression: only the newest page was read, the rest was skipped."""
+        api.mentions += [100]
+        self._start()
+        api.mentions += range(101, 351)
+        assert self._start() == [str(i) for i in range(101, 351)]
+
+    def test_a_page_that_fails_is_read_again(self, api):
+        api.mentions += [100]
+        self._start()
+        api.mentions += range(101, 351)
+        api.failing.add(3)  # the second page of the next poll
+        assert self._start(polls=2) == [str(i) for i in range(101, 351)]
 
     def test_ids_are_compared_as_numbers(self, api):
         """Regression: "1000" sorts before "999"."""

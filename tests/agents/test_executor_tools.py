@@ -171,10 +171,9 @@ def test_executor_handles_missing_tools(tmp_path):
     mgr.close()
 
 
-@pytest.mark.parametrize("mode", ["tick", "ephemeral"])
 @pytest.mark.parametrize("invalid_policy", [False, True])
 def test_executor_file_tools_keep_application_directory_policy(
-    tmp_path, monkeypatch, mode, invalid_policy
+    tmp_path, monkeypatch, invalid_policy
 ):
     from alp.core.config import ALPConfig
     from alp.tools.file_read import FileReadTool
@@ -189,21 +188,12 @@ def test_executor_file_tools_keep_application_directory_policy(
     mgr = AgentManager(db_path=str(tmp_path / "agents.db"))
     try:
         executor = AgentExecutor(manager=mgr, event_bus=EventBus(), system=system)
-        if mode == "ephemeral":
-            if invalid_policy:
-                with pytest.raises(ValueError, match="allowed_dirs"):
-                    executor.run_ephemeral(
-                        "monitor_operative", "", "read", ["file_read"]
-                    )
-            else:
-                executor.run_ephemeral("monitor_operative", "", "read", ["file_read"])
-        else:
-            agent = mgr.create_agent(
-                "file policy",
-                agent_type="monitor_operative",
-                config={"tools": ["file_read"], "instruction": "read"},
-            )
-            executor.execute_tick(agent["id"])
+        agent = mgr.create_agent(
+            "file policy",
+            agent_type="monitor_operative",
+            config={"tools": ["file_read"], "instruction": "read"},
+        )
+        executor.execute_tick(agent["id"])
         tools = {tool.spec.name: tool for tool in _CapturingToolAgent.captured_tools}
         if invalid_policy:
             assert "file_read" not in tools

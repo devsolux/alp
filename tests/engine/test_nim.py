@@ -321,3 +321,54 @@ class TestCloudReporting:
         monkeypatch.setenv("NIM_HOST", "http://localhost:9000")
 
         assert NIMEngine().is_cloud is False
+
+
+@pytest.mark.parametrize("method", ["stream", "stream_full"])
+@pytest.mark.parametrize(
+    ("end", "message"),
+    [
+        (
+            'data: {"error": {"message": "Bad key secret-token"}}',
+            f"NIM engine at {_HOST} could not answer: Bad key ***",
+        ),
+        ("", f"The answer from NIM engine at {_HOST} stopped before its end."),
+    ],
+    ids=["error", "cut off"],
+)
+@pytest.mark.asyncio
+async def test_a_stream_that_fails_after_it_began_raises(
+    respx_mock, monkeypatch, method, end, message
+) -> None:
+    """Regression: the text so far looked like a whole answer."""
+    monkeypatch.setenv("NIM_API_KEY", "secret-token")
+    body = f'data: {{"choices":[{{"delta":{{"content":"Half"}}}}]}}\n\n{end}\n\n'
+    respx_mock.post(_CHAT_URL).mock(return_value=httpx.Response(200, text=body))
+
+    with pytest.raises(EngineConnectionError) as failure:
+        async for _ in getattr(NIMEngine(host=_HOST), method)(_message(), model="m"):
+            pass
+
+    assert str(failure.value) == message
+
+
+@pytest.mark.asyncio
+async def test_a_nim_that_dies_in_mid_stream_is_an_engine_error(respx_mock) -> None:
+    class _Dies(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b'data: {"choices":[{"delta":{"content":"Half"}}]}\n\n'
+            raise httpx.RemoteProtocolError("peer closed connection")
+
+    respx_mock.post(_CHAT_URL).mock(return_value=httpx.Response(200, stream=_Dies()))
+
+    with pytest.raises(EngineConnectionError, match="NIM engine not reachable"):
+        async for _ in NIMEngine(host=_HOST).stream(_message(), model="m"):
+            pass
+
+
+@pytest.mark.asyncio
+async def test_a_finish_reason_ends_a_stream_without_done(respx_mock) -> None:
+    body = 'data: {"choices":[{"delta":{"content":"All"},"finish_reason":"stop"}]}'
+    respx_mock.post(_CHAT_URL).mock(return_value=httpx.Response(200, text=body))
+
+    engine = NIMEngine(host=_HOST)
+    assert [t async for t in engine.stream(_message(), model="m")] == ["All"]

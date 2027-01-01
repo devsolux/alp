@@ -2,20 +2,23 @@
 
 from unittest.mock import MagicMock, PropertyMock, patch
 
+import pytest
+
 from alp.tools.browser_axtree import BrowserAXTreeTool
 
+SNAPSHOT = (
+    '- heading "Welcome" [level=1]\n'
+    '- link "Click me":\n'
+    "  - /url: https://example.com\n"
+    '- textbox "Search"'
+)
 
-def _make_mock_page():
-    page = MagicMock()
-    page.accessibility.snapshot.return_value = {
-        "role": "WebArea",
-        "name": "Test Page",
-        "children": [
-            {"role": "heading", "name": "Welcome", "level": 1},
-            {"role": "link", "name": "Click me", "url": "https://example.com"},
-            {"role": "textbox", "name": "Search", "value": ""},
-        ],
-    }
+
+def _make_mock_page(snapshot=SNAPSHOT):
+    # Playwright has no ``page.accessibility`` any more.
+    page = MagicMock(spec=["url", "goto", "locator"])
+    page.url = "https://example.com/"
+    page.locator.return_value.aria_snapshot.return_value = snapshot
     return page
 
 
@@ -33,54 +36,49 @@ class TestBrowserAXTreeTool:
         assert tool.tool_id == "browser_axtree"
         assert tool.spec.name == "browser_axtree"
 
-    def test_execute_returns_tree(self) -> None:
-        session = _make_mock_session()
-        with patch("alp.tools.browser_axtree._session", session):
-            tool = BrowserAXTreeTool()
-            result = tool.execute()
+    def test_execute_returns_the_snapshot_of_the_body(self) -> None:
+        page = _make_mock_page()
+        with patch("alp.tools.browser_axtree._session", _make_mock_session(page)):
+            result = BrowserAXTreeTool().execute()
         assert result.success is True
-        assert "heading" in result.content
-        assert "Welcome" in result.content
-
-    def test_execute_includes_all_roles(self) -> None:
-        session = _make_mock_session()
-        with patch("alp.tools.browser_axtree._session", session):
-            tool = BrowserAXTreeTool()
-            result = tool.execute()
-        assert result.success is True
-        assert "WebArea" in result.content
-        assert "link" in result.content
-        assert "textbox" in result.content
-
-    def test_execute_includes_node_count_metadata(self) -> None:
-        session = _make_mock_session()
-        with patch("alp.tools.browser_axtree._session", session):
-            tool = BrowserAXTreeTool()
-            result = tool.execute()
-        assert result.success is True
-        # 1 root + 3 children = 4 nodes
-        assert result.metadata["node_count"] == 4
+        assert result.content == SNAPSHOT
+        page.locator.assert_called_once_with("body")
+        page.locator.return_value.aria_snapshot.assert_called_once_with(depth=10)
 
     def test_execute_max_depth(self) -> None:
-        """When max_depth=1 only the root node should appear."""
-        session = _make_mock_session()
-        with patch("alp.tools.browser_axtree._session", session):
-            tool = BrowserAXTreeTool()
-            result = tool.execute(max_depth=1)
+        page = _make_mock_page()
+        with patch("alp.tools.browser_axtree._session", _make_mock_session(page)):
+            result = BrowserAXTreeTool().execute(max_depth=2)
         assert result.success is True
-        assert "WebArea" in result.content
-        # Children at depth 1 should not be present
-        assert "heading" not in result.content
+        page.locator.return_value.aria_snapshot.assert_called_once_with(depth=2)
+
+    @pytest.mark.parametrize("max_depth", [-1, "deep"])
+    def test_execute_invalid_max_depth(self, max_depth) -> None:
+        page = _make_mock_page()
+        with patch("alp.tools.browser_axtree._session", _make_mock_session(page)):
+            result = BrowserAXTreeTool().execute(max_depth=max_depth)
+        assert result.success is False
+        assert "positive integer" in result.content
 
     def test_execute_empty_snapshot(self) -> None:
-        page = MagicMock()
-        page.accessibility.snapshot.return_value = None
-        session = _make_mock_session(page)
+        session = _make_mock_session(_make_mock_page(""))
         with patch("alp.tools.browser_axtree._session", session):
-            tool = BrowserAXTreeTool()
-            result = tool.execute()
+            result = BrowserAXTreeTool().execute()
         assert result.success is False
         assert "No accessibility tree" in result.content
+
+    def test_refuses_a_page_that_a_redirect_landed_on_a_private_host(self) -> None:
+        page = _make_mock_page("- text: ami-id")
+        page.url = "http://169.254.169.254/latest/meta-data/"
+        with (
+            patch("alp.tools.browser_axtree._session", _make_mock_session(page)),
+            patch("alp.security.ssrf.check_ssrf", return_value="private address"),
+        ):
+            result = BrowserAXTreeTool().execute()
+        assert result.success is False
+        assert "SSRF blocked" in result.content
+        assert "ami-id" not in result.content
+        page.goto.assert_called_once_with("about:blank")
 
     def test_playwright_not_installed(self) -> None:
         session = MagicMock()
@@ -111,8 +109,10 @@ class TestBrowserAXTreeTool:
         assert fn["function"]["name"] == "browser_axtree"
 
     def test_execute_snapshot_error(self) -> None:
-        page = MagicMock()
-        page.accessibility.snapshot.side_effect = Exception("Browser crashed")
+        page = _make_mock_page()
+        page.locator.return_value.aria_snapshot.side_effect = Exception(
+            "Browser crashed"
+        )
         session = _make_mock_session(page)
         with patch("alp.tools.browser_axtree._session", session):
             tool = BrowserAXTreeTool()

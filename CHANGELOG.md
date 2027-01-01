@@ -13,7 +13,8 @@ in the terminal and from Python.
 - **Private by default.** Models run on your computer, with Ollama or a server you already use.
   A cloud model answers only when you set one up with your own key. ALP has no usage analytics.
 - **Chat** with answers that appear as they are written, dictation and reading aloud. The model
-  that will answer is always in view, and you can change it at any time.
+  that will answer is always in view, and you can change it at any time. Whisper and Kokoro listen
+  and speak on your computer; a speech provider gets text only when you choose it.
 - **Agents and teams** research, watch things on a schedule and split bigger work between them.
   Guarded tools ask for your approval before they act.
 - **Your own data.** Connectors let agents read your mail, calendar, files and notes, for example
@@ -45,5 +46,12 @@ app once, then install this one:
     git -C $HOME/.alp/src fetch --tags --force
     ```
 
-Your chats, settings, keys and models stay. Files from before this release keep a valid signature,
-but the check described with this release accepts only the new ones.
+Your chats, settings, keys and models stay. ALP no longer records whole runs for the Traces page
+unless you turn that on: `alp config set traces.enabled true`. Settings that never had an effect are
+gone; ALP names them in its log when your config file still has one.
+
+If you set `ALP_HOME` or `XDG_DATA_HOME`, the desktop app now uses that folder too: move
+`inference.json` and `overlay-conversation.json` there from `~/.alp`, or set up the app again.
+
+Files from before this release keep a valid signature, but the check described with this release
+accepts only the new ones.

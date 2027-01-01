@@ -31,6 +31,7 @@ from alp.engine._base import (
     normalize_finish_reason,
     tool_call_deltas,
 )
+from alp.engine._http_async import require_stream_end
 from alp.engine._sampling import SAMPLING_OPTIONS, take_sampling_options
 from alp.engine._stubs import ResponseFormat, StreamChunk
 
@@ -623,7 +624,7 @@ async def stream_codex(
     ``tool_choice``.
     """
     tool_call_count = 0
-    finish = "stop"
+    finish = ""
     usage: dict[str, int] | None = None
     request = _codex_request(client, messages, stream=True, **options)
     async with httpx.AsyncClient() as http:
@@ -634,6 +635,7 @@ async def stream_codex(
                     continue
                 payload = line[len("data:") :].strip()
                 if payload == "[DONE]":
+                    finish = finish or "stop"
                     break
                 try:
                     event = json.loads(payload)
@@ -674,6 +676,7 @@ async def stream_codex(
                     finish, usage = _codex_outcome(
                         event.get("response") or {}, tool_calls=bool(tool_call_count)
                     )
+    require_stream_end(bool(finish), "Codex")
     yield StreamChunk(finish_reason=finish, usage=usage)
 
 
@@ -972,6 +975,7 @@ class CloudEngine(InferenceEngine):
         request = self._chat_request(provider, messages, model=model, **kwargs)
         request["stream"] = True
         request["stream_options"] = {"include_usage": True}
+        ended = False
         async with await _create_chat_stream(client, request) as chunks:
             async for chunk in chunks:
                 usage = _chat_usage(chunk.usage) if chunk.usage else None
@@ -983,6 +987,7 @@ class CloudEngine(InferenceEngine):
                 finish = None
                 if choice and choice.finish_reason:
                     finish = normalize_finish_reason(choice.finish_reason)
+                    ended = True
                 if content or tool_calls or finish or usage:
                     yield StreamChunk(
                         content=content,
@@ -990,6 +995,8 @@ class CloudEngine(InferenceEngine):
                         finish_reason=finish,
                         usage=usage,
                     )
+        # The SDK raises for an error event, but not for a connection that closes.
+        require_stream_end(ended, _CHAT_PROVIDERS[provider].label)
 
     # -- Codex: the OpenAI Responses API -------------------------------------
 
@@ -1283,6 +1290,7 @@ class CloudEngine(InferenceEngine):
 
         async with client.messages.stream(**request) as stream:
             tool_index = -1
+            ended = False
             async for event in stream:
                 if event.type == "content_block_start":
                     block = event.content_block
@@ -1311,9 +1319,12 @@ class CloudEngine(InferenceEngine):
                             ]
                         )
                 elif event.type == "message_delta":
+                    ended = ended or event.delta.stop_reason is not None
                     yield StreamChunk(
                         finish_reason=normalize_finish_reason(event.delta.stop_reason)
                     )
+
+            require_stream_end(ended, "Anthropic")
 
             # End-of-stream parity with ``_generate_anthropic``: emit the
             # token usage, ``content_blocks`` (every block kind, including
@@ -1531,6 +1542,7 @@ class CloudEngine(InferenceEngine):
                     )
                     tool_call_count += len(calls)
 
+        require_stream_end(stop_reason is not None, "Google")
         yield StreamChunk(
             finish_reason=normalize_finish_reason(
                 stop_reason, tool_calls=bool(tool_call_count)

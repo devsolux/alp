@@ -22,10 +22,12 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from alp.connectors import _apple, _local_access
+from alp.connectors._read_items import items_cursor, read_items
 from alp.connectors._stubs import BaseConnector, Document, SyncStatus, to_utc
 from alp.core.registry import ConnectorRegistry
 
@@ -328,6 +330,7 @@ class AppleRemindersConnector(BaseConnector):
     connector_id = "apple_reminders"
     display_name = "Apple Reminders"
     auth_type = "local"
+    cursor_expires = False
 
     def __init__(self) -> None:
         self._status = SyncStatus()
@@ -367,13 +370,17 @@ class AppleRemindersConnector(BaseConnector):
         self,
         *,
         since: datetime | None = None,
-        cursor: str | None = None,  # noqa: ARG002 - one read per run
+        cursor: str | None = None,
     ) -> Iterator[Document]:
         """Yield every reminder, open and completed, as a ``task`` document.
 
-        With *since*, only reminders modified after it. Raises
-        :class:`~alp.connectors._apple.AppleError` when Reminders cannot be
-        read (no Automation permission, not macOS, no answer).
+        *cursor* lists the reminders the last sync read, with their
+        modification date. Every other reminder is read, however old its date
+        is: iCloud can deliver a change long after it was made on the phone.
+        Without a cursor, *since* skips reminders modified before it.
+
+        Raises :class:`~alp.connectors._apple.AppleError` when Reminders
+        cannot be read (no Automation permission, not macOS, no answer).
         """
         self._status = SyncStatus(state="syncing")
         since_utc = to_utc(since) if since is not None else None
@@ -384,12 +391,19 @@ class AppleRemindersConnector(BaseConnector):
             self._status.error = str(exc)
             raise
         self._status.items_total = len(reminders)
+        read = read_items(cursor)
+        in_lists: dict[str, str] = {}
         synced = 0
         for reminder in reminders:
             if not reminder.uuid:
                 continue
             changed = reminder.modified or reminder.created
-            if since_utc is not None and changed is not None and changed < since_utc:
+            version = changed.isoformat() if changed else ""
+            if cursor is not None:
+                if version and read.get(reminder.uuid) == version:
+                    in_lists[reminder.uuid] = version
+                    continue
+            elif since_utc is not None and changed is not None and changed < since_utc:
                 continue
             metadata: dict[str, Any] = {
                 "list": reminder.list,
@@ -412,14 +426,16 @@ class AppleRemindersConnector(BaseConnector):
                 metadata=metadata,
                 source_id=reminder.uuid,
             )
+            in_lists[reminder.uuid] = version
             synced += 1
             self._status.items_synced = synced
+        self._last_cursor = items_cursor(in_lists)
         self._status.state = "idle"
         self._status.error = None
         self._status.last_sync = datetime.now(UTC)
 
     def sync_status(self) -> SyncStatus:
-        return self._status
+        return replace(self._status, cursor=self._last_cursor)
 
     # ------------------------------------------------------------------
     # Agent tools

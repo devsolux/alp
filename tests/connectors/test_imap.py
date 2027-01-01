@@ -820,7 +820,7 @@ def test_sync_decodes_the_declared_charset_and_converts_html(tmp_path: Path) -> 
 def test_text_attachment_is_not_taken_for_the_body() -> None:
     from email.message import EmailMessage
 
-    from alp.connectors.gmail_imap import _extract_text_body
+    from alp.connectors.gmail_imap import extract_text_body
 
     msg = EmailMessage()
     msg.set_content("The real body")
@@ -830,7 +830,157 @@ def test_text_attachment_is_not_taken_for_the_body() -> None:
     for part in reversed(list(msg.iter_parts())):
         reordered.attach(part)
 
-    assert _extract_text_body(reordered) == "The real body\n"
+    assert extract_text_body(reordered) == "The real body\n"
+
+
+# ---------------------------------------------------------------------------
+# One broken message, or a refused one, and the rest of the mailbox
+# ---------------------------------------------------------------------------
+
+
+def _nested(depth: int) -> bytes:
+    """A message whose multiparts are nested *depth* levels deep."""
+    head = b"From: a@example.org\r\nSubject: nested\r\nMessage-ID: <bad@x>\r\n"
+    opened = b"".join(
+        b'Content-Type: multipart/mixed; boundary="b%d"\r\n\r\n--b%d\r\n' % (n, n)
+        for n in range(depth)
+    )
+    return head + opened + b"Content-Type: text/plain\r\n\r\nhi\r\n"
+
+
+def _mail(**headers: str) -> bytes:
+    return message_bytes(message_id="<bad@x>", **headers)
+
+
+def _charset(value: str) -> bytes:
+    return _mail(subject="Kept", extra_headers=f"Content-Type: text/plain; {value}\r\n")
+
+
+@pytest.mark.parametrize(
+    ("raw", "title"),
+    [
+        (_mail(subject="=?utf-8?b?a?="), "=?utf-8?b?a?="),
+        (_mail(subject="=?idna?q?Kept?="), "Kept"),
+        (_mail(subject="=?undefined?q?Kept?="), "Kept"),
+        (_mail(subject="=?a\0b?q?Kept?="), "Kept"),
+        (_mail(subject="Kept =?utf-7?q?+2AA-?="), "Kept \ufffd"),
+        (_mail(subject="Kept", sender="=?utf-7?q?+2AA-?= <a@example.org>"), "Kept"),
+        (_mail(subject="Kept", sender="=?utf-8?b?a?= <a@example.org>"), "Kept"),
+        (_charset("charset=idna"), "Kept"),
+        (_charset("charset=undefined"), "Kept"),
+        (_charset('charset="a\0b"'), "Kept"),
+        (_charset("charset*=a\0b''utf-8"), "Kept"),
+        (_mail(subject="Kept", date="Fri, 31 Dec 9999 23:59:59 -0100"), "Kept"),
+    ],
+    ids=[
+        "subject-broken-base64",
+        "subject-idna",
+        "subject-undefined",
+        "subject-charset-with-nul",
+        "subject-lone-surrogate",
+        "sender-lone-surrogate",
+        "sender-broken-base64",
+        "body-idna",
+        "body-undefined",
+        "body-charset-with-nul",
+        "body-rfc2231-charset-with-nul",
+        "date-past-year-9999",
+    ],
+)
+def test_a_malformed_message_does_not_stop_the_mailbox(
+    tmp_path: Path, index, raw: bytes, title: str
+) -> None:
+    """Regression: one such message, which anyone can send, failed every sync
+    at the same place, so nothing older than it was ever indexed."""
+    fake = FakeIMAP(
+        {
+            "INBOX": {
+                1: FakeMessage(message_bytes(subject="Older", message_id="<1@x>")),
+                2: FakeMessage(raw),
+                3: FakeMessage(message_bytes(subject="Newer", message_id="<3@x>")),
+            }
+        }
+    )
+    conn, patcher = _fake_inbox_connector(tmp_path, fake)
+    with patcher:
+        index.sync(conn)
+
+    assert index.titles() == sorted(["Newer", "Older", title])
+    assert index.checkpoint("imap")["last_sync"] is not None
+
+
+def test_a_message_nested_too_deeply_is_skipped(tmp_path: Path, index, caplog) -> None:
+    fake = FakeIMAP(
+        {
+            "INBOX": {
+                1: FakeMessage(message_bytes(subject="Older", message_id="<1@x>")),
+                2: FakeMessage(_nested(3000)),
+            }
+        }
+    )
+    conn, patcher = _fake_inbox_connector(tmp_path, fake)
+    with patcher:
+        index.sync(conn)
+
+    assert index.titles() == ["Older"]
+    assert "nested too deeply" in caplog.text
+
+
+class _RefusingIMAP(FakeIMAP):
+    """Answers every message FETCH after the first with *refusal*."""
+
+    def __init__(self, mailboxes: Any, refusal: Any) -> None:
+        super().__init__(mailboxes)
+        self.refusal = refusal
+
+    def _uid_fetch(self, uid_set: object, items: str):
+        if items == "(RFC822)" and len(self.sent("FETCH")) > 1:
+            if isinstance(self.refusal, Exception):
+                raise self.refusal
+            return self.refusal
+        return super()._uid_fetch(uid_set, items)
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        ("NO", [b"[ALERT] Account exceeded command or bandwidth limits."]),
+        # imaplib raises for a BAD response itself.
+        IMAP4.error("UID command error: BAD [b'Account exceeded limits.']"),
+    ],
+    ids=["NO", "BAD"],
+)
+def test_a_refused_fetch_fails_the_sync_and_the_next_one_reads_the_rest(
+    tmp_path: Path, index, refusal: Any
+) -> None:
+    """Regression: a refused FETCH was skipped like a deleted message. The sync
+    counted as complete, and the next one started after the unread mail."""
+    inbox = {
+        uid: FakeMessage(message_bytes(subject=f"Mail {uid}", message_id=f"<{uid}@x>"))
+        for uid in range(1, 5)
+    }
+    conn, patcher = _fake_inbox_connector(
+        tmp_path, _RefusingIMAP({"INBOX": inbox}, refusal)
+    )
+    with patcher, pytest.raises(IMAP4.error, match="exceeded"):
+        index.sync(conn)
+    assert index.checkpoint("imap")["last_sync"] is None
+
+    conn, patcher = _fake_inbox_connector(tmp_path, FakeIMAP({"INBOX": inbox}))
+    with patcher:
+        index.sync(conn)
+    assert index.titles() == ["Mail 1", "Mail 2", "Mail 3", "Mail 4"]
+
+
+def test_a_message_deleted_since_the_search_is_skipped(tmp_path: Path) -> None:
+    """The server answers OK without a message; that is not a failure."""
+    fake = FakeIMAP({"INBOX": {1: FakeMessage(message_bytes(message_id="<1@x>"))}})
+    fake.search_results = [[1, 2]]
+    conn, patcher = _fake_inbox_connector(tmp_path, fake)
+    with patcher:
+        docs = list(conn.sync())
+
+    assert [doc.doc_id for doc in docs] == ["imap:<1@x>"]
 
 
 # ---------------------------------------------------------------------------

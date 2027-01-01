@@ -28,19 +28,12 @@ def test_writes_minimal_local_config(tmp_alp_home: Path) -> None:
 
 def test_writes_cloud_config(tmp_alp_home: Path) -> None:
     hw = HardwareInfo(platform="darwin", cpu_brand="Apple M2", cpu_count=8, ram_gb=16.0)
-    cloud = _bootstrap.CloudProvider(
-        provider="anthropic",
-        env_var="ANTHROPIC_API_KEY",
-        api_key="sk-ant-test",
-    )
     _bootstrap.write_initial_config(
-        hardware=hw, engine="cloud", model="claude-opus-4-6", cloud=cloud
+        hardware=hw, engine="cloud", model="claude-opus-4-6"
     )
     data = tomllib.loads((tmp_alp_home / "config.toml").read_text())
     assert data["engine"]["default"] == "cloud"
     assert data["intelligence"]["default_model"] == "claude-opus-4-6"
-    assert data["intelligence"]["provider"] == "anthropic"
-    assert "sk-ant-test" not in (tmp_alp_home / "config.toml").read_text()
 
 
 def test_includes_install_provenance(tmp_alp_home: Path, monkeypatch) -> None:

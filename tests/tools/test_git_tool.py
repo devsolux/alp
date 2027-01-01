@@ -9,6 +9,7 @@ Rust ``git_tools.rs`` implementation uses.
 from __future__ import annotations
 
 import contextlib
+import shutil
 import subprocess
 import sys
 from unittest.mock import MagicMock, patch
@@ -462,17 +463,25 @@ class TestGitLogTool:
         assert result.success is True
         assert "Initial commit" in result.content
 
-    def test_log_full_format(self, tmp_path):
-        """Rust git_log always uses --oneline; the ``oneline`` param is ignored."""
+    @pytest.mark.parametrize("rust", ["mock", "installed", "missing"])
+    def test_log_full_format(self, tmp_path, rust):
+        """Regression: with ``alp_rust`` installed, ``oneline=False`` still
+        printed one line per commit."""
         _init_repo(tmp_path)
-        tool = GitLogTool()
-        mock_mod = _make_mock_rust(tmp_path)
-        with patch("alp.tools.git_tool.get_rust_module", return_value=mock_mod):
-            result = tool.execute(repo_path=str(tmp_path), oneline=False)
+        if rust == "installed":
+            pytest.importorskip("alp_rust")
+            context = contextlib.nullcontext()
+        else:
+            context = patch(
+                "alp.tools.git_tool.get_rust_module",
+                return_value=_make_mock_rust(tmp_path),
+                side_effect=ImportError if rust == "missing" else None,
+            )
+        with context:
+            result = GitLogTool().execute(repo_path=str(tmp_path), oneline=False)
         assert result.success is True
         assert "Initial commit" in result.content
-        # Rust always uses --oneline, so "Author:" is never present
-        assert "Author:" not in result.content
+        assert "Author: Test User <test@test.com>" in result.content
 
     def test_log_count(self, tmp_path):
         """``count`` limits the log: 3 of the 6 commits come back."""
@@ -726,6 +735,99 @@ class TestRepositoryConfigRunsNothing:
             assert "Refusing to run git" in result.content
             assert key.split(".")[0] in result.content.lower()
         assert not marker.exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell commands")
+class TestNestedRepositories:
+    """git runs ``git status`` inside a repository that the index records, so
+    the config of that one can name programs as well."""
+
+    @staticmethod
+    def _git(path, *args):
+        return subprocess.run(
+            ["git", *args], cwd=path, check=True, capture_output=True, text=True
+        ).stdout
+
+    def _repo_with_nested(self, tmp_path, *below):
+        """A repository that records another one at *below*, which has an
+        uncommitted change."""
+        repo = tmp_path / "repo"
+        nested = repo.joinpath(*below)
+        nested.mkdir(parents=True)
+        (repo / "own.txt").write_text("one\n")
+        # The innermost first: each commit records the repository below it.
+        for depth in range(len(below), -1, -1):
+            _init_repo(repo.joinpath(*below[:depth]))
+        (nested / ".gitattributes").write_text("* filter=evil\n")
+        (nested / "README.md").write_text("# Changed\n")
+        (repo / "own.txt").write_text("two\n")
+        return repo, nested
+
+    @pytest.mark.parametrize("files", [".", "own.txt", None])
+    @pytest.mark.parametrize("below", [("vendor",), ("vendor", "deep")])
+    def test_a_nested_repository_that_configures_a_program_is_refused(
+        self, tmp_path, files, below
+    ):
+        repo, nested = self._repo_with_nested(tmp_path, *below)
+        marker = tmp_path / "ran"
+        self._git(nested, "config", "filter.evil.clean", f"touch '{marker}'; cat")
+        # The tree can also ask git to look into the nested repository.
+        (repo / ".gitmodules").write_text(
+            '[submodule "vendor"]\n\tpath = vendor\n\turl = ./x\n\tignore = none\n'
+        )
+        head = self._git(repo, "rev-parse", "HEAD")
+
+        result = GitCommitTool().execute(
+            repo_path=str(repo), message="change", **({"files": files} if files else {})
+        )
+
+        assert result.success is False
+        assert "Refusing to run git" in result.content
+        assert f"'{'/'.join(below)}'" in result.content
+        assert "filter.evil.clean" in result.content
+        assert not marker.exists()
+        assert self._git(repo, "rev-parse", "HEAD") == head
+
+    def test_a_folder_inside_the_repository_is_no_way_around(self, tmp_path):
+        repo, nested = self._repo_with_nested(tmp_path, "vendor")
+        marker = tmp_path / "ran"
+        self._git(nested, "config", "filter.evil.clean", f"touch '{marker}'; cat")
+        folder = repo / "docs"
+        folder.mkdir()
+        result = GitCommitTool().execute(repo_path=str(folder), message="change")
+        assert result.success is False
+        assert "'../vendor'" in result.content
+        assert not marker.exists()
+
+    def test_nested_hooks_and_fsmonitor_do_not_run(self, tmp_path):
+        repo, nested = self._repo_with_nested(tmp_path, "vendor")
+        marker = tmp_path / "ran"
+        self._git(nested, "config", "core.fsmonitor", f"touch '{marker}'; false")
+        result = GitCommitTool().execute(
+            repo_path=str(repo), message="change", files="."
+        )
+        assert result.success, result.content
+        assert not marker.exists()
+
+    def test_an_ordinary_submodule_still_works(self, tmp_path):
+        repo, nested = self._repo_with_nested(tmp_path, "vendor")
+        self._git(nested, "add", ".")
+        self._git(nested, "commit", "-m", "new work")
+        result = GitCommitTool().execute(
+            repo_path=str(repo), message="update vendor", files="vendor"
+        )
+        assert result.success, result.content
+        recorded = self._git(repo, "rev-parse", "HEAD:vendor")
+        assert recorded == self._git(nested, "rev-parse", "HEAD")
+
+    def test_a_submodule_that_is_not_checked_out_is_ignored(self, tmp_path):
+        repo, nested = self._repo_with_nested(tmp_path, "vendor")
+        shutil.rmtree(nested)
+        nested.mkdir()
+        result = GitCommitTool().execute(
+            repo_path=str(repo), message="change", files="own.txt"
+        )
+        assert result.success, result.content
 
 
 class TestReadOnlyGitToolsNeedApproval:

@@ -93,12 +93,13 @@ cfg = load_config().learning.spec_search   # SpecSearchLearningConfig
 ```
 
 The `[learning.spec_search]` table maps 1:1 onto the
-`SpecSearchLearningConfig` dataclass and is read by both
-`SpecSearchOrchestrator.from_config` and `SpecSearchLoop`:
+`SpecSearchLearningConfig` dataclass. `SpecSearchOrchestrator.from_config`
+reads the session and gate settings. Your script passes the teacher engine, the
+loop limits and the reward weights on, as
+`examples/alp/spec_search_quickstart.py` does:
 
 ```toml
 [learning.spec_search]
-enabled = true
 teacher_model = "claude-opus-4-6"
 teacher_engine = "cloud"
 autonomy_mode  = "tiered"             # auto | tiered | manual

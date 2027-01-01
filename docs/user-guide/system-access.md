@@ -79,7 +79,7 @@ Relative file names resolve inside the first allowed directory. Paths using
 of non-empty directory paths; invalid or unreadable configuration prevents the
 file tools from loading instead of removing their restrictions. Explicit
 configuration supplied to the CLI, SDK, or system builder uses the same policy,
-including managed-agent streaming, scheduled ticks, and ephemeral turns.
+including managed-agent streaming and scheduled ticks.
 
 ### Sensitive filenames
 
@@ -198,6 +198,11 @@ Recording, and something like `cliclick` will move the pointer. That gets you
 scripted actions. It doesn't get you an agent that looks at the screen and
 works out where to click.
 
+The browser tools share one browser, which runs one action at a time. A page that
+loads slowly ends the action after 20 seconds. When a page hangs or the browser
+crashes, ALP closes it and starts a new one for the next action, so sign-ins in it
+are lost.
+
 ---
 
 ## Narrowing access
@@ -205,14 +210,13 @@ works out where to click.
 Access widens and narrows through `tools.enabled`. Drop entries to take
 capabilities away. That list is the whole grant.
 
-To run code and shell commands in a container, enable the tools that do so
-(`code_interpreter_docker`, `docker_shell_exec`) instead of `code_interpreter` and
-`shell_exec`. A capability policy is off by default:
+To run code in a container, enable `code_interpreter_docker` instead of
+`code_interpreter`. Shell commands (`shell_exec`) always run on this machine. A capability policy is off by default:
 
 ```toml
 [security.capabilities]
 enabled = true          # RBAC over declared tool capabilities
-policy_path = "~/.alp/policy.yaml"
+policy_path = "~/.alp/capabilities.json"
 ```
 
 !!! warning "`[sandbox] enabled` does not isolate tools"
@@ -220,12 +224,12 @@ policy_path = "~/.alp/policy.yaml"
     the host. Do not rely on it for isolation.
 
 !!! note "Capabilities are open by default even once enabled"
-    `CapabilityPolicy` is built with `default_deny=False` and no config key
-    exposes that flag, so an agent with no explicit policy entry gets every
-    capability. Write entries for every agent you mean to restrict.
+    Without `default_deny = true` in `[security.capabilities]`, an agent with no
+    explicit policy entry gets every capability. The `shared` and `server`
+    [security profiles](security.md#capability-policies-and-runtime-identities) set it.
 
-For anything untrusted, reach for `docker_shell_exec` and
-`code_interpreter_docker` rather than the host-side versions.
+For code you don't trust, use `code_interpreter_docker` rather than the
+host-side version.
 
 ---
 

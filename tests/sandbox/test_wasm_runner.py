@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from alp.sandbox.wasm_runner import WasmResult, WasmRunner, create_sandbox_runner
+from alp.sandbox.wasm_runner import WasmResult, WasmRunner
 
 
 class TestWasmRunner:
@@ -36,23 +36,3 @@ class TestWasmRunner:
         assert result.success
         assert result.output == "done"
         assert result.duration_seconds == 0.1
-
-
-class TestCreateSandboxRunner:
-    def test_factory_returns_something(self):
-        # Should return either a WasmRunner or ContainerRunner or None
-        create_sandbox_runner()
-        # May be None if neither Docker nor wasmtime is available
-        # Just verify it doesn't crash
-
-    def test_factory_with_wasm_config(self):
-        class FakeConfig:
-            runtime = "wasm"
-            wasm_fuel_limit = 100_000
-            wasm_memory_limit_mb = 64
-            timeout = 10
-            image = "test"
-
-        runner = create_sandbox_runner(FakeConfig())
-        if WasmRunner.available():
-            assert isinstance(runner, WasmRunner)

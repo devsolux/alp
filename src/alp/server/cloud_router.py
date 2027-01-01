@@ -7,7 +7,6 @@ runtime). Uses httpx directly so no cloud SDK packages are required.
 
 from __future__ import annotations
 
-import json
 import os
 from collections.abc import AsyncIterator, Sequence
 from contextlib import aclosing
@@ -16,7 +15,11 @@ from typing import Any
 import httpx
 
 from alp.core.types import Message
-from alp.engine._base import join_system_messages, normalize_finish_reason
+from alp.engine._base import (
+    join_system_messages,
+    normalize_finish_reason,
+)
+from alp.engine._http_async import parse_stream_event, require_stream_end
 from alp.engine._sampling import take_sampling_options
 from alp.engine._stubs import StreamChunk
 from alp.engine.cloud import (
@@ -28,7 +31,7 @@ from alp.engine.cloud import (
     codex_client_from_env,
     stream_codex,
 )
-from alp.engine.cloud_models import provider_for_model
+from alp.engine.cloud_models import provider_for_model, provider_spec
 from alp.engine.ollama import _ollama_request_options
 
 # ---------------------------------------------------------------------------
@@ -150,6 +153,11 @@ def _camel_case(name: str) -> str:
     return first + "".join(part.capitalize() for part in rest)
 
 
+def _provider_name(provider: str) -> str:
+    spec = provider_spec(provider)
+    return spec.name if spec is not None else provider
+
+
 # ---------------------------------------------------------------------------
 # Streaming generators
 #
@@ -201,22 +209,26 @@ async def _stream_openai(
                     if _drop_rejected_option(ValueError(resp.text), payload):
                         continue
                 resp.raise_for_status()
+                name = _provider_name(provider)
+                ended = False
                 async for line in resp.aiter_lines():
-                    if not line.startswith("data: "):
+                    if not line.startswith("data:"):
                         continue
-                    data = line[6:].strip()
+                    data = line.removeprefix("data:").strip()
                     if data == "[DONE]":
+                        ended = True
                         break
-                    try:
-                        choice = json.loads(data)["choices"][0]
-                        text = (choice.get("delta") or {}).get("content")
-                        finish = choice.get("finish_reason")
-                    except Exception:
-                        continue
+                    event = parse_stream_event(data, name, api_key)
+                    # The event with the token usage has no choice.
+                    choice = (event.get("choices") or [{}])[0]
+                    text = (choice.get("delta") or {}).get("content")
+                    finish = choice.get("finish_reason")
                     if text:
                         yield StreamChunk(content=text)
                     if finish:
+                        ended = True
                         yield StreamChunk(finish_reason=normalize_finish_reason(finish))
+                require_stream_end(ended, name)
             return
 
 
@@ -256,21 +268,24 @@ async def _stream_anthropic(
             },
         ) as resp:
             resp.raise_for_status()
+            name = _provider_name("anthropic")
+            ended = False
             async for line in resp.aiter_lines():
-                if not line.startswith("data: "):
+                if not line.startswith("data:"):
                     continue
-                data = line[6:].strip()
-                try:
-                    event = json.loads(data)
-                    delta = event.get("delta") or {}
-                    text = delta.get("text")
-                    finish = delta.get("stop_reason")
-                except Exception:
-                    continue
-                if event.get("type") == "content_block_delta" and text:
-                    yield StreamChunk(content=text)
-                if event.get("type") == "message_delta" and finish:
-                    yield StreamChunk(finish_reason=normalize_finish_reason(finish))
+                event = parse_stream_event(line.removeprefix("data:"), name, api_key)
+                kind = event.get("type")
+                delta = event.get("delta") or {}
+                if kind == "content_block_delta" and delta.get("text"):
+                    yield StreamChunk(content=delta["text"])
+                elif kind == "message_delta" and delta.get("stop_reason"):
+                    ended = True
+                    yield StreamChunk(
+                        finish_reason=normalize_finish_reason(delta["stop_reason"])
+                    )
+                elif kind == "message_stop":
+                    ended = True
+            require_stream_end(ended, name)
 
 
 async def _stream_google(
@@ -307,22 +322,24 @@ async def _stream_google(
     async with httpx.AsyncClient(timeout=180) as client:
         async with client.stream("POST", url, json=payload, headers=headers) as resp:
             resp.raise_for_status()
+            name = _provider_name("google")
+            ended = False
             async for line in resp.aiter_lines():
-                if not line.startswith("data: "):
+                if not line.startswith("data:"):
                     continue
-                data = line[6:].strip()
-                try:
-                    candidate = json.loads(data).get("candidates", [{}])[0]
-                    parts = candidate.get("content", {}).get("parts", [])
-                    texts = [part.get("text", "") for part in parts]
-                    finish = candidate.get("finishReason")
-                except Exception:
-                    continue
-                for text in texts:
-                    if text:
-                        yield StreamChunk(content=text)
+                event = parse_stream_event(line.removeprefix("data:"), name, api_key)
+                candidate = (event.get("candidates") or [{}])[0]
+                for part in (candidate.get("content") or {}).get("parts") or []:
+                    if part.get("text"):
+                        yield StreamChunk(content=part["text"])
+                finish = candidate.get("finishReason")
+                # A blocked prompt has a block reason and no candidates.
+                if (event.get("promptFeedback") or {}).get("blockReason"):
+                    finish = "content_filter"
                 if finish:
+                    ended = True
                     yield StreamChunk(finish_reason=normalize_finish_reason(finish))
+            require_stream_end(ended, name)
 
 
 # ---------------------------------------------------------------------------
@@ -358,21 +375,16 @@ async def stream_local(
         async with client.stream("POST", f"{host}/api/chat", json=payload) as resp:
             resp.raise_for_status()
             async for line in resp.aiter_lines():
-                if not line:
-                    continue
-                try:
-                    data = json.loads(line)
-                    text = data.get("message", {}).get("content", "")
-                    done = data.get("done")
-                except Exception:
-                    continue
+                event = parse_stream_event(line, "Ollama")
+                text = (event.get("message") or {}).get("content")
                 if text:
                     yield StreamChunk(content=text)
-                if done:
+                if event.get("done"):
                     yield StreamChunk(
-                        finish_reason=normalize_finish_reason(data.get("done_reason"))
+                        finish_reason=normalize_finish_reason(event.get("done_reason"))
                     )
-                    break
+                    return
+            require_stream_end(False, "Ollama")
 
 
 async def list_local_models() -> list[str]:

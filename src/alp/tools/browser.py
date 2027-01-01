@@ -2,15 +2,23 @@
 
 from __future__ import annotations
 
+import atexit
 import base64
+import concurrent.futures
+import contextlib
+import functools
+import threading
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+import psutil
+
 from alp.core.registry import ToolRegistry
 from alp.core.types import ToolResult
-from alp.tools._paths import resolve_allowed_dirs
-from alp.tools._stubs import BaseTool, ToolSpec
+from alp.tools._paths import resolve_allowed_dirs, write_path_error
+from alp.tools._stubs import BaseTool, ToolSpec, _BoundedToolRunner
 
 _NETWORK_SCHEMES = frozenset({"http", "https", "ws", "wss"})
 
@@ -47,16 +55,152 @@ def _leave_if_private(page: Any) -> str | None:
     return error
 
 
-class _BrowserSession:
-    """Manages a shared Playwright browser session (lazy init)."""
+# Playwright gives up a wait before the tool's own time limit ends. So a page that
+# only loads slowly costs one failed call, not the whole browser.
+_PLAYWRIGHT_TIMEOUT_MS = 20_000
+
+_BROWSER_LOCK = threading.Lock()
+# ``thread`` is the _BrowserThread that runs the current code.
+_CURRENT = threading.local()
+
+
+def _kill_tree(process: psutil.Process) -> None:
+    """Kill *process* and everything it started."""
+    try:
+        tree = [process, *process.children(recursive=True)]
+    except psutil.Error:
+        return  # It ended already.
+    for member in tree:
+        with contextlib.suppress(psutil.Error):
+            member.kill()
+
+
+def _browser_process(browser: Any) -> psutil.Process:
+    """The main process of a Chromium browser, which Playwright does not tell."""
+    info = browser.new_browser_cdp_session().send("SystemInfo.getProcessInfo")
+    return psutil.Process(
+        next(entry["id"] for entry in info["processInfo"] if entry["type"] == "browser")
+    )
+
+
+class _BrowserThread(_BoundedToolRunner):
+    """One thread and the browser that it started.
+
+    Playwright's sync objects work only on the thread that created them, and the
+    executor runs each tool call on any of its workers. So everything that
+    touches the browser runs here. The thread is a daemon: a page that never
+    answers cannot hold up the exit of the process.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(max_workers=1, max_pending=8, name="alp-browser")
+        self._process: psutil.Process | None = None
+        self._dropped = False
+
+    def _worker(self) -> None:
+        _CURRENT.thread = self
+        super()._worker()
+
+    def launched(self, process: psutil.Process) -> None:
+        """Remember the browser's process for :meth:`drop`."""
+        with _BROWSER_LOCK:
+            if self._dropped:
+                raise RuntimeError("The browser took too long to start.")
+            self._process = process
+
+    def drop(self) -> None:
+        """Give up a browser that does not answer. The next call starts a new one.
+
+        Python cannot stop a thread, but the call that hangs fails as soon as
+        the browser is gone. Then the thread closes Playwright and ends.
+        """
+        global _BROWSER_THREAD
+        with _BROWSER_LOCK:
+            if self._dropped:
+                return
+            self._dropped = True
+            _BROWSER_THREAD = _BrowserThread()
+            self.shutdown(last=_session._close)
+        if self._process is not None:
+            _kill_tree(self._process)
+
+
+_BROWSER_THREAD = _BrowserThread()
+atexit.register(lambda: _BROWSER_THREAD.shutdown())
+
+
+def on_browser_thread(execute: Callable[..., ToolResult]) -> Callable[..., ToolResult]:
+    """Make a tool's ``execute`` run on the browser thread, one call at a time."""
+
+    def work(self: BaseTool, /, **params: Any) -> ToolResult:
+        result = execute(self, **params)
+        if not result.success:
+            _session.wait_for_answer()
+        return result
+
+    @functools.wraps(execute)
+    def run(self: BaseTool, /, **params: Any) -> ToolResult:
+        spec = self.spec
+        # A little less than the executor waits, so that the model gets the
+        # answer from here, which says what happened to the page.
+        limit = spec.timeout_seconds * 0.9
+        metadata: dict[str, Any] = {}
+        problem = "too many browser actions are waiting. Try again later."
+        with _BROWSER_LOCK:
+            thread = _BROWSER_THREAD
+            future = thread.submit(functools.partial(work, self), **params)
+        if future is not None:
+            try:
+                return future.result(timeout=limit)
+            except concurrent.futures.CancelledError:
+                problem = (
+                    "an earlier action did not finish, so the browser was closed."
+                    " Open the page again."
+                )
+            except concurrent.futures.TimeoutError:
+                # A call that still waits for its turn must not run later, when
+                # the model was already told that it failed.
+                if future.cancel():
+                    problem = (
+                        "the browser is still busy with an earlier action."
+                        " Try again later."
+                    )
+                else:
+                    thread.drop()
+                    # The status the executor gives a call it stops waiting for.
+                    metadata["status"] = "timeout"
+                    problem = (
+                        f"no answer after {limit:.0f}s, so the browser was closed."
+                        " The action may still have completed. Open the page again."
+                    )
+        return ToolResult(
+            tool_name=spec.name,
+            content=f"Browser error: {problem}",
+            success=False,
+            metadata=metadata,
+        )
+
+    return run
+
+
+class _BrowserSession(threading.local):
+    """Manages a shared Playwright browser session (lazy init).
+
+    Every thread sees its own values, so a browser thread that was given up
+    never meets the browser of the next one. :meth:`close` may be called
+    anywhere.
+    """
 
     def __init__(self) -> None:
         self._playwright = None
         self._browser = None
         self._page = None
+        self._crashed = False
 
     def _ensure_browser(self) -> None:
         if self._page is not None:
+            if self._close_if_dead():
+                raise RuntimeError("the browser stopped by itself. Open the page again")
             return
         try:
             from playwright.sync_api import sync_playwright
@@ -64,23 +208,78 @@ class _BrowserSession:
             raise ImportError(
                 "playwright not installed. Install with: uv sync --extra browser"
             )
-        self._playwright = sync_playwright().start()
-        self._browser = self._playwright.chromium.launch(headless=True)
-        # Service workers would answer requests without passing the route.
-        self._page = self._browser.new_page(service_workers="block")
-        self._page.route("**/*", _block_private_requests)
+        try:
+            self._playwright = sync_playwright().start()
+            self._browser = self._playwright.chromium.launch(
+                headless=True, timeout=_PLAYWRIGHT_TIMEOUT_MS
+            )
+            thread = getattr(_CURRENT, "thread", None)
+            if thread is not None:
+                thread.launched(_browser_process(self._browser))
+            # Service workers would answer requests without passing the route.
+            page = self._browser.new_page(service_workers="block")
+            page.set_default_timeout(_PLAYWRIGHT_TIMEOUT_MS)
+            page.route("**/*", _block_private_requests)
+            page.on("crash", self._note_crash)
+        except Exception:
+            # A second Playwright cannot start on this thread beside the first.
+            self._close()
+            raise
+        self._page = page
+
+    def _note_crash(self, _page: Any) -> None:
+        self._crashed = True
+
+    def _close_if_dead(self) -> bool:
+        """Clear up after a browser or page that ended by itself.
+
+        Every later call would fail on it; without it, the next one starts anew.
+        """
+        connected = self._browser is None or self._browser.is_connected()
+        if connected and not self._crashed:
+            return False
+        with contextlib.suppress(Exception):
+            self._close()
+        return True
 
     @property
     def page(self):
         self._ensure_browser()
         return self._page
 
+    def wait_for_answer(self) -> None:
+        """Return once the page takes a key event.
+
+        After a failed action, this tells a slow page from one that hangs: here
+        a hanging page blocks until the call's time limit drops the browser.
+        """
+        if self._page is not None:
+            with contextlib.suppress(Exception):
+                # Releasing a key that is not pressed changes nothing. Unlike
+                # evaluate(), it does not wait for a server that is slow.
+                self._page.keyboard.up("Shift")
+            self._close_if_dead()
+
     def close(self) -> None:
-        if self._browser:
-            self._browser.close()
-        if self._playwright:
-            self._playwright.stop()
+        """Close the browser. Waits for the action that is running."""
+        with _BROWSER_LOCK:
+            future = _BROWSER_THREAD.submit(self._close)
+        if future is None:
+            raise RuntimeError("Too many browser actions are waiting.")
+        # Cancelled: the running action hung, and its browser was dropped.
+        with contextlib.suppress(concurrent.futures.CancelledError):
+            future.result()
+
+    def _close(self) -> None:
+        playwright, browser = self._playwright, self._browser
         self._playwright = self._browser = self._page = None
+        self._crashed = False
+        try:
+            if browser:
+                browser.close()
+        finally:
+            if playwright:
+                playwright.stop()
 
 
 _session = _BrowserSession()
@@ -127,6 +326,7 @@ class BrowserNavigateTool(BaseTool):
             required_capabilities=["network:fetch"],
         )
 
+    @on_browser_thread
     def execute(self, **params: Any) -> ToolResult:
         url = params.get("url", "")
         if not url:
@@ -270,6 +470,7 @@ class BrowserClickTool(BaseTool):
         " result results item element link button option entry row".split()
     ) | frozenset(_ORDINALS)
 
+    @on_browser_thread
     def execute(self, **params: Any) -> ToolResult:
         # Models routinely name this param `target`, `text`, `element` or
         # `query` instead of `selector`; rejecting those costs the whole
@@ -471,6 +672,7 @@ class BrowserTypeTool(BaseTool):
             category="browser",
         )
 
+    @on_browser_thread
     def execute(self, **params: Any) -> ToolResult:
         selector = params.get("selector", "")
         text = params.get("text", "")
@@ -562,6 +764,7 @@ class BrowserScreenshotTool(BaseTool):
             category="browser",
         )
 
+    @on_browser_thread
     def execute(self, **params: Any) -> ToolResult:
         path = params.get("path")
         full_page = params.get("full_page", False)
@@ -573,35 +776,12 @@ class BrowserScreenshotTool(BaseTool):
                 if not save_path.is_absolute() and self._allowed_dirs:
                     save_path = self._allowed_dirs[0] / save_path
 
-                from alp.security.file_policy import is_sensitive_file
-
-                if is_sensitive_file(save_path):
+                denied = write_path_error(save_path, path, self._allowed_dirs)
+                if denied:
                     return ToolResult(
-                        tool_name="browser_screenshot",
-                        content=f"Access denied: {path} is a sensitive file.",
-                        success=False,
+                        tool_name="browser_screenshot", content=denied, success=False
                     )
-
                 save_path = save_path.resolve()
-
-                if self._allowed_dirs and not any(
-                    save_path == d or save_path.is_relative_to(d)
-                    for d in self._allowed_dirs
-                ):
-                    return ToolResult(
-                        tool_name="browser_screenshot",
-                        content=(
-                            f"Access denied: {path} is outside allowed directories."
-                        ),
-                        success=False,
-                    )
-
-                if is_sensitive_file(save_path):
-                    return ToolResult(
-                        tool_name="browser_screenshot",
-                        content=f"Access denied: {path} is a sensitive file.",
-                        success=False,
-                    )
 
             page = _session.page
             landed_error = _leave_if_private(page)
@@ -688,6 +868,7 @@ class BrowserExtractTool(BaseTool):
             category="browser",
         )
 
+    @on_browser_thread
     def execute(self, **params: Any) -> ToolResult:
         selector = params.get("selector", "body")
         extract_type = params.get("extract_type", "text")

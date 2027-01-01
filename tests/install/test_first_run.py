@@ -45,9 +45,7 @@ def test_handles_missing_state_dir(tmp_path: Path, monkeypatch) -> None:
     """When ~/.alp doesn't exist at all, route to init."""
     fresh_home = tmp_path / "fresh"
     monkeypatch.setattr("alp.core.config.DEFAULT_CONFIG_DIR", fresh_home)
-    monkeypatch.setattr(
-        "alp.core.config.DEFAULT_CONFIG_PATH", fresh_home / "config.toml"
-    )
+    monkeypatch.setenv("ALP_CONFIG", str(fresh_home / "config.toml"))
     ctx = _ctx_with_invocation(None)
     _first_run.check_and_route(ctx)
     invoked_cmd = ctx.invoke.call_args[0][0]

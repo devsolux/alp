@@ -206,6 +206,72 @@ def test_since_naive_is_local_time(tmp_path, new_york_time):
     assert list(connector.sync(since=start + timedelta(minutes=1))) == []
 
 
+def test_events_that_enter_the_window_later_are_indexed(tmp_path, index, monkeypatch):
+    """Regression: the window moves, but every event last changed before the
+    last sync was skipped. An event entered more than a week ahead, and every
+    later occurrence of a series, was never indexed."""
+    db = tmp_path / "calendar.sqlite"
+    conn = _make_calendar_db(db)
+    start = datetime(2026, 11, 2, 9, 0, tzinfo=UTC)
+    hour = timedelta(hours=1)
+    _insert_event(conn, rowid=1, summary="Offsite", start=start, end=start + hour)
+    _insert_event(
+        conn, rowid=2, summary="Weekly", start=start, end=start + hour, uuid="weekly"
+    )
+    # Both were entered in October; the offsite is ten days ahead.
+    conn.execute("UPDATE CalendarItem SET last_modified = ?", (_to_apple_ts(start),))
+    conn.execute(
+        "UPDATE CalendarItem SET start_date = ? WHERE ROWID = 1",
+        (_to_apple_ts(start + timedelta(days=10)),),
+    )
+    conn.execute(
+        "UPDATE CalendarItem SET start_date = ? WHERE ROWID = 2",
+        (_to_apple_ts(start - timedelta(days=90)),),
+    )
+    for week in (1, 2):
+        at = start + timedelta(days=7 * week - 2)
+        conn.execute(
+            "INSERT INTO OccurrenceCache VALUES (2, 1, ?, ?)",
+            (_to_apple_ts(at), _to_apple_ts(at + hour)),
+        )
+    conn.commit()
+    conn.close()
+    connector = AppleCalendarConnector(db_path=str(db))
+    index.set_clock(monkeypatch, calendar_module)
+
+    index.now = start + hour
+    index.sync(connector)
+    assert index.titles() == ["Weekly"]
+
+    index.now = start + timedelta(days=6)
+    index.sync(connector)
+    assert index.titles() == ["Offsite", "Weekly", "Weekly"]
+    assert index.sync(connector) == 0
+
+
+def test_an_event_icloud_delivers_late_is_indexed(tmp_path, index):
+    """An event entered on the phone before a sync can reach this Mac after it."""
+    db = tmp_path / "calendar.sqlite"
+    _make_calendar_db(db).close()
+    connector = AppleCalendarConnector(db_path=str(db))
+    index.sync(connector)
+
+    conn = sqlite3.connect(db)
+    now = datetime.now(UTC)
+    _insert_event(
+        conn,
+        rowid=1,
+        summary="Dentist",
+        start=now - timedelta(hours=2),  # Also when it was last changed.
+        end=now - timedelta(hours=1),
+    )
+    conn.commit()
+    conn.close()
+    index.sync(connector)
+
+    assert index.titles() == ["Dentist"]
+
+
 def test_tool_names_and_write_flags(tmp_path):
     assert tool_flags(AppleCalendarConnector(db_path=str(tmp_path / "x"))) == {
         "apple_calendar_upcoming": False,

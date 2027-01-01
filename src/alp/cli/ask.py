@@ -16,7 +16,7 @@ from rich.console import Console
 from rich.table import Table
 
 from alp.cli._tool_names import resolve_tool_names
-from alp.cli.hints import hint_no_engine
+from alp.cli.hints import hint_no_engine, hint_traces_off
 from alp.core.config import ALPConfig, load_config
 from alp.core.events import EventBus, EventType
 from alp.core.types import Message, Role
@@ -65,7 +65,7 @@ def _train_learned_router(policy: Any, config: ALPConfig) -> None:
     ``min_samples`` of them.
     """
     policy.min_samples = config.learning.routing.min_samples
-    trace_db = Path(config.traces.db_path).expanduser()
+    trace_db = Path(config.traces.db_path)
     if not trace_db.is_file():
         return
     from alp.traces.store import TraceStore
@@ -865,12 +865,9 @@ def ask(
             sys.exit(1)
     if capture_screen:
         try:
-            from alp.cli._screen import capture_screen_to_temp
+            from alp.cli._screen import capture_screen_png
 
-            _shot = capture_screen_to_temp()
-            with open(_shot, "rb") as _fh:
-                image_b64.append(base64.b64encode(_fh.read()).decode("ascii"))
-            logger.debug("Captured screen to %s", _shot)
+            image_b64.append(base64.b64encode(capture_screen_png()).decode("ascii"))
         except Exception as exc:  # noqa: BLE001
             console.print(f"[red]Screen capture failed:[/red] {exc}")
             sys.exit(1)
@@ -1069,6 +1066,12 @@ def ask(
                     )
                     if effective_router_policy == "learned":
                         _train_learned_router(policy, config)
+                        hint = hint_traces_off(config)
+                        if hint and not policy.policy_map:
+                            console.print(
+                                "[yellow]The learned router has no traces to "
+                                f"learn from.[/yellow] {hint}"
+                            )
                     routing_context = build_routing_context(
                         query_text,
                         model=preferred_model,

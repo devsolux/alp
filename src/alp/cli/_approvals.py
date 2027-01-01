@@ -95,7 +95,9 @@ def _tty_prompt(console: Any | None) -> Callable[[str], bool]:
         import click
 
         if console is not None:
-            console.print(f"\n[yellow]Approval needed[/yellow]\n{card}", markup=False)
+            console.print("\nApproval needed", style="yellow")
+            # The card quotes the model's call: its tags and emoji codes are text.
+            console.print(card, markup=False, emoji=False)
             return click.confirm("Approve?", default=False)
         return click.confirm(f"\n{card}\nApprove?", default=False)
 

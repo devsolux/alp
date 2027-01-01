@@ -391,6 +391,30 @@ class TestConcurrentTicks:
         executor.gate(agent_id).set()
         assert scheduler.wait_stopped()
 
+    def test_a_tick_that_moved_on_is_not_stalled(self, manager, executor, monkeypatch):
+        """The tick works between the scheduler's read and its release."""
+        scheduler, (agent_id,) = self._scheduler(manager, executor, 1)
+        manager.start_tick(agent_id)
+        manager.update_agent(agent_id, last_activity_at=time.time() - 60)
+        read = manager.list_agents()
+        manager.update_agent(agent_id, last_activity_at=time.time())
+        monkeypatch.setattr(manager, "list_agents", lambda: read)
+
+        scheduler._reconcile()
+
+        agent = manager.get_agent(agent_id)
+        assert (agent["status"], agent["stall_retries"]) == ("running", 0)
+
+    def test_the_last_stall_ends_in_an_error(self, manager, executor):
+        scheduler, (agent_id,) = self._scheduler(manager, executor, 1)
+        manager.update_agent(agent_id, stall_retries=5)
+        manager.start_tick(agent_id)
+        manager.update_agent(agent_id, last_activity_at=time.time() - 60)
+
+        scheduler._reconcile()
+
+        assert manager.get_agent(agent_id)["status"] == "error"
+
     def test_a_failing_tick_frees_its_agent(self, manager):
         failing = MagicMock()
         failing.execute_tick.side_effect = RuntimeError("boom")

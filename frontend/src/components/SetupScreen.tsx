@@ -17,7 +17,7 @@ import { cloudProviderOption, OLLAMA_DOWNLOAD_URL } from '@/lib/inference-source
 import type { Translate } from '@/lib/locale';
 import { InferenceRecoveryButton, InferenceSourceSetup, type InferenceSetupStep } from './InferenceSourceSetup';
 import { AppIcon } from '@/components/AppIcon';
-import { openAboutLink } from '@/components/AboutHero';
+import { ExternalLink } from '@/components/ExternalLink';
 import { SetupLanguageSelect } from '@/components/LanguageSelect';
 import { errorText } from '@/lib/error-text';
 
@@ -135,6 +135,18 @@ export function setupFailure(
         message: t('No API key is saved for {1}. Choose Change Inference Source to enter one.', { 1: providerName(value) }),
         downloadOllama: false,
         retry: false,
+      };
+    case 'server_unverified':
+      return {
+        message: t('Another server that ALP can’t verify is using port {1}. Stop that server, then try again.', { 1: value }),
+        downloadOllama: false,
+        retry: true,
+      };
+    case 'server_stopped':
+      return {
+        message: t('The ALP server stopped unexpectedly. Try again to start it.'),
+        downloadOllama: false,
+        retry: true,
       };
     default:
       // Errors without a code are technical (a missing tool, a busy port) and
@@ -392,17 +404,14 @@ export function SetupScreen({ onReady }: { onReady: () => void }) {
             {(failure.downloadOllama || failure.retry) && (
               <div className="mt-3 flex flex-wrap gap-2 ps-7">
                 {failure.downloadOllama && (
-                  <a
+                  <ExternalLink
                     href={OLLAMA_DOWNLOAD_URL}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    onClick={openAboutLink}
                     className="inline-flex items-center gap-1.5 rounded-full bg-tint px-3.5 py-1.5 text-xs font-semibold text-on-tint hover:bg-tint-hover"
                   >
                     {t('Download Ollama')}
                     <ArrowUpRight aria-hidden="true" className="size-3.5 rtl:-scale-x-100" />
                     <span className="sr-only"> {t('(opens in your browser)')}</span>
-                  </a>
+                  </ExternalLink>
                 )}
                 {failure.retry && (
                   <button

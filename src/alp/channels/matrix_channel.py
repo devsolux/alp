@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import logging
 import os
+import uuid
 from typing import Any
+from urllib.parse import quote
 
 from alp.channels._stubs import (
     BaseChannel,
@@ -45,7 +47,6 @@ class MatrixChannel(BaseChannel):
         self._bus = bus
         self._handlers: list[ChannelHandler] = []
         self._status = ChannelStatus.DISCONNECTED
-        self._txn_id = 0
 
     # -- connection lifecycle ---------------------------------------------------
 
@@ -79,11 +80,11 @@ class MatrixChannel(BaseChannel):
         try:
             import httpx
 
-            self._txn_id += 1
-            txn_id = self._txn_id
+            # The homeserver drops a message whose ID this token used before,
+            # so the ID must differ between runs of ALP as well.
             url = (
                 f"{self._homeserver}/_matrix/client/v3/rooms/"
-                f"{channel}/send/m.room.message/{txn_id}"
+                f"{quote(channel, safe='!:')}/send/m.room.message/{uuid.uuid4().hex}"
             )
             headers = {
                 "Authorization": f"Bearer {self._access_token}",

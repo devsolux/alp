@@ -271,7 +271,6 @@ class TestIntelligenceGenerationDefaults:
 class TestAgentConfigNew:
     def test_new_fields(self) -> None:
         ac = AgentConfig()
-        assert ac.objective == ""
         assert ac.system_prompt == ""
         assert ac.system_prompt_path == ""
         assert ac.context_from_memory is True
@@ -333,28 +332,21 @@ class TestNestedEngineConfig:
 class TestNestedLearningConfig:
     def test_defaults(self) -> None:
         lc = LearningConfig()
-        assert lc.enabled is False
-        assert lc.update_interval == 100
-        assert lc.auto_update is False
+        assert lc.training_enabled is False
         assert lc.routing.policy == "heuristic"
         assert lc.routing.min_samples == 5
-        assert lc.intelligence.policy == "none"
-        assert lc.agent.policy == "none"
-        assert lc.metrics.accuracy_weight == 0.6
-        assert lc.metrics.latency_weight == 0.2
 
     def test_loads_nested_toml(self, tmp_path: Path) -> None:
         toml_file = tmp_path / "config.toml"
         toml_file.write_text(
-            "[learning]\nenabled = true\nupdate_interval = 50\n\n"
+            "[learning]\ntraining_enabled = true\n\n"
             '[learning.routing]\npolicy = "learned"\n\n'
-            "[learning.metrics]\nlatency_weight = 0.5\n"
+            "[learning.intelligence.sft]\nlora_rank = 8\n"
         )
         cfg = load_config(toml_file)
-        assert cfg.learning.enabled is True
-        assert cfg.learning.update_interval == 50
+        assert cfg.learning.training_enabled is True
         assert cfg.learning.routing.policy == "learned"
-        assert cfg.learning.metrics.latency_weight == 0.5
+        assert cfg.learning.intelligence.sft.lora_rank == 8
 
 
 class TestGenerateDefaultTomlNew:
@@ -394,7 +386,6 @@ class TestSandboxConfig:
         assert sc.enabled is False
         assert sc.image == "alp-sandbox:latest"
         assert sc.timeout == 300
-        assert sc.workspace == ""
         assert sc.mount_allowlist_path == ""
         assert sc.max_concurrent == 5
         assert sc.runtime == "docker"
@@ -569,6 +560,27 @@ class TestUnknownConfigKeys:
             load_config(toml_file)
         assert "'no_such_section'" in caplog.text
         assert "'engine.no_such_key'" in caplog.text
+
+    @pytest.mark.parametrize(
+        "key",
+        [
+            "ssrf_protection",
+            "merkle_audit",
+            "local_engine_bypass",
+            "local_tool_bypass",
+            "signing_key_path",
+            "vault_key_path",
+        ],
+    )
+    def test_security_has_no_settings_without_effect(
+        self, key: str, tmp_path: Path, caplog
+    ) -> None:
+        """They were accepted without a word and changed nothing."""
+        toml_file = tmp_path / "config.toml"
+        toml_file.write_text(f"[security]\n{key} = false\n")
+        with caplog.at_level(logging.WARNING, logger="alp.core.config"):
+            load_config(toml_file)
+        assert f"'security.{key}'" in caplog.text
 
     def test_raw_read_keys_are_not_reported(self, tmp_path: Path, caplog) -> None:
         toml_file = tmp_path / "config.toml"

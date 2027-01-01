@@ -38,7 +38,7 @@ graph LR
 | `GoogleChatChannel` | `google_chat` | Google Chat | — | Service account |
 | `IRCChannel` | `irc` | IRC | — | Server credentials |
 | `WebChatChannel` | `webchat` | Browser-based chat | — | None |
-| `TeamsChannel` | `teams` | Microsoft Teams | — | Bot credentials |
+| `TeamsChannel` | `teams` | Microsoft Teams | — | App ID + password, and the tenant ID of a single-tenant bot |
 | `MatrixChannel` | `matrix` | Matrix protocol | — | Homeserver + token |
 | `MattermostChannel` | `mattermost` | Mattermost | — | Bot token |
 | `FeishuChannel` | `feishu` | Feishu/Lark | — | App credentials |
@@ -59,6 +59,14 @@ through Google's Gmail MCP server. That server sends mail only after you approve
 message in an MCP client that can ask you, and a channel sends unattended. The channel signs
 in with its own OAuth client file and token file (`credentials_path` and `token_path`, or
 `GMAIL_CREDENTIALS_PATH` and `GMAIL_TOKEN_PATH`), not with the Connectors sign-in.
+
+Some channels have limits of their own:
+
+- **Email and Gmail** answer the text of a message. They convert a message that is only HTML to
+  text, leave attachments out, and do not answer a message without any text.
+- **IRC** sends one message per line and splits lines that are too long for the protocol. It joins
+  a `#channel` before it writes there.
+- **XMPP** signs in for each message and sends nothing over an unencrypted connection.
 
 ---
 
@@ -212,8 +220,11 @@ alp channel list
 ### Send a Message
 
 ```bash
-# Send to a channel by name
-alp channel send telegram "Build completed successfully"
+# Send to a chat of your default channel
+alp channel send 123456789 "Build completed successfully"
+
+# Send through another channel
+alp channel send C012AB3CD "Build completed successfully" --channel-type slack
 ```
 
 ### Show Status
@@ -255,14 +266,16 @@ Send a message to a channel.
 ```bash
 curl -X POST http://localhost:8000/v1/channels/send \
   -H "Content-Type: application/json" \
-  -d '{"channel": "telegram", "content": "Hello!", "conversation_id": "conv-1"}'
+  -d '{"channel": "123456789", "content": "Hello!"}'
 ```
 
 ```json
-{"status": "sent", "channel": "telegram"}
+{"status": "sent", "channel": "123456789"}
 ```
 
-Required fields: `channel`, `content`. `conversation_id` is optional.
+Required fields: `channel`, the destination on the platform such as a chat ID, and `content`.
+When several channels are connected, put the channel's name before the destination:
+`telegram:123456789`. `conversation_id` is optional. A malformed body gets `422`.
 
 ### `GET /v1/channels/status`
 
@@ -419,11 +432,13 @@ Then:
 
 1. Go to **Agents → your agent → Messaging** tab
 2. Click **Set Up** on "iMessage / SMS"
-3. Click **Open SendBlue signup** -- create a free account (no credit card required)
+3. Click **Open SendBlue Sign-Up** -- create a free account (no credit card required)
 4. In the SendBlue dashboard, copy your **API Key ID** and **API Secret Key**
 5. Paste them into the form and click **Verify & Find Number**
 6. If on the free tier (shared line), copy the phone number shown under "Send from" in your SendBlue dashboard and paste it
 7. Click **Activate Phone Number**
+8. Start a tunnel as described below, paste its `https://` address and click **Register Webhook**.
+   ALP asks for an operator session first
 
 ### Tunnel Setup (Required)
 
@@ -438,10 +453,11 @@ brew install ngrok
 ngrok config add-authtoken YOUR_TOKEN
 
 # Start the tunnel (keep this running)
-ngrok http 8222
+ngrok http 8000
 ```
 
-Register the ngrok URL as your SendBlue webhook. You can do this via the API:
+Register the ngrok URL as your SendBlue webhook: in step 8 above, which needs the
+[operator session](../deployment/api-server.md#v1operatorsession-and-v1approvals), or via the API:
 
 ```bash
 curl -X PUT https://api.sendblue.com/api/account/webhooks \
@@ -527,7 +543,7 @@ export SENDBLUE_WEBHOOK_SECRET="a-long-random-string"
 alp channel status --channel-type sendblue
 
 # Send a message
-alp channel send sendblue "+15551234567" "Hello from ALP!"
+alp channel send "+15551234567" "Hello from ALP!" --channel-type sendblue
 ```
 
 ### Server Restart Behavior
@@ -543,7 +559,7 @@ SendBlue bindings are **automatically restored on server restart**. When `alp se
 
 ```bash
 # Start ngrok (get new URL)
-ngrok http 8222
+ngrok http 8000
 
 # Register the new webhook URL
 curl -X PUT https://api.sendblue.com/api/account/webhooks \
@@ -610,7 +626,7 @@ channel.connect()  # spawns the Node.js bridge subprocess
 1. Display name used in conversation context.
 2. Set `True` if the assistant has a dedicated WhatsApp number and should not filter its own messages.
 
-On first connection, the bridge will print a QR code to the terminal. Scan it with the WhatsApp app on your phone to authenticate. Authentication state is saved to `~/.alp/whatsapp_baileys_bridge/auth/` and reused on subsequent connections.
+On first connection, the bridge prints a QR code to the terminal that runs ALP (`alp serve`). Scan it with the WhatsApp app on your phone to authenticate. Authentication state is saved to `~/.alp/whatsapp_baileys_bridge/auth/` and reused on subsequent connections.
 
 ### Receiving Messages
 
@@ -675,6 +691,9 @@ The Node.js bridge communicates with Python via JSON lines on stdio. Python inte
 | `qr`              | Logs "QR code received -- scan to authenticate"             |
 | `message`         | Dispatches to all registered `on_message` handlers          |
 | `error`           | Logs the error and sets status to `ChannelStatus.ERROR`     |
+
+When the bridge process ends by itself, the status becomes `ChannelStatus.ERROR`, and the next
+`connect()` starts a new bridge.
 
 ### Event Bus Integration
 

@@ -313,20 +313,32 @@ class TwitterChannel(BaseChannel):
             try:
                 params: dict[str, str] = {
                     "tweet.fields": "author_id,conversation_id,created_at",
+                    "max_results": "100",
                 }
                 if self._since_id and int(self._since_id) > 0:
                     params["since_id"] = self._since_id
 
-                resp = httpx.get(
-                    url,
-                    headers=headers,
-                    params=params,
-                    timeout=10.0,
-                )
-                if resp.status_code < 300:
+                tweets: list[dict[str, Any]] = []
+                while True:
+                    resp = httpx.get(
+                        url,
+                        headers=headers,
+                        params=params,
+                        timeout=10.0,
+                    )
+                    if resp.status_code >= 300:
+                        break
                     data = resp.json()
-                    # The API lists the newest first.
-                    tweets = sorted(data.get("data", []), key=lambda t: int(t["id"]))
+                    tweets += data.get("data", [])
+                    next_page = data.get("meta", {}).get("next_token")
+                    # The first start only needs the newest mention.
+                    if not next_page or self._since_id is None:
+                        break
+                    params["pagination_token"] = next_page
+                # Only with every page: the newest mentions come first, and
+                # handling them moves the position past the older ones.
+                if resp.status_code < 300:
+                    tweets.sort(key=lambda t: int(t["id"]))
                     if self._since_id is None:
                         # The first start: what was said before is not for ALP.
                         # "0" when there was nothing, so the next one counts.

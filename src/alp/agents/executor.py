@@ -16,13 +16,14 @@ from alp.agents.errors import (
     EscalateError,
     FatalError,
     InterruptedTickError,
+    RunNotRepeatedError,
     classify_error,
     retry_delay,
 )
-from alp.agents.grants import StoreConflict
+from alp.agents.grants import AgentStoreError, StoreConflict
 from alp.agents.tasks import AgentTask, TaskResult
 from alp.agents.tool_resolver import ResolvedAgentTools, resolve_agent_tools
-from alp.core.events import EventBus, EventType
+from alp.core.events import EventBus, EventType, published_in
 from alp.core.run_context import (
     ACTOR_SCHEDULER,
     Actor,
@@ -30,6 +31,7 @@ from alp.core.run_context import (
     current_run,
     use_run,
 )
+from alp.security.effects import Effect
 
 if TYPE_CHECKING:
     from alp.agents.manager import AgentManager
@@ -54,6 +56,13 @@ _ACTIVITY_EVENTS = (
 # actually invokes web_search / memory_retrieve. Explicit ``config["model"]``
 # on an agent still wins.
 _AGENT_TICK_DEFAULT_MODEL = "gemma4:31b"
+
+
+def _not_repeated(error: Exception, calls: int) -> RunNotRepeatedError:
+    return RunNotRepeatedError(
+        f"{error} (The run stopped after {calls} tool call{'s' * (calls != 1)} and "
+        "was not repeated, because a tool may already have changed or sent something.)"
+    )
 
 
 def _should_retry_empty_result(result: AgentResult) -> bool:
@@ -159,78 +168,7 @@ class AgentExecutor:
         except Exception:
             pass  # Non-critical
 
-    def run_ephemeral(
-        self,
-        agent_type: str,
-        system_prompt: str,
-        input_text: str,
-        tools: list[str] | None = None,
-    ) -> Any:
-        """Run a one-shot agent turn with no lifecycle tracking."""
-        from alp.core.registry import AgentRegistry
-
-        agent_cls = AgentRegistry.get(agent_type)
-        engine = (
-            getattr(self._system, "engine", None)
-            if self._system is not None
-            else getattr(self._manager, "_engine", None)
-        )
-        if not tools:
-            agent = agent_cls(
-                engine=engine,
-                system_prompt=system_prompt,
-                bus=self._bus,
-            )
-            return agent.run(input_text)
-
-        # Session-expiry persistence asks a simple agent to use memory/skill
-        # tools. A SimpleAgent cannot call them, so resolve the requested tools
-        # and use the standard secured function-calling agent for this
-        # ephemeral turn instead of silently ignoring ``tools``.
-        import alp.tools  # noqa: F401
-        from alp.agents.orchestrator import OrchestratorAgent
-        from alp.core.registry import ToolRegistry
-        from alp.tools._stubs import BaseTool
-
-        instances = []
-        from alp.tools._stubs import is_control_tool
-
-        for name in tools:
-            if not ToolRegistry.contains(name):
-                continue
-            registered = ToolRegistry.get(name)
-            if is_control_tool(registered):
-                continue
-            if isinstance(registered, BaseTool):
-                instances.append(registered)
-            elif isinstance(registered, type) and issubclass(registered, BaseTool):
-                from alp.tools._paths import file_tool_kwargs
-
-                instances.append(
-                    registered(
-                        **file_tool_kwargs(name, getattr(self._system, "config", None))
-                    )
-                )
-
-        execution_cls = (
-            agent_cls
-            if getattr(agent_cls, "accepts_tools", False)
-            else OrchestratorAgent
-        )
-        system = self._system
-        agent = execution_cls(
-            engine=engine,
-            model=getattr(system, "model", "") or _AGENT_TICK_DEFAULT_MODEL,
-            system_prompt=system_prompt,
-            tools=instances,
-            bus=self._bus,
-            capability_policy=getattr(system, "capability_policy", None),
-            rate_limiter=getattr(system, "rate_limiter", None),
-            agent_id=f"ephemeral:{agent_type}",
-        )
-        return agent.run(input_text)
-
-    def execute_tick(self, agent_id: str, *, lock_already_held: bool = False) -> None:
+    def execute_tick(self, agent_id: str, *, tick_token: str | None = None) -> None:
         """Run one tick for the given agent.
 
         1. Acquire concurrency guard (start_tick)
@@ -238,25 +176,23 @@ class AgentExecutor:
         3. Update stats
         4. Release guard (end_tick)
 
-        ``lock_already_held`` is set by callers that took the start_tick()
-        lock themselves before spawning the worker (e.g. the HTTP /run route
+        ``tick_token`` comes from callers that took the start_tick() lock
+        themselves before spawning the worker (e.g. the HTTP /run route
         guards against concurrent POSTs by acquiring before threading).
-        Without this flag, the executor would re-acquire and trip its own
-        guard — bailing out with no end_tick(), leaving the agent stuck in
+        Without it, the executor would re-acquire and trip its own guard —
+        bailing out with no end_tick(), leaving the agent stuck in
         ``status='running'`` forever.
         """
-        if lock_already_held:
-            self._set_activity(agent_id, "Preparing tick...")
-        else:
+        if tick_token is None:
             try:
-                self._manager.start_tick(agent_id)
-                self._set_activity(agent_id, "Preparing tick...")
+                tick_token = self._manager.start_tick(agent_id)
             except ValueError:
                 logger.warning("Agent %s already running, skipping tick", agent_id)
                 return
-            except StoreConflict:
-                logger.warning("Agent %s is archived, skipping tick", agent_id)
+            except AgentStoreError as exc:
+                logger.warning("Agent %s: skipping tick: %s", agent_id, exc)
                 return
+        self._set_activity(agent_id, "Preparing tick...")
 
         agent = self._manager.get_agent(agent_id)
         if agent is None:
@@ -309,14 +245,19 @@ class AgentExecutor:
         error_info = None
         run = self._tick_run(agent_id)
 
+        # One set of messages for every attempt. A message that arrives while
+        # the tick runs waits for the next one.
+        pending: list[dict[str, Any]] = []
         try:
-            # One set of messages for every attempt. A message that arrives
-            # while the tick runs waits for the next one.
             pending = self._manager.get_pending_messages(agent_id)
             with use_run(run), self._activity_of(agent_id, run):
                 result = self._run_with_retries(agent, pending)
-            for message in pending:
-                self._manager.mark_message_delivered(message["id"])
+            self._mark_delivered(pending)
+        except RunNotRepeatedError as e:
+            # The agent acted on these messages. Left pending, they would make
+            # the next tick do it all again.
+            self._mark_delivered(pending)
+            error_info = e
         except AgentTickError as e:
             error_info = e
         except BaseException as e:
@@ -329,7 +270,9 @@ class AgentExecutor:
                 self._bus.unsubscribe(EventType.TOOL_CALL_END, _on_tool_end)
 
             tick_duration = time.time() - tick_start
-            self._finalize_tick(agent_id, result, error_info, tick_duration)
+            self._finalize_tick(
+                agent_id, result, error_info, tick_duration, tick_token=tick_token
+            )
 
             if self._trace_store:
                 self._save_trace(
@@ -342,6 +285,10 @@ class AgentExecutor:
                     trace_steps,
                 )
 
+    def _mark_delivered(self, messages: Sequence[dict[str, Any]]) -> None:
+        for message in messages:
+            self._manager.mark_message_delivered(message["id"])
+
     @contextmanager
     def _activity_of(self, agent_id: str, run: RunContext) -> Iterator[None]:
         """Stamp ``last_activity_at`` while *run* works (see stall detection).
@@ -351,10 +298,7 @@ class AgentExecutor:
         """
 
         def _on_activity(event: Any) -> None:
-            source = current_run()
-            while source is not None and source is not run:
-                source = source.parent
-            if source is run or event.data.get("agent") == agent_id:
+            if published_in(run) or event.data.get("agent") == agent_id:
                 self._manager.update_agent(agent_id, last_activity_at=time.time())
 
         for event_type in _ACTIVITY_EVENTS:
@@ -441,7 +385,7 @@ class AgentExecutor:
         if early is not None:
             return early
         try:
-            self._manager.start_tick(agent_id)
+            tick_token = self._manager.start_tick(agent_id)
         except ValueError:
             return TaskResult(TASK_BUSY, reason="The agent is busy with other work.")
         except StoreConflict:
@@ -458,7 +402,7 @@ class AgentExecutor:
             error = exc
             logger.warning("Agent %s: delegated task failed: %s", agent_id, exc)
         finally:
-            self._manager.end_tick(agent_id)
+            self._manager.end_tick(agent_id, tick_token)
             tokens = self._account_task(agent_id, result)
 
         outcome = TaskResult(
@@ -604,44 +548,48 @@ class AgentExecutor:
     ) -> AgentResult:
         """Invoke the agent, retrying on RetryableError up to _MAX_RETRIES.
 
-        Every attempt gets the same *pending* messages.
+        Every attempt gets the same *pending* messages. A retry starts the run
+        from the beginning, so there is none after a tool call that may have
+        changed or sent something, nor for a cancelled run.
         """
-        last_error: AgentTickError | None = None
+        run = current_run() or RunContext(agent_id=agent["id"])
+        effects: list[str] = []
 
-        for attempt in range(_MAX_RETRIES):
-            try:
-                return self._invoke_agent(agent, pending=pending)
-            except AgentTickError as e:
-                if not e.retryable or attempt == _MAX_RETRIES - 1:
-                    raise
-                last_error = e
-                delay = retry_delay(attempt)
-                logger.info(
-                    "Agent %s tick retry %d/%d in %ds: %s",
-                    agent["id"],
-                    attempt + 1,
-                    _MAX_RETRIES,
-                    delay,
-                    e,
-                )
-                time.sleep(delay)
-            except Exception as e:
-                classified = classify_error(e)
-                if not classified.retryable or attempt == _MAX_RETRIES - 1:
-                    raise classified from e
-                delay = retry_delay(attempt)
-                logger.info(
-                    "Agent %s tick retry %d/%d in %ds: %s",
-                    agent["id"],
-                    attempt + 1,
-                    _MAX_RETRIES,
-                    delay,
-                    e,
-                )
-                time.sleep(delay)
+        def _on_run_event(name: str, data: dict[str, Any]) -> None:
+            # The start counts: a call that timed out may have had its effect.
+            if name == "tool_call_start":
+                effects.append(data["effect"])
 
-        # Should not reach here, but just in case
-        raise last_error or FatalError("max retries exhausted")
+        run.add_sink(_on_run_event)
+        try:
+            for attempt in range(_MAX_RETRIES):
+                effects.clear()
+                try:
+                    with use_run(run):
+                        return self._invoke_agent(agent, pending=pending)
+                except Exception as e:
+                    error = classify_error(e)
+                    if error.retryable and any(x != Effect.READ for x in effects):
+                        error = _not_repeated(error, len(effects))
+                    if error.retryable and attempt < _MAX_RETRIES - 1:
+                        delay = retry_delay(attempt)
+                        logger.info(
+                            "Agent %s tick retry %d/%d in %ds: %s",
+                            agent["id"],
+                            attempt + 1,
+                            _MAX_RETRIES,
+                            delay,
+                            e,
+                        )
+                        if not run.wait_cancelled(delay):
+                            continue
+                    if error is e:
+                        raise
+                    raise error from e
+        finally:
+            run.remove_sink(_on_run_event)
+
+        raise AssertionError("unreachable: the last attempt returns or raises")
 
     def _resolve_toolkit(
         self,
@@ -1176,6 +1124,8 @@ class AgentExecutor:
         result: AgentResult | None,
         error: AgentTickError | None,
         duration: float,
+        *,
+        tick_token: str,
     ) -> None:
         """Update agent state after tick completion or failure."""
         self._set_activity(agent_id, "Finalizing...")
@@ -1187,7 +1137,7 @@ class AgentExecutor:
                 duration,
                 len(result.content or "") if result else 0,
             )
-            self._manager.end_tick(agent_id)
+            self._manager.end_tick(agent_id, tick_token)
             self._manager.update_agent(agent_id, total_runs_increment=1)
 
             # Accumulate budget metrics from AgentResult metadata
@@ -1239,7 +1189,7 @@ class AgentExecutor:
                 duration,
                 error,
             )
-            self._manager.end_tick(agent_id)
+            self._manager.end_tick(agent_id, tick_token)
             self._bus.publish(
                 EventType.AGENT_TICK_ERROR,
                 {
@@ -1256,7 +1206,7 @@ class AgentExecutor:
                 duration,
                 error,
             )
-            self._manager.end_tick(agent_id)
+            self._manager.end_tick(agent_id, tick_token)
             self._manager.update_agent(agent_id, status="needs_attention")
             self._bus.publish(
                 EventType.AGENT_TICK_ERROR,
@@ -1275,7 +1225,7 @@ class AgentExecutor:
                 error,
                 exc_info=error,
             )
-            self._manager.end_tick(agent_id)
+            self._manager.end_tick(agent_id, tick_token)
             self._manager.update_agent(agent_id, status="error")
             # Write error detail to summary_memory so frontend can display it
             error_msg = str(error)[:2000]

@@ -126,6 +126,26 @@ class TestChannelSend:
         )
         assert resp.status_code == 400
 
+    @pytest.mark.parametrize(
+        "body", ["{bad", "[]", '"text"', '{"channel": "slack", "content": {"a": 1}}']
+    )
+    def test_send_malformed_body(self, client_with_bridge, mock_bridge, body):
+        resp = client_with_bridge.post(
+            "/v1/channels/send",
+            content=body,
+            headers={"Content-Type": "application/json"},
+        )
+        assert resp.status_code == 422
+        mock_bridge.send.assert_not_called()
+
+    def test_send_without_a_clear_channel(self, client_with_bridge, mock_bridge):
+        mock_bridge.send.side_effect = ValueError("Connected: slack, telegram.")
+        resp = client_with_bridge.post(
+            "/v1/channels/send", json={"channel": "42", "content": "Hello"}
+        )
+        assert resp.status_code == 400
+        assert resp.json()["detail"] == "Connected: slack, telegram."
+
     def test_send_failure(self, client_with_bridge, mock_bridge):
         mock_bridge.send.return_value = False
         resp = client_with_bridge.post(

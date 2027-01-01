@@ -70,7 +70,7 @@
     {
       "lockfile": "frontend/src-tauri/Cargo.lock",
       "package": "zvariant",
-      "version": "5.15.1",
+      "version": "5.15.3",
       "advisories": [
         "RUSTSEC-2026-0370"
       ],

@@ -105,16 +105,16 @@ print(f"Task registered: {task.id}, next run: {task.next_run}")
 
 ## Adding Slack or Channel Output
 
-To send results to a Slack channel (or any other supported channel), pipe the output or extend the scripts:
+To send results to a Slack channel (or any other supported channel), pass the output on or extend the scripts:
 
 ```bash
-# Pipe output to a channel
-uv run python examples/scheduled_ops/daily_digest.py | alp channel send slack
+# Send the output to a channel, by its ID
+alp channel send C012AB3CD "$(uv run python examples/scheduled_ops/daily_digest.py)" --channel-type slack
 
 # Or add channel output inside the script:
-# from alp.channels import ChannelRegistry
-# channel = ChannelRegistry.create("slack", webhook_url="https://hooks.slack.com/...")
-# channel.send(response)
+# from alp.channels.slack import SlackChannel
+# channel = SlackChannel()  # reads SLACK_BOT_TOKEN
+# channel.send("C012AB3CD", response)
 ```
 
 See `alp channel list` for all available channels.

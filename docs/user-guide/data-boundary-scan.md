@@ -44,14 +44,14 @@ The current checks cover:
 
 - cloud-capable model provider, engine, and default model settings
 - local memory context injection combined with cloud-capable inference
-- traces, telemetry, learning, training, and spec-search settings
+- traces, telemetry and training settings
 - automatic memory service (`tools.storage.enabled`)
 - deep research engine and model settings
-- security bypass flags when cloud inference is configured
 - unset `security.profile` (informational)
 - web search, browser, local file, shell, code, knowledge chunk scanning, and MCP tool surfaces
 - local knowledge.db composition with cloud-capable Deep Research targets
-- server binding and A2A configuration/authentication settings
+- server binding
+- cloud models of `alp optimize run`
 - channel enablement, channel credential fields, and channel credential env vars
 - skills, digest sources, and cloud speech/TTS backends such as Cartesia
 - local stores such as `knowledge.db`, `credentials.toml`, `memory.db`, `traces.db`,
@@ -61,21 +61,15 @@ The current checks cover:
 - native weather lookups, where a requested location is sent to OpenWeatherMap
 - a scope note for frontend credential storage when cloud/API-key surfaces exist
 
-Configured database paths (for example `traces.db_path` or `memory.db_path`)
+Configured database paths (for example `traces.db_path` or `tools.storage.db_path`)
 are resolved from config when set, not only the default locations under the
 ALP home directory.
 
-### A2A configuration and the built-in server
+### A2A
 
-A2A findings describe configuration, rather than a probe of mounted network
-routes. The current `alp serve` application does not mount the `A2AServer`
-library's endpoints. Setting `[a2a] enabled = true` therefore does not add A2A
-discovery or task routes to that application.
-
-Applications that integrate `A2AServer` themselves control its transport and
-authentication explicitly. A scan finding about `a2a.enabled` or `a2a.auth_token`
-does not establish that such an integration is running, nor does it certify a
-particular A2A protocol version or transport.
+`alp serve` does not mount the endpoints of the `A2AServer` library, and no setting
+turns them on. An application that integrates `A2AServer` controls its transport and
+authentication itself, and the scan does not see it.
 
 Static Deep Research targeting uses configuration only (no request overrides):
 `deep_research.engine` or `engine.default`, and `deep_research.model` or
@@ -113,7 +107,6 @@ enabled = false
 context_from_memory = false
 
 [intelligence]
-provider = ""
 preferred_engine = ""
 default_model = ""  # local model name only
 
@@ -134,21 +127,13 @@ servers = ""
 enabled = false
 
 [learning]
-enabled = false
-auto_update = false
 training_enabled = false
-
-[learning.spec_search]
-enabled = false
 
 [server]
 host = "127.0.0.1"
 
 [security]
 profile = "personal"
-
-[a2a]
-enabled = false
 ```
 
 Also unset cloud and channel credentials from the process environment when they

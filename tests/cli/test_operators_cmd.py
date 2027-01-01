@@ -46,7 +46,7 @@ def test_logs_of_an_operator_that_never_ran(config) -> None:
 
 
 def test_logs_exit_1_when_the_store_cannot_be_read(config, tmp_path: Path) -> None:
-    config.scheduler.db_path = str(tmp_path / "missing" / "scheduler.db")
+    config.scheduler.db_path = str(tmp_path)  # a folder, not a database
     result = CliRunner().invoke(operators, ["logs", "watch"])
     assert result.exit_code == 1
     assert "Error" in result.output
@@ -73,3 +73,21 @@ def test_an_unknown_operator_or_file_exits_1(tmp_path: Path) -> None:
     result = CliRunner().invoke(operators, ["install", str(tmp_path / "no.toml")])
     assert result.exit_code == 1
     assert "File not found" in result.output
+
+
+def test_every_command_uses_the_configured_manifests_folder(
+    config, tmp_path: Path
+) -> None:
+    # `list` read [operators] manifests_dir; install, info and run did not.
+    config.operators.manifests_dir = str(tmp_path / "ops")
+    manifest = tmp_path / "mine.toml"
+    manifest.write_text('[operator]\nid = "mine"\nname = "Mine"\n')
+
+    result = CliRunner().invoke(operators, ["install", str(manifest)])
+    assert result.exit_code == 0, result.output
+    assert (tmp_path / "ops" / "mine.toml").exists()
+
+    for command in (["list"], ["info", "mine"]):
+        result = CliRunner().invoke(operators, command, env={"COLUMNS": "200"})
+        assert result.exit_code == 0, result.output
+        assert "Mine" in result.output

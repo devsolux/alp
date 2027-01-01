@@ -429,27 +429,6 @@ def create_connectors_router():
             _sync_state[connector_id] = state
             return True
 
-    def _sync_error_message(exc: Exception) -> str:
-        """Map common backend exceptions to a short user-facing message.
-
-        A :class:`ReconnectRequiredError` or :class:`SetupRequiredError` is
-        already written for the user and is shown unchanged.
-        """
-        from alp.connectors.oauth import ReconnectRequiredError, SetupRequiredError
-
-        raw = str(exc)
-        if isinstance(exc, (ReconnectRequiredError, SetupRequiredError)):
-            return raw
-        if "401" in raw or "Unauthorized" in raw:
-            return "Authentication failed — credentials may have expired."
-        if "429" in raw or "Too Many Requests" in raw or "rate limited" in raw.lower():
-            return "Rate limited — wait a minute and try again."
-        if "403" in raw or "Forbidden" in raw:
-            return "Permission denied — check API scopes."
-        if "timeout" in raw.lower():
-            return "Connection timed out."
-        return raw
-
     @_serialized_sync
     def _start_sync(connector_id: str, instance: Any) -> str:
         """Spawn a background sync; returns ``"started"`` or ``"already_syncing"``.
@@ -526,7 +505,9 @@ def create_connectors_router():
                         },
                     )
                     return
-                error_msg = _sync_error_message(exc)
+                from alp.connectors.sync_engine import sync_error_message
+
+                error_msg = sync_error_message(exc)
                 logger.error("Sync failed for %s: %s", connector_id, error_msg)
                 _publish_sync_state(
                     connector_id,

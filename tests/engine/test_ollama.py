@@ -506,3 +506,62 @@ class TestOllamaStreamHttpErrorMapping:
         # First request had tools (400), second retried without them (200).
         assert calls == [True, False]
         assert any(c.content == "recovered" for c in chunks)
+
+
+class TestOllamaStreamEnds:
+    """What the lines of a streamed answer say, after the HTTP 200."""
+
+    HALF = json.dumps({"message": {"content": "Half"}, "done": False})
+
+    @staticmethod
+    async def _collect(lines: list[str], method: str) -> list:
+        engine = OllamaEngine(host="http://localhost:11434")
+        engine._async_transport = _ndjson_transport(lines)
+        got: list = []
+        try:
+            async for item in getattr(engine, method)(
+                [Message(role=Role.USER, content="Hi")], model="qwen3.5:9b"
+            ):
+                got.append(item)
+        except EngineConnectionError as exc:
+            got.append(str(exc))
+        return got
+
+    @pytest.mark.asyncio
+    async def test_calls_in_separate_lines_stay_apart(self) -> None:
+        """Ollama sends each call as soon as it is complete."""
+
+        def line(*names: str) -> str:
+            calls = [{"function": {"name": n, "arguments": {"of": n}}} for n in names]
+            return json.dumps({"message": {"tool_calls": calls}, "done": False})
+
+        chunks = await self._collect(
+            [line("read"), line("write", "send"), json.dumps({"done": True})],
+            "stream_full",
+        )
+
+        calls = [call for chunk in chunks for call in chunk.tool_calls or []]
+        assert [(c["index"], c["id"], c["function"]["name"]) for c in calls] == [
+            (0, "call_0", "read"),
+            (1, "call_1", "write"),
+            (2, "call_2", "send"),
+        ]
+        assert chunks[-1].finish_reason == "tool_calls"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("method", ["stream", "stream_full"])
+    @pytest.mark.parametrize(
+        ("last_line", "error"),
+        [
+            (json.dumps({"error": "model runner crashed"}), "model runner crashed"),
+            (HALF, "stopped before its end"),
+        ],
+    )
+    async def test_a_cut_off_answer_is_an_error(
+        self, method: str, last_line: str, error: str
+    ) -> None:
+        *chunks, message = await self._collect([self.HALF, last_line], method)
+
+        assert isinstance(message, str) and error in message
+        assert chunks[0] == "Half" or chunks[0].content == "Half"
+        assert not any(getattr(chunk, "finish_reason", None) for chunk in chunks)

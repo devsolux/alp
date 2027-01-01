@@ -43,9 +43,9 @@ the source of truth.
   - It is a generator that yields as it goes, and every HTTP call has a timeout (the code
     uses `timeout=30.0`).
   - It raises on auth and HTTP errors and keeps the status code in the message, so
-    `_sync_error_message` can map 401, 403, 429 and timeouts. It never swallows an error
-    into an empty sync, and never indexes a placeholder in place of content it failed to
-    fetch (a later sync would replace indexed text with it).
+    `sync_engine.sync_error_message` can map 401, 403, 429 and timeouts. It never swallows
+    an error into an empty sync, and never indexes a placeholder in place of content it
+    failed to fetch (a later sync would replace indexed text with it).
   - A credential that no longer works and cannot be refreshed raises
     `oauth.ReconnectRequiredError(display_name, problem)`; the router shows its message
     unchanged. OAuth connectors call the API through `oauth.call_with_token_refresh`, which
@@ -61,6 +61,13 @@ the source of truth.
     `BaseConnector.reset_sync_cursor()` before each run, so a cursor an earlier run left on
     the instance (the router keeps instances across a disconnect) is never checkpointed. A
     connector that reports it from another attribute overrides that method.
+  - **Late items.** Compare `since` with the time an item *arrived* (Gmail's `internalDate`,
+    IMAP's `INTERNALDATE`), never with a date of its own: one sent, edited or copied with an
+    older date would be skipped for good. A source without an arrival time that is listed in
+    full each run reports what it has read as its cursor (`_read_items.py`: item to version),
+    reads everything else, and filters by `since` only without a cursor (the digest). It sets
+    `cursor_expires = False`, so SyncEngine keeps the cursor after a failed run.
+  - A document that sums up a period (a day's steps) is always built from the whole period.
 - **`Document` provenance**
   - `doc_id` is stable across syncs, preferably `f"{source}:{native_id}"`. Changing its
     format re-keys every row.

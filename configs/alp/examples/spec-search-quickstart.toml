@@ -7,7 +7,8 @@
 #      Same schema as the other examples in this directory; parsed by
 #      ``alp.core.config.load_config``.
 #   2. ``[learning.spec_search]`` and its sub-tables — the search hyperparameters
-#      consumed by ``SpecSearchOrchestrator.from_config`` and ``SpecSearchLoop``.
+#      that the quickstart passes to ``SpecSearchOrchestrator.from_config``,
+#      ``SpecSearchLoop`` and ``score_batch``.
 #
 # Defaults below match the paper (Saad-Falcon et al., 2026):
 #   - max_regression = 0.01    (epsilon in GateOK)
@@ -45,7 +46,6 @@ enabled = [
 # ---------------------------------------------------------------------------
 
 [learning.spec_search]
-enabled = true
 teacher_model = "claude-opus-4-6"      # frontier proposer
 teacher_engine = "cloud"               # CloudEngine registry key (uses LiteLLM)
 autonomy_mode  = "tiered"              # auto | tiered | manual

@@ -240,6 +240,11 @@ def chat(
 
     sampling = configured_sampling(config.intelligence)
 
+    from alp.agents._stubs import AgentContext
+
+    # Messages that open the context of every agent turn.
+    opening = AgentContext()
+
     # Resolve agent (optional)
     agent = None
     mcp_clients: list = []
@@ -249,6 +254,8 @@ def chat(
     if agent_key and agent_key != "none":
         try:
             import alp.agents  # noqa: F401 — trigger registration
+            from alp.agents.construction import names_parameter, place_system_prompt
+            from alp.agents.prompt_loader import configured_system_prompt
             from alp.core.registry import AgentRegistry
 
             if AgentRegistry.contains(agent_key):
@@ -301,19 +308,20 @@ def chat(
                     )
                 )
 
-                import inspect as _inspect
-
-                if (
-                    "prompt_builder"
-                    in _inspect.signature(agent_cls.__init__).parameters
-                ):
+                # Replaces the default template, as in `alp ask`.
+                custom_prompt = system_prompt or configured_system_prompt(config)
+                if names_parameter(agent_cls, "prompt_builder"):
                     from alp.prompt.builder import SystemPromptBuilder
 
                     kwargs["prompt_builder"] = SystemPromptBuilder(
-                        agent_template=config.agent.default_system_prompt or "",
+                        agent_template=(
+                            custom_prompt or config.agent.default_system_prompt or ""
+                        ),
                         memory_files_config=effective_mf,
                         system_prompt_config=config.system_prompt,
                     )
+                if custom_prompt:
+                    place_system_prompt(agent_cls, custom_prompt, kwargs, opening)
 
                 agent = agent_cls(engine, model, **kwargs)
                 agent._sampler_params = sampling
@@ -523,9 +531,9 @@ def chat(
         # Generate response even when optional memory context is unavailable.
         try:
             if agent is not None:
-                from alp.agents._stubs import AgentContext
-
                 agent_context = AgentContext()
+                for msg in opening.conversation.messages:
+                    agent_context.conversation.add(msg)
                 if agent_context_message is not None:
                     agent_context.conversation.add(agent_context_message)
                 for msg in history[:-1]:

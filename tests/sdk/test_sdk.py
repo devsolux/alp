@@ -304,6 +304,19 @@ class TestMemoryHandle:
         assert "doc_ids" in result
         handle.close()
 
+    def test_index_takes_chunk_sizes_from_the_settings(self, tmp_path):
+        page = tmp_path / "page.txt"
+        page.write_text(" ".join(f"word{i}" for i in range(200)))
+        cfg = ALPConfig()
+        cfg.tools.storage.chunk_size = 100
+        cfg.tools.storage.chunk_overlap = 0
+        handle = MemoryHandle(cfg)
+        handle._backend = MagicMock()
+
+        assert handle.index(str(page))["chunks"] == 2
+        assert handle.index(str(page), chunk_size=200)["chunks"] == 1
+        handle.close()
+
     def test_indexing_again_replaces_the_file(self, tmp_path):
         from alp.tools.storage.sqlite import SQLiteMemory
 

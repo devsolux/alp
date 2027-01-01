@@ -12,6 +12,8 @@ import logging
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from alp.security.file_policy import comparable_name
+
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
@@ -103,19 +105,20 @@ def load_mount_allowlist(path: str) -> MountAllowlist:
 
 
 def _is_blocked(mount_path: str, patterns: list[str]) -> bool:
-    """Check whether any component of *mount_path* matches a block pattern."""
-    resolved = Path(mount_path).resolve()
-    parts = resolved.parts
-    name = resolved.name
+    """Check whether *mount_path* contains a block pattern.
 
+    A pattern is one or more path components, each with ``fnmatch`` wildcards:
+    ``.ssh`` matches any component, ``.kube/config`` two that follow each
+    other. Names are compared as macOS and Windows compare them.
+    """
+    parts = [comparable_name(part) for part in Path(mount_path).resolve().parts]
     for pattern in patterns:
-        # Match against final component (filename)
-        if fnmatch.fnmatch(name, pattern):
+        wanted = [comparable_name(part) for part in pattern.split("/") if part]
+        if wanted and any(
+            all(map(fnmatch.fnmatchcase, parts[start:], wanted))
+            for start in range(len(parts) - len(wanted) + 1)
+        ):
             return True
-        # Match against any path component
-        for part in parts:
-            if fnmatch.fnmatch(part, pattern):
-                return True
     return False
 
 

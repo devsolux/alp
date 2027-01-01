@@ -52,13 +52,6 @@ class TestSecurityConfigDefaults:
         cfg = SecurityConfig()
         assert cfg.rate_limit_enabled is True
 
-    def test_bypass_defaults_conservative(self) -> None:
-        from alp.core.config import SecurityConfig
-
-        cfg = SecurityConfig()
-        assert cfg.local_engine_bypass is False
-        assert cfg.local_tool_bypass is False
-
     def test_profile_default_empty(self) -> None:
         from alp.core.config import SecurityConfig
 

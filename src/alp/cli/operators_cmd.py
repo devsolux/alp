@@ -27,15 +27,9 @@ def list_operators() -> None:
     """List all discovered operators and their status."""
     console = Console(stderr=True)
     try:
-        from alp.core.config import DEFAULT_CONFIG_DIR, load_config
         from alp.operators.loader import load_operator
 
-        config = load_config()
-        manifests_dir = (
-            Path(config.operators.manifests_dir).expanduser()
-            if hasattr(config, "operators")
-            else (DEFAULT_CONFIG_DIR / "operators")
-        )
+        manifests_dir = _manifests_dir()
 
         # Also check project-local operators/ directory
         project_dirs = [manifests_dir]
@@ -182,17 +176,9 @@ def logs(operator_id: str, lines: int) -> None:
     """Show execution logs for an operator."""
     console = Console(stderr=True)
     try:
-        from alp.core.config import load_config
-        from alp.scheduler.store import SchedulerStore
+        from alp.scheduler.store import open_configured_store
 
-        config = load_config()
-        db_path = config.scheduler.db_path
-        if not db_path:
-            from alp.core.config import DEFAULT_CONFIG_DIR
-
-            db_path = str(DEFAULT_CONFIG_DIR / "scheduler.db")
-
-        with closing(SchedulerStore(db_path=db_path)) as store:
+        with closing(open_configured_store()) as store:
             runs = store.get_run_logs(f"operator:{operator_id}", limit=lines)
 
         if not runs:
@@ -226,13 +212,11 @@ def install(path: str) -> None:
     """Install an operator TOML manifest to the manifests directory."""
     console = Console(stderr=True)
     try:
-        from alp.core.config import DEFAULT_CONFIG_DIR
-
         src = Path(path)
         if not src.exists():
             raise click.ClickException(f"File not found: {path}")
 
-        dest_dir = DEFAULT_CONFIG_DIR / "operators"
+        dest_dir = _manifests_dir()
         dest_dir.mkdir(parents=True, exist_ok=True)
         dest = dest_dir / src.name
         shutil.copy2(src, dest)
@@ -244,12 +228,18 @@ def install(path: str) -> None:
 # -- Helpers -----------------------------------------------------------------
 
 
+def _manifests_dir() -> Path:
+    """The folder ``[operators] manifests_dir`` names."""
+    from alp.core.config import load_config
+
+    return Path(load_config().operators.manifests_dir)
+
+
 def _find_manifest(operator_id: str):
     """Find an operator manifest by ID across known directories."""
-    from alp.core.config import DEFAULT_CONFIG_DIR
     from alp.operators.loader import load_operator
 
-    dirs = [DEFAULT_CONFIG_DIR / "operators", _builtin_operators_dir()]
+    dirs = [_manifests_dir(), _builtin_operators_dir()]
     for d in dirs:
         if not d.is_dir():
             continue
@@ -274,9 +264,7 @@ def _build_system_with_operators():
     system.operator_manager = manager
 
     # Discover from known directories
-    from alp.core.config import DEFAULT_CONFIG_DIR
-
-    for d in [DEFAULT_CONFIG_DIR / "operators", _builtin_operators_dir()]:
+    for d in [_manifests_dir(), _builtin_operators_dir()]:
         if d.is_dir():
             manager.discover(d)
 

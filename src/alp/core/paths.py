@@ -101,6 +101,13 @@ def get_config_path() -> Path:
     return get_config_dir() / "config.toml"
 
 
+def get_active_config_path() -> Path:
+    """Resolve the config file ALP loads: ``$ALP_CONFIG``, else ``config.toml``."""
+    if custom_path := os.environ.get("ALP_CONFIG"):
+        return Path(custom_path).expanduser().resolve()
+    return get_config_path()
+
+
 def get_data_dir() -> Path:
     """Resolve the directory for persistent data (databases, blobs, …).
 

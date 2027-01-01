@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import builtins
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -190,6 +192,20 @@ class TestMessengerChannel:
             ch = MessengerChannel()
             assert ch._access_token == "env-tok"
 
+    @pytest.mark.parametrize(
+        "answer,sent",
+        [
+            ({"recipient_id": "42", "message_id": "m1"}, True),
+            ({"error": {"message": "Invalid OAuth access token.", "code": 190}}, False),
+        ],
+    )
+    def test_an_error_answer_is_a_failure(self, answer, sent):
+        """Regression: pymessenger returns an error instead of raising it."""
+        sdk = MagicMock()
+        sdk.Bot.return_value.send_text_message.return_value = answer
+        with patch.dict("sys.modules", {"pymessenger": sdk}):
+            assert MessengerChannel(access_token="tok").send("42", "hi") is sent
+
 
 class TestRedditChannel:
     def test_env_fallback(self):
@@ -239,6 +255,91 @@ class TestXMPPChannel:
             assert ch._password == "pass"
             assert ch._server == "xmpp.example.com"
             assert ch._port == 5223
+
+    @pytest.fixture
+    def server(self):
+        """A stand-in for slixmpp. ``log`` is what the client did, in order."""
+        state = SimpleNamespace(log=[], encrypted=True, answer="session_start")
+
+        class ClientXMPP:
+            def __init__(self, jid, _password):
+                self.handlers = {}
+                self.boundjid = SimpleNamespace(user=jid.split("@")[0])
+                self.transport = SimpleNamespace(
+                    get_extra_info=lambda _name: object() if state.encrypted else None
+                )
+
+            def register_plugin(self, name):
+                pass
+
+            def add_event_handler(self, event, handler):
+                self.handlers[event] = handler
+
+            async def connect(self, *address):
+                state.log.append(("connect", *address))
+                if state.answer == "connection_failed":
+                    self.handlers["connection_failed"](OSError("refused"))
+                    return "the next attempt"
+                asyncio.get_running_loop().call_soon(self.handlers[state.answer], None)
+
+            def __getitem__(self, _plugin):
+                return self
+
+            async def join_muc_wait(self, room, nick, **_kwargs):
+                state.log.append(("join", room, nick))
+
+            def send_message(self, *, mto, mbody, mtype):
+                state.log.append(("send", mto, mbody, mtype))
+
+            async def ping(self, **_kwargs):
+                state.log.append(("ping",))
+
+            async def disconnect(self):
+                state.log.append(("disconnect",))
+
+        sdk = SimpleNamespace(ClientXMPP=ClientXMPP, JID=str)
+        with patch.dict("sys.modules", {"slixmpp": sdk}):
+            yield state
+
+    @staticmethod
+    def _send(to="friend@example.com", **kwargs) -> bool:
+        ch = XMPPChannel("bot@example.com", password="pw", server="127.0.0.1")
+        return ch.send(to, "hi", **kwargs)
+
+    def test_it_signs_in_before_it_sends(self, server):
+        """Regression: it never connected, and still reported success."""
+        assert self._send() is True
+        assert server.log == [
+            ("connect", "127.0.0.1", 5222),
+            ("send", "friend@example.com", "hi", "chat"),
+            ("ping",),
+            ("disconnect",),
+        ]
+
+    def test_it_joins_a_room_first(self, server):
+        room = "ops@rooms.example.com"
+        assert self._send(room, metadata={"type": "groupchat"}) is True
+        assert server.log[1:3] == [
+            ("join", room, "bot"),
+            ("send", room, "hi", "groupchat"),
+        ]
+
+    def test_it_sends_from_a_running_event_loop(self, server):
+        async def main() -> bool:
+            return self._send()
+
+        assert asyncio.run(main()) is True
+
+    @pytest.mark.parametrize("answer", ["connection_failed", "failed_all_auth"])
+    def test_no_session_is_a_failure(self, server, answer):
+        server.answer = answer
+        assert self._send() is False
+        assert [step[0] for step in server.log] == ["connect", "disconnect"]
+
+    def test_nothing_is_sent_without_encryption(self, server):
+        server.encrypted = False
+        assert self._send() is False
+        assert "send" not in [step[0] for step in server.log]
 
 
 class TestRocketChatChannel:

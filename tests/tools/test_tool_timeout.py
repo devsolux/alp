@@ -11,7 +11,13 @@ from pathlib import Path
 
 from alp.core.events import EventBus, EventType
 from alp.core.types import ToolCall, ToolResult
-from alp.tools._stubs import _MAX_TOOL_WORKERS, BaseTool, ToolExecutor, ToolSpec
+from alp.tools._stubs import (
+    _MAX_PENDING_TOOL_CALLS,
+    _MAX_TOOL_WORKERS,
+    BaseTool,
+    ToolExecutor,
+    ToolSpec,
+)
 
 
 class SlowTool(BaseTool):
@@ -135,15 +141,22 @@ class TestToolTimeout:
 
     def test_repeated_timeouts_use_bounded_workers(self):
         """Timed-out calls must not create one live thread per invocation."""
+        started: list[str] = []
+        release = threading.Event()
 
-        class BrieflyStuckTool(SlowTool):
+        class StuckTool(BaseTool):
+            tool_id = "stuck_tool"
+
             @property
             def spec(self) -> ToolSpec:
                 return ToolSpec(
-                    name="slow_tool",
-                    description="test",
-                    timeout_seconds=0.01,
+                    name="stuck_tool", description="test", timeout_seconds=0.01
                 )
+
+            def execute(self, **params) -> ToolResult:
+                started.append(threading.current_thread().name)
+                release.wait(120)
+                return ToolResult(tool_name="stuck_tool", content="Done", success=True)
 
         def live_tool_workers() -> set[threading.Thread]:
             return {
@@ -154,19 +167,39 @@ class TestToolTimeout:
 
         # Workers left by earlier tests may still be alive, so count only new ones.
         workers_before = live_tool_workers()
-        executor = ToolExecutor([BrieflyStuckTool(delay=0.3)])
-        results = [
-            executor.execute(ToolCall(id=str(i), name="slow_tool", arguments="{}"))
-            for i in range(24)
-        ]
+        executor = ToolExecutor([StuckTool()])
+        results = []
 
-        workers = live_tool_workers() - workers_before
-        assert len(workers) <= _MAX_TOOL_WORKERS
-        # The pool is shared, so its total size is bounded even when leftover
-        # workers are already alive and the new-worker count above is zero.
-        assert len(live_tool_workers()) <= _MAX_TOOL_WORKERS
-        assert all(not result.success for result in results)
-        assert any("capacity is exhausted" in result.content for result in results)
+        def call() -> None:
+            results.append(
+                executor.execute(
+                    ToolCall(id=str(len(results)), name="stuck_tool", arguments="{}")
+                )
+            )
+
+        try:
+            # On a busy computer a call can time out before a worker takes it,
+            # and a tool of an earlier test can still hold a worker. So call
+            # until every worker is stuck, not a fixed number of times.
+            deadline = time.monotonic() + 60
+            while len(started) < _MAX_TOOL_WORKERS:
+                assert time.monotonic() < deadline, f"only {len(started)} are stuck"
+                call()
+                time.sleep(0.005)
+            # Nothing leaves the queue now, so these must fill it.
+            for _ in range(_MAX_PENDING_TOOL_CALLS + 1):
+                call()
+
+            assert len(results) > _MAX_TOOL_WORKERS + _MAX_PENDING_TOOL_CALLS
+            assert len(live_tool_workers() - workers_before) <= _MAX_TOOL_WORKERS
+            # The pool is shared, so its total size is bounded even when leftover
+            # workers are already alive and the new-worker count above is zero.
+            assert len(live_tool_workers()) <= _MAX_TOOL_WORKERS
+            assert len(started) == len(set(started)) == _MAX_TOOL_WORKERS
+            assert all(not result.success for result in results)
+            assert "capacity is exhausted" in results[-1].content
+        finally:
+            release.set()
 
     def test_timed_out_tool_does_not_delay_process_exit(self):
         """A permanently blocked tool runs only on daemon workers."""

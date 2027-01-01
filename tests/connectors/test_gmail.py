@@ -36,9 +36,12 @@ def _message(
     cc: list[str] | None = None,
     subject: str = "Q3 Planning",
     date: str = "2026-11-02T10:00:00Z",
+    arrived: str | None = None,
     labels: list[str] | None = None,
     body: str | None = "Hello world",
 ) -> dict:
+    # Gmail's arrival time in epoch milliseconds: when it was sent by default.
+    internal_date = int(datetime.fromisoformat(arrived or date).timestamp() * 1000)
     message = {
         "id": msg_id,
         "threadId": thread_id,
@@ -47,7 +50,7 @@ def _message(
         "ccRecipients": cc or [],
         "subject": subject,
         "date": date,
-        "internalDate": "1793613600000",
+        "internalDate": str(internal_date),
         "labelIds": labels if labels is not None else ["INBOX"],
         "snippet": "Hello",
         "historyId": "991",
@@ -307,6 +310,38 @@ def test_sync_since_asks_from_the_day_before_and_drops_older_messages(
     assert fake.args_of("search_threads")[0]["query"] == "after:2026/11/01"
 
 
+def test_mail_delivered_after_the_last_sync_is_indexed(
+    creds: str, use_fake, index
+) -> None:
+    """Regression: ``since`` was compared with the message's own date, so mail
+    a server had held back (sent before the last sync, delivered after it) was
+    never indexed. Its document keeps the date it was sent."""
+    now = datetime.now(UTC)
+    sent = (now - timedelta(minutes=20)).isoformat()
+    first = _message("a", subject="On time", date=sent)
+    late = _message(
+        "b",
+        subject="Held back",
+        date=sent,
+        arrived=(now + timedelta(minutes=1)).isoformat(),
+    )
+    connector = GmailConnector(credentials_path=creds)
+    for messages in ((first,), (first, late)):
+        use_fake(
+            FakeGoogleMcp(
+                {
+                    "search_threads": _search("thread1"),
+                    "get_thread": _thread("thread1", *messages),
+                }
+            )
+        )
+        index.sync(connector)
+
+    assert index.titles() == ["Held back", "On time"]
+    (doc,) = [d for d in connector.sync(since=now)]
+    assert doc.timestamp == datetime.fromisoformat(sent)
+
+
 def test_sync_accepts_a_naive_local_since(creds: str, use_fake) -> None:
     """The digest passes naive local time; it must not raise TypeError."""
     since = datetime.now() - timedelta(hours=2)
@@ -456,7 +491,7 @@ def test_sync_channel_comes_from_the_system_labels(
 
 
 def test_sync_falls_back_to_internal_date_and_a_built_url(creds: str, use_fake) -> None:
-    message = _message("msg1", date="")
+    message = _message("msg1", date="", arrived="2026-11-02T10:00:00Z")
     message.pop("viewUrl")
     use_fake(
         FakeGoogleMcp(

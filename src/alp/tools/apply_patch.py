@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -277,6 +279,25 @@ class _Change:
         return data
 
 
+def _write_backup(change: _Change, backup: Path) -> None:
+    """Copy the file as it was before the patch to *backup*.
+
+    Renaming a new file into place replaces whatever has that name. Opening
+    the name would follow a symlink put there since it was checked.
+    """
+    fd, name = tempfile.mkstemp(prefix=f".{backup.name}.", dir=backup.parent)
+    temporary = Path(name)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(change.original or b"")
+        shutil.copystat(change.path, temporary)
+        os.replace(temporary, backup)
+    except OSError:
+        temporary.unlink(missing_ok=True)
+        raise
+    change.backup_path = str(backup)
+
+
 def _write_changes(changes: list[_Change]) -> None:
     """Write every change, or put back what was written and raise ``OSError``."""
     touched: list[_Change] = []
@@ -450,15 +471,23 @@ class ApplyPatchTool(BaseTool):
 
         # Backup (only files that existed previously)
         if params.get("backup", True):
-            for change in changes:
-                if change.original is None:
-                    continue
-                backup_path = f"{change.path}.bak"
+            backups = [
+                (change, Path(f"{change.path}.bak"))
+                for change in changes
+                if change.original is not None
+            ]
+            for change, backup in backups:
+                name = f"{change.target}.bak"
+                denied = write_path_error(backup, name, self._allowed_dirs)
+                if not denied and backup.is_symlink():
+                    denied = f"Access denied: {name} is a symbolic link."
+                if denied:
+                    return self._error(f"Backup failed: {denied}")
+            for change, backup in backups:
                 try:
-                    shutil.copy2(str(change.path), backup_path)
+                    _write_backup(change, backup)
                 except OSError as exc:
                     return self._error(f"Backup failed: {exc}")
-                change.backup_path = backup_path
 
         # Ensure parent directories exist for new files
         try:

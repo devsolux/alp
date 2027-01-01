@@ -16,7 +16,8 @@ from rich.console import Console
 from rich.table import Table
 
 from alp.core._network import endpoint_is_loopback
-from alp.core.config import DEFAULT_CONFIG_PATH, load_config
+from alp.core.config import load_config
+from alp.core.paths import get_active_config_path
 
 
 @dataclass
@@ -55,19 +56,20 @@ def _check_python_version() -> CheckResult:
 
 def _check_config_exists() -> CheckResult:
     """Check that the config file exists."""
-    if DEFAULT_CONFIG_PATH.exists():
-        return CheckResult("Config file", "ok", str(DEFAULT_CONFIG_PATH))
+    config_path = get_active_config_path()
+    if config_path.exists():
+        return CheckResult("Config file", "ok", str(config_path))
     return CheckResult(
         "Config file",
         "warn",
-        f"Not found at {DEFAULT_CONFIG_PATH}",
+        f"Not found at {config_path}",
         details="Run `alp init` to generate a config file.",
     )
 
 
 def _check_config_parses() -> CheckResult:
     """Check that the config file parses successfully."""
-    if not DEFAULT_CONFIG_PATH.exists():
+    if not get_active_config_path().exists():
         return CheckResult("Config parsing", "warn", "Skipped (no config file)")
     try:
         load_config()

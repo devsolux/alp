@@ -3,6 +3,7 @@ delegation."""
 
 from __future__ import annotations
 
+import threading
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -28,6 +29,34 @@ def test_multi_engine_preserves_known_owner_when_discovery_fails(monkeypatch):
     multi._refresh_map()
     assert multi.engine_key_for("private/model") == "local"
     assert multi._engine_for("private/model") is engine
+
+
+@pytest.mark.parametrize("method", ["stream", "stream_full"])
+@pytest.mark.parametrize("model", ["new-model", "missing"])
+@pytest.mark.asyncio
+async def test_multi_engine_looks_for_a_new_model_off_the_event_loop(
+    monkeypatch, method, model
+):
+    """Regression: it asked every engine for its models on the event loop, and a
+    server that is slow to answer stopped all other requests."""
+    engine = _FakeStreamFullEngine([StreamChunk(content="ok")])
+    multi = MultiEngine([("local", engine)])
+    threads = []
+
+    def list_models():
+        threads.append(threading.current_thread())
+        return ["new-model"]
+
+    monkeypatch.setattr(engine, "list_models", list_models)
+    stream = getattr(multi, method)([Message(role=Role.USER, content="x")], model=model)
+
+    if model == "missing":
+        with pytest.raises(ValueError, match="'missing' not found in any engine"):
+            await anext(stream)
+    else:
+        assert [getattr(c, "content", c) async for c in stream] == ["ok"]
+    assert len(threads) == 1
+    assert threads[0] is not threading.current_thread()
 
 
 def test_multi_engine_honors_healthy_model_removal(monkeypatch):

@@ -1,5 +1,5 @@
 import { useLocale, useTranslation } from '@/lib/i18n';
-import { useState, useMemo, type MouseEvent } from 'react';
+import { useState, useMemo } from 'react';
 import ReactMarkdown from 'react-markdown';
 import rehypeHighlight from 'rehype-highlight';
 import rehypeKatex from 'rehype-katex';
@@ -17,10 +17,7 @@ import { XRayFooter } from './XRayFooter';
 import { SpeakMessageButton } from './SpeakMessageButton';
 import type { ChatMessage } from '../../types';
 import { stripThinkTags } from '../../lib/message-text';
-import { isTauri, openExternalUrl } from '@/lib/api';
-import { resolveLocale, translator } from '@/lib/locale';
-import { useAppStore } from '@/lib/store';
-import { errorText } from '@/lib/error-text';
+import { ExternalLink } from '@/components/ExternalLink';
 
 interface Props {
   message: ChatMessage;
@@ -53,33 +50,14 @@ const autoDirComponents = Object.fromEntries(
 );
 
 /**
- * Links in model output (and citation pills) open outside the app. In the
- * desktop app a plain click would replace the whole window with the remote
- * page -- no address bar, no way back -- so a prompt-injected answer could put
- * a look-alike page in ALP's trusted window. Hand the link to the system
- * browser instead. In-page fragments (footnotes) keep their default behaviour.
+ * Links in model output (and citation pills) open outside the app. In-page
+ * fragments (footnotes) keep their default behaviour.
  */
 export function MarkdownLink({ node: _node, href, children, ...props }: any) {
   if (typeof href !== 'string' || href === '' || href.startsWith('#')) {
     return <a {...props} href={href}>{children}</a>;
   }
-
-  const handleClick = (event: MouseEvent<HTMLAnchorElement>) => {
-    if (!isTauri()) return; // target=_blank + rel=noopener handle the browser
-    event.preventDefault();
-    openExternalUrl(href).catch((err: unknown) => {
-      // Look the language up when opening fails, as the store's own toasts do.
-      // That keeps this component free of hooks, so it also works as a plain function.
-      const t = translator(resolveLocale(useAppStore.getState().settings.language));
-      toast.error(errorText(err, t, t('Could not open the link.')));
-    });
-  };
-
-  return (
-    <a {...props} href={href} target="_blank" rel="noopener noreferrer" onClick={handleClick}>
-      {children}
-    </a>
-  );
+  return <ExternalLink {...props} href={href}>{children}</ExternalLink>;
 }
 
 // A base no page is served from: only a relative `src` keeps its origin.

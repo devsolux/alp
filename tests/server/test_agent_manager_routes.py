@@ -128,7 +128,7 @@ class TestAgentManagerRoutes:
         instance.get.assert_awaited_once()
 
     def test_sendblue_register_webhook_uses_async_http_client(
-        self, app, client, monkeypatch
+        self, app, operator, monkeypatch
     ):
         from alp.core.config import ALPConfig
 
@@ -142,7 +142,7 @@ class TestAgentManagerRoutes:
         with patch("httpx.AsyncClient") as mock_client_cls:
             instance = mock_client_cls.return_value.__aenter__.return_value
             instance.post = AsyncMock(return_value=mock_resp)
-            resp = client.post(
+            resp = operator.post(
                 "/v1/channels/sendblue/register-webhook",
                 json={
                     "api_key_id": "key-id",
@@ -198,10 +198,34 @@ class TestAgentManagerRoutes:
         assert bridge.allows("sendblue", "+15551234567")
         assert not bridge.allows("sendblue", "+15559990000")
 
-    def test_sendblue_register_webhook_needs_a_secret(self, client, monkeypatch):
+    def test_registering_the_webhook_needs_an_operator_session(
+        self, app, client, monkeypatch
+    ):
+        """It sends the server's secret to the account that the caller names."""
+        from alp.core.config import ALPConfig
+
         monkeypatch.delenv("SENDBLUE_WEBHOOK_SECRET", raising=False)
+        app.state.config = ALPConfig()
+        app.state.config.channel.sendblue.webhook_secret = "sb-secret"
+
         with patch("httpx.AsyncClient") as mock_client_cls:
             resp = client.post(
+                "/v1/channels/sendblue/register-webhook",
+                json={
+                    "api_key_id": "someone-elses-key",
+                    "api_secret_key": "secret",
+                    "webhook_url": "https://example.com/webhooks/sendblue",
+                },
+            )
+
+        assert resp.status_code == 401
+        assert "operator session" in resp.json()["detail"]
+        mock_client_cls.assert_not_called()
+
+    def test_sendblue_register_webhook_needs_a_secret(self, operator, monkeypatch):
+        monkeypatch.delenv("SENDBLUE_WEBHOOK_SECRET", raising=False)
+        with patch("httpx.AsyncClient") as mock_client_cls:
+            resp = operator.post(
                 "/v1/channels/sendblue/register-webhook",
                 json={
                     "api_key_id": "key-id",
@@ -825,6 +849,41 @@ class TestAgentManagerRoutes:
         assert body["recovered"] is True
         assert body["checkpoint"]["tick_id"] == "tick-1"
 
+    def test_a_running_agent_is_paused_after_its_run(self, manager, client):
+        agent_id = manager.create_agent(name="busy", agent_type="simple")["id"]
+        url = f"/v1/managed-agents/{agent_id}"
+        token = manager.start_tick(agent_id)
+
+        assert client.post(f"{url}/pause").json() == {
+            "status": "running",
+            "pause_pending": True,
+        }
+        assert client.get(url).json()["pause_pending"] is True
+        assert client.post(f"{url}/run").status_code == 409
+        assert client.post(f"{url}/resume").json() == {
+            "status": "running",
+            "pause_pending": False,
+        }
+        client.post(f"{url}/pause")
+        manager.end_tick(agent_id, token)
+
+        after = client.get(url).json()
+        assert (after["status"], after["pause_pending"]) == ("paused", False)
+        assert client.post(f"{url}/resume").json() == {
+            "status": "idle",
+            "pause_pending": False,
+        }
+
+    def test_recovering_a_running_agent_is_a_conflict(self, manager, client):
+        agent_id = manager.create_agent(name="busy", agent_type="simple")["id"]
+        manager.start_tick(agent_id)
+
+        resp = client.post(f"/v1/managed-agents/{agent_id}/recover")
+
+        assert resp.status_code == 409
+        assert resp.json()["detail"]["code"] == "agent_running"
+        assert client.post(f"/v1/managed-agents/{agent_id}/run").status_code == 409
+
     def test_recover_agent_no_checkpoint(self, manager, client):
         agent = manager.create_agent(name="err", agent_type="simple")
         manager.update_agent(agent["id"], status="error")
@@ -947,13 +1006,13 @@ def test_run_agent_concurrent_returns_409(tmp_path):
     aid = agent["id"]
 
     # Simulate first click acquiring the tick
-    mgr.start_tick(aid)
+    token = mgr.start_tick(aid)
 
     # Second click should fail
     with pytest.raises(ValueError, match="already executing a tick"):
         mgr.start_tick(aid)
 
-    mgr.end_tick(aid)
+    mgr.end_tick(aid, token)
 
 
 @pytest.mark.skipif(not HAS_FASTAPI, reason="fastapi not installed")

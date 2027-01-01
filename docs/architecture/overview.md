@@ -15,7 +15,7 @@ ALP is a local-first framework for building and running AI agents on your own ha
 
 ### Intelligence
 
-The Intelligence primitive handles **model definition and catalog**. It maintains a catalog of known models (`BUILTIN_MODELS`) with metadata such as parameter count, context length, VRAM requirements, and supported engines. The `IntelligenceConfig` captures the full identity of the configured model — its weight path, quantization format, preferred engine, fallback chain, and generation defaults (`temperature`, `max_tokens`, `top_p`, `top_k`, `repetition_penalty`, `stop_sequences`).
+The Intelligence primitive handles **model definition and catalog**. It maintains a catalog of known models (`BUILTIN_MODELS`) with metadata such as parameter count, context length, VRAM requirements, and supported engines. The `IntelligenceConfig` captures the full identity of the configured model — its preferred engine, its fallback, and generation defaults (`temperature`, `max_tokens`, `top_p`, `top_k`, `repetition_penalty`, `stop_sequences`).
 
 Models discovered at runtime from running engines are automatically merged into the `ModelRegistry`, so the system always has an up-to-date view of what is available. Query routing belongs to the Learning primitive — see the [Learning & Traces](learning.md) documentation.
 
@@ -43,7 +43,7 @@ The memory pipeline includes document ingestion, chunking, embedding generation,
 
 The Learning system is the fifth primitive, connecting the other four through **trace-driven feedback**. Every agent interaction can produce a `Trace` capturing the full sequence of steps — routing decisions, memory retrieval, inference calls, tool invocations, and final responses. The `TraceAnalyzer` computes statistics from accumulated traces, and the `LearnedRouterPolicy` learns from the traces which model gives the best outcomes for each type of query.
 
-The learning system is configured through nested sub-sections in `config.toml`: `[learning.routing]` controls the router policy (heuristic, learned), `[learning.intelligence]` controls the model-level learning policy, `[learning.agent]` controls the agent optimizer (dspy, gepa, ace), and `[learning.metrics]` sets the composite reward function weights. The pillar also includes LLM-guided spec search, a frontier-driven loop that improves the local harness — see [Learning architecture: LLM-guided spec search](learning.md#llm-guided-spec-search-frontier-driven-harness-learning).
+The learning system is configured through nested sub-sections in `config.toml`: `[learning.routing]` controls the router policy (heuristic, learned), `[learning.intelligence.sft]` and `[learning.intelligence.grpo]` hold the settings of the model trainers, and `[learning.agent.dspy]`, `[learning.agent.gepa]` and `[learning.agent.ace]` those of the agent optimizers. The pillar also includes LLM-guided spec search, a frontier-driven loop that improves the local harness — see [Learning architecture: LLM-guided spec search](learning.md#llm-guided-spec-search-frontier-driven-harness-learning).
 
 ---
 

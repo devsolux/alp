@@ -20,7 +20,7 @@ class TestInitShowsNextSteps:
         config_path = config_dir / "config.toml"
         with (
             mock.patch("alp.cli.init_cmd.DEFAULT_CONFIG_DIR", config_dir),
-            mock.patch("alp.cli.init_cmd.DEFAULT_CONFIG_PATH", config_path),
+            mock.patch("alp.cli.init_cmd.get_active_config_path", lambda: config_path),
             mock.patch("alp.cli.init_cmd.PrivacyScanner"),
         ):
             result = CliRunner().invoke(cli, ["init", "--engine", "llamacpp", _NO_DL])
@@ -35,7 +35,7 @@ class TestInitShowsNextSteps:
         config_path = config_dir / "config.toml"
         with (
             mock.patch("alp.cli.init_cmd.DEFAULT_CONFIG_DIR", config_dir),
-            mock.patch("alp.cli.init_cmd.DEFAULT_CONFIG_PATH", config_path),
+            mock.patch("alp.cli.init_cmd.get_active_config_path", lambda: config_path),
             mock.patch("alp.cli.init_cmd.PrivacyScanner"),
         ):
             result = CliRunner().invoke(cli, ["init", "--engine", "llamacpp", _NO_DL])
@@ -95,7 +95,7 @@ class TestMinimalConfig:
         config_path = config_dir / "config.toml"
         with (
             mock.patch("alp.cli.init_cmd.DEFAULT_CONFIG_DIR", config_dir),
-            mock.patch("alp.cli.init_cmd.DEFAULT_CONFIG_PATH", config_path),
+            mock.patch("alp.cli.init_cmd.get_active_config_path", lambda: config_path),
             mock.patch("alp.cli.init_cmd.PrivacyScanner"),
         ):
             result = CliRunner().invoke(cli, ["init", "--engine", "ollama", _NO_DL])
@@ -113,7 +113,7 @@ class TestMinimalConfig:
         config_path = config_dir / "config.toml"
         with (
             mock.patch("alp.cli.init_cmd.DEFAULT_CONFIG_DIR", config_dir),
-            mock.patch("alp.cli.init_cmd.DEFAULT_CONFIG_PATH", config_path),
+            mock.patch("alp.cli.init_cmd.get_active_config_path", lambda: config_path),
             mock.patch("alp.cli.init_cmd.PrivacyScanner"),
         ):
             result = CliRunner().invoke(
@@ -134,7 +134,7 @@ class TestInitDownloadPrompt:
         config_path = config_dir / "config.toml"
         with (
             mock.patch("alp.cli.init_cmd.DEFAULT_CONFIG_DIR", config_dir),
-            mock.patch("alp.cli.init_cmd.DEFAULT_CONFIG_PATH", config_path),
+            mock.patch("alp.cli.init_cmd.get_active_config_path", lambda: config_path),
             mock.patch("alp.cli.init_cmd.PrivacyScanner"),
         ):
             result = CliRunner().invoke(
@@ -149,7 +149,7 @@ class TestInitDownloadPrompt:
         config_path = config_dir / "config.toml"
         with (
             mock.patch("alp.cli.init_cmd.DEFAULT_CONFIG_DIR", config_dir),
-            mock.patch("alp.cli.init_cmd.DEFAULT_CONFIG_PATH", config_path),
+            mock.patch("alp.cli.init_cmd.get_active_config_path", lambda: config_path),
             mock.patch("alp.cli.init_cmd.PrivacyScanner"),
         ):
             result = CliRunner().invoke(cli, ["init", "--engine", "ollama", _NO_DL])
@@ -163,7 +163,7 @@ class TestInitEmptyModelFallback:
         config_path = config_dir / "config.toml"
         with (
             mock.patch("alp.cli.init_cmd.DEFAULT_CONFIG_DIR", config_dir),
-            mock.patch("alp.cli.init_cmd.DEFAULT_CONFIG_PATH", config_path),
+            mock.patch("alp.cli.init_cmd.get_active_config_path", lambda: config_path),
             mock.patch("alp.cli.init_cmd.recommend_model", return_value=""),
             mock.patch("alp.cli.init_cmd.PrivacyScanner"),
         ):
@@ -194,7 +194,7 @@ class TestInitDownloadDispatch:
         config_path = config_dir / "config.toml"
         with (
             mock.patch("alp.cli.init_cmd.DEFAULT_CONFIG_DIR", config_dir),
-            mock.patch("alp.cli.init_cmd.DEFAULT_CONFIG_PATH", config_path),
+            mock.patch("alp.cli.init_cmd.get_active_config_path", lambda: config_path),
             mock.patch(
                 "alp.cli.init_cmd.ollama_pull",
                 return_value=True,
@@ -212,7 +212,7 @@ class TestInitDownloadDispatch:
         config_path = config_dir / "config.toml"
         with (
             mock.patch("alp.cli.init_cmd.DEFAULT_CONFIG_DIR", config_dir),
-            mock.patch("alp.cli.init_cmd.DEFAULT_CONFIG_PATH", config_path),
+            mock.patch("alp.cli.init_cmd.get_active_config_path", lambda: config_path),
             mock.patch("alp.cli.init_cmd.PrivacyScanner"),
         ):
             result = CliRunner().invoke(cli, ["init", "--engine", "vllm"], input="y\n")
@@ -226,7 +226,7 @@ class TestInitPrivacyHook:
         config_path = config_dir / "config.toml"
         with (
             mock.patch("alp.cli.init_cmd.DEFAULT_CONFIG_DIR", config_dir),
-            mock.patch("alp.cli.init_cmd.DEFAULT_CONFIG_PATH", config_path),
+            mock.patch("alp.cli.init_cmd.get_active_config_path", lambda: config_path),
             mock.patch("alp.cli.init_cmd.PrivacyScanner") as MockScanner,
         ):
             from alp.cli.scan_cmd import ScanResult

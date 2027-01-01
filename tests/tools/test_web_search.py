@@ -487,6 +487,39 @@ class TestUrlFetching:
         assert "var x" not in content
         assert "Content" in content
 
+    @pytest.mark.parametrize(
+        ("html", "text"),
+        [
+            ("<p>One</p>\n<p>Two  words</p>", "One Two words"),
+            ("a<br>b", "a b"),
+            ("<SCRIPT type='x'>if (a<b) c()</SCRIPT >After", "After"),
+            ("<style>p { color: red }</style>After", "After"),
+            ("<scripted>Kept</scripted>", "Kept"),
+            # The rest of the page belongs to a script that never ends.
+            ("Before<script>var x=1; <p>hidden</p>", "Before"),
+            ("3 < 4 is true", "3 < 4 is true"),
+            ("Cut off <a href='x", "Cut off <a href='x"),
+        ],
+    )
+    def test_fetch_url_keeps_the_visible_text(self, monkeypatch, html, text):
+        self._mock_ssrf(monkeypatch)
+        _serve_page(monkeypatch, html, "text/html")
+        assert WebSearchTool._fetch_url("https://example.com") == text
+
+    @pytest.mark.parametrize(
+        "unit",
+        ["<", "<script>", "<script>x</script", "<script></style>", "< ", "<style "],
+    )
+    def test_a_hostile_page_takes_linear_time(self, monkeypatch, unit):
+        """Regression: a page of "<" kept the process busy for minutes."""
+        import time
+
+        self._mock_ssrf(monkeypatch)
+        _serve_page(monkeypatch, unit * (400_000 // len(unit)), "text/html")
+        started = time.process_time()
+        WebSearchTool._fetch_url("https://example.com")
+        assert time.process_time() - started < 5
+
     def test_fetch_url_truncates_long_content(self, monkeypatch):
 
         self._mock_ssrf(monkeypatch)

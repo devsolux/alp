@@ -34,7 +34,11 @@ class ChannelSendTool(BaseTool):
                 "properties": {
                     "channel": {
                         "type": "string",
-                        "description": "Target chat/channel ID to send to.",
+                        "description": (
+                            "Target chat/channel ID to send to. When several "
+                            "channels are connected, put the channel's name "
+                            "before it, for example telegram:123456789."
+                        ),
                     },
                     "content": {
                         "type": "string",

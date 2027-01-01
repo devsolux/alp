@@ -7,8 +7,11 @@ Covers the single-root consolidation: ``$ALP_HOME`` >
 
 from __future__ import annotations
 
+import functools
 import os
+from dataclasses import fields, is_dataclass
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -194,3 +197,87 @@ class TestDefaultConstantsHonorEnv:
         real_home = (Path.home() / ".alp").resolve()
         assert DEFAULT_CONFIG_DIR != real_home
         assert "ALP_CONFIG" not in os.environ
+
+
+def _path_settings(target, prefix: str = "") -> list[tuple[str, type]]:
+    """Every ``*_path``, ``*_dir`` and ``*_dirs`` key of the config tree."""
+    found = []
+    for item in fields(target):
+        value = getattr(target, item.name)
+        if is_dataclass(value):
+            found += _path_settings(value, f"{prefix}{item.name}.")
+        elif item.name.endswith(("_path", "_dir", "_dirs")):
+            found.append((prefix + item.name, type(value)))
+    return found
+
+
+class TestHomeInPathSettings:
+    """``~`` works in every path setting, and the file keeps it."""
+
+    def test_every_path_setting_expands(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from alp.core.config import ALPConfig, load_config
+
+        settings = _path_settings(ALPConfig())
+        keys = [key for key, _ in settings]
+        for expected in (
+            "telemetry.db_path",
+            "agent_manager.db_path",
+            "sessions.db_path",
+            "scheduler.db_path",
+            "security.audit_log_path",
+            "security.capabilities.policy_path",
+            "security.allowed_dirs",
+        ):
+            assert expected in keys
+
+        home = tmp_path / "home"
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("USERPROFILE", str(home))
+        config_path = tmp_path / "config.toml"
+        config_path.write_text(
+            "\n".join(
+                f'{key} = ["~/mine"]' if kind is list else f'{key} = "~/mine"'
+                for key, kind in settings
+            )
+        )
+
+        config = load_config(config_path)
+        for key, kind in settings:
+            value = functools.reduce(getattr, key.split("."), config)
+            expected = str(home / "mine")
+            assert value == ([expected] if kind is list else expected), key
+
+    def test_saving_a_setting_keeps_the_tilde(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """ALP_CONFIG itself may also start with ``~``, for reads and writes."""
+        from click.testing import CliRunner
+
+        from alp.cli import cli
+        from alp.core.config import load_config
+        from alp.mcp.servers_file import locate_servers_file
+
+        home = tmp_path / "home"
+        home.mkdir()
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("USERPROFILE", str(home))
+        monkeypatch.setenv("ALP_CONFIG", "~/mine.toml")
+        monkeypatch.chdir(tmp_path)
+        (home / "mine.toml").write_text('[telemetry]\ndb_path = "~/t.db"\n')
+
+        load_config.cache_clear()
+        assert load_config().telemetry.db_path == str(home / "t.db")
+        result = CliRunner().invoke(cli, ["config", "set", "traces.enabled", "true"])
+        assert result.exit_code == 0, result.output
+
+        saved = (home / "mine.toml").read_text()
+        assert 'db_path = "~/t.db"' in saved
+        assert "enabled = true" in saved
+        assert not (tmp_path / "~").exists()
+        # Settings that name no file of their own belong to the active one.
+        mcp = SimpleNamespace(servers="")
+        servers = locate_servers_file(SimpleNamespace(tools=SimpleNamespace(mcp=mcp)))
+        assert servers.config_path == home / "mine.toml"
+        load_config.cache_clear()

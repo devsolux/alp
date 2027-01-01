@@ -42,6 +42,29 @@ function sent(): [string, string, unknown] {
   return [String(url), init?.method ?? 'GET', init?.body ? JSON.parse(String(init.body)) : undefined];
 }
 
+describe('pausing, resuming and recovering', () => {
+  it('returns whether the pause waits for the current run', async () => {
+    fetchMock.mockResolvedValue(json({ status: 'running', pause_pending: true }));
+    const { pauseManagedAgent } = await import('./api');
+
+    await expect(pauseManagedAgent('a1')).resolves.toEqual({ status: 'running', pause_pending: true });
+  });
+
+  it.each(['pauseManagedAgent', 'resumeManagedAgent', 'recoverManagedAgent'] as const)(
+    '%s fails with the reason the server gives',
+    async (call) => {
+      const detail = { code: 'agent_running', message: 'The agent is running. Recover it after the run ends' };
+      fetchMock.mockImplementation(async () => json({ detail }, 409));
+      const api = await import('./api');
+
+      await expect(api[call]('a1')).rejects.toThrow(detail.message);
+
+      fetchMock.mockImplementation(async () => new Response('oops', { status: 500 }));
+      await expect(api[call]('a1')).rejects.toThrow('Failed: 500');
+    },
+  );
+});
+
 describe('agent settings', () => {
   it('sends a PATCH of the changed fields with the expected revision', async () => {
     fetchMock.mockResolvedValue(json({ id: 'a 1', revision: 5, plan }));

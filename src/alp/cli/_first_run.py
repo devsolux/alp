@@ -16,7 +16,7 @@ import os
 import sys
 from typing import TYPE_CHECKING
 
-from alp.core import config as _cfg
+from alp.core.paths import get_active_config_path
 
 if TYPE_CHECKING:
     import click
@@ -35,7 +35,7 @@ def check_and_route(ctx: click.Context) -> None:
     from alp.cli.chat_cmd import chat as chat_cmd
     from alp.cli.init_cmd import init as init_cmd
 
-    if _cfg.DEFAULT_CONFIG_PATH.exists():
+    if get_active_config_path().exists():
         pick_bare = bool(getattr(ctx, "obj", None) and ctx.obj.get("pick_model_bare"))
         skip = (os.environ.get("ALP_SKIP_MODEL_PICK", "") or "").strip().lower() in (
             "1",

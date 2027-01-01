@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 
 def hint_no_config() -> str:
     """Return a suggestion when no config file is found."""
@@ -40,6 +42,16 @@ def hint_no_model(model_name: str | None = None) -> str:
         "[yellow]Hint:[/yellow] No models available.\n"
         "  Pull a model first: [bold]ollama pull qwen3.5:2b[/bold]\n"
         "  Run [bold]alp model list[/bold] to see available models."
+    )
+
+
+def hint_traces_off(config: Any) -> str:
+    """How to start recording traces, or "" while ``[traces]`` is on."""
+    if config.traces.enabled:
+        return ""
+    return (
+        "Trace recording is off. Turn it on with "
+        "`alp config set traces.enabled true`; a running server needs `alp restart`."
     )
 
 

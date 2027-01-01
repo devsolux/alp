@@ -684,3 +684,70 @@ class TestDeletePatch:
         result = _patch_tool(tmp_path).execute(patch=self.PATCH)
         assert result.success is False
         assert "not found" in result.content.lower()
+
+
+class TestBackupPath:
+    """A received tree can already hold ``<file>.bak`` as a symlink."""
+
+    PATCH = "--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-hello\n+hi\n"
+
+    def _repo(self, tmp_path):
+        repo = tmp_path / "repo"
+        (repo / ".git").mkdir(parents=True)
+        (repo / ".git" / "config").write_text("[core]\n", encoding="utf-8")
+        (repo / "README.md").write_text("hello\n", encoding="utf-8")
+        return repo
+
+    @pytest.mark.parametrize("target", ["../outside", ".git/config", "missing"])
+    def test_a_symlink_is_refused_and_not_followed(self, tmp_path, target):
+        repo = self._repo(tmp_path)
+        (tmp_path / "outside").write_text("original", encoding="utf-8")
+        (repo / "README.md.bak").symlink_to(target)
+
+        result = ApplyPatchTool(allowed_dirs=[str(repo)]).execute(patch=self.PATCH)
+
+        assert result.success is False
+        assert "README.md.bak" in result.content
+        assert (tmp_path / "outside").read_text(encoding="utf-8") == "original"
+        assert (repo / ".git" / "config").read_text(encoding="utf-8") == "[core]\n"
+        assert not (repo / "missing").exists()
+        assert (repo / "README.md").read_text(encoding="utf-8") == "hello\n"
+
+    def test_a_symlink_placed_after_the_check_is_not_followed(
+        self, tmp_path, monkeypatch
+    ):
+        repo = self._repo(tmp_path)
+        outside = tmp_path / "outside"
+        outside.write_text("original", encoding="utf-8")
+        backup = repo / "README.md.bak"
+        real_replace = os.replace
+
+        def swap_then_replace(source, destination):
+            backup.symlink_to(outside)
+            real_replace(source, destination)
+
+        monkeypatch.setattr(os, "replace", swap_then_replace)
+        result = ApplyPatchTool(allowed_dirs=[str(repo)]).execute(patch=self.PATCH)
+
+        assert result.success is True, result.content
+        assert outside.read_text(encoding="utf-8") == "original"
+        assert not backup.is_symlink()
+        assert backup.read_text(encoding="utf-8") == "hello\n"
+
+    def test_an_older_backup_is_replaced_and_keeps_the_file_mode(self, tmp_path):
+        repo = self._repo(tmp_path)
+        (repo / "README.md").chmod(0o640)
+        (repo / "README.md.bak").write_text("older", encoding="utf-8")
+
+        result = ApplyPatchTool(allowed_dirs=[str(repo)]).execute(patch=self.PATCH)
+
+        backup = repo / "README.md.bak"
+        assert result.success is True, result.content
+        assert backup.read_text(encoding="utf-8") == "hello\n"
+        assert sorted(p.name for p in repo.iterdir()) == [
+            ".git",
+            "README.md",
+            "README.md.bak",
+        ]
+        if os.name == "posix":
+            assert backup.stat().st_mode & 0o777 == 0o640

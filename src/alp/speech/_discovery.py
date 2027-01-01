@@ -52,16 +52,16 @@ def _create_backend(
         return None
 
 
-def get_speech_backend(config: ALPConfig) -> SpeechBackend | None:
-    """Resolve the speech backend from config.
+def get_speech_backend(config: ALPConfig, engine: str = "") -> SpeechBackend | None:
+    """Resolve *engine*, or ``config.speech.backend`` when it is empty.
 
-    If ``config.speech.backend`` is ``"auto"``, tries backends in
-    priority order and returns the first healthy one.
+    ``"auto"`` tries the backends in priority order and returns the first
+    healthy one. Any other engine is the only one tried.
     """
     # Trigger registration of built-in backends
     import alp.speech  # noqa: F401
 
-    backend_key = config.speech.backend
+    backend_key = engine or config.speech.backend
 
     if backend_key != "auto":
         backend = _create_backend(backend_key, config)

@@ -93,7 +93,7 @@ ListenHost is $ListenHost (non-loopback) but `$env:ALP_API_KEY is
 not set. An unauthenticated non-loopback bind is refused by alp serve
 and would also create a security hole. Set the env var first:
 
-    `$env:ALP_API_KEY = (uv run alp auth generate-key)
+    `$env:ALP_API_KEY = (uv run alp auth create-key --print-only)
 
 then re-run with -ListenHost 0.0.0.0.
 "@

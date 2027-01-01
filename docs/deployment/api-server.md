@@ -356,7 +356,8 @@ then the first supported language of the `Accept-Language` header, then English.
 Upload an audio `file` as multipart form data. An optional text field named
 `language` overrides the server's `[speech].language` setting. If both are
 empty, the speech backend detects the language. Supported codes depend on
-the configured backend.
+the configured backend. A recording over 25 MiB gets `413`, and a `file` that is not
+an uploaded file gets `400`.
 
 ### `/v1/settings`
 
@@ -424,7 +425,7 @@ granting and archiving go through one service, the same one the CLI and the oper
 control tools use. Each change is planned first and applies in one transaction; every
 change gives the agent a new `revision`. Errors are `{"detail": {"code", "message", ...}}`:
 `404` for a missing agent, server, connector, skill or grant, `409` for `revision_conflict`,
-`agent_archived` and `connector_not_connected`, and `422` for an invalid request.
+`agent_archived`, `agent_running` and `connector_not_connected`, and `422` for an invalid request.
 
 Creating, editing, granting, archiving and connecting or disconnecting a messaging channel
 change what an agent can reach, so besides the API key they need an operator session in the
@@ -434,6 +435,10 @@ change what an agent can reach, so besides the API key they need an operator ses
 agent's revision log names the operator (`operator:<id>`). A `dry_run` needs only the API
 key: it writes nothing and returns the plan, which the reads show too. Reads, runs,
 messages, tasks, pause, resume and recover need only the API key.
+
+`POST /v1/managed-agents/{id}/pause` and `/resume` answer `{"status", "pause_pending"}`. During a
+run the status stays `running`, and `pause_pending` says that the agent pauses when the run ends;
+`resume` takes that back. `/recover` answers `409 agent_running` while the agent runs.
 
 | Request | What it does | Needs an operator session |
 |---|---|---|
@@ -559,17 +564,24 @@ Send a message to a specific channel.
 
 ```json
 {
-  "target": "slack",
-  "message": "Hello from ALP!"
+  "channel": "C012AB3CD",
+  "content": "Hello from ALP!",
+  "conversation_id": ""
 }
 ```
+
+`channel` is the destination on the connected platform, such as a Slack channel ID or a Telegram
+chat ID. When several channels are connected, put the channel's name before it:
+`telegram:123456789`. `conversation_id` is optional: the message or thread to answer.
+`400` names what is missing, a malformed body gets `422`, and `502` means that the platform
+did not take the message.
 
 #### Response
 
 ```json
 {
   "status": "sent",
-  "target": "slack"
+  "channel": "C012AB3CD"
 }
 ```
 
@@ -599,7 +611,9 @@ Show connection status for all configured channels.
   then a `done` frame with the whole text. A request it can't use gets an `error` frame and
   the socket stays open.
 - `WS /v1/agents/events` streams agent lifecycle events and accepts an optional
-  `agent_id` query parameter as a filter.
+  `agent_id` query parameter as a filter. A client that reads too slowly loses the oldest
+  events; `{"type": "events_dropped", "timestamp": …, "data": {"count": n}}` then comes
+  before the next one.
 
 When `ALP_API_KEY` or `[server.auth].api_key` is configured,
 programmatic WebSocket clients should send the same
@@ -836,7 +850,6 @@ host = "0.0.0.0"
 port = 8000
 agent = "orchestrator"
 model = ""
-workers = 1
 ```
 
 | Key       | Type      | Default         | Description                                                                |
@@ -845,7 +858,6 @@ workers = 1
 | `port`    | `integer` | `8000`          | Port number.                                                               |
 | `agent`   | `string`  | `"orchestrator"`| Default agent for non-streaming requests. Set to `""` for direct engine mode. |
 | `model`   | `string`  | `""`            | Default model name. When empty, falls back to `[intelligence] default_model` or the first model discovered on the engine. |
-| `workers` | `integer` | `1`             | Number of uvicorn workers (for future use).                                |
 
 CLI flags override config file values. For example, `alp serve --port 9000` overrides the `port` setting in the config file.
 

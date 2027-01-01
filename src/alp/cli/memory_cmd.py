@@ -39,21 +39,21 @@ def memory() -> None:
 )
 @click.option(
     "--chunk-size",
-    default=512,
+    default=None,
     type=click.IntRange(min=1),
-    help="Chunk size in tokens.",
+    help="Chunk size in tokens (default: [tools.storage] chunk_size).",
 )
 @click.option(
     "--chunk-overlap",
-    default=64,
+    default=None,
     type=click.IntRange(min=0),
-    help="Overlap between chunks in tokens.",
+    help="Overlap between chunks in tokens (default: [tools.storage] chunk_overlap).",
 )
 def index(
     path: str,
     backend: str | None,
-    chunk_size: int,
-    chunk_overlap: int,
+    chunk_size: int | None,
+    chunk_overlap: int | None,
 ) -> None:
     """Index documents from a file or directory."""
     console = Console(stderr=True)
@@ -64,9 +64,12 @@ def index(
         raise SystemExit(1)
 
     t0 = time.time()
+    storage = load_config().tools.storage
     cfg = ChunkConfig(
-        chunk_size=chunk_size,
-        chunk_overlap=chunk_overlap,
+        chunk_size=storage.chunk_size if chunk_size is None else chunk_size,
+        chunk_overlap=(
+            storage.chunk_overlap if chunk_overlap is None else chunk_overlap
+        ),
     )
 
     console.print(f"[cyan]Indexing[/cyan] {path} ...")

@@ -176,7 +176,9 @@ class LocalFactStore(FactStore):
             text = self._path.read_text(encoding="utf-8")
         except OSError:
             return []
-        for line in text.splitlines():
+        # Not splitlines(): a fact may hold U+2028 and other characters that
+        # method also takes for the end of a line.
+        for line in text.split("\n"):
             line = line.strip()
             if not line:
                 continue

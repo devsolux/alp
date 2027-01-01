@@ -204,16 +204,28 @@ class ChannelBridge:
         conversation_id: str = "",
         metadata: dict[str, Any] | None = None,
     ) -> bool:
-        for ch in self._channels.values():
-            if channel in ch.list_channels():
-                return ch.send(
-                    channel,
-                    content,
-                    conversation_id=conversation_id,
-                    metadata=metadata,
+        """Send *content* to the destination *channel*, such as a chat ID.
+
+        The name of an adapter can come first (``telegram:123456789``), and has
+        to when several are connected; otherwise this raises ``ValueError``.
+        """
+        name, _, destination = channel.partition(":")
+        adapter = self._channels.get(name) if destination else None
+        if adapter is None:
+            if len(self._channels) != 1:
+                names = ", ".join(sorted(self._channels)) or "none"
+                raise ValueError(
+                    "Put the name of a connected channel before the destination, "
+                    f"for example telegram:123456789. Connected: {names}."
                 )
-        logger.warning("No adapter found for channel %s", channel)
-        return False
+            (adapter,) = self._channels.values()
+            destination = channel
+        return adapter.send(
+            destination,
+            content,
+            conversation_id=conversation_id,
+            metadata=metadata,
+        )
 
     # --------------------------------------------------------------
     # Incoming message handling
@@ -328,9 +340,11 @@ class ChannelBridge:
                 else self._agent_manager.resume_agent
             )
             try:
-                change(agent_id)
+                agent = change(agent_id)
             except AgentStoreError as exc:
                 return f"Agent '{agent_id}': {exc.message}"
+            if agent["pause_pending"]:
+                return f"Agent '{agent_id}' pauses when its current run ends."
             return f"Agent '{agent_id}' {action_lower}d."
         # Treat as a message to the agent
         agent = self._agent_manager.get_agent(agent_id)
@@ -389,7 +403,8 @@ class ChannelBridge:
             return _UNAVAILABLE
 
         try:
-            result = self._deep_research_agent.run(content)
+            # Senders write at the same time, and each run has its own state.
+            result = self._deep_research_agent.fork().run(content)
             response_text = result.content or "No results found."
         except Exception:
             logger.exception("DeepResearch agent failed")

@@ -15,14 +15,18 @@ from html.parser import HTMLParser
 class _HTMLTextExtractor(HTMLParser):
     """Strip HTML tags and return readable text using stdlib only.
 
-    Skips <script>, <style>, and <head> contents entirely so CSS rules and
-    JS payloads don't pollute the text. Inserts a newline at each block-level
+    Skips <script>, <style> and <title> contents entirely so CSS rules and
+    JS payloads don't pollute the text. Nothing else in a <head> has text, and
+    HTML may leave out </head> and <body>, so the head itself is not skipped:
+    its end could not be found. Inserts a newline at each block-level
     tag boundary so the downstream chunker still has paragraph-ish breaks
     to split on; without this, a single <div>-wrapped marketing email
     becomes one giant unsplittable chunk.
     """
 
-    _SKIP_TAGS = {"script", "style", "head", "title", "meta", "link"}
+    # Only tags that have an end tag: a void one (<meta>, <link>) would skip
+    # the rest of the document.
+    _SKIP_TAGS = {"script", "style", "title"}
     _BLOCK_TAGS = {
         "p",
         "div",

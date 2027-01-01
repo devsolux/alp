@@ -264,7 +264,7 @@ Each step in a trace records a single action the agent took.
 
 ### TraceCollector
 
-The `TraceCollector` wraps any `BaseAgent` to automatically record a `Trace` for every `run()` call. It subscribes to event bus events during execution and converts them into `TraceStep` objects.
+The `TraceCollector` wraps any `BaseAgent` to automatically record a `Trace` for every `run()` call. It subscribes to event bus events during execution and converts them into `TraceStep` objects. A trace holds only the events of its own run and of the runs that it started.
 
 ```python
 from alp.agents.orchestrator import OrchestratorAgent

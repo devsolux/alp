@@ -391,6 +391,10 @@ class TestLearnedRouting:
 
     def _ask(self, config) -> str:
         """The model that answers the code question."""
+        return self._run(config)[0]
+
+    def _run(self, config) -> tuple[str, str]:
+        """The model that answers the code question, and what was printed."""
         engine = _mock_engine()
         patches = _patch_engine(engine)
         with (
@@ -406,7 +410,7 @@ class TestLearnedRouting:
         ):
             result = CliRunner().invoke(cli, ["ask", self.CODE])
         assert result.exit_code == 0, result.output
-        return engine.generate.call_args.kwargs["model"]
+        return engine.generate.call_args.kwargs["model"], result.stderr
 
     def test_uses_the_model_that_did_best(self, config) -> None:
         self._record(
@@ -419,5 +423,7 @@ class TestLearnedRouting:
         assert self._ask(config) == "default-model"
 
     def test_without_traces_no_database_is_created(self, config) -> None:
-        assert self._ask(config) == "default-model"
+        model, stderr = self._run(config)
+        assert model == "default-model"
         assert not Path(config.traces.db_path).exists()
+        assert "alp config set traces.enabled true" in " ".join(stderr.split())

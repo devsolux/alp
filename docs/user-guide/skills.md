@@ -423,7 +423,8 @@ optimizer = "dspy"          # "dspy" or "gepa"
 min_traces_per_skill = 20
 ```
 
-When enabled, the `LearningOrchestrator` runs skill optimization after each learning cycle.
+This applies to a learning cycle that you run from Python with `LearningOrchestrator`. No `alp` command
+and no server starts one, so on the command line use `alp optimize skills`.
 
 ## Benchmarking Skills
 
@@ -536,7 +537,6 @@ filter = { category = ["research", "coding"] }   # or { search = "regex" }
 auto_optimize = false             # opt-in automatic optimization
 optimizer = "dspy"                # "dspy" or "gepa"
 min_traces_per_skill = 20         # minimum traces before optimizing
-optimization_interval_seconds = 86400  # at most once per day
 overlay_dir = "~/.alp/learning/skills/"
 ```
 

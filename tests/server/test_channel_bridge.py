@@ -122,6 +122,29 @@ class TestBaseChannelInterface:
         fake = bridge._channels["fake"]
         assert fake.sent[-1]["content"] == "hello"
 
+    @pytest.mark.parametrize(
+        "given, destination",
+        [
+            # Regression: only the adapter's own name was accepted, and then
+            # used as the chat ID, so nothing could be delivered.
+            ("123456789", "123456789"),
+            ("fake:123456789", "123456789"),
+            ("19:abc@thread.tacv2", "19:abc@thread.tacv2"),
+        ],
+    )
+    def test_send_reaches_the_destination(self, bridge, given, destination):
+        assert bridge.send(given, "hello") is True
+        assert bridge._channels["fake"].sent[-1]["channel"] == destination
+
+    def test_several_adapters_need_the_name(self, bridge):
+        other = FakeChannel()
+        bridge.add_channel("other", other)
+        assert bridge.send("other:42", "hello") is True
+        assert other.sent[-1]["channel"] == "42"
+        with pytest.raises(ValueError, match="Connected: fake, other"):
+            bridge.send("42", "hello")
+        assert len(other.sent) == 1
+
 
 class TestCommandParsing:
     def test_help_command(self, bridge):
@@ -168,7 +191,7 @@ class TestChatRouting:
 
     def test_research_agent_chat_stores_conversation_history(self, store, bus):
         agent = MagicMock()
-        agent.run.return_value = SimpleNamespace(content="answer")
+        agent.fork.return_value.run.return_value = SimpleNamespace(content="answer")
         bridge = ChannelBridge(
             channels={},
             session_store=store,
@@ -253,11 +276,20 @@ class TestSenderCheck:
 
     def test_allowed_sender_runs_agent_commands(self, bridge):
         manager = MagicMock()
+        manager.pause_agent.return_value = {"pause_pending": False}
         bridge._agent_manager = manager
         assert bridge.handle_incoming("user1", "/agent a1 pause", "fake") == (
             "Agent 'a1' paused."
         )
         manager.pause_agent.assert_called_once_with("a1")
+
+    def test_pause_during_a_run_says_that_it_waits(self, bridge):
+        manager = MagicMock()
+        manager.pause_agent.return_value = {"pause_pending": True}
+        bridge._agent_manager = manager
+        assert bridge.handle_incoming("user1", "/agent a1 pause", "fake") == (
+            "Agent 'a1' pauses when its current run ends."
+        )
 
     def test_notifications_skip_targets_no_longer_allowed(self, bridge, store):
         from alp.core.events import Event, EventType

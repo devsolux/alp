@@ -342,6 +342,36 @@ def test_sync_since_naive_is_local_time(connector, new_york_time) -> None:
     assert [d.doc_id for d in connector.sync(since=aware)] == ["imessage:3"]
 
 
+def test_a_message_delivered_after_the_last_sync_is_indexed(
+    connector, fake_db: Path, index
+) -> None:
+    """Regression: a message carries the time it was sent. One sent while the
+    Mac was asleep and delivered after a sync was older than that sync, so it
+    was never indexed."""
+    index.sync(connector)
+    with sqlite3.connect(fake_db) as conn:
+        conn.execute(
+            "INSERT INTO message VALUES "
+            "(4, 'Sent last night', 1, 700000030000000000, 0, NULL)"
+        )
+    conn.close()
+
+    index.sync(connector)
+
+    assert "Sent last night" in index.contents()
+    assert index.checkpoint("imessage")["cursor"] == "4"
+    assert index.sync(connector) == 0
+
+
+def test_cursor_reads_only_messages_added_since(connector) -> None:
+    since = datetime(2026, 1, 1, tzinfo=UTC)
+    added = list(connector.sync(since=since, cursor="2"))
+    assert [d.doc_id for d in added] == ["imessage:3"]
+    assert list(connector.sync(since=since, cursor="3")) == []
+    # An unknown cursor reads everything again.
+    assert len(list(connector.sync(since=since, cursor="not a row"))) == 3
+
+
 def test_missing_or_unreadable_db_raises(fake_db: Path, monkeypatch) -> None:
     """Regression: an unreadable chat.db was an empty sync, not an error."""
     from alp.connectors import _apple

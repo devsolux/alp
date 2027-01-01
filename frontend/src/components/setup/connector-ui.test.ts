@@ -1,13 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
-
-const api = vi.hoisted(() => ({
-  isTauri: vi.fn(() => false),
-  openExternalUrl: vi.fn(async (_href: string) => {}),
-}));
-vi.mock('@/lib/api', () => api);
-
-const toastError = vi.hoisted(() => vi.fn());
-vi.mock('sonner', () => ({ toast: { error: toastError } }));
+import { describe, expect, it } from 'vitest';
 
 import {
   UPLOAD_CARD,
@@ -16,7 +7,6 @@ import {
   connectsWithoutCredentials,
   connectRequestFromInputs,
   requiredFieldsFilled,
-  openSetupLink,
   parseConnectorsPageTab,
   shouldAutoCreateAgent,
   syncProgress,
@@ -25,11 +15,6 @@ import {
   type ConnectorCardData,
 } from './connector-ui';
 import { SOURCE_CATALOG } from '@/types/connectors';
-
-afterEach(() => {
-  vi.clearAllMocks();
-  api.isTauri.mockReturnValue(false);
-});
 
 const IMAP_FIELDS = SOURCE_CATALOG.find((entry) => entry.connector_id === 'imap')!.inputFields!;
 
@@ -270,37 +255,6 @@ describe('shouldAutoCreateAgent', () => {
     expect(shouldAutoCreateAgent({ ...base, tab: 'connectors' })).toBe(false);
     expect(shouldAutoCreateAgent({ ...base, creating: true })).toBe(false);
     expect(shouldAutoCreateAgent({ ...base, hasAgent: true })).toBe(false);
-  });
-});
-
-describe('openSetupLink', () => {
-  const link = (href: string) => ({
-    preventDefault: vi.fn(),
-    currentTarget: { href } as HTMLAnchorElement,
-  });
-
-  it('leaves the browser to open the new tab', () => {
-    const event = link('https://sendblue.co/');
-    openSetupLink(event);
-    expect(event.preventDefault).not.toHaveBeenCalled();
-    expect(api.openExternalUrl).not.toHaveBeenCalled();
-  });
-
-  it('hands the link to the system browser in the desktop app', () => {
-    api.isTauri.mockReturnValue(true);
-    const event = link('https://sendblue.co/');
-    openSetupLink(event);
-    expect(event.preventDefault).toHaveBeenCalled();
-    expect(api.openExternalUrl).toHaveBeenCalledWith('https://sendblue.co/');
-  });
-
-  it('reports a link the desktop app refuses to open', async () => {
-    api.isTauri.mockReturnValue(true);
-    api.openExternalUrl.mockRejectedValueOnce(new Error('Only https links can be opened from the desktop app.'));
-    openSetupLink(link('http://example.com/'));
-    await vi.waitFor(() =>
-      expect(toastError).toHaveBeenCalledWith('Only https links can be opened from the desktop app.'),
-    );
   });
 });
 

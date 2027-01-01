@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import logging
 import threading
+from collections.abc import AsyncIterator
 from typing import Any
 
 from fastapi import APIRouter, Header, HTTPException, Request
@@ -488,6 +489,24 @@ def list_runs(team_id: str, request: Request, limit: int = 20) -> dict[str, Any]
     }
 
 
+class _RunResponse(StreamingResponse):
+    """A run's events. The run is cancelled when the client goes away.
+
+    Starlette never starts the events of a client that left before the first
+    one, so a ``finally`` among them would not run.
+    """
+
+    def __init__(self, events: AsyncIterator[str], stream: Any) -> None:
+        super().__init__(events, media_type="text/event-stream")
+        self._stream = stream
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self._stream.close()
+
+
 @router.post("/{team_id}/runs", response_model=None)
 async def start_run(
     team_id: str,
@@ -536,10 +555,14 @@ async def start_run(
         )
 
     stream = RunEventStream(parent, TEAM_EVENTS)
+    # The run starts before the response does. Only execute() gives the slot of
+    # an admitted run back, and a client that is already gone never gets to the
+    # first event.
+    items = stream.run(lambda: runner.execute(ticket))
 
     async def events():
         yield sse_event("team_run", {"run": ticket.record})
-        async for item in stream.run(lambda: runner.execute(ticket)):
+        async for item in items:
             if isinstance(item, StreamDone):
                 if item.error is not None:
                     yield sse_event(
@@ -550,7 +573,7 @@ async def start_run(
             else:
                 yield item
 
-    return StreamingResponse(events(), media_type="text/event-stream")
+    return _RunResponse(events(), stream)
 
 
 __all__ = [

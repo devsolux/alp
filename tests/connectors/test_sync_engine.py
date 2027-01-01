@@ -11,9 +11,10 @@ from pathlib import Path
 import pytest
 
 from alp.connectors._stubs import BaseConnector, Document, SyncStatus
+from alp.connectors.oauth import ReconnectRequiredError
 from alp.connectors.pipeline import IngestionPipeline
 from alp.connectors.store import KnowledgeStore
-from alp.connectors.sync_engine import SyncEngine
+from alp.connectors.sync_engine import SyncEngine, sync_error_message
 
 # ---------------------------------------------------------------------------
 # StubConnector test helper
@@ -522,6 +523,60 @@ def test_failure_before_any_document_drops_a_stale_cursor(engine: SyncEngine) ->
     fresh = PagedConnector(_pages(1), mode="change")
     engine.sync(fresh)
     assert fresh.received_cursors == [None]
+
+
+def test_a_cursor_that_cannot_expire_survives_a_failure(engine: SyncEngine) -> None:
+    """A list of what was read is still true after a failed run. Dropping it
+    would bring the ``since`` filter back, which skips items that arrive late."""
+
+    class ReadList(PagedConnector):
+        cursor_expires = False
+
+    engine.sync(ReadList(_pages(1), mode="change"))
+    with pytest.raises(RuntimeError):
+        engine.sync(ReadList(_pages(1), mode="change", reject_cursor="changes-1"))
+
+    assert engine.get_checkpoint("paged")["cursor"] == "changes-1"
+
+
+@pytest.mark.parametrize(
+    ("exc", "message"),
+    [
+        (RuntimeError("Client error '401 Unauthorized'"), "Authentication failed"),
+        (RuntimeError("HTTP 429"), "Rate limited"),
+        (RuntimeError("403 Forbidden"), "Permission denied"),
+        (RuntimeError("The read operation timeout"), "Connection timed out."),
+        (ReconnectRequiredError("Slack", "HTTP 401."), "HTTP 401. Disconnect Slack"),
+        (RuntimeError("No space left"), "No space left"),
+    ],
+)
+def test_sync_error_message_is_written_for_the_user(
+    exc: Exception, message: str
+) -> None:
+    assert sync_error_message(exc).startswith(message)
+
+
+def test_a_part_that_could_not_be_read_is_kept_in_the_checkpoint(
+    engine: SyncEngine,
+) -> None:
+    """Regression: a feed that failed while others worked was named only by the
+    connector instance that synced, so a restart or another process lost it."""
+
+    class TwoFeeds(PagedConnector):
+        problem: str | None = "Could not fetch Tech: HTTP 404"
+
+        def sync_status(self) -> SyncStatus:
+            return SyncStatus(error=self.problem)
+
+    connector = TwoFeeds(_pages(1))
+    engine.sync(connector)
+    checkpoint = engine.get_checkpoint("paged")
+    assert checkpoint["error"] == "Could not fetch Tech: HTTP 404"
+    assert checkpoint["last_sync"] is not None
+
+    connector.problem = None
+    engine.sync(connector)
+    assert engine.get_checkpoint("paged")["error"] is None
 
 
 def test_a_broken_sync_status_does_not_fail_the_sync(engine: SyncEngine) -> None:

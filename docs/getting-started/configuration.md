@@ -180,17 +180,13 @@ change applies after ALP restarts.
 
 ### `[intelligence]` — Model Identity and Generation Defaults
 
-Controls which model is used, its weight paths, quantization, and the default sampling parameters for generation. Generation parameters such as `temperature` and `max_tokens` live here.
+Controls which model is used and the default sampling parameters for generation. Generation parameters such as `temperature` and `max_tokens` live here.
 
 ```toml
 [intelligence]
 default_model = ""
 fallback_model = ""
-# model_path = ""
-# checkpoint_path = ""
-# quantization = "none"
 # preferred_engine = ""
-# provider = ""
 temperature = 0.7
 max_tokens = 1024
 # top_p = 0.9
@@ -205,11 +201,7 @@ max_tokens = 1024
 |-------|------|---------|-------------|
 | `default_model` | string | `""` | Preferred model identifier (e.g., `qwen3.5:9b`). When empty, the router policy selects the model dynamically. |
 | `fallback_model` | string | `""` | Model to use if the default is unavailable. |
-| `model_path` | string | `""` | Path or HuggingFace repo ID for local weights (e.g., `"./models/qwen3.5-9b-q4_k_m.gguf"` or `"Qwen/Qwen3.5-9B"`). |
-| `checkpoint_path` | string | `""` | Path to a fine-tuned checkpoint or LoRA adapter directory. |
-| `quantization` | string | `"none"` | Quantization format. Accepted values: `none`, `fp8`, `int8`, `int4`, `gguf_q4`, `gguf_q8`. |
 | `preferred_engine` | string | `""` | Override engine for this model (e.g., `"vllm"`). Takes priority over `engine.default`. |
-| `provider` | string | `""` | Model provider hint: `local`, `openai`, `anthropic`, `google`, `minimax`. Used by the Cloud engine to route API calls. |
 
 **Generation default fields** (overridable per-call):
 
@@ -224,7 +216,7 @@ max_tokens = 1024
 
 `top_p`, `top_k`, `repetition_penalty` and `stop_sequences` are sent only when you set them; otherwise the model's own defaults apply. Each engine sends the ones its provider supports and leaves out the rest: Anthropic, for example, gets only `stop_sequences`, and OpenAI gets `top_p` and `stop_sequences`.
 
-When both `default_model` and `fallback_model` are empty, ALP uses the configured router policy (see `[learning]`) to select a model from those available on the active engine.
+When both `default_model` and `fallback_model` are empty, ALP uses the configured router policy (see `[learning.routing]`) to select a model from those available on the active engine.
 
 ### Engine Selection Priority
 
@@ -245,8 +237,6 @@ default = "ollama"
 
 [intelligence]
 default_model = "llama3.2:3b"
-model_path = "./models/llama-3.2-3b.Q4_K_M.gguf"
-quantization = "gguf_q4"
 preferred_engine = "llamacpp"
 ```
 
@@ -261,7 +251,6 @@ Controls the default agent, turn limits, tool selection, system prompt, and memo
 default_agent = "simple"
 max_turns = 10
 # tools = ""
-# objective = ""
 # system_prompt = ""
 # system_prompt_path = ""
 context_from_memory = true
@@ -272,8 +261,7 @@ context_from_memory = true
 | `default_agent` | string | `"simple"` | Default agent to use. Available: `simple`, `orchestrator`, `react`, `operative`, `monitor_operative`. |
 | `max_turns` | int | `10` | Maximum number of tool-calling turns for the orchestrator agent before it must produce a final answer. |
 | `tools` | string | `""` | Comma-separated list of tools to enable by default (e.g., `"calculator,think"`). |
-| `objective` | string | `""` | Concise purpose string for routing, learning, and documentation. |
-| `system_prompt` | string | `""` | Inline system prompt for the agents that `alp ask` and the Python SDK run. Takes precedence over `system_prompt_path` when set. A managed agent has its own. |
+| `system_prompt` | string | `""` | Inline system prompt for the agents that `alp ask`, `alp chat` and the Python SDK run. Takes precedence over `system_prompt_path` when set. A managed agent has its own. |
 | `system_prompt_path` | string | `""` | Path to a system prompt file (`.txt` or `.md`), relative to the config file's directory. `~` is expanded. A file that cannot be read is reported in the log and skipped. |
 | `context_from_memory` | bool | `true` | Whether to automatically inject relevant memory context into queries. |
 
@@ -306,38 +294,13 @@ change this default. Set `include_current_time = false` to omit the time section
 
 ### `[learning]` — Learning Policies
 
-Controls whether the learning system is enabled and configures per-primitive policies through nested sub-sections.
+Chooses how ALP picks a model and sets the limits of the optimizers that learn from your traces.
 
 ```toml
-[learning]
-enabled = false
-update_interval = 100
-# auto_update = false
-
 [learning.routing]
 policy = "heuristic"
 # min_samples = 5
-
-# [learning.intelligence]
-# policy = "none"
-
-# [learning.agent]
-# policy = "none"
-
-# [learning.metrics]
-# accuracy_weight = 0.6
-# latency_weight = 0.2
-# token_weight = 0.1
-# efficiency_weight = 0.1
 ```
-
-**`[learning]` top-level:**
-
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `enabled` | bool | `false` | Whether the learning system is active. |
-| `update_interval` | int | `100` | Number of traces between automatic policy updates. |
-| `auto_update` | bool | `false` | Whether to trigger policy updates automatically when the interval is reached. |
 
 **`[learning.routing]` — Router policy:**
 
@@ -346,37 +309,17 @@ policy = "heuristic"
 | `policy` | string | `"heuristic"` | Router policy for model selection. Available: `heuristic`, `learned` (trace-driven). |
 | `min_samples` | int | `5` | Number of recent traces a model needs before the `learned` policy considers it. |
 
-**`[learning.intelligence]` — Intelligence learning policy:**
-
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `policy` | string | `"none"` | Intelligence learning policy. Available: `none`, `sft`. Use `sft` to learn model routing from accumulated traces. |
-
-**`[learning.agent]` — Agent learning policy:**
-
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `policy` | string | `"none"` | Agent learning policy. Available: `none`, `dspy`, `gepa`, `ace`. |
-
-**`[learning.metrics]` — Reward / optimization metric weights:**
-
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `accuracy_weight` | float | `0.6` | Weight for outcome accuracy in the composite reward score. |
-| `latency_weight` | float | `0.2` | Weight for inference latency in the composite reward score. |
-| `token_weight` | float | `0.1` | Weight for tokens used in the composite reward score. |
-| `efficiency_weight` | float | `0.1` | Weight for token efficiency in the composite reward score. |
-
 **Router policies:**
 
 | Policy | Description |
 |--------|-------------|
 | `heuristic` | Rule-based selection using 6 priority rules. Considers model availability, parameter count, context length, and query characteristics. Default. |
-| `learned` | Trace-driven policy. Each `alp ask` learns from the newest 100 traces in `[traces] db_path`, and uses the default model while there are too few. |
+| `learned` | Trace-driven policy. Each `alp ask` learns from the newest 100 traces in `[traces] db_path`, and uses the default model while there are too few. Needs `[traces] enabled = true`. |
 
-**Agent policies:**
+**Agent optimizers:** you run them from Python and pass them their section, as in
+[ACE](../learning/ace.md#running).
 
-| Policy | Description |
+| Optimizer | Description |
 |--------|-------------|
 | `dspy` | Bootstraps few-shot examples from traces. Settings: `[learning.agent.dspy]`. |
 | `gepa` | Evolves prompts and settings from traces. Settings: `[learning.agent.gepa]`. |
@@ -493,7 +436,7 @@ voice_speed = 1.0
 | `language` | string | `""` | Language you speak, as a code such as `de`. Empty detects it. |
 | `device` | string | `"auto"` | Where Whisper runs: `auto`, `cpu` or `cuda`. |
 | `compute_type` | string | `"float16"` | Whisper precision: `float16`, `int8` or `float32`. |
-| `tts_backend` | string | `"kokoro"` | Text-to-speech engine: `kokoro` (on this device), `openai_tts`, `cartesia` or `elevenlabs`. |
+| `tts_backend` | string | `"kokoro"` | Text-to-speech engine: `kokoro` (on this device), `openai_tts`, `cartesia` or `elevenlabs`. Only the engine named here gets the reply text. If a cloud engine fails, Kokoro speaks instead when it is installed. |
 | `voice_id` | string | `"bm_george"` | Voice of `tts_backend`. Voice IDs differ between engines; Settings lists each engine's voices. |
 | `voice_speed` | float | `1.0` | Speaking rate, from `0.5` to `2.0`. |
 
@@ -579,7 +522,6 @@ host = "127.0.0.1"
 port = 8000
 agent = "orchestrator"
 model = ""
-workers = 1
 control_tools = false
 ```
 
@@ -589,10 +531,14 @@ control_tools = false
 | `port` | int | `8000` | Port number for the server. |
 | `agent` | string | `"orchestrator"` | Agent to use for chat completion requests. |
 | `model` | string | `""` | Default model for the server. When empty, uses `intelligence.default_model` or the first available model. |
-| `workers` | int | `1` | Number of uvicorn worker processes. |
 | `control_tools` | bool | `false` | Offers the chat tools that manage agents, skills, MCP servers, connector grants and teams. They are offered only when the server listens on a loopback address and only to runs started with an operator session, and every change they make asks for your approval first. See [Approvals and the operator session](../user-guide/approvals.md). |
 
-CLI options override config values:
+`[server.auth] api_key` is the key that clients send as `Authorization: Bearer <key>`. The
+environment variable `ALP_API_KEY` replaces it. `alp auth create-key` creates a key and saves it in
+the config file that ALP loads, and `alp config show` prints it as `***`.
+
+CLI options override config values. `alp restart` starts the server with the same address, engine,
+model and agent options again:
 
 ```bash
 alp serve --host 127.0.0.1 --port 9000 --model qwen3.5:9b --agent simple
@@ -694,16 +640,14 @@ Controls the automatic optimization of skill descriptions and few-shot examples 
 auto_optimize = false
 optimizer = "dspy"
 min_traces_per_skill = 20
-optimization_interval_seconds = 86400
 overlay_dir = "~/.alp/learning/skills/"
 ```
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `auto_optimize` | bool | `false` | Whether to run skill optimization automatically after each learning cycle. |
+| `auto_optimize` | bool | `false` | Whether a learning cycle that you run from Python with `LearningOrchestrator` also optimizes skills. ALP starts no cycle by itself; `alp optimize skills` works without this. |
 | `optimizer` | string | `"dspy"` | Optimization policy: `"dspy"` (bootstrap few-shot) or `"gepa"` (evolutionary). |
 | `min_traces_per_skill` | int | `20` | Minimum trace count for a skill to be eligible for optimization. |
-| `optimization_interval_seconds` | int | `86400` | Run optimization at most once per this interval (default: once per day). |
 | `overlay_dir` | string | `~/.alp/learning/skills/` | Where optimized skill overlays are stored. |
 
 ---
@@ -1002,9 +946,6 @@ host = "127.0.0.1"
 port = 8000
 agent = "orchestrator"
 
-[learning]
-enabled = false
-
 [learning.routing]
 policy = "heuristic"
 
@@ -1052,10 +993,6 @@ host = "0.0.0.0"
 port = 8000
 agent = "orchestrator"
 model = "Qwen/Qwen3.5-122B-A10B"
-workers = 1
-
-[learning]
-enabled = false
 
 [learning.routing]
 policy = "heuristic"
@@ -1098,9 +1035,6 @@ chunk_overlap = 32
 host = "127.0.0.1"
 port = 8000
 
-[learning]
-enabled = false
-
 [learning.routing]
 policy = "heuristic"
 
@@ -1133,26 +1067,9 @@ context_from_memory = true
 [tools.storage]
 default_backend = "sqlite"
 
-[learning]
-enabled = true
-update_interval = 50
-auto_update = true
-
 [learning.routing]
 policy = "learned"
 min_samples = 10
-
-[learning.intelligence]
-policy = "sft"
-
-[learning.agent]
-policy = "dspy"
-
-[learning.metrics]
-accuracy_weight = 0.6
-latency_weight = 0.2
-token_weight = 0.1
-efficiency_weight = 0.1
 
 [traces]
 enabled = true
@@ -1252,14 +1169,13 @@ To select ElevenLabs, set `tts_backend = "elevenlabs"` in `[speech]` and provide
 `ELEVENLABS_API_KEY` in the process environment. To choose a different voice,
 add `voice_id` with an ID available to your account. ElevenLabs [recommends
 Eldrin to replace George](https://elevenlabs.io/docs/help-center/product/voices/my-voices/what-are-default-voices),
-which retires on December 31, 2026. If your config explicitly selects George,
-update that ID before the retirement date. [Voice access depends on your
+which retired on December 31, 2026. If your config explicitly selects George,
+change that ID. [Voice access depends on your
 ElevenLabs plan](https://elevenlabs.io/docs/eleven-creative/voices/voice-library).
 
-When the API key is set, chat and web speech can also select ElevenLabs as a
-fallback if the preferred and other earlier backends are unavailable. That
-fallback uses the built-in voice. Synthesis sends the text being spoken to
-ElevenLabs. Leave the API key unset if you do not want this provider used.
+Synthesis sends the text being spoken to ElevenLabs. ALP does this only while
+ElevenLabs is the selected engine: a saved key alone never sends it anything,
+and if ElevenLabs is unavailable, Kokoro on this device speaks instead.
 
 ## Next Steps
 
@@ -1279,7 +1195,6 @@ LLM-guided spec search uses a frontier model to automatically improve your local
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `enabled` | bool | `false` | Whether spec search is on |
 | `teacher_model` | string | `"claude-opus-4-6"` | Frontier model for diagnosis and planning |
 | `teacher_engine` | string | `"cloud"` | Engine that runs the teacher model |
 | `autonomy_mode` | string | `"tiered"` | `auto`, `tiered`, or `manual` |
@@ -1298,7 +1213,8 @@ The risk tier of an edit is fixed per operation and has no setting.
 
 ### `[learning.spec_search.composite_reward]`
 
-Reward weights for the training that an edit to the Intelligence primitive triggers.
+Reward weights for the training that an edit to the Intelligence primitive triggers. The code that
+starts the training passes them on, as `examples/alp/spec_search_quickstart.py` shows.
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|

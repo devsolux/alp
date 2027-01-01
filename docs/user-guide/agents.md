@@ -458,10 +458,10 @@ The `OpenCodeAgent` delegates coding tasks to [opencode](https://opencode.ai), t
 **How it works:**
 
 1. Derives an OpenAI-compatible base URL from the `engine` (e.g. Ollama/vLLM/llama.cpp at `<host>/v1`) and writes an `opencode.json` in the workspace registering it as an `@ai-sdk/openai-compatible` provider (`alp/<model>`).
-2. Spawns a headless `opencode serve` (loopback, random port) and waits for `/global/health`.
+2. Spawns a headless `opencode serve` (loopback, random port) for this run and waits for `/global/health`.
 3. Creates a session (`POST /session`) and sends the task (`POST /session/{id}/message`) with `model={providerID, modelID}` and the selected `agent` (`build` or `plan`).
 4. Parses the returned message `parts` — text parts → `content`, tool parts → `tool_results` — into an `AgentResult`.
-5. `close()` disposes the session/server.
+5. Ends the server with everything it started and removes its config folder, also after an error or a cancelled run.
 
 **Constructor parameters (selected):**
 
@@ -585,7 +585,12 @@ at once. When more are due, the one that has waited longest goes next.
 
 A message for an agent is marked as delivered when the tick that read it
 succeeds. After a failed tick it is still pending, and the next tick reads it
-again.
+again. One kind of failure is never repeated: when the run had already called a
+tool that can change or send something, the message counts as delivered, because
+a second run could do the same thing twice. The error says so.
+
+Pausing an agent during a run lets the run finish; the agent pauses right after
+it. Resuming before that takes the pause back.
 
 `timeout_seconds` in an agent's `config` is how long a running tick may go
 without a tool call or a model call before it counts as stalled. Set it above

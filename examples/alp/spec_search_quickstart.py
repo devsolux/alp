@@ -25,7 +25,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
@@ -230,7 +230,6 @@ def main() -> None:
     # to ``~/.alp/config.toml``)
 
     cfg = SpecSearchLearningConfig(
-        enabled=True,
         teacher_model="claude-opus-4-6",
         teacher_engine="cloud",
         autonomy_mode="auto",
@@ -296,7 +295,7 @@ def main() -> None:
     print(f"  total tokens   = {format_tokens(result.total_tokens)}")
     print(f"  best score     = {result.best_overall_score:.3f}")
 
-    demo_composite_reward(RewardWeights())
+    demo_composite_reward(RewardWeights(**asdict(cfg.composite_reward)))
 
 
 if __name__ == "__main__":

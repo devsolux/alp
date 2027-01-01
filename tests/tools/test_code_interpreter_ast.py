@@ -38,6 +38,31 @@ class TestCodeInterpreterValidation:
             "def g():\n    yield 1\nx = g()\nx.gi_frame",
             "match (i for i in [0]):\n    case object(gi_frame=f):\n        pass",
             "match 1:\n    case object(__class__=c):\n        pass",
+            # Positional class patterns read the names in ``__match_args__``.
+            "P = type('P', (), {'__match_args__': ('__globals__',)})\n"
+            "match print:\n    case P(g):\n        pass",
+            "match 1:\n    case int(x):\n        pass",
+            # Format fields read attributes by name.
+            "'{0.__globals__}'.format(print)",
+            "'{a.__globals__}'.format_map({'a': print})",
+            "f = str.format",
+            "match '{0.__globals__}':\n    case str(format=f):\n        pass",
+            # Ways to hold a module as an ordinary object.
+            "import json\ntry:\n    json.nope\nexcept AttributeError as e:\n"
+            "    e.obj.codecs",
+            "try:\n    f()\nexcept AttributeError as e:\n    e.obj.codecs",
+            "class A:\n    import json\nA.json.codecs",
+            "class A:\n    if True:\n        import json as j\nA.j.codecs",
+            "import json as m\nimport time as m\nm.codecs",
+            # A rebound ``__builtins__`` brings its own ``__import__``.
+            "match {}:\n    case __builtins__:\n        pass",
+            "match {}:\n    case {**__builtins__}:\n        pass",
+            "match []:\n    case [*__builtins__]:\n        pass",
+            "import json as __builtins__",
+            "try:\n    f()\nexcept ValueError as __builtins__:\n    pass",
+            # The REPL shares its modules with the ALP process.
+            "import json\njson.loads = print",
+            "import json\ndel json.loads",
         ],
     )
     def test_dangerous_code_blocked(self, code):
@@ -57,6 +82,11 @@ class TestCodeInterpreterValidation:
             "from json import dumps\nprint(dumps([1]))",
             "import time\nprint(time.time() > 0)",
             "match {'a': 1}:\n    case {'a': v}:\n        print(v)",
+            "match 1:\n    case int() as x:\n        print(x)",
+            "match 1:\n    case int(real=r):\n        print(r)",
+            "print(f'{1 / 3:.2f}', format(1 / 3, '.2f'), '%.2f' % (1 / 3))",
+            "class A:\n    def area(self):\n        return 1\nprint(A().area())",
+            "import json\nimport json\nprint(json.loads('1'))",
         ],
     )
     def test_safe_code_allowed(self, code):
@@ -94,6 +124,12 @@ class TestCodeInterpreterValidation:
 @pytest.mark.parametrize(
     "code",
     [
+        # Class whose positional pattern reads ``__globals__`` of any object.
+        "import json\nclass T(type):\n"
+        "    def __instancecheck__(cls, o):\n        return True\n"
+        "P = T('P', (), {'__match_args__': ('__globals__',)})\n"
+        "match json.loads:\n    case P(g):\n        print(g['codecs'])",
+        "import json\nprint('{0.__globals__[codecs]}'.format(json.loads))",
         "import json\nprint(json.codecs.sys.modules['posix'].getcwd())",
         "b = (i for i in [0]).gi_frame.f_builtins\nprint(b['__import__']('os'))",
     ],
@@ -104,3 +140,11 @@ def test_escape_never_runs_in_the_child(code):
     result = CodeInterpreterTool().execute(code=code)
     assert result.success is False
     assert "Blocked by code validation" in result.content
+
+
+def test_the_description_names_what_is_allowed():
+    from alp.tools.code_interpreter import _ALLOWED_IMPORTS, CodeInterpreterTool
+
+    description = CodeInterpreterTool().spec.description
+    assert ", ".join(sorted(_ALLOWED_IMPORTS)) in description
+    assert "f-string" in description

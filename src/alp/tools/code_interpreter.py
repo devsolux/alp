@@ -3,8 +3,9 @@
 Security model (defense in depth):
 
 1. **AST allowlist validation** (this module) rejects code *before* it runs:
-   imports outside a small supported set, private-attribute walks, and calls to
-   ``eval``/``exec``/``compile``/``__import__``/``open``/``getattr`` &c. A
+   imports outside a small supported set, private-attribute walks, attribute
+   reads by a name in a string (``str.format``, positional class patterns), and
+   calls to ``eval``/``exec``/``compile``/``__import__``/``open``/``getattr`` &c. A
    substring blocklist would be trivially bypassed (e.g.
    ``getattr(__builtins__, 'sys'+'tem')`` or a simple space: ``eval ('...')``).
 2. **Isolated interpreter** — the child runs with ``-I -B -S`` (isolated mode,
@@ -77,15 +78,35 @@ def _check_attribute_name(attr: str) -> None:
         raise UnsafeCodeError(f"private attribute access '{attr}' blocked")
     if _INTROSPECTION_ATTR.match(attr):
         raise UnsafeCodeError(f"introspection attribute '{attr}' blocked")
+    # A format field reads attributes at run time: "{0.__globals__}".
+    if attr in ("format", "format_map"):
+        raise UnsafeCodeError(f"'.{attr}()' is not allowed; use an f-string")
+    # ``AttributeError.obj`` is the object itself, which may be a module.
+    if attr == "obj":
+        raise UnsafeCodeError("attribute 'obj' is not allowed")
 
 
 def _check_module_member(module: ModuleType, name: str) -> None:
-    # Allowed modules re-export other modules publicly (``json.codecs``,
-    # ``typing.sys``), and those reach ``open`` and ``os``.
-    if isinstance(getattr(module, name, None), ModuleType):
+    # Only what a module declares as its own. Modules also carry what they
+    # import: ``json.codecs`` reaches ``open`` and ``os``, and
+    # ``calendar.global_enum`` writes into any loaded module.
+    public = getattr(module, "__all__", None)
+    if (
+        name.startswith("_")
+        or (public is not None and name not in public)
+        or not hasattr(module, name)
+        or isinstance(getattr(module, name), ModuleType)
+    ):
         raise UnsafeCodeError(
-            f"module attribute '{module.__name__}.{name}' is not allowed"
+            f"'{module.__name__}.{name}' is not a public member of the module"
         )
+
+
+def _check_bound_name(name: str | None) -> None:
+    # Binding ``__builtins__`` replaces ``__import__``, which Python then
+    # calls with the namespace that holds the real loader.
+    if name and name.startswith("__") and name.endswith("__"):
+        raise UnsafeCodeError(f"dunder name '{name}' is not allowed")
 
 
 def _validate_ast(
@@ -110,9 +131,10 @@ def _validate_ast(
             for alias in node.names:
                 if alias.name not in allowed_imports:
                     raise UnsafeCodeError(f"import of '{alias.name}' is not allowed")
-                modules[alias.asname or alias.name] = importlib.import_module(
-                    alias.name
-                )
+                name = alias.asname or alias.name
+                module = importlib.import_module(alias.name)
+                if modules.setdefault(name, module) is not module:
+                    raise UnsafeCodeError(f"'{name}' already names another module")
         elif isinstance(node, ast.ImportFrom):
             if node.module not in allowed_imports or any(
                 alias.name == "*" for alias in node.names
@@ -120,11 +142,11 @@ def _validate_ast(
                 raise UnsafeCodeError(f"import from '{node.module}' is not allowed")
             module = importlib.import_module(node.module)
             for alias in node.names:
-                if alias.name.startswith("_") or not hasattr(module, alias.name):
-                    raise UnsafeCodeError(
-                        f"import of '{node.module}.{alias.name}' is not allowed"
-                    )
                 _check_module_member(module, alias.name)
+        elif isinstance(node, ast.ClassDef):
+            # The class would hold the module as an attribute: ``A.json.codecs``.
+            if any(isinstance(inner, ast.Import) for inner in ast.walk(node)):
+                raise UnsafeCodeError("import the module outside the class")
 
     # A module may only appear as the base of an attribute access, so every
     # member it hands out is checked above and it cannot be aliased away.
@@ -137,15 +159,28 @@ def _validate_ast(
             base = node.value
             if isinstance(base, ast.Name) and base.id in modules:
                 _check_module_member(modules[base.id], node.attr)
+                if not isinstance(node.ctx, ast.Load):
+                    raise UnsafeCodeError(f"module '{base.id}' cannot be changed")
         elif isinstance(node, ast.MatchClass):
-            # ``case object(gi_frame=f)`` reads attributes by name.
+            # ``case object(gi_frame=f)`` reads attributes by name. Positional
+            # patterns read the names a class lists in ``__match_args__``.
+            if node.patterns:
+                raise UnsafeCodeError(
+                    "positional class patterns are not allowed; write"
+                    " 'case C(name=value)'"
+                )
             for attr in node.kwd_attrs:
                 _check_attribute_name(attr)
+        elif isinstance(node, (ast.MatchAs, ast.MatchStar, ast.ExceptHandler)):
+            _check_bound_name(node.name)
+        elif isinstance(node, ast.MatchMapping):
+            _check_bound_name(node.rest)
+        elif isinstance(node, ast.alias):
+            _check_bound_name(node.asname)
         elif isinstance(node, ast.Name):
             if node.id in _BLOCKED_NAMES:
                 raise UnsafeCodeError(f"use of '{node.id}' is not allowed")
-            if node.id.startswith("__") and node.id.endswith("__"):
-                raise UnsafeCodeError(f"dunder name '{node.id}' is not allowed")
+            _check_bound_name(node.id)
             if node.id in modules and id(node) not in attribute_bases:
                 raise UnsafeCodeError(
                     f"module '{node.id}' may only be used as 'module.name'"
@@ -178,6 +213,16 @@ def _child_limits() -> None:  # pragma: no cover - POSIX-only, runs in child
         pass
 
 
+def allowed_code_rules(modules: Collection[str]) -> str:
+    """What :func:`_validate_ast` accepts, for a tool description."""
+    return (
+        f"Only these modules can be imported: {', '.join(sorted(modules))}."
+        " There is no file, network or process access, no eval/exec/getattr,"
+        " and no access to names that start with an underscore. Format text"
+        " with f-strings; str.format() is not allowed."
+    )
+
+
 # Small models otherwise invent a result when nothing was printed.
 _NO_OUTPUT = (
     "(no output) Nothing was printed, so there is no result yet."
@@ -200,11 +245,9 @@ class CodeInterpreterTool(BaseTool):
         return ToolSpec(
             name="code_interpreter",
             description=(
-                "Execute Python code and return what it prints"
-                " (use print() to see results)."
-                " Code is AST-validated and runs in a hardened, isolated"
-                " subprocess (no imports of os/sys/subprocess/network, no"
-                " file IO, no eval/exec)."
+                "Execute Python code in an isolated subprocess and return what"
+                " it prints (use print() to see results)."
+                f" {allowed_code_rules(_ALLOWED_IMPORTS)}"
             ),
             parameters={
                 "type": "object",

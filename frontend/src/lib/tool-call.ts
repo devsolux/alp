@@ -1,3 +1,5 @@
+import type { ToolCallInfo } from '../types';
+
 /** Convert tool-call arguments from API or persisted data into display-safe text. */
 export function serializeToolCallArguments(value: unknown): string {
   if (typeof value === 'string') return value;
@@ -68,4 +70,9 @@ export function findRunningToolCall(
     return calls.findIndex((call) => call.status === 'running' && !call.callId && call.tool === end.tool);
   }
   return calls.findIndex((call) => call.status === 'running' && call.tool === end.tool);
+}
+
+/** The calls of a run that is over. One that never reported its end has failed, not "running" forever. */
+export function endRunningToolCalls(calls: readonly ToolCallInfo[]): ToolCallInfo[] {
+  return calls.map((call) => (call.status === 'running' ? { ...call, status: 'error' } : call));
 }

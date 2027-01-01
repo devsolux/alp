@@ -20,13 +20,14 @@ this file in the same change.
 | `src/alp/connectors/_local_access.py` | The opt-in of `local` connectors (`<config dir>/connectors/<id>.json`, `{"enabled": true}`): `grant`, `revoke`, `granted`, `connect_local` |
 | `src/alp/connectors/_apple.py` | Shared Apple plumbing: `run_jxa` (osascript JXA), `open_readonly`, `store_problem`, `app_problem`, `connector_tool` |
 | `src/alp/connectors/html_text.py` | `html_to_text`, shared by Gmail and Outlook |
-| `sync_engine.py`, `scheduler.py` | Checkpointed sync (`<config dir>/sync_state.db`); `SyncScheduler` exists but nothing in `src/` starts it |
+| `src/alp/connectors/_read_items.py` | The cursor of connectors that list their whole source: `{item: version}` of what was read (Calendar, Mail, Notes, Reminders, Health, iCloud Drive, Obsidian, WhatsApp, RSS) |
+| `sync_engine.py`, `scheduler.py` | Checkpointed sync (`<config dir>/sync_state.db`) and `sync_error_message`, the text a failed sync shows; `SyncScheduler` exists but nothing in `src/` starts it |
 | `pipeline.py`, `chunker.py`, `embeddings.py` | Dedup, type-aware chunking, optional embedding |
 | `store.py` | `KnowledgeStore` (`<config dir>/knowledge.db`, FTS5, `MIGRATIONS`) |
 | `hybrid_search.py`, `retriever.py`, `embedding_store.py`, `reindex.py`, `attachment_store.py` | Retrieval, ColBERT cache, re-embedding, attachment blobs |
 | `src/alp/server/connectors_router.py` | `/v1/connectors` endpoints, OAuth state and callback, background sync |
 | `src/alp/connectors/purge.py` | `connector_sources`, `sources_to_purge`, `purge_connector_data`: the disconnect purge shared by the router and `alp connect --disconnect` |
-| `src/alp/cli/connect_cmd.py` | `alp connect <id>`: per-auth-type flows, hidden prompts, `--token-env`/`--password-env`, exit 1 (refused) or 2 (usage) |
+| `src/alp/cli/connect_cmd.py` | `alp connect <id>`: per-auth-type flows, hidden prompts, `--token-env`/`--password-env`, exit 1 (refused) or 2 (usage); `--sync` (one source or every connected one, exit 1 when one fails); `--list` with the last sync from the checkpoints |
 | `_folder_settings.py` | Saved folder for `filesystem` connectors (`<config dir>/connectors/<id>.json`, 0600): `validate_folder`, `save_folder`, `load_folder`, `forget_folder` |
 | `frontend/src/types/connectors.ts` | `SOURCE_CATALOG` (cards, steps, fields, `group`) and API types |
 | `frontend/src/lib/connectors-api.ts` | All `/v1/connectors` calls (through `apiFetch`) |
@@ -77,9 +78,14 @@ this file in the same change.
      successful sync. The cursor rules in the `SKILL.md` contract say what a connector may
      report there.
    - A run that started from a saved cursor and failed before yielding anything drops the
-     cursor, so an expired token can't block later syncs.
+     cursor, so an expired token can't block later syncs. A connector with
+     `cursor_expires = False` (its cursor lists what was read) keeps it.
+   - The checkpoint's `error` is the failure of a failed run, or, after a completed one, what
+     the connector reports in `sync_status().error`: a part it could not read, such as one of
+     several feeds. Clear that attribute at the start of `sync()`.
    - Cancellation is checked between yielded documents. Disconnect waits 5 s, then returns 409.
-4. **Ingest.** `IngestionPipeline` skips repeated `doc_id`s within a call and prefixes
+4. **Ingest.** `IngestionPipeline` replaces lone surrogates in every text field with U+FFFD
+   (UTF-8, and so SQLite, can't hold them), skips repeated `doc_id`s within a call and prefixes
    `thread_id` with `{source}:`. It derives `source_id` from a `{source}:` prefix of `doc_id`
    when unset, then chunks by `doc_type` (`SemanticChunker`, 512 tokens):
    - `event`, `contact`: one chunk.

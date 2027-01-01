@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from alp.core.run_context import RunContext
+from alp.security.credential_stripper import CredentialStripper
 from alp.security.effects import EffectInfo
 from alp.tools.approval_store import (
     STATUS_APPROVED,
@@ -50,38 +51,73 @@ DEFAULT_MAX_WAITERS = 8
 OUTCOME_BUSY = "busy"
 OUTCOME_UNAVAILABLE = "unavailable"
 
-_SECRET_KEY = re.compile(
-    r"(pass(word|wd)?|secret|token|api[_-]?key|auth|cookie|credential|private[_-]?key)",
-    re.IGNORECASE,
+# The words of an argument name: ``api_key``, ``api-key`` and ``apiKey`` are
+# all "api", "key".
+_NAME_WORDS = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+")
+
+# Names whose value is a secret, matched against whole words, so that
+# ``env_passthrough`` and ``author`` stay visible. A compound written as one
+# word counts by its ending: ``accesstoken``, ``dbpassword``.
+_SECRET_NAME = re.compile(
+    r"(?:^|_)(?:"
+    r"pass|pwd|auth|authorization|creds?"
+    r"|[a-z]*(?:password|passwd|passphrase|secret|token|cookie|credential|apikey)s?"
+    r"|(?:api|private|access|signing|encryption)_keys?|privatekeys?"
+    r")(?:_|$)"
 )
-_MAX_PREVIEW_STRING = 240
+
+# Long enough to show a whole ordinary command, script or message.
+_MAX_PREVIEW_STRING = 4000
+# How much of a tool's result the store keeps.
+_MAX_DETAIL = 500
 _MAX_PREVIEW_ITEMS = 20
+_MAX_PREVIEW_DEPTH = 8
+
+
+def _is_secret_name(name: str) -> bool:
+    return bool(_SECRET_NAME.search("_".join(_NAME_WORDS.findall(name)).lower()))
+
+
+def _more(count: int, unit: str) -> str:
+    """What a shortened preview leaves out, so the operator can tell."""
+    return f"({count} more {unit}{'' if count == 1 else 's'})"
 
 
 def _redact_value(key: str, value: Any, depth: int = 0) -> Any:
-    if _SECRET_KEY.search(key):
+    if _is_secret_name(key):
         return "[redacted]"
-    if depth > 3:
-        return "…"
-    if isinstance(value, Mapping):
-        items = list(value.items())[:_MAX_PREVIEW_ITEMS]
-        return {str(k): _redact_value(str(k), v, depth + 1) for k, v in items}
-    if isinstance(value, (list, tuple)):
-        return [_redact_value(key, v, depth + 1) for v in value[:_MAX_PREVIEW_ITEMS]]
-    if isinstance(value, str):
-        from alp.security.credential_stripper import CredentialStripper
-
-        text = CredentialStripper().strip(value)
-        if len(text) > _MAX_PREVIEW_STRING:
-            text = text[:_MAX_PREVIEW_STRING] + "…"
-        return text
+    if isinstance(value, (Mapping, list, tuple)):
+        if depth > _MAX_PREVIEW_DEPTH:
+            return f"… {_more(len(value), 'item')}"
+        hidden = len(value) - _MAX_PREVIEW_ITEMS
+        if isinstance(value, Mapping):
+            items = list(value.items())[:_MAX_PREVIEW_ITEMS]
+            shown = {str(k): _redact_value(str(k), v, depth + 1) for k, v in items}
+            if hidden > 0:
+                marker = "…"
+                while marker in shown:
+                    marker += "…"
+                shown[marker] = _more(hidden, "item")
+            return shown
+        listed = [_redact_value(key, v, depth + 1) for v in value[:_MAX_PREVIEW_ITEMS]]
+        if hidden > 0:
+            listed.append(f"… {_more(hidden, 'item')}")
+        return listed
     if isinstance(value, (int, float, bool)) or value is None:
         return value
-    return str(value)[:_MAX_PREVIEW_STRING]
+    text = CredentialStripper().strip(str(value))
+    hidden = len(text) - _MAX_PREVIEW_STRING
+    if hidden > 0:
+        text = f"{text[:_MAX_PREVIEW_STRING]}… {_more(hidden, 'character')}"
+    return text
 
 
 def preview_arguments(params: Mapping[str, Any]) -> dict[str, Any]:
-    """A redacted, bounded copy of *params* for approval cards and audit."""
+    """A redacted, bounded copy of *params* for approval cards and audit.
+
+    Whatever is left out is counted in the preview: an operator must not
+    approve a command whose end they cannot see is missing.
+    """
     return {str(k): _redact_value(str(k), v) for k, v in params.items()}
 
 
@@ -317,10 +353,15 @@ class ApprovalBroker:
         )
 
     def finish(self, outcome: ApprovalOutcome, status: str, detail: str = "") -> None:
-        """Record what happened after a claimed action was dispatched."""
+        """Record what happened after a claimed action was dispatched.
+
+        The start of *detail* is kept, without the credentials in it: a tool's
+        output can hold them as well as its arguments.
+        """
         if not outcome.approval_id:
             return
         try:
+            detail = CredentialStripper().strip(detail)[:_MAX_DETAIL]
             self._store.finish(outcome.approval_id, status, detail)
         except Exception:
             logger.warning("Failed to record approval outcome", exc_info=True)

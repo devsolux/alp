@@ -48,20 +48,20 @@ def optimize_group() -> None:
     "-t",
     "--trials",
     type=int,
-    default=20,
-    help="Maximum number of trials.",
+    default=None,
+    help="Maximum number of trials (default: [optimize] max_trials).",
 )
 @click.option(
     "--optimizer-model",
     type=str,
-    default="claude-sonnet-4-6",
-    help="Model used by the LLM optimizer.",
+    default=None,
+    help="Model used by the LLM optimizer (default: [optimize] optimizer_model).",
 )
 @click.option(
     "--max-samples",
     type=int,
-    default=50,
-    help="Maximum samples per trial evaluation.",
+    default=None,
+    help="Maximum samples per trial evaluation (default: [optimize] max_samples).",
 )
 @click.option(
     "--output-dir",
@@ -72,13 +72,19 @@ def optimize_group() -> None:
 def optimize_run(
     config_path: str | None,
     benchmark: str | None,
-    trials: int,
-    optimizer_model: str,
-    max_samples: int,
+    trials: int | None,
+    optimizer_model: str | None,
+    max_samples: int | None,
     output_dir: str,
 ) -> None:
     """Run an optimization loop over ALP configuration."""
+    from alp.core.config import load_config
+
     console = Console(stderr=True)
+    settings = load_config().optimize
+    trials = settings.max_trials if trials is None else trials
+    optimizer_model = optimizer_model or settings.optimizer_model
+    max_samples = settings.max_samples if max_samples is None else max_samples
 
     # Load config data if provided
     data = None
@@ -101,6 +107,7 @@ def optimize_run(
         optimizer_model = opt_section.get("optimizer_model", optimizer_model)
         max_samples = opt_section.get("max_samples", max_samples)
         output_dir = opt_section.get("output_dir", output_dir)
+    benchmark = benchmark or settings.benchmark
 
     # Detect multi-benchmark mode
     benchmark_specs = None
@@ -135,7 +142,6 @@ def optimize_run(
     console.print(f"[cyan]Max samples/trial:[/cyan] {max_samples}")
 
     try:
-        from alp.core.config import DEFAULT_CONFIG_DIR
         from alp.learning.optimize.config import load_objectives
         from alp.learning.optimize.llm_optimizer import LLMOptimizer
         from alp.learning.optimize.optimizer import OptimizationEngine
@@ -170,7 +176,8 @@ def optimize_run(
         except Exception:
             pass
 
-        store = OptimizationStore(DEFAULT_CONFIG_DIR / "optimize.db")
+        Path(settings.db_path).parent.mkdir(parents=True, exist_ok=True)
+        store = OptimizationStore(settings.db_path)
         llm_opt = LLMOptimizer(
             search_space=search_space,
             optimizer_model=optimizer_model,
@@ -181,16 +188,18 @@ def optimize_run(
         if benchmark_specs:
             runner = MultiBenchTrialRunner(
                 benchmark_specs=benchmark_specs,
+                judge_model=settings.judge_model,
                 output_dir=output_dir,
             )
         else:
             runner = TrialRunner(
                 benchmark=benchmark,
                 max_samples=max_samples,
+                judge_model=settings.judge_model,
                 output_dir=output_dir,
             )
 
-        early_stop = 5
+        early_stop = settings.early_stop_patience
         if data is not None:
             early_stop = data.get("optimize", {}).get(
                 "early_stop_patience",
@@ -240,10 +249,10 @@ def optimize_status() -> None:
     console = Console()
 
     try:
-        from alp.core.config import DEFAULT_CONFIG_DIR
+        from alp.core.config import load_config
         from alp.learning.optimize.store import OptimizationStore
 
-        db_path = DEFAULT_CONFIG_DIR / "optimize.db"
+        db_path = Path(load_config().optimize.db_path)
         if not db_path.exists():
             console.print("[yellow]No optimization runs found.[/yellow]")
             return
@@ -288,11 +297,11 @@ def optimize_results(run_id: str) -> None:
     console = Console()
 
     try:
-        from alp.core.config import DEFAULT_CONFIG_DIR
+        from alp.core.config import load_config
         from alp.core.formatting import format_tokens
         from alp.learning.optimize.store import OptimizationStore
 
-        db_path = DEFAULT_CONFIG_DIR / "optimize.db"
+        db_path = Path(load_config().optimize.db_path)
         if not db_path.exists():
             console.print("[red]No optimization data found.[/red]")
             return
@@ -358,11 +367,11 @@ def optimize_best(run_id: str, output: str | None) -> None:
     console = Console()
 
     try:
-        from alp.core.config import DEFAULT_CONFIG_DIR
+        from alp.core.config import load_config
         from alp.learning.optimize.optimizer import OptimizationEngine
         from alp.learning.optimize.store import OptimizationStore
 
-        db_path = DEFAULT_CONFIG_DIR / "optimize.db"
+        db_path = Path(load_config().optimize.db_path)
         if not db_path.exists():
             console.print("[red]No optimization data found.[/red]")
             return
@@ -459,17 +468,20 @@ def skills(policy: str, min_traces: int, dry_run: bool) -> None:
     Only installed skill packages without problems are optimized; traces of
     any other skill are reported and skipped.
     """
+    from alp.cli.hints import hint_traces_off
     from alp.core.config import load_config
     from alp.learning.agents.skill_optimizer import SkillOptimizer
     from alp.skills.packages import installed_skill_names
 
     console = Console()
+    config = load_config()
+    traces_off = hint_traces_off(config)
     store = _get_trace_store()
     if store is None:
-        console.print("[red]No trace store found. Enable tracing first.[/red]")
+        console.print("[red]Could not open the trace database.[/red]")
         raise SystemExit(1)
 
-    installed = installed_skill_names(load_config())
+    installed = installed_skill_names(config)
     optimizer = SkillOptimizer(min_traces_per_skill=min_traces, optimizer=policy)
 
     if dry_run:
@@ -478,6 +490,8 @@ def skills(policy: str, min_traces: int, dry_run: bool) -> None:
         buckets = optimizer._bucket_traces_by_skill(traces)
         if not buckets:
             console.print("[dim]No skill-tagged traces found.[/dim]")
+            if traces_off:
+                console.print(traces_off)
             return
         table = Table(title="Optimization plan (dry run)")
         table.add_column("Skill", style="cyan")
@@ -498,6 +512,8 @@ def skills(policy: str, min_traces: int, dry_run: bool) -> None:
 
     if not results:
         console.print("[dim]No skill-tagged traces found.[/dim]")
+        if traces_off:
+            console.print(traces_off)
         return
 
     table = Table(title=f"Skill optimization ({policy})")

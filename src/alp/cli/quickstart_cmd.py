@@ -8,12 +8,11 @@ import click
 from rich.console import Console
 
 from alp.core.config import (
-    DEFAULT_CONFIG_DIR,
-    DEFAULT_CONFIG_PATH,
     detect_hardware,
     generate_default_toml,
     recommend_engine,
 )
+from alp.core.paths import get_active_config_path
 
 logger = logging.getLogger(__name__)
 
@@ -104,15 +103,14 @@ def quickstart(force: bool) -> None:
     # Step 2: Write config
     console.print()
     console.print("[bold cyan][2/5][/bold cyan] Writing config...")
-    if DEFAULT_CONFIG_PATH.exists() and not force:
-        console.print(
-            f"  [dim]Config already exists at {DEFAULT_CONFIG_PATH} (skip)[/dim]"
-        )
+    config_path = get_active_config_path()
+    if config_path.exists() and not force:
+        console.print(f"  [dim]Config already exists at {config_path} (skip)[/dim]")
     else:
         toml_content = generate_default_toml(hw)
-        DEFAULT_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-        DEFAULT_CONFIG_PATH.write_text(toml_content, encoding="utf-8")
-        console.print(f"  [green]Config written to {DEFAULT_CONFIG_PATH}[/green]")
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        config_path.write_text(toml_content, encoding="utf-8")
+        console.print(f"  [green]Config written to {config_path}[/green]")
 
     # Step 3: Check engine
     console.print()

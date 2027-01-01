@@ -1,5 +1,5 @@
-//! Saving a text file the web UI made, such as an exported team, through the system's Save
-//! dialog.
+//! Saving a text file the web UI made, such as an exported team or the chat history, through
+//! the system's Save dialog.
 //!
 //! The desktop webview ignores download links, so the web UI cannot save a file the way a
 //! browser does. Instead it calls [`save_text_file`] with a suggested file name and the text.
@@ -8,20 +8,37 @@
 //! - The person picks the place in the native Save dialog, which also asks before it replaces
 //!   an existing file. Cancelling writes nothing.
 //! - The suggested name must be a plain file name with an allowed extension, and the text has
-//!   a size cap, so a script in the webview cannot use the command to write anything else.
+//!   a size cap for that extension, so a script in the webview cannot use the command to write
+//!   anything else.
 
 use tauri::WebviewWindow;
 use tauri_plugin_dialog::DialogExt;
 
-/// The extensions the web UI may suggest. Exported teams are TOML.
-const ALLOWED_EXTENSIONS: &[&str] = &["toml"];
+/// A kind of file the web UI may save.
+#[derive(Debug, PartialEq, Eq)]
+struct FileKind {
+    /// The extension of the suggested name, and the only one the dialog offers.
+    extension: &'static str,
+    /// The most text one call may write.
+    max_bytes: usize,
+}
+
+const FILE_KINDS: &[FileKind] = &[
+    // An exported team is a few KiB; the server's own import limit is 256 KiB.
+    FileKind {
+        extension: "toml",
+        max_bytes: 1024 * 1024,
+    },
+    // The exported chat history holds every conversation the web UI keeps, which can reach
+    // several MiB.
+    FileKind {
+        extension: "json",
+        max_bytes: 32 * 1024 * 1024,
+    },
+];
 
 /// The longest suggested file name, in characters.
 const MAX_FILE_NAME_CHARS: usize = 120;
-
-/// The most text one call may write. A team export is a few KiB; the server's own import
-/// limit is 256 KiB.
-const MAX_CONTENTS_BYTES: usize = 1024 * 1024;
 
 /// Characters that are not allowed in a file name on at least one supported system.
 const FORBIDDEN_CHARS: &[char] = &['/', '\\', ':', '*', '?', '"', '<', '>', '|'];
@@ -32,8 +49,8 @@ fn is_bidi_control(c: char) -> bool {
     matches!(c, '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }
 
-/// The suggested file name and its extension, or why the name is not allowed.
-fn checked_file_name(name: &str) -> Result<(&str, &'static str), String> {
+/// The suggested file name and the kind of file it names, or why the name is not allowed.
+fn checked_file_name(name: &str) -> Result<(&str, &'static FileKind), String> {
     let invalid = || "The file name isn’t valid.".to_owned();
     if name.is_empty()
         || name.trim() != name
@@ -50,15 +67,15 @@ fn checked_file_name(name: &str) -> Result<(&str, &'static str), String> {
     if stem.trim().is_empty() {
         return Err(invalid());
     }
-    let allowed = ALLOWED_EXTENSIONS
+    let kind = FILE_KINDS
         .iter()
-        .find(|allowed| allowed.eq_ignore_ascii_case(extension))
+        .find(|kind| kind.extension.eq_ignore_ascii_case(extension))
         .ok_or_else(|| "ALP can’t save this kind of file.".to_owned())?;
-    Ok((name, allowed))
+    Ok((name, kind))
 }
 
-fn checked_contents(contents: &str) -> Result<(), String> {
-    if contents.len() > MAX_CONTENTS_BYTES {
+fn checked_contents(contents: &str, kind: &FileKind) -> Result<(), String> {
+    if contents.len() > kind.max_bytes {
         return Err("The file is too large to save.".to_owned());
     }
     Ok(())
@@ -72,8 +89,8 @@ pub(crate) async fn save_text_file(
     file_name: String,
     contents: String,
 ) -> Result<bool, String> {
-    let (file_name, extension) = checked_file_name(&file_name)?;
-    checked_contents(&contents)?;
+    let (file_name, kind) = checked_file_name(&file_name)?;
+    checked_contents(&contents, kind)?;
 
     let (sender, receiver) = tokio::sync::oneshot::channel();
     window
@@ -81,7 +98,7 @@ pub(crate) async fn save_text_file(
         .file()
         .set_parent(&window)
         .set_file_name(file_name)
-        .add_filter(extension.to_ascii_uppercase(), &[extension])
+        .add_filter(kind.extension.to_ascii_uppercase(), &[kind.extension])
         .save_file(move |path| {
             // The command may have been dropped meanwhile; nothing waits for the answer then.
             let _ = sender.send(path);
@@ -105,16 +122,26 @@ pub(crate) async fn save_text_file(
 mod tests {
     use super::*;
 
+    const MIB: usize = 1024 * 1024;
+
+    /// The kind of file `name` stands for. Its extension is also the dialog's filter.
+    fn kind_of(name: &str) -> &'static FileKind {
+        let (checked, kind) = checked_file_name(name).unwrap();
+        assert_eq!(checked, name);
+        kind
+    }
+
     #[test]
-    fn accepts_a_plain_toml_file_name() {
-        assert_eq!(
-            checked_file_name("Research team.toml"),
-            Ok(("Research team.toml", "toml"))
-        );
-        assert_eq!(
-            checked_file_name("Équipe recherche.TOML"),
-            Ok(("Équipe recherche.TOML", "toml"))
-        );
+    fn accepts_plain_toml_and_json_file_names() {
+        for (name, extension) in [
+            ("Research team.toml", "toml"),
+            ("Équipe recherche.TOML", "toml"),
+            ("alp-chat-history.json", "json"),
+            ("Verlauf 2027-01-01.JSON", "json"),
+            ("team.toml.json", "json"),
+        ] {
+            assert_eq!(kind_of(name).extension, extension, "{name:?}");
+        }
     }
 
     #[test]
@@ -162,7 +189,9 @@ mod tests {
             "team.sh",
             "team.command",
             "team.toml.app",
-            "team.json",
+            "history.json.command",
+            "history.jsonl",
+            "history.html",
         ] {
             assert!(checked_file_name(name).is_err(), "{name:?} was accepted");
         }
@@ -177,8 +206,14 @@ mod tests {
     }
 
     #[test]
-    fn limits_the_contents() {
-        assert!(checked_contents(&"a".repeat(MAX_CONTENTS_BYTES)).is_ok());
-        assert!(checked_contents(&"a".repeat(MAX_CONTENTS_BYTES + 1)).is_err());
+    fn limits_the_contents_of_each_kind() {
+        for (name, limit) in [("team.toml", MIB), ("history.json", 32 * MIB)] {
+            let kind = kind_of(name);
+            assert!(checked_contents(&"a".repeat(limit), kind).is_ok(), "{name}");
+            assert!(
+                checked_contents(&"a".repeat(limit + 1), kind).is_err(),
+                "{name}"
+            );
+        }
     }
 }

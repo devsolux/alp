@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import secrets
+import threading
 from collections.abc import Callable
 from typing import Any
 
@@ -13,6 +14,9 @@ from alp.a2a.protocol import (
     TaskState,
 )
 from alp.core.events import EventBus, EventType
+
+# States in which a task has its result; a cancel comes too late.
+_FINISHED = frozenset({TaskState.COMPLETED, TaskState.FAILED, TaskState.REJECTED})
 
 
 def _invalid_params(message: str, req_id: str) -> dict[str, Any]:
@@ -68,6 +72,8 @@ class A2AServer:
         self._bus = bus
         self._auth_token = auth_token or None
         self._tasks: dict[str, A2ATask] = {}
+        # A cancel arrives on another thread while the handler works.
+        self._state_lock = threading.Lock()
         if self._auth_token:
             # Advertise the required scheme on the discovery card.
             self._card.authentication = {"schemes": ["bearer"]}
@@ -149,19 +155,16 @@ class A2AServer:
                 {"task_id": task.task_id, "input": input_text},
             )
 
-        # Execute
-        task.state = TaskState.WORKING
-        try:
-            if self._handler:
-                result = self._handler(input_text)
+        if self._advance(task, TaskState.WORKING):
+            try:
+                if self._handler:
+                    result = self._handler(input_text)
+                else:
+                    result = f"No handler configured for A2A task: {input_text}"
+            except Exception as exc:
+                self._advance(task, TaskState.FAILED, str(exc))
             else:
-                result = f"No handler configured for A2A task: {input_text}"
-            task.output_text = result
-            task.state = TaskState.COMPLETED
-            task.history.append({"role": "agent", "content": result})
-        except Exception as exc:
-            task.output_text = str(exc)
-            task.state = TaskState.FAILED
+                self._advance(task, TaskState.COMPLETED, result)
 
         if self._bus:
             self._bus.publish(
@@ -170,6 +173,17 @@ class A2AServer:
             )
 
         return A2AResponse(result=task.to_dict(), request_id=req_id).to_dict()
+
+    def _advance(self, task: A2ATask, state: TaskState, output: str = "") -> bool:
+        """Move *task* on to *state*, unless it was canceled meanwhile."""
+        with self._state_lock:
+            if task.state is TaskState.CANCELED:
+                return False
+            task.state = state
+            task.output_text = output
+            if state is TaskState.COMPLETED:
+                task.history.append({"role": "agent", "content": output})
+            return True
 
     def _handle_task_get(self, params: dict[str, Any], req_id: str) -> dict[str, Any]:
         """Handle tasks/get — retrieve task status."""
@@ -189,7 +203,7 @@ class A2AServer:
         params: dict[str, Any],
         req_id: str,
     ) -> dict[str, Any]:
-        """Handle tasks/cancel — cancel a running task."""
+        """Handle tasks/cancel — cancel a task that has not finished."""
         task_id = params.get("id", "")
         if not isinstance(task_id, str):
             return _invalid_params("id must be a string", req_id)
@@ -199,7 +213,19 @@ class A2AServer:
                 error={"code": -32602, "message": f"Task not found: {task_id}"},
                 request_id=req_id,
             ).to_dict()
-        task.state = TaskState.CANCELED
+        with self._state_lock:
+            finished = task.state in _FINISHED
+            if not finished:
+                task.state = TaskState.CANCELED
+        if finished:
+            # TaskNotCancelableError in the A2A specification.
+            return A2AResponse(
+                error={
+                    "code": -32002,
+                    "message": f"Task cannot be canceled: it has {task.state.value}",
+                },
+                request_id=req_id,
+            ).to_dict()
         return A2AResponse(result=task.to_dict(), request_id=req_id).to_dict()
 
     def get_routes(self) -> list[dict[str, Any]]:

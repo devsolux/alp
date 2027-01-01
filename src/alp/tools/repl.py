@@ -21,7 +21,11 @@ from typing import Any
 from alp.core.registry import ToolRegistry
 from alp.core.types import ToolResult
 from alp.tools._stubs import BaseTool, ToolSpec
-from alp.tools.code_interpreter import UnsafeCodeError, _validate_ast
+from alp.tools.code_interpreter import (
+    UnsafeCodeError,
+    _validate_ast,
+    allowed_code_rules,
+)
 
 # ---------------------------------------------------------------------------
 # Security
@@ -237,7 +241,8 @@ class ReplTool(BaseTool):
             description=(
                 "Execute Python code in a persistent REPL session. "
                 "Variables, functions, and imports persist across calls "
-                "within the same session."
+                "within the same session. "
+                f"{allowed_code_rules(_SAFE_IMPORT_MODULES)}"
             ),
             parameters={
                 "type": "object",

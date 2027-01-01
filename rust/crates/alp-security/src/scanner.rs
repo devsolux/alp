@@ -71,7 +71,7 @@ static SECRET_PATTERNS: LazyLock<Vec<PatternDef>> = LazyLock::new(|| {
         ),
         pattern!(
             "github_token",
-            r"(?:ghp|gho|ghs|ghr|github_pat)_[A-Za-z0-9_]{36,}",
+            r"(?:ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]{36,}",
             ThreatLevel::Critical,
             "GitHub token"
         ),
@@ -135,6 +135,11 @@ static SECRET_PATTERNS: LazyLock<Vec<PatternDef>> = LazyLock::new(|| {
         ),
     ]
 });
+
+/// Name and regex of every credential format, for the taint check.
+pub(crate) fn secret_patterns() -> impl Iterator<Item = (&'static str, &'static Regex)> {
+    SECRET_PATTERNS.iter().map(|p| (p.name, &p.regex))
+}
 
 static PII_PATTERNS: LazyLock<Vec<PatternDef>> = LazyLock::new(|| {
     vec![
@@ -431,6 +436,10 @@ mod tests {
             (
                 &format!("HF_TOKEN=hf_{}", "C".repeat(34)),
                 "huggingface_token",
+            ),
+            (
+                &format!("user token ghu_{}", "A".repeat(36)),
+                "github_token",
             ),
         ] {
             let redacted = scanner.redact(text);

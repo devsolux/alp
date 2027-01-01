@@ -608,6 +608,11 @@ class SystemBuilder:
     def _setup_learning_orchestrator(config: ALPConfig):
         if not config.learning.training_enabled:
             return None
+        if not config.traces.enabled:
+            logger.warning(
+                "[learning] training_enabled is on but trace recording is off: "
+                "nothing new to learn from. Set [traces] enabled = true."
+            )
         try:
             from alp.core.config import DEFAULT_CONFIG_DIR
             from alp.learning.learning_orchestrator import (

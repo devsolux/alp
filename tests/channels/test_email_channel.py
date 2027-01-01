@@ -380,6 +380,38 @@ class TestInboundRouting:
         assert sent == []
 
 
+class TestReadableText:
+    """Regression: the agent was asked to answer broken or empty text."""
+
+    @staticmethod
+    def _received(raw: bytes) -> list[str]:
+        ch = EmailChannel(imap_host="imap.example", username="me@owner.example")
+        contents: list[str] = []
+        ch.on_message(lambda cm: contents.append(cm.content))
+        _poll_once(ch, [raw])
+        return contents
+
+    def test_the_declared_charset_is_used(self):
+        raw = (
+            b"From: friend@friend.example\r\n"
+            b"Content-Type: text/plain; charset=iso-8859-1\r\n"
+            b"Content-Transfer-Encoding: 8bit\r\n\r\n"
+        ) + "Grüße aus Köln".encode("iso-8859-1")
+        assert self._received(raw) == ["Grüße aus Köln"]
+
+    def test_html_only_mail_is_read_as_text(self):
+        from email.message import EmailMessage
+
+        msg = EmailMessage()
+        msg["From"] = "friend@friend.example"
+        msg.set_content("<p>Can you call <b>Ada</b>?</p>", subtype="html")
+        msg.make_mixed()
+        assert self._received(bytes(msg)) == ["Can you call Ada?"]
+
+    def test_mail_without_text_is_not_answered(self):
+        assert self._received(_raw_email("friend@friend.example", " ", "<1@x>")) == []
+
+
 def test_reply_threads_on_the_answered_message_id():
     ch = EmailChannel(smtp_host="smtp.example.com", username="me@example.com")
     with patch("smtplib.SMTP") as smtp:

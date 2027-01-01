@@ -8,14 +8,12 @@ import sys
 
 import click
 
-from alp.core.config import DEFAULT_CONFIG_PATH
-
 
 @click.group("tunnel", invoke_without_command=True)
 @click.option("--port", default=8000, help="Local port to tunnel.")
 @click.pass_context
 def tunnel(ctx: click.Context, port: int) -> None:
-    """Start a Cloudflare tunnel or manage config."""
+    """Start a Cloudflare tunnel to the local server."""
     if ctx.invoked_subcommand is not None:
         return
     # Default behavior: start the tunnel
@@ -51,20 +49,7 @@ def tunnel(ctx: click.Context, port: int) -> None:
 
 @tunnel.command("status")
 def status() -> None:
-    """Show current tunnel configuration."""
-    config_path = DEFAULT_CONFIG_PATH
-    if not config_path.exists():
-        click.echo("No config file found.")
-        return
-
-    content = config_path.read_text(encoding="utf-8")
-    if "public_url" in content:
-        for line in content.splitlines():
-            if "public_url" in line:
-                click.echo(f"Configured tunnel URL: {line.split('=', 1)[1].strip()}")
-                return
-    click.echo("No tunnel URL configured.")
-
+    """Show whether cloudflared, which ``alp tunnel`` runs, is installed."""
     if shutil.which("cloudflared"):
         click.echo("cloudflared: installed")
     else:

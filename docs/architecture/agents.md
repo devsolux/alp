@@ -430,7 +430,7 @@ graph LR
 
 **Mount security** (`sandbox/mount_security.py`) enforces two independent checks on every mount path:
 
-1. **Blocked patterns:** Path components are matched against `DEFAULT_BLOCKED_PATTERNS` (`.ssh`, `.env`, `*.pem`, `*.key`, cloud configs, etc.). A match raises `ValueError`.
+1. **Blocked patterns:** Path components are matched against `DEFAULT_BLOCKED_PATTERNS` (`.ssh`, `.env`, `*.pem`, `*.key`, cloud configs, etc.). A pattern with a slash, such as `.config/gcloud`, matches those parts in a row and everything below them. A match raises `ValueError`.
 2. **Allowed roots:** If `roots` are configured in the allowlist, the resolved path must be under one of them. An empty `roots` list allows any non-blocked path.
 
 ```python

@@ -182,7 +182,7 @@ The `sections` list controls what the digest covers, in order of priority:
 
 | Section | Sources | What it provides |
 |---------|---------|-----------------|
-| `health` | `oura`, `apple_health`, `strava` | Sleep, readiness, activity, workouts |
+| `health` | `oura`, `apple_health`, `strava` | Sleep, readiness, activity, workouts. Apple Health totals always cover whole days, and count steps that reach the Mac up to 30 days late |
 | `messages` | `gmail`, `google_tasks`, `slack`, `notion`, `imessage`, `github_notifications` | Email triage, tasks, texts, Slack, PRs |
 | `calendar` | `gcalendar` | Today's events and schedule |
 | `world` | `weather`, `hackernews`, `news_rss` | Weather forecast, tech news, RSS feeds |

@@ -102,7 +102,6 @@ class TestOptimizeConfig:
         assert cfg.optimize.max_trials == 20
         assert cfg.optimize.early_stop_patience == 5
         assert cfg.optimize.optimizer_model == "claude-sonnet-4-6"
-        assert cfg.optimize.optimizer_provider == "anthropic"
         assert cfg.optimize.benchmark == ""
         assert cfg.optimize.max_samples == 50
 

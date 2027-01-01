@@ -242,19 +242,10 @@ class EmailChannel(BaseChannel):
 
     def _to_message(self, raw: bytes) -> ChannelMessage | None:
         """The email as a channel message, or None when it is not answered."""
+        from alp.connectors.gmail_imap import extract_text_body
+
         parsed = email.message_from_bytes(raw)
-        body = ""
-        if parsed.is_multipart():
-            for part in parsed.walk():
-                if part.get_content_type() == "text/plain":
-                    body = part.get_payload(decode=True).decode(
-                        errors="replace",
-                    )
-                    break
-        else:
-            body = parsed.get_payload(decode=True).decode(
-                errors="replace",
-            )
+        body = extract_text_body(parsed)
 
         # The reply goes to the From address and the session is keyed by it;
         # In-Reply-To is chosen by whoever wrote the email, so it never
@@ -265,6 +256,9 @@ class EmailChannel(BaseChannel):
             return None
         if sender.casefold() == self._username.casefold():
             # A reply ALP sent to its own address; answering it would loop.
+            return None
+        if not body.strip():
+            logger.info("An email from %s has no text to answer", sender)
             return None
         return ChannelMessage(
             channel="email",

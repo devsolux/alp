@@ -154,28 +154,93 @@ class TestA2AServer:
         )
         assert "error" in response
 
-    def test_task_cancel(self):
-        card = AgentCard(name="Test")
-        server = A2AServer(card, handler=lambda x: x)
-        send_resp = server.handle_request(
-            {
-                "jsonrpc": "2.0",
-                "method": "tasks/send",
-                "params": {"input": "test"},
-                "id": "1",
-            }
+    def _running_task(self, handler):
+        """A server whose *handler* works on a task, and that task's ID."""
+        bus = EventBus()
+        started: list[str] = []
+        bus.subscribe(
+            EventType.A2A_TASK_RECEIVED, lambda e: started.append(e.data["task_id"])
         )
-        task_id = send_resp["result"]["id"]
+        server = A2AServer(
+            AgentCard(name="Test"),
+            handler=lambda text: handler(server, started[0], text),
+            bus=bus,
+        )
+        return server, bus
 
-        cancel_resp = server.handle_request(
-            {
-                "jsonrpc": "2.0",
-                "method": "tasks/cancel",
-                "params": {"id": task_id},
-                "id": "2",
-            }
+    @staticmethod
+    def _call(server, method, **params):
+        return server.handle_request(
+            {"jsonrpc": "2.0", "method": method, "params": params, "id": "1"}
         )
-        assert cancel_resp["result"]["state"] == "canceled"
+
+    @pytest.mark.parametrize("fails", [False, True])
+    def test_a_canceled_task_stays_canceled(self, fails):
+        """Regression: the handler's late result overwrote the cancel."""
+
+        def handler(server, task_id, text):
+            canceled = self._call(server, "tasks/cancel", id=task_id)
+            assert canceled["result"]["state"] == "canceled"
+            if fails:
+                raise RuntimeError("interrupted")
+            return "late answer"
+
+        server, bus = self._running_task(handler)
+        states: list[str] = []
+        bus.subscribe(
+            EventType.A2A_TASK_COMPLETED, lambda e: states.append(e.data["state"])
+        )
+
+        sent = self._call(server, "tasks/send", input="test")["result"]
+
+        assert (sent["state"], sent["output"], sent["history"]) == ("canceled", "", [])
+        assert self._call(server, "tasks/get", id=sent["id"])["result"] == sent
+        assert states == ["canceled"]
+
+    def test_a_task_canceled_before_it_starts_does_not_run(self):
+        bus = EventBus()
+        called: list[str] = []
+        server = A2AServer(AgentCard(name="Test"), handler=called.append, bus=bus)
+        bus.subscribe(
+            EventType.A2A_TASK_RECEIVED,
+            lambda e: self._call(server, "tasks/cancel", id=e.data["task_id"]),
+        )
+
+        sent = self._call(server, "tasks/send", input="test")["result"]
+
+        assert sent["state"] == "canceled"
+        assert called == []
+
+    @pytest.mark.parametrize("state", ["completed", "failed"])
+    def test_a_finished_task_cannot_be_canceled(self, state):
+        """Regression: a cancel after the fact hid the result."""
+
+        def handler(text):
+            if state == "failed":
+                raise RuntimeError("broken")
+            return text
+
+        server = A2AServer(AgentCard(name="Test"), handler=handler)
+        sent = self._call(server, "tasks/send", input="test")["result"]
+
+        refused = self._call(server, "tasks/cancel", id=sent["id"])
+
+        assert refused["error"]["code"] == -32002
+        assert state in refused["error"]["message"]
+        assert self._call(server, "tasks/get", id=sent["id"])["result"] == sent
+
+    def test_canceling_twice_is_no_error(self):
+        def handler(server, task_id, text):
+            self._call(server, "tasks/cancel", id=task_id)
+            again = self._call(server, "tasks/cancel", id=task_id)
+            assert again["result"]["state"] == "canceled"
+            return text
+
+        server, _ = self._running_task(handler)
+
+        assert self._call(server, "tasks/send", input="x")["result"]["state"] == (
+            "canceled"
+        )
 
     def test_unknown_method(self):
         card = AgentCard(name="Test")

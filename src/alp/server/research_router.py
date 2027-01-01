@@ -396,77 +396,24 @@ async def _stream_research(
 ) -> AsyncGenerator[str]:
     """Drive ResearchAgent on a worker thread; yield SSE frames as they land.
 
-    Three error envelopes — setup, worker, consumer — all funnel into the
-    same two-frame contract: ``{"type": "error", ...}`` followed by
-    ``{"type": "done", "usage": {...}}``. The client can rely on always
-    seeing a ``done`` frame, even when the agent never started.
+    Setup runs on that thread too: choosing the planner engine and the embedder
+    asks model servers, which would stop every other request. A failure of the
+    setup, the agent or this consumer ends in the same two frames:
+    ``{"type": "error", ...}``, then ``{"type": "done", "usage": {...}}``. The
+    client can rely on always seeing a ``done`` frame.
     """
-    # Phase 1: setup. Failures here (planner engine down, DB locked, etc.)
-    # yield error + done and return — nothing has been emitted yet so the
-    # client gets a clean two-frame stream instead of a dangling connection.
-    store: KnowledgeStore | None = None
-    try:
-        loop = asyncio.get_event_loop()
-        queue: asyncio.Queue = asyncio.Queue()
+    loop = asyncio.get_running_loop()
+    queue: asyncio.Queue = asyncio.Queue()
 
-        def on_event(event: dict[str, Any]) -> None:
-            # Called from the agent's worker thread; bounce onto the event loop.
-            loop.call_soon_threadsafe(queue.put_nowait, event)
-
-        config = load_config()
-        engine_key, engine, model = _build_planner_engine(
-            config,
-            active_engine=active_engine,
-            active_engine_key=active_engine_key,
-            active_model=active_model,
-            request_model=request_model,
-        )
-        # The server's own engine is guarded; a dedicated planner engine from
-        # [deep_research] is not yet.
-        engine = guard_engine(config, engine, bus)
-        # An instrumented engine records each planner call itself, so the
-        # run's totals would count the same tokens again.
-        records_own_calls = any(
-            isinstance(layer, InstrumentedEngine) for layer in engine_layers(engine)
-        )
-
-        # Each request gets its own thin set of connectors. Constructing them
-        # is cheap (SQLite open + HTTP keepalive) and avoids state leaks
-        # between concurrent requests.
-        store = KnowledgeStore()
-        embedder = available_embedder(config)
-        if embedder is None:
-            logger.warning(
-                "research: embedding model unavailable; BM25-only retrieval."
-            )
-
-        agent = ResearchAgent(
-            engine=engine,
-            search=HybridSearch(store, embedder),
-            model=model,
-            clarify_handler=lambda question: _WEB_CLARIFY_RESPONSE,
-            on_event=on_event,
-        )
-    except Exception as exc:  # noqa: BLE001
-        logger.exception("research: setup failed before agent could run: %s", exc)
-        if store is not None:
-            store.close()
-        yield _sse(
-            {
-                "type": "error",
-                "message": f"Research failed: {type(exc).__name__}: {exc}",
-            }
-        )
-        yield _sse({"type": "done", "usage": {}})
-        return
+    def on_event(event: Any) -> None:
+        # Called from worker threads; bounce onto the event loop.
+        loop.call_soon_threadsafe(queue.put_nowait, event)
 
     def _emit_live_sample(power_w: float, energy_j: float, duration_s: float) -> None:
-        # Called from the sampler's worker thread — bounce onto the asyncio
-        # loop so the SSE consumer sees the same queue ordering as agent
-        # events. The frontend mirrors these into the System panel so Power
-        # (W) and Energy (kJ) update live during the run.
-        loop.call_soon_threadsafe(
-            queue.put_nowait,
+        # Called from the sampler's own thread. The frontend mirrors these into
+        # the System panel so Power (W) and Energy (kJ) update live during the
+        # run.
+        on_event(
             {
                 "type": "system_metrics",
                 "power_w": round(power_w, 2),
@@ -475,11 +422,46 @@ async def _stream_research(
             },
         )
 
-    sampler = _LiveGPUSampler(on_sample=_emit_live_sample)
-
     def _run() -> None:
-        t0 = time.time()
+        store: KnowledgeStore | None = None
+        sampler: _LiveGPUSampler | None = None
         try:
+            config = load_config()
+            engine_key, engine, model = _build_planner_engine(
+                config,
+                active_engine=active_engine,
+                active_engine_key=active_engine_key,
+                active_model=active_model,
+                request_model=request_model,
+            )
+            # The server's own engine is guarded; a dedicated planner engine
+            # from [deep_research] is not yet.
+            engine = guard_engine(config, engine, bus)
+            # An instrumented engine records each planner call itself, so the
+            # run's totals would count the same tokens again.
+            records_own_calls = any(
+                isinstance(layer, InstrumentedEngine) for layer in engine_layers(engine)
+            )
+
+            # Each request gets its own thin set of connectors. Constructing
+            # them is cheap (SQLite open + HTTP keepalive) and avoids state
+            # leaks between concurrent requests.
+            store = KnowledgeStore()
+            embedder = available_embedder(config)
+            if embedder is None:
+                logger.warning(
+                    "research: embedding model unavailable; BM25-only retrieval."
+                )
+
+            agent = ResearchAgent(
+                engine=engine,
+                search=HybridSearch(store, embedder),
+                model=model,
+                clarify_handler=lambda question: _WEB_CLARIFY_RESPONSE,
+                on_event=on_event,
+            )
+            sampler = _LiveGPUSampler(on_sample=_emit_live_sample)
+            t0 = time.time()
             sampler.start()
             result = agent.run(query)
             usage_dict = dict(result.usage)
@@ -502,25 +484,21 @@ async def _stream_research(
             # Forward the aggregated token usage so the consumer can attach it
             # to the terminal `done` frame. Internal event type — never sent to
             # the client directly.
-            loop.call_soon_threadsafe(
-                queue.put_nowait,
-                {"type": "_usage", "usage": usage_dict},
-            )
+            on_event({"type": "_usage", "usage": usage_dict})
         except Exception as exc:  # noqa: BLE001
-            logger.exception("research agent crashed: %s", exc)
+            logger.exception("research failed: %s", exc)
             # Stop the sampler on failure too so we don't leak the polling thread
             # past the request lifetime.
-            try:
-                sampler.stop()
-            except Exception:  # noqa: BLE001
-                pass
-            loop.call_soon_threadsafe(
-                queue.put_nowait,
-                {"type": "error", "message": f"{type(exc).__name__}: {exc}"},
-            )
+            if sampler is not None:
+                try:
+                    sampler.stop()
+                except Exception:  # noqa: BLE001
+                    pass
+            on_event({"type": "error", "message": f"{type(exc).__name__}: {exc}"})
         finally:
-            store.close()
-            loop.call_soon_threadsafe(queue.put_nowait, _DONE)
+            if store is not None:
+                store.close()
+            on_event(_DONE)
 
     task = asyncio.create_task(asyncio.to_thread(_run))
 
@@ -566,12 +544,7 @@ async def _stream_research(
         # logic bug). Surface a clean error frame rather than letting the
         # SSE connection die mid-stream.
         logger.exception("research: stream consumer crashed: %s", exc)
-        yield _sse(
-            {
-                "type": "error",
-                "message": f"Research failed: {type(exc).__name__}: {exc}",
-            }
-        )
+        yield _sse({"type": "error", "message": f"{type(exc).__name__}: {exc}"})
         yield _sse({"type": "done", "usage": final_usage, "sources": final_sources})
     finally:
         # The worker may still be cleaning up (rarely) — make sure we don't

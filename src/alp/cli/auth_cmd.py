@@ -7,7 +7,7 @@ import tomllib
 
 import click
 
-from alp.core.config import DEFAULT_CONFIG_PATH
+from alp.core.paths import get_active_config_path
 from alp.security.file_utils import secure_write_text
 from alp.server.auth_middleware import generate_api_key
 
@@ -51,7 +51,7 @@ def _write_server_auth_key(key: str) -> None:
     cannot handle (for example one that sets ``server.auth`` inline) is left
     untouched and reported instead of being saved without the key.
     """
-    config_path = DEFAULT_CONFIG_PATH
+    config_path = get_active_config_path()
     content = config_path.read_text(encoding="utf-8") if config_path.exists() else ""
     updated = _with_server_auth_key(content, key)
     try:
@@ -74,19 +74,27 @@ def auth() -> None:
 
 
 @auth.command("create-key")
-def create_key() -> None:
+@click.option(
+    "--print-only",
+    is_flag=True,
+    help="Print only the key and store nothing, for a service's environment file.",
+)
+def create_key(print_only: bool) -> None:
     """Generate a new API key and store it in config."""
     key = generate_api_key()
+    if print_only:
+        click.echo(key)
+        return
     _write_server_auth_key(key)
     click.echo(f"API key generated: {key}")
-    click.echo(f"Stored in: {DEFAULT_CONFIG_PATH}")
+    click.echo(f"Stored in: {get_active_config_path()}")
     click.echo("File permissions set to 0600 (user-only read/write).")
 
 
 @auth.command("revoke-key")
 def revoke_key() -> None:
     """Revoke the current API key."""
-    config_path = DEFAULT_CONFIG_PATH
+    config_path = get_active_config_path()
     if not config_path.exists():
         click.echo("No config file found.")
         return

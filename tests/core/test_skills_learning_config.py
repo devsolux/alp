@@ -12,7 +12,6 @@ class TestSkillsLearningConfig:
         assert cfg.auto_optimize is False
         assert cfg.optimizer == "dspy"
         assert cfg.min_traces_per_skill == 20
-        assert cfg.optimization_interval_seconds == 86400
         # overlay_dir resolves under the env-aware ALP root (#462),
         # defaulting to <home>/learning/skills.
         assert cfg.overlay_dir == str(get_config_dir() / "learning" / "skills")
@@ -22,13 +21,11 @@ class TestSkillsLearningConfig:
             auto_optimize=True,
             optimizer="gepa",
             min_traces_per_skill=10,
-            optimization_interval_seconds=3600,
             overlay_dir="/tmp/overlays/",
         )
         assert cfg.auto_optimize is True
         assert cfg.optimizer == "gepa"
         assert cfg.min_traces_per_skill == 10
-        assert cfg.optimization_interval_seconds == 3600
         assert cfg.overlay_dir == "/tmp/overlays/"
 
 

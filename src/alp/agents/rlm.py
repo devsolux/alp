@@ -12,7 +12,12 @@ import json
 import re
 from typing import Any
 
-from alp.agents._stubs import AgentContext, AgentResult, ToolUsingAgent
+from alp.agents._stubs import (
+    AgentContext,
+    AgentResult,
+    ToolUsingAgent,
+    stop_if_cancelled,
+)
 from alp.agents.prompt_loader import (
     load_few_shot_exemplars,
     load_system_prompt_override,
@@ -277,6 +282,9 @@ class RLMAgent(ToolUsingAgent):
         }
 
         for _turn in range(self._max_turns):
+            stopped = self._cancelled_result(all_tool_results, turns, total_usage)
+            if stopped is not None:
+                return stopped
             turns += 1
 
             result = self._generate(messages)
@@ -359,6 +367,7 @@ class RLMAgent(ToolUsingAgent):
         If the sub-LM returns tool_calls, execute one round of tool
         resolution before returning the final text.
         """
+        stop_if_cancelled()  # llm_batch() asks many times within one turn
         messages = [Message(role=Role.USER, content=prompt)]
         result = self._engine.generate(
             messages,

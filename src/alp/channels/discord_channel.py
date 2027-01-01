@@ -15,6 +15,7 @@ from alp.channels._stubs import (
     ChannelMessage,
     ChannelStatus,
 )
+from alp.channels._worker import run_beside_loop
 from alp.core.events import EventBus, EventType
 from alp.core.registry import ChannelRegistry
 
@@ -273,6 +274,9 @@ class DiscordChannel(BaseChannel):
             intents.message_content = True
             client = discord.Client(intents=intents)
 
+            # discord.py starts every message at once; answer them in order.
+            turn = asyncio.Lock()
+
             @client.event
             async def on_message(message):
                 if message.author == client.user:
@@ -284,21 +288,8 @@ class DiscordChannel(BaseChannel):
                     message_id=str(message.id),
                     conversation_id=str(message.channel.id),
                 )
-                for handler in self._handlers:
-                    try:
-                        handler(cm)
-                    except Exception:
-                        logger.exception("Discord handler error")
-                if self._bus is not None:
-                    self._bus.publish(
-                        EventType.CHANNEL_MESSAGE_RECEIVED,
-                        {
-                            "channel": cm.channel,
-                            "sender": cm.sender,
-                            "content": cm.content,
-                            "message_id": cm.message_id,
-                        },
-                    )
+                async with turn:
+                    await run_beside_loop(lambda: self._deliver(cm))
 
             loop = asyncio.new_event_loop()
             asyncio.set_event_loop(loop)
@@ -332,6 +323,24 @@ class DiscordChannel(BaseChannel):
                 self._client = None
                 self._async_stop_event = None
                 self._loop = None
+
+    def _deliver(self, cm: ChannelMessage) -> None:
+        """Hand a received message to every handler and announce it."""
+        for handler in self._handlers:
+            try:
+                handler(cm)
+            except Exception:
+                logger.exception("Discord handler error")
+        if self._bus is not None:
+            self._bus.publish(
+                EventType.CHANNEL_MESSAGE_RECEIVED,
+                {
+                    "channel": cm.channel,
+                    "sender": cm.sender,
+                    "content": cm.content,
+                    "message_id": cm.message_id,
+                },
+            )
 
     def _publish_sent(self, channel: str, content: str, conversation_id: str) -> None:
         """Publish a CHANNEL_MESSAGE_SENT event on the bus."""

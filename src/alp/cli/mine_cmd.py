@@ -472,9 +472,9 @@ def init(
             err=True,
         )
 
-    from alp.core.config import DEFAULT_CONFIG_PATH
+    from alp.core.paths import get_active_config_path
 
-    config_path = Path(os.environ.get("ALP_CONFIG", DEFAULT_CONFIG_PATH))
+    config_path = get_active_config_path()
     config_path.parent.mkdir(parents=True, exist_ok=True)
     section = f"""
 [mining]

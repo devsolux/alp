@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
 import threading
 import zipfile
 
+import httpx
 import pytest
 
 pytest.importorskip("fastapi", reason="alp[server] not installed")
@@ -108,6 +110,54 @@ def test_unreadable_second_file_does_not_leave_first_ingested(client, knowledge_
 
     assert resp.status_code == 400
     assert _chunk_titles(knowledge_db) == []
+
+
+def test_an_upload_over_the_limit_is_refused(client, knowledge_db, monkeypatch):
+    monkeypatch.setattr(upload_router, "_MAX_UPLOAD_BYTES", 10_000)
+    url = "/v1/connectors/upload/ingest"
+
+    small = client.post(f"{url}/files", files={"files": ("a.txt", b"x" * 1_000)})
+    # Two files that fit one by one, but not together.
+    files = [("files", (f"{i}.txt", b"y" * 6_000)) for i in range(2)]
+    large = client.post(f"{url}/files", files=files)
+    pasted = client.post(url, json={"content": "z" * 20_000})
+
+    assert small.status_code == 200
+    assert (large.status_code, pasted.status_code) == (413, 413)
+    assert "larger than" in large.json()["detail"]
+    assert set(_chunk_titles(knowledge_db)) == {"a.txt"}
+
+
+def test_an_upload_that_hides_its_size_is_not_read_to_the_end(monkeypatch):
+    monkeypatch.setattr(upload_router, "_MAX_UPLOAD_BYTES", 10_000)
+    sent = 0
+
+    async def body():
+        nonlocal sent
+        yield (
+            b"--b\r\nContent-Disposition: form-data; "
+            b'name="files"; filename="a.txt"\r\n\r\n'
+        )
+        for _ in range(100):
+            sent += 1_000
+            yield b"x" * 1_000
+        yield b"\r\n--b--\r\n"
+
+    async def exercise():
+        app = FastAPI()
+        app.include_router(upload_router.router)
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://t") as http:
+            return await http.post(
+                "/v1/connectors/upload/ingest/files",
+                content=body(),
+                headers={"Content-Type": "multipart/form-data; boundary=b"},
+            )
+
+    response = asyncio.run(exercise())
+
+    assert response.status_code == 413
+    assert sent < 20_000
 
 
 def test_parsing_and_storage_run_off_the_event_loop(knowledge_db, monkeypatch):

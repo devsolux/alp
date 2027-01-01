@@ -51,8 +51,8 @@ futures = "0.3"
 tokio-stream = "0.1"
 ed25519-dalek = { version = "3", features = ["rand_core"] }
 url = "2"
-rig-core = "0.47"
-rig-agent = "0.47"
+rig-core = "0.48"
+rig-agent = "0.48"
 schemars = "1"
 tempfile = "3"
 

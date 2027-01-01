@@ -82,6 +82,8 @@ _TABLES = {
         "input_tokens",
         "output_tokens",
         "revision",
+        "tick_token",
+        "pause_pending",
     ],
     "mcp_servers": [
         "id",
@@ -202,6 +204,13 @@ _TABLES = {
     ],
 }
 
+_V5_COLUMNS = {"tick_token", "pause_pending"}
+
+_V4 = {
+    name: [c for c in cols if not (name == "managed_agents" and c in _V5_COLUMNS)]
+    for name, cols in _TABLES.items()
+}
+
 _V4_TABLES = {
     "teams",
     "team_members",
@@ -210,7 +219,7 @@ _V4_TABLES = {
     "team_delegations",
 }
 
-_V3 = {name: cols for name, cols in _TABLES.items() if name not in _V4_TABLES}
+_V3 = {name: cols for name, cols in _V4.items() if name not in _V4_TABLES}
 
 _V3_TABLES = {
     "agent_config_revisions",
@@ -258,10 +267,10 @@ def _write_version(db: Path, version: int) -> None:
         assert migrate(conn, MIGRATIONS[:version], store="agents") == version
 
 
-def test_fresh_database_has_the_version_4_schema(tmp_path: Path) -> None:
+def test_fresh_database_has_the_version_5_schema(tmp_path: Path) -> None:
     db = tmp_path / "agents.db"
     assert_fresh_schema(db, _open, MIGRATIONS, _TABLES)
-    assert version_of(db) == 4
+    assert version_of(db) == 5
     assert _INDEXES <= set(schema_shape(db)["objects"])
 
 
@@ -315,13 +324,14 @@ def test_upgrade_from_version_1_keeps_agents_and_adds_mcp_tables(
 
     after = snapshot(db)
     assert after["version"] == len(MIGRATIONS)
-    # The upgrade appends the revision column; attaching the server above
-    # was the agent's first change (revision 2, new updated_at).
+    # The upgrade appends the revision, the tick's token and the waiting pause;
+    # attaching the server above was the agent's first change (revision 2, new
+    # updated_at).
     rows = after["rows"]["managed_agents"]
-    assert [row[:7] + row[8:-1] for row in rows] == [
+    assert [row[:7] + row[8:-3] for row in rows] == [
         row[:7] + row[8:] for row in before_rows
     ]
-    assert [row[-1] for row in rows] == [2]
+    assert [row[-3:] for row in rows] == [(2, "", 0)]
     assert table_columns(db) == {k: list(v) for k, v in _TABLES.items()}
 
 
@@ -389,8 +399,41 @@ def test_upgrade_from_version_3_keeps_grants_and_adds_teams(
         manager.close()
     after = snapshot(db)
     assert after["version"] == len(MIGRATIONS)
-    for table in ("managed_agents", "agent_connector_grants"):
-        assert after["rows"][table] == before[table]
+    assert after["rows"]["managed_agents"] == [
+        (*row, "", 0) for row in before["managed_agents"]
+    ]
+    assert after["rows"]["agent_connector_grants"] == before["agent_connector_grants"]
+    assert table_columns(db) == {k: list(v) for k, v in _TABLES.items()}
+
+
+@pytest.mark.parametrize("status", ["idle", "paused", "running"])
+def test_upgrade_from_version_4_keeps_the_status_and_adds_the_tick_owner(
+    tmp_path: Path, status: str
+) -> None:
+    db = tmp_path / "agents.db"
+    _write_version(db, 4)
+    assert table_columns(db) == {k: list(v) for k, v in _V4.items()}
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute(
+            "INSERT INTO managed_agents (id, name, agent_type, config_json, status, "
+            "created_at, updated_at, revision) VALUES ('a1', 'Agent A', 'simple', "
+            "'{}', ?, 1.0, 1.0, 3)",
+            (status,),
+        )
+    before = snapshot(db)["rows"]["managed_agents"]
+
+    manager = _open(db)
+    try:
+        agent = manager.get_agent("a1")
+        assert (agent["status"], agent["pause_pending"]) == (status, False)
+        assert snapshot(db)["rows"]["managed_agents"] == [
+            (*row, "", 0) for row in before
+        ]
+        manager.end_tick("a1", manager.start_tick("a1"))
+        ended = "paused" if status == "paused" else "idle"
+        assert manager.get_agent("a1")["status"] == ended
+    finally:
+        manager.close()
     assert table_columns(db) == {k: list(v) for k, v in _TABLES.items()}
 
 

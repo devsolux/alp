@@ -156,7 +156,7 @@ The file policy (`file_policy.py`) operates independently of the scanner pipelin
 
 **FileReadTool** calls `is_sensitive_file()` before reading any path. If the path matches a sensitive pattern, the tool returns an error rather than the file contents. This cannot be bypassed at the tool level.
 
-**Write tools** (`file_write`, `apply_patch` and the `output_path` of `image_generate`) go through `write_path_error()` in `alp/tools/_paths.py`. It refuses a sensitive file, a path outside `allowed_dirs`, and any path with a `.git` component. The `.git` check compares names case-insensitively, also strips the Windows aliases (`git~1`, trailing dots and spaces, `:stream` suffixes), and runs on the resolved path as well, so a symlink into `.git` is refused too. The Rust `FileWriteTool` applies the same `.git` rule. A writable `.git/config` or hook would let the model choose the programs the next git command runs.
+**Write tools** (`file_write`, `apply_patch`, `browser_screenshot` and the `output_path` of `image_generate`) go through `write_path_error()` in `alp/tools/_paths.py`. It refuses a sensitive file, a path outside `allowed_dirs`, and any path with a `.git` component. The `.git` check compares names case-insensitively, also strips the Windows aliases (`git~1`, trailing dots and spaces, `:stream` suffixes), and runs on the resolved path as well, so a symlink into `.git` is refused too. The Rust `FileWriteTool` applies the same `.git` rule. A writable `.git/config` or hook would let the model choose the programs the next git command runs.
 
 `is_sensitive_file()` matches three kinds of rule, and the Python list (`file_policy.py`) and the Rust list (`alp-security/src/file_policy.rs`) are kept equal:
 
@@ -164,7 +164,7 @@ The file policy (`file_policy.py`) operates independently of the scanner pipelin
 - **Locations** (`SENSITIVE_PATH_SUFFIXES`): the last path components of credential stores with ordinary names, such as `.kube/config`, `.docker/config.json`, `gh/hosts.yml` and `/proc/*/environ`.
 - **ALP home secrets** (`ALP_HOME_SECRETS`): `config.toml`, `credentials.toml`, `.vault_key`, `operator-token`, `mcp-secrets.json` and `connectors/*.json`, relative to the ALP home (`ALP_HOME`, else `$XDG_DATA_HOME/alp`, else `~/.alp`, and always `~/.alp`).
 
-Each rule is checked against the path as given, its canonical form and its absolute form, so `..` segments and symlinks do not slip past it.
+Each rule is checked against the path as given, its canonical form and its absolute form, so `..` segments and symlinks do not slip past it. Names are compared as macOS and Windows compare them, without regard to case or to how an accented letter or a ligature is encoded, because `ID_RSA` and `id_rsa` are the same file there.
 
 **Memory ingest path** (`memory/ingest.py`) uses `filter_sensitive_paths()` to remove sensitive files from a directory listing before indexing. Files matching sensitive patterns are silently skipped.
 
@@ -204,13 +204,21 @@ These clients **ignore `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY`**. A proxy re
 
 ---
 
+## Results From Outside
+
+The `InjectionScanner` reads every result of a tool that brings in text from outside (`is_local = False`: web pages, MCP servers, connectors). When it finds instructions aimed at the model with a high or critical threat level, ALP sends a `SECURITY_ALERT` event and puts the result between two markers that tell the model to treat it as data. Both markers carry a new random ID each time, such as `[END UNTRUSTED CONTENT 3f9a1c2b]`, so a page that contains such a marker cannot end its own block. Failed results are checked too, because the other side writes that text as well. The scanner knows patterns, so it can miss an attack: approvals and the rules below do not depend on it.
+
+`auto_detect_taint()` then looks for secrets and personal data in every result. What it finds marks the whole run, and `SINK_POLICY` in `alp/security/taint.py` lists the tools that the run may no longer call. The scanner, the taint check, the log filter and the approval previews share one list of credential formats, `SecretScanner.PATTERNS`, so a new format is added only there.
+
+---
+
 ## Git Tools
 
 The git tools run git in a repository the model chooses, and a repository's config can name programs (`core.fsmonitor`, hooks, `diff.external`, filter and diff drivers, `gpg.program`). Both the Python tools (`alp/tools/git_tool.py`) and the Rust tools (`alp-tools/src/builtin/git_tools.rs`):
 
 - start git with `-c core.fsmonitor=false -c core.hooksPath=<null device> -c diff.external= -c core.pager=cat -c safe.bareRepository=explicit -c gc.auto=0 -c maintenance.auto=false -c protocol.allow=never`, and with `GIT_CONFIG_NOSYSTEM=1`, `GIT_TERMINAL_PROMPT=0` and `GIT_OPTIONAL_LOCKS=0` (with `GIT_EXTERNAL_DIFF` and `GIT_PAGER` removed);
 - pass `--no-ext-diff --no-textconv` to `diff` and `log`, `--no-show-signature` to `log`, and `--ignore-submodules=all` to `status` and `diff`;
-- read the repository's config first (`git config --list --show-scope --includes`) and refuse to run when the local or worktree scope, or a file it includes, sets a `filter.*` key, a `diff.<driver>.command` or a `gpg.*program`.
+- read the repository's config first (`git config --list --show-scope --includes`) and refuse to run when the local or worktree scope, or a file it includes, sets a `filter.*` key, a `diff.<driver>.command` or a `gpg.*program`. `git_commit` checks every repository nested in this one the same way, because git runs those programs too when it looks at them.
 
 `git_status`, `git_diff` and `git_log` carry the `privileged` effect (`BUILTIN_EFFECTS` in `alp/security/effects.py`), so each call needs approval like `git_commit`.
 

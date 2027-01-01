@@ -16,6 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 from alp.core.types import Message, Role
+from alp.engine._base import EngineConnectionError
 from alp.engine.cloud import CloudEngine
 from alp.engine.multi import MultiEngine
 
@@ -37,6 +38,8 @@ class _Provider(ThreadingHTTPServer):
         self.pause = 0.0
         self.tokens = 3
         self.knows_stream_options = True
+        self.stops_early = False
+        self.fails = False
         self.requests: list[dict] = []
         self.client_left = threading.Event()
 
@@ -63,12 +66,24 @@ class _Handler(BaseHTTPRequestHandler):
         )
         try:
             for event in events:
+                if self._is_end(event):
+                    if self.server.stops_early:
+                        return
+                    if self.server.fails:
+                        event = {"type": "error", "error": {"message": "overloaded"}}
                 name = event.get("type")
                 prefix = f"event: {name}\n" if name else ""
                 self.wfile.write(f"{prefix}data: {json.dumps(event)}\n\n".encode())
                 self.wfile.flush()
         except OSError:
             self.server.client_left.set()
+
+    @staticmethod
+    def _is_end(event: dict) -> bool:
+        choices = event.get("choices") or [{}]
+        return event.get("type") == "message_delta" or bool(
+            choices[0].get("finish_reason")
+        )
 
     def _head(self, status: int, content_type: str) -> None:
         self.send_response(status)
@@ -202,6 +217,33 @@ async def test_a_stream_reports_its_usage_and_that_it_was_cut_short(
     assert [chunk.usage for chunk in chunks if chunk.usage] == [_USAGE]
     reasons = [chunk.finish_reason for chunk in chunks if chunk.finish_reason]
     assert reasons == ["length"]
+
+
+@pytest.mark.parametrize("model", _MODELS)
+@pytest.mark.parametrize("method", ["stream", "stream_full"])
+@pytest.mark.asyncio
+async def test_an_answer_that_stops_before_its_end_raises(
+    provider, engine, model, method
+):
+    """Regression: the text so far looked like a whole answer."""
+    provider.stops_early = True
+    chunks = []
+
+    with pytest.raises(EngineConnectionError, match="stopped before its end"):
+        async for chunk in getattr(engine, method)(_PROMPT, model=model):
+            chunks.append(chunk)
+
+    assert len(chunks) == 3
+
+
+@pytest.mark.parametrize("model", _MODELS)
+@pytest.mark.asyncio
+async def test_an_error_in_mid_stream_raises(provider, engine, model):
+    """The SDKs do this. ALP relies on it."""
+    provider.fails = True
+    with pytest.raises(Exception, match="overloaded"):
+        async for _ in engine.stream(_PROMPT, model=model):
+            pass
 
 
 @pytest.mark.asyncio

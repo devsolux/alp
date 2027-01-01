@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from alp.core.types import Message, Role
+from alp.engine._base import EngineConnectionError
 from alp.engine._stubs import StreamChunk
 from alp.server import cloud_router
 
@@ -119,8 +120,11 @@ async def test_stream_cloud_sends_codex_to_the_responses_api(monkeypatch):
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen.append(request)
-        event = '{"type": "response.output_text.delta", "delta": "ok"}'
-        return httpx.Response(200, text=f"data: {event}\n\n")
+        events = (
+            '{"type": "response.output_text.delta", "delta": "ok"}',
+            '{"type": "response.completed", "response": {"status": "completed"}}',
+        )
+        return httpx.Response(200, text="".join(f"data: {e}\n\n" for e in events))
 
     client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     monkeypatch.setattr("alp.engine.cloud.httpx.AsyncClient", lambda: client)
@@ -439,6 +443,154 @@ async def test_stream_cloud_ends_with_the_providers_finish_reason(
     assert chunks[-1].finish_reason == expected
 
 
+_HI = [Message(role=Role.USER, content="hi")]
+
+
+async def _read(stream) -> tuple[str, Exception | None]:
+    """The text of *stream*, and the error it ended with."""
+    text = ""
+    try:
+        async for chunk in stream:
+            text += chunk.content or ""
+    except Exception as exc:  # noqa: BLE001 — the tests check its type
+        return text, exc
+    return text, None
+
+
+_OPENAI_TEXT = '{"choices": [{"delta": {"content": "Half"}, "finish_reason": null}]}'
+_ANTHROPIC_TEXT = '{"type": "content_block_delta", "delta": {"text": "Half"}}'
+_GOOGLE_TEXT = '{"candidates": [{"content": {"parts": [{"text": "Half"}]}}]}'
+_CODEX_TEXT = '{"type": "response.output_text.delta", "delta": "Half"}'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("model", "key", "text", "error", "message"),
+    [
+        (
+            "gpt-5-mini",
+            "OPENAI_API_KEY",
+            _OPENAI_TEXT,
+            '{"error": {"type": "server_error", "message": "Server had an error"}}',
+            "OpenAI could not answer: Server had an error",
+        ),
+        (
+            "openrouter/qwen/qwen4-max",
+            "OPENROUTER_API_KEY",
+            _OPENAI_TEXT,
+            '{"error": {"code": 502, "message": "Provider disconnected"}, '
+            '"choices": [{"delta": {"content": ""}, "finish_reason": "error"}]}',
+            "OpenRouter could not answer: Provider disconnected",
+        ),
+        (
+            "claude-sonnet-5-5",
+            "ANTHROPIC_API_KEY",
+            _ANTHROPIC_TEXT,
+            '{"type": "error", "error": {"type": "overloaded_error", '
+            '"message": "Overloaded"}}',
+            "Anthropic could not answer: Overloaded",
+        ),
+        (
+            "gemini-3.8-flash",
+            "GEMINI_API_KEY",
+            _GOOGLE_TEXT,
+            '{"error": {"code": 503, "message": "The model is overloaded.", '
+            '"status": "UNAVAILABLE"}}',
+            "Google Gemini could not answer: The model is overloaded.",
+        ),
+    ],
+)
+async def test_stream_cloud_reports_an_error_in_the_middle_of_an_answer(
+    monkeypatch, model, key, text, error, message
+):
+    """Regression: the cut-off text ended like a whole answer."""
+    monkeypatch.setenv(key, "test-key")
+    _answer_with(monkeypatch, f"data: {text}\n\ndata: {error}\n\ndata: [DONE]\n\n")
+
+    answer, failure = await _read(cloud_router.stream_cloud(model, _HI))
+
+    assert answer == "Half"
+    assert isinstance(failure, EngineConnectionError)
+    assert str(failure) == message
+
+
+@pytest.mark.asyncio
+async def test_a_stream_error_shows_neither_the_key_nor_a_whole_request(monkeypatch):
+    """The chat shows the message, and a provider may repeat what it was sent."""
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-secret-value")
+    message = "Bad key sk-secret-value for " + "the question " * 200
+    _answer_with(
+        monkeypatch, f"data: {json.dumps({'error': {'message': message}})}\n\n"
+    )
+
+    _, failure = await _read(cloud_router.stream_cloud("gpt-5-mini", _HI))
+
+    assert str(failure).startswith("OpenAI could not answer: Bad key *** for the")
+    assert "sk-secret-value" not in str(failure)
+    assert len(str(failure)) < 400
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("model", "key", "text", "provider"),
+    [
+        ("gpt-5-mini", "OPENAI_API_KEY", _OPENAI_TEXT, "OpenAI"),
+        ("claude-sonnet-5-5", "ANTHROPIC_API_KEY", _ANTHROPIC_TEXT, "Anthropic"),
+        ("gemini-3.8-flash", "GEMINI_API_KEY", _GOOGLE_TEXT, "Google Gemini"),
+        ("codex/gpt-6-luna", "OPENAI_CODEX_API_KEY", _CODEX_TEXT, "Codex"),
+    ],
+)
+async def test_stream_cloud_reports_an_answer_that_stops_before_its_end(
+    monkeypatch, model, key, text, provider
+):
+    """A server or proxy that gives up can close the stream without an error."""
+    monkeypatch.setenv(key, "test-key")
+    _answer_with(monkeypatch, f"data: {text}\n\n")
+
+    answer, failure = await _read(cloud_router.stream_cloud(model, _HI))
+
+    assert answer == "Half"
+    assert isinstance(failure, EngineConnectionError)
+    assert str(failure) == f"The answer from {provider} stopped before its end."
+
+
+@pytest.mark.asyncio
+async def test_a_prompt_that_gemini_blocks_ends_with_content_filter(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    _answer_with(monkeypatch, 'data: {"promptFeedback": {"blockReason": "SAFETY"}}\n\n')
+
+    chunks = [
+        chunk async for chunk in cloud_router.stream_cloud("gemini-3.8-flash", _HI)
+    ]
+
+    assert chunks == [StreamChunk(finish_reason="content_filter")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("last_line", "message"),
+    [
+        (
+            '{"error": "an error was encountered while running the model"}\n',
+            "Ollama could not answer: an error was encountered while running the model",
+        ),
+        ("", "The answer from Ollama stopped before its end."),
+    ],
+)
+async def test_stream_local_reports_an_answer_that_was_cut_off(
+    monkeypatch, last_line, message
+):
+    _answer_with(
+        monkeypatch, '{"message": {"content": "Half"}, "done": false}\n' + last_line
+    )
+
+    answer, failure = await _read(cloud_router.stream_local("qwen3.5:9b", _HI))
+
+    assert answer == "Half"
+    assert isinstance(failure, EngineConnectionError)
+    assert str(failure) == message
+
+
 @pytest.mark.asyncio
 async def test_stream_local_ends_with_ollamas_finish_reason(monkeypatch):
     _answer_with(
@@ -538,7 +690,13 @@ async def test_stream_cloud_sends_the_sampling_options_the_provider_supports(
 ):
     """Regression: a streamed answer ignored every option but the temperature."""
     monkeypatch.setenv(key, "test-key")
-    sent = _answer_with(monkeypatch, "")
+    # Every provider's way to end an answer, in one event.
+    end = {
+        "type": "message_stop",
+        "choices": [{"finish_reason": "stop"}],
+        "candidates": [{"finishReason": "STOP"}],
+    }
+    sent = _answer_with(monkeypatch, f"data: {json.dumps(end)}\n\n")
 
     async for _ in cloud_router.stream_cloud(
         model, [Message(role=Role.USER, content="hi")], 0.0, 50, **_ALL_SAMPLING

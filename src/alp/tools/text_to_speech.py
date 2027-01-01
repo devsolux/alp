@@ -78,7 +78,7 @@ class TextToSpeechTool(BaseTool):
                     voice_id = getattr(speech, "voice_id", "") or ""
             except Exception:
                 pass
-        backend_key = backend_key or "cartesia"
+        backend_key = backend_key or "kokoro"
         output_dir = params.get("output_dir", "")
         # Read speed without a falsy default so "the caller did not set speed"
         # stays distinct from a real value. Note 0 is a legitimate value and

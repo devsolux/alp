@@ -20,6 +20,7 @@ import type { ManagedAgent } from './api';
 import { sanitizeApproval } from './approvals';
 import { activeModelList } from './active-models';
 import { isEmbedOnlyModel } from './model-capabilities';
+import { endRunningToolCalls } from './tool-call';
 import type { TextSize, ThemeMode } from './theme';
 import { languagePreference, resolveLocale, translator, type LanguagePreference } from '@/lib/locale';
 
@@ -106,13 +107,20 @@ export function sanitizeMessages(value: unknown, conversationId: string): ChatMe
  * The conversation history in `value`, or null when it is not one. Saved
  * history and imported files both pass through here: one malformed entry must
  * not stop the app from starting, so unusable conversations and messages are
- * dropped instead of rendered.
+ * dropped instead of rendered. A tool call saved as running can only still
+ * finish in `streamingId`, the chat an answer is streaming into.
  */
-export function parseConversationStore(value: unknown): ConversationStore | null {
+export function parseConversationStore(value: unknown, streamingId: string | null = null): ConversationStore | null {
   if (!isRecord(value) || value.version !== 1 || !isRecord(value.conversations)) return null;
   const conversations: Record<string, Conversation> = {};
   for (const [id, raw] of Object.entries(value.conversations)) {
     if (id === '__proto__' || !isRecord(raw) || !Array.isArray(raw.messages)) continue;
+    const messages = sanitizeMessages(raw.messages, id);
+    if (id !== streamingId) {
+      for (const message of messages) {
+        if (message.toolCalls) message.toolCalls = endRunningToolCalls(message.toolCalls);
+      }
+    }
     conversations[id] = {
       id,
       // An empty title reads as "Untitled chat" in the interface language (displayChatTitle).
@@ -120,7 +128,7 @@ export function parseConversationStore(value: unknown): ConversationStore | null
       createdAt: typeof raw.createdAt === 'number' ? raw.createdAt : 0,
       updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : 0,
       model: typeof raw.model === 'string' ? raw.model : 'default',
-      messages: sanitizeMessages(raw.messages, id),
+      messages,
     };
   }
   const activeId = typeof value.activeId === 'string' && Object.prototype.hasOwnProperty.call(conversations, value.activeId)
@@ -148,7 +156,9 @@ function warnHistoryNotSaved(): void {
 function loadConversations(): ConversationStore {
   try {
     const raw = unsavedConversations ?? localStorage.getItem(CONVERSATIONS_KEY);
-    const parsed = raw ? parseConversationStore(JSON.parse(raw)) : null;
+    // Nothing streams while the store itself is created, so it is not asked then.
+    const streamingId = activeStreamController ? useAppStore.getState().streamState.conversationId : null;
+    const parsed = raw ? parseConversationStore(JSON.parse(raw), streamingId) : null;
     if (parsed) return parsed;
   } catch {
     // Unreadable storage: start empty rather than fail to boot.
@@ -372,8 +382,9 @@ interface AppState {
   importOverlayConversation: () => Promise<void>;
   createConversation: (model?: string) => string;
   selectConversation: (id: string) => void;
-  deleteConversation: (id: string) => void;
-  /** Put back a conversation removed by deleteConversation (Undo). */
+  /** Returns the conversation it removed, for Undo. One that is still being answered stays. */
+  deleteConversation: (id: string) => Conversation | undefined;
+  /** Put back the conversation deleteConversation returned (Undo). */
   restoreConversation: (conversation: Conversation, makeActive: boolean) => void;
   loadMessages: (conversationId: string | null) => void;
   addMessage: (conversationId: string, message: ChatMessage) => void;
@@ -598,6 +609,8 @@ export const useAppStore = create<AppState>((set, get) => {
       if (streamState.isStreaming && streamState.conversationId === id) return;
 
       const store = loadConversations();
+      // The stored copy: `conversations` in the state lacks what streamed into the last answer.
+      const removed = store.conversations[id];
       delete store.conversations[id];
       if (store.activeId === id) {
         const remaining = Object.keys(store.conversations);
@@ -615,6 +628,7 @@ export const useAppStore = create<AppState>((set, get) => {
         activeId: store.activeId,
         messages: activeConv ? activeConv.messages : [],
       });
+      return removed;
     },
 
     restoreConversation: (conversation: Conversation, makeActive: boolean) => {

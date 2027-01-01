@@ -155,7 +155,7 @@ def schedule_client(tmp_path, monkeypatch):
 
     config_path = tmp_path / "config.toml"
     config_path.write_text('[server]\nhost = "127.0.0.1"\n', encoding="utf-8")
-    monkeypatch.setattr("alp.cli.digest_cmd.DEFAULT_CONFIG_PATH", config_path)
+    monkeypatch.setenv("ALP_CONFIG", str(config_path))
     scheduled: list[str] = []
     monkeypatch.setattr(
         "alp.server.digest_routes._create_scheduler_task",

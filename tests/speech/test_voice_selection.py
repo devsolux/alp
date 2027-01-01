@@ -115,6 +115,40 @@ def test_configured_backend_is_tried_before_healthy_fallbacks(monkeypatch, prefe
     assert session.voice_for_backend(selected) == ("chosen-voice", 1.0)
 
 
+@pytest.mark.parametrize(
+    ("preferred", "healthy", "selected", "asked"),
+    [
+        # The engine on this device never hands the text to a provider.
+        ("kokoro", {"openai_tts", "cartesia", "elevenlabs"}, None, ["kokoro"]),
+        ("", {"openai_tts"}, None, ["kokoro"]),
+        # A cloud engine is replaced by the device, not by another provider.
+        ("elevenlabs", {"kokoro", "openai_tts"}, "kokoro", ["elevenlabs", "kokoro"]),
+        ("elevenlabs", {"openai_tts"}, None, ["elevenlabs", "kokoro"]),
+    ],
+)
+def test_text_never_goes_to_a_provider_nobody_picked(
+    monkeypatch, preferred, healthy, selected, asked
+):
+    import alp.speech  # noqa: F401
+    from alp.core.registry import TTSRegistry
+    from alp.speech._tts_discovery import get_tts_backend
+
+    checked = []
+
+    class Backend(_Backend):
+        def health(self):
+            checked.append(self.backend_id)
+            return self.backend_id in healthy
+
+    monkeypatch.setattr(TTSRegistry, "contains", lambda key: True)
+    monkeypatch.setattr(TTSRegistry, "get", lambda key: lambda: Backend(key))
+
+    backend = get_tts_backend(preferred)
+
+    assert getattr(backend, "backend_id", None) == selected
+    assert checked == asked
+
+
 def test_synthesis_failure_falls_back_without_retrying_or_leaking_voice(monkeypatch):
     import alp.speech  # noqa: F401
     from alp.cli._voice_chat import speak

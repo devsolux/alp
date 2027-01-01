@@ -4,6 +4,7 @@ import { useState, useEffect, useId } from 'react';
 import { GitBranch, Clock, ChevronRight, ChevronDown } from 'lucide-react';
 import { fetchTraces, type TraceStep, type TraceSummary } from '@/lib/api';
 import { errorText } from '@/lib/error-text';
+import { TracesSetting } from '@/components/TracesSetting';
 
 /** The English source; the panel translates it when it renders. */
 export const TRACES_LOAD_ERROR = 'Couldn’t load traces. Check that the ALP server is running, then reopen this page.';
@@ -170,7 +171,7 @@ export function TraceDebugger() {
 
       {traces.length === 0 ? (
         <div className="flex h-48 items-center justify-center text-center text-sm text-fg-2">
-          {t('No traces yet. Traces appear here after you send a message.')}
+          <p className="max-w-prose">{t('No traces yet.')} <TracesSetting /></p>
         </div>
       ) : (
         <div className="flex h-80 gap-4">

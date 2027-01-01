@@ -122,12 +122,19 @@ class TestCLI:
         assert "send" in result.output
         assert "list" in result.output
 
+    def test_there_is_no_gateway_command(self) -> None:
+        # It installed a service whose program did nothing. `alp serve` runs
+        # the channels.
+        result = CliRunner().invoke(cli, ["gateway"])
+        assert result.exit_code == 2
+        assert "No such command" in result.output
+
     def test_init_creates_config(self, tmp_path: Path) -> None:
         config_dir = tmp_path / ".alp"
         config_path = config_dir / "config.toml"
         with (
             mock.patch("alp.cli.init_cmd.DEFAULT_CONFIG_DIR", config_dir),
-            mock.patch("alp.cli.init_cmd.DEFAULT_CONFIG_PATH", config_path),
+            mock.patch("alp.cli.init_cmd.get_active_config_path", lambda: config_path),
             mock.patch("alp.cli.init_cmd.PrivacyScanner"),
         ):
             result = CliRunner().invoke(
@@ -157,7 +164,7 @@ class TestCLI:
 
         with (
             mock.patch("alp.cli.init_cmd.DEFAULT_CONFIG_DIR", config_dir),
-            mock.patch("alp.cli.init_cmd.DEFAULT_CONFIG_PATH", config_path),
+            mock.patch("alp.cli.init_cmd.get_active_config_path", lambda: config_path),
             mock.patch.object(Path, "read_text", autospec=True, side_effect=read_text),
             mock.patch.object(
                 Path, "write_text", autospec=True, side_effect=write_text
@@ -179,7 +186,7 @@ class TestCLI:
 
         with (
             mock.patch("alp.cli.init_cmd.DEFAULT_CONFIG_DIR", config_dir),
-            mock.patch("alp.cli.init_cmd.DEFAULT_CONFIG_PATH", config_path),
+            mock.patch("alp.cli.init_cmd.get_active_config_path", lambda: config_path),
         ):
             rejected = CliRunner().invoke(
                 cli,

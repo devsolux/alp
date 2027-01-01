@@ -23,11 +23,13 @@ import logging
 import os
 import stat
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
 
 from alp.connectors import _apple, _local_access
+from alp.connectors._read_items import file_version, items_cursor, read_items
 from alp.connectors._stubs import BaseConnector, Document, SyncStatus, to_utc
 from alp.core.registry import ConnectorRegistry
 
@@ -94,6 +96,7 @@ class ICloudDriveConnector(BaseConnector):
     connector_id = "icloud_drive"
     display_name = "iCloud Drive"
     auth_type = "local"
+    cursor_expires = False
 
     def __init__(self, root: str = "") -> None:
         self._root = Path(root) if root else _DEFAULT_ROOT
@@ -175,11 +178,13 @@ class ICloudDriveConnector(BaseConnector):
         self,
         *,
         since: datetime | None = None,
-        cursor: str | None = None,  # noqa: ARG002 - mtime filter, no cursor
+        cursor: str | None = None,
     ) -> Iterator[Document]:
         """Yield one ``document`` per downloaded text-bearing file.
 
-        With *since*, only files modified after it. Raises
+        *cursor* lists the files earlier syncs read: every file that is new,
+        changed or only now downloaded is read, however old its modification
+        time is. Without one, *since* skips files modified before it. Raises
         :class:`~alp.connectors._apple.AppleError` when the iCloud Drive
         folder is missing or unreadable.
         """
@@ -192,6 +197,7 @@ class ICloudDriveConnector(BaseConnector):
             self._status.state = "error"
             self._status.error = str(exc)
             raise
+        read = read_items(cursor)
         since_utc = to_utc(since) if since is not None else None
         synced = total = not_downloaded = 0
         pdf_reader_missing = False
@@ -206,7 +212,12 @@ class ICloudDriveConnector(BaseConnector):
             if info.st_size > _MAX_FILE_BYTES:
                 continue
             modified = datetime.fromtimestamp(info.st_mtime, tz=UTC)
-            if since_utc is not None and modified < since_utc:
+            relative = path.relative_to(root).as_posix()
+            version = file_version(info)
+            if cursor is not None:
+                if read.get(relative) == version:
+                    continue
+            elif since_utc is not None and modified < since_utc:
                 continue
             try:
                 text, _meta = read_document(path)
@@ -219,8 +230,8 @@ class ICloudDriveConnector(BaseConnector):
                 )
                 continue
             if not text.strip():
+                read[relative] = version
                 continue
-            relative = path.relative_to(root).as_posix()
             folder = path.parent.relative_to(root).as_posix()
             synced += 1
             self._status.items_synced = synced
@@ -240,6 +251,8 @@ class ICloudDriveConnector(BaseConnector):
                 },
                 source_id=relative,
             )
+            read[relative] = version
+        self._last_cursor = items_cursor(read)
         if pdf_reader_missing:
             logger.info(
                 "iCloud Drive: PDFs were skipped; install the memory-pdf extra to "
@@ -256,7 +269,7 @@ class ICloudDriveConnector(BaseConnector):
         self._status.last_sync = datetime.now(UTC)
 
     def sync_status(self) -> SyncStatus:
-        return self._status
+        return replace(self._status, cursor=self._last_cursor)
 
     # ------------------------------------------------------------------
     # Paths for the tools

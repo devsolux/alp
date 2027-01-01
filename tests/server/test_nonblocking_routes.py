@@ -101,6 +101,16 @@ def _client(app):
     )
 
 
+def _request(app, method: str, path: str, body=None) -> None:
+    """Send one request with the event loop in this thread."""
+
+    async def exercise() -> None:
+        async with _client(app) as client:
+            await client.request(method, path, json=body)
+
+    asyncio.run(exercise())
+
+
 def test_health_checks_share_one_engine_probe_off_the_event_loop() -> None:
     from unittest.mock import MagicMock
 
@@ -179,3 +189,168 @@ def test_memory_context_is_built_off_the_event_loop() -> None:
 
     assert set(threads) == {"facts", "context"}
     assert threading.get_ident() not in threads.values()
+
+
+def test_a_slow_channel_does_not_stop_other_requests() -> None:
+    from unittest.mock import MagicMock
+
+    started, release = threading.Event(), threading.Event()
+    bridge = MagicMock()
+
+    def slow_send(channel, content, *, conversation_id=""):
+        started.set()
+        # Times out when the send itself holds up the event loop.
+        return release.wait(timeout=2)
+
+    bridge.send.side_effect = slow_send
+    app = _served(MagicMock(engine_id="ollama"), channel_bridge=bridge)
+
+    async def exercise() -> tuple[int, int]:
+        async with _client(app) as client:
+            message = {"channel": "sendblue", "content": "hi"}
+            sending = asyncio.create_task(
+                client.post("/v1/channels/send", json=message)
+            )
+            while not started.is_set():
+                await asyncio.sleep(0.01)
+            info = await client.get("/v1/info")
+            release.set()
+            return info.status_code, (await sending).status_code
+
+    assert asyncio.run(exercise()) == (200, 200)
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "body", "blocking_call"),
+    [
+        ("GET", "/v1/telemetry/stats", None, "alp.server.api_routes.telemetry_db_path"),
+        (
+            "GET",
+            "/v1/telemetry/energy",
+            None,
+            "alp.server.api_routes.telemetry_db_path",
+        ),
+        ("GET", "/metrics", None, "alp.server.api_routes.telemetry_db_path"),
+        ("GET", "/v1/usage", None, "alp.server.storage_paths.telemetry_db_path"),
+        (
+            "POST",
+            "/v1/telemetry/reset",
+            None,
+            "alp.server.storage_paths.telemetry_db_path",
+        ),
+        (
+            "POST",
+            "/v1/feedback",
+            {"trace_id": "t", "score": 1},
+            "alp.server.api_routes.traces_db_path",
+        ),
+    ],
+)
+def test_database_routes_run_off_the_event_loop(
+    tmp_path, method, path, body, blocking_call
+) -> None:
+    from unittest.mock import MagicMock
+
+    threads: list[int] = []
+
+    def db_path(config):
+        threads.append(threading.get_ident())
+        return tmp_path / "missing.db"
+
+    app = _served(MagicMock(engine_id="ollama"))
+
+    with patch(blocking_call, db_path):
+        _request(app, method, path, body)
+
+    assert threads
+    assert threading.get_ident() not in threads
+
+
+@pytest.mark.parametrize(
+    ("path", "blocking_call"),
+    [
+        ("/v1/speech/health", "speech_backend.health"),
+        ("/v1/traces", "trace_store.list_traces"),
+        ("/v1/traces/t", "trace_store.get"),
+        ("/v1/approvals/pending", "approval_broker.store.expire_stale"),
+        ("/v1/approvals/a", "approval_broker.store.get_action"),
+    ],
+)
+def test_routes_ask_their_backend_off_the_event_loop(path, blocking_call) -> None:
+    """Whisper's health check, for one, can download the model."""
+    from unittest.mock import MagicMock
+
+    threads: list[int] = []
+
+    def record(*args, **kwargs):
+        threads.append(threading.get_ident())
+        return None
+
+    app = _served(MagicMock(engine_id="ollama"))
+    name, _, method = blocking_call.partition(".")
+    backend = MagicMock(backend_id="whisper")
+    backend.configure_mock(**{f"{method}.side_effect": record})
+    setattr(app.state, name, backend)
+
+    _request(app, "GET", path)
+
+    assert threads
+    assert threading.get_ident() not in threads
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "body"),
+    [
+        (
+            "POST",
+            "/v1/chat/completions",
+            {"model": "new:1b", "messages": [{"role": "user", "content": "hi"}]},
+        ),
+        (
+            "POST",
+            "/v1/chat/completions",
+            {
+                "model": "new:1b",
+                "messages": [{"role": "user", "content": "hi"}],
+                "tools": [{"type": "function", "function": {"name": "f"}}],
+            },
+        ),
+        ("POST", "/v1/models/load", {"model": "new:1b"}),
+        ("GET", "/v1/models", None),
+    ],
+)
+def test_engines_list_their_models_off_the_event_loop(method, path, body) -> None:
+    """A model that ``MultiEngine`` does not know yet makes it ask every engine."""
+    from unittest.mock import MagicMock
+
+    from alp.engine._stubs import StreamChunk
+    from alp.engine.multi import MultiEngine
+
+    threads: list[int] = []
+    known: list[str] = []
+
+    def list_models() -> list[str]:
+        threads.append(threading.get_ident())
+        return list(known)
+
+    async def stream_full(messages, **kwargs):
+        yield StreamChunk(content="ok")
+
+    async def local_models() -> list[str]:
+        return ["new:1b"]
+
+    engine = MagicMock(engine_id="lmstudio", is_cloud=False)
+    engine.list_models.side_effect = list_models
+    engine.stream_full = stream_full
+    app = _served(MultiEngine([("lmstudio", engine)]))
+    threads.clear()
+    if method == "POST":
+        known.append("new:1b")
+        if path == "/v1/chat/completions":
+            body = {**body, "stream": True}
+
+    with patch("alp.server.cloud_router.list_local_models", local_models):
+        _request(app, method, path, body)
+
+    assert threads
+    assert threading.get_ident() not in threads

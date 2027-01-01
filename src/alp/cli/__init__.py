@@ -116,7 +116,6 @@ if not _DATA_BOUNDARY_BOOTSTRAP:
     from alp.cli.doctor_cmd import doctor
     from alp.cli.eval_cmd import eval_group
     from alp.cli.feedback_cmd import feedback_group
-    from alp.cli.gateway_cmd import gateway
     from alp.cli.gui_cmd import gui
     from alp.cli.host_cmd import host
     from alp.cli.init_cmd import init
@@ -171,7 +170,6 @@ if not _DATA_BOUNDARY_BOOTSTRAP:
     cli.add_command(optimize_group, "optimize")
     cli.add_command(feedback_group, "feedback")
     cli.add_command(compose, "compose")
-    cli.add_command(gateway, "gateway")
     cli.add_command(gui, "gui")
     cli.add_command(tool, "tool")
     cli.add_command(registry, "registry")
@@ -195,7 +193,7 @@ if not _DATA_BOUNDARY_BOOTSTRAP:
     cli.add_command(self_update, "self-update")
     cli.add_command(bootstrap_cmd, "_bootstrap")
 
-    # Gateway CLI commands (lazy import to avoid pulling starlette)
+    # Lazy imports to avoid pulling starlette
     try:
         from alp.cli.auth_cmd import auth
 

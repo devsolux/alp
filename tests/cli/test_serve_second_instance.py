@@ -65,10 +65,12 @@ def test_a_failed_start_releases_its_claim(config, monkeypatch):
 
     monkeypatch.setattr(serve_mod, "get_engine", no_engine)
 
-    result = CliRunner().invoke(cli, ["serve"])
+    result = CliRunner().invoke(cli, ["serve", "--engine", "ollama", "--model", "m"])
 
     assert result.exit_code == 1
     assert seen[0]["pid"] == os.getpid()
     assert seen[0]["ready"] is False
+    # `alp restart` repeats these.
+    assert seen[0]["options"] == {"engine": "ollama", "model": "m"}
     assert daemon_cmd._read_state() == {}
     assert daemon_cmd._read_pid_file() is None

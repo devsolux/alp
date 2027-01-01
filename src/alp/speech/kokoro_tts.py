@@ -1,6 +1,6 @@
 """Kokoro TTS backend — fully open-source, runs locally.
 
-Requires the kokoro package: pip install kokoro
+Requires the kokoro package: uv sync --inexact --extra voice
 Falls back gracefully if not installed.
 
 Kokoro v1.x supports multiple languages. Each language has its own
@@ -225,7 +225,8 @@ class KokoroTTSBackend(TTSBackend):
                 KPipeline = kokoro.KPipeline
             except ImportError as exc:
                 raise RuntimeError(
-                    "kokoro package not installed. Install with: pip install kokoro"
+                    "kokoro is not installed. Install with: "
+                    "uv sync --inexact --extra voice"
                 ) from exc
             if lang_code in {"a", "b"} and getattr(kokoro, "_alp_spacy_error", None):
                 raise RuntimeError(
@@ -276,7 +277,7 @@ class KokoroTTSBackend(TTSBackend):
             KModel = _import_kokoro().KModel
         except ImportError as exc:
             raise RuntimeError(
-                "kokoro package not installed. Install with: pip install kokoro"
+                "kokoro is not installed. Install with: uv sync --inexact --extra voice"
             ) from exc
 
         device = self._device

@@ -45,7 +45,7 @@ Manual testing scenarios for persistent agents in the CLI and desktop app.
 | 5 | Queued chat | Interact tab -> send (queued mode) -> click Run Now | Message delivered on tick, response appears | [ ] |
 | 6 | Task management | Tasks tab -> create task -> run agent | Task status updates, findings populated | [ ] |
 | 7 | Memory inspection | Run 3+ ticks -> Memory tab | Summary memory reflects agent's accumulated knowledge | [ ] |
-| 8 | Trace inspection | Run tick -> Logs tab | Trace steps visible with tool calls and results | [ ] |
+| 8 | Trace inspection | Set `[traces] enabled = true` and restart the server -> run tick -> Logs tab | Trace steps visible with tool calls and results | [ ] |
 | 9 | Learning | Enable trace-driven learning -> Learning tab -> trigger | Learning log entries appear | [ ] |
 | 10 | Error + recovery | Stop Ollama -> run agent -> verify error badge -> click Recover | Error state shown, recovery resets to idle | [ ] |
 

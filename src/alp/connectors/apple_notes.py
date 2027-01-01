@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import Any
 
 from alp.connectors import _apple, _local_access
+from alp.connectors._read_items import items_cursor, read_items
 from alp.connectors._stubs import BaseConnector, Document, SyncStatus, to_utc
 from alp.core.registry import ConnectorRegistry
 
@@ -219,6 +220,7 @@ class AppleNotesConnector(BaseConnector):
     connector_id = "apple_notes"
     display_name = "Apple Notes"
     auth_type = "local"
+    cursor_expires = False
 
     def __init__(self, db_path: str = "") -> None:
         self._db_path: Path = Path(db_path) if db_path else _DEFAULT_DB_PATH
@@ -247,18 +249,19 @@ class AppleNotesConnector(BaseConnector):
         self,
         *,
         since: datetime | None = None,
-        cursor: str | None = None,  # noqa: ARG002
+        cursor: str | None = None,
     ) -> Iterator[Document]:
         """Read notes from NoteStore.sqlite and yield one :class:`Document` each.
 
         Parameters
         ----------
         since:
-            If provided, skip notes whose modification time is before this
-            datetime.
+            If provided without a *cursor*, skip notes whose modification time
+            is before this datetime.
         cursor:
-            Not used for this local connector (included for API
-            compatibility).
+            The notes earlier syncs read, with their modification times. Every
+            note that is new or changed since then is read: iCloud can deliver
+            a note long after it was edited on another device.
 
         Yields
         ------
@@ -266,6 +269,7 @@ class AppleNotesConnector(BaseConnector):
             One document per note, with gzip-decompressed plain-text content.
         """
         conn = _apple.open_readonly(self._db_path, app="Notes")
+        read = read_items(cursor)
         since_utc = to_utc(since) if since is not None else None
 
         try:
@@ -282,7 +286,10 @@ class AppleNotesConnector(BaseConnector):
 
                 timestamp = _apple_ts_to_datetime(mod_date)
 
-                if since_utc is not None and timestamp < since_utc:
+                if cursor is not None:
+                    if read.get(identifier) == mod_date:
+                        continue
+                elif since_utc is not None and timestamp < since_utc:
                     continue
 
                 content = _extract_text_from_zdata(zdata)
@@ -297,7 +304,10 @@ class AppleNotesConnector(BaseConnector):
                 )
                 synced += 1
                 yield doc
+                if content:  # Else the text may still be on its way.
+                    read[identifier] = mod_date
 
+            self._last_cursor = items_cursor(read)
             self._items_synced = synced
             self._last_sync = datetime.now(tz=UTC)
 
@@ -311,6 +321,7 @@ class AppleNotesConnector(BaseConnector):
             items_synced=self._items_synced,
             items_total=self._items_total,
             last_sync=self._last_sync,
+            cursor=self._last_cursor,
         )
 
     # ------------------------------------------------------------------

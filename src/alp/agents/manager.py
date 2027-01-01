@@ -374,6 +374,20 @@ CREATE INDEX IF NOT EXISTS idx_team_delegations_status
     ON team_delegations (status);
 """
 
+# Version 5: ``running`` is the lock of a tick. Its token says which tick holds it,
+# so a tick that lost the lock cannot release the one of its successor.
+_ADD_AGENT_TICK_TOKEN = """\
+ALTER TABLE managed_agents ADD COLUMN tick_token TEXT NOT NULL DEFAULT '';
+"""
+
+# A pause during a tick waits here until end_tick() applies it. A column and not
+# memory: `alp agents pause` runs in another process than the server that runs
+# the tick.
+_ADD_AGENT_PAUSE_PENDING = """\
+ALTER TABLE managed_agents ADD COLUMN pause_pending INTEGER NOT NULL DEFAULT 0
+    CHECK (pause_pending IN (0, 1));
+"""
+
 # Schema history, oldest first. Append new steps; never edit released ones
 # (see alp.core.sqlite_migrations).
 MIGRATIONS = (
@@ -432,6 +446,11 @@ MIGRATIONS = (
             _CREATE_TEAM_DELEGATIONS_STATUS_INDEX,
         ),
     ),
+    Migration(
+        5,
+        "the tick's owner and a pause that waits for the tick",
+        execute_all(_ADD_AGENT_TICK_TOKEN, _ADD_AGENT_PAUSE_PENDING),
+    ),
 )
 
 # MCP catalog updates use ``...`` for "leave unchanged": unlike a module-level
@@ -443,6 +462,9 @@ MIGRATIONS = (
 # report: 16k chars (~4k tokens) does, while keeping per-tick prompt growth in
 # check.
 _SUMMARY_MAX = 16000
+
+# The status of an agent once its tick is over.
+_STATUS_AFTER_TICK = "CASE WHEN pause_pending THEN 'paused' ELSE 'idle' END"
 
 
 def _db_locked(func):
@@ -462,9 +484,10 @@ class AgentManager:
     # A tick that hasn't touched its DB row in this many seconds is treated
     # as a zombie (its worker died without running end_tick). start_tick()
     # will overtake such a lock instead of refusing forever. The executor
-    # bumps updated_at at start and on every tool/inference event, so a live
-    # tick stays well under this window.
+    # bumps updated_at at start and on every tool/inference event, and a chat
+    # turn holds keep_tick_alive(), so a live tick stays well under this window.
     _STALE_TICK_SECONDS = 600
+    _TICK_HEARTBEAT_SECONDS = 10.0
 
     # What a tick reports when it fails. None of these lifts an operator's
     # pause: the scheduler retries an agent in ``error``, but not a paused one.
@@ -473,9 +496,6 @@ class AgentManager:
     def __init__(self, db_path: str, *, clear_stale_running: bool = False) -> None:
         self._db_path = str(db_path)
         self._db_lock = threading.RLock()
-        # Agents that were paused when their current tick started (a message
-        # still runs a paused agent); end_tick() puts the pause back.
-        self._paused_before_tick: set[str] = set()
         self._conn = sqlite3.connect(self._db_path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA journal_mode=WAL")
@@ -519,12 +539,14 @@ class AgentManager:
         every subsequent run with "Agent is already running".
 
         The server boot holds zero tick locks by definition, so any persisted
-        ``running`` is a zombie. Sweep it back to ``idle`` and clear the
-        activity string so the UI doesn't show a stale "Preparing tick..."
-        indicator. Call this only from a process that owns tick execution.
+        ``running`` is a zombie. Sweep it back to ``idle`` (``paused`` if a
+        pause was waiting for the tick) and clear the activity string so the
+        UI doesn't show a stale "Preparing tick..." indicator. Call this only
+        from a process that owns tick execution.
         """
         cur = self._conn.execute(
-            "UPDATE managed_agents SET status = 'idle', current_activity = '',"
+            f"UPDATE managed_agents SET status = {_STATUS_AFTER_TICK},"
+            " pause_pending = 0, current_activity = '',"
             " updated_at = ? WHERE status = 'running'",
             (time.time(),),
         )
@@ -684,11 +706,12 @@ class AgentManager:
         if "status" in kwargs:
             # Runtime updates never bring an archived agent back (a tick that
             # ends after the agent was archived must not reactivate it), and a
-            # failed tick leaves a paused agent paused.
+            # failed tick leaves a paused agent paused. ``running`` is the lock
+            # of a tick, which only end_tick() releases.
             status = kwargs["status"]
             sets.append(
-                "status = CASE WHEN status = 'archived' OR (status = 'paused' AND ?)"
-                " THEN status ELSE ? END"
+                "status = CASE WHEN status IN ('archived', 'running')"
+                " OR (status = 'paused' AND ?) THEN status ELSE ? END"
             )
             vals.extend([status in self._FAILURE_STATUSES, status])
         if "current_activity" in kwargs:
@@ -744,24 +767,45 @@ class AgentManager:
             )
 
     @_db_locked
-    def pause_agent(self, agent_id: str) -> None:
-        self._set_status(agent_id, "paused")
+    def pause_agent(self, agent_id: str) -> dict[str, Any]:
+        """Pause the agent, now or when its running tick ends; return the agent.
+
+        ``pause_pending`` is true in the second case.
+        """
+        return self._set_status(agent_id, "paused")
 
     @_db_locked
-    def resume_agent(self, agent_id: str) -> None:
-        self._set_status(agent_id, "idle")
+    def resume_agent(self, agent_id: str) -> dict[str, Any]:
+        """Lift a pause, also one that waits for the tick; return the agent."""
+        return self._set_status(agent_id, "idle")
 
     @_db_locked
-    def _set_status(self, agent_id: str, status: str) -> None:
-        """Set an operator-chosen status; an archived agent stays archived."""
+    def _set_status(self, agent_id: str, status: str) -> dict[str, Any]:
+        """Set an operator-chosen status; an archived agent stays archived.
+
+        ``running`` is the lock of a tick: writing over it would let a second
+        tick start beside the first. While the tick is alive, only the wish is
+        stored, and :meth:`end_tick` applies it. ``updated_at`` stays as it is
+        then, because it is the tick's sign of life.
+        """
+        now = time.time()
+        stale_before = now - self._STALE_TICK_SECONDS
+        # One transaction: no tick can start between the two statements.
         with self._conn:
             cursor = self._conn.execute(
-                "UPDATE managed_agents SET status = ?, updated_at = ?"
-                " WHERE id = ? AND status != 'archived'",
-                (status, time.time(), agent_id),
+                "UPDATE managed_agents SET pause_pending = ?"
+                " WHERE id = ? AND status = 'running' AND updated_at > ?",
+                (int(status == "paused"), agent_id, stale_before),
             )
             if cursor.rowcount == 0:
+                cursor = self._conn.execute(
+                    "UPDATE managed_agents SET status = ?, pause_pending = 0,"
+                    " updated_at = ? WHERE id = ? AND status != 'archived'",
+                    (status, now, agent_id),
+                )
+            if cursor.rowcount == 0:
                 self._refuse_missing_or_archived(agent_id)
+        return self.get_agent(agent_id)  # type: ignore[return-value]
 
     def _refuse_missing_or_archived(self, agent_id: str) -> None:
         row = self._conn.execute(
@@ -777,8 +821,10 @@ class AgentManager:
     # ── Tick concurrency guard ────────────────────────────────────
 
     @_db_locked
-    def start_tick(self, agent_id: str) -> None:
+    def start_tick(self, agent_id: str) -> str:
         """Mark agent as running. Raises ValueError if already running.
+
+        Returns the token that :meth:`end_tick` needs to release this tick.
 
         An archived agent never runs: ``StoreConflict``. A paused one may
         (someone wrote to it), and :meth:`end_tick` pauses it again.
@@ -796,13 +842,12 @@ class AgentManager:
         the status that was read, so an agent that is archived or paused in
         between is looked at again instead of being overwritten.
         """
+        token = uuid4().hex
         while True:
             now = time.time()
             stale_before = now - self._STALE_TICK_SECONDS
             agent = self.get_agent(agent_id)
-            if agent is None:
-                return
-            if agent["status"] == "archived":
+            if agent is None or agent["status"] == "archived":
                 self._refuse_missing_or_archived(agent_id)
 
             was_stale = (
@@ -810,18 +855,18 @@ class AgentManager:
                 and (agent.get("updated_at") or 0) <= stale_before
             )
             cursor = self._conn.execute(
-                "UPDATE managed_agents SET status = 'running', "
+                "UPDATE managed_agents SET status = 'running', tick_token = ?, "
+                # A paused agent is paused again after the tick, and a pause
+                # that waited for the overtaken tick now waits for this one.
+                "pause_pending = CASE status WHEN 'paused' THEN 1 "
+                "WHEN 'running' THEN pause_pending ELSE 0 END, "
                 "updated_at = ?, last_activity_at = ? "
                 "WHERE id = ? AND status = ? AND "
                 "(status != 'running' OR updated_at <= ?)",
-                (now, now, agent_id, agent["status"], stale_before),
+                (token, now, now, agent_id, agent["status"], stale_before),
             )
             self._conn.commit()
             if cursor.rowcount:
-                if agent["status"] == "paused":
-                    self._paused_before_tick.add(agent_id)
-                elif not was_stale:
-                    self._paused_before_tick.discard(agent_id)
                 if was_stale:
                     age = time.time() - (agent.get("updated_at") or 0)
                     logger.warning(
@@ -830,31 +875,81 @@ class AgentManager:
                         agent_id,
                         age,
                     )
-                return
+                return token
 
             # Another connection acquired the lock after our read.  If that
             # lock is still fresh, this caller loses; if it ended between the
             # failed update and this read, retry so the caller never proceeds
             # without owning the tick lock.
             current = self.get_agent(agent_id)
-            if current is None:
-                return
-            if current["status"] == "running":
+            if current is not None and current["status"] == "running":
                 age = time.time() - (current.get("updated_at") or 0)
                 if age < self._STALE_TICK_SECONDS:
                     raise ValueError(f"Agent {agent_id} is already executing a tick")
 
+    def end_tick(self, agent_id: str, token: str) -> None:
+        """Release the tick: to ``paused`` if a pause is pending, else ``idle``.
+
+        Does nothing when the tick of *token* no longer holds the lock, because
+        it was taken for dead and another tick may run by now.
+        """
+        self._release_tick(agent_id, "tick_token = ?", token)
+
+    def release_stalled_tick(self, agent_id: str, last_activity_at: float) -> bool:
+        """Release a tick without a sign of life since *last_activity_at*.
+
+        False when it has ended or moved on in the meantime.
+        """
+        return self._release_tick(agent_id, "last_activity_at = ?", last_activity_at)
+
     @_db_locked
-    def end_tick(self, agent_id: str) -> None:
-        """Release the tick: back to ``idle``, or to ``paused`` if it was paused."""
-        status = "paused" if agent_id in self._paused_before_tick else "idle"
-        self._conn.execute(
-            "UPDATE managed_agents SET status = ?, "
-            "current_activity = '', updated_at = ? "
-            "WHERE id = ? AND status = 'running'",
-            (status, time.time(), agent_id),
-        )
-        self._conn.commit()
+    def _release_tick(self, agent_id: str, condition: str, value: Any) -> bool:
+        with self._conn:
+            cursor = self._conn.execute(
+                f"UPDATE managed_agents SET status = {_STATUS_AFTER_TICK}, "
+                "pause_pending = 0, current_activity = '', updated_at = ? "
+                f"WHERE id = ? AND status = 'running' AND {condition}",
+                (time.time(), agent_id, value),
+            )
+        return cursor.rowcount > 0
+
+    @contextmanager
+    def keep_tick_alive(self, agent_id: str, token: str) -> Iterator[None]:
+        """Show signs of life for the tick of *token* while the block runs.
+
+        For a chat turn, whose caller waits for it: a model call or an approval
+        may take longer than a tick can be silent before it is taken for dead.
+        """
+        ended = threading.Event()
+
+        def beat() -> None:
+            while not ended.wait(self._TICK_HEARTBEAT_SECONDS):
+                try:
+                    if not self._touch_tick(agent_id, token):
+                        return
+                except sqlite3.Error:
+                    logger.warning(
+                        "Agent %s: could not refresh the tick", agent_id, exc_info=True
+                    )
+
+        threading.Thread(
+            target=beat, name=f"agent-tick-heartbeat-{agent_id}", daemon=True
+        ).start()
+        try:
+            yield
+        finally:
+            ended.set()
+
+    @_db_locked
+    def _touch_tick(self, agent_id: str, token: str) -> bool:
+        now = time.time()
+        with self._conn:
+            cursor = self._conn.execute(
+                "UPDATE managed_agents SET updated_at = ?, last_activity_at = ?"
+                " WHERE id = ? AND status = 'running' AND tick_token = ?",
+                (now, now, agent_id, token),
+            )
+        return cursor.rowcount > 0
 
     # ── Checkpoints ───────────────────────────────────────────────
 
@@ -918,9 +1013,28 @@ class AgentManager:
 
     @_db_locked
     def recover_agent(self, agent_id: str) -> dict[str, Any] | None:
-        """Clear an error state back to idle; refused for an archived agent."""
+        """Clear an error state back to idle.
+
+        Refused (:class:`StoreConflict`) for an archived agent and while a tick
+        is alive; the lock of a dead tick is released.
+        """
         checkpoint = self.get_latest_checkpoint(agent_id)
-        self._set_status(agent_id, "idle")
+        now = time.time()
+        with self._conn:
+            cursor = self._conn.execute(
+                "UPDATE managed_agents SET status = CASE WHEN status = 'running'"
+                f" THEN {_STATUS_AFTER_TICK} ELSE 'idle' END,"
+                " pause_pending = 0, updated_at = ?"
+                " WHERE id = ? AND status != 'archived'"
+                " AND (status != 'running' OR updated_at <= ?)",
+                (now, agent_id, now - self._STALE_TICK_SECONDS),
+            )
+            if cursor.rowcount == 0:
+                self._refuse_missing_or_archived(agent_id)
+                raise StoreConflict(
+                    "agent_running",
+                    "The agent is running. Recover it after the run ends",
+                )
         return checkpoint
 
     @staticmethod
@@ -1644,6 +1758,8 @@ class AgentManager:
             "agent_type": row["agent_type"],
             "config": json.loads(config_raw) if config_raw else {},
             "status": row["status"],
+            # The running tick goes on, and the agent is paused after it.
+            "pause_pending": row["status"] == "running" and bool(row["pause_pending"]),
             "summary_memory": row["summary_memory"] or "",
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],

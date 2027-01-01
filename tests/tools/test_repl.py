@@ -271,6 +271,14 @@ class TestReplSandboxEscapes:
             "match (i for i in [0]):\n    case object(gi_frame=f):\n        pass",
             "getattr(1, 'real')",
             "().__class__.__base__.__subclasses__()",
+            "P = type('P', (), {'__match_args__': ('__globals__',)})\n"
+            "match print:\n    case P(g):\n        pass",
+            "import json\n'{0.__globals__[codecs]}'.format(json.loads)",
+            # Names an allowed module imported but does not export.
+            "import calendar\ncalendar.global_enum",
+            "from copy import dispatch_table",
+            "class A:\n    import json\nA.json.codecs",
+            "import json\njson.loads = print",
         ],
     )
     def test_escape_is_blocked_before_running(self, code):
@@ -286,9 +294,19 @@ class TestReplSandboxEscapes:
         result = tool.execute(code="json.codecs", session_id=sid)
         assert not result.success
         assert "Blocked by code validation" in result.content
+        result = tool.execute(code="import time as json", session_id=sid)
+        assert not result.success
+        assert "already names another module" in result.content
         ok = tool.execute(code="json.dumps([1])", session_id=sid)
         assert ok.success
         assert "[1]" in ok.content
+
+    def test_the_description_names_what_is_allowed(self):
+        from alp.tools.repl import _SAFE_IMPORT_MODULES
+
+        description = ReplTool().spec.description
+        assert ", ".join(sorted(_SAFE_IMPORT_MODULES)) in description
+        assert "f-string" in description
 
     def test_reflection_builtins_are_absent_at_run_time(self):
         from alp.tools.repl import _make_restricted_builtins

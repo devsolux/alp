@@ -295,6 +295,52 @@ def test_sync_since_naive_is_local_time(connector, new_york_time) -> None:
     assert [d.doc_id for d in docs] == ["apple_notes:note-002"]
 
 
+def _add_note(db_path: Path, pk: int, title: str, body: bytes | None) -> None:
+    """A note last edited in January 2023, as iCloud writes it to the store."""
+    conn = sqlite3.connect(str(db_path))
+    conn.execute(
+        "INSERT INTO ZICCLOUDSYNCINGOBJECT VALUES (?, NULL, ?, 694396800.0, ?, ?)",
+        (pk, title, f"note-{pk:03d}", pk),
+    )
+    conn.execute(
+        "INSERT INTO ZICNOTEDATA VALUES (?, ?, ?)",
+        (pk, gzip.compress(body) if body is not None else None, pk),
+    )
+    conn.commit()
+    conn.close()
+
+
+def test_a_note_icloud_delivers_late_is_indexed(connector, fake_db, index) -> None:
+    """Regression: a note edited on the phone before a sync that reached this
+    Mac after it was older than that sync, so it was never indexed."""
+    index.sync(connector)
+    _add_note(fake_db, 3, "From phone", b"<p>written on the train</p>")
+    _add_note(fake_db, 4, "No text yet", None)
+    index.sync(connector)
+    assert "From phone" in index.titles()
+
+    # The text of a note can follow its entry, with the same date.
+    conn = sqlite3.connect(str(fake_db))
+    conn.execute(
+        "UPDATE ZICNOTEDATA SET ZDATA = ? WHERE ZNOTE = 4",
+        (gzip.compress(b"<p>now with text</p>"),),
+    )
+    conn.commit()
+    conn.close()
+    index.sync(connector)
+    assert "No text yet" in index.titles()
+
+
+def test_unchanged_notes_are_not_unpacked_again(connector, index, monkeypatch) -> None:
+    from alp.connectors import apple_notes  # noqa: PLC0415
+
+    index.sync(connector)
+    monkeypatch.setattr(
+        apple_notes, "_extract_text_from_zdata", lambda zdata: pytest.fail("unpacked")
+    )
+    assert index.sync(connector) == 0
+
+
 # ---------------------------------------------------------------------------
 # Test 9 — ConnectorRegistry contains "apple_notes" after import
 # ---------------------------------------------------------------------------

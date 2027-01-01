@@ -26,6 +26,7 @@ from typing import (
 
 from alp.core.paths import (
     ConfigurationError,
+    get_active_config_path,
     get_cache_dir,
     get_config_dir,
     get_config_path,
@@ -413,7 +414,6 @@ class NexaEngineConfig:
     """Per-engine config for Nexa."""
 
     host: str = "http://localhost:18181"
-    device: str = ""
 
 
 @dataclass(slots=True)
@@ -489,7 +489,7 @@ class EngineConfig:
 
 @dataclass(slots=True)
 class IntelligenceConfig:
-    """The model — identity, paths, quantization, and generation defaults."""
+    """The model — identity, engine, and generation defaults."""
 
     default_model: str = ""
     # Optional per-CLI preset (used when ``-m`` omitted or ``-m smart``).
@@ -498,11 +498,7 @@ class IntelligenceConfig:
     model_long: str = ""
     model_code: str = ""
     fallback_model: str = ""
-    model_path: str = ""  # Local weights (HF repo, GGUF file, etc.)
-    checkpoint_path: str = ""  # Checkpoint/adapter path
-    quantization: str = "none"  # none, fp8, int8, int4, gguf_q4, gguf_q8
     preferred_engine: str = ""  # Override engine for this model (e.g., "vllm")
-    provider: str = ""  # local, openai, anthropic, google
     # Generation defaults (overridable per-call)
     temperature: float = 0.7
     max_tokens: int = 1024
@@ -570,9 +566,6 @@ class GRPOConfig:
     kl_coef: float = 0.0001
     clip_ratio: float = 0.2
     use_8bit_ref: bool = True
-    checkpoint_dir: str = "checkpoints/grpo"
-    save_every_n_epochs: int = 1
-    keep_last_n: int = 3
     min_prompts: int = 10
     agent_filter: str = ""
 
@@ -582,17 +575,13 @@ class DSPyOptimizerConfig:
     """DSPy agent optimizer config. Maps to [learning.agent.dspy]."""
 
     optimizer: str = "BootstrapFewShotWithRandomSearch"
-    task_lm: str = ""
-    teacher_lm: str = ""
     max_bootstrapped_demos: int = 4
     max_labeled_demos: int = 4
     num_candidate_programs: int = 10
-    max_rounds: int = 1
     optimize_system_prompt: bool = True
     optimize_few_shot: bool = True
     optimize_tool_descriptions: bool = True
     min_traces: int = 20
-    metric_threshold: float = 0.7
     agent_filter: str = ""
     config_dir: str = ""
 
@@ -601,7 +590,6 @@ class DSPyOptimizerConfig:
 class GEPAOptimizerConfig:
     """GEPA agent optimizer config. Maps to [learning.agent.gepa]."""
 
-    reflection_lm: str = ""
     max_metric_calls: int = 150
     population_size: int = 10
     optimize_system_prompt: bool = True
@@ -655,23 +643,20 @@ class ACEOptimizerConfig:
     # Standard filter / threshold knobs shared with DSPy / GEPA.
     min_traces: int = 20
     agent_filter: str = ""
-    config_dir: str = ""
 
 
 @dataclass(slots=True)
 class IntelligenceLearningConfig:
-    """Intelligence sub-policy config within Learning."""
+    """Settings of the model trainers, which take a section as a whole."""
 
-    policy: str = "none"  # none | sft | grpo
     sft: SFTConfig = field(default_factory=SFTConfig)
     grpo: GRPOConfig = field(default_factory=GRPOConfig)
 
 
 @dataclass(slots=True)
 class AgentLearningConfig:
-    """Agent sub-policy config within Learning."""
+    """Settings of the agent optimizers, which take a section as a whole."""
 
-    policy: str = "none"  # none | dspy | gepa | ace
     dspy: DSPyOptimizerConfig = field(default_factory=DSPyOptimizerConfig)
     gepa: GEPAOptimizerConfig = field(default_factory=GEPAOptimizerConfig)
     ace: ACEOptimizerConfig = field(default_factory=ACEOptimizerConfig)
@@ -684,20 +669,9 @@ class SkillsLearningConfig:
     auto_optimize: bool = False  # opt in via config
     optimizer: str = "dspy"  # "dspy" or "gepa"
     min_traces_per_skill: int = 20
-    optimization_interval_seconds: int = 86400
     overlay_dir: str = field(
         default_factory=lambda: str(get_config_dir() / "learning" / "skills")
     )
-
-
-@dataclass(slots=True)
-class MetricsConfig:
-    """Reward / optimization metric weights."""
-
-    accuracy_weight: float = 0.6
-    latency_weight: float = 0.2
-    token_weight: float = 0.1
-    efficiency_weight: float = 0.1
 
 
 @dataclass(slots=True)
@@ -719,11 +693,11 @@ class SpecSearchCompositeRewardConfig:
 class SpecSearchLearningConfig:
     """LLM-guided spec search config (paper §3.3, Algorithm 1).
 
-    Maps to ``[learning.spec_search]`` and is consumed by
-    ``SpecSearchOrchestrator.from_config`` and ``SpecSearchLoop``.
+    Maps to ``[learning.spec_search]``. ``SpecSearchOrchestrator.from_config``
+    takes it as a whole; the caller passes the teacher engine, the loop bounds
+    and the reward weights on (see ``examples/alp/spec_search_quickstart.py``).
     """
 
-    enabled: bool = False
     teacher_model: str = "claude-opus-4-6"
     teacher_engine: str = "cloud"  # registry key for the cloud engine
     autonomy_mode: str = "tiered"  # auto | tiered | manual
@@ -754,9 +728,6 @@ class SpecSearchLearningConfig:
 class LearningConfig:
     """Learning system settings with per-primitive sub-policies."""
 
-    enabled: bool = False
-    update_interval: int = 100
-    auto_update: bool = False
     routing: RoutingLearningConfig = field(default_factory=RoutingLearningConfig)
     intelligence: IntelligenceLearningConfig = field(
         default_factory=IntelligenceLearningConfig,
@@ -766,11 +737,9 @@ class LearningConfig:
     spec_search: SpecSearchLearningConfig = field(
         default_factory=SpecSearchLearningConfig,
     )
-    metrics: MetricsConfig = field(default_factory=MetricsConfig)
 
     # Training pipeline
     training_enabled: bool = False
-    training_schedule: str = ""
     min_improvement: float = 0.02
 
 
@@ -931,16 +900,6 @@ def resolve_mcp_servers(raw: str, config_dir: Path) -> list[dict[str, Any]]:
 
 
 @dataclass(slots=True)
-class BrowserConfig:
-    """Browser automation settings (Playwright)."""
-
-    headless: bool = True
-    timeout_ms: int = 30000
-    viewport_width: int = 1280
-    viewport_height: int = 720
-
-
-@dataclass(slots=True)
 class WeatherToolConfig:
     """Native weather tool settings (credentials stay outside config.toml)."""
 
@@ -956,7 +915,6 @@ class ToolsConfig:
 
     storage: StorageConfig = field(default_factory=StorageConfig)
     mcp: MCPConfig = field(default_factory=MCPConfig)
-    browser: BrowserConfig = field(default_factory=BrowserConfig)
     weather: WeatherToolConfig = field(default_factory=WeatherToolConfig)
     enabled: str = ""  # comma-separated default tools
     # An agent's connector and MCP tools beyond this many are reached through
@@ -971,7 +929,6 @@ class AgentConfig:
     default_agent: str = "simple"
     max_turns: int = 10
     tools: str = ""  # comma-separated tool names
-    objective: str = ""  # concise purpose for routing/learning/docs
     system_prompt: str = ""  # inline system prompt (takes precedence if set)
     system_prompt_path: str = ""  # path to system prompt file (.txt, .md)
     context_from_memory: bool = True  # inject relevant memory context into prompts
@@ -985,6 +942,15 @@ class AgentConfig:
 
 
 @dataclass(slots=True)
+class ServerAuthConfig:
+    """Who may call the API server."""
+
+    # Key that clients send as "Authorization: Bearer <key>"; ALP_API_KEY
+    # replaces it. `alp auth create-key` writes it.
+    api_key: str = field(default="", repr=False)
+
+
+@dataclass(slots=True)
 class ServerConfig:
     """API server settings."""
 
@@ -992,11 +958,11 @@ class ServerConfig:
     port: int = 8000
     agent: str = "orchestrator"
     model: str = ""
-    workers: int = 1
     # Offer the operator's chat the tools that manage agents, skills, MCP
     # servers, connector grants and teams. Only on a loopback bind, and only
     # to runs started with an operator session; every change asks first.
     control_tools: bool = False
+    auth: ServerAuthConfig = field(default_factory=ServerAuthConfig)
     cors_origins: list = field(
         default_factory=lambda: [
             "http://localhost:3000",
@@ -1036,16 +1002,18 @@ class TelemetryConfig:
     # `energy_method`, and on Apple Silicon the estimate is a function of
     # wall-clock alone, so it cannot tell an idle window from a busy one.
     allow_energy_estimates: bool = False
-    warmup_samples: int = 0
-    steady_state_window: int = 5
-    steady_state_threshold: float = 0.05
 
 
 @dataclass(slots=True)
 class TracesConfig:
-    """Trace system settings."""
+    """Trace recording settings.
 
-    enabled: bool = True
+    Off by default: a trace holds the prompt, the answer and every tool
+    result. Traces go to a SQLite file on this machine; nothing is sent
+    anywhere.
+    """
+
+    enabled: bool = False
     db_path: str = field(default_factory=lambda: str(get_config_dir() / "traces.db"))
 
 
@@ -1053,7 +1021,6 @@ class TracesConfig:
 class ProactiveConfig:
     """Proactive agent — autonomous action scheduling and approval routing."""
 
-    enabled: bool = False
     schedule: str = "0 5 * * *"  # cron expression (default: 5am daily)
     hours_back: int = 24  # how many hours of unacted items to scan
     timezone: str = "Europe/Berlin"
@@ -1178,6 +1145,7 @@ class TeamsChannelConfig:
 
     app_id: str = ""
     app_password: str = ""
+    tenant_id: str = ""  # of a single-tenant bot; empty for a multi-tenant one
     service_url: str = ""
 
 
@@ -1328,20 +1296,12 @@ class SecurityConfig:
     # MCP tools whose effect is reading only, as "mcp:<server>/<tool>". MCP
     # tools are treated as writes otherwise, whatever their annotations say.
     trusted_read_tools: list[str] = field(default_factory=list)
-    merkle_audit: bool = True
-    signing_key_path: str = ""
-    ssrf_protection: bool = True
     rate_limit_enabled: bool = True
     rate_limit_rpm: int = 60
     rate_limit_burst: int = 10
-    local_engine_bypass: bool = False
-    local_tool_bypass: bool = False
     profile: str = ""
     # Directories file_read/file_write may touch; empty means unrestricted.
     allowed_dirs: list[str] = field(default_factory=list)
-    vault_key_path: str = field(
-        default_factory=lambda: str(get_config_dir() / ".vault_key")
-    )
     capabilities: CapabilitiesConfig = field(default_factory=CapabilitiesConfig)
 
 
@@ -1354,8 +1314,6 @@ _SECURITY_PROFILES: dict[str, dict[str, dict[str, Any]]] = {
         "security": {
             "mode": "redact",
             "rate_limit_enabled": True,
-            "local_engine_bypass": False,
-            "local_tool_bypass": False,
         },
         "server": {
             "host": "127.0.0.1",
@@ -1365,8 +1323,6 @@ _SECURITY_PROFILES: dict[str, dict[str, dict[str, Any]]] = {
         "security": {
             "mode": "redact",
             "rate_limit_enabled": True,
-            "local_engine_bypass": False,
-            "local_tool_bypass": False,
             "capabilities": {"enabled": True, "default_deny": True},
         },
         "server": {
@@ -1379,8 +1335,6 @@ _SECURITY_PROFILES: dict[str, dict[str, dict[str, Any]]] = {
             "rate_limit_enabled": True,
             "rate_limit_rpm": 30,
             "rate_limit_burst": 5,
-            "local_engine_bypass": False,
-            "local_tool_bypass": False,
             "capabilities": {"enabled": True, "default_deny": True},
         },
         "server": {
@@ -1445,12 +1399,9 @@ class SandboxConfig:
     enabled: bool = False
     image: str = "alp-sandbox:latest"
     timeout: int = 300
-    workspace: str = ""
     mount_allowlist_path: str = ""
     max_concurrent: int = 5
     runtime: str = "docker"
-    wasm_fuel_limit: int = 1_000_000
-    wasm_memory_limit_mb: int = 256
 
 
 @dataclass(slots=True)
@@ -1482,29 +1433,12 @@ class SessionConfig:
 
 
 @dataclass(slots=True)
-class A2AConfig:
-    """Settings for A2A integrations and configuration diagnostics.
-
-    The built-in ``alp serve`` app does not mount A2A endpoints; ``enabled``
-    does not change that app's route surface. Library integrations using
-    ``A2AServer`` must configure their transport and authentication explicitly.
-    """
-
-    enabled: bool = False
-    # Bearer token required for inbound A2A requests. Empty = unauthenticated
-    # (only safe on a trusted network). See ``A2AServer(auth_token=...)``.
-    auth_token: str = ""
-
-
-@dataclass(slots=True)
 class OperatorsConfig:
     """Operator lifecycle settings."""
 
-    enabled: bool = False
     manifests_dir: str = field(
         default_factory=lambda: str(get_config_dir() / "operators")
     )
-    auto_activate: str = ""  # Comma-separated operator IDs
 
 
 @dataclass(slots=True)
@@ -1533,7 +1467,6 @@ class OptimizeConfig:
     max_trials: int = 20
     early_stop_patience: int = 5
     optimizer_model: str = "claude-sonnet-4-6"
-    optimizer_provider: str = "anthropic"
     benchmark: str = ""
     max_samples: int = 50
     judge_model: str = "gpt-6.1-terra"
@@ -1609,15 +1542,6 @@ class SystemPromptConfig:
 
 
 @dataclass(slots=True)
-class CompressionConfig:
-    """Configuration for context compression."""
-
-    enabled: bool = True
-    threshold: float = 0.50
-    strategy: str = "session_consolidation"
-
-
-@dataclass(slots=True)
 class SkillSourceConfig:
     """Configuration for a single skill source (Hermes, OpenClaw, GitHub)."""
 
@@ -1647,8 +1571,6 @@ class DigestSectionConfig:
     """Configuration for a single digest section."""
 
     sources: list[str] = field(default_factory=list)
-    max_items: int = 10
-    priority_contacts: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -1661,9 +1583,6 @@ class DigestConfig:
     persona: str = "alp"
     sections: list[str] = field(
         default_factory=lambda: ["messages", "calendar", "health", "world"]
-    )
-    optional_sections: list[str] = field(
-        default_factory=lambda: ["github", "financial", "music", "fitness"]
     )
     honorific: str = "sir"
     voice_id: str = ""
@@ -1707,7 +1626,6 @@ class ALPConfig:
     scheduler: SchedulerConfig = field(default_factory=SchedulerConfig)
     workflow: WorkflowConfig = field(default_factory=WorkflowConfig)
     sessions: SessionConfig = field(default_factory=SessionConfig)
-    a2a: A2AConfig = field(default_factory=A2AConfig)
     operators: OperatorsConfig = field(default_factory=OperatorsConfig)
     speech: SpeechConfig = field(default_factory=SpeechConfig)
     optimize: OptimizeConfig = field(default_factory=OptimizeConfig)
@@ -1715,7 +1633,6 @@ class ALPConfig:
     teams: TeamsConfig = field(default_factory=TeamsConfig)
     memory_files: MemoryFilesConfig = field(default_factory=MemoryFilesConfig)
     system_prompt: SystemPromptConfig = field(default_factory=SystemPromptConfig)
-    compression: CompressionConfig = field(default_factory=CompressionConfig)
     skills: SkillsConfig = field(default_factory=SkillsConfig)
     digest: DigestConfig = field(default_factory=DigestConfig)
     proactive: ProactiveConfig = field(default_factory=ProactiveConfig)
@@ -1733,12 +1650,7 @@ class ALPConfig:
     @property
     def _config_path(self) -> Path:
         """Loaded config file, or the configured default for new instances."""
-        source = self.__dict__.get("_config_source_path")
-        if source is not None:
-            return source
-        if custom_path := os.environ.get("ALP_CONFIG"):
-            return Path(custom_path).expanduser().resolve()
-        return get_config_path()
+        return self.__dict__.get("_config_source_path") or get_active_config_path()
 
     @_config_path.setter
     def _config_path(self, value: Path) -> None:
@@ -1852,10 +1764,10 @@ def validate_config_key(dotted_key: str) -> type:
 # ---------------------------------------------------------------------------
 
 
-# Keys that other modules read straight from config.toml rather than through
-# ``ALPConfig`` (``[updates]`` in cli/_version_check.py, ``[server.auth]`` in
-# cli/serve.py). They are valid even though no dataclass field matches them.
-_RAW_CONFIG_KEYS = frozenset({"updates", "server.auth"})
+# Sections that other modules read straight from config.toml rather than through
+# ``ALPConfig`` (``[updates]`` in cli/_version_check.py). They are valid even
+# though no dataclass field matches them.
+_RAW_CONFIG_SECTIONS = frozenset({"updates"})
 
 
 def _apply_toml_section(target: Any, section: dict[str, Any], _path: str = "") -> None:
@@ -1876,8 +1788,7 @@ def _apply_toml_section(target: Any, section: dict[str, Any], _path: str = "") -
     for key, value in section.items():
         dotted = f"{_path}.{key}" if _path else key
         if not hasattr(target, key):
-            if dotted not in _RAW_CONFIG_KEYS:
-                logger.warning("Ignoring unknown config key %r", dotted)
+            logger.warning("Ignoring unknown config key %r", dotted)
             continue
         if isinstance(value, dict):
             nested = getattr(target, key)
@@ -1917,6 +1828,30 @@ def _apply_toml_section(target: Any, section: dict[str, Any], _path: str = "") -
                 elif is_str_field:
                     value = ",".join(str(v) for v in value)
             setattr(target, key, value)
+
+
+# How the settings that name files and folders end.
+_PATH_FIELD_SUFFIXES = ("_path", "_dir", "_dirs")
+
+
+def _expand_home(target: Any) -> None:
+    """Replace a leading ``~`` in every path setting of *target*.
+
+    Only the loaded settings change. The config file keeps the ``~``, because
+    :func:`write_config_values` writes single keys and never these values.
+    """
+    for name in target.__dataclass_fields__:
+        value = getattr(target, name)
+        if is_dataclass(value):
+            _expand_home(value)
+        elif name.endswith(_PATH_FIELD_SUFFIXES):
+            if isinstance(value, str):
+                setattr(target, name, os.path.expanduser(value))
+            elif isinstance(value, list):
+                expanded = [
+                    os.path.expanduser(v) if isinstance(v, str) else v for v in value
+                ]
+                setattr(target, name, expanded)
 
 
 def _parse_mining_section(data: dict) -> MiningConfig | None:
@@ -2007,10 +1942,8 @@ def load_config(path: Path | None = None) -> ALPConfig:
 
     if path is not None:
         config_path = Path(path).expanduser().resolve()
-    elif os.environ.get("ALP_CONFIG"):
-        config_path = Path(os.environ["ALP_CONFIG"]).expanduser().resolve()
     else:
-        config_path = get_config_path()
+        config_path = get_active_config_path()
     cfg._config_path = config_path
     cfg._config_dir = config_path.parent
     if config_path.exists():
@@ -2035,7 +1968,6 @@ def load_config(path: Path | None = None) -> ALPConfig:
             "scheduler",
             "workflow",
             "sessions",
-            "a2a",
             "operators",
             "speech",
             "optimize",
@@ -2045,7 +1977,6 @@ def load_config(path: Path | None = None) -> ALPConfig:
             "proactive",
             "memory_files",
             "system_prompt",
-            "compression",
             "skills",
         )
         for section_name in top_sections:
@@ -2060,7 +1991,7 @@ def load_config(path: Path | None = None) -> ALPConfig:
             "mining",
             "installed_at",
             "installer_version",
-            *_RAW_CONFIG_KEYS,
+            *_RAW_CONFIG_SECTIONS,
         }
         for name in data:
             if name not in known_top_level:
@@ -2093,6 +2024,7 @@ def load_config(path: Path | None = None) -> ALPConfig:
     if not config_path.exists() and cfg.security.profile:
         apply_security_profile(cfg.security, cfg.server)
 
+    _expand_home(cfg)
     return cfg
 
 
@@ -2236,7 +2168,6 @@ host = "http://localhost:8080"
 
 # [engine.nexa]
 # host = "http://localhost:18181"
-# device = ""  # cpu, gpu, npu
 
 # [engine.uzu]
 # host = "http://localhost:8080"
@@ -2247,11 +2178,7 @@ host = "http://localhost:8080"
 [intelligence]
 default_model = "{model}"{model_comment}
 fallback_model = ""
-# model_path = ""              # Local weights (HF repo, GGUF file, etc.)
-# checkpoint_path = ""         # Checkpoint/adapter path
-# quantization = "none"        # none, fp8, int8, int4, gguf_q4, gguf_q8
 # preferred_engine = ""        # Override engine for this model (e.g., "vllm")
-# provider = ""                # local, openai, anthropic, google
 temperature = 0.7
 max_tokens = 1024
 # top_p = 0.9                  # unset: the model's own default, also for the next two
@@ -2267,7 +2194,6 @@ max_tokens = 1024
 default_agent = "simple"
 max_turns = 10
 # tools = ""                   # Comma-separated tool names
-# objective = ""               # Concise purpose string
 # system_prompt = ""           # Inline system prompt
 # system_prompt_path = ""      # Path to system prompt file
 context_from_memory = true
@@ -2308,12 +2234,6 @@ update_min_age_days = 3
 # Let the operator's chat search mcpservers.org for servers to add.
 directory_search = false
 
-# [tools.browser]
-# headless = true
-# timeout_ms = 30000
-# viewport_width = 1280
-# viewport_height = 720
-
 # Weather API credentials belong in credentials.toml or the environment, not here.
 # [tools.weather]
 # provider = "openweathermap"
@@ -2332,26 +2252,9 @@ agent = "orchestrator"
 # teams. Loopback bind and an operator session only; each change asks first.
 control_tools = false
 
-[learning]
-enabled = false
-update_interval = 100
-# auto_update = false
-
 [learning.routing]
 policy = "heuristic"
 # min_samples = 5
-
-# [learning.intelligence]
-# policy = "none"              # "sft" to learn from traces
-
-# [learning.agent]
-# policy = "none"              # "dspy" | "gepa" | "ace"
-
-# [learning.metrics]
-# accuracy_weight = 0.6
-# latency_weight = 0.2
-# token_weight = 0.1
-# efficiency_weight = 0.1
 
 # Local metrics (latency, tokens, energy) in ~/.alp/telemetry.db.
 # Off by default; nothing leaves this machine. Turn on for the energy
@@ -2433,6 +2336,7 @@ default_agent = "simple"
 # [channel.teams]
 # app_id = ""             # Or set TEAMS_APP_ID env var
 # app_password = ""       # Or set TEAMS_APP_PASSWORD env var
+# tenant_id = ""          # Only for a single-tenant bot
 
 # [channel.matrix]
 # homeserver = ""         # Or set MATRIX_HOMESERVER env var
@@ -2477,7 +2381,6 @@ approval_timeout_seconds = 300
 max_approval_waiters = 8
 # MCP tools that only read, as "mcp:<server>/<tool>" (others count as writes).
 trusted_read_tools = []
-ssrf_protection = true
 # rate_limit_enabled = false
 # rate_limit_rpm = 60
 # rate_limit_burst = 10
@@ -2520,13 +2423,11 @@ ssrf_protection = true
 
 
 __all__ = [
-    "A2AConfig",
     "AgentConfig",
     "AgentManagerConfig",
     "OperatorsConfig",
     "AgentLearningConfig",
     "BlueBubblesChannelConfig",
-    "BrowserConfig",
     "CapabilitiesConfig",
     "ChannelConfig",
     "ConfigurationError",
@@ -2556,7 +2457,6 @@ __all__ = [
     "MLXEngineConfig",
     "MatrixChannelConfig",
     "MattermostChannelConfig",
-    "MetricsConfig",
     "OllamaEngineConfig",
     "OptimizeConfig",
     "RoutingLearningConfig",
@@ -2565,6 +2465,7 @@ __all__ = [
     "SchedulerConfig",
     "SecurityConfig",
     "SendBlueChannelConfig",
+    "ServerAuthConfig",
     "ServerConfig",
     "SessionConfig",
     "SignalChannelConfig",

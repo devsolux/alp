@@ -71,7 +71,7 @@ def _search_query(since: datetime | None, unread_only: bool) -> str:
 
     ``after:`` takes a calendar day and matches from midnight, in a time zone
     Gmail picks. Asking from the day before *since* covers any offset; the
-    sync drops messages older than *since* after fetching them.
+    sync drops messages that arrived before *since* after fetching them.
     """
     parts: list[str] = []
     if since is not None:
@@ -122,6 +122,14 @@ def _formatted(values: list[str], names: Mapping[str, str]) -> list[str]:
     return formatted
 
 
+def _arrival(message: Mapping[str, Any]) -> datetime | None:
+    """When Gmail received the message (``internalDate``), in UTC."""
+    internal = message.get("internalDate")
+    if isinstance(internal, (str, int)) and str(internal).isdigit():
+        return datetime.fromtimestamp(int(internal) / 1000, tz=UTC)
+    return None
+
+
 def _timestamp(message: Mapping[str, Any]) -> datetime:
     """When the message was sent, as an aware UTC datetime."""
     date = message.get("date")
@@ -134,10 +142,7 @@ def _timestamp(message: Mapping[str, Any]) -> datetime:
             return (
                 parsed.astimezone(UTC) if parsed.tzinfo else parsed.replace(tzinfo=UTC)
             )
-    internal = message.get("internalDate")
-    if isinstance(internal, (str, int)) and str(internal).isdigit():
-        return datetime.fromtimestamp(int(internal) / 1000, tz=UTC)
-    return datetime.now(UTC)
+    return _arrival(message) or datetime.now(UTC)
 
 
 def _select_channel(label_ids: list[str]) -> str | None:
@@ -234,8 +239,9 @@ class GmailConnector(BaseConnector):
         Parameters
         ----------
         since:
-            Only messages sent at or after this time. Naive values are local
-            time.
+            Only messages that arrived at or after this time. Naive values are
+            local time. A message can arrive long after its own date (held by a
+            mail server, imported), so that date does not count.
         cursor:
             A ``search_threads`` page token from an interrupted sync with the
             same *since*.
@@ -278,7 +284,8 @@ class GmailConnector(BaseConnector):
                         if unread_only and "UNREAD" not in labels:
                             continue
                         timestamp = _timestamp(message)
-                        if since_utc is not None and timestamp < since_utc:
+                        arrived = _arrival(message) or timestamp
+                        if since_utc is not None and arrived < since_utc:
                             continue
                         doc = self._document(gmail, message, thread_id, timestamp)
                         if doc is None:

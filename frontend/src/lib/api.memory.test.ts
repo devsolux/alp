@@ -63,3 +63,14 @@ describe('getMemoryStats', () => {
     ]);
   });
 });
+
+describe('searchMemory', () => {
+  it('gives the server’s reason for a failed search', async () => {
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ detail: 'The index is locked.' }), { status: 503 }));
+    fetchMock.mockResolvedValueOnce(new Response('', { status: 500 }));
+    const { searchMemory } = await import('./api');
+
+    await expect(searchMemory('trip')).rejects.toThrow('The index is locked.');
+    await expect(searchMemory('trip')).rejects.toThrow('Failed to search memory');
+  });
+});

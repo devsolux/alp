@@ -111,10 +111,41 @@ class TestConnectDisconnect:
             call_args = mock_popen.call_args
             assert "node" in call_args[0][0][0]
             assert str(bridge_ts) in call_args[0][0][1]
+            # Regression: the QR code went into a pipe that nobody read.
+            assert "stderr" not in call_args[1]
 
         # Cleanup.
         ch._stop_event.set()
         ch._process = None
+
+    @pytest.mark.parametrize(
+        "status", [ChannelStatus.CONNECTING, ChannelStatus.DISCONNECTED]
+    )
+    def test_a_running_bridge_is_not_started_twice(self, status):
+        """Regression: while it waited for the QR code or for the next attempt,
+        connect() started a second one on the same WhatsApp session."""
+        ch = WhatsAppBaileysChannel()
+        ch._process = MagicMock(**{"poll.return_value": None})
+        ch._status = status
+        with patch("subprocess.Popen") as popen, patch.object(ch, "_ensure_bridge"):
+            ch.connect()
+        popen.assert_not_called()
+        assert ch.status() == status
+
+    @pytest.mark.parametrize("exit_code", [None, 1])
+    def test_a_failed_bridge_is_replaced(self, tmp_path, exit_code):
+        ch = WhatsAppBaileysChannel()
+        old = MagicMock(**{"poll.return_value": exit_code})
+        ch._process = old
+        ch._status = ChannelStatus.ERROR
+        new = MagicMock(stdout=iter(()))
+        with (
+            patch("subprocess.Popen", return_value=new),
+            patch.object(ch, "_ensure_bridge", return_value=tmp_path / "bridge.ts"),
+        ):
+            ch.connect()
+        old.terminate.assert_called_once()
+        assert ch._process is new
 
     def test_connect_sets_error_when_node_missing(self):
         ch = WhatsAppBaileysChannel()
@@ -293,25 +324,30 @@ class TestReaderLoop:
             + "\n",
         ]
 
+        seen: list[ChannelStatus] = []
+        ch.on_message(lambda _cm: seen.append(ch.status()))
         mock_proc = MagicMock()
         mock_proc.stdout = lines
         ch._process = mock_proc
 
         ch._reader_loop()
 
-        assert ch.status() == ChannelStatus.CONNECTED
+        assert seen == [ChannelStatus.CONNECTED]
+        # Regression: the output ended, so the bridge is gone. The channel
+        # still said "connected" and did not start it again.
+        assert ch.status() == ChannelStatus.ERROR
 
     def test_reader_loop_skips_non_json(self):
         ch = WhatsAppBaileysChannel()
         ch._stop_event = threading.Event()
 
-        lines = [
-            "not json at all\n",
-            json.dumps({"type": "status", "status": "connected"}) + "\n",
-        ]
+        def lines():
+            yield "not json at all\n"
+            yield json.dumps({"type": "status", "status": "connected"}) + "\n"
+            ch._stop_event.set()
 
         mock_proc = MagicMock()
-        mock_proc.stdout = lines
+        mock_proc.stdout = lines()
         ch._process = mock_proc
 
         ch._reader_loop()
@@ -428,7 +464,7 @@ def test_a_failed_send_keeps_the_channel_connected():
 # ---------------------------------------------------------------------------
 
 # Each connection takes the next step of STEPS: a code closes it, "open" keeps
-# it, and "open+428" opens it before that close.
+# it, and "open+428" opens it before that close. "minute" lets one pass.
 _FAKE_BAILEYS = """
 import { EventEmitter } from "node:events";
 export const DisconnectReason = {
@@ -445,10 +481,15 @@ export default function makeWASocket() {
   const ev = new EventEmitter();
   const steps = (outcomes.length > 1 ? outcomes.shift() : outcomes[0]).split("+");
   setTimeout(() => {
-    for (const step of steps) ev.emit("connection.update", step === "open"
-      ? { connection: "open" }
-      : { connection: "close",
-          lastDisconnect: { error: { output: { statusCode: Number(step) } } } });
+    for (const step of steps) {
+      if (step === "minute") {
+        const later = Date.now() + 60_000;
+        Date.now = () => later;
+      } else ev.emit("connection.update", step === "open"
+        ? { connection: "open" }
+        : { connection: "close",
+            lastDisconnect: { error: { output: { statusCode: Number(step) } } } });
+    }
   }, 1);
   return { ev, end() {}, async sendMessage(jid) {
     if (jid.startsWith("bad")) throw new Error("not on whatsapp");
@@ -528,8 +569,15 @@ class TestBridgeProcess:
         assert third["at"] - second["at"] >= 1.8
         assert not [event for event in events if event["type"] == "error"]
 
-    def test_an_open_connection_resets_the_delay(self, run_bridge):
-        events, _ = run_bridge("428,428,open+428,open")
+    def test_a_connection_closed_at_once_keeps_the_delay(self, run_bridge):
+        """Regression: it signed in again every second while WhatsApp refused."""
+        events, _ = run_bridge("open+503")
+        first, second, third = self._wait(events, 3)
+        assert second["at"] - first["at"] >= 0.9
+        assert third["at"] - second["at"] >= 1.8
+
+    def test_a_stable_connection_resets_the_delay(self, run_bridge):
+        events, _ = run_bridge("428,428,open+minute+428,open")
         *_, third, fourth = self._wait(events, 4)
         # One second again, not the four that would come next.
         assert 0.9 <= fourth["at"] - third["at"] < 3.5

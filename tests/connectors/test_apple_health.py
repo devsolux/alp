@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime
+from datetime import UTC, datetime
 
 import pytest
 
 from alp.connectors import _local_access
 from alp.connectors._stubs import Document
 from alp.core.registry import ConnectorRegistry
+from tests.connectors.apple_fakes import new_york_zone
 
 _SAMPLE_EXPORT_XML = """\
 <?xml version="1.0" encoding="UTF-8"?>
@@ -305,8 +306,6 @@ def test_export_documents_have_aware_timestamps(tmp_path):
 
 
 def test_sync_since_aware_and_naive(tmp_path):
-    from datetime import UTC
-
     from alp.connectors.apple_health import AppleHealthConnector
 
     export_file = tmp_path / "export.xml"
@@ -318,6 +317,255 @@ def test_sync_since_aware_and_naive(tmp_path):
     assert list(connector.sync(since=datetime(2025, 1, 1, tzinfo=UTC))) == []
     assert list(connector.sync(since=datetime(2025, 1, 1))) == []
     assert list(connector.sync(since=datetime(2024, 3, 1)))
+
+
+def _export(path, *records):
+    """Write an export holding ``(type, local start, value)`` step-like records."""
+    rows = "".join(
+        f'<Record type="{kind}" startDate="{start} +0100" endDate="{end} +0100" '
+        f'value="{value}"/>'
+        for kind, start, end, value in records
+    )
+    path.write_text(f"<HealthData>{rows}</HealthData>", encoding="utf-8")
+
+
+def _steps(start, value):
+    return ("HKQuantityTypeIdentifierStepCount", start, start, value)
+
+
+def _step_totals(index):
+    days = [json.loads(text) for text in index.contents()]
+    return {day["date"]: day["steps"] for day in days}
+
+
+@pytest.fixture
+def new_york_time(monkeypatch):
+    yield from new_york_zone(monkeypatch)
+
+
+def test_a_second_sync_on_a_day_keeps_its_whole_step_count(
+    tmp_path, index, monkeypatch, new_york_time
+):
+    """Regression: the samples taken since the last sync were summed and stored
+    as the day's total, so 6,500 steps became 500. The day is a local one, here
+    one of 23 hours: New York's clocks went forward on 2026-03-08."""
+    from alp.connectors.apple_health import AppleHealthConnector
+
+    db = tmp_path / "healthdb_secure.sqlite"
+    epoch = datetime(2001, 1, 1, tzinfo=UTC)
+
+    def at(*when):
+        return (datetime(*when).astimezone() - epoch).total_seconds()
+
+    morning = (at(2026, 3, 8, 0, 0), 1000.0), (at(2026, 3, 8, 9, 0), 5000.0)
+    _healthkit_db(db, [(at(2026, 3, 7, 23, 59), 7.0), *morning])
+    connector = AppleHealthConnector(
+        export_path=str(tmp_path / "nope.xml"), healthkit_db_path=str(db)
+    )
+    index.set_clock(monkeypatch)
+    index.now = datetime(2026, 3, 8, 12, 0).astimezone()
+    index.sync(connector)
+    assert _step_totals(index) == {"2026-03-07": 7, "2026-03-08": 6000}
+
+    db.unlink()
+    _healthkit_db(
+        db,
+        [(at(2026, 3, 7, 23, 59), 7.0), *morning, (at(2026, 3, 8, 15, 0), 500.0)],
+    )
+    index.now = datetime(2026, 3, 8, 18, 0).astimezone()
+    index.sync(connector)
+    assert _step_totals(index) == {"2026-03-07": 7, "2026-03-08": 6500}
+
+
+def _healthkit_index(tmp_path, samples):
+    """A connector on a HealthKit database of ``(local time, steps)`` samples."""
+    from alp.connectors.apple_health import AppleHealthConnector
+
+    db = tmp_path / "healthdb_secure.sqlite"
+    db.unlink(missing_ok=True)
+    epoch = datetime(2001, 1, 1, tzinfo=UTC)
+    _healthkit_db(
+        db,
+        [
+            ((datetime.fromisoformat(when).astimezone() - epoch).total_seconds(), steps)
+            for when, steps in samples
+        ],
+    )
+    return AppleHealthConnector(
+        export_path=str(tmp_path / "export.xml"), healthkit_db_path=str(db)
+    )
+
+
+def test_samples_that_reach_the_mac_late_are_counted(
+    tmp_path, index, monkeypatch, new_york_time
+):
+    """Regression: steps the watch or the phone delivered after the last sync of
+    their day were missing from that day's total for good."""
+    index.set_clock(monkeypatch)
+    march = [("2026-03-02 09:00", 1000.0), ("2026-03-20 09:00", 5000.0)]
+    index.now = datetime(2026, 3, 20, 12, 0).astimezone()
+    index.sync(_healthkit_index(tmp_path, [("2026-01-05 09:00", 9.0), *march]))
+
+    late = [
+        ("2026-01-05 10:00", 1.0),  # Over 30 days late: not noticed.
+        ("2026-03-01 10:00", 70.0),
+        ("2026-03-02 23:59", 500.0),
+    ]
+    index.now = datetime(2026, 3, 21, 8, 0).astimezone()
+    connector = _healthkit_index(tmp_path, [("2026-01-05 09:00", 9.0), *march, *late])
+    index.sync(connector)
+
+    assert _step_totals(index) == {
+        "2026-01-05": 9,
+        "2026-03-01": 70,
+        "2026-03-02": 1500,
+        "2026-03-20": 5000,
+    }
+    assert index.sync(connector) == 0
+    # The digest has no cursor and gets only the days it asks for.
+    since = datetime(2026, 3, 20, 8, 0)
+    assert [doc.metadata["day"] for doc in connector.sync(since=since)] == [
+        "2026-03-20"
+    ]
+
+
+def test_a_database_that_becomes_readable_later_is_read_whole(tmp_path, index):
+    """Full Disk Access given after months of syncing an old export: the days
+    between the export and the last sync are only in the database."""
+    from alp.connectors.apple_health import AppleHealthConnector
+
+    export = tmp_path / "export.xml"
+    _export(export, _steps("2026-03-02 09:00:00", 6000))
+    index.sync(
+        AppleHealthConnector(
+            export_path=str(export), healthkit_db_path=str(tmp_path / "nope.sqlite")
+        )
+    )
+    index.sync(_healthkit_index(tmp_path, [("2026-03-05 09:00", 7777.0)]))
+
+    assert _step_totals(index) == {"2026-03-02": 6000, "2026-03-05": 7777}
+
+
+def test_a_sync_that_works_again_clears_the_error(tmp_path):
+    import xml.etree.ElementTree as ET
+
+    from alp.connectors.apple_health import AppleHealthConnector
+
+    export = tmp_path / "export.xml"
+    connector = AppleHealthConnector(
+        export_path=str(export), healthkit_db_path=str(tmp_path / "nope.sqlite")
+    )
+    export.write_text("<HealthData><Record", encoding="utf-8")
+    with pytest.raises(ET.ParseError):
+        list(connector.sync())
+    _export(export, _steps("2026-03-02 09:00:00", 6000))
+    list(connector.sync())
+
+    assert connector.sync_status().error is None
+
+
+def test_a_new_export_is_read_whole(tmp_path, index, monkeypatch):
+    """Regression: a new export lost the days before the last sync, and the day
+    of that sync kept only what was measured after it."""
+    from alp.connectors.apple_health import AppleHealthConnector
+
+    export = tmp_path / "export.xml"
+    connector = AppleHealthConnector(
+        export_path=str(export), healthkit_db_path=str(tmp_path / "nope.sqlite")
+    )
+    index.set_clock(monkeypatch)
+    first = _steps("2026-03-02 09:00:00", 6000)
+    _export(export, first)
+    index.now = datetime(2026, 3, 2, 12, 0, tzinfo=UTC)
+    index.sync(connector)
+    index.now = datetime(2026, 3, 20, 12, 0, tzinfo=UTC)
+    index.sync(connector)
+
+    # Exported on the 10th, copied here after the sync on the 20th.
+    _export(
+        export,
+        first,
+        _steps("2026-03-02 15:00:00", 500),
+        _steps("2026-03-05 09:00:00", 7777),
+    )
+    index.now = datetime(2026, 3, 21, 12, 0, tzinfo=UTC)
+    index.sync(connector)
+    assert _step_totals(index) == {"2026-03-02": 6500, "2026-03-05": 7777}
+
+
+def test_an_export_that_was_being_copied_is_read_by_the_next_sync(tmp_path, index):
+    import xml.etree.ElementTree as ET
+
+    from alp.connectors.apple_health import AppleHealthConnector
+
+    export = tmp_path / "export.xml"
+    connector = AppleHealthConnector(
+        export_path=str(export), healthkit_db_path=str(tmp_path / "nope.sqlite")
+    )
+    first = _steps("2026-03-02 09:00:00", 6000)
+    _export(export, first)
+    index.sync(connector)
+
+    export.write_text("<HealthData><Record", encoding="utf-8")
+    with pytest.raises(ET.ParseError):
+        index.sync(connector)
+    _export(export, first, _steps("2026-03-05 09:00:00", 7777))
+    index.sync(connector)
+    assert _step_totals(index) == {"2026-03-02": 6000, "2026-03-05": 7777}
+
+
+def test_an_unchanged_export_is_not_parsed_again(tmp_path, index, monkeypatch):
+    from alp.connectors import apple_health as module
+
+    export = tmp_path / "export.xml"
+    _export(export, _steps("2026-03-02 09:00:00", 6000))
+    connector = module.AppleHealthConnector(
+        export_path=str(export), healthkit_db_path=str(tmp_path / "nope.sqlite")
+    )
+    index.sync(connector)
+    monkeypatch.setattr(module.ET, "iterparse", lambda *a, **k: pytest.fail("parsed"))
+    assert index.sync(connector) == 0
+
+
+@pytest.mark.parametrize("aware", [True, False], ids=["aware", "naive-local"])
+def test_since_keeps_the_whole_first_day_of_every_daily_total(tmp_path, aware):
+    """The digest asks for the last 24 hours without a cursor: the day that
+    window starts in is a total too, not what is left of it."""
+    from alp.connectors.apple_health import AppleHealthConnector
+
+    export = tmp_path / "export.xml"
+    records = []
+    for day, steps, bpm, kcal in (("01", 1, 50, 1), ("02", 100, 60, 10)):
+        morning, evening = f"2026-03-{day} 06:00:00", f"2026-03-{day} 22:00:00"
+        for start, end in (
+            (morning, f"2026-03-{day} 07:00:00"),
+            (evening, f"2026-03-{day} 23:00:00"),
+        ):
+            records += [
+                ("HKQuantityTypeIdentifierStepCount", start, start, steps),
+                ("HKQuantityTypeIdentifierHeartRate", start, start, bpm),
+                ("HKQuantityTypeIdentifierActiveEnergyBurned", start, start, kcal),
+                ("HKCategoryTypeIdentifierSleepAnalysis", start, end, "Asleep"),
+            ]
+            bpm += 20
+    _export(export, *records)
+    connector = AppleHealthConnector(
+        export_path=str(export), healthkit_db_path=str(tmp_path / "nope.sqlite")
+    )
+    since = datetime.fromisoformat("2026-03-02 12:00:00+01:00")
+    if not aware:
+        since = since.astimezone().replace(tzinfo=None)
+
+    docs = {
+        doc.doc_type: json.loads(doc.content) for doc in connector.sync(since=since)
+    }
+
+    assert {data["date"] for data in docs.values()} == {"2026-03-02"}
+    assert docs["steps"]["steps"] == 200
+    assert docs["active_energy"]["kcal"] == 20
+    assert docs["sleep"]["total_seconds"] == 7200
+    assert docs["heart_rate"]["min_bpm"] == 60
+    assert docs["heart_rate"]["max_bpm"] == 80
 
 
 @pytest.fixture

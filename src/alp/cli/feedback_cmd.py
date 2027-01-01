@@ -4,9 +4,26 @@ from __future__ import annotations
 
 import sys
 import time
+from pathlib import Path
 
 import click
 from rich.console import Console
+
+from alp.cli.hints import hint_traces_off
+from alp.core.config import load_config
+from alp.traces.store import TraceStore
+
+
+def _open_trace_store(console: Console) -> TraceStore | None:
+    """The database ``[traces] db_path`` names, or ``None`` if there is none yet."""
+    config = load_config()
+    db_path = Path(config.traces.db_path)
+    if db_path.exists():
+        return TraceStore(db_path)
+    console.print("[yellow]No trace database found.[/yellow]")
+    if hint := hint_traces_off(config):
+        console.print(hint)
+    return None
 
 
 @click.group("feedback")
@@ -32,15 +49,10 @@ def feedback_score(trace_id: str, score: float) -> None:
         sys.exit(1)
 
     try:
-        from alp.core.config import DEFAULT_CONFIG_DIR
-        from alp.traces.store import TraceStore
-
-        db_path = DEFAULT_CONFIG_DIR / "traces.db"
-        if not db_path.exists():
-            console.print("[red]No trace database found.[/red]")
+        store = _open_trace_store(console)
+        if store is None:
             sys.exit(1)
 
-        store = TraceStore(db_path)
         updated = store.update_feedback(trace_id, score)
         store.close()
 
@@ -77,15 +89,9 @@ def feedback_thumbs(
     score = 1.0 if thumbs_up else 0.0
 
     try:
-        from alp.core.config import DEFAULT_CONFIG_DIR
-        from alp.traces.store import TraceStore
-
-        db_path = DEFAULT_CONFIG_DIR / "traces.db"
-        if not db_path.exists():
-            console.print("[red]No trace database found.[/red]")
+        store = _open_trace_store(console)
+        if store is None:
             sys.exit(1)
-
-        store = TraceStore(db_path)
 
         if last or trace_id is None:
             # Get the most recent trace
@@ -134,15 +140,10 @@ def feedback_evaluate(since: str) -> None:
     console.print(f"[cyan]Evaluating traces from the last {since}...[/cyan]")
 
     try:
-        from alp.core.config import DEFAULT_CONFIG_DIR
-        from alp.traces.store import TraceStore
-
-        db_path = DEFAULT_CONFIG_DIR / "traces.db"
-        if not db_path.exists():
-            console.print("[yellow]No trace database found.[/yellow]")
+        store = _open_trace_store(console)
+        if store is None:
             return
 
-        store = TraceStore(db_path)
         traces = store.list_traces(since=since_ts)
         store.close()
 
@@ -164,15 +165,10 @@ def feedback_stats() -> None:
     console = Console()
 
     try:
-        from alp.core.config import DEFAULT_CONFIG_DIR
-        from alp.traces.store import TraceStore
-
-        db_path = DEFAULT_CONFIG_DIR / "traces.db"
-        if not db_path.exists():
-            console.print("[yellow]No trace database found.[/yellow]")
+        store = _open_trace_store(console)
+        if store is None:
             return
 
-        store = TraceStore(db_path)
         all_traces = store.list_traces(limit=10000)
         store.close()
 
